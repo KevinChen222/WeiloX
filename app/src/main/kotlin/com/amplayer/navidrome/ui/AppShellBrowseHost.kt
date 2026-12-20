@@ -6,7 +6,9 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -56,6 +58,7 @@ import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
+import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTarget
@@ -69,11 +72,14 @@ import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomPodcastOpener
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomParentRoute
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
 import com.amplayer.navidrome.ui.navigation.NavStackEntry
 import com.amplayer.navidrome.ui.navigation.PredictiveBackPolicy
 import com.amplayer.navidrome.ui.navigation.anchorCardKeyForBrowseRoute
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayBlurDp
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayScale
+import com.amplayer.navidrome.ui.navigation.libraryTitleZoomKeyForBrowseRoute
 import com.amplayer.navidrome.ui.navigation.shouldFreezeBrowseBackdropDuringCloseTail
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
@@ -133,6 +139,7 @@ internal fun AppShellBrowseHost(
     val nestedScrollKey = remember { Any() }
     val density = LocalDensity.current
     val anchorRegistryHolder = remember { BrowseAnchorRegistryHolder() }
+    val libraryTitleZoomRegistry = LocalLibraryTitleZoomRegistry.current
     var isLayer0UserScrolling by remember { mutableStateOf(false) }
 
     val browseNestedScrollConnection = remember(scrollSignal, browseScope, nestedScrollKey) {
@@ -206,6 +213,7 @@ internal fun AppShellBrowseHost(
         contextMenuState,
         albumZoomController,
         anchorRegistryHolder,
+        libraryTitleZoomRegistry,
         dockExclusionHeightPx,
     ) {
         {
@@ -246,6 +254,21 @@ internal fun AppShellBrowseHost(
                             isUserScrolling = registry.hasActiveSourceScrolled(),
                             targetBottomInHostPx = registry.liveActiveAnchorHostRect?.bottom ?: Float.NaN,
                             viewportHeightPx = registry.hostViewportSize.height,
+                            dockExclusionHeightPx = dockExclusionHeightPx,
+                        )
+                    } else if (
+                        libraryTitleZoomRegistry != null &&
+                        libraryTitleZoomRegistry.isActiveFlightClosing &&
+                        !libraryTitleZoomRegistry.isOffscreenDissolving
+                    ) {
+                        shouldFreezeBrowseBackdropDuringCloseTail(
+                            isClosing = true,
+                            closeProgress = libraryTitleZoomRegistry.observeFlightExpandFraction(),
+                            isUserScrolling = libraryTitleZoomRegistry.hasActiveSourceScrolled(),
+                            targetBottomInHostPx =
+                                libraryTitleZoomRegistry.liveSourceGeometry?.titleRectInHost?.bottom
+                                    ?: Float.NaN,
+                            viewportHeightPx = libraryTitleZoomRegistry.hostViewportSize.height,
                             dockExclusionHeightPx = dockExclusionHeightPx,
                         )
                     } else {
@@ -423,7 +446,14 @@ private fun SignedInBrowseHost(
         libraryBrowseViewModel.pagedAlbums.collectAsLazyPagingItems()
     }
 
+    val libraryTitleZoomRegistry = LocalLibraryTitleZoomRegistry.current
+    DisposableEffect(libraryTitleZoomRegistry, signedInServer.id) {
+        onDispose {
+            libraryTitleZoomRegistry?.clearFlight(clearAllRetained = true)
+        }
+    }
     val activeBackStackIds = navState.backStack.mapTo(HashSet()) { it.id }
+    val activeBackStackRoutes = navState.backStack.mapTo(HashSet()) { it.route }
     val previousEntryIdRef = remember { mutableStateOf<Long?>(null) }
     val currentEntryId = navState.currentEntry.id
     LaunchedEffect(activeBackStackIds, currentEntryId) {
@@ -431,6 +461,7 @@ private fun SignedInBrowseHost(
             activeEntryIds = activeBackStackIds,
             protectedEntryId = previousEntryIdRef.value,
         )
+        libraryTitleZoomRegistry?.pruneRetainedOutsideRoutes(activeBackStackRoutes)
         previousEntryIdRef.value = currentEntryId
     }
 
@@ -509,6 +540,7 @@ private fun SignedInBrowseHost(
     val reduceMotion = mochiReduceMotion()
     val currentSlowMotionFactor by rememberUpdatedState(LocalAmMotionConfig.current.slowMotionFactor)
     val density = LocalDensity.current
+    val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val localFolderLocation by libraryBrowseViewModel.localFolderLocation.collectAsStateWithLifecycle()
     val predictiveBackState = remember(signedInServer.id) {
         AnchorPredictiveBackState<Pair<AmTabDestination, NavStackEntry>>()
@@ -786,6 +818,51 @@ private fun SignedInBrowseHost(
                             navState.clearPendingOutgoingOverride(targetId)
                             albumZoomController.completeNavPushHandoff(targetId)
                         },
+                        resolveTitleZoom = { outgoing, incoming, isForward ->
+                            val (outTab, outEntry) = outgoing
+                            val (inTab, inEntry) = incoming
+                            val registry = libraryTitleZoomRegistry
+                            if (
+                                registry != null &&
+                                outTab == inTab &&
+                                browseStageSizePx.width > 0 &&
+                                browseStageSizePx.height > 0
+                            ) {
+                                val hostW = browseStageSizePx.width.toFloat()
+                                val hostH = browseStageSizePx.height.toFloat()
+                                val targetRoute = if (isForward) inEntry.route else outEntry.route
+                                val parentRoute = if (isForward) outEntry.route else inEntry.route
+                                val key = libraryTitleZoomKeyForBrowseRoute(targetRoute)
+                                val source = key?.let { resolvedKey ->
+                                    registry.resolveSourceInHost(
+                                        key = resolvedKey,
+                                        expectedParentRoute = parentRoute,
+                                        hostOriginInRoot = browseStageOriginInRoot,
+                                        hostWidthPx = hostW,
+                                        hostHeightPx = hostH,
+                                    )
+                                }
+                                if (source != null) {
+                                    val target = if (!isForward && key != null) {
+                                        registry.resolveTargetInHost(
+                                            key = key,
+                                            hostOriginInRoot = browseStageOriginInRoot,
+                                            hostWidthPx = hostW,
+                                            hostHeightPx = hostH,
+                                            preferVisibleForClose = true,
+                                            statusBarTopPx = statusBarTopPx,
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                    source to target
+                                } else {
+                                    null
+                                }
+                            } else {
+                                null
+                            }
+                        },
                         resolveAnchorRect = { outgoing, incoming, isForward ->
                             val (outTab, outEntry) = outgoing
                             val (inTab, inEntry) = incoming
@@ -830,19 +907,23 @@ private fun SignedInBrowseHost(
                                     }
 
                                     AmTabDestination.LIBRARY -> {
-                                        LibraryTabHost(
-                                            activeServer = signedInServer,
-                                            pagedAlbums = pagedRecentlyAddedAlbums,
-                                            listState = libraryListState,
-                                            scrollAnchor = libraryRootScrollAnchor,
-                                            serverSessionViewModel = serverSessionViewModel,
-                                            libraryBrowseViewModel = libraryBrowseViewModel,
-                                            uiSettingsViewModel = uiSettingsViewModel,
-                                            downloadsViewModel = downloadsViewModel,
-                                            navState = navState,
-                                            navigator = navigator,
-                                            onOpenAlbumWithZoom = openAlbumWithZoom,
-                                        )
+                                        CompositionLocalProvider(
+                                            LocalLibraryTitleZoomParentRoute provides BrowseRoute.TabRoot,
+                                        ) {
+                                            LibraryTabHost(
+                                                activeServer = signedInServer,
+                                                pagedAlbums = pagedRecentlyAddedAlbums,
+                                                listState = libraryListState,
+                                                scrollAnchor = libraryRootScrollAnchor,
+                                                serverSessionViewModel = serverSessionViewModel,
+                                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                                uiSettingsViewModel = uiSettingsViewModel,
+                                                downloadsViewModel = downloadsViewModel,
+                                                navState = navState,
+                                                navigator = navigator,
+                                                onOpenAlbumWithZoom = openAlbumWithZoom,
+                                            )
+                                        }
                                     }
 
                                     AmTabDestination.SEARCH -> {
@@ -1224,7 +1305,23 @@ internal fun syncBrowseViewModelToRoute(
         is BrowseRoute.PodcastDetail -> {
             libraryBrowseViewModel.ensurePodcastPrepared(route.serverId, route.podcastId)
         }
-        is BrowseRoute.LibrarySub,
+        is BrowseRoute.LibrarySub -> when (val page = route.page) {
+            is LibrarySubPage.GENRE_DETAIL -> {
+                libraryBrowseViewModel.selectGenre(page.genreName)
+            }
+            LibrarySubPage.MUSIC_FOLDERS -> {
+                libraryBrowseViewModel.selectLocalFolderLocation(LocalFolderNavLocation())
+            }
+            is LibrarySubPage.LOCAL_FOLDER -> {
+                libraryBrowseViewModel.selectLocalFolderLocation(
+                    LocalFolderNavLocation(
+                        rootId = page.rootId,
+                        relativePath = page.relativePath,
+                    ),
+                )
+            }
+            else -> Unit
+        }
         is BrowseRoute.DailyRecommendations,
         BrowseRoute.TabRoot,
         -> Unit

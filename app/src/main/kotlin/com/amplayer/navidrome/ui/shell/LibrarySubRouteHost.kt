@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.shell
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -11,6 +12,8 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.LibraryTechFilter
 import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.local.LocalFolderManifestCodec
+import com.amplayer.navidrome.local.LocalFolderStats
 import com.amplayer.navidrome.ui.ActiveTrackIndicator
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import com.amplayer.navidrome.ui.LibraryCountsState
@@ -26,10 +29,15 @@ import com.amplayer.navidrome.ui.library.LibraryGenresScreen
 import com.amplayer.navidrome.ui.library.LibraryMusicFoldersScreen
 import com.amplayer.navidrome.ui.library.LibraryPlaylistsScreen
 import com.amplayer.navidrome.ui.library.LibraryStarredScreen
+import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseNavigator
+import com.amplayer.navidrome.ui.navigation.BrowseRoute
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomActiveDestinationKey
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomParentRoute
+import com.amplayer.navidrome.ui.navigation.libraryTitleZoomKeyForBrowseRoute
 import com.amplayer.navidrome.ui.plugin.LibraryPodcastsScreen
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginCustomLibrarySectionScreen
@@ -67,6 +75,15 @@ internal fun LibrarySubRouteHost(
         null
     }
 
+    val currentRoute = BrowseRoute.LibrarySub(subPage)
+    val activeDestinationZoomKey = remember(currentRoute) {
+        libraryTitleZoomKeyForBrowseRoute(currentRoute)
+    }
+
+    CompositionLocalProvider(
+        LocalLibraryTitleZoomActiveDestinationKey provides activeDestinationZoomKey,
+        LocalLibraryTitleZoomParentRoute provides currentRoute,
+    ) {
     when (subPage) {
         LibrarySubPage.ALL_SONGS -> {
             val pagedSongs = if (activeServer.isPlugin) {
@@ -247,6 +264,25 @@ internal fun LibrarySubRouteHost(
 
             LibraryGenreAlbumsScreen(
                 selectedGenreName = selectedGenre,
+                pagedGenreAlbums = pagedGenreAlbums,
+                onBack = navigator::popRoute,
+                onOpenAlbum = navigator::openAlbum,
+                onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+                onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+                onScrollMinimizedChanged = navState::updateDockMinimized,
+                handleSystemBack = false,
+                scrollStates = scrollStates,
+            )
+        }
+
+        is LibrarySubPage.GENRE_DETAIL -> {
+            LaunchedEffect(subPage.genreName) {
+                libraryBrowseViewModel.selectGenre(subPage.genreName)
+            }
+            val pagedGenreAlbums = libraryBrowseViewModel.pagedGenreAlbums.collectAsLazyPagingItems()
+
+            LibraryGenreAlbumsScreen(
+                selectedGenreName = subPage.genreName,
                 pagedGenreAlbums = pagedGenreAlbums,
                 onBack = navigator::popRoute,
                 onOpenAlbum = navigator::openAlbum,
@@ -538,10 +574,13 @@ internal fun LibrarySubRouteHost(
 
         LibrarySubPage.MUSIC_FOLDERS -> {
             if (activeServer.isLocalFolder) {
+                val routeLocation = remember { LocalFolderNavLocation() }
                 val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
                 val localFolders by serverSessionViewModel.activeLocalFolders.collectAsStateWithLifecycle()
-                val localDirectoryListing by libraryBrowseViewModel.localDirectoryListing.collectAsStateWithLifecycle()
-                val localFolderLocation by libraryBrowseViewModel.localFolderLocation.collectAsStateWithLifecycle()
+                val listingFlow = remember(activeServer.id, routeLocation) {
+                    libraryBrowseViewModel.observeLocalDirectoryListingFor(activeServer.id, routeLocation)
+                }
+                val localDirectoryListing by listingFlow.collectAsStateWithLifecycle()
                 val localDirectorySortMode by libraryBrowseViewModel.localDirectorySortMode.collectAsStateWithLifecycle()
 
                 LibraryMusicFoldersScreen(
@@ -551,17 +590,47 @@ internal fun LibrarySubRouteHost(
                     onBack = handleBack,
                     localFolders = localFolders,
                     localDirectoryListing = localDirectoryListing,
-                    localFolderLocation = localFolderLocation,
+                    localFolderLocation = routeLocation,
                     localDirectorySortMode = localDirectorySortMode,
-                    onSelectLocalFolderLocation = libraryBrowseViewModel::selectLocalFolderLocation,
+                    onSelectLocalFolderLocation = { loc ->
+                        navigateToLocalFolderBreadcrumb(
+                            activeServer = activeServer,
+                            localFolders = localFolders,
+                            location = loc,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            navigator = navigator,
+                        )
+                    },
+                    onEnterLocalFolder = { node ->
+                        navigator.openLocalFolder(
+                            rootId = node.rootId,
+                            relativePath = node.relativePath,
+                            displayTitle = node.name,
+                        )
+                    },
                     onSetLocalDirectorySortMode = libraryBrowseViewModel::setLocalDirectorySortMode,
-                    onLocateCurrentPlayingInLocalFolders = libraryBrowseViewModel::locateCurrentPlayingInLocalFolders,
-                    onPlayLocalDirectory = { recursive -> libraryBrowseViewModel.playLocalDirectory(includeSubdirectories = recursive) },
+                    onLocateCurrentPlayingInLocalFolders = {
+                        libraryBrowseViewModel.locateCurrentPlayingInLocalFolders { loc ->
+                            navigateToLocalFolderBreadcrumb(
+                                activeServer = activeServer,
+                                localFolders = localFolders,
+                                location = loc,
+                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                navigator = navigator,
+                            )
+                        }
+                    },
+                    onPlayLocalDirectory = { recursive ->
+                        libraryBrowseViewModel.playLocalDirectory(
+                            includeSubdirectories = recursive,
+                            location = routeLocation,
+                        )
+                    },
                     onPlayLocalSongsAtIndex = { songs, idx -> libraryBrowseViewModel.playSongs(songs, startIndex = idx) },
                     onOpenLocalSourceManagement = { navState.openServersFrom(AppShellModalOverlay.NONE) },
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
-                    listState = scrollStates.foldersListState,
+                    listState = scrollStates.listStateForLocalFolder(rootId = null, relativePath = ""),
                 )
             } else {
                 val musicFolders by libraryBrowseViewModel.libraryMusicFolders.collectAsStateWithLifecycle()
@@ -574,6 +643,82 @@ internal fun LibrarySubRouteHost(
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
                     listState = scrollStates.foldersListState,
+                )
+            }
+        }
+
+        is LibrarySubPage.LOCAL_FOLDER -> {
+            if (!activeServer.isLocalFolder) {
+                LaunchedEffect(activeServer.id, subPage.rootId, subPage.relativePath) {
+                    navigator.popRoute()
+                }
+            } else {
+                val routeLocation = remember(subPage.rootId, subPage.relativePath) {
+                    LocalFolderNavLocation(
+                        rootId = subPage.rootId,
+                        relativePath = subPage.relativePath,
+                    )
+                }
+                val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+                val localFolders by serverSessionViewModel.activeLocalFolders.collectAsStateWithLifecycle()
+                val listingFlow = remember(activeServer.id, routeLocation) {
+                    libraryBrowseViewModel.observeLocalDirectoryListingFor(activeServer.id, routeLocation)
+                }
+                val localDirectoryListing by listingFlow.collectAsStateWithLifecycle()
+                val localDirectorySortMode by libraryBrowseViewModel.localDirectorySortMode.collectAsStateWithLifecycle()
+
+                LibraryMusicFoldersScreen(
+                    activeServer = activeServer,
+                    currentPlayingSongId = trackIndicator.songId,
+                    isPlaying = trackIndicator.isPlaying,
+                    onBack = navigator::popRoute,
+                    localFolders = localFolders,
+                    localDirectoryListing = localDirectoryListing,
+                    localFolderLocation = routeLocation,
+                    localDirectorySortMode = localDirectorySortMode,
+                    onSelectLocalFolderLocation = { loc ->
+                        navigateToLocalFolderBreadcrumb(
+                            activeServer = activeServer,
+                            localFolders = localFolders,
+                            location = loc,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            navigator = navigator,
+                        )
+                    },
+                    onEnterLocalFolder = { node ->
+                        navigator.openLocalFolder(
+                            rootId = node.rootId,
+                            relativePath = node.relativePath,
+                            displayTitle = node.name,
+                        )
+                    },
+                    onSetLocalDirectorySortMode = libraryBrowseViewModel::setLocalDirectorySortMode,
+                    onLocateCurrentPlayingInLocalFolders = {
+                        libraryBrowseViewModel.locateCurrentPlayingInLocalFolders { loc ->
+                            navigateToLocalFolderBreadcrumb(
+                                activeServer = activeServer,
+                                localFolders = localFolders,
+                                location = loc,
+                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                navigator = navigator,
+                            )
+                        }
+                    },
+                    onPlayLocalDirectory = { recursive ->
+                        libraryBrowseViewModel.playLocalDirectory(
+                            includeSubdirectories = recursive,
+                            location = routeLocation,
+                        )
+                    },
+                    onPlayLocalSongsAtIndex = { songs, idx -> libraryBrowseViewModel.playSongs(songs, startIndex = idx) },
+                    onOpenLocalSourceManagement = { navState.openServersFrom(AppShellModalOverlay.NONE) },
+                    onScrollMinimizedChanged = navState::updateDockMinimized,
+                    handleSystemBack = false,
+                    pageTitle = subPage.displayTitle,
+                    listState = scrollStates.listStateForLocalFolder(
+                        rootId = subPage.rootId,
+                        relativePath = subPage.relativePath,
+                    ),
                 )
             }
         }
@@ -712,4 +857,33 @@ internal fun LibrarySubRouteHost(
             }
         }
     }
+    }
+}
+
+private fun navigateToLocalFolderBreadcrumb(
+    activeServer: ServerConfig,
+    localFolders: List<LocalFolderStats>,
+    location: LocalFolderNavLocation,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    navigator: BrowseNavigator,
+) {
+    val rootId = location.rootId
+    if (rootId == null && location.relativePath.isEmpty()) {
+        libraryBrowseViewModel.selectLocalFolderLocation(LocalFolderNavLocation())
+        navigator.openLibrarySub(LibrarySubPage.MUSIC_FOLDERS)
+        return
+    }
+    if (rootId == null) return
+    val displayTitle = location.relativePath.substringAfterLast('/').ifBlank {
+        localFolders.firstOrNull { it.rootId == rootId || it.uri == rootId }?.displayName
+            ?: LocalFolderManifestCodec.decode(activeServer.primaryUrl)
+                .firstOrNull { it.rootId == rootId || it.uri == rootId }
+                ?.displayName
+            ?: rootId.substringAfterLast('/').ifBlank { rootId }
+    }
+    navigator.openLocalFolder(
+        rootId = rootId,
+        relativePath = location.relativePath,
+        displayTitle = displayTitle,
+    )
 }

@@ -106,7 +106,9 @@ import com.amplayer.navidrome.ui.navigation.AlbumDockBackdropSnapshot
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.DockBackdropTransitionSink
+import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomRegistry
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
 import com.amplayer.navidrome.ui.navigation.rememberAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.rememberAppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
@@ -256,6 +258,7 @@ fun AppleMusicAppShell(
         val amColors = AmTheme.colors
         val toastController = rememberWeiloToastController()
         val celebrationEdgeGlowController = remember { CelebrationEdgeGlowController() }
+        val libraryTitleZoomRegistry = remember { LibraryTitleZoomRegistry() }
         DisposableEffect(shellContext) {
             AppContextMenuLocaleBridge.currentContext = shellContext
             onDispose {
@@ -406,6 +409,7 @@ fun AppleMusicAppShell(
             LocalAmDockBackdropScrollSignal provides dockBackdropScrollSignal,
             LocalLiquidBackdrop provides liquidBackdrop,
             LocalAlbumZoomController provides albumZoomController,
+            LocalLibraryTitleZoomRegistry provides libraryTitleZoomRegistry,
             LocalAlbumBackdropPolarityRegistry provides albumBackdropPolarityRegistry,
             LocalPreviewChromeOccluders provides previewChromeOccluders,
         ) {

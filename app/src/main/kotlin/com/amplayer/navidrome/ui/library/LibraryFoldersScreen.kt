@@ -36,6 +36,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.LocalDirectoryListing
 import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
+import com.amplayer.navidrome.core.model.LocalFolderNodeSummary
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.Song
@@ -72,6 +73,7 @@ internal fun LibraryMusicFoldersScreen(
     localFolderLocation: LocalFolderNavLocation = LocalFolderNavLocation(),
     localDirectorySortMode: LocalDirectorySortOrder = LocalDirectorySortOrder.Default,
     onSelectLocalFolderLocation: (LocalFolderNavLocation) -> Unit = {},
+    onEnterLocalFolder: ((LocalFolderNodeSummary) -> Unit)? = null,
     onSetLocalDirectorySortMode: (LocalDirectorySortOrder) -> Unit = {},
     onLocateCurrentPlayingInLocalFolders: () -> Unit = {},
     onPlayLocalDirectory: (Boolean) -> Unit = {},
@@ -79,6 +81,7 @@ internal fun LibraryMusicFoldersScreen(
     onOpenLocalSourceManagement: () -> Unit = {},
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
+    pageTitle: String? = null,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
@@ -108,7 +111,8 @@ internal fun LibraryMusicFoldersScreen(
         }
     }
 
-    val foldersTitle = stringResource(R.string.bm_library_folders_title)
+    val foldersTitle = pageTitle?.takeIf { it.isNotBlank() }
+        ?: stringResource(R.string.bm_library_folders_title)
     LibrarySubPageScaffold(
         pageTitle = foldersTitle,
         testTag = "library_subpage_music_folders",
@@ -167,12 +171,16 @@ internal fun LibraryMusicFoldersScreen(
                     deferColdLoad = isNavTransitioning,
                     onSelectBreadcrumb = onSelectLocalFolderLocation,
                     onEnterFolder = { node ->
-                        onSelectLocalFolderLocation(
-                            LocalFolderNavLocation(
-                                rootId = node.rootId,
-                                relativePath = node.relativePath,
-                            ),
-                        )
+                        if (onEnterLocalFolder != null) {
+                            onEnterLocalFolder(node)
+                        } else {
+                            onSelectLocalFolderLocation(
+                                LocalFolderNavLocation(
+                                    rootId = node.rootId,
+                                    relativePath = node.relativePath,
+                                ),
+                            )
+                        }
                     },
                     onToggleSortMode = onSetLocalDirectorySortMode,
                     onLocateCurrentPlaying = onLocateCurrentPlayingInLocalFolders,

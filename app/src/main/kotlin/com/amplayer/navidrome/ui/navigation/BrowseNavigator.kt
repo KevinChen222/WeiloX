@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import com.amplayer.navidrome.ui.LibrarySubPage
+import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.syncBrowseViewModelToRoute
 import kotlinx.collections.immutable.ImmutableList
 
@@ -118,7 +119,26 @@ internal class BrowseNavigator(
 
     fun openGenre(genreName: String) {
         libraryBrowseViewModel.selectGenre(genreName)
-        pushRoute(BrowseRoute.LibrarySub(LibrarySubPage.GENRE_ALBUMS))
+        pushRoute(BrowseRoute.LibrarySub(LibrarySubPage.GENRE_DETAIL(genreName)))
+    }
+
+    fun openLocalFolder(
+        rootId: String,
+        relativePath: String,
+        displayTitle: String,
+    ) {
+        libraryBrowseViewModel.selectLocalFolderLocation(
+            LocalFolderNavLocation(rootId = rootId, relativePath = relativePath),
+        )
+        pushRoute(
+            BrowseRoute.LibrarySub(
+                LibrarySubPage.LOCAL_FOLDER(
+                    rootId = rootId,
+                    relativePath = relativePath,
+                    displayTitle = displayTitle,
+                ),
+            ),
+        )
     }
 
     fun openLibrarySub(subPage: LibrarySubPage) {

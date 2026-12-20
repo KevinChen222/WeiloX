@@ -89,6 +89,7 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
 import com.amplayer.navidrome.ui.navigation.RootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.navigation.rememberBrowseScrollAnchor
@@ -126,6 +127,20 @@ sealed interface LibrarySubPage {
     data object ALL_PODCASTS : LibrarySubPage { override val name: String = "ALL_PODCASTS" }
 
     @Immutable
+    data class GENRE_DETAIL(val genreName: String) : LibrarySubPage {
+        override val name: String = "GENRE_DETAIL:$genreName"
+    }
+
+    @Immutable
+    data class LOCAL_FOLDER(
+        val rootId: String,
+        val relativePath: String,
+        val displayTitle: String,
+    ) : LibrarySubPage {
+        override val name: String = "LOCAL_FOLDER:$rootId:$relativePath"
+    }
+
+    @Immutable
     data class CUSTOM_SECTION(val sectionId: String) : LibrarySubPage {
         override val name: String = "CUSTOM_SECTION:$sectionId"
     }
@@ -150,9 +165,35 @@ class LibrarySubPageScrollStates(
     internal val albumsScrollAnchor: BrowseScrollAnchor = BrowseScrollAnchor()
     internal val genreAlbumsScrollAnchor: BrowseScrollAnchor = BrowseScrollAnchor()
     private val customSectionGridStates = LinkedHashMap<String, LazyGridState>()
+    private val localFolderListStates = LinkedHashMap<String, LazyListState>(16, 0.75f, true)
+    private val genreAlbumsGridStates = LinkedHashMap<String, LazyGridState>(16, 0.75f, true)
 
     fun gridStateForCustomSection(sectionId: String): LazyGridState =
         customSectionGridStates.getOrPut(sectionId) { LazyGridState() }
+
+    fun listStateForLocalFolder(rootId: String?, relativePath: String): LazyListState {
+        if (rootId == null && relativePath.isEmpty()) return foldersListState
+        val key = "${rootId.orEmpty()}|$relativePath"
+        localFolderListStates[key]?.let { return it }
+        if (localFolderListStates.size >= MAX_NESTED_SCROLL_STATES) {
+            localFolderListStates.keys.firstOrNull()?.let { localFolderListStates.remove(it) }
+        }
+        return LazyListState().also { localFolderListStates[key] = it }
+    }
+
+    fun gridStateForGenre(genreName: String?): LazyGridState {
+        val trimmed = genreName?.trim().orEmpty()
+        if (trimmed.isEmpty()) return genreAlbumsGridState
+        genreAlbumsGridStates[trimmed]?.let { return it }
+        if (genreAlbumsGridStates.size >= MAX_NESTED_SCROLL_STATES) {
+            genreAlbumsGridStates.keys.firstOrNull()?.let { genreAlbumsGridStates.remove(it) }
+        }
+        return LazyGridState().also { genreAlbumsGridStates[trimmed] = it }
+    }
+
+    private companion object {
+        const val MAX_NESTED_SCROLL_STATES = 16
+    }
 }
 
 @Composable
@@ -379,6 +420,7 @@ fun LibraryRootScreen(
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val albumZoomController = LocalAlbumZoomController.current
     val anchorRegistry = LocalAnchorCardRegistry.current
+    val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
     val isOccludedByAlbumZoom = albumZoomController != null &&
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
@@ -442,7 +484,8 @@ fun LibraryRootScreen(
                             freezeRecording = {
                                 isNavTransitioning &&
                                     anchorRegistry?.activeTopChromeKey != rootTopChromeKey &&
-                                    anchorRegistry?.isActiveFlightClosing != true
+                                    anchorRegistry?.isActiveFlightClosing != true &&
+                                    titleZoomRegistry?.isActiveFlightClosing != true
                             },
                             onDrawOverlay = if (needsTopChromePatch) {
                                 { backdropOriginInRoot ->

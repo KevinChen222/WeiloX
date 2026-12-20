@@ -50,6 +50,14 @@ import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
 import com.amplayer.navidrome.core.model.LocalFolderNodeSummary
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.local.LocalFolderStats
+import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomIconVisual
+import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomKey
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomParentRoute
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
+import com.amplayer.navidrome.ui.navigation.libraryTitleZoomAccessory
+import com.amplayer.navidrome.ui.navigation.libraryTitleZoomIcon
+import com.amplayer.navidrome.ui.navigation.libraryTitleZoomLabel
+import com.amplayer.navidrome.ui.navigation.libraryTitleZoomRow
 
 internal fun LazyListScope.localFolderBrowserItems(
     listing: LocalDirectoryListing,
@@ -237,10 +245,40 @@ internal fun LazyListScope.localFolderBrowserItems(
     ) { index, folder ->
         val colors = AmTheme.colors
         val rowInteractionSource = remember { MutableInteractionSource() }
+        val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
+        val parentRoute = LocalLibraryTitleZoomParentRoute.current
+        val folderZoomKey = LibraryTitleZoomKey.LocalFolder(
+            rootId = folder.rootId,
+            relativePath = folder.relativePath,
+        )
+        val folderSourceId = "local_folder_${folder.rootId}_${folder.relativePath}"
+        val folderIcon = WeiloMochiIcons.folder(selected = false)
+        val baseBodyStyle = AmTheme.typography.body
+        val folderNameStyle = remember(baseBodyStyle) {
+            baseBodyStyle.copy(fontWeight = FontWeight.Medium)
+        }
+        val folderIconVisual = remember(folderIcon, colors.brandPrimary, colors.brandContainer) {
+            LibraryTitleZoomIconVisual(
+                icon = folderIcon,
+                tint = colors.brandPrimary,
+                containerColor = colors.brandContainer,
+                containerCornerDp = 6f,
+                slotSizeDp = 40f,
+                iconSizeDp = 20f,
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 54.dp)
+                .libraryTitleZoomRow(
+                    key = folderZoomKey,
+                    sourceId = folderSourceId,
+                    label = folder.name,
+                    textStyle = folderNameStyle,
+                    textColor = colors.labelPrimary,
+                    iconVisual = folderIconVisual,
+                )
                 .testTag("local_folder_node_${folder.relativePath}")
                 .weiloTrackRowPressFeedback(
                     shape = AmShapes.ArtworkThumb,
@@ -249,7 +287,14 @@ internal fun LazyListScope.localFolderBrowserItems(
                 .clickable(
                     interactionSource = rowInteractionSource,
                     indication = null,
-                    onClick = { onEnterFolder(folder) },
+                    onClick = {
+                        titleZoomRegistry?.selectSourceForNextTransition(
+                            key = folderZoomKey,
+                            parentRoute = parentRoute,
+                            sourceId = folderSourceId,
+                        )
+                        onEnterFolder(folder)
+                    },
                 )
                 .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -258,12 +303,13 @@ internal fun LazyListScope.localFolderBrowserItems(
             Box(
                 modifier = Modifier
                     .size(40.dp)
+                    .libraryTitleZoomIcon(key = folderZoomKey, sourceId = folderSourceId)
                     .clip(AmHardwareShapes.ListThumb)
                     .background(colors.brandContainer, AmHardwareShapes.ListThumb),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
-                    painter = rememberVectorPainter(WeiloMochiIcons.folder(selected = false)),
+                    painter = rememberVectorPainter(folderIcon),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(colors.brandPrimary),
                     modifier = Modifier.size(20.dp),
@@ -272,10 +318,14 @@ internal fun LazyListScope.localFolderBrowserItems(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = folder.name,
-                    style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                    style = folderNameStyle,
                     color = colors.labelPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.libraryTitleZoomLabel(
+                        key = folderZoomKey,
+                        sourceId = folderSourceId,
+                    ),
                 )
                 val subfolderLabel = if (folder.subfolderCount > 0) {
                     androidx.compose.ui.res.stringResource(
@@ -299,13 +349,22 @@ internal fun LazyListScope.localFolderBrowserItems(
                     style = AmTheme.typography.caption1.tabularNumbers,
                     color = colors.labelSecondary,
                     maxLines = 1,
+                    modifier = Modifier.libraryTitleZoomAccessory(
+                        key = folderZoomKey,
+                        sourceId = folderSourceId,
+                    ),
                 )
             }
             Image(
                 painter = rememberVectorPainter(AmIcons.ChevronRight),
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(colors.labelTertiary),
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier
+                    .size(16.dp)
+                    .libraryTitleZoomAccessory(
+                        key = folderZoomKey,
+                        sourceId = folderSourceId,
+                    ),
             )
         }
         if (index < listing.folders.lastIndex || listing.songs.isNotEmpty()) {

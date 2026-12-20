@@ -72,7 +72,10 @@ import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.ui.ServerConfirmation
 import com.amplayer.navidrome.ui.ServerConfirmationHost
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
+import com.amplayer.navidrome.ui.navigation.libraryTitleZoomTargetTitle
 import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvider
 import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
@@ -225,15 +228,25 @@ fun DownloadsScreen(
                 verticalArrangement = Arrangement.spacedBy(DownloadsListItemSpacing),
             ) {
                 item(key = "downloads_large_title") {
+                    val downloadsTitle = stringResource(R.string.downloads_title)
                     Text(
-                        text = stringResource(R.string.downloads_title),
+                        text = downloadsTitle,
                         style = AmTheme.typography.largeTitle,
                         color = colors.labelPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.graphicsLayer {
-                            alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
-                        },
+                        modifier = Modifier
+                            .libraryTitleZoomTargetTitle(
+                                label = downloadsTitle,
+                                textStyle = AmTheme.typography.largeTitle,
+                                textColor = colors.labelPrimary,
+                                isInline = false,
+                                alphaProvider = collapseState.largeTitleAlpha,
+                                explicitKey = if (isEmbeddedTab) null else LibraryTitleZoomKey.Downloads,
+                            )
+                            .graphicsLayer {
+                                alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
+                            },
                     )
                 }
 
@@ -542,6 +555,7 @@ fun DownloadsScreen(
             }
             }
 
+            val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
             SettingsSubPageFloatingHeader(
                 title = stringResource(R.string.downloads_title),
                 onBack = onBack,
@@ -549,7 +563,13 @@ fun DownloadsScreen(
                 topBarBackdrop = topBarBackdrop,
                 showBackButton = !isEmbeddedTab,
                 canSampleBackdrop = { !isNavTransitioning },
-                titleAlphaProvider = { (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f) },
+                titleAlphaProvider = {
+                    if (!isEmbeddedTab && titleZoomRegistry?.shouldHideTargetTitle(LibraryTitleZoomKey.Downloads, isInline = true) == true) {
+                        0f
+                    } else {
+                        (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
+                    }
+                },
             )
         }
     }

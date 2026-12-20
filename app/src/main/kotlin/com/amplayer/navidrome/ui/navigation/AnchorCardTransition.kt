@@ -93,8 +93,11 @@ fun anchorCardKeyForBrowseRoute(route: BrowseRoute): AnchorCardKey? = when (rout
         -> AnchorCardKey.LibraryCategory(page)
 
         is LibrarySubPage.CUSTOM_SECTION -> AnchorCardKey.LibraryCategory(page)
-        // Genre drill-down is opened from a genre row, not from a fixed library category card.
-        LibrarySubPage.GENRE_ALBUMS -> null
+        // Nested genre / local folder drill-downs use LibraryTitleZoom, not AnchorCard.
+        LibrarySubPage.GENRE_ALBUMS,
+        is LibrarySubPage.GENRE_DETAIL,
+        is LibrarySubPage.LOCAL_FOLDER,
+        -> null
     }
     else -> null
 }

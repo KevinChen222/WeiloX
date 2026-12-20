@@ -105,6 +105,61 @@ internal class CatalogSyncAndLocalCoordinator(
     private val _localDirectorySortMode = MutableStateFlow(LocalDirectorySortOrder.Default)
     val localDirectorySortMode: StateFlow<LocalDirectorySortOrder> = _localDirectorySortMode.asStateFlow()
 
+    private data class LocalDirectoryCacheKey(
+        val serverId: ServerId,
+        val rootId: String?,
+        val relativePath: String,
+    )
+
+    private val localDirectoryListingCacheLock = Any()
+    private val localDirectoryListingCache =
+        LinkedHashMap<LocalDirectoryCacheKey, StateFlow<LocalDirectoryListing>>(16, 0.75f, true)
+
+    /**
+     * Returns an isolated, LRU-cached [StateFlow] of directory contents for `(serverId, location)`
+     * so simultaneous parent and child folder routes remain independent during nested transitions
+     * and back navigation renders cached rows on frame 0 without flashing empty.
+     */
+    fun observeLocalDirectoryListingFor(
+        serverId: ServerId,
+        location: LocalFolderNavLocation,
+    ): StateFlow<LocalDirectoryListing> {
+        val key = LocalDirectoryCacheKey(
+            serverId = serverId,
+            rootId = location.rootId,
+            relativePath = location.relativePath,
+        )
+        synchronized(localDirectoryListingCacheLock) {
+            localDirectoryListingCache[key]?.let { return it }
+            if (localDirectoryListingCache.size >= MAX_LOCAL_DIRECTORY_CACHE_ENTRIES) {
+                localDirectoryListingCache.keys.firstOrNull()?.let { localDirectoryListingCache.remove(it) }
+            }
+            val flow = combine(
+                libraryRepository.observeLocalDirectoryListing(
+                    serverId = serverId,
+                    rootId = location.rootId,
+                    relativePath = location.relativePath,
+                ),
+                _localDirectorySortMode,
+            ) { listing, sortMode ->
+                listing.copy(
+                    songs = LocalFolderBrowserLogic.sortSongs(listing.songs, sortMode),
+                )
+            }.flowOn(Dispatchers.Default).stateIn(
+                scope = scope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = LocalDirectoryListing(
+                    rootId = location.rootId,
+                    currentPath = location.relativePath,
+                    folders = persistentListOf(),
+                    songs = persistentListOf(),
+                ),
+            )
+            localDirectoryListingCache[key] = flow
+            return flow
+        }
+    }
+
     val localDirectoryListing: StateFlow<LocalDirectoryListing> = combine(
         activeServer.map { server -> server?.takeIf { it.isLocalFolder }?.id }.distinctUntilChanged(),
         _localFolderLocation,
@@ -468,29 +523,49 @@ internal class CatalogSyncAndLocalCoordinator(
         _localTechFilter.value = filter
     }
 
-    fun locateCurrentPlayingInLocalFolders() {
+    fun locateCurrentPlayingInLocalFolders(
+        onLocated: ((LocalFolderNavLocation) -> Unit)? = null,
+    ) {
         val server = activeServer.value?.takeIf { it.isLocalFolder } ?: return
         val currentSong = playbackState.value.currentSong?.takeIf { it.serverId == server.id } ?: return
         val epoch = sessionCoordinator.currentEpoch()
         scope.launch {
             val found = libraryRepository.findSongDirectoryLocation(server.id, currentSong.id) ?: return@launch
             if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
-            _localFolderLocation.value = LocalFolderNavLocation(
+            val location = LocalFolderNavLocation(
                 rootId = found.first,
                 relativePath = found.second,
             )
+            _localFolderLocation.value = location
+            onLocated?.invoke(location)
         }
     }
 
     fun playLocalDirectory(
         includeSubdirectories: Boolean,
         shuffle: Boolean = false,
+        location: LocalFolderNavLocation? = null,
     ) {
         val server = activeServer.value?.takeIf { it.isLocalFolder } ?: return
-        val loc = _localFolderLocation.value
+        val loc = location ?: _localFolderLocation.value
         val sortMode = _localDirectorySortMode.value
         if (!includeSubdirectories) {
-            val songs = localDirectoryListing.value.songs
+            val cachedSongs = synchronized(localDirectoryListingCacheLock) {
+                localDirectoryListingCache[
+                    LocalDirectoryCacheKey(
+                        serverId = server.id,
+                        rootId = loc.rootId,
+                        relativePath = loc.relativePath,
+                    ),
+                ]?.value?.songs
+            }
+            val songs = if (location != null) {
+                cachedSongs.orEmpty().ifEmpty {
+                    if (_localFolderLocation.value == loc) localDirectoryListing.value.songs else emptyList()
+                }
+            } else {
+                localDirectoryListing.value.songs.ifEmpty { cachedSongs.orEmpty() }
+            }
             if (songs.isNotEmpty()) {
                 quickPlayCoordinator.playSongs(
                     songs = songs,
@@ -588,5 +663,12 @@ internal class CatalogSyncAndLocalCoordinator(
         _localScanStatus.value = null
         _localFolderLocation.value = LocalFolderNavLocation()
         _localTechFilter.value = LibraryTechFilter()
+        synchronized(localDirectoryListingCacheLock) {
+            localDirectoryListingCache.clear()
+        }
+    }
+
+    private companion object {
+        const val MAX_LOCAL_DIRECTORY_CACHE_ENTRIES = 8
     }
 }

@@ -75,6 +75,8 @@ import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropSc
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
+import com.amplayer.navidrome.core.liquidglass.physics.rememberReducedMotion
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardBottomBlurBackdrop
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardEditorialOverlay
 import kotlin.math.roundToInt
@@ -98,6 +100,8 @@ internal enum class NavTransitionMode {
     POP,
     ANCHOR_EXPAND,
     ANCHOR_COLLAPSE,
+    LIBRARY_TITLE_EXPAND,
+    LIBRARY_TITLE_COLLAPSE,
 }
 
 private data class NavRenderLayer<T>(
@@ -107,7 +111,7 @@ private data class NavRenderLayer<T>(
 )
 
 private class ClosingAnchorRecordState {
-    var hasRecorded: Boolean = false
+    var hasRecorded: Boolean by mutableStateOf(false)
     var recordedSize: IntSize = IntSize.Zero
 }
 
@@ -170,6 +174,14 @@ internal class IosNavTransitionState<T>(
     var activeAnchorRect: AnchorCardHostRect? by mutableStateOf(null)
         private set
 
+    /** Source-row geometry captured for the in-flight LIBRARY_TITLE_EXPAND / COLLAPSE flight. */
+    var activeTitleZoomSource: LibraryTitleZoomSourceHostGeometry? by mutableStateOf(null)
+        private set
+
+    /** Destination title geometry captured on close for LIBRARY_TITLE_COLLAPSE (or reversal). */
+    var activeTitleZoomTarget: LibraryTitleZoomTargetHostGeometry? by mutableStateOf(null)
+        private set
+
     var transitionVersion: Int by mutableIntStateOf(0)
         private set
 
@@ -203,6 +215,8 @@ internal class IosNavTransitionState<T>(
         outgoingOverrideKey: Any? = null,
         suppressOutgoing: Boolean = false,
         anchorRect: AnchorCardHostRect? = null,
+        titleZoomSource: LibraryTitleZoomSourceHostGeometry? = null,
+        titleZoomTarget: LibraryTitleZoomTargetHostGeometry? = null,
     ): Boolean {
         if (nextKey == activeKey) {
             activeState = nextState
@@ -215,16 +229,24 @@ internal class IosNavTransitionState<T>(
             !isRootSwitch
 
         val isPotentialReversal = !useOverride && outgoingState != null && outgoingKey == nextKey
+        val hasTitleZoom = titleZoomSource != null ||
+            (isPotentialReversal && activeTitleZoomSource != null)
         // A mid-flight reversal may resolve no fresh rect (the card left the viewport); in that
         // case the conserved rect from the interrupted leg still selects the anchor mode so the
         // page collapses back into the exact same card instead of snapping to a horizontal Pop.
-        val hasAnchor = anchorRect != null || (isPotentialReversal && activeAnchorRect != null)
+        val hasAnchor = !hasTitleZoom &&
+            (anchorRect != null || (isPotentialReversal && activeAnchorRect != null))
         val nextMode = when {
             isRootSwitch -> NavTransitionMode.ROOT_FADE
             suppressOutgoing -> if (isForward) {
                 NavTransitionMode.PUSH
             } else {
                 NavTransitionMode.POP
+            }
+            hasTitleZoom -> if (isForward) {
+                NavTransitionMode.LIBRARY_TITLE_EXPAND
+            } else {
+                NavTransitionMode.LIBRARY_TITLE_COLLAPSE
             }
             hasAnchor -> if (isForward) {
                 NavTransitionMode.ANCHOR_EXPAND
@@ -242,11 +264,15 @@ internal class IosNavTransitionState<T>(
                 (mode == NavTransitionMode.POP && nextMode == NavTransitionMode.PUSH) ||
                 (mode == NavTransitionMode.ANCHOR_EXPAND && nextMode == NavTransitionMode.ANCHOR_COLLAPSE) ||
                 (mode == NavTransitionMode.ANCHOR_COLLAPSE && nextMode == NavTransitionMode.ANCHOR_EXPAND) ||
+                (mode == NavTransitionMode.LIBRARY_TITLE_EXPAND && nextMode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE) ||
+                (mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE && nextMode == NavTransitionMode.LIBRARY_TITLE_EXPAND) ||
                 (mode == NavTransitionMode.ROOT_FADE && nextMode == NavTransitionMode.ROOT_FADE))
 
         val prevActiveState = activeState
         val prevActiveKey = activeKey
         val prevAnchorRect = activeAnchorRect
+        val prevTitleZoomSource = activeTitleZoomSource
+        val prevTitleZoomTarget = activeTitleZoomTarget
 
         outgoingState = if (useOverride) outgoingOverrideState else prevActiveState
         outgoingKey = if (useOverride) outgoingOverrideKey else prevActiveKey
@@ -254,11 +280,21 @@ internal class IosNavTransitionState<T>(
         activeKey = nextKey
         mode = nextMode
         activeAnchorRect = when {
-            isRootSwitch -> null
+            isRootSwitch || hasTitleZoom -> null
             // Mid-flight reversal keeps the exact anchor rect captured by the interrupted leg so
             // the card collapses back into the very same source card with zero jump.
             isExactReversal -> anchorRect ?: prevAnchorRect
             else -> anchorRect
+        }
+        activeTitleZoomSource = when {
+            isRootSwitch || !hasTitleZoom -> null
+            isExactReversal -> titleZoomSource ?: prevTitleZoomSource
+            else -> titleZoomSource
+        }
+        activeTitleZoomTarget = when {
+            isRootSwitch || !hasTitleZoom -> null
+            isExactReversal -> titleZoomTarget ?: prevTitleZoomTarget
+            else -> titleZoomTarget
         }
         pendingStartProgress = if (isExactReversal) {
             (1f - currentProgress).coerceIn(0f, 1f)
@@ -283,20 +319,28 @@ internal class IosNavTransitionState<T>(
             outgoingKey = null
             suppressOutgoingVersion = -1
             activeAnchorRect = null
+            activeTitleZoomSource = null
+            activeTitleZoomTarget = null
         }
     }
 
     fun activeLayerZIndex(): Float = when {
         outgoingState == null -> 0f
-        mode == NavTransitionMode.ANCHOR_COLLAPSE || mode == NavTransitionMode.POP -> 0f
+        mode == NavTransitionMode.ANCHOR_COLLAPSE ||
+            mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE ||
+            mode == NavTransitionMode.POP -> 0f
         else -> 1f
     }
 
     fun outgoingLayerZIndex(): Float = when (mode) {
-        NavTransitionMode.POP, NavTransitionMode.ANCHOR_COLLAPSE -> 1f
+        NavTransitionMode.POP,
+        NavTransitionMode.ANCHOR_COLLAPSE,
+        NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+        -> 1f
         NavTransitionMode.PUSH,
         NavTransitionMode.ROOT_FADE,
         NavTransitionMode.ANCHOR_EXPAND,
+        NavTransitionMode.LIBRARY_TITLE_EXPAND,
         -> 0f
     }
 }
@@ -316,7 +360,9 @@ internal fun shouldDeferFirstFrameForPush(mode: NavTransitionMode, startProgress
         mode == NavTransitionMode.PUSH ||
             mode == NavTransitionMode.POP ||
             mode == NavTransitionMode.ANCHOR_EXPAND ||
-            mode == NavTransitionMode.ANCHOR_COLLAPSE
+            mode == NavTransitionMode.ANCHOR_COLLAPSE ||
+            mode == NavTransitionMode.LIBRARY_TITLE_EXPAND ||
+            mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE
         ) &&
         startProgress.isFinite() &&
         startProgress <= 0.001f
@@ -390,17 +436,22 @@ fun <T> IosParallaxNavHost(
     containerColor: Color = AmTheme.colors.bgCanvas,
     onProgressProviderReady: (((() -> Float)?) -> Unit)? = null,
     onSuppressedTransitionEnded: (() -> Unit)? = null,
+    resolveTitleZoom: ((outgoing: T, incoming: T, isForward: Boolean) -> Pair<LibraryTitleZoomSourceHostGeometry, LibraryTitleZoomTargetHostGeometry?>?)? = null,
     resolveAnchorRect: ((outgoing: T, incoming: T, isForward: Boolean) -> AnchorCardHostRect?)? = null,
     predictiveBackState: AnchorPredictiveBackState<T>? = null,
     content: @Composable (T) -> Unit,
 ) {
     val motionConfig = LocalAmMotionConfig.current
-    val reduceMotion = mochiReduceMotion()
+    val reduceMotion = mochiReduceMotion() || rememberReducedMotion()
     val slowMotionFactor = motionConfig.slowMotionFactor
+    val jellyTimeScale = LocalJellyTimeScale.current
     val density = LocalDensity.current
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val anchorRegistry = LocalAnchorCardRegistry.current
+    val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
     val albumZoomController = LocalAlbumZoomController.current
+    val amLargeTitleStyle = AmTheme.typography.largeTitle
+    val amLabelPrimaryColor = AmTheme.colors.labelPrimary
     var hostOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var hostSizePx by remember { mutableStateOf(Size.Zero) }
     val resolvedKey = contentKey(targetState)
@@ -443,11 +494,18 @@ fun <T> IosParallaxNavHost(
             }
         }
     }
-    // 0f = source card, 1f = fully expanded page (collapsed page during ANCHOR_COLLAPSE).
+    // 0f = source row/card, 1f = fully expanded page (collapsed page during COLLAPSE).
     val readExpandFraction: () -> Float = remember(navState, readProgress) {
         {
             val p = readProgress().coerceIn(0f, 1f)
-            if (navState.mode == NavTransitionMode.ANCHOR_EXPAND) p else (1f - p)
+            if (
+                navState.mode == NavTransitionMode.ANCHOR_EXPAND ||
+                navState.mode == NavTransitionMode.LIBRARY_TITLE_EXPAND
+            ) {
+                p
+            } else {
+                1f - p
+            }
         }
     }
 
@@ -462,11 +520,15 @@ fun <T> IosParallaxNavHost(
             }
         }
         val overrideKey = outgoingOverrideState?.let(contentKey)
-        val anchorRect = if (
-            resolvedKey != navState.activeKey &&
+        val canResolveShared = resolvedKey != navState.activeKey &&
             !isRootSwitch &&
             !suppressOutgoingForOverride
-        ) {
+        val titleZoomPair = if (canResolveShared) {
+            resolveTitleZoom?.invoke(navState.activeState, targetState, isForward)
+        } else {
+            null
+        }
+        val anchorRect = if (canResolveShared && titleZoomPair == null) {
             resolveAnchorRect?.invoke(navState.activeState, targetState, isForward)
         } else {
             null
@@ -481,17 +543,52 @@ fun <T> IosParallaxNavHost(
             outgoingOverrideKey = overrideKey,
             suppressOutgoing = suppressOutgoingForOverride,
             anchorRect = anchorRect,
+            titleZoomSource = titleZoomPair?.first,
+            titleZoomTarget = titleZoomPair?.second,
         )
         if (started) {
             closingAnchorRecordState.hasRecorded = false
             closingAnchorRecordState.recordedSize = IntSize.Zero
+            val resolvedTitleSource = navState.activeTitleZoomSource
             val resolvedAnchor = navState.activeAnchorRect
             val flightKey = resolvedAnchor?.anchorKey
-            if (!reduceMotion &&
+            if (
+                !reduceMotion &&
+                (navState.mode == NavTransitionMode.LIBRARY_TITLE_EXPAND ||
+                    navState.mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE) &&
+                resolvedTitleSource != null
+            ) {
+                activeCommitStart = null
+                predictiveBackState?.clearPendingCommitStart()
+                anchorRegistry?.clearFlight(clearRetained = isRootSwitch)
+                val candidateKey = resolvedTitleSource.payload.topChromeKey
+                if (candidateKey != null) {
+                    val liveChrome = albumZoomController?.resolveSourceTopChrome(candidateKey)
+                    val liveBottom = if (
+                        liveChrome != null &&
+                        liveChrome.hasRecorded &&
+                        liveChrome.recordedSize.height > 0
+                    ) {
+                        liveChrome.originInRoot.y + liveChrome.recordedSize.height
+                    } else {
+                        0f
+                    }
+                    if (liveBottom > 0f) {
+                        titleZoomRegistry?.updateTopChromeBottom(candidateKey, liveBottom)
+                    }
+                }
+                titleZoomRegistry?.beginFlight(
+                    source = resolvedTitleSource,
+                    target = navState.activeTitleZoomTarget,
+                    isClosing = navState.mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+                    readExpandFraction = readExpandFraction,
+                )
+            } else if (!reduceMotion &&
                 (navState.mode == NavTransitionMode.ANCHOR_EXPAND ||
                     navState.mode == NavTransitionMode.ANCHOR_COLLAPSE) &&
                 flightKey != null
             ) {
+                titleZoomRegistry?.clearFlight(clearAllRetained = isRootSwitch)
                 val candidateKey = resolvedAnchor.topChromeKey
                 if (candidateKey != null) {
                     val liveChrome = albumZoomController?.resolveSourceTopChrome(candidateKey)
@@ -537,6 +634,7 @@ fun <T> IosParallaxNavHost(
                 activeCommitStart = null
                 predictiveBackState?.clearPendingCommitStart()
                 anchorRegistry?.clearFlight(clearRetained = isRootSwitch)
+                titleZoomRegistry?.clearFlight(clearAllRetained = isRootSwitch)
             }
         }
     }
@@ -606,12 +704,23 @@ fun <T> IosParallaxNavHost(
                         visibilityThreshold = AnchorCardTransitionSpec.VISIBILITY_THRESHOLD,
                     )
                 }
+                NavTransitionMode.LIBRARY_TITLE_EXPAND -> if (reduceMotion) {
+                    LibraryTitleZoomMath.reduceMotionTween(isClosing = false, timeScale = jellyTimeScale)
+                } else {
+                    LibraryTitleZoomMath.openSpringSpec(timeScale = jellyTimeScale)
+                }
+                NavTransitionMode.LIBRARY_TITLE_COLLAPSE -> if (reduceMotion) {
+                    LibraryTitleZoomMath.reduceMotionTween(isClosing = true, timeScale = jellyTimeScale)
+                } else {
+                    LibraryTitleZoomMath.closeSpringSpec(timeScale = jellyTimeScale)
+                }
             }
             progress.animateTo(targetValue = 1f, animationSpec = spec)
         }
         navState.onTransitionFinished(currentVersion)
         if (!navState.isTransitioning) {
             anchorRegistry?.clearFlight()
+            titleZoomRegistry?.clearFlight()
             activeCommitStart = null
         }
         if (wasSuppressingThisVersion) {
@@ -653,7 +762,66 @@ fun <T> IosParallaxNavHost(
     val mode = navState.mode
     val isAnchorMode = mode == NavTransitionMode.ANCHOR_EXPAND ||
         mode == NavTransitionMode.ANCHOR_COLLAPSE
+    val isTitleZoomMode = mode == NavTransitionMode.LIBRARY_TITLE_EXPAND ||
+        mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE
     val activeAnchor = navState.activeAnchorRect
+    val activeTitleSource = navState.activeTitleZoomSource
+    val fallbackTitleTarget = remember(
+        activeTitleSource,
+        navState.activeTitleZoomTarget,
+        statusBarTopPx,
+        hostSizePx,
+        density,
+        amLargeTitleStyle,
+        amLabelPrimaryColor,
+    ) {
+        navState.activeTitleZoomTarget ?: activeTitleSource?.let { src ->
+            val widthPx = hostSizePx.width.takeIf { it > 1f } ?: with(density) { 412.dp.toPx() }
+            LibraryTitleZoomTargetHostGeometry(
+                key = src.payload.key,
+                label = src.payload.label,
+                titleRectInHost = LibraryTitleZoomMath.predictDefaultTargetTitleRect(
+                    statusBarTopPx = statusBarTopPx,
+                    hostWidthPx = widthPx,
+                    densityPxPerDp = density.density,
+                    fontScale = density.fontScale,
+                ),
+                textStyle = amLargeTitleStyle,
+                textColor = amLabelPrimaryColor,
+                isInlineTopBarTitle = false,
+            )
+        }
+    }
+    val effectiveHostHeightPx = hostSizePx.height.takeIf { it > 1f } ?: with(density) { 900.dp.toPx() }
+    fun liveTitleSourceFor(src: LibraryTitleZoomSourceHostGeometry): LibraryTitleZoomSourceHostGeometry =
+        titleZoomRegistry?.resolveLiveSourceGeometry(src) ?: src
+    fun liveTitleTargetFor(fallback: LibraryTitleZoomTargetHostGeometry): LibraryTitleZoomTargetHostGeometry =
+        titleZoomRegistry?.resolveLiveTargetGeometry(fallback) ?: fallback
+    fun computeActiveTitleFrame(
+        src: LibraryTitleZoomSourceHostGeometry,
+        fallbackTgt: LibraryTitleZoomTargetHostGeometry,
+        isClosing: Boolean,
+        dissolve: Float = 1f,
+    ): LibraryTitleZoomFrame {
+        val currentSource = liveTitleSourceFor(src)
+        val currentTarget = liveTitleTargetFor(fallbackTgt)
+        return LibraryTitleZoomMath.computeFrame(
+            expandFraction = readExpandFraction(),
+            isClosing = isClosing,
+            dissolveAlpha = dissolve,
+            reduceMotion = reduceMotion,
+            sourceTitleRect = currentSource.titleRectInHost,
+            sourceIconRect = currentSource.iconRectInHost,
+            targetTitleRect = currentTarget.titleRectInHost,
+            sourceFontSizeSp = currentSource.payload.textStyle.resolvedFontSizeSp(19f),
+            targetFontSizeSp = currentTarget.textStyle.resolvedFontSizeSp(
+                if (currentTarget.isInlineTopBarTitle) 17f else 34f,
+            ),
+            hostHeightPx = effectiveHostHeightPx,
+            topChromeBottomInHostPx = currentSource.topChromeBottomInHostPx,
+            isSameLabel = currentSource.payload.label == currentTarget.label,
+        )
+    }
     val closingCommitStart = activeCommitStart?.takeIf {
         mode == NavTransitionMode.ANCHOR_COLLAPSE
     }
@@ -796,10 +964,67 @@ fun <T> IosParallaxNavHost(
         mode == NavTransitionMode.ANCHOR_COLLAPSE &&
         !reduceMotion &&
         activeAnchor != null
+    val isInterruptibleTitleZoomCollapse = isTransitioning &&
+        mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE &&
+        !reduceMotion &&
+        activeTitleSource != null
+    val isInterruptibleCollapse = isInterruptibleAnchorCollapse || isInterruptibleTitleZoomCollapse
 
-    LaunchedEffect(currentVersion, isInterruptibleAnchorCollapse, activeAnchor, anchorRegistry) {
+    LaunchedEffect(
+        currentVersion,
+        isInterruptibleAnchorCollapse,
+        isInterruptibleTitleZoomCollapse,
+        activeAnchor,
+        activeTitleSource,
+        anchorRegistry,
+        titleZoomRegistry,
+    ) {
         collapseDissolveAlpha.snapTo(1f)
         collapseDissolveVersion = currentVersion
+        if (isInterruptibleTitleZoomCollapse && activeTitleSource != null && titleZoomRegistry != null) {
+            withFrameNanos { }
+            withFrameNanos { }
+            if (!titleZoomRegistry.isActiveSourceAttached && titleZoomRegistry.isActiveFlightClosing) {
+                titleZoomRegistry.triggerOffscreenDissolveIfNeeded()
+            }
+            snapshotFlow {
+                Triple(
+                    titleZoomRegistry.isOffscreenDissolving ||
+                        titleZoomRegistry.isLiveTargetOffscreen(activeTitleSource),
+                    titleZoomRegistry.shouldFinishCollapseImmediately,
+                    currentVersion,
+                )
+            }
+                .distinctUntilChanged()
+                .collect { (offscreen, finishNow, _) ->
+                    if (finishNow) {
+                        collapseDissolveAlpha.snapTo(0f)
+                        navState.onTransitionFinished(currentVersion)
+                        if (!navState.isTransitioning) {
+                            titleZoomRegistry.clearFlight()
+                        }
+                        return@collect
+                    }
+                    if (offscreen) {
+                        titleZoomRegistry.triggerOffscreenDissolveIfNeeded()
+                        if (collapseDissolveAlpha.value > 0.001f) {
+                            val durationMs = LibraryTitleZoomMath.offscreenDissolveDurationMs(jellyTimeScale)
+                            collapseDissolveAlpha.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = durationMs,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                            )
+                        }
+                        navState.onTransitionFinished(currentVersion)
+                        if (!navState.isTransitioning) {
+                            titleZoomRegistry.clearFlight()
+                        }
+                    }
+                }
+            return@LaunchedEffect
+        }
         if (!isInterruptibleAnchorCollapse || activeAnchor == null || anchorRegistry == null) {
             return@LaunchedEffect
         }
@@ -856,12 +1081,19 @@ fun <T> IosParallaxNavHost(
 
     fun liveAnchorFor(anchor: AnchorCardHostRect): AnchorCardHostRect =
         anchorRegistry?.resolveLiveHostRect(anchor) ?: anchor
-    DisposableEffect(anchorRegistry) {
-        onDispose { anchorRegistry?.clearFlight() }
+    DisposableEffect(anchorRegistry, titleZoomRegistry) {
+        onDispose {
+            anchorRegistry?.clearFlight()
+            titleZoomRegistry?.clearFlight()
+        }
     }
     val anchorFallbackMode = when (mode) {
-        NavTransitionMode.ANCHOR_COLLAPSE -> NavTransitionMode.POP
-        NavTransitionMode.ANCHOR_EXPAND -> NavTransitionMode.PUSH
+        NavTransitionMode.ANCHOR_COLLAPSE,
+        NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+        -> NavTransitionMode.POP
+        NavTransitionMode.ANCHOR_EXPAND,
+        NavTransitionMode.LIBRARY_TITLE_EXPAND,
+        -> NavTransitionMode.PUSH
         else -> mode
     }
 
@@ -923,6 +1155,12 @@ fun <T> IosParallaxNavHost(
                                     x = pos.x + widthPx * 0.5f,
                                     y = pos.y + heightPx * 0.5f,
                                 )
+                                titleZoomRegistry?.hostOriginInRoot = pos
+                                titleZoomRegistry?.hostViewportSize = hostSizePx
+                                titleZoomRegistry?.underlayPivotInRoot = Offset(
+                                    x = pos.x + widthPx * 0.5f,
+                                    y = pos.y + heightPx * 0.5f,
+                                )
                             }
                         }
                     }
@@ -932,7 +1170,7 @@ fun <T> IosParallaxNavHost(
             // mid-flight Push <-> Pop reversals and when the exiting layer finishes and disposes.
             layers.forEach { layer ->
                 key(layer.key) {
-                    val isParkedClosingAnchor = isInterruptibleAnchorCollapse && !layer.isActive
+                    val isParkedClosingAnchor = isInterruptibleCollapse && !layer.isActive
                     val layerZ = if (isPredictivePreview) {
                         if (layer.isActive) 1f else 0f
                     } else if (isParkedClosingAnchor) {
@@ -951,9 +1189,11 @@ fun <T> IosParallaxNavHost(
                         isTransitioning && when (mode) {
                             NavTransitionMode.PUSH,
                             NavTransitionMode.ANCHOR_EXPAND,
+                            NavTransitionMode.LIBRARY_TITLE_EXPAND,
                             -> layer.isActive
                             NavTransitionMode.POP,
                             NavTransitionMode.ANCHOR_COLLAPSE,
+                            NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
                             -> !layer.isActive
                             NavTransitionMode.ROOT_FADE -> false
                         }
@@ -964,9 +1204,11 @@ fun <T> IosParallaxNavHost(
                         isTransitioning && when (mode) {
                             NavTransitionMode.PUSH,
                             NavTransitionMode.ANCHOR_EXPAND,
+                            NavTransitionMode.LIBRARY_TITLE_EXPAND,
                             -> !layer.isActive
                             NavTransitionMode.POP,
                             NavTransitionMode.ANCHOR_COLLAPSE,
+                            NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
                             -> layer.isActive
                             NavTransitionMode.ROOT_FADE -> false
                         }
@@ -1061,7 +1303,7 @@ fun <T> IosParallaxNavHost(
                         }
 
                         // Reduced motion: no clipping, no scale, no slide — a clean cross-fade.
-                        isAnchorMode && reduceMotion -> Modifier.graphicsLayer {
+                        (isAnchorMode || isTitleZoomMode) && reduceMotion -> Modifier.graphicsLayer {
                             translationX = 0f
                             scaleX = 1f
                             scaleY = 1f
@@ -1098,6 +1340,70 @@ fun <T> IosParallaxNavHost(
                                     closingAnchorRecordState.recordedSize = currentSize
                                 }
                             }
+                        }
+
+                        // Title-zoom expanding page: full-bleed canvas smoothly fades in behind the
+                        // cohesively scaled & shifted destination content while the flying title
+                        // zooms across the top.
+                        isTitleZoomMode &&
+                            isTopMovingSheet &&
+                            activeTitleSource != null &&
+                            fallbackTitleTarget != null -> {
+                            val src = activeTitleSource
+                            val tgt = fallbackTitleTarget
+                            Modifier.drawBehind {
+                                val frame = computeActiveTitleFrame(
+                                    src = src,
+                                    fallbackTgt = tgt,
+                                    isClosing = mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+                                )
+                                if (frame.destinationCanvasAlpha > 0.001f) {
+                                    drawRect(containerColor.copy(alpha = frame.destinationCanvasAlpha))
+                                }
+                            }
+                        }
+
+                        // Title-zoom parent list underneath: keeps every sibling row and horizontal
+                        // hairline divider 100% intact on Frame 0 and recedes/blurs smoothly.
+                        isTitleZoomMode &&
+                            isUnderlyingSheet &&
+                            activeTitleSource != null &&
+                            fallbackTitleTarget != null -> {
+                            val src = activeTitleSource
+                            val tgt = fallbackTitleTarget
+                            Modifier
+                                .background(containerColor)
+                                .graphicsLayer {
+                                    val dissolve = if (isInterruptibleTitleZoomCollapse) {
+                                        readDissolveAlpha()
+                                    } else {
+                                        1f
+                                    }
+                                    val frame = computeActiveTitleFrame(
+                                        src = src,
+                                        fallbackTgt = tgt,
+                                        isClosing = mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+                                        dissolve = dissolve,
+                                    )
+                                    val scale = frame.parentUnderlayScale
+                                    titleZoomRegistry?.currentUnderlayScale = scale
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationX = 0f
+                                }
+                                .mochiBlur(continuous = true, overflow = 16.dp, minDownsample = 4) {
+                                    val dissolve = if (isInterruptibleTitleZoomCollapse) {
+                                        readDissolveAlpha()
+                                    } else {
+                                        1f
+                                    }
+                                    computeActiveTitleFrame(
+                                        src = src,
+                                        fallbackTgt = tgt,
+                                        isClosing = mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+                                        dissolve = dissolve,
+                                    ).parentUnderlayBlurDp.dp
+                                }
                         }
 
                         // Expanded page itself: hardware rounded-rect clip growing from the source
@@ -1269,6 +1575,8 @@ fun <T> IosParallaxNavHost(
 
                                     NavTransitionMode.ANCHOR_EXPAND,
                                     NavTransitionMode.ANCHOR_COLLAPSE,
+                                    NavTransitionMode.LIBRARY_TITLE_EXPAND,
+                                    NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
                                     -> {
                                         translationX = 0f
                                         scaleX = 1f
@@ -1292,16 +1600,48 @@ fun <T> IosParallaxNavHost(
                             isTopMovingSheet &&
                             !isParkedClosingAnchor &&
                             activeAnchor != null
+                        val isTitleZoomTopSheet = isTitleZoomMode &&
+                            !reduceMotion &&
+                            isTopMovingSheet &&
+                            !isParkedClosingAnchor &&
+                            activeTitleSource != null &&
+                            fallbackTitleTarget != null
                         val isPredictiveTopSheet = isPredictivePreview &&
                             layer.isActive &&
                             predictiveState != null
+                        val layerCoordRootRef = remember(layer.key) {
+                            LibraryTitleZoomCoordinateRootRef()
+                        }
                         // Single unconditional composition slot so destination screens never
                         // dispose/remount across anchor settle, collapse start, or predictive back.
+                        CompositionLocalProvider(
+                            LocalLibraryTitleZoomCoordinateRoot provides layerCoordRootRef,
+                        ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
                                     when {
+                                        isTitleZoomTopSheet &&
+                                            activeTitleSource != null &&
+                                            fallbackTitleTarget != null -> {
+                                            val frame = computeActiveTitleFrame(
+                                                src = activeTitleSource,
+                                                fallbackTgt = fallbackTitleTarget,
+                                                isClosing =
+                                                    mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+                                            )
+                                            transformOrigin = TransformOrigin(
+                                                0.5f,
+                                                frame.destinationPivotYFraction,
+                                            )
+                                            translationX = 0f
+                                            translationY = frame.destinationContentTranslationY
+                                            scaleX = frame.destinationContentScale
+                                            scaleY = frame.destinationContentScale
+                                            alpha = frame.destinationContentAlpha
+                                        }
+
                                         isAnchorTopSheet && activeAnchor != null -> {
                                             val anchor = liveAnchorFor(activeAnchor)
                                             val expand = readExpandFraction()
@@ -1379,9 +1719,11 @@ fun <T> IosParallaxNavHost(
                                             alpha = 1f
                                         }
                                     }
-                                },
+                                }
+                                .libraryTitleZoomCoordinateRoot(layerCoordRootRef),
                         ) {
                             content(layer.state)
+                        }
                         }
 
                         if (isAnchorTopSheet && activeAnchor != null) {
@@ -1565,6 +1907,7 @@ fun <T> IosParallaxNavHost(
                                                     0f
                                                 }
                                             }
+                                            isTitleZoomMode -> 0f
                                             isAnchorMode -> {
                                                 val dissolve = if (isInterruptibleAnchorCollapse) {
                                                     readDissolveAlpha()
@@ -1616,7 +1959,7 @@ fun <T> IosParallaxNavHost(
             // sits strictly between Layer 0 (0f) and the parked closing route (-1f) so stray
             // touches never reach the exiting detail screen and unmounting this barrier on
             // collapse settle never cancels active Layer-0 scroll gestures.
-            if (isInterruptibleAnchorCollapse) {
+            if (isInterruptibleCollapse) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1930,6 +2273,94 @@ fun <T> IosParallaxNavHost(
                         )
                     }
                 }
+            }
+
+            // Visual-only collapsing overlay for Library title zoom (zIndex = 1f, zero
+            // pointerInput): replays the title-excluded outgoing sub-page texture while touches
+            // pass directly through to Layer 0 from t = 0ms.
+            if (isInterruptibleTitleZoomCollapse && fallbackTitleTarget != null) {
+                val src = activeTitleSource
+                val tgt = fallbackTitleTarget
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(1f)
+                        .drawBehind {
+                            val frame = computeActiveTitleFrame(
+                                src = src,
+                                fallbackTgt = tgt,
+                                isClosing = true,
+                                dissolve = readDissolveAlpha(),
+                            )
+                            if (frame.destinationCanvasAlpha > 0.001f) {
+                                drawRect(containerColor.copy(alpha = frame.destinationCanvasAlpha))
+                            }
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val frame = computeActiveTitleFrame(
+                                    src = src,
+                                    fallbackTgt = tgt,
+                                    isClosing = true,
+                                    dissolve = readDissolveAlpha(),
+                                )
+                                alpha = frame.destinationContentAlpha
+                                if (frame.destinationContentAlpha > 0.001f) {
+                                    transformOrigin = TransformOrigin(
+                                        0.5f,
+                                        frame.destinationPivotYFraction,
+                                    )
+                                    translationX = 0f
+                                    translationY = frame.destinationContentTranslationY
+                                    scaleX = frame.destinationContentScale
+                                    scaleY = frame.destinationContentScale
+                                }
+                            }
+                            .drawBehind {
+                                val frame = computeActiveTitleFrame(
+                                    src = src,
+                                    fallbackTgt = tgt,
+                                    isClosing = true,
+                                    dissolve = readDissolveAlpha(),
+                                )
+                                if (
+                                    closingAnchorRecordState.hasRecorded &&
+                                    frame.destinationContentAlpha > 0.001f
+                                ) {
+                                    drawLayer(closingAnchorLayer)
+                                }
+                            },
+                    )
+                }
+            }
+
+            // Flying shared-element title + accompanying leading icon overlay (zIndex = 1.5f,
+            // zero pointerInput): renders above both layers for both open and close flights.
+            if (
+                isTitleZoomMode &&
+                isTransitioning &&
+                !reduceMotion &&
+                activeTitleSource != null &&
+                fallbackTitleTarget != null
+            ) {
+                val src = activeTitleSource
+                val tgt = fallbackTitleTarget
+                LibraryTitleZoomFlyingOverlay(
+                    initialSource = src,
+                    fallbackTarget = tgt,
+                    isClosing = mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+                    reduceMotion = false,
+                    hostHeightPx = effectiveHostHeightPx,
+                    readExpandFraction = readExpandFraction,
+                    readDissolveAlpha = {
+                        if (isInterruptibleTitleZoomCollapse) readDissolveAlpha() else 1f
+                    },
+                    liveSourceProvider = { liveTitleSourceFor(src) },
+                    liveTargetProvider = { liveTitleTargetFor(tgt) },
+                )
             }
 
             // Layer D: replay the live source top chrome above the flying card (zIndex = 2f,

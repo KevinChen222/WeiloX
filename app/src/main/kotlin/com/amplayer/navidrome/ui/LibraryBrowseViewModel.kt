@@ -1094,13 +1094,23 @@ class LibraryBrowseViewModel internal constructor(
     fun rescanActiveLocalFolder() = syncAndLocalCoordinator.rescanActiveLocalFolder()
     fun rescanLocalFolder(server: ServerConfig) = syncAndLocalCoordinator.rescanLocalFolder(server)
     fun rebuildActiveServerCatalogIndex() = syncAndLocalCoordinator.rebuildActiveServerCatalogIndex()
+    internal fun observeLocalDirectoryListingFor(
+        serverId: ServerId,
+        location: LocalFolderNavLocation,
+    ): StateFlow<LocalDirectoryListing> =
+        syncAndLocalCoordinator.observeLocalDirectoryListingFor(serverId, location)
     internal fun selectLocalFolderLocation(location: LocalFolderNavLocation) = syncAndLocalCoordinator.selectLocalFolderLocation(location)
     internal fun navigateLocalFolderUp(): Boolean = syncAndLocalCoordinator.navigateLocalFolderUp()
     internal fun setLocalDirectorySortMode(mode: LocalDirectorySortOrder) = syncAndLocalCoordinator.setLocalDirectorySortMode(mode)
     fun updateLocalTechFilter(filter: LibraryTechFilter) = syncAndLocalCoordinator.updateLocalTechFilter(filter)
-    fun locateCurrentPlayingInLocalFolders() = syncAndLocalCoordinator.locateCurrentPlayingInLocalFolders()
-    fun playLocalDirectory(includeSubdirectories: Boolean, shuffle: Boolean = false) =
-        syncAndLocalCoordinator.playLocalDirectory(includeSubdirectories, shuffle)
+    fun locateCurrentPlayingInLocalFolders(
+        onLocated: ((LocalFolderNavLocation) -> Unit)? = null,
+    ) = syncAndLocalCoordinator.locateCurrentPlayingInLocalFolders(onLocated)
+    fun playLocalDirectory(
+        includeSubdirectories: Boolean,
+        shuffle: Boolean = false,
+        location: LocalFolderNavLocation? = null,
+    ) = syncAndLocalCoordinator.playLocalDirectory(includeSubdirectories, shuffle, location)
 
     companion object {
         const val HOME_SECTION_PAGE_SIZE: Int = ListenNowLoader.HOME_SECTION_PAGE_SIZE

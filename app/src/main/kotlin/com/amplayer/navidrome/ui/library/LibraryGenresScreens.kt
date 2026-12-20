@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
@@ -48,8 +49,14 @@ import com.amplayer.navidrome.ui.libraryGenreAlbumsGridItems
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BindBrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
-import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
+import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomParentRoute
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
+import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
+import com.amplayer.navidrome.ui.navigation.libraryTitleZoomAccessory
+import com.amplayer.navidrome.ui.navigation.libraryTitleZoomLabel
+import com.amplayer.navidrome.ui.navigation.libraryTitleZoomRow
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.rememberLibrarySubPageScrollStates
 import kotlinx.collections.immutable.ImmutableList
@@ -73,7 +80,7 @@ internal fun LibraryGenreAlbumsScreen(
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
-    val gridState = scrollStates.genreAlbumsGridState
+    val gridState = scrollStates.gridStateForGenre(selectedGenreName)
     val scrollAnchor = scrollStates.genreAlbumsScrollAnchor
     val pageTitle = selectedGenreName ?: stringResource(R.string.bm_library_genre_albums_fallback)
 
@@ -179,6 +186,9 @@ internal fun LibraryGenresScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
+    val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
+    val parentRoute = LocalLibraryTitleZoomParentRoute.current
+    val genreRowStyle = AmTheme.typography.body
 
     BindDockScrollMinimization(
         listState = listState,
@@ -210,10 +220,19 @@ internal fun LibraryGenresScreen(
             }
             itemsIndexed(items = genres, key = { _, g -> g.name }) { index, genre ->
                 val rowInteractionSource = remember { MutableInteractionSource() }
+                val genreZoomKey = LibraryTitleZoomKey.Genre(genre.name)
+                val genreSourceId = "library_genre_${genre.name}"
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
+                        .libraryTitleZoomRow(
+                            key = genreZoomKey,
+                            sourceId = genreSourceId,
+                            label = genre.name,
+                            textStyle = genreRowStyle,
+                            textColor = colors.labelPrimary,
+                        )
                         .clip(AmHardwareShapes.ListThumb)
                         .weiloTrackRowPressFeedback(
                             shape = AmHardwareShapes.ListThumb,
@@ -222,16 +241,35 @@ internal fun LibraryGenresScreen(
                         .clickable(
                             interactionSource = rowInteractionSource,
                             indication = null,
-                        ) { onOpenGenre(genre.name) },
+                        ) {
+                            titleZoomRegistry?.selectSourceForNextTransition(
+                                key = genreZoomKey,
+                                parentRoute = parentRoute,
+                                sourceId = genreSourceId,
+                            )
+                            onOpenGenre(genre.name)
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
                         text = genre.name,
-                        style = AmTheme.typography.body,
+                        style = genreRowStyle,
                         color = colors.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .libraryTitleZoomLabel(
+                                key = genreZoomKey,
+                                sourceId = genreSourceId,
+                            ),
                     )
                     Row(
+                        modifier = Modifier.libraryTitleZoomAccessory(
+                            key = genreZoomKey,
+                            sourceId = genreSourceId,
+                        ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {

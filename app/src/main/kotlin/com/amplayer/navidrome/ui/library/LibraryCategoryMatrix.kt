@@ -75,6 +75,8 @@ internal fun shouldCollectFullLibraryOverviewMatrix(
     LibrarySubPage.ALL_GENRES,
     LibrarySubPage.STARRED,
     LibrarySubPage.GENRE_ALBUMS,
+    is LibrarySubPage.GENRE_DETAIL,
+    is LibrarySubPage.LOCAL_FOLDER,
     LibrarySubPage.ALL_PODCASTS,
     is LibrarySubPage.CUSTOM_SECTION,
     -> false

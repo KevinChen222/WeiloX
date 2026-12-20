@@ -41,7 +41,9 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
+import com.amplayer.navidrome.ui.navigation.libraryTitleZoomTargetTitle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.list.MochiIndexBar
@@ -108,6 +110,7 @@ internal fun LibrarySubPageScaffold(
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val albumZoomController = LocalAlbumZoomController.current
     val anchorRegistry = LocalAnchorCardRegistry.current
+    val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
     val isOccludedByAlbumZoom = albumZoomController != null &&
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
@@ -147,7 +150,8 @@ internal fun LibrarySubPageScaffold(
                         freezeRecording = {
                             isNavTransitioning &&
                                 anchorRegistry?.activeTopChromeKey != subPageTopChromeKey &&
-                                anchorRegistry?.isActiveFlightClosing != true
+                                anchorRegistry?.isActiveFlightClosing != true &&
+                                titleZoomRegistry?.isActiveFlightClosing != true
                         },
                         onDrawOverlay = if (needsTopChromePatch) {
                             { backdropOriginInRoot ->
@@ -230,6 +234,12 @@ internal fun LibrarySubPageScaffold(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .align(Alignment.Center)
+                            .libraryTitleZoomTargetTitle(
+                                label = pageTitle,
+                                textStyle = AmTheme.typography.navInlineTitle,
+                                textColor = colors.labelPrimary,
+                                isInline = true,
+                            )
                             .graphicsLayer {
                                 alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
                             },
@@ -251,14 +261,23 @@ internal fun LibrarySubPageLargeTitle(
     collapseState: AmLargeTitleCollapseState,
     bottomPadding: Dp = 0.dp,
 ) {
+    val textStyle = AmTheme.typography.largeTitle
+    val textColor = AmTheme.colors.labelPrimary
     Text(
         text = title,
-        style = AmTheme.typography.largeTitle,
-        color = AmTheme.colors.labelPrimary,
+        style = textStyle,
+        color = textColor,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .padding(bottom = bottomPadding)
+            .libraryTitleZoomTargetTitle(
+                label = title,
+                textStyle = textStyle,
+                textColor = textColor,
+                isInline = false,
+                alphaProvider = collapseState.largeTitleAlpha,
+            )
             .graphicsLayer {
                 alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
             },

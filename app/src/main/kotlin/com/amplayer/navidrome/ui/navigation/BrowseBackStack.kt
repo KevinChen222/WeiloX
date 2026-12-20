@@ -83,6 +83,9 @@ object BrowseBackStackLogic {
             this.serverId == other.serverId && this.playlistId == other.playlistId
         this is BrowseRoute.PodcastDetail && other is BrowseRoute.PodcastDetail ->
             this.serverId == other.serverId && this.podcastId == other.podcastId
+        this is BrowseRoute.LibrarySub && other is BrowseRoute.LibrarySub &&
+            this.page is LibrarySubPage.LOCAL_FOLDER && other.page is LibrarySubPage.LOCAL_FOLDER ->
+            this.page.rootId == other.page.rootId && this.page.relativePath == other.page.relativePath
         else -> this == other
     }
 

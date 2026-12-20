@@ -99,6 +99,7 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
+import com.amplayer.navidrome.ui.navigation.libraryTitleZoomTargetTitle
 import com.amplayer.navidrome.ui.player.formatPlayerTime
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
@@ -426,15 +427,24 @@ fun LibrarySongsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     val compactSortLabel = stringResource(selectedSortOrder.compactLabelRes())
+                    val songsLargeTitle = stringResource(R.string.bm_library_songs_title)
                     Text(
-                        text = stringResource(R.string.bm_library_songs_title),
+                        text = songsLargeTitle,
                         style = AmTheme.typography.largeTitle,
                         color = colors.labelPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.graphicsLayer {
-                            alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
-                        },
+                        modifier = Modifier
+                            .libraryTitleZoomTargetTitle(
+                                label = songsLargeTitle,
+                                textStyle = AmTheme.typography.largeTitle,
+                                textColor = colors.labelPrimary,
+                                isInline = false,
+                                alphaProvider = collapseState.largeTitleAlpha,
+                            )
+                            .graphicsLayer {
+                                alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
+                            },
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -775,14 +785,21 @@ fun LibrarySongsScreen(
                         modifier = Modifier.align(Alignment.CenterStart),
                     )
                 }
+                val songsInlineTitle = stringResource(R.string.bm_library_songs_title)
                 Text(
-                    text = stringResource(R.string.bm_library_songs_title),
+                    text = songsInlineTitle,
                     style = AmTheme.typography.navInlineTitle,
                     color = colors.labelPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.Center)
+                        .libraryTitleZoomTargetTitle(
+                            label = songsInlineTitle,
+                            textStyle = AmTheme.typography.navInlineTitle,
+                            textColor = colors.labelPrimary,
+                            isInline = true,
+                        )
                         .graphicsLayer {
                             alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
                         },
