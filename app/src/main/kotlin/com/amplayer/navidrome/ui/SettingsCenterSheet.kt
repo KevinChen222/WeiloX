@@ -732,35 +732,13 @@ fun SettingsCenterScreen(
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.TopCenter)
-                                                .fillMaxWidth()
-                                                .pointerInput(Unit) {
-                                                    detectVerticalDragGestures(
-                                                        onDragEnd = {
-                                                            if (dragOffsetPx.value >= dismissThresholdPx) {
-                                                                onBack()
-                                                            } else {
-                                                                dragScope.launch {
-                                                                    dragOffsetPx.animateTo(0f, AmMotion.SoftFadeSpring)
-                                                                }
-                                                            }
-                                                        },
-                                                        onDragCancel = {
-                                                            dragScope.launch {
-                                                                dragOffsetPx.animateTo(0f, AmMotion.SoftFadeSpring)
-                                                            }
-                                                        },
-                                                        onVerticalDrag = { change, dragAmount ->
-                                                            val next = (dragOffsetPx.value + dragAmount).coerceAtLeast(0f)
-                                                            if (next > 0f || dragOffsetPx.value > 0f) {
-                                                                change.consume()
-                                                                dragScope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffsetPx.snapTo(next) }
-                                                            }
-                                                        },
-                                                    )
-                                                },
+                                                .fillMaxWidth(),
                                         ) {
                                             AmTopProgressiveScrim(
-                                                modifier = Modifier.matchParentSize(),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopCenter)
+                                                    .fillMaxWidth()
+                                                    .height(SettingsSubPageMetrics.SheetScrimHeight),
                                                 baseColor = colors.bgGroupedPrimary,
                                                 alphaProvider = rootTopBarBlurAlphaProvider,
                                                 backdrop = rootTopBarBackdrop,
@@ -770,6 +748,31 @@ fun SettingsCenterScreen(
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .pointerInput(Unit) {
+                                                        detectVerticalDragGestures(
+                                                            onDragEnd = {
+                                                                if (dragOffsetPx.value >= dismissThresholdPx) {
+                                                                    onBack()
+                                                                } else {
+                                                                    dragScope.launch {
+                                                                        dragOffsetPx.animateTo(0f, AmMotion.SoftFadeSpring)
+                                                                    }
+                                                                }
+                                                            },
+                                                            onDragCancel = {
+                                                                dragScope.launch {
+                                                                    dragOffsetPx.animateTo(0f, AmMotion.SoftFadeSpring)
+                                                                }
+                                                            },
+                                                            onVerticalDrag = { change, dragAmount ->
+                                                                val next = (dragOffsetPx.value + dragAmount).coerceAtLeast(0f)
+                                                                if (next > 0f || dragOffsetPx.value > 0f) {
+                                                                    change.consume()
+                                                                    dragScope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffsetPx.snapTo(next) }
+                                                                }
+                                                            },
+                                                        )
+                                                    }
                                                     .padding(top = 8.dp, bottom = 10.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                             ) {

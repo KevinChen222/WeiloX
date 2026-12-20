@@ -194,7 +194,10 @@ internal fun PersonalizationSettingsPage(
                 .fillMaxWidth(),
         ) {
             AmTopProgressiveScrim(
-                modifier = Modifier.matchParentSize(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(SettingsSubPageMetrics.SheetScrimHeight),
                 baseColor = colors.bgGroupedPrimary,
                 alphaProvider = topBarBlurAlphaProvider,
                 backdrop = topBarBackdrop,

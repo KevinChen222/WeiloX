@@ -755,7 +755,7 @@ fun LibrarySongsScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(topChromeClearance + 18.dp),
+                    .height(topChromeClearance + AmTopChromeMetrics.ProgressiveScrimOverhang),
                 baseColor = colors.bgCanvas,
                 backdrop = topBarBackdrop,
                 enableProgressiveBlur = topBarBackdropEnabled,

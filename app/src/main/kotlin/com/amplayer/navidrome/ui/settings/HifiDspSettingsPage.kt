@@ -233,7 +233,10 @@ internal fun HifiDspSettingsPage(
                 .fillMaxWidth(),
         ) {
             AmTopProgressiveScrim(
-                modifier = Modifier.matchParentSize(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(SettingsSubPageMetrics.SheetScrimHeight),
                 baseColor = colors.bgGroupedPrimary,
                 backdrop = topBarBackdrop,
                 enableProgressiveBlur = true,

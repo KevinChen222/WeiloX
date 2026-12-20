@@ -401,7 +401,7 @@ internal fun ArtistDetailTopChrome(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height(statusBarTopDp + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 18.dp),
+                .height(AmTopChromeMetrics.progressiveScrimHeight(statusBarTopDp)),
             baseColor = artistBackdropColor,
             alphaProvider = { topFeatherAlphaState.value },
             backdrop = activeGlassBackdrop,

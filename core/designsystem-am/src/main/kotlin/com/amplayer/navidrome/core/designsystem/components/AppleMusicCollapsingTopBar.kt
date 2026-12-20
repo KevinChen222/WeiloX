@@ -241,6 +241,37 @@ fun rememberLargeTitleCollapseState(
 object AmTopChromeMetrics {
     val TopOffset: Dp = 6.dp
     val ControlRowHeight: Dp = 44.dp
+
+    /**
+     * Vertical fade-out extension below the top control band for [AmTopProgressiveScrim],
+     * keeping active progressive blur and mist across the left/right control row and feathering
+     * smoothly into the body below the controls with no visible bottom seam.
+     */
+    val ProgressiveScrimOverhang: Dp = 34.dp
+
+    /**
+     * Extra vertical recording margin below `TopOffset + ControlRowHeight` for top-chrome
+     * [LiquidBackdrop] caps so offscreen recording always covers [ProgressiveScrimOverhang]
+     * plus the progressive blur's downward sampling apron without clipping.
+     */
+    val BackdropRecordExtraMargin: Dp = 80.dp
+
+    /**
+     * Computes the canonical height of [AmTopProgressiveScrim] covering the status bar,
+     * top control row (`TopOffset + ControlRowHeight`), and [ProgressiveScrimOverhang].
+     */
+    fun progressiveScrimHeight(
+        statusBarTop: Dp,
+        overhang: Dp = ProgressiveScrimOverhang,
+    ): Dp = statusBarTop + TopOffset + ControlRowHeight + overhang
+
+    /**
+     * Computes the offscreen backdrop recording height (excluding `statusBarTop`) required for
+     * top-chrome controls and [AmTopProgressiveScrim].
+     */
+    fun backdropMaxRecordContentHeight(
+        extraMargin: Dp = BackdropRecordExtraMargin,
+    ): Dp = TopOffset + ControlRowHeight + extraMargin
 }
 
 /**
@@ -388,7 +419,6 @@ internal fun resolvePinnedTopBarGlassPalette(colors: AmColors): PinnedTopBarGlas
 internal const val TOP_PROGRESSIVE_SCRIM_BLURRED_TOP_ALPHA: Float = 0.78f
 internal const val TOP_PROGRESSIVE_SCRIM_FALLBACK_TOP_ALPHA: Float = 0.94f
 val DEFAULT_TOP_PROGRESSIVE_BLUR_RADIUS: Dp = 12.dp
-private val TOP_PROGRESSIVE_SCRIM_OVERHANG: Dp = 18.dp
 
 internal fun resolveTopProgressiveScrimTopAlpha(isBlurActive: Boolean): Float =
     if (isBlurActive) TOP_PROGRESSIVE_SCRIM_BLURRED_TOP_ALPHA else TOP_PROGRESSIVE_SCRIM_FALLBACK_TOP_ALPHA
@@ -505,8 +535,8 @@ fun AmTopProgressiveScrim(
  * divider spring-fade in cleanly once [visible] becomes true (`APPLE_MUSIC_UI_SPEC.md` §1.3).
  *
  * When [useProgressiveScrim] is `true`, replaces the rectangular frosted bar and bottom hairline
- * with [AmTopProgressiveScrim] (progressive variable-radius blur + smooth vertical mist with an
- * `18.dp` soft bottom overhang, falling back cleanly to a `0.94 -> 0f` gradient on API 29–32).
+ * with [AmTopProgressiveScrim] (progressive variable-radius blur + smooth vertical mist with a
+ * `34.dp` soft bottom overhang, falling back cleanly to a `0.94 -> 0f` gradient on API 29–32).
  * Set [showCollapsedTitle] to `false` on primary tab screens where the bottom dock already
  * highlights the active tab, preventing the inline title from colliding with trailing capsules.
  */
@@ -621,14 +651,14 @@ fun AmPinnedGlassTopBar(
             )
         }
 
-        // Foreground 44dp navigation row (+ 18dp soft feather overhang under progressive scrim)
+        // Foreground 44dp navigation row (+ 34dp soft feather overhang under progressive scrim)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .then(
                     if (useProgressiveScrim) {
-                        Modifier.padding(bottom = TOP_PROGRESSIVE_SCRIM_OVERHANG)
+                        Modifier.padding(bottom = AmTopChromeMetrics.ProgressiveScrimOverhang)
                     } else {
                         Modifier
                     },

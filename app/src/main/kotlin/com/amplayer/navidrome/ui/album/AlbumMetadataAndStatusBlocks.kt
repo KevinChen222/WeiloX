@@ -759,7 +759,7 @@ internal fun AlbumDetailTopBar(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height(statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 18.dp),
+                .height(AmTopChromeMetrics.progressiveScrimHeight(statusBarTop)),
             baseColor = topScrimBaseColor,
             alphaProvider = topScrimAlphaProvider,
             backdrop = activeGlassBackdrop,

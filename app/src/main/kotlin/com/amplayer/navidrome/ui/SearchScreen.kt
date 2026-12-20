@@ -425,7 +425,7 @@ private fun SearchActiveContent(
         modifier = Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
-            .height(statusBarTop + 20.dp),
+            .height(statusBarTop + 30.dp),
         baseColor = colors.bgCanvas,
         backdrop = topBarBackdrop,
         enableProgressiveBlur = topBarBackdropEnabled,

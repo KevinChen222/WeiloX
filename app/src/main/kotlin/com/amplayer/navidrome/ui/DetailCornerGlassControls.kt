@@ -1598,19 +1598,19 @@ private fun DrawScope.drawDetailCornerCapsuleBloom(
 
 /**
  * Caps offscreen [LiquidBackdrop] recording height to the top navigation bar + progressive blur
- * margin (`statusBar + TopOffset + ControlRowHeight + 64.dp`) on scrollable screens whose backdrop
- * is exclusively sampled by top chrome.
+ * margin (`statusBar + TopOffset + ControlRowHeight + BackdropRecordExtraMargin`) on scrollable
+ * screens whose backdrop is exclusively sampled by top chrome.
  */
 @Composable
 internal fun rememberTopChromeBackdropMaxRecordHeightPxProvider(
-    extraMargin: Dp = 64.dp,
+    extraMargin: Dp = AmTopChromeMetrics.BackdropRecordExtraMargin,
 ): () -> Int {
     val density = LocalDensity.current
     val statusBarInsets = WindowInsets.statusBars
     return remember(statusBarInsets, density, extraMargin) {
         {
             statusBarInsets.getTop(density) + with(density) {
-                (AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + extraMargin).roundToPx()
+                AmTopChromeMetrics.backdropMaxRecordContentHeight(extraMargin).roundToPx()
             }
         }
     }

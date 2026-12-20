@@ -206,7 +206,7 @@ fun AlbumDetailScreen(
     val topBarMaxRecordHeightProvider = remember(statusBarInsets, density) {
         {
             statusBarInsets.getTop(density) + with(density) {
-                (AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 64.dp).roundToPx()
+                AmTopChromeMetrics.backdropMaxRecordContentHeight().roundToPx()
             }
         }
     }
