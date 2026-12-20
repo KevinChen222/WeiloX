@@ -181,7 +181,7 @@ my-plugin-pkg/
 - **自定义资料库栏目 `librarySections`（最多 12 项）**：`{ id, title, subtitle?, icon?, itemType?, requiresAuth?, showInFavorites?, supportsPlayAll? }`，须导出 `getLibrarySectionItems`。17 枚合法 `PluginIconToken`：`cloud`, `radio`, `mic`, `headset`, `disc`, `music`, `folder`(默认), `sparkles`, `clock`, `heart`, `list`, `star`, `bookmark`, `flame`, `globe`, `layers`, `download`（未知令牌降级 `folder` 并报警告）。
 - **隐藏内置分类 `hiddenLibraryCategories`**：`"playlists"`, `"favorites"`, `"songs"`, `"albums"`, `"artists"`, `"podcasts"`。
 - **自定义搜索标签 `customSearchTypes`（最多 6 项，别名 `customSearchTabs`）**：`{ id, title, itemType? }`，`id` 严禁与 17 个内置键/别名冲突（不区分大小写）：`music`, `song`, `track`, `album`, `artist`, `singer`, `sheet`, `playlist`, `podcast`, `radio`, `djradio`, `show`, `voicelist`, `podcast_episode`, `episode`, `voice`, `program`。
-- **声明式主页 `getHomeSections()`**：每栏 `{ id?, title, subtitle?, itemType? /* 默认 "playlist" */, items|data /* <=20 项，单项可覆写 itemType/eyebrow/subtitleOverride */ }`。`replaceDefault: false`（默认）追加或按同 `id` 原地覆写默认货架；`true` 整页替换（仍保留日推与默认 Hero 防留白）。
+- **声明式主页 `getHomeSections()`**：每栏 `{ id?, title, subtitle?, itemType? /* 默认 "playlist" */, items|data /* <=20 项，单项可覆写 itemType/eyebrow/subtitleOverride */ }`。`replaceDefault: false`（默认）追加或按同 `id` 原地覆写默认货架；`true` 整页替换（仍保留日推与默认 Hero 防留白）。建议为每个栏目提供稳定的 `id`，以便用户的自定义插件主页排序在插件更新后持久保留。
 
 ### 3.7 标准结构化错误码（14 项 `PluginErrorCode`）
 
@@ -258,7 +258,7 @@ npx esbuild src/index.ts --bundle --platform=neutral --format=cjs --target=es202
 
 ### 8.2 运行时诊断日志导出与自动脱敏（远程排障）
 
-- **自动采集范围**：宿主环形缓冲（最近 `1,500` 条，滚动持久化于应用缓存目录约 `1 MiB`，跨重启与沙箱异常保留）持续采集 JS `console.{log,info,warn,error,debug}`、沙箱绑定/超时/方法异常、HTTP 状态码/耗时/白名单与 SSRF 拦截/429 冷却、认证流程摘要、流解析与 **SABR 会话（按关联 ID 记录状态与阶段）**、DRM 阶段/HTTP 状态与 ExoPlayer 播放/解码回退事件；报告头部自动附带宿主版本、Android/设备/ABI、`DeviceAudioCapabilities`（Widevine/ClearKey、`SabrSupport: v1` 容器列表、Atmos/EAC3/AC3/ALAC/FLAC 支持）及已装插件清单。
+- **自动采集范围**：宿主环形缓冲（最近 `1,500` 条，滚动持久化于应用缓存目录约 `1 MiB`，`.log` 导出时间线预算对齐为 `768 KiB` 并支持全分类错误锚定窗口，跨重启与沙箱异常保留）持续采集 JS `console.{log,info,warn,error,debug}`、沙箱绑定/超时/方法异常、HTTP 状态码/耗时/白名单与 SSRF 拦截/429 冷却、认证流程摘要、流解析与 **SABR 会话（按关联 ID 记录状态与阶段）**、DRM 阶段/HTTP 状态与 ExoPlayer 播放/解码回退事件；报告头部自动附带宿主版本、Android/设备/ABI、`DeviceAudioCapabilities`（Widevine/ClearKey、`SabrSupport: v1` 容器列表、Atmos/EAC3/AC3/ALAC/FLAC 支持）及已装插件清单。
 - **零泄密脱敏规则**：入库与导出双重脱敏，自动将敏感请求头（`Authorization`、`Cookie`、`Set-Cookie`、`Media-User-Token`、`Music-User-Token`、`X-API-Key` 及各类 auth/token/session/visitor 头）、URL 敏感查询参数、`Bearer`/`Basic` 令牌、JWT、Cookie 键值对及 **SABR 敏感字段**（`videoPlaybackUstreamerConfig`、`ustreamerConfig`、`poToken`、`playbackCookie`、`reloadContext`、`reloadToken`、`sabrContext` 等）替换为 `[REDACTED len=N]`；`userVariables` 仅输出键名与 `SET`/`EMPTY` 状态，绝不输出明文值。
 - **用户导出入口**：
   - 单插件排障：**音源管理 → 插件详情 → 诊断日志**（一键分享 `.log` 文件、SAF 保存到本地文件、清空该插件日志）。
