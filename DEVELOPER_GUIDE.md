@@ -7,24 +7,24 @@
 ## 0. 新会话开工速查（硬性工作节奏，必读）
 
 > - 若存在未入库 `DEVELOPER_GUIDE.local.md`（`.gitignore` 忽略），本机开发与 AI 协作须一并遵守；严禁将本机路径、端口、密钥或私有工作流写回本文档。
-> - **文档保鲜与零截断纪律**：每次功能/架构/配置更新均须同步本文档；涉及插件契约、运行时、网络/DRM/自适应流、预热或插件 UI/导航改动，必同步中英双语插件指南与 SDK Schema/类型；删除旧述，**全篇严控 `<= 42 KB` 且 `<= 400` 行**。
+> - **文档保鲜与零截断**：每次功能/架构/配置更新同步本文档；涉插件契约/运行时/网络/DRM/自适应流/预热/UI 改动同步中英插件指南与 SDK Schema；删旧述，**全篇 `<= 42 KB` 且 `<= 400` 行**。
 
-1. **当前版本与递增**：当前 **`2.0.63`**（`versionCode = 128`，`app/build.gradle.kts`；`GeneratePluginHostVersionTask` 自动同步 `DEFAULT_HOST_VERSION`）。日常交付递增 `versionName` 末位与 `versionCode` `+1` 并同步本文档。
-2. **标准构建与发布顺序**：
-   - ① 跑 `verifyJvm`，默认仅编 `arm64-v8a` Release APK + `:app:lintVitalRelease`（仅调试/Motion Lab 编 Debug）；有 `keystore.properties`（或 `SIGNING_KEYSTORE_*`）自动正式签名（v2+v3），否则回退 `debug` 由 CI 重签；
-   - ② 同步本文档并**默认仅推 `origin/main`**（`https://github.com/KevinChen222/WeiloX`），**不自动触发 `Build APK` workflow**；
-   - ③ **仅用户明确要求发 Release 时**手动触发 `Build APK`（`workflow_dispatch`，`publish_release=true`）：跑 `lintVitalRelease`、校验正式证书 SHA-256、防覆盖 tag，`-f release_notes="..."` 汇总更新（仅附 Release APK + `SHA256SUMS.txt`）。
+1. **当前版本与递增**：当前 **`2.0.64`**（`versionCode = 129`，`app/build.gradle.kts`；`GeneratePluginHostVersionTask` 同步 `DEFAULT_HOST_VERSION`）。日常交付递增 `versionName` 末位与 `versionCode` `+1` 并同步本文档。
+2. **标准构建与发布**：
+   - ① 跑 `verifyJvm`，默认编 `arm64-v8a` Release APK + `:app:lintVitalRelease`（仅调试专项编 Debug）；有 `keystore.properties`（或 `SIGNING_KEYSTORE_*`）自动正式签名（v2+v3），否则回退 `debug` 由 CI 重签；
+   - ② 同步本文档并推 `origin/main`（`https://github.com/KevinChen222/WeiloX`）：**`push main` 自动触发 `Build & Release APK`（`android-build.yml`）**，编正式签名 `arm64-v8a`/`x86_64` Release APK + `SHA256SUMS.txt` 发布 GitHub **Pre-release**，严控最多 2 个 Release（1 个置顶 `Latest` Stable + 最多 1 个 Test Pre-release）；
+   - ③ **仅用户明确要求发 Stable 时**手动晋升（免重编，汇总自上个 Stable 的变更）：`gh workflow run android-build.yml --ref main -f mode=promote_stable -f promote_tag=v<version> -f release_notes="..."`。
 3. **模拟器与真机验收**：
-   - 多设备并存**禁裸 `adb`**，一律带 `-s <serial>`；[scripts/run-emulator-test.sh](scripts/run-emulator-test.sh) 绑定目标 `emulator-*`；模拟器带 `-no-window` 后台运行。
-   - **必跑核查**：安装启动 + 新功能生效 + 滑动/转场 `framestats` + **前台静置 3–5s `gfxinfo`（`≈0` 帧）与 `top -H` CPU 归零** + `logcat` `0` 崩溃/`0` ANR/`0` `SQLiteConnectionPool` 警告 + `dumpsys meminfo`。
-4. **视觉/动效与净室安全**：优先复用 `third-party/mochi-compose`，保持 WeiloX 视觉体系，细节未明向用户索参考视频逐帧对齐；全仓净室 Kotlin/Compose，禁写密码、API Key、本机路径/端口、keystore 凭据或私网 IP。
-5. **反屎山与可维护性红线**：严守单一职责模块化，单文件以 **300–500 行**为软目标（高内聚协作者/协议模块可放宽，禁上帝类）；优先修根因，禁静默吞异常（含 `CancellationException`）与复制粘贴；协议解析、状态机与风控校验须抽离为纯 JVM 可测边界。
+   - 多设备**禁裸 `adb`**，一律带 `-s <serial>`；[scripts/run-emulator-test.sh](scripts/run-emulator-test.sh) 绑定目标 `emulator-*`；模拟器 `-no-window` 后台运行。
+   - **必跑核查**：安装启动 + 新功能生效 + 滑动/转场 `framestats` + **前台静置 3–5s `gfxinfo`（`≈0` 帧）与 `top -H` CPU 归零** + `logcat` `0` 崩溃/ANR/`SQLiteConnectionPool` 警告 + `dumpsys meminfo`。
+4. **视觉/动效与净室安全**：优先复用 `third-party/mochi-compose`，保持 WeiloX 视觉体系，细节未明先索参考视频逐帧对齐；全仓净室 Kotlin/Compose，禁写密码、API Key、本机路径/端口、keystore 凭据或私网 IP。
+5. **反屎山红线**：单一职责模块化，单文件软目标 **300–500 行**（高内聚协议模块可放宽，禁上帝类）；修根因，禁静默吞异常（含 `CancellationException`）与复制粘贴；协议解析、状态机与风控抽为纯 JVM 可测边界。
 
 ---
 
 ## 1. 项目定位、工具链锁定与核心避坑
 
-- **品牌与兼容**：正式名 **WeiloX**（`GPL-3.0-or-later`，内置 FFmpeg 8.1.2 为 `LGPL-2.1-or-later` 并随仓附源码与脚本）；OpenSubsonic/直连上报 `User-Agent: WeiloX/<versionName> (Android)`、`X-Client: WeiloX`、`c=WeiloX`，插件代理默认对齐去 `; wv` 浏览器/会话 `User-Agent` 与 `Accept-Language`。为保覆盖升级零损，保留 `applicationId`（`com.amplayer.navidrome`）、包名、`amplayer.*` 前缀与 Room 库名。
+- **品牌与兼容**：正式名 **WeiloX**（`GPL-3.0-or-later`，内置 FFmpeg 8.1.2 `LGPL-2.1-or-later` 随仓附源码与脚本）；OpenSubsonic 上报 `User-Agent: WeiloX/<versionName> (Android)`、`X-Client: WeiloX`、`c=WeiloX`，插件代理对齐去 `; wv` 浏览器/会话 `User-Agent` 与 `Accept-Language`。保留 `applicationId`（`com.amplayer.navidrome`）、包名、`amplayer.*` 前缀与 Room 库名以保覆盖升级零损。
 - **核心架构**：100% Jetpack Compose + iOS 26 / Mochi Compose（`third-party/mochi-compose` 净室，0 M3）+ **全局中英双语**（Android 14+ `LocaleManager`、`BilingualLocalizationPurityTest` 锁死，插件免重装重本地化）+ Room v15 SSOT + Paging 3 + FTS4 + 隔离插件音源（`:core:source` 纯 JVM + `:core:plugin-runtime` `isolatedProcess` QuickJS 45s 归 0 MB + Keystore AES-256-GCM，0 内置第三方音源）+ Media3 ExoPlayer（0 Compose，HLS/DASH/SABR v1 + `MediaDrm` Widevine/ClearKey、`libweilox_aaudio.so` AAudio MMAP/Bit-Perfect、32 段 PEQ）+ 实时液态玻璃（`:core:liquidglass` 唯一封装 `kyant0:backdrop:1.0.6`）+ Layer-0 果冻物理（`:core:jelly`）+ 60/120fps 逐字歌词 + Debug 工具 R8 零残留。
 
 ### 1.1 锁定工具链（`gradle/libs.versions.toml`）
@@ -111,15 +111,15 @@ flowchart TD
 | `:core:miniplayer` | `android.library`, `library.compose` | `api(:core:designsystem-am)` | 独立迷你播放器与果冻形变宿主；0 `backdrop`/Room/Subsonic/Playback/Hilt |
 | `:core:contextmenu` | `android.library`, `library.compose` | `api(:core:liquidmenu,:core:designsystem-am)` | WeiloX 菜单适配层（`254dp`、Mochi 浮层与快捷条）；0 业务/Hilt |
 | `:core:lyrics-ui` | `android.library`, `library.compose` | `api(:core:model)`, `impl(:core:designsystem-am)` | 动态歌词 UI、60/120Hz 物理排版与分享卡片；0 `:core:lyrics`/Playback/Hilt |
-| `:app` | `android.application`, `application.compose`, `hilt`, `aboutlibraries` | 各 `:core:*` 业务/UI 模块 | 薄壳组装、导航转场、ViewModel、插件 UI、页面、Glance、备份 v5 与 Debug Lab |
+| `:app` | `android.application`, `application.compose`, `hilt`, `aboutlibraries` | 各 `:core:*` 业务/UI 模块 | 薄壳组装、导航转场、ViewModel、插件 UI、应用内更新、页面、Glance、备份 v5 与 Debug HUD |
 | `:benchmark` | `com.android.test`, `baselineprofile` | `targetProjectPath=":app"` | Macrobenchmark 与 Baseline Profile 生成器，不打入正式 APK |
 
 ### 2.3 `build-logic` 约定插件（`build-logic/convention/src/main/kotlin/`）
 
 - `amplayer.android.{application,library}[.compose]`：统一 SDK 36/35/34、JVM 17、Compose BOM、`compose_stability_config.conf` 与 `-PcomposeCompilerReports=true`。
-- `amplayer.android.hilt`：KSP + Hilt + 强制对齐 `kotlin-metadata-jvm`。
-- `amplayer.jvm.library`：纯 JVM 模块配置，自动接入根 `verifyJvm`。
-- `amplayer.module.boundaries`：注册 `verifyModuleBoundaries` 并挂载至 `verifyJvm`，硬校验 20 模块依赖白名单、纯 JVM/0-Compose/0-Hilt/唯一 `backdrop` 隔离及零循环。
+- `amplayer.android.hilt`：KSP + Hilt + 对齐 `kotlin-metadata-jvm`。
+- `amplayer.jvm.library`：纯 JVM 模块配置，接入根 `verifyJvm`。
+- `amplayer.module.boundaries`：注册 `verifyModuleBoundaries` 并挂入 `verifyJvm`，校验 20 模块白名单、纯 JVM/0-Compose/0-Hilt/唯一 `backdrop` 隔离及零循环。
 
 ---
 
@@ -156,9 +156,9 @@ flowchart TD
 - **`:core:lyrics-ui`**：`NowPlayingLyricsSlot`、`LyricsControlsAutoHide`、`LyricsFloatingActionControls`、`LyricsControlsSheet`、`AppleMusicLyricsView`（`LyricsKeepScreenOnLease` + 根级下传）、`LyricsSpringPlacement`、`LyricsDepthBlurPool`、`LyricsLineRow`、`Karaoke*`、`InterludeDotsRow`、`share/*`（沿用自定义字体至预览/导出图，自动滚动定位长按行）；非 Compose 不可变快照登记于 `compose_stability_config.conf`。
 
 ### 3.6 `:app` & `:benchmark`
-- **入口、语言与壳层**：`AmPlayerApp`（`if (Process.isIsolated()) return`，禁字段 `@Inject`，`onTrimMemory` 清理）、`MainActivity`、`AppLocaleController`、`AppUiPreferences`（`ULTRA_LIQUID_GLASS`/`BALANCED_HAZE`、模糊 `[0f, 2f]`、语言、`TrackSwipeAction`、`HomeSectionKey`〔11 板块〕、`pluginHomeSectionOrders`、`pinnedBottomBarTabs`〔最多 +2 固定底栏〕、云端队列与 `predictiveBackEnabled`〔默认关〕入备份 v5）、`UiSettingsViewModel`、`AppleMusicAppShell`、`AppShellBrowseHost`（+ `PinnedLibraryTabHost`）、`AppShellOverlayHosts`、`TrackSwipeActionRow`。
-- **导航与容器转场 (`ui/navigation/`)**：`AppShellNavigationState`、`BrowseBackStack`、`BrowseNavigator`、`BrowseScrollAnchor`、`DockScrollMinimization`、`PredictiveBackPolicy`、**`AnchorCardTransition`** & **`IosParallaxNavTransition`**（日推/歌单可打断滚动追踪与预测性返回）、**`LibraryTitleZoom*`**（资料库分类/流派/多级本地文件夹/下载弹层标题锚定缩放，零 `composed` `Modifier.Node` 保留兄弟行与分隔线）、**`AlbumZoom*`**（`AlbumZoomTarget.{Album,Podcast}Target` + `LocalAlbumZoomPodcastOpener` 覆盖专辑与播客预览/详情，外置 `Offscreen` 快照、`effectiveVisualProgress` C0 交接、退场 `<=3`、`minDownsample = 4`）；全页共享扩展顶栏渐进模糊；`MochiIndexBar` 纵向手势消歧。
-- **业务、页面与生态**：`ui/plugin/*`、`ui/browse/*`（`PluginLibraryCoordinator`、`DetailRouteCoordinator` + `ArtistExtrasCoordinator`、`CatalogMutationCoordinator`、`QuickPlayQueueCoordinator`） & `LibraryBrowseViewModel`、`ui/common/`、`ui/artist/*`、`ui/playlists/*`（幂等去重、单选重复添加非破坏性提示「歌曲已存在！」、多选差异保存）、`DailyRecommendations*`、`HomeShelfModels`/`ListenNowLoader`、`ui/home/*`（含 `PluginHomeSectionEditorSheet`）、`{ListenNow,Library,Search,*Detail,LocalFolderBrowser}Screen`、`ServerManagementSheet`/`SettingsCenterSheet`/`BottomBarTabEditorSheet`/`AppleMusicContextMenus`、`ui/player/*`（3 态 Automix/Crossfade、评分、`CloudQueueSync*`、HifiDspSheet、Dolby Atmos）、`widget/`、`shortcuts/`、`backup/` v5、`res/values{,-zh-rCN}/strings*.xml`、`debug/` 与 `release/` 空桩。
+- **入口、语言与壳层**：`AmPlayerApp`（`if (Process.isIsolated()) return`，禁字段 `@Inject`，`onTrimMemory` 清理）、`MainActivity`、`AppLocaleController`、`AppUiPreferences`（`ULTRA_LIQUID_GLASS`/`BALANCED_HAZE`、模糊 `[0f, 2f]`、语言、`TrackSwipeAction`、`HomeSectionKey`〔11 板块〕、`pluginHomeSectionOrders`、`pinnedBottomBarTabs`〔最多 +2 固定底栏〕、`includePrereleaseUpdates`、云端队列与 `predictiveBackEnabled`〔默认关〕入备份 v5）、`UiSettingsViewModel`、`AppleMusicAppShell`、`AppShellBrowseHost`（+ `PinnedLibraryTabHost`）、`AppShellOverlayHosts`、`TrackSwipeActionRow`。
+- **导航与容器转场 (`ui/navigation/`)**：`AppShellNavigationState`、`BrowseBackStack`、`BrowseNavigator`、`BrowseScrollAnchor`、`DockScrollMinimization`、`PredictiveBackPolicy`、**`AnchorCardTransition`** & **`IosParallaxNavTransition`**（日推/歌单可打断滚动追踪与预测性返回）、**`LibraryTitleZoom*`**（资料库分类/流派/多级本地文件夹/下载弹层标题锚定缩放，零 `composed` `Modifier.Node` 保留兄弟行与分隔线）、**`AlbumZoom*`**（`AlbumZoomTarget.{Album,Podcast}Target` + `LocalAlbumZoomPodcastOpener` 覆盖专辑与播客预览/详情，外置 `Offscreen` 快照、`effectiveVisualProgress` C0 交接、退场 `<=3`、`minDownsample = 4`）；固定底栏自定义根 Tab（`LibrarySubPageScaffold`/`LibrarySongsScreen`/`DownloadsScreen`）与主页/资料库对齐大标题基线与右侧动作避让；全页共享扩展顶栏渐进模糊；`MochiIndexBar` 纵向手势消歧。
+- **业务、页面与生态**：`ui/plugin/*`、`ui/browse/*`（`PluginLibraryCoordinator`、`DetailRouteCoordinator` + `ArtistExtrasCoordinator`、`CatalogMutationCoordinator`、`QuickPlayQueueCoordinator`） & `LibraryBrowseViewModel`、`ui/common/`、`ui/artist/*`、`ui/playlists/*`（幂等去重、单选重复添加非破坏性提示「歌曲已存在！」、多选差异保存）、`DailyRecommendations*`、`HomeShelfModels`/`ListenNowLoader`、`ui/home/*`（含 `PluginHomeSectionEditorSheet`）、`{ListenNow,Library,Search,*Detail,LocalFolderBrowser}Screen`、`ServerManagementSheet`/`SettingsCenterSheet`/`BottomBarTabEditorSheet`/`AppleMusicContextMenus`、`update/*` & `ui/update/*`（GitHub Releases 应用内版本检查、测试版通道开关、SHA-256 校验与系统安装器唤起）、`ui/player/*`（3 态 Automix/Crossfade、评分、`CloudQueueSync*`、HifiDspSheet、Dolby Atmos）、`widget/`、`shortcuts/`、`backup/` v5、`res/values{,-zh-rCN}/strings*.xml`、`debug/`（性能 HUD/日志）与 `release/` 空桩。
 - **`:benchmark`**：`BenchmarkMockSubsonicServer`、`BenchmarkJourneys`、`BenchmarkJourneyContractTest`、`BaselineProfileGenerator`、`StartupAndMotionBenchmark`。
 
 ---
@@ -195,7 +195,7 @@ flowchart LR
 
 ---
 
-## 5. 核心动效参数、Motion Lab 与 120Hz/低发热红线
+## 5. 核心动效参数与 120Hz/低发热红线
 
 ### 5.1 现行核心物理与几何参数
 
@@ -211,10 +211,9 @@ flowchart LR
 | `PagePushSpring` / `Pop` | `0.98/310` / Pop `0.98x ≈ 304` | iOS 视差推入返回（含 Phase 2 预测性返回悬浮卡） |
 | `AnchorCardTransition` / `LibraryTitleZoom` / `AlbumZoom` | `AnchorCard` Open `0.90/310` / Exit `0.98/335`；`LibraryTitleZoom` Open `0.90/320` / Close `0.96/350`；`AlbumZoom` Open `1.20/759` / Close `1.20/327` / Fling `0.95/160` | 卡片展开收起、资料库多级标题缩放与专辑/播客共享封面缩放 |
 | `LyricsSpringPlacement` | `0.90/165` + `+50ms`/行（上限 `400ms`） | `LyricsWaveSpringChain` GPU 位移逐行歌词波浪级联 |
-| **慢放公式 (`JellyTimeScale`)** | $k' = \max(k \cdot f^2,\ 0.5)$，阻尼比 $\zeta$ 恒定 | Motion Lab `0.25x / 0.5x / 1.0x` 保形慢放 |
+| **时间缩放公式 (`JellyTimeScale`)** | $k' = \max(k \cdot f^2,\ 0.5)$，阻尼比 $\zeta$ 恒定 | `LocalJellyTimeScale` 弹簧保形时间缩放 |
 
-- **Motion Lab**：Debug APK 点击顶部 HUD **`LAB`** 进入 7 个隔离场景（1–6 动效调参 + 第 7 场景组件一致性对照页）；Release 源集空桩，R8 0 字节残留。
-- **Android 15–17 & ColorOS**：`HighRefreshRate` 匹配 `<=120Hz` 模式防 `144Hz` 冲突，`HighRefreshBurstController` 在歌词换行/滚动期经 `View.setRequestedFrameRate` + `SurfaceControl.Transaction.setFrameRate` 按需投票 120Hz，静置/`onStop()` 释放；`PromotedOngoingCompat`（Android 16+ 实况通知）；`ColorOsLyricInfoFormatter`（ColorOS 15–17 流体云 0 轮询）；`LockscreenLyricsTimeline`；`StatusBarLyricsBridge`（默认关 0 IPC）；`ColorOsKeepAliveHelper`。
+- **Android 15–17 & ColorOS**：`HighRefreshRate` 匹配 `<=120Hz` 防 `144Hz` 冲突，`HighRefreshBurstController` 在歌词换行/滚动期经 `View.setRequestedFrameRate` + `SurfaceControl.Transaction.setFrameRate` 按需投票 120Hz，静置/`onStop()` 释放；`PromotedOngoingCompat`（Android 16+ 实况通知）；`ColorOsLyricInfoFormatter`（ColorOS 15–17 流体云 0 轮询）；`LockscreenLyricsTimeline`；`StatusBarLyricsBridge`（默认关 0 IPC）；`ColorOsKeepAliveHelper`。
 
 ### 5.2 120Hz 零掉帧与低发热红线（不可违背）
 
@@ -222,18 +221,18 @@ flowchart LR
 2. **单 Pass 录制、顶栏限高、混合金字塔玻璃与 G2 圆角**：Layer 0 `FreezableLayerBackdropNode` 单 Pass 录制（`140ms` grace）；`topBarBackdrop` 带滚停门控与 `rememberTopChromeBackdropMaxRecordHeightPxProvider` 限高录制；全屏/弹窗停录底层；`mochiBlur` 锁 `minDownsample = 4`，关闭页 `Offscreen` 快照位于外层 `.graphicsLayer` 前保首帧可见，`AnchorCard` 用 `AmGaussianShadowPainter`；API 33+ 两级混合金字塔 + 共享底栏批处理 + FP16 守卫 + `MochiContinuity` G2 圆角。
 3. **重型底栏跨 IME 常驻、纵向门控与转场停采**：`AmSplitGlassBottomDock` 键盘期常驻仅偏移动画；`browseNestedScrollConnection` 仅纵向滚动采样，全屏播放页、`IosParallaxNavHost` 与 `AlbumZoom` 转场期暂停 `toImageBitmap()`，落位 `220ms` 防抖后再采。
 4. **模糊、全画质流体、遮挡停摆与回收**：复用 `rememberQuantizedBlurEffectPool()`，歌词模糊封顶 `18f`（近焦 `1.5px`/远行 `3.0px`）；`FluidArtworkBackground` 保持 `1.0x` `RGBA_F16` 60fps 流体（120Hz 突发期按需分配全分辨率帧缓存避奇帧重算，60Hz 零离屏层常驻），Focus Mode 冻结背景录制（显控 2.5Hz）；遮挡/后台/暂停停摆跑马灯/EQ/流体确保静置 ≈0 帧；`:source_sandbox` 保活 10m、空闲 45s 归 0 MB，`onTrimMemory` 清缓存；Room 大库走 `WITH` CTE + WAL `deferredTransaction` 读快照 + 单飞。
-5. **不降级玻璃白闪**：形变与转场期间保持连续液态玻璃，依靠安全钳位、空 `lensEffect` 回退与递归守卫防闪烁崩溃。
-6. **APK 体积与并发预算**：Release `arm64-v8a` `< 30 MB`（含 FFmpeg `.so` 与 Baseline Profile）；单服跨通道并发严格 **`<= 4`**（`SubsonicRequestBudget`）。
+5. **不降级玻璃白闪**：形变与转场保持连续液态玻璃，靠安全钳位、空 `lensEffect` 回退与递归守卫防闪崩。
+6. **体积与并发**：Release `arm64-v8a` `< 30 MB`（含 FFmpeg `.so` 与 Baseline Profile）；单服跨通道并发 **`<= 4`**（`SubsonicRequestBudget`）。
 
 ---
 
 ## 6. 常用构建、测试、无头模拟器与发布一键命令
 
 ```bash
-# 1. 模块边界硬校验 + 全模块 JVM 单测（聚合 verifyModuleBoundaries 与 19 个测试模块）
+# 1. 模块边界硬校验 + 全模块 JVM 单测（verifyModuleBoundaries + 19 模块）
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew verifyJvm --no-daemon
 
-# 2. 本地默认仅编 Release + lintVitalRelease（有 keystore.properties 自动正式签名；仅调试/Motion Lab 编 :app:assembleDebug）
+# 2. 本地编 Release + lintVitalRelease（keystore.properties 自动正式签名；仅调试专项编 :app:assembleDebug）
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
   :app:assembleRelease :app:lintVitalRelease --no-daemon
 
@@ -241,15 +240,16 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
 "$ANDROID_HOME/emulator/emulator" -avd amplayer_api35 -port 5554 \
   -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
 
-# 4. 模拟器/真机必跑性能与功耗验收（严禁裸 adb，必带 -s <serial>）
+# 4. 模拟器/真机性能与功耗验收（禁裸 adb，带 -s <serial>）
 adb -s emulator-5554 install -r app/build/outputs/apk/release/app-x86_64-release.apk
 adb -s emulator-5554 shell am start -W -n com.amplayer.navidrome/.Launcher8ManW2
 adb -s emulator-5554 shell "dumpsys gfxinfo com.amplayer.navidrome reset && sleep 3 && dumpsys gfxinfo com.amplayer.navidrome | head -n 30"
 adb -s emulator-5554 shell "PID=\$(pidof com.amplayer.navidrome); top -b -n 2 -d 1 -H -p \$PID | head -n 20; dumpsys meminfo com.amplayer.navidrome | head -n 25"
 adb -s emulator-5554 logcat -d | grep -cE 'FATAL EXCEPTION|Fatal signal|ANR in com\.amplayer\.navidrome|SQLiteConnectionPool'
 
-# 5. 默认仅 git push origin main；仅明确要求发 GitHub Release 时手动触发：
-gh workflow run "Build APK" --ref main -f build_variant=release -f run_unit_tests=true -f publish_release=true -f release_notes="<简要更新说明>"
+# 5. git push origin main 自动构建正式签名 Test Pre-release（最多保留 1 个置顶 Stable + 1 个 Test Pre-release）；
+#    仅明确要求晋升正式版（Stable）时手动触发：
+gh workflow run android-build.yml --ref main -f mode=promote_stable -f promote_tag=v<version> -f release_notes="<简要更新说明>"
 
 # 6. 校验纯引擎 0 Compose 依赖
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
@@ -272,22 +272,22 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
 
 | 新增功能类型 | 归属模块 | 硬性约束 |
 | :--- | :--- | :--- |
-| 纯领域模型 / 枚举 | `:core:model` | 0 Android 依赖，同步登记 `compose_stability_config.conf` |
-| 音源抽象与插件宿主契约 | `:core:source` | 纯 JVM（仅依赖 `:core:model`），0 Android/Compose/OkHttp/Room/Media3 |
-| 插件沙箱、JS 垫片与加密存储 | `:core:plugin-runtime` | **0 Compose/Room/Media3**；严禁内置任何第三方平台域名/脚本/签名逻辑 |
-| 纯 JVM 媒体容器/二进制遍历 | `:core:media-container` | 0 Android/Compose/`:core:model` 依赖 |
-| 通用弹簧 / 曲线 / 转场数学 | `:core:jelly` | Layer-0，0 业务/设计系统/Hilt/M3/`backdrop` 依赖 |
-| 光学折射 / 玻璃原语 / 模糊池 | `:core:liquidglass` | 全仓唯一允许接触 `com.kyant.backdrop.*` 的模块 |
-| 独立动效/浮层交互模块 | `:core:liquidmenu` 或新建 `:core:<feature>` | 优先仅依赖 `:core:liquidglass`（透传 `:core:jelly`），复用 `build-logic` |
-| 跨 Android 模块共享协程限定符 | `:core:common` | 0 Compose/Room/Media3/OkHttp |
-| 纯后台/扫描/解析/音频/同步引擎 | `:core:{subsonic,database,playback,lyrics,local-scanner}` | **严格 0 Compose**，在线并发 `<= 4`，本地与在线严格隔离 |
-| 跨页通用组件 / 图标 / 主题 | `:core:designsystem-am` | 不引入业务页或 Room/Playback 依赖 |
-| 页面组装 / 路由 / ViewModel / 入口 | `:app`（薄壳） | 单文件目标 300–500 行，新状态域建独立 State Holder / ViewModel |
+| 纯领域模型 / 枚举 | `:core:model` | 纯 JVM，同步登记 `compose_stability_config.conf` |
+| 音源抽象与插件契约 | `:core:source` | 纯 JVM（仅 `:core:model`），0 Android/Compose/OkHttp/Room/Media3 |
+| 插件沙箱、JS 垫片与加密存储 | `:core:plugin-runtime` | **0 Compose/Room/Media3**；禁内置第三方平台域名/脚本/签名 |
+| 媒体容器/二进制遍历 | `:core:media-container` | 纯 JVM，0 Android/Compose/`:core:model` |
+| 通用弹簧 / 曲线 / 转场数学 | `:core:jelly` | Layer-0，0 业务/设计系统/Hilt/M3/`backdrop` |
+| 光学折射 / 玻璃原语 / 模糊池 | `:core:liquidglass` | 全仓唯一允许依赖 `com.kyant.backdrop.*` |
+| 独立动效/浮层交互 | `:core:liquidmenu` 或 `:core:<feature>` | 优先仅依赖 `:core:liquidglass`（透传 `:core:jelly`），复用 `build-logic` |
+| 跨模块协程限定符 | `:core:common` | 0 Compose/Room/Media3/OkHttp |
+| 后台/扫描/解析/音频/同步引擎 | `:core:{subsonic,database,playback,lyrics,local-scanner}` | **0 Compose**，在线并发 `<= 4`，本地与在线严格隔离 |
+| 跨页组件 / 图标 / 主题 | `:core:designsystem-am` | 0 业务页/Room/Playback 依赖 |
+| 页面组装 / 路由 / ViewModel / 入口 | `:app`（薄壳） | 单文件目标 300–500 行，新状态域独立 State Holder/VM |
 
 ### 7.2 高频扩展要点
-- **插件改动必同步双语指南**：涉及契约、垫片、网络/DRM/SABR/自适应流、预热或插件 UI 时，先在 `:core:source` 声明契约并补单测，同步中英 `PLUGIN_DEVELOPMENT_GUIDE*.md`、Schema/`weilox-plugin.d.ts`/demo，跑 `verifyPluginScript` / `packPluginZip`。
+- **插件改动同步双语指南**：涉契约、垫片、网络/DRM/SABR/自适应流、预热或插件 UI 时，先改 `:core:source` 与单测，同步中英 `PLUGIN_DEVELOPMENT_GUIDE*.md`、Schema/`weilox-plugin.d.ts`/demo，跑 `verifyPluginScript` / `packPluginZip`。
 - **新增 OpenSubsonic 接口**：`SubsonicDtos`（全字段默认）→ `SubsonicMappers` → `SubsonicApiClient` → `DefaultSubsonicApiClient`（`httpExecutor.execute`）→ `MockWebServer` 单测。
 - **新增 Room 迁移**：Entity/DAO 含 `serverId` → 升版本 → `DatabaseMigrations.kt` 显式 SQL（禁破坏性迁移）→ `clearServerData()` → 核对 `schemas/*.json`。
-- **新增 `@IntoSet` 歌词源 / 状态栏歌词 Sink**：歌词源在 `:core:lyrics/provider/` 绑定（外部源门控）；状态栏 Sink 在 `:core:playback/lyrics/StatusBarLyricsSinks.kt` 实现，`runCatching` 包裹 IPC 且默认关。
-- **新增 Jelly + LiquidGlass 浮层动效**：实现 Layer-0 `JellyOverlayTransition` 并经 `CompositionLocal`/插槽注入，消费 `LocalJellyTimeScale`、`rememberReducedMotion()` 与 `rememberQuantizedBlurEffectPool()`。
-- **交付闭环**：JVM 单测全绿 → 架构边界与 `lintVitalRelease` → `arm64-v8a` Release APK → 性能/功耗/0 崩溃验收 → 同步本文档 → 默认仅推 `origin/main`（仅明确要求时发 Release）。
+- **新增 `@IntoSet` 歌词源 / 状态栏歌词 Sink**：歌词源绑定于 `:core:lyrics/provider/`（外部源门控）；状态栏 Sink 位于 `:core:playback/lyrics/StatusBarLyricsSinks.kt`，`runCatching` 包裹 IPC 且默认关。
+- **新增 Jelly + LiquidGlass 浮层动效**：实现 `JellyOverlayTransition` 并经 `CompositionLocal`/插槽注入，消费 `LocalJellyTimeScale`、`rememberReducedMotion()` 与 `rememberQuantizedBlurEffectPool()`。
+- **交付闭环**：`verifyJvm` 全绿 → `lintVitalRelease` → `arm64-v8a` Release APK → 性能/功耗/0 崩溃验收 → 同步本文档 → 推 `origin/main` 自动发 Test Pre-release（仅明确要求时 `promote_stable` 晋升 Stable）。
