@@ -46,6 +46,8 @@ import java.nio.file.Files
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.collections.immutable.persistentMapOf
@@ -451,16 +453,26 @@ class Stage2RuntimeSplitAndPerfTest {
     fun `innocent concurrent peer auto-retries on SANDBOX_PEER_RESET when culprit hits watchdog and cancelEval isolates cancellation`() =
         runBlocking {
             val slowHttpStarted = CompletableFuture<Unit>()
+            val peerWaitAttempts = AtomicInteger(0)
+            val culpritTimedOut = CountDownLatch(1)
+            val cancelHttpStarted = CompletableFuture<Unit>()
+            val cancelReleased = CountDownLatch(1)
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     return when (request.path) {
                         "/peer-wait" -> {
-                            slowHttpStarted.complete(Unit)
-                            Thread.sleep(450L)
+                            val attempt = peerWaitAttempts.incrementAndGet()
+                            if (attempt == 1) {
+                                // Keep the first in-flight request parked until culprit's watchdog
+                                // triggers SANDBOX_PEER_RESET, avoiding wall-clock races on slow CI.
+                                slowHttpStarted.complete(Unit)
+                                culpritTimedOut.await(5L, TimeUnit.SECONDS)
+                            }
                             MockResponse().setResponseCode(200).setBody("""{"peer":"ok"}""")
                         }
                         "/cancel-wait" -> {
-                            Thread.sleep(1_200L)
+                            cancelHttpStarted.complete(Unit)
+                            cancelReleased.await(5L, TimeUnit.SECONDS)
                             MockResponse().setResponseCode(200).setBody("late")
                         }
                         else -> MockResponse().setResponseCode(200).setBody("ok")
@@ -490,7 +502,7 @@ class Stage2RuntimeSplitAndPerfTest {
                         ),
                     )
                 }
-                slowHttpStarted.get()
+                slowHttpStarted.get(5L, TimeUnit.SECONDS)
                 val culpritDeferred = async(Dispatchers.IO) {
                     runCatching {
                         engine.evaluate(
@@ -508,10 +520,12 @@ class Stage2RuntimeSplitAndPerfTest {
                 }
 
                 val culpritError = culpritDeferred.await()
+                culpritTimedOut.countDown()
                 assertTrue("Culprit must receive PluginWatchdogTimeoutException, got $culpritError", culpritError is PluginWatchdogTimeoutException)
                 val innocentRes = innocentDeferred.await()
                 assertTrue("Innocent peer should auto-retry and succeed, got ${innocentRes.errorMessage}", innocentRes.ok)
                 assertEquals("\"ok\"", innocentRes.resultJson)
+                assertEquals("Innocent peer should have retried once after peer reset", 2, peerWaitAttempts.get())
                 assertEquals("Should have rebound once after peer reset", 2, harness.bindCount.get())
 
                 // 2. Targeted cancelPluginTasks (cancelEval) cancels target without killing concurrent peer.
@@ -525,6 +539,7 @@ class Stage2RuntimeSplitAndPerfTest {
                         ),
                     )
                 }
+                cancelHttpStarted.get(5L, TimeUnit.SECONDS)
                 val survivorDeferred = async(Dispatchers.IO) {
                     engine.evaluate(
                         PluginJsEvalRequest(
@@ -534,14 +549,17 @@ class Stage2RuntimeSplitAndPerfTest {
                         ),
                     )
                 }
-                delay(80L)
+                delay(40L)
                 engine.cancelPluginTasks("p_cancel_me")
                 cancelledJob.join()
+                cancelReleased.countDown()
                 val survivorRes = survivorDeferred.await()
                 assertTrue(survivorRes.ok)
                 assertEquals("\"survived\"", survivorRes.resultJson)
                 assertEquals("Targeted cancelEval must not kill or rebind sandbox", bindsBeforeCancel, harness.bindCount.get())
             } finally {
+                culpritTimedOut.countDown()
+                cancelReleased.countDown()
                 engine.close()
                 harness.shutdownAll()
             }
