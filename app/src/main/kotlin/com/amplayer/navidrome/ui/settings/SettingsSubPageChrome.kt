@@ -74,8 +74,10 @@ internal fun BoxScope.SettingsSubPageFloatingHeader(
     backContentDescription: String = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_back),
     backEnabled: Boolean = true,
     showBackButton: Boolean = true,
+    showInlineTitle: Boolean = true,
     baseColor: Color = AmTheme.colors.bgGroupedPrimary,
     enableProgressiveBlur: Boolean = true,
+    scrimAlphaProvider: () -> Float = { 1f },
     canSampleBackdrop: () -> Boolean = { true },
     titleAlphaProvider: (() -> Float)? = null,
     trailingAction: (@Composable BoxScope.() -> Unit)? = null,
@@ -98,47 +100,53 @@ internal fun BoxScope.SettingsSubPageFloatingHeader(
                 .fillMaxWidth()
                 .height(topChromeHeight + SettingsSubPageMetrics.ScrimFadeExtension),
             baseColor = baseColor,
+            alphaProvider = scrimAlphaProvider,
             backdrop = topBarBackdrop,
             enableProgressiveBlur = enableProgressiveBlur,
+            canSampleBackdrop = canSampleBackdrop,
         )
 
-        DetailCornerTopBar(
-            modifier = Modifier.align(Alignment.TopCenter),
-        ) {
-            if (showBackButton) {
-                DetailCornerBackButton(
-                    onClick = onBack,
-                    spec = cornerGlassSpec,
-                    iconTint = colors.labelPrimary,
-                    backdrop = topBarBackdrop,
-                    enabled = backEnabled,
-                    contentDescription = backContentDescription,
-                    testTag = backTestTag,
-                    canSampleBackdrop = canSampleBackdrop,
-                    modifier = Modifier.align(Alignment.CenterStart),
-                )
-            }
+        if (showBackButton || showInlineTitle || trailingAction != null) {
+            DetailCornerTopBar(
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                if (showBackButton) {
+                    DetailCornerBackButton(
+                        onClick = onBack,
+                        spec = cornerGlassSpec,
+                        iconTint = colors.labelPrimary,
+                        backdrop = topBarBackdrop,
+                        enabled = backEnabled,
+                        contentDescription = backContentDescription,
+                        testTag = backTestTag,
+                        canSampleBackdrop = canSampleBackdrop,
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
+                }
 
-            MochiText(
-                text = title,
-                style = AmTheme.typography.navInlineTitle,
-                color = colors.labelPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = SettingsSubPageMetrics.InlineTitleHorizontalClearance)
-                    .then(
-                        if (titleAlphaProvider != null) {
-                            Modifier.graphicsLayer { alpha = titleAlphaProvider().coerceIn(0f, 1f) }
-                        } else {
-                            Modifier
-                        },
-                    ),
-            )
+                if (showInlineTitle) {
+                    MochiText(
+                        text = title,
+                        style = AmTheme.typography.navInlineTitle,
+                        color = colors.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = SettingsSubPageMetrics.InlineTitleHorizontalClearance)
+                            .then(
+                                if (titleAlphaProvider != null) {
+                                    Modifier.graphicsLayer { alpha = titleAlphaProvider().coerceIn(0f, 1f) }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    )
+                }
 
-            if (trailingAction != null) {
-                trailingAction()
+                if (trailingAction != null) {
+                    trailingAction()
+                }
             }
         }
     }

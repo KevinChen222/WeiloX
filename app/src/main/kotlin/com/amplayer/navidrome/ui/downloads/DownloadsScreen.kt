@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.downloads
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
@@ -22,6 +24,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,11 +42,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
@@ -61,6 +67,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiProgressBar
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
+import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
@@ -69,6 +76,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
 import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.ui.LibrarySubPageMetrics
 import com.amplayer.navidrome.ui.ServerConfirmation
 import com.amplayer.navidrome.ui.ServerConfirmationHost
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
@@ -80,6 +88,7 @@ import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvi
 import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
+import com.amplayer.navidrome.ui.shouldEnableLibrarySubPageTopBarBackdrop
 import java.util.Locale
 import kotlin.math.roundToLong
 import kotlinx.collections.immutable.ImmutableList
@@ -88,6 +97,7 @@ import ui.feice.mochi.basic.MochiDownloadState
 import ui.feice.mochi.basic.MochiLinearGauge
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.content.MochiCounterText
+import ui.feice.mochi.effect.content.mochiBlurReveal
 import ui.feice.mochi.list.LocalMochiListItemSpacing
 import ui.feice.mochi.list.MochiSwipeAction
 import ui.feice.mochi.list.MochiSwipeRow
@@ -96,6 +106,23 @@ import ui.feice.mochi.list.rows
 
 private val CacheQuotaPresetsMb = listOf(0, 512, 2048, 5120, 10240)
 private val DownloadsListItemSpacing = 16.dp
+
+/**
+ * Computes the top content clearance for [DownloadsScreen]:
+ * - Embedded root bottom-bar tab ([isEmbeddedTab] = true): aligns directly at
+ *   `statusBarTop + AmTopChromeMetrics.TopOffset` (`+6.dp`), matching `ListenNowScreen` and
+ *   `LibraryRootScreen`.
+ * - Standalone/pushed screen ([isEmbeddedTab] = false): clears the floating back-button header via
+ *   [computeSettingsSubPageTopClearance] (`statusBarTop + 60.dp`), preserving `LibraryTitleZoom`.
+ */
+internal fun computeDownloadsTopContentPadding(
+    statusBarTop: Dp,
+    isEmbeddedTab: Boolean,
+): Dp = if (isEmbeddedTab) {
+    statusBarTop + AmTopChromeMetrics.TopOffset
+} else {
+    computeSettingsSubPageTopClearance(statusBarTop)
+}
 
 /**
  * M6.1 ~ M6.3 Offline Downloads, Pure Offline Mode & Dual-Tier Cache Management Screen.
@@ -138,10 +165,36 @@ fun DownloadsScreen(
         )
     }
     val collapseState = rememberLargeTitleCollapseState(listState)
+    val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
+    val topBarScrimAlphaState = animateFloatAsState(
+        targetValue = if (isEmbeddedTab && !collapseState.isPinned) 0f else 1f,
+        animationSpec = AmMotion.SoftFadeSpring,
+        label = "downloads_top_scrim_alpha",
+    )
+    val isTopBarScrimVisible by remember(topBarScrimAlphaState) {
+        derivedStateOf {
+            topBarScrimAlphaState.value > LibrarySubPageMetrics.TopScrimVisibilityThreshold
+        }
+    }
+    val topBarBackdropEnabled = if (isEmbeddedTab) {
+        shouldEnableLibrarySubPageTopBarBackdrop(
+            isRootTab = true,
+            hasTrailingAction = false,
+            isPinned = collapseState.isPinned,
+            isScrimVisible = isTopBarScrimVisible,
+            isOccludedByAlbumZoom = false,
+            browseBackdropAllowed = browseBackdropAllowed(),
+        )
+    } else {
+        true
+    }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val embeddedBottomClearance = LocalAmBottomChromePadding.current
-    val topContentClearance = computeSettingsSubPageTopClearance(statusBarTop)
+    val topContentClearance = computeDownloadsTopContentPadding(
+        statusBarTop = statusBarTop,
+        isEmbeddedTab = isEmbeddedTab,
+    )
     var pendingClearAllServerId by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingClearTarget = activeServerId?.takeIf {
         pendingClearAllServerId == it.value && downloads.isNotEmpty()
@@ -208,7 +261,7 @@ fun DownloadsScreen(
                             .fillMaxSize()
                             .liquidGlassSource(
                                 backdrop = topBarBackdrop,
-                                enabled = true,
+                                enabled = topBarBackdropEnabled,
                                 freezeRecording = {
                                     confirmationVisible || dialogBackdropTracker.isActive || isNavTransitioning
                                 },
@@ -229,25 +282,48 @@ fun DownloadsScreen(
             ) {
                 item(key = "downloads_large_title") {
                     val downloadsTitle = stringResource(R.string.downloads_title)
-                    Text(
-                        text = downloadsTitle,
-                        style = AmTheme.typography.largeTitle,
-                        color = colors.labelPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .libraryTitleZoomTargetTitle(
-                                label = downloadsTitle,
-                                textStyle = AmTheme.typography.largeTitle,
-                                textColor = colors.labelPrimary,
-                                isInline = false,
-                                alphaProvider = collapseState.largeTitleAlpha,
-                                explicitKey = if (isEmbeddedTab) null else LibraryTitleZoomKey.Downloads,
+                    if (isEmbeddedTab) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = AmTopChromeMetrics.ControlRowHeight),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = downloadsTitle,
+                                style = AmTheme.typography.largeTitle,
+                                color = colors.labelPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                minFontScale = 0.85f,
+                                modifier = Modifier.mochiBlurReveal(
+                                    visible = collapseState.largeTitleAlpha,
+                                    blur = 3.dp,
+                                    rise = 4.dp,
+                                ),
                             )
-                            .graphicsLayer {
-                                alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
-                            },
-                    )
+                        }
+                    } else {
+                        Text(
+                            text = downloadsTitle,
+                            style = AmTheme.typography.largeTitle,
+                            color = colors.labelPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .libraryTitleZoomTargetTitle(
+                                    label = downloadsTitle,
+                                    textStyle = AmTheme.typography.largeTitle,
+                                    textColor = colors.labelPrimary,
+                                    isInline = false,
+                                    alphaProvider = collapseState.largeTitleAlpha,
+                                    explicitKey = LibraryTitleZoomKey.Downloads,
+                                )
+                                .graphicsLayer {
+                                    alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
+                                },
+                        )
+                    }
                 }
 
                 // Pure Offline Mode Card
@@ -562,7 +638,14 @@ fun DownloadsScreen(
                 backTestTag = "downloads_back",
                 topBarBackdrop = topBarBackdrop,
                 showBackButton = !isEmbeddedTab,
-                canSampleBackdrop = { !isNavTransitioning },
+                showInlineTitle = !isEmbeddedTab,
+                enableProgressiveBlur = topBarBackdropEnabled,
+                scrimAlphaProvider = if (isEmbeddedTab) {
+                    { topBarScrimAlphaState.value }
+                } else {
+                    { 1f }
+                },
+                canSampleBackdrop = { topBarBackdropEnabled && !isNavTransitioning },
                 titleAlphaProvider = {
                     if (!isEmbeddedTab && titleZoomRegistry?.shouldHideTargetTitle(LibraryTitleZoomKey.Downloads, isInline = true) == true) {
                         0f
