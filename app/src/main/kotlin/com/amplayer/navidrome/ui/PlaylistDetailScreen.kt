@@ -451,11 +451,17 @@ fun PlaylistDetailScreen(
                             val heroView = LocalView.current
                             var heroCoverBounds by remember { mutableStateOf<Rect?>(null) }
                             val coverClickable = canCustomizeCover || hasCustomCover
+                            val heroAnchorBridgePainter = remember(anchorRegistry, playlist.serverId, playlist.id) {
+                                anchorRegistry?.resolvePainter(AnchorCardKey.Playlist(playlist.serverId, playlist.id))
+                            }
                             PlaylistCoverArtwork(
                                 playlist = heroCoverPlaylist ?: playlist,
                                 tier = CoverArtTier.DETAIL_640,
                                 contentDescription = playlist.name,
                                 shape = AmShapes.ArtworkHero,
+                                deferColdLoad = isNavTransitioning,
+                                retainPreviousOnRequestChange = true,
+                                initialPainter = heroAnchorBridgePainter,
                                 modifier = Modifier
                                     .size(220.dp)
                                     .testTag("playlist_detail_hero_artwork")

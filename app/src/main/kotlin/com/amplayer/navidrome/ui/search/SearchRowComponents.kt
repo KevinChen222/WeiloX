@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
@@ -51,6 +52,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Genre
@@ -73,7 +75,12 @@ import com.amplayer.navidrome.ui.common.fromPodcast
 import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.anchorCardSource
+import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomPodcastOpener
+import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
+import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
 import androidx.annotation.StringRes
@@ -784,6 +791,7 @@ internal fun LazyListScope.pluginSearchPodcastItems(
     canToggleSubscribePodcast: (Podcast) -> Boolean,
     isPodcastSubscribed: (Podcast) -> Boolean,
     onToggleSubscribePodcast: ((Podcast) -> Unit)?,
+    onBeforeOpenPodcast: ((Podcast) -> Unit)? = null,
 ) {
     itemsIndexed(
         items = podcasts,
@@ -793,23 +801,56 @@ internal fun LazyListScope.pluginSearchPodcastItems(
         val colors = AmTheme.colors
         val rowContext = LocalContext.current
         val contextMenu = LocalAmContextMenuState.current
-        val coverCoordsRef = remember(podcast.id) { arrayOfNulls<LayoutCoordinates>(1) }
+        val appMenuBackdrop = LocalLiquidBackdrop.current
+        val zoomController = LocalAlbumZoomController.current
+        val openPodcastWithZoom = LocalAlbumZoomPodcastOpener.current
+        val sourceKey = "${keyPrefix}_${index}_${podcast.id}"
+        val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+        val openPodcastRow: (Podcast) -> Unit = { target ->
+            val anchor = boundsRef.toAnchor(
+                sourceKey = sourceKey,
+                cornerRadiusDp = AmArtworkRadii.ListThumbDp,
+            )
+            if (openPodcastWithZoom != null && anchor != null) {
+                onBeforeOpenPodcast?.invoke(target)
+                openPodcastWithZoom(target, anchor)
+            } else {
+                onOpenPodcast(target)
+            }
+        }
+        val openPodcastFromPreview: (Rect) -> Boolean = { liveArtworkBounds ->
+            val anchor = boundsRef.toAnchor(
+                sourceKey = sourceKey,
+                cornerRadiusDp = AmArtworkRadii.ListThumbDp,
+            )?.withFloatingPreviewOpening(
+                liveArtworkBoundsInRoot = liveArtworkBounds,
+                cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+            )
+            if (openPodcastWithZoom != null && anchor != null) {
+                onBeforeOpenPodcast?.invoke(podcast)
+                openPodcastWithZoom(podcast, anchor)
+                true
+            } else {
+                onOpenPodcast(podcast)
+                false
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .weiloTrackRowPressFeedback()
                 .amContextMenuAnchorTrigger(
-                    onTap = { onOpenPodcast(podcast) },
+                    onTap = { openPodcastRow(podcast) },
+                    anchorId = sourceKey,
                     onOpenMenu = { anchorY, anchorBounds ->
-                        val artworkBounds = coverCoordsRef[0]
-                            ?.takeIf { it.isAttached }
-                            ?.unclippedBoundsInRoot()
-                            ?.takeIf { !it.isEmpty }
-                            ?: anchorBounds
+                        val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
                         contextMenu?.showPodcastMenu(
                             podcast = podcast,
                             anchorYFraction = anchorY,
                             anchorBoundsInRoot = anchorBounds,
+                            anchorId = sourceKey,
+                            isDarkSurface = colors.isDark,
+                            backdrop = appMenuBackdrop,
                             accentColor = colors.brandPrimary,
                             previewCard = AmContextMenuAlbumPreview(
                                 title = podcast.title,
@@ -817,13 +858,10 @@ internal fun LazyListScope.pluginSearchPodcastItems(
                                 coverRequest = SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.THUMBNAIL_240),
                                 sourceArtworkBoundsInRoot = artworkBounds,
                                 sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
-                                onPreviewClick = { _ ->
-                                    onOpenPodcast(podcast)
-                                    false
-                                },
+                                onPreviewClick = openPodcastFromPreview,
                             ),
                             onPlayLatest = onPlayPodcastLatest,
-                            onOpenDetail = onOpenPodcast,
+                            onOpenDetail = openPodcastRow,
                             canToggleSubscribe = canToggleSubscribePodcast(podcast),
                             isSubscribed = isPodcastSubscribed(podcast),
                             onToggleSubscribe = onToggleSubscribePodcast,
@@ -838,13 +876,15 @@ internal fun LazyListScope.pluginSearchPodcastItems(
                 request = SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.THUMBNAIL_240),
                 contentDescription = podcast.title,
                 shape = AmShapes.ArtworkThumb,
+                onPainterLoaded = { painter ->
+                    zoomController?.registerSourceCoverPainter(sourceKey, painter)
+                },
                 modifier = Modifier
                     .size(46.dp)
-                    .onPlaced { coords ->
-                        if (coords.isAttached) {
-                            coverCoordsRef[0] = coords
-                        }
-                    },
+                    .albumZoomSourceArtwork(
+                        sourceKey = sourceKey,
+                        boundsRef = boundsRef,
+                    ),
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(

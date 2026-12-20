@@ -13,7 +13,63 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.unit.IntSize
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Podcast
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.ui.common.fromPodcast
+
+/**
+ * Target entity hosted inside [AlbumZoomTransitionHost]: either an [Album] or a [Podcast].
+ * Both share the exact same 120Hz open/close spring flight, floating-preview handoff, live
+ * source-card tracking by `sourceKey`, and pull/swipe-to-dismiss gestures.
+ */
+@Immutable
+sealed interface AlbumZoomTarget {
+    val targetKey: String
+    val title: String
+    val serverId: ServerId?
+    val coverArtId: String?
+
+    fun toCoverRequest(tier: CoverArtTier): SubsonicCoverRequest?
+
+    @Immutable
+    data class AlbumTarget(val album: Album) : AlbumZoomTarget {
+        override val targetKey: String get() = "album:${album.serverId.value}:${album.id}"
+        override val title: String get() = album.title
+        override val serverId: ServerId get() = album.serverId
+        override val coverArtId: String? get() = album.coverArtId
+        override fun toCoverRequest(tier: CoverArtTier): SubsonicCoverRequest? =
+            SubsonicCoverRequest.from(album, tier)
+    }
+
+    @Immutable
+    data class PodcastTarget(
+        val podcast: Podcast,
+        val fallbackServerId: ServerId? = null,
+    ) : AlbumZoomTarget {
+        override val serverId: ServerId? get() = podcast.serverId ?: fallbackServerId
+        override val targetKey: String get() = "podcast:${serverId?.value.orEmpty()}:${podcast.id}"
+        override val title: String get() = podcast.title
+        override val coverArtId: String? get() = podcast.coverArt?.trim()?.takeIf { it.isNotEmpty() }
+        override fun toCoverRequest(tier: CoverArtTier): SubsonicCoverRequest? =
+            SubsonicCoverRequest.fromPodcast(
+                podcast = podcast,
+                tier = tier,
+                fallbackServerId = fallbackServerId,
+            )
+    }
+}
+
+/**
+ * Provides the shell's zoom-enabled podcast opener (`openPodcastWithZoom`) to podcast cards across
+ * Home, Library, Favorites, Podcasts, Custom Library Sections, and Search without plumbing extra
+ * callbacks through intermediate screens.
+ */
+val LocalAlbumZoomPodcastOpener: ProvidableCompositionLocal<((Podcast, AlbumZoomAnchor) -> Unit)?> =
+    compositionLocalOf { null }
 
 /**
  * Optional bottom-aligned editorial caption metadata carried by portrait featured cards

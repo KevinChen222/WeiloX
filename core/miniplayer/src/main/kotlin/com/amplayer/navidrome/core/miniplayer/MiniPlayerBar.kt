@@ -83,6 +83,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.compose.asPainter
+import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHit
 import com.amplayer.navidrome.core.designsystem.components.AmFadingMarqueeText
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmMiniPlayerChromeMath
@@ -1137,8 +1139,23 @@ private fun MiniPlayerZeroCrossfadeArtwork(
     val placeholderColor = AmTheme.colors.artworkPlaceholder
     val borderColor = AmTheme.colors.artworkBorder
     val thumbRequest = remember(request) { MiniPlayerMorphEngine.resolveMiniPlayerCoverRequest(request) }
-    val imageRequest = remember(context, thumbRequest) {
-        thumbRequest?.toCoilImageRequest(context = context, crossfadeMillis = 0)
+    val stableKey = thumbRequest?.stableCacheKey
+    val syncCacheHit = remember(context, stableKey) {
+        thumbRequest?.let { req ->
+            runCatching { req.resolveMemoryCacheHit(context) }.getOrNull()
+        }
+    }
+    val syncPainter = remember(context, syncCacheHit) {
+        syncCacheHit?.image?.let { img -> runCatching { img.asPainter(context) }.getOrNull() }
+    }
+    val isExactHit = syncCacheHit?.isExactTier == true && syncPainter != null
+    var asyncLoaded by remember(context, stableKey) { mutableStateOf(false) }
+    val imageRequest = remember(context, stableKey, isExactHit) {
+        if (isExactHit || thumbRequest == null) {
+            null
+        } else {
+            thumbRequest.toCoilImageRequest(context = context, crossfadeMillis = 0)
+        }
     }
 
     Box(
@@ -1160,14 +1177,23 @@ private fun MiniPlayerZeroCrossfadeArtwork(
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (placeholderContent != null) {
+        if (!isExactHit && syncPainter == null && !asyncLoaded && placeholderContent != null) {
             placeholderContent()
+        }
+        if (syncPainter != null && !asyncLoaded) {
+            Image(
+                painter = syncPainter,
+                contentDescription = if (imageRequest == null) contentDescription else null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
         if (imageRequest != null) {
             AsyncImage(
                 model = imageRequest,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
+                onSuccess = { asyncLoaded = true },
                 modifier = Modifier.fillMaxSize(),
             )
         }

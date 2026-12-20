@@ -52,11 +52,13 @@ import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
+import com.amplayer.navidrome.ui.navigation.AlbumZoomTarget
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTransitionHost
 import com.amplayer.navidrome.ui.navigation.AnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.AnchorCardTransitionSpec
@@ -65,6 +67,7 @@ import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomPodcastOpener
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.NavStackEntry
 import com.amplayer.navidrome.ui.navigation.PredictiveBackPolicy
@@ -449,6 +452,23 @@ private fun SignedInBrowseHost(
         }
     }
 
+    val openPodcastWithZoom = remember(libraryBrowseViewModel, albumZoomController, signedInServer.id) {
+        { podcast: Podcast, anchor: AlbumZoomAnchor ->
+            val resolvedServerId = podcast.serverId ?: signedInServer.id
+            val normalizedPodcast = if (podcast.serverId == null) {
+                podcast.copy(serverId = resolvedServerId)
+            } else {
+                podcast
+            }
+            libraryBrowseViewModel.openPodcast(normalizedPodcast)
+            albumZoomController.openPodcast(
+                podcast = normalizedPodcast,
+                anchor = anchor,
+                fallbackServerId = resolvedServerId,
+            )
+        }
+    }
+
     val navigateToArtistsFromZoom = remember(navState, libraryBrowseViewModel, albumZoomController, syncViewModelToRoute) {
         { serverId: ServerId, refs: ImmutableList<ArtistRef> ->
             when {
@@ -459,6 +479,7 @@ private fun SignedInBrowseHost(
                         navState = navState,
                         albumZoomController = albumZoomController,
                         onEnsureAlbumPrepared = libraryBrowseViewModel::ensureAlbumPrepared,
+                        onEnsurePodcastPrepared = libraryBrowseViewModel::ensurePodcastPrepared,
                         onOpenArtistByRef = libraryBrowseViewModel::openArtistByRef,
                         onSyncRoute = syncViewModelToRoute,
                     )
@@ -689,6 +710,7 @@ private fun SignedInBrowseHost(
     CompositionLocalProvider(
         LocalPluginAuthLauncher provides pluginAuthLauncher,
         LocalAnchorCardRegistry provides anchorCardRegistry,
+        LocalAlbumZoomPodcastOpener provides openPodcastWithZoom,
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -992,23 +1014,47 @@ private fun SignedInBrowseHost(
             AlbumZoomTransitionHost(
                 controller = albumZoomController,
                 hostOriginInRoot = browseStageOriginInRoot,
-            ) { zoomedAlbum, isZoomTransitioning, hideHeroArtworkProvider, hideHeroShadowProvider, topChromeAlphaProvider, onHeroLocalBounds ->
-                AlbumDetailRouteHost(
-                    serverId = zoomedAlbum.serverId,
-                    albumId = zoomedAlbum.id,
-                    libraryBrowseViewModel = libraryBrowseViewModel,
-                    uiSettingsViewModel = uiSettingsViewModel,
-                    downloadsViewModel = downloadsViewModel,
-                    navState = navState,
-                    onBack = { albumZoomController.dismissWithSpring() },
-                    onGoToArtists = navigateToArtistsFromZoom,
-                    isZoomTransitioning = isZoomTransitioning,
-                    hideHeroArtworkProvider = hideHeroArtworkProvider,
-                    hideHeroShadowProvider = hideHeroShadowProvider,
-                    topChromeAlphaProvider = topChromeAlphaProvider,
-                    onHeroArtworkLocalBoundsChanged = onHeroLocalBounds,
-                    zoomController = albumZoomController,
-                )
+            ) { zoomedTarget, isZoomTransitioning, hideHeroArtworkProvider, hideHeroShadowProvider, topChromeAlphaProvider, onHeroLocalBounds ->
+                when (zoomedTarget) {
+                    is AlbumZoomTarget.AlbumTarget -> {
+                        val zoomedAlbum = zoomedTarget.album
+                        AlbumDetailRouteHost(
+                            serverId = zoomedAlbum.serverId,
+                            albumId = zoomedAlbum.id,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            uiSettingsViewModel = uiSettingsViewModel,
+                            downloadsViewModel = downloadsViewModel,
+                            navState = navState,
+                            onBack = { albumZoomController.dismissWithSpring() },
+                            onGoToArtists = navigateToArtistsFromZoom,
+                            isZoomTransitioning = isZoomTransitioning,
+                            hideHeroArtworkProvider = hideHeroArtworkProvider,
+                            hideHeroShadowProvider = hideHeroShadowProvider,
+                            topChromeAlphaProvider = topChromeAlphaProvider,
+                            onHeroArtworkLocalBoundsChanged = onHeroLocalBounds,
+                            zoomController = albumZoomController,
+                        )
+                    }
+
+                    is AlbumZoomTarget.PodcastTarget -> {
+                        val zoomedPodcast = zoomedTarget.podcast
+                        val resolvedServerId = zoomedTarget.serverId ?: signedInServer.id
+                        PodcastDetailRouteHost(
+                            serverId = resolvedServerId,
+                            podcastId = zoomedPodcast.id,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            navState = navState,
+                            navigator = navigator,
+                            onBack = { albumZoomController.dismissWithSpring() },
+                            onGoToArtists = navigateToArtistsFromZoom,
+                            isZoomTransitioning = isZoomTransitioning,
+                            hideHeroArtworkProvider = hideHeroArtworkProvider,
+                            topChromeAlphaProvider = topChromeAlphaProvider,
+                            onHeroArtworkLocalBoundsChanged = onHeroLocalBounds,
+                            zoomController = albumZoomController,
+                        )
+                    }
+                }
             }
         }
 
@@ -1090,13 +1136,14 @@ internal fun navigateToArtistPreservingZoom(
     onEnsureAlbumPrepared: (ServerId, String) -> Unit,
     onOpenArtistByRef: (ServerId, ArtistRef) -> Unit,
     onSyncRoute: (BrowseRoute) -> Unit,
+    onEnsurePodcastPrepared: ((ServerId, String, Podcast?) -> Unit)? = null,
 ) {
-    val zoomedAlbum = albumZoomController?.activeAlbum
+    val zoomedTarget = albumZoomController?.activeTarget
     val isInteractiveZoom = albumZoomController != null &&
         albumZoomController.isActive &&
         albumZoomController.phase != JellyZoomPhase.CLOSING &&
         !albumZoomController.isHandingOffToNavPush &&
-        zoomedAlbum != null
+        zoomedTarget != null
 
     if (isInteractiveZoom) {
         val currentRoute = navState.currentRoute
@@ -1109,10 +1156,20 @@ internal fun navigateToArtistPreservingZoom(
             return
         }
 
-        onEnsureAlbumPrepared(zoomedAlbum.serverId, zoomedAlbum.id)
+        val promotedRoute = when (zoomedTarget) {
+            is AlbumZoomTarget.AlbumTarget -> {
+                onEnsureAlbumPrepared(zoomedTarget.album.serverId, zoomedTarget.album.id)
+                BrowseRoute.AlbumDetail(zoomedTarget.album.serverId, zoomedTarget.album.id)
+            }
+            is AlbumZoomTarget.PodcastTarget -> {
+                val podcastServerId = zoomedTarget.serverId ?: serverId
+                onEnsurePodcastPrepared?.invoke(podcastServerId, zoomedTarget.podcast.id, zoomedTarget.podcast)
+                BrowseRoute.PodcastDetail(podcastServerId, zoomedTarget.podcast.id)
+            }
+        }
         onOpenArtistByRef(serverId, ref)
         val outcome = navState.pushRoutePromotingParent(
-            promotedRoute = BrowseRoute.AlbumDetail(zoomedAlbum.serverId, zoomedAlbum.id),
+            promotedRoute = promotedRoute,
             targetRoute = BrowseRoute.ArtistDetail(serverId, ref.id, ref.name),
             onSyncRoute = onSyncRoute,
         )

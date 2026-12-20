@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.shell
 
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -431,13 +432,20 @@ internal fun PlaylistDetailRouteHost(
 
 @Composable
 internal fun PodcastDetailRouteHost(
-    entryId: Long,
     serverId: ServerId,
     podcastId: String,
-    detailScrollStates: BrowseDetailScrollStates,
     libraryBrowseViewModel: LibraryBrowseViewModel,
     navState: AppShellNavigationState,
     navigator: BrowseNavigator,
+    entryId: Long? = null,
+    detailScrollStates: BrowseDetailScrollStates? = null,
+    onBack: () -> Unit = navigator::popRoute,
+    onGoToArtists: ((ServerId, ImmutableList<ArtistRef>) -> Unit)? = null,
+    isZoomTransitioning: Boolean = false,
+    hideHeroArtworkProvider: (() -> Boolean)? = null,
+    topChromeAlphaProvider: (() -> Float)? = null,
+    onHeroArtworkLocalBoundsChanged: ((Rect) -> Unit)? = null,
+    zoomController: AlbumZoomController? = null,
 ) {
     val podcastStateFlow = remember(libraryBrowseViewModel, serverId, podcastId) {
         libraryBrowseViewModel.observePodcastRouteState(serverId, podcastId)
@@ -451,11 +459,17 @@ internal fun PodcastDetailRouteHost(
         libraryBrowseViewModel.observePodcastSortOrder(serverId, podcastId)
     }
     val sortOrder by sortOrderFlow.collectAsStateWithLifecycle()
-    val listState = remember(entryId) { detailScrollStates.listStateFor(entryId) }
-    DisposableEffect(entryId) {
-        onDispose {
-            if (navState.backStack.none { it.id == entryId }) {
-                detailScrollStates.remove(entryId)
+    val listState = if (entryId != null && detailScrollStates != null) {
+        remember(entryId) { detailScrollStates.listStateFor(entryId) }
+    } else {
+        rememberLazyListState()
+    }
+    if (entryId != null && detailScrollStates != null) {
+        DisposableEffect(entryId) {
+            onDispose {
+                if (navState.backStack.none { it.id == entryId }) {
+                    detailScrollStates.remove(entryId)
+                }
             }
         }
     }
@@ -489,7 +503,7 @@ internal fun PodcastDetailRouteHost(
         episodeResumeMap = scopedPluginLibrary?.episodeResumeMap ?: persistentMapOf(),
         currentPlayingSongId = trackIndicator.songId,
         isPlaying = trackIndicator.isPlaying,
-        onBack = navigator::popRoute,
+        onBack = onBack,
         onPlayEpisodes = libraryBrowseViewModel::playPodcastEpisodes,
         onPlayLatestEpisode = libraryBrowseViewModel::playPodcastLatestByFetch,
         showSubscribeAction = showSubscribeAction,
@@ -499,6 +513,7 @@ internal fun PodcastDetailRouteHost(
         } else {
             null
         },
+        onGoToArtists = onGoToArtists ?: navigator::openArtists,
         onScrollMinimizedChanged = navState::updateDockMinimized,
         handleSystemBack = false,
         listState = listState,
@@ -524,5 +539,10 @@ internal fun PodcastDetailRouteHost(
         } else {
             null
         },
+        isZoomTransitioning = isZoomTransitioning,
+        hideHeroArtworkProvider = hideHeroArtworkProvider,
+        topChromeAlphaProvider = topChromeAlphaProvider,
+        onHeroArtworkLocalBoundsChanged = onHeroArtworkLocalBoundsChanged,
+        zoomController = zoomController,
     )
 }

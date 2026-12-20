@@ -69,6 +69,7 @@ import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
@@ -176,11 +177,15 @@ internal fun ArtistLatestReleaseCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val zoomController = LocalAlbumZoomController.current
         AmCoverArtwork(
             request = SubsonicCoverRequest.from(latestRelease, CoverArtTier.GRID_400),
             contentDescription = latestRelease.title,
             shape = AmArtworkRadii.DetailHeroShape,
             borderColor = artworkBorder,
+            onPainterLoaded = { painter ->
+                zoomController?.registerSourceCoverPainter(releaseSourceKey, painter)
+            },
             modifier = Modifier
                 .size(72.dp)
                 .albumZoomSourceArtwork(

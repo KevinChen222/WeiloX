@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
+import coil3.compose.asPainter
 import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -52,6 +53,8 @@ import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePa
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHit
+import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHitForCandidates
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiAlbumGridSkeleton
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
@@ -322,7 +325,7 @@ fun ArtistDetailScreen(
         }
     }
     val heroFallbackAlbum = defaultSortedPrimaryAlbums.firstOrNull() ?: sortedAlbums.firstOrNull()
-    val heroCoverRequest = remember(artist?.serverId, artist?.coverArtId, heroFallbackAlbum) {
+    val heroCoverRequest = remember(artist?.serverId, artist?.coverArtId, heroFallbackAlbum?.serverId, heroFallbackAlbum?.coverArtId) {
         val artistCoverId = artist?.coverArtId?.takeUnless(String::isBlank)
         if (artistCoverId != null) {
             SubsonicCoverRequest(artist.serverId, artistCoverId, CoverArtTier.DETAIL_640)
@@ -330,28 +333,34 @@ fun ArtistDetailScreen(
             heroFallbackAlbum?.let { SubsonicCoverRequest.from(it, CoverArtTier.DETAIL_640) }
         }
     }
-    val heroImageRequest = remember(context, heroCoverRequest) {
-        heroCoverRequest?.let { req ->
-            val memCache = SingletonImageLoader.get(context).memoryCache
-            val gridKey = SubsonicCoverRequest(
-                serverId = req.serverId,
-                coverArtId = req.coverArtId,
-                tier = CoverArtTier.GRID_400,
-            ).stableCacheKey
-            val thumbKey = SubsonicCoverRequest(
-                serverId = req.serverId,
-                coverArtId = req.coverArtId,
-                tier = CoverArtTier.THUMBNAIL_240,
-            ).stableCacheKey
-            val placeholderKey = if (memCache?.get(MemoryCache.Key(gridKey)) != null) {
-                gridKey
-            } else {
-                thumbKey
-            }
-            req.toCoilImageRequest(context = context, crossfadeMillis = 0)
-                .newBuilder()
-                .placeholderMemoryCacheKey(placeholderKey)
-                .build()
+    val heroCoverStableKey = heroCoverRequest?.stableCacheKey
+    val syncHeroHit = remember(context, heroCoverStableKey) {
+        heroCoverRequest?.let { req -> runCatching { req.resolveMemoryCacheHit(context) }.getOrNull() }
+    }
+    val syncHeroPainter = remember(context, syncHeroHit) {
+        syncHeroHit?.image?.let { img -> runCatching { img.asPainter(context) }.getOrNull() }
+    }
+    val syncCustomArtistPainter = remember(context, customArtistImagePath, customArtistHeroFailed) {
+        val path = customArtistImagePath?.takeUnless { it.isBlank() || customArtistHeroFailed } ?: return@remember null
+        val cache = runCatching { SingletonImageLoader.get(context).memoryCache }.getOrNull()
+        val candidates = listOf(
+            "custom_artwork:${CoverArtTier.DETAIL_640.name}:$path",
+            "custom_artwork:${CoverArtTier.GRID_400.name}:$path",
+            "custom_artwork:${CoverArtTier.THUMBNAIL_240.name}:$path",
+        )
+        resolveMemoryCacheHitForCandidates(cache, candidates, candidates.firstOrNull())
+            ?.image
+            ?.let { img -> runCatching { img.asPainter(context) }.getOrNull() }
+    }
+    val heroImageRequest = remember(context, heroCoverStableKey, syncHeroHit?.isExactTier) {
+        if (syncHeroHit?.isExactTier == true) {
+            null
+        } else {
+            heroCoverRequest?.toCoilImageRequest(
+                context = context,
+                crossfadeMillis = 0,
+                placeholderMemoryCacheKey = syncHeroHit?.key?.key,
+            )
         }
     }
 
@@ -579,6 +588,7 @@ fun ArtistDetailScreen(
                                 customArtistHeroFailed = customArtistHeroFailed,
                                 onCustomArtistHeroError = { customArtistHeroFailed = true },
                                 heroImageRequest = heroImageRequest,
+                                syncBackingPainter = syncCustomArtistPainter ?: syncHeroPainter,
                                 animatedBackdropColorState = animatedBackdropColorState,
                                 topScrimBrush = topScrimBrush,
                                 bottomBlendCache = bottomBlendCache,

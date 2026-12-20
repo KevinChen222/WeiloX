@@ -20,6 +20,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +36,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
@@ -126,6 +130,7 @@ internal fun ArtistHeroSection(
     customArtistHeroFailed: Boolean,
     onCustomArtistHeroError: () -> Unit,
     heroImageRequest: ImageRequest?,
+    syncBackingPainter: Painter? = null,
     animatedBackdropColorState: State<Color>,
     topScrimBrush: Brush,
     bottomBlendCache: ArtistHeroBottomBlendCache,
@@ -141,6 +146,18 @@ internal fun ArtistHeroSection(
     onToggleFavoriteArtist: ((Artist) -> Unit)?,
 ) {
     val isStarred = artist?.isStarred == true
+    val artistIdentityKey = artist?.let { "${it.serverId.value}:${it.id}" }
+    val retainedPainterRef = remember(artistIdentityKey) { arrayOfNulls<Painter>(1) }
+    val activeRequest = if (customArtistImageRequest != null && !customArtistHeroFailed) {
+        customArtistImageRequest
+    } else {
+        heroImageRequest
+    }
+    var loadedForActiveRequest by remember(artistIdentityKey, activeRequest) { mutableStateOf(false) }
+    if (syncBackingPainter != null) {
+        retainedPainterRef[0] = syncBackingPainter
+    }
+    val backingPainter = syncBackingPainter ?: retainedPainterRef[0]
 
     Box(
         modifier = Modifier
@@ -162,20 +179,34 @@ internal fun ArtistHeroSection(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = artist?.name?.take(1)?.uppercase() ?: "♪",
-                style = AmTheme.typography.body.copy(
-                    fontSize = 84.sp,
-                    fontWeight = FontWeight.Bold,
-                ),
-                color = Color.White.copy(alpha = 0.22f),
-            )
+            if (backingPainter == null && !loadedForActiveRequest) {
+                Text(
+                    text = artist?.name?.take(1)?.uppercase() ?: "♪",
+                    style = AmTheme.typography.body.copy(
+                        fontSize = 84.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = Color.White.copy(alpha = 0.22f),
+                )
+            }
+            if (backingPainter != null && !loadedForActiveRequest) {
+                Image(
+                    painter = backingPainter,
+                    contentDescription = if (activeRequest == null) artist?.name else null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             if (customArtistImageRequest != null && !customArtistHeroFailed) {
                 AsyncImage(
                     model = customArtistImageRequest,
                     contentDescription = artist?.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
+                    onSuccess = { state ->
+                        retainedPainterRef[0] = state.painter
+                        loadedForActiveRequest = true
+                    },
                     onError = { onCustomArtistHeroError() },
                 )
             } else if (heroImageRequest != null) {
@@ -184,6 +215,10 @@ internal fun ArtistHeroSection(
                     contentDescription = artist?.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
+                    onSuccess = { state ->
+                        retainedPainterRef[0] = state.painter
+                        loadedForActiveRequest = true
+                    },
                 )
             }
         }

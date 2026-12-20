@@ -61,6 +61,7 @@ import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.common.podcast
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
 import ui.feice.mochi.basic.Text
@@ -162,7 +163,7 @@ internal fun HomeShelfHorizontalCarousel(
     onOpenPlaylist: (Playlist) -> Unit,
     onPlaylistLongPress: (Playlist, String, String, Float, Rect, Rect) -> Unit,
     onOpenPodcast: (Podcast) -> Unit = {},
-    onPodcastLongPress: (Podcast, String, String, Float, Rect, Rect) -> Unit = { _, _, _, _, _, _ -> },
+    onPodcastLongPress: (Podcast, String, String, Float, Rect, Rect, (Podcast) -> Unit, (Rect) -> Boolean) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onPlaySong: (Song) -> Unit = {},
     onSongLongPress: (Song, Float, Rect) -> Unit = { _, _, _ -> },
     onOpenArtist: (Artist) -> Unit = {},
@@ -338,13 +339,17 @@ internal fun HomeShelfHorizontalCarousel(
                                 ),
                             verticalArrangement = Arrangement.spacedBy(cardMetrics.verticalSpacing),
                         ) {
-                            val albumCoverRequest = remember(album) {
+                            val zoomController = LocalAlbumZoomController.current
+                            val albumCoverRequest = remember(album.serverId, album.coverArtId) {
                                 SubsonicCoverRequest.from(album, CoverArtTier.GRID_400)
                             }
                             AmCoverArtwork(
                                 request = albumCoverRequest,
                                 contentDescription = null,
                                 shape = HomeArtworkCardShape,
+                                onPainterLoaded = { painter ->
+                                    zoomController?.registerSourceCoverPainter(sourceKey, painter)
+                                },
                                 modifier = Modifier
                                     .size(cardMetrics.coverSize)
                                     .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)

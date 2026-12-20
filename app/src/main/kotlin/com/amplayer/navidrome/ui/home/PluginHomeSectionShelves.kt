@@ -75,6 +75,8 @@ import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_DOWNSCALE
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_RADIUS_DP
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomPodcastOpener
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.anchorCardSource
@@ -130,6 +132,8 @@ internal fun ListenNowHeroCarouselSection(
         Rect,
         CoverArtTier,
         Float,
+        (Podcast) -> Unit,
+        (Rect) -> Boolean,
         (@Composable BoxScope.(Painter?, () -> Float, () -> Float) -> Unit)?,
     ) -> Unit,
     onPlaySong: (Song) -> Unit,
@@ -381,8 +385,41 @@ internal fun ListenNowHeroCarouselSection(
                         val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
                         val editorialOverlay = remember(item) { item.toHeroEditorialOverlay() }
                         val podcastIcon = WeiloMochiIcons.podcast(selected = false)
+                        val openPodcastWithZoom = LocalAlbumZoomPodcastOpener.current
+                        val openHeroPodcastTile: (Podcast) -> Unit = { target ->
+                            val anchor = boundsRef.toAnchor(
+                                sourceKey = sourceKey,
+                                cornerRadiusDp = AmArtworkRadii.HeroCardDp,
+                                editorialOverlay = editorialOverlay,
+                            )
+                            if (openPodcastWithZoom != null && anchor != null) {
+                                openPodcastWithZoom(target, anchor)
+                            } else {
+                                onOpenPodcast(target)
+                            }
+                        }
+                        val openHeroPodcastFromPreview: (Rect) -> Boolean = { liveArtworkBounds ->
+                            val anchor = boundsRef.toAnchor(
+                                sourceKey = sourceKey,
+                                cornerRadiusDp = AmArtworkRadii.HeroCardDp,
+                                editorialOverlay = editorialOverlay,
+                            )?.withFloatingPreviewOpening(
+                                liveArtworkBoundsInRoot = liveArtworkBounds,
+                                cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+                                scrimAlpha = resolveAmContextMenuPreviewScrimAlpha(
+                                    isDarkSurface = colors.isDark,
+                                ),
+                            )
+                            if (openPodcastWithZoom != null && anchor != null) {
+                                openPodcastWithZoom(podcast, anchor)
+                                true
+                            } else {
+                                onOpenPodcast(podcast)
+                                false
+                            }
+                        }
                         HomeHeroGenericArtworkCard(
-                            coverRequest = remember(podcast) {
+                            coverRequest = remember(podcast.serverId, podcast.coverArt) {
                                 SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.DETAIL_640)
                             },
                             testTag = "hero_podcast_${podcast.id}",
@@ -392,7 +429,7 @@ internal fun ListenNowHeroCarouselSection(
                             sourceKey = sourceKey,
                             boundsRef = boundsRef,
                             playContentDescription = stringResource(R.string.bm_home_play_latest_podcast_a11y),
-                            onClick = { onOpenPodcast(podcast) },
+                            onClick = { openHeroPodcastTile(podcast) },
                             onPlayClick = { onPlayPodcastLatest(podcast) },
                             onLongPress = { anchorY, anchorBounds ->
                                 val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
@@ -405,6 +442,8 @@ internal fun ListenNowHeroCarouselSection(
                                     artworkBounds,
                                     CoverArtTier.DETAIL_640,
                                     AmArtworkRadii.HeroCardDp,
+                                    openHeroPodcastTile,
+                                    openHeroPodcastFromPreview,
                                 ) { painter, _, _ ->
                                     if (painter != null && heroBottomBlurEffect != null) {
                                         HomeHeroAlbumCardBottomBlurBackdrop(
@@ -741,20 +780,49 @@ internal fun HomeShelfPodcastCard(
     cardArtistStyle: TextStyle,
     podcastCardPlaceholder: @Composable () -> Unit,
     onOpenPodcast: (Podcast) -> Unit,
-    onPodcastLongPress: (Podcast, String, String, Float, Rect, Rect) -> Unit,
+    onPodcastLongPress: (Podcast, String, String, Float, Rect, Rect, (Podcast) -> Unit, (Rect) -> Boolean) -> Unit,
 ) {
     val podcast = item.podcast
+    val zoomController = LocalAlbumZoomController.current
+    val openPodcastWithZoom = LocalAlbumZoomPodcastOpener.current
     val sourceKey = remember(section.testTagPrefix, podcast.id) {
         "${section.testTagPrefix}podcast_${podcast.id}"
     }
     val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+    val openPodcastTile: (Podcast) -> Unit = { target ->
+        val anchor = boundsRef.toAnchor(
+            sourceKey = sourceKey,
+            cornerRadiusDp = AmArtworkRadii.GridCardDp,
+        )
+        if (openPodcastWithZoom != null && anchor != null) {
+            openPodcastWithZoom(target, anchor)
+        } else {
+            onOpenPodcast(target)
+        }
+    }
+    val openPodcastFromPreview: (Rect) -> Boolean = { liveArtworkBounds ->
+        val anchor = boundsRef.toAnchor(
+            sourceKey = sourceKey,
+            cornerRadiusDp = AmArtworkRadii.GridCardDp,
+        )?.withFloatingPreviewOpening(
+            liveArtworkBoundsInRoot = liveArtworkBounds,
+            cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+        )
+        if (openPodcastWithZoom != null && anchor != null) {
+            openPodcastWithZoom(podcast, anchor)
+            true
+        } else {
+            onOpenPodcast(podcast)
+            false
+        }
+    }
     Column(
         modifier = Modifier
             .width(cardMetrics.coverSize)
             .height(cardMetrics.rowHeight)
             .testTag(sourceKey)
             .amContextMenuAnchorTrigger(
-                onTap = { onOpenPodcast(podcast) },
+                onTap = { openPodcastTile(podcast) },
                 anchorId = sourceKey,
                 mergeDescendants = true,
                 onOpenMenu = { anchorY, anchorBounds ->
@@ -772,18 +840,23 @@ internal fun HomeShelfPodcastCard(
                         anchorY,
                         anchorBounds,
                         artworkBounds,
+                        openPodcastTile,
+                        openPodcastFromPreview,
                     )
                 },
             ),
         verticalArrangement = Arrangement.spacedBy(cardMetrics.verticalSpacing),
     ) {
-        val podcastCoverRequest = remember(podcast) {
+        val podcastCoverRequest = remember(podcast.serverId, podcast.coverArt) {
             SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.GRID_400)
         }
         AmCoverArtwork(
             request = podcastCoverRequest,
             contentDescription = null,
             shape = HomeArtworkCardShape,
+            onPainterLoaded = { painter ->
+                zoomController?.registerSourceCoverPainter(sourceKey, painter)
+            },
             modifier = Modifier
                 .size(cardMetrics.coverSize)
                 .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)

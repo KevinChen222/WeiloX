@@ -48,6 +48,7 @@ import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.formatArtistAlbumCardDisplaySubtitle
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
@@ -297,11 +298,15 @@ internal fun ArtistAlbumGridRow(
                             },
                         ),
                 ) {
+                    val zoomController = LocalAlbumZoomController.current
                     AmCoverArtwork(
                         request = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
                         contentDescription = album.title,
                         shape = AmArtworkRadii.GridCardShape,
                         borderColor = artworkBorder,
+                        onPainterLoaded = { painter ->
+                            zoomController?.registerSourceCoverPainter(sourceKey, painter)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .albumZoomSourceArtwork(

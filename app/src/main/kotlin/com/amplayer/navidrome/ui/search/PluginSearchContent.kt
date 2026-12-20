@@ -429,6 +429,10 @@ internal fun LazyListScope.pluginActiveSearchItems(
                 canToggleSubscribePodcast = canToggleSubscribePodcast,
                 isPodcastSubscribed = isPodcastSubscribed,
                 onToggleSubscribePodcast = onToggleSubscribePodcast,
+                onBeforeOpenPodcast = {
+                    dismissKeyboard()
+                    onCommitSearch(searchQuery)
+                },
             )
         }
 

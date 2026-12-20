@@ -70,6 +70,7 @@ import com.amplayer.navidrome.ui.local.LocalTechFilterBar
 import com.amplayer.navidrome.ui.local.LocalTechSongRow
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
@@ -705,11 +706,15 @@ internal fun LibraryListAlbumRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val zoomController = LocalAlbumZoomController.current
             AmCoverArtwork(
                 request = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
                 contentDescription = album.title,
                 shape = AmArtworkRadii.ListThumbShape,
                 deferColdLoad = deferColdLoad,
+                onPainterLoaded = { painter ->
+                    zoomController?.registerSourceCoverPainter(sourceKey, painter)
+                },
                 modifier = Modifier
                     .size(60.dp)
                     .albumZoomSourceArtwork(
@@ -813,11 +818,15 @@ internal fun LibraryGridAlbumCard(
             ),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        val zoomController = LocalAlbumZoomController.current
         AmCoverArtwork(
             request = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
             contentDescription = album.title,
             shape = AmArtworkRadii.GridCardShape,
             deferColdLoad = deferColdLoad,
+            onPainterLoaded = { painter ->
+                zoomController?.registerSourceCoverPainter(sourceKey, painter)
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .albumZoomSourceArtwork(

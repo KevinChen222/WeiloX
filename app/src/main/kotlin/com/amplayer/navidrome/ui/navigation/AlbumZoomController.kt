@@ -39,6 +39,8 @@ import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
 import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Podcast
+import com.amplayer.navidrome.core.model.ServerId
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
@@ -64,7 +66,7 @@ val LocalAlbumZoomController: ProvidableCompositionLocal<AlbumZoomController?> =
 @Stable
 internal class AlbumZoomRetiringFlight(
     val id: Long,
-    val album: Album,
+    val target: AlbumZoomTarget,
     val anchor: AlbumZoomAnchor,
     val coverPainter: Painter?,
     val cardBackingColor: Color,
@@ -81,6 +83,9 @@ internal class AlbumZoomRetiringFlight(
     initialLiveBoundsInRoot: Rect?,
     initialLiveVisibleBoundsInRoot: Rect?,
 ) {
+    val album: Album?
+        get() = (target as? AlbumZoomTarget.AlbumTarget)?.album
+
     var liveBoundsInRoot: Rect? by mutableStateOf(initialLiveBoundsInRoot)
     var liveVisibleBoundsInRoot: Rect? by mutableStateOf(initialLiveVisibleBoundsInRoot)
     var isOffscreenDissolving: Boolean by mutableStateOf(false)
@@ -146,8 +151,14 @@ class AlbumZoomController(
     private var activeJob: Job? = null
     private var dissolveJob: Job? = null
 
-    var activeAlbum: Album? by mutableStateOf(null)
+    var activeTarget: AlbumZoomTarget? by mutableStateOf(null)
         private set
+
+    val activeAlbum: Album?
+        get() = (activeTarget as? AlbumZoomTarget.AlbumTarget)?.album
+
+    val activePodcast: Podcast?
+        get() = (activeTarget as? AlbumZoomTarget.PodcastTarget)?.podcast
 
     var activeAnchor: AlbumZoomAnchor? by mutableStateOf(null)
         private set
@@ -804,7 +815,7 @@ class AlbumZoomController(
         get() = if (isOffscreenDissolving) dissolveAlphaAnim.value.coerceIn(0f, 1f) else 1f
 
     val isActive: Boolean by derivedStateOf {
-        activeAlbum != null && activeAnchor != null
+        activeTarget != null && activeAnchor != null
     }
 
     val isHandingOffToNavPush: Boolean by derivedStateOf {
@@ -1035,16 +1046,36 @@ class AlbumZoomController(
         album: Album,
         anchor: AlbumZoomAnchor,
     ) {
+        openTarget(target = AlbumZoomTarget.AlbumTarget(album), anchor = anchor)
+    }
+
+    fun openPodcast(
+        podcast: Podcast,
+        anchor: AlbumZoomAnchor,
+        fallbackServerId: ServerId? = null,
+    ) {
+        openTarget(
+            target = AlbumZoomTarget.PodcastTarget(
+                podcast = podcast,
+                fallbackServerId = fallbackServerId,
+            ),
+            anchor = anchor,
+        )
+    }
+
+    fun openTarget(
+        target: AlbumZoomTarget,
+        anchor: AlbumZoomAnchor,
+    ) {
         if (anchor.boundsInRoot.isEmpty) return
         val currentP = progress.coerceIn(0f, 1f)
         val currentOff = offsetPx
         val detailStillMounted = isClosingDetailFadeActive
-        val canReverseSameClosingAlbum = isActive &&
+        val canReverseSameClosingTarget = isActive &&
             phase == JellyZoomPhase.CLOSING &&
             !isOffscreenDissolving &&
             navPushHandoffTargetEntryId == null &&
-            activeAlbum?.serverId == album.serverId &&
-            activeAlbum?.id == album.id &&
+            activeTarget?.targetKey == target.targetKey &&
             activeAnchor?.sourceKey == anchor.sourceKey &&
             !closingFromScrolledHero &&
             closingOriginRect == null &&
@@ -1054,8 +1085,7 @@ class AlbumZoomController(
 
         val pickedRetiring = retiringFlights.lastOrNull {
             it.anchor.sourceKey == anchor.sourceKey &&
-                it.album.serverId == album.serverId &&
-                it.album.id == album.id &&
+                it.target.targetKey == target.targetKey &&
                 !it.isOffscreenDissolving
         }
         if (
@@ -1074,7 +1104,7 @@ class AlbumZoomController(
         dissolveJob?.cancel()
         dissolveJob = null
 
-        if (canReverseSameClosingAlbum) {
+        if (canReverseSameClosingTarget) {
             if (!detailStillMounted) {
                 openSessionId += 1L
                 isHeroArtworkComposed = false
@@ -1088,7 +1118,7 @@ class AlbumZoomController(
             isSourceArtworkComposed = true
             liveActiveAnchorBoundsInRoot = null
             liveActiveAnchorVisibleBoundsInRoot = null
-            activeAlbum = album
+            activeTarget = target
             activeAnchor = anchor
             pendingInitialProgress = currentP
             pendingInitialOffset = Offset.Zero
@@ -1139,7 +1169,7 @@ class AlbumZoomController(
             val pickedOff = pickedRetiring.offsetPx
             pendingInitialProgress = pickedP
             pendingInitialOffset = pickedOff
-            activeAlbum = album
+            activeTarget = target
             activeAnchor = anchor
             settledHandoffLatched = false
             phase = JellyZoomPhase.OPENING
@@ -1174,7 +1204,7 @@ class AlbumZoomController(
         closingOriginCornerPx = null
         pendingInitialProgress = 0f
         pendingInitialOffset = Offset.Zero
-        activeAlbum = album
+        activeTarget = target
         activeAnchor = anchor
         settledHandoffLatched = false
         phase = JellyZoomPhase.OPENING
@@ -1186,7 +1216,7 @@ class AlbumZoomController(
             dissolveAlphaAnim.snapTo(1f)
             if (myEpoch != transitionEpoch) return@launch
             activeAnimationEpoch = myEpoch
-            // Let AlbumDetailScreen finish initial composition & layout offscreen on Frame 0
+            // Let the hosted detail screen finish initial composition & layout offscreen on Frame 0
             // before starting the 120Hz zoom spring so Frame 0 never stutters.
             awaitNextFrame()
             if (myEpoch != transitionEpoch) return@launch
@@ -1202,7 +1232,7 @@ class AlbumZoomController(
     private fun demoteActiveClosingToRetiring() {
         if (!isActive || phase != JellyZoomPhase.CLOSING || isOffscreenDissolving) return
         if (navPushHandoffTargetEntryId != null) return
-        val curAlbum = activeAlbum ?: return
+        val curTarget = activeTarget ?: return
         val curAnchor = activeAnchor ?: return
         val curP = progress.coerceIn(0f, 1f)
         val curOff = offsetPx
@@ -1217,7 +1247,7 @@ class AlbumZoomController(
 
         val flight = AlbumZoomRetiringFlight(
             id = nextRetiringFlightId++,
-            album = curAlbum,
+            target = curTarget,
             anchor = curAnchor,
             coverPainter = activeCoverPainter ?: resolveSourceCoverPainter(curAnchor.sourceKey),
             cardBackingColor = activeCardBackingColor,
@@ -1846,7 +1876,7 @@ class AlbumZoomController(
     }
 
     private fun clearState() {
-        activeAlbum = null
+        activeTarget = null
         activeAnchor = null
         activeCoverPainter = null
         activeCardBackingColor = Color.Transparent

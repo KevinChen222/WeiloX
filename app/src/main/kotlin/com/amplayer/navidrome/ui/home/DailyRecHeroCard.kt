@@ -68,8 +68,10 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.NetworkOnlyCrossfadeTransitionFactory
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
-import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
+import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHit
+import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHitForCandidates
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
@@ -271,41 +273,52 @@ internal fun HomeHeroAlbumCard(
     val colors = AmTheme.colors
     val context = LocalContext.current
     val zoomController = LocalAlbumZoomController.current
-    val coverRequest = remember(album) {
+    val coverRequest = remember(album.serverId, album.coverArtId) {
         SubsonicCoverRequest.from(album, CoverArtTier.DETAIL_640)
     }
-    val isMemoryCached = remember(context, coverRequest) {
-        if (coverRequest == null) {
-            false
+    val stableKey = coverRequest?.stableCacheKey
+    val syncCacheHit = remember(context, stableKey) {
+        coverRequest?.let { req -> runCatching { req.resolveMemoryCacheHit(context) }.getOrNull() }
+    }
+    val syncCachedPainter = remember(context, syncCacheHit) {
+        syncCacheHit?.image?.let { img -> runCatching { img.asPainter(context) }.getOrNull() }
+    }
+    val isExactHit = syncCacheHit?.isExactTier == true && syncCachedPainter != null
+    val imageRequest = remember(context, stableKey, isExactHit, syncCachedPainter != null) {
+        if (isExactHit) {
+            null
         } else {
-            runCatching {
-                SingletonImageLoader.get(context).memoryCache
-                    ?.get(MemoryCache.Key(coverRequest.stableCacheKey)) != null
-            }.getOrDefault(false)
+            coverRequest?.toCoilImageRequest(
+                context = context,
+                crossfadeMillis = if (syncCachedPainter != null) 0 else NetworkOnlyCrossfadeTransitionFactory.DEFAULT_NETWORK_CROSSFADE_MILLIS,
+            )
         }
     }
-    val imageRequest = remember(context, coverRequest, isMemoryCached) {
-        coverRequest?.toCoilImageRequest(
-            context = context,
-            crossfadeMillis = if (isMemoryCached) 0 else 180,
+    var loadedCoverPainter by remember(stableKey) { mutableStateOf<Painter?>(null) }
+    val coverPainter = if (imageRequest != null) {
+        rememberAsyncImagePainter(
+            model = imageRequest,
+            contentScale = ContentScale.Crop,
+            onSuccess = { state ->
+                loadedCoverPainter = state.painter
+                zoomController?.registerSourceCoverPainter(sourceKey, state.painter)
+            },
+            onError = {
+                loadedCoverPainter = null
+                if (syncCachedPainter == null) {
+                    zoomController?.registerSourceCoverPainter(sourceKey, null)
+                }
+            },
         )
+    } else {
+        null
     }
-    var isCoverLoaded by remember(coverRequest) { mutableStateOf(isMemoryCached) }
-    var loadedCoverPainter by remember(coverRequest) { mutableStateOf<Painter?>(null) }
-    val coverPainter = rememberAsyncImagePainter(
-        model = imageRequest,
-        contentScale = ContentScale.Crop,
-        onSuccess = { state ->
-            isCoverLoaded = true
-            loadedCoverPainter = state.painter
-            zoomController?.registerSourceCoverPainter(sourceKey, state.painter)
-        },
-        onError = {
-            isCoverLoaded = false
-            loadedCoverPainter = null
-            zoomController?.registerSourceCoverPainter(sourceKey, null)
-        },
-    )
+    val resolvedVisiblePainter = loadedCoverPainter ?: syncCachedPainter
+    LaunchedEffect(zoomController, sourceKey, resolvedVisiblePainter) {
+        if (resolvedVisiblePainter != null) {
+            zoomController?.registerSourceCoverPainter(sourceKey, resolvedVisiblePainter)
+        }
+    }
     Box(
         modifier = Modifier
             .width(HOME_HERO_CARD_WIDTH_DP.dp)
@@ -320,7 +333,7 @@ internal fun HomeHeroAlbumCard(
             .clip(HomeHeroCardShape)
             .background(colors.artworkPlaceholder, HomeHeroCardShape),
     ) {
-        if (!isCoverLoaded) {
+        if (resolvedVisiblePainter == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -335,27 +348,34 @@ internal fun HomeHeroAlbumCard(
                 )
             }
         }
-        val blurBackdropPainter = loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
-        if (imageRequest != null) {
+        if (syncCachedPainter != null && loadedCoverPainter == null) {
+            Image(
+                painter = syncCachedPainter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (coverPainter != null) {
             Image(
                 painter = coverPainter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-            if (blurBackdropPainter != null) {
-                HomeHeroAlbumCardBottomBlurBackdrop(
-                    painter = blurBackdropPainter,
-                    blurEffect = bottomBlurEffect,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+        }
+        if (resolvedVisiblePainter != null) {
+            HomeHeroAlbumCardBottomBlurBackdrop(
+                painter = resolvedVisiblePainter,
+                blurEffect = bottomBlurEffect,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         HomeHeroAlbumCardEditorialOverlay(
             overlay = editorialOverlay,
             onPlayClick = onPlayClick,
-            hasBlurBackdrop = bottomBlurEffect != null && blurBackdropPainter != null,
+            hasBlurBackdrop = bottomBlurEffect != null && resolvedVisiblePainter != null,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -384,28 +404,41 @@ internal fun HomeHeroPlaylistCard(
         ?.takeIf { it.isNotBlank() }
     var customCoverFailed by remember(customCoverPath) { mutableStateOf(false) }
     val activeCustomPath = customCoverPath.takeUnless { customCoverFailed }
-    val coverRequest = remember(playlist) {
+    val coverRequest = remember(playlist.serverId, playlist.coverArtId) {
         SubsonicCoverRequest.from(playlist, CoverArtTier.DETAIL_640)
     }
-    val cacheKey = remember(activeCustomPath, coverRequest) {
+    val cacheKey = remember(activeCustomPath, coverRequest?.stableCacheKey) {
         when {
             activeCustomPath != null -> "custom_artwork:${CoverArtTier.DETAIL_640.name}:$activeCustomPath"
             coverRequest != null -> coverRequest.stableCacheKey
             else -> null
         }
     }
-    val isMemoryCached = remember(context, cacheKey) {
-        if (cacheKey == null) {
-            false
-        } else {
-            runCatching {
-                SingletonImageLoader.get(context).memoryCache
-                    ?.get(MemoryCache.Key(cacheKey)) != null
-            }.getOrDefault(false)
+    val syncCacheHit = remember(context, activeCustomPath, cacheKey) {
+        when {
+            activeCustomPath != null -> runCatching {
+                val candidates = listOf(
+                    CoverArtTier.DETAIL_640,
+                    CoverArtTier.GRID_400,
+                    CoverArtTier.THUMBNAIL_240,
+                ).map { "custom_artwork:${it.name}:$activeCustomPath" }
+                resolveMemoryCacheHitForCandidates(
+                    memoryCache = SingletonImageLoader.get(context).memoryCache,
+                    candidateKeys = candidates,
+                    exactKey = candidates.first(),
+                )
+            }.getOrNull()
+            coverRequest != null -> runCatching { coverRequest.resolveMemoryCacheHit(context) }.getOrNull()
+            else -> null
         }
     }
-    val imageRequest = remember(context, activeCustomPath, coverRequest, cacheKey, isMemoryCached) {
+    val syncCachedPainter = remember(context, syncCacheHit) {
+        syncCacheHit?.image?.let { img -> runCatching { img.asPainter(context) }.getOrNull() }
+    }
+    val isExactHit = syncCacheHit?.isExactTier == true && syncCachedPainter != null
+    val imageRequest = remember(context, activeCustomPath, cacheKey, isExactHit, syncCachedPainter != null) {
         when {
+            isExactHit -> null
             activeCustomPath != null -> ImageRequest.Builder(context)
                 .data(File(activeCustomPath))
                 .memoryCacheKey(cacheKey)
@@ -413,40 +446,41 @@ internal fun HomeHeroPlaylistCard(
                 .build()
             coverRequest != null -> coverRequest.toCoilImageRequest(
                 context = context,
-                crossfadeMillis = if (isMemoryCached) 0 else 180,
+                crossfadeMillis = if (syncCachedPainter != null) 0 else NetworkOnlyCrossfadeTransitionFactory.DEFAULT_NETWORK_CROSSFADE_MILLIS,
             )
             else -> null
         }
     }
-    var isCoverLoaded by remember(cacheKey) { mutableStateOf(isMemoryCached) }
     var loadedCoverPainter by remember(cacheKey) { mutableStateOf<Painter?>(null) }
-    val coverPainter = rememberAsyncImagePainter(
-        model = imageRequest,
-        contentScale = ContentScale.Crop,
-        onSuccess = { state ->
-            isCoverLoaded = true
-            loadedCoverPainter = state.painter
-        },
-        onError = {
-            isCoverLoaded = false
-            loadedCoverPainter = null
-            if (activeCustomPath != null) {
-                customCoverFailed = true
-            }
-        },
-    )
+    val coverPainter = if (imageRequest != null) {
+        rememberAsyncImagePainter(
+            model = imageRequest,
+            contentScale = ContentScale.Crop,
+            onSuccess = { state ->
+                loadedCoverPainter = state.painter
+            },
+            onError = {
+                loadedCoverPainter = null
+                if (activeCustomPath != null) {
+                    customCoverFailed = true
+                }
+            },
+        )
+    } else {
+        null
+    }
     val coverSignature = remember(playlist.serverId, playlist.id, playlist.coverArtId, activeCustomPath) {
         resolvePlaylistCoverSignature(playlist, activeCustomPath)
     }
-    val cachedBridgePainter = remember(context, playlist.serverId, playlist.id, playlist.coverArtId, activeCustomPath) {
-        resolveCachedPlaylistCoverPainter(
-            context = context,
-            playlist = playlist,
-            customCoverPath = activeCustomPath,
-            preferredTier = CoverArtTier.DETAIL_640,
-        )
-    }
-    val resolvedBridgePainter = loadedCoverPainter ?: cachedBridgePainter
+    val resolvedBridgePainter = loadedCoverPainter ?: syncCachedPainter
+        ?: remember(context, playlist.serverId, playlist.id, playlist.coverArtId, activeCustomPath) {
+            resolveCachedPlaylistCoverPainter(
+                context = context,
+                playlist = playlist,
+                customCoverPath = activeCustomPath,
+                preferredTier = CoverArtTier.DETAIL_640,
+            )
+        }
     LaunchedEffect(
         anchorRegistry,
         anchorKey,
@@ -470,6 +504,7 @@ internal fun HomeHeroPlaylistCard(
         )
     }
 
+    val resolvedVisiblePainter = loadedCoverPainter ?: syncCachedPainter
     Box(
         modifier = Modifier
             .width(HOME_HERO_CARD_WIDTH_DP.dp)
@@ -498,7 +533,7 @@ internal fun HomeHeroPlaylistCard(
             .clip(HomeHeroCardShape)
             .background(colors.artworkPlaceholder, HomeHeroCardShape),
     ) {
-        if (!isCoverLoaded) {
+        if (resolvedVisiblePainter == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -513,27 +548,34 @@ internal fun HomeHeroPlaylistCard(
                 )
             }
         }
-        val blurBackdropPainter = loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
-        if (imageRequest != null) {
+        if (syncCachedPainter != null && loadedCoverPainter == null) {
+            Image(
+                painter = syncCachedPainter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (coverPainter != null) {
             Image(
                 painter = coverPainter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-            if (blurBackdropPainter != null) {
-                HomeHeroAlbumCardBottomBlurBackdrop(
-                    painter = blurBackdropPainter,
-                    blurEffect = bottomBlurEffect,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+        }
+        if (resolvedVisiblePainter != null) {
+            HomeHeroAlbumCardBottomBlurBackdrop(
+                painter = resolvedVisiblePainter,
+                blurEffect = bottomBlurEffect,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         HomeHeroAlbumCardEditorialOverlay(
             overlay = editorialOverlay,
             onPlayClick = onPlayClick,
-            hasBlurBackdrop = bottomBlurEffect != null && blurBackdropPainter != null,
+            hasBlurBackdrop = bottomBlurEffect != null && resolvedVisiblePainter != null,
             playContentDescription = stringResource(R.string.bm_home_play_playlist_a11y),
             modifier = Modifier.align(Alignment.BottomCenter),
         )
@@ -556,37 +598,50 @@ internal fun HomeHeroGenericArtworkCard(
 ) {
     val colors = AmTheme.colors
     val context = LocalContext.current
+    val zoomController = LocalAlbumZoomController.current
     val cacheKey = coverRequest?.stableCacheKey
-    val isMemoryCached = remember(context, cacheKey) {
-        if (cacheKey == null) {
-            false
+    val syncCacheHit = remember(context, cacheKey) {
+        coverRequest?.let { req -> runCatching { req.resolveMemoryCacheHit(context) }.getOrNull() }
+    }
+    val syncCachedPainter = remember(context, syncCacheHit) {
+        syncCacheHit?.image?.let { img -> runCatching { img.asPainter(context) }.getOrNull() }
+    }
+    val isExactHit = syncCacheHit?.isExactTier == true && syncCachedPainter != null
+    val imageRequest = remember(context, cacheKey, isExactHit, syncCachedPainter != null) {
+        if (isExactHit) {
+            null
         } else {
-            runCatching {
-                SingletonImageLoader.get(context).memoryCache
-                    ?.get(MemoryCache.Key(cacheKey)) != null
-            }.getOrDefault(false)
+            coverRequest?.toCoilImageRequest(
+                context = context,
+                crossfadeMillis = if (syncCachedPainter != null) 0 else NetworkOnlyCrossfadeTransitionFactory.DEFAULT_NETWORK_CROSSFADE_MILLIS,
+            )
         }
     }
-    val imageRequest = remember(context, coverRequest, isMemoryCached) {
-        coverRequest?.toCoilImageRequest(
-            context = context,
-            crossfadeMillis = if (isMemoryCached) 0 else 180,
-        )
-    }
-    var isCoverLoaded by remember(cacheKey) { mutableStateOf(isMemoryCached) }
     var loadedCoverPainter by remember(cacheKey) { mutableStateOf<Painter?>(null) }
-    val coverPainter = rememberAsyncImagePainter(
-        model = imageRequest,
-        contentScale = ContentScale.Crop,
-        onSuccess = { state ->
-            isCoverLoaded = true
-            loadedCoverPainter = state.painter
-        },
-        onError = {
-            isCoverLoaded = false
-            loadedCoverPainter = null
-        },
-    )
+    val coverPainter = if (imageRequest != null) {
+        rememberAsyncImagePainter(
+            model = imageRequest,
+            contentScale = ContentScale.Crop,
+            onSuccess = { state ->
+                loadedCoverPainter = state.painter
+                zoomController?.registerSourceCoverPainter(sourceKey, state.painter)
+            },
+            onError = {
+                loadedCoverPainter = null
+                if (syncCachedPainter == null) {
+                    zoomController?.registerSourceCoverPainter(sourceKey, null)
+                }
+            },
+        )
+    } else {
+        null
+    }
+    val resolvedVisiblePainter = loadedCoverPainter ?: syncCachedPainter
+    LaunchedEffect(zoomController, sourceKey, resolvedVisiblePainter) {
+        if (resolvedVisiblePainter != null) {
+            zoomController?.registerSourceCoverPainter(sourceKey, resolvedVisiblePainter)
+        }
+    }
     val tapModifier = if (onLongPress != null) {
         Modifier.amContextMenuAnchorTrigger(
             onTap = onClick,
@@ -612,7 +667,7 @@ internal fun HomeHeroGenericArtworkCard(
             .clip(HomeHeroCardShape)
             .background(colors.artworkPlaceholder, HomeHeroCardShape),
     ) {
-        if (!isCoverLoaded) {
+        if (resolvedVisiblePainter == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -627,26 +682,33 @@ internal fun HomeHeroGenericArtworkCard(
                 )
             }
         }
-        val blurBackdropPainter = loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
-        if (imageRequest != null) {
+        if (syncCachedPainter != null && loadedCoverPainter == null) {
+            Image(
+                painter = syncCachedPainter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (coverPainter != null) {
             Image(
                 painter = coverPainter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-            if (blurBackdropPainter != null) {
-                HomeHeroAlbumCardBottomBlurBackdrop(
-                    painter = blurBackdropPainter,
-                    blurEffect = bottomBlurEffect,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+        }
+        if (resolvedVisiblePainter != null) {
+            HomeHeroAlbumCardBottomBlurBackdrop(
+                painter = resolvedVisiblePainter,
+                blurEffect = bottomBlurEffect,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
         HomeHeroAlbumCardEditorialOverlay(
             overlay = editorialOverlay,
             onPlayClick = onPlayClick,
-            hasBlurBackdrop = bottomBlurEffect != null && blurBackdropPainter != null,
+            hasBlurBackdrop = bottomBlurEffect != null && resolvedVisiblePainter != null,
             playContentDescription = playContentDescription,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
@@ -670,39 +732,42 @@ internal fun HomeDailyRecommendationsHeroCard(
 ) {
     val colors = AmTheme.colors
     val context = LocalContext.current
-    val coverRequest = remember(leadSong) {
+    val coverRequest = remember(leadSong?.serverId, leadSong?.coverArtId) {
         leadSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.DETAIL_640) }
     }
-    val isMemoryCached = remember(context, coverRequest) {
-        if (coverRequest == null) {
-            false
+    val stableKey = coverRequest?.stableCacheKey
+    val syncCacheHit = remember(context, stableKey) {
+        coverRequest?.let { req -> runCatching { req.resolveMemoryCacheHit(context) }.getOrNull() }
+    }
+    val syncCachedPainter = remember(context, syncCacheHit) {
+        syncCacheHit?.image?.let { img -> runCatching { img.asPainter(context) }.getOrNull() }
+    }
+    val isExactHit = syncCacheHit?.isExactTier == true && syncCachedPainter != null
+    val imageRequest = remember(context, stableKey, isExactHit, syncCachedPainter != null) {
+        if (isExactHit) {
+            null
         } else {
-            runCatching {
-                SingletonImageLoader.get(context).memoryCache
-                    ?.get(MemoryCache.Key(coverRequest.stableCacheKey)) != null
-            }.getOrDefault(false)
+            coverRequest?.toCoilImageRequest(
+                context = context,
+                crossfadeMillis = if (syncCachedPainter != null) 0 else NetworkOnlyCrossfadeTransitionFactory.DEFAULT_NETWORK_CROSSFADE_MILLIS,
+            )
         }
     }
-    val imageRequest = remember(context, coverRequest, isMemoryCached) {
-        coverRequest?.toCoilImageRequest(
-            context = context,
-            crossfadeMillis = if (isMemoryCached) 0 else 180,
+    var loadedCoverPainter by remember(stableKey) { mutableStateOf<Painter?>(null) }
+    val coverPainter = if (imageRequest != null) {
+        rememberAsyncImagePainter(
+            model = imageRequest,
+            contentScale = ContentScale.Crop,
+            onSuccess = { state ->
+                loadedCoverPainter = state.painter
+            },
+            onError = {
+                loadedCoverPainter = null
+            },
         )
+    } else {
+        null
     }
-    var isCoverLoaded by remember(coverRequest) { mutableStateOf(isMemoryCached) }
-    var loadedCoverPainter by remember(coverRequest) { mutableStateOf<Painter?>(null) }
-    val coverPainter = rememberAsyncImagePainter(
-        model = imageRequest,
-        contentScale = ContentScale.Crop,
-        onSuccess = { state ->
-            isCoverLoaded = true
-            loadedCoverPainter = state.painter
-        },
-        onError = {
-            isCoverLoaded = false
-            loadedCoverPainter = null
-        },
-    )
     val anchorRegistry = LocalAnchorCardRegistry.current
     val editorialOverlay = remember(eyebrow, title, subtitle) {
         AlbumZoomEditorialOverlay(
@@ -723,18 +788,12 @@ internal fun HomeDailyRecommendationsHeroCard(
     val cardInteractionSource = remember { MutableInteractionSource() }
     val showPlayButtonVisual = onPlayClick != null && leadSong != null
     val effectivePlayClick = onPlayClick.takeIf { enabled && leadSong != null }
-    val cachedBridgePainter = remember(context, coverRequest) {
-        if (coverRequest == null) {
-            null
-        } else {
-            runCatching { coverRequest.cachedHeroPreview(context)?.asPainter(context) }.getOrNull()
-        }
-    }
-    val resolvedBridgePainter = if (leadSong != null) {
-        loadedCoverPainter ?: cachedBridgePainter
+    val resolvedVisiblePainter = if (leadSong != null) {
+        loadedCoverPainter ?: syncCachedPainter
     } else {
         null
     }
+    val resolvedBridgePainter = resolvedVisiblePainter
     LaunchedEffect(
         anchorRegistry,
         resolvedBridgePainter,
@@ -788,7 +847,7 @@ internal fun HomeDailyRecommendationsHeroCard(
                 },
             ),
     ) {
-        if (leadSong == null || !isCoverLoaded) {
+        if (resolvedVisiblePainter == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -804,31 +863,34 @@ internal fun HomeDailyRecommendationsHeroCard(
                 )
             }
         }
-        val blurBackdropPainter = if (leadSong != null) {
-            loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
-        } else {
-            null
+        if (syncCachedPainter != null && loadedCoverPainter == null) {
+            Image(
+                painter = syncCachedPainter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
-        if (imageRequest != null) {
+        if (coverPainter != null) {
             Image(
                 painter = coverPainter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-            if (blurBackdropPainter != null) {
-                HomeHeroAlbumCardBottomBlurBackdrop(
-                    painter = blurBackdropPainter,
-                    blurEffect = bottomBlurEffect,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+        }
+        if (resolvedVisiblePainter != null) {
+            HomeHeroAlbumCardBottomBlurBackdrop(
+                painter = resolvedVisiblePainter,
+                blurEffect = bottomBlurEffect,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         HomeHeroAlbumCardEditorialOverlay(
             overlay = editorialOverlay,
             onPlayClick = effectivePlayClick,
-            hasBlurBackdrop = bottomBlurEffect != null && blurBackdropPainter != null,
+            hasBlurBackdrop = bottomBlurEffect != null && resolvedVisiblePainter != null,
             showPlayButton = showPlayButtonVisual,
             playContentDescription = playContentDescription,
             modifier = Modifier.align(Alignment.BottomCenter),

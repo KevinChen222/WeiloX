@@ -7,12 +7,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.annotation.StringRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -53,6 +55,7 @@ import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
+import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHitForCandidates
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -186,6 +189,8 @@ fun CustomOverrideArtwork(
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,
     deferColdLoad: Boolean = false,
+    retainPreviousOnRequestChange: Boolean = false,
+    initialPainter: Painter? = null,
     cacheKeyTag: String = "default",
     placeholderCacheKeyTag: String? = null,
     onPainterLoaded: ((Painter?) -> Unit)? = null,
@@ -193,7 +198,6 @@ fun CustomOverrideArtwork(
 ) {
     val cleanPath = customFilePath?.takeIf { it.isNotBlank() }
     var customFailed by remember(cleanPath) { mutableStateOf(false) }
-    var customLoaded by remember(cleanPath) { mutableStateOf(false) }
 
     if (cleanPath == null || customFailed) {
         AmCoverArtwork(
@@ -206,6 +210,8 @@ fun CustomOverrideArtwork(
             borderColor = borderColor,
             enforceSquare = enforceSquare,
             deferColdLoad = deferColdLoad,
+            retainPreviousOnRequestChange = retainPreviousOnRequestChange,
+            initialPainter = initialPainter,
             onPainterLoaded = onPainterLoaded,
             placeholderContent = placeholderContent,
         )
@@ -214,25 +220,50 @@ fun CustomOverrideArtwork(
 
     val context = LocalContext.current
     val cacheKey = remember(cacheKeyTag, cleanPath) { "custom_artwork:$cacheKeyTag:$cleanPath" }
-    val placeholderKey = remember(placeholderCacheKeyTag, cleanPath) {
-        placeholderCacheKeyTag?.let { "custom_artwork:$it:$cleanPath" }
+    val candidateKeys = remember(cacheKeyTag, placeholderCacheKeyTag, cleanPath) {
+        buildList {
+            add("custom_artwork:$cacheKeyTag:$cleanPath")
+            placeholderCacheKeyTag?.takeIf { it.isNotBlank() }?.let { tag ->
+                val key = "custom_artwork:$tag:$cleanPath"
+                if (key !in this) add(key)
+            }
+            for (tier in listOf(CoverArtTier.DETAIL_640, CoverArtTier.GRID_400, CoverArtTier.THUMBNAIL_240)) {
+                val key = "custom_artwork:${tier.name}:$cleanPath"
+                if (key !in this) add(key)
+            }
+        }
     }
-    val isMemoryCached = remember(context, cacheKey) {
+    val syncCacheHit = remember(context, candidateKeys) {
         runCatching {
-            SingletonImageLoader.get(context).memoryCache
-                ?.get(MemoryCache.Key(cacheKey)) != null
-        }.getOrDefault(false)
+            resolveMemoryCacheHitForCandidates(
+                memoryCache = SingletonImageLoader.get(context).memoryCache,
+                candidateKeys = candidateKeys,
+                exactKey = cacheKey,
+            )
+        }.getOrNull()
     }
+    val syncCachedPainter = remember(context, syncCacheHit) {
+        syncCacheHit?.image?.let { img -> runCatching { img.asPainter(context) }.getOrNull() }
+    }
+    val isExactMemoryHit = syncCacheHit?.isExactTier == true && syncCachedPainter != null
+    val backingPainter = syncCachedPainter ?: initialPainter
+    var loadedCustomPainter by remember(context, cacheKey) { mutableStateOf<Painter?>(null) }
+
     // Latch once loading has been permitted for this image so a subsequent outgoing transition
     // (`deferColdLoad: false -> true`) never unmounts an already-loaded AsyncImage on Close Frame 0.
     var hasInitiatedLoad by remember(context, cacheKey) {
-        mutableStateOf(!deferColdLoad || isMemoryCached)
+        mutableStateOf(!isExactMemoryHit && !deferColdLoad)
     }
-    if (!hasInitiatedLoad && (!deferColdLoad || isMemoryCached)) {
+    if (!hasInitiatedLoad && !isExactMemoryHit && !deferColdLoad) {
         hasInitiatedLoad = true
     }
-    val shouldLoadImage = hasInitiatedLoad
-    val imageRequest = remember(context, cleanPath, cacheKey, placeholderKey, shouldLoadImage) {
+    val shouldLoadImage = !isExactMemoryHit && hasInitiatedLoad
+    val placeholderKey = syncCacheHit
+        ?.takeUnless { it.isExactTier }
+        ?.key
+        ?.key
+        ?: placeholderCacheKeyTag?.let { "custom_artwork:$it:$cleanPath" }
+    val imageRequest = remember(context, cleanPath, cacheKey, placeholderKey, shouldLoadImage, backingPainter != null) {
         if (!shouldLoadImage) {
             null
         } else {
@@ -240,12 +271,25 @@ fun CustomOverrideArtwork(
                 .data(File(cleanPath))
                 .memoryCacheKey(cacheKey)
                 .apply {
-                    if (placeholderKey != null && placeholderKey != cacheKey) {
+                    if (backingPainter == null && placeholderKey != null && placeholderKey != cacheKey) {
                         placeholderMemoryCacheKey(placeholderKey)
                     }
                 }
                 .crossfade(0)
                 .build()
+        }
+    }
+
+    val currentVisiblePainter = loadedCustomPainter ?: backingPainter
+    val lastReportedRef = remember { arrayOfNulls<Painter>(1) }
+    val hasReportedRef = remember { BooleanArray(1) }
+    if (onPainterLoaded != null) {
+        SideEffect {
+            if (!hasReportedRef[0] || lastReportedRef[0] !== currentVisiblePainter) {
+                hasReportedRef[0] = true
+                lastReportedRef[0] = currentVisiblePainter
+                onPainterLoaded(currentVisiblePainter)
+            }
         }
     }
 
@@ -269,25 +313,51 @@ fun CustomOverrideArtwork(
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (!customLoaded && placeholderContent != null) {
+        val showPlaceholder = !isExactMemoryHit && backingPainter == null && loadedCustomPainter == null
+        if (showPlaceholder && placeholderContent != null) {
             placeholderContent()
         }
-        if (imageRequest != null) {
-            AsyncImage(
-                model = imageRequest,
+        if (isExactMemoryHit && syncCachedPainter != null) {
+            Image(
+                painter = syncCachedPainter,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-                onSuccess = { state ->
-                    customLoaded = true
-                    onPainterLoaded?.invoke(state.painter)
-                },
-                onError = {
-                    customLoaded = false
-                    customFailed = true
-                    onPainterLoaded?.invoke(null)
-                },
             )
+        } else {
+            if (backingPainter != null && loadedCustomPainter == null) {
+                Image(
+                    painter = backingPainter,
+                    contentDescription = if (imageRequest == null) contentDescription else null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (imageRequest != null) {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    onSuccess = { state ->
+                        loadedCustomPainter = state.painter
+                        if (onPainterLoaded != null && lastReportedRef[0] !== state.painter) {
+                            hasReportedRef[0] = true
+                            lastReportedRef[0] = state.painter
+                            onPainterLoaded(state.painter)
+                        }
+                    },
+                    onError = {
+                        loadedCustomPainter = null
+                        customFailed = true
+                        if (onPainterLoaded != null && lastReportedRef[0] != null) {
+                            hasReportedRef[0] = true
+                            lastReportedRef[0] = null
+                            onPainterLoaded(null)
+                        }
+                    },
+                )
+            }
         }
     }
 }
@@ -304,6 +374,8 @@ fun PlaylistCoverArtwork(
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,
     deferColdLoad: Boolean = false,
+    retainPreviousOnRequestChange: Boolean = false,
+    initialPainter: Painter? = null,
     onPainterLoaded: ((Painter?) -> Unit)? = null,
     placeholderContent: (@Composable () -> Unit)? = null,
 ) {
@@ -315,9 +387,14 @@ fun PlaylistCoverArtwork(
         val context = LocalContext.current
         remember(context, customPath) {
             val cache = runCatching { SingletonImageLoader.get(context).memoryCache }.getOrNull()
+            val gridKey = "custom_artwork:${CoverArtTier.GRID_400.name}:$customPath"
+            val hit = resolveMemoryCacheHitForCandidates(
+                memoryCache = cache,
+                candidateKeys = listOf(gridKey, "custom_artwork:${CoverArtTier.THUMBNAIL_240.name}:$customPath"),
+                exactKey = gridKey,
+            )
             when {
-                cache?.get(MemoryCache.Key("custom_artwork:${CoverArtTier.GRID_400.name}:$customPath")) != null ->
-                    CoverArtTier.GRID_400.name
+                hit?.key?.key == gridKey -> CoverArtTier.GRID_400.name
                 else -> CoverArtTier.THUMBNAIL_240.name
             }
         }
@@ -337,6 +414,8 @@ fun PlaylistCoverArtwork(
         borderColor = borderColor,
         enforceSquare = enforceSquare,
         deferColdLoad = deferColdLoad,
+        retainPreviousOnRequestChange = retainPreviousOnRequestChange,
+        initialPainter = initialPainter,
         cacheKeyTag = tier.name,
         placeholderCacheKeyTag = customPlaceholderTag,
         onPainterLoaded = onPainterLoaded,
@@ -356,6 +435,7 @@ fun ArtistAvatarArtwork(
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,
     deferColdLoad: Boolean = false,
+    retainPreviousOnRequestChange: Boolean = false,
     placeholderContent: (@Composable () -> Unit)? = null,
 ) {
     val customPath = LocalCustomArtworkState.current.artistImagePath(artist.serverId, artist.id)
@@ -373,6 +453,7 @@ fun ArtistAvatarArtwork(
         borderColor = borderColor,
         enforceSquare = enforceSquare,
         deferColdLoad = deferColdLoad,
+        retainPreviousOnRequestChange = retainPreviousOnRequestChange,
         cacheKeyTag = tier.name,
         placeholderCacheKeyTag = if (tier == CoverArtTier.DETAIL_640) CoverArtTier.THUMBNAIL_240.name else null,
         placeholderContent = placeholderContent,
@@ -389,8 +470,8 @@ internal fun resolvePlaylistCoverSignature(
 ): String {
     val cleanCustom = customCoverPath?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanCustom != null) return "custom:$cleanCustom"
-    val cleanArtId = playlist.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
-    return cleanArtId?.let { "art:${playlist.serverId.value}:$it" }.orEmpty()
+    val req = SubsonicCoverRequest.from(playlist, CoverArtTier.DETAIL_640) ?: return ""
+    return "art:${req.artworkIdentityKey}"
 }
 
 /**
@@ -407,19 +488,18 @@ internal fun resolveCachedPlaylistCoverPainter(
     val cache = runCatching { SingletonImageLoader.get(context).memoryCache }.getOrNull() ?: return null
     val cleanCustom = customCoverPath?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanCustom != null) {
-        val tiers = listOf(
+        val candidates = listOf(
             preferredTier,
             CoverArtTier.DETAIL_640,
             CoverArtTier.GRID_400,
             CoverArtTier.THUMBNAIL_240,
+        ).distinct().map { "custom_artwork:${it.name}:$cleanCustom" }
+        val hit = resolveMemoryCacheHitForCandidates(
+            memoryCache = cache,
+            candidateKeys = candidates,
+            exactKey = candidates.firstOrNull(),
         )
-        for (tier in tiers) {
-            val image = cache[MemoryCache.Key("custom_artwork:${tier.name}:$cleanCustom")]?.image
-            if (image != null) {
-                return runCatching { image.asPainter(context) }.getOrNull()
-            }
-        }
-        return null
+        return hit?.image?.let { runCatching { it.asPainter(context) }.getOrNull() }
     }
     val req = SubsonicCoverRequest.from(playlist, preferredTier) ?: return null
     return runCatching { req.cachedHeroPreview(cache)?.asPainter(context) }.getOrNull()

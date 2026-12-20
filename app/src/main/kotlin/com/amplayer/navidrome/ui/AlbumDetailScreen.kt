@@ -52,7 +52,7 @@ import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropSc
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
-import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
+import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHit
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
@@ -246,22 +246,25 @@ fun AlbumDetailScreen(
         isDarkTheme = isDarkTheme,
         prewarmFluidTexture = false,
     )
-    val heroCoverRequest = remember(album) {
+    val heroCoverRequest = remember(album?.serverId, album?.coverArtId) {
         album?.let { SubsonicCoverRequest.from(it, CoverArtTier.ORIGINAL) }
     }
     val heroCoverKey = heroCoverRequest?.stableCacheKey
-    val cachedOriginal = remember(context, heroCoverKey) {
-        heroCoverKey?.let { SingletonImageLoader.get(context).memoryCache?.get(MemoryCache.Key(it))?.image }
+    val heroArtworkIdentity = heroCoverRequest?.artworkIdentityKey
+    val albumEntityKey = album?.let { "${it.serverId.value}:${it.id}" }
+    val syncHeroHit = remember(context, heroCoverKey) {
+        heroCoverRequest?.let { req -> runCatching { req.resolveMemoryCacheHit(context) }.getOrNull() }
     }
+    val cachedOriginal = if (syncHeroHit?.isExactTier == true) syncHeroHit.image else null
     // Resolve a real painter during composition so Frame 0 does not depend on Coil callbacks.
-    val cachedPreview = remember(context, heroCoverKey) {
-        if (cachedOriginal == null) heroCoverRequest?.cachedHeroPreview(context) else null
+    val cachedPreview = if (syncHeroHit?.isExactTier == false) syncHeroHit.image else null
+    val zoomPreview = LocalAlbumZoomHeroPreview.current?.takeIf {
+        it.coverKey == heroCoverKey || (heroArtworkIdentity != null && it.artworkIdentityKey == heroArtworkIdentity)
     }
-    val zoomPreview = LocalAlbumZoomHeroPreview.current?.takeIf { it.coverKey == heroCoverKey }
     var loadedArtwork by remember(context, heroCoverKey) { mutableStateOf(cachedOriginal) }
     val deferOriginalLoad by rememberUpdatedState(isZoomTransitioning || isNavTransitioning)
     val hasPreviewOrZoomRequest by rememberUpdatedState(cachedPreview != null || zoomPreview != null)
-    LaunchedEffect(context, heroCoverRequest) {
+    LaunchedEffect(context, heroCoverKey) {
         if (heroCoverRequest != null && loadedArtwork == null) {
             snapshotFlow { deferOriginalLoad }.first { !it }
             val imageLoader = SingletonImageLoader.get(context)
@@ -274,7 +277,12 @@ fun AlbumDetailScreen(
     }
     val loadedPainter = remember(context, loadedArtwork) { loadedArtwork?.asPainter(context) }
     val cachedPreviewPainter = remember(context, cachedPreview) { cachedPreview?.asPainter(context) }
-    val heroPainter = loadedPainter ?: zoomPreview?.painter ?: cachedPreviewPainter
+    val retainedHeroPainterRef = remember(albumEntityKey) { arrayOfNulls<androidx.compose.ui.graphics.painter.Painter>(1) }
+    val resolvedHeroPainter = loadedPainter ?: zoomPreview?.painter ?: cachedPreviewPainter
+    if (resolvedHeroPainter != null) {
+        retainedHeroPainterRef[0] = resolvedHeroPainter
+    }
+    val heroPainter = resolvedHeroPainter ?: retainedHeroPainterRef[0]
     val heroShadowPainter = remember { AmGaussianShadowPainter() }
     val extractedAlbumBackdrop = ambient.palette.albumBackdrop?.takeIf { it != AlbumBackdropPalette.Default }
     val hasCoverArt = !album?.coverArtId.isNullOrBlank()

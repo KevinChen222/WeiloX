@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui
 
 import android.os.SystemClock
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -56,7 +58,12 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.paging.compose.LazyPagingItems
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.compose.asPainter
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHitForCandidates
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
@@ -400,18 +407,19 @@ fun ListenNowScreen(
         Rect,
         CoverArtTier,
         Float,
+        (Podcast) -> Unit,
+        (Rect) -> Boolean,
         (@Composable BoxScope.(Painter?, () -> Float, () -> Float) -> Unit)?,
     ) -> Unit = remember(
         contextMenu,
         colors.isDark,
         colors.brandPrimary,
         onPlayPodcastLatest,
-        onOpenPodcast,
         canToggleSubscribePodcast,
         isPodcastSubscribed,
         onToggleSubscribePodcast,
     ) {
-        { podcast, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp, heroOverlay ->
+        { podcast, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp, onOpenDetail, onPreviewClick, heroOverlay ->
             val supportsSubscribe = canToggleSubscribePodcast(podcast) && onToggleSubscribePodcast != null
             contextMenu?.showPodcastMenu(
                 podcast = podcast,
@@ -428,21 +436,27 @@ fun ListenNowScreen(
                     sourceCornerRadiusDp = sourceCornerRadiusDp,
                     openStartPressScale = if (heroOverlay != null) MochiPressDefaults.Scale else 1f,
                     heroOverlayContent = heroOverlay,
-                    onPreviewClick = { _ ->
-                        onOpenPodcast(podcast)
-                        false
-                    },
+                    onPreviewClick = onPreviewClick,
                 ),
                 onPlayLatest = onPlayPodcastLatest,
-                onOpenDetail = onOpenPodcast,
+                onOpenDetail = onOpenDetail,
                 canToggleSubscribe = supportsSubscribe,
                 isSubscribed = if (supportsSubscribe) isPodcastSubscribed(podcast) else false,
                 onToggleSubscribe = onToggleSubscribePodcast,
             )
         }
     }
-    val openCarouselPodcastMenu: (Podcast, String, String, Float, Rect, Rect) -> Unit = remember(openPodcastMenu) {
-        { podcast, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds ->
+    val openCarouselPodcastMenu: (
+        Podcast,
+        String,
+        String,
+        Float,
+        Rect,
+        Rect,
+        (Podcast) -> Unit,
+        (Rect) -> Boolean,
+    ) -> Unit = remember(openPodcastMenu) {
+        { podcast, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds, onOpenDetail, onPreviewClick ->
             openPodcastMenu(
                 podcast,
                 sourceKey,
@@ -452,6 +466,8 @@ fun ListenNowScreen(
                 artworkBounds,
                 CoverArtTier.GRID_400,
                 AmArtworkRadii.GridCardDp,
+                onOpenDetail,
+                onPreviewClick,
                 null,
             )
         }
@@ -932,9 +948,36 @@ internal fun UserAvatarButton(
     isCompact: Boolean = false,
 ) {
     val colors = AmTheme.colors
-    val path = LocalCustomAvatarPath.current
-    val avatar = remember(path) { path?.takeIf { it.isNotBlank() }?.let(::File) }
-    var loaded by remember(avatar) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val path = LocalCustomAvatarPath.current?.takeIf { it.isNotBlank() }
+    val avatar = remember(path) { path?.let(::File) }
+    val avatarCacheKey = remember(path) { path?.let { "custom_user_avatar:$it" } }
+    val syncAvatarHit = remember(context, avatarCacheKey) {
+        avatarCacheKey?.let { key ->
+            runCatching {
+                resolveMemoryCacheHitForCandidates(
+                    memoryCache = SingletonImageLoader.get(context).memoryCache,
+                    candidateKeys = listOf(key),
+                    exactKey = key,
+                )
+            }.getOrNull()
+        }
+    }
+    val syncAvatarPainter = remember(context, syncAvatarHit) {
+        syncAvatarHit?.image?.let { img -> runCatching { img.asPainter(context) }.getOrNull() }
+    }
+    var loaded by remember(avatarCacheKey, syncAvatarPainter) { mutableStateOf(syncAvatarPainter != null) }
+    val avatarRequest = remember(context, avatar, avatarCacheKey, syncAvatarPainter) {
+        if (avatar == null || avatarCacheKey == null || syncAvatarPainter != null) {
+            null
+        } else {
+            ImageRequest.Builder(context)
+                .data(avatar)
+                .memoryCacheKey(avatarCacheKey)
+                .crossfade(0)
+                .build()
+        }
+    }
     val buttonSize = if (isCompact) 30.dp else 36.dp
     val avatarInteractionSource = remember { MutableInteractionSource() }
     val openSettingsDesc = stringResource(R.string.bm_home_open_settings_a11y)
@@ -968,9 +1011,16 @@ internal fun UserAvatarButton(
                 color = Color.White,
             )
         }
-        if (avatar != null) {
+        if (syncAvatarPainter != null) {
+            Image(
+                painter = syncAvatarPainter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+        } else if (avatarRequest != null) {
             AsyncImage(
-                model = avatar,
+                model = avatarRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),

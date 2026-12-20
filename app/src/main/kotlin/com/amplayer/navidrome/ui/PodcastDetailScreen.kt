@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +47,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -91,6 +96,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.PodcastEpisodeSortOrder
@@ -111,12 +117,17 @@ import com.amplayer.navidrome.ui.common.formatPodcastSubscriberCount
 import com.amplayer.navidrome.ui.common.fromPodcast
 import com.amplayer.navidrome.ui.common.podcast
 import com.amplayer.navidrome.ui.common.resolveEpisodeResumePositionMs
+import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomHeroPreview
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.albumCoverSwipeDismiss
+import com.amplayer.navidrome.ui.navigation.albumPagePullToDismiss
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
+import com.amplayer.navidrome.ui.navigation.isAlbumListSettledAtTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
@@ -126,6 +137,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.Text
+import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 
 private val PODCAST_CONTENT_HORIZONTAL_PADDING = 20.dp
 private const val PODCAST_LOAD_MORE_PREFETCH_THRESHOLD = 10
@@ -163,6 +175,11 @@ fun PodcastDetailScreen(
     errorRemediation: PluginErrorRemediation? = null,
     onRetry: (() -> Unit)? = null,
     onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
+    isZoomTransitioning: Boolean = false,
+    hideHeroArtworkProvider: (() -> Boolean)? = null,
+    topChromeAlphaProvider: (() -> Float)? = null,
+    onHeroArtworkLocalBoundsChanged: ((Rect) -> Unit)? = null,
+    zoomController: AlbumZoomController? = null,
     modifier: Modifier = Modifier,
 ) {
     if (handleSystemBack) {
@@ -192,17 +209,37 @@ fun PodcastDetailScreen(
     val scrollBackdrop = rememberLiquidBackdrop()
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val albumZoomController = LocalAlbumZoomController.current
-    val isOccludedByAlbumZoom = albumZoomController != null &&
+    val isHostedInAlbumZoom = zoomController != null
+    val isOccludedByAlbumZoom = !isHostedInAlbumZoom &&
+        albumZoomController != null &&
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
-    val topBarBackdropEnabled = !isOccludedByAlbumZoom && browseBackdropAllowed()
+    val topBarBackdropEnabled = if (isHostedInAlbumZoom) true else !isOccludedByAlbumZoom && browseBackdropAllowed()
     val cornerGlassSpec = remember(colors.isDark) {
         resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
     }
     val glassTier = LocalLiquidGlassTier.current
+    val density = LocalDensity.current
+    val liquidMenuSession = LocalLiquidMenuDragSession.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
     val podcastTopChromeKey = remember { AlbumZoomTopChromeKey() }
+    val podcastOverscroll = rememberMochiOverscrollEffect()
+    val isZoomPullActive = zoomController != null &&
+        (zoomController.phase == JellyZoomPhase.DRAGGING || zoomController.isTransitioning)
+    val isListSettledAtTop: () -> Boolean = {
+        isAlbumListSettledAtTop(
+            firstVisibleItemIndex = listState.firstVisibleItemIndex,
+            firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+            overscrollOffsetYPx = podcastOverscroll.offset.y,
+        )
+    }
+    val isPagePullDismissBlocked: () -> Boolean = {
+        contextMenu?.isVisible == true ||
+            liquidMenuSession?.isDragging == true ||
+            liquidMenuSession?.isOverlayVisible == true
+    }
+    var podcastRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     val podcast = podcastDetail?.podcast ?: podcastSummary
     val episodes = podcastDetail?.episodes.orEmpty()
@@ -252,23 +289,45 @@ fun PodcastDetailScreen(
     var descriptionHasOverflow by remember(podcast?.id, podcast?.description) { mutableStateOf(false) }
 
     val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
+    val heroCoverRequest = remember(podcast?.serverId, podcast?.coverArt) {
+        podcast?.let { SubsonicCoverRequest.fromPodcast(it, CoverArtTier.DETAIL_640) }
+    }
+    val zoomHeroPreview = LocalAlbumZoomHeroPreview.current?.takeIf { preview ->
+        val identity = heroCoverRequest?.artworkIdentityKey
+        preview.painter != null &&
+            (identity == null || preview.artworkIdentityKey.isBlank() || preview.artworkIdentityKey == identity)
+    }
     CompositionLocalProvider(
         LocalLiquidGlassPalette provides null,
         LocalAlbumZoomTopChromeKey provides podcastTopChromeKey,
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        podcastRootCoords = coords
+                    }
+                }
                 .testTag("podcast_detail_screen"),
         ) {
+            val viewportWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
+            val viewportHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .albumPagePullToDismiss(
+                        controller = zoomController,
+                        isAtListTop = isListSettledAtTop,
+                        isBlocked = isPagePullDismissBlocked,
+                        viewportWidthPx = { viewportWidthPx },
+                        viewportHeightPx = { viewportHeightPx },
+                    )
                     .liquidGlassSource(
                         backdrop = scrollBackdrop,
                         enabled = topBarBackdropEnabled,
-                        freezeRecording = { isNavTransitioning },
-                        onDrawOverlay = if (albumZoomController?.isActive == true) {
+                        freezeRecording = { isZoomTransitioning || isNavTransitioning },
+                        onDrawOverlay = if (!isHostedInAlbumZoom && albumZoomController?.isActive == true) {
                             { backdropOriginInRoot ->
                                 albumZoomController.drawPatchedSourceArtworkInBackdrop(
                                     key = podcastTopChromeKey,
@@ -290,6 +349,7 @@ fun PodcastDetailScreen(
 
                 LazyColumn(
                     state = listState,
+                    overscrollEffect = if (isZoomPullActive) null else podcastOverscroll,
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("podcast_detail_list"),
@@ -297,6 +357,17 @@ fun PodcastDetailScreen(
                 ) {
                     if (podcast != null) {
                         item(key = "podcast_hero") {
+                            DisposableEffect(
+                                zoomController,
+                                zoomController?.openSessionId,
+                                podcast.serverId,
+                                podcast.id,
+                            ) {
+                                zoomController?.setHeroArtworkComposed(true)
+                                onDispose {
+                                    zoomController?.setHeroArtworkComposed(false)
+                                }
+                            }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -310,22 +381,57 @@ fun PodcastDetailScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                AmCoverArtwork(
-                                    request = SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.DETAIL_640),
-                                    contentDescription = podcast.title,
-                                    shape = AmShapes.ArtworkHero,
+                                Box(
                                     modifier = Modifier
-                                        .size(220.dp)
-                                        .testTag("podcast_detail_hero_artwork"),
-                                    placeholderContent = {
-                                        Image(
-                                            painter = rememberVectorPainter(WeiloMochiIcons.podcast(selected = false)),
-                                            contentDescription = null,
-                                            colorFilter = ColorFilter.tint(colors.labelTertiary),
-                                            modifier = Modifier.size(52.dp),
-                                        )
-                                    },
-                                )
+                                        .fillMaxWidth()
+                                        .albumCoverSwipeDismiss(
+                                            controller = zoomController,
+                                            isAtListTop = isListSettledAtTop,
+                                            viewportWidthPx = { viewportWidthPx },
+                                            viewportHeightPx = { viewportHeightPx },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AmCoverArtwork(
+                                        request = heroCoverRequest,
+                                        contentDescription = podcast.title,
+                                        shape = AmShapes.ArtworkHero,
+                                        deferColdLoad = isZoomTransitioning || isNavTransitioning,
+                                        retainPreviousOnRequestChange = true,
+                                        initialPainter = zoomHeroPreview?.painter,
+                                        modifier = Modifier
+                                            .size(220.dp)
+                                            .testTag("podcast_detail_hero_artwork")
+                                            .onGloballyPositioned { heroCoords ->
+                                                val root = podcastRootCoords
+                                                if (
+                                                    onHeroArtworkLocalBoundsChanged != null &&
+                                                    root != null &&
+                                                    root.isAttached &&
+                                                    heroCoords.isAttached
+                                                ) {
+                                                    val localRect = root.localBoundingBoxOf(
+                                                        sourceCoordinates = heroCoords,
+                                                        clipBounds = false,
+                                                    )
+                                                    if (!localRect.isEmpty) {
+                                                        onHeroArtworkLocalBoundsChanged(localRect)
+                                                    }
+                                                }
+                                            }
+                                            .graphicsLayer {
+                                                alpha = if (hideHeroArtworkProvider?.invoke() == true) 0f else 1f
+                                            },
+                                        placeholderContent = {
+                                            Image(
+                                                painter = rememberVectorPainter(WeiloMochiIcons.podcast(selected = false)),
+                                                contentDescription = null,
+                                                colorFilter = ColorFilter.tint(colors.labelTertiary),
+                                                modifier = Modifier.size(52.dp),
+                                            )
+                                        },
+                                    )
+                                }
 
                                 Spacer(modifier = Modifier.height(4.dp))
 
@@ -943,7 +1049,15 @@ fun PodcastDetailScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .albumZoomSourceTopChrome(podcastTopChromeKey),
+                    .then(
+                        if (isHostedInAlbumZoom) {
+                            Modifier.graphicsLayer {
+                                alpha = topChromeAlphaProvider?.invoke()?.coerceIn(0f, 1f) ?: 1f
+                            }
+                        } else {
+                            Modifier.albumZoomSourceTopChrome(podcastTopChromeKey)
+                        },
+                    ),
             ) {
                 AmTopProgressiveScrim(
                     modifier = Modifier
