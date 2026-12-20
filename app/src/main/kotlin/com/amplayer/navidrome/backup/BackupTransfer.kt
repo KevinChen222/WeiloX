@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationS
 import com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferencesRepository
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.playback.PlaybackSettings
@@ -239,6 +240,7 @@ internal class BackupTransfer internal constructor(
             replayGainModeName = if (selection.audioAndHiFi && audio != null) encodeBackupReplayGainMode(audio.replayGainMode) else defaults.replayGainModeName,
             replayGainPreAmpDb = if (selection.audioAndHiFi && audio != null) audio.replayGainPreAmpDb else defaults.replayGainPreAmpDb,
             crossfadeDurationSec = if (selection.audioAndHiFi && audio != null) audio.crossfadeDurationSec else defaults.crossfadeDurationSec,
+            crossfadeModeName = if (selection.audioAndHiFi && audio != null) encodeBackupCrossfadeMode(audio.effectiveCrossfadeMode) else null,
             directBypass = if (selection.audioAndHiFi && audio != null) audio.directBypass else null,
             audioCacheLimitMb = if (selection.appearanceAndPrefs && audio != null) audio.cacheSizeLimitMb else null,
             outputBackendPreferenceName = if (selection.audioAndHiFi && audio != null) encodeBackupOutputBackendPreference(audio.outputBackendPreference) else null,
@@ -450,6 +452,7 @@ internal fun restoredPlaybackSettings(
     replayGainMode = plan.replayGainMode,
     replayGainPreAmpDb = plan.replayGainPreAmpDb,
     crossfadeDurationSec = plan.crossfadeDurationSec,
+    crossfadeMode = plan.crossfadeMode ?: CrossfadeMode.fromLegacyDurationSec(plan.crossfadeDurationSec),
     directBypass = plan.directBypass ?: current.directBypass,
     outputBackendPreference = plan.outputBackendPreference ?: current.outputBackendPreference,
     bufferProfile = plan.bufferProfile ?: current.bufferProfile,

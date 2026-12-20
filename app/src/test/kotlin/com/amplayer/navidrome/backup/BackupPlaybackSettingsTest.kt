@@ -1,10 +1,12 @@
 package com.amplayer.navidrome.backup
 
 import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -25,6 +27,7 @@ class BackupPlaybackSettingsTest {
             replayGainMode = ReplayGainMode.TRACK,
             replayGainPreAmpDb = 2.5,
             crossfadeDurationSec = 4,
+            crossfadeMode = CrossfadeMode.FIXED,
         )
         assertEquals(expected, restoredPlaybackSettings(current, payload))
     }
@@ -39,6 +42,39 @@ class BackupPlaybackSettingsTest {
     }
 
     @Test
+    fun backupV5RoundTripsCrossfadeModeOffFixedAutomixAndStripsOnV2Downgrade() {
+        val current = PlaybackSettings(crossfadeDurationSec = 0, crossfadeMode = CrossfadeMode.OFF)
+
+        val automixPayload = AmPlayerBackupPayload(
+            crossfadeDurationSec = 5,
+            crossfadeModeName = "automix",
+        )
+        val decodedAutomix = BackupManager.decode(BackupManager.encode(automixPayload)).getOrThrow()
+        val restoredAutomix = restoredPlaybackSettings(current, decodedAutomix)
+        assertEquals(CrossfadeMode.AUTOMIX, restoredAutomix.crossfadeMode)
+        assertEquals(5, restoredAutomix.crossfadeDurationSec)
+
+        val offPayload = AmPlayerBackupPayload(
+            crossfadeDurationSec = 0,
+            crossfadeModeName = "off",
+        )
+        val decodedOff = BackupManager.decode(BackupManager.encode(offPayload)).getOrThrow()
+        val restoredOff = restoredPlaybackSettings(restoredAutomix, decodedOff)
+        assertEquals(CrossfadeMode.OFF, restoredOff.crossfadeMode)
+        assertEquals(0, restoredOff.crossfadeDurationSec)
+
+        // Legacy backup without crossfadeModeName maps >0s -> FIXED and 0s -> OFF
+        val legacyFixed = AmPlayerBackupPayload(crossfadeDurationSec = 6, crossfadeModeName = null)
+        assertEquals(CrossfadeMode.FIXED, restoredPlaybackSettings(restoredAutomix, legacyFixed).crossfadeMode)
+        val legacyOff = AmPlayerBackupPayload(crossfadeDurationSec = 0, crossfadeModeName = null)
+        assertEquals(CrossfadeMode.OFF, restoredPlaybackSettings(restoredAutomix, legacyOff).crossfadeMode)
+
+        // V2 export strips crossfadeModeName cleanly
+        val v2 = BackupManager.assessV2Export(automixPayload) as V2ExportAssessment.Lossless
+        assertNull(v2.payload.crossfadeModeName)
+    }
+
+    @Test
     fun invalidAudioSettingsAreRejectedBeforePersistence() {
         for (key in listOf("", "raw", "opus:-1", "unknown:128", "aac:128:64")) {
             val invalid = AmPlayerBackupPayload(cellularProfileKey = key)
@@ -46,5 +82,8 @@ class BackupPlaybackSettingsTest {
         }
         val invalid = AmPlayerBackupPayload(crossfadeDurationSec = 99)
         assertTrue(runCatching { restoredPlaybackSettings(PlaybackSettings(), invalid) }.isFailure)
+
+        val invalidMode = AmPlayerBackupPayload(crossfadeModeName = "invalid_dj_mode")
+        assertTrue(runCatching { restoredPlaybackSettings(PlaybackSettings(), invalidMode) }.isFailure)
     }
 }

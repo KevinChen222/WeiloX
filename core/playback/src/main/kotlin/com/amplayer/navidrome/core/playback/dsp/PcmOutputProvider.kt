@@ -560,6 +560,9 @@ internal open class PcmDspOutput(
                 } else {
                     val process = !rawWrite && shouldProcess()
                     if (resampler == null && inputEncoding == outputEncoding && !process) {
+                        if (!rawWrite && !dspChain.isDirectBypassed && dspChain.outroStatsTap.enabled) {
+                            dspChain.outroStatsTap.observePcmBuffer(buffer, inputEncoding)
+                        }
                         // Keep forwarding the same buffer on retries, even after a partial frame.
                         rawWrite = true
                         val complete = super.write(buffer, accessUnitCount, this.presentationTimeUs)
@@ -634,6 +637,7 @@ internal open class PcmDspOutput(
 
     private fun shouldProcess(): Boolean = !dspChain.isDirectBypassed && (
         !isUnity(dspChain.replayGain.effectiveLinearGain) || dspChain.eqStage.isActive ||
+            dspChain.bassSwapStage.isActive ||
             dspChain.stereoStage.isActive || dspChain.limiterStage.isActive ||
             (inputEncoding != outputEncoding && outputEncoding == C.ENCODING_PCM_16BIT && dspChain.ditherStage.isActive)
         )
@@ -694,6 +698,15 @@ internal open class PcmDspOutput(
             dspChain.processFloatBuffer(floatScratch, outputPcm16 = outputEncoding == C.ENCODING_PCM_16BIT)
             while (floatScratch.hasRemaining()) writeSample(floatScratch.float)
         } else {
+            if (!dspChain.isDirectBypassed && dspChain.outroStatsTap.enabled) {
+                val savedLimit = buffer.limit()
+                val savedPos = buffer.position()
+                buffer.position(stageSourcePosition)
+                buffer.limit(stageSourcePosition + frames * inputFrameBytes)
+                dspChain.outroStatsTap.observePcmBuffer(buffer, inputEncoding)
+                buffer.limit(savedLimit)
+                buffer.position(savedPos)
+            }
             convertWithoutDsp(buffer, stageSourcePosition + frames * inputFrameBytes)
         }
         staged.flip()

@@ -379,7 +379,7 @@ interface SubsonicApiClient {
     ): SubsonicPlayQueue? = null
 
     /**
-     * Saves the play queue using the OpenSubsonic `playQueueByIndex` extension via
+     * Saves the play queue using the OpenSubsonic `indexBasedQueue` v1 extension via
      * `/rest/savePlayQueueByIndex`, preserving duplicate track positions cleanly.
      */
     suspend fun savePlayQueueByIndex(

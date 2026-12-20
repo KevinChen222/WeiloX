@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.DitherMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
@@ -49,6 +50,9 @@ class PlaybackSettingsAndNetworkPolicyTest {
         assertEquals(ReplayGainMode.AUTO, defaults.replayGainMode)
         assertEquals(0.0, defaults.replayGainPreAmpDb, 1e-6)
         assertEquals(0, defaults.crossfadeDurationSec)
+        assertEquals(CrossfadeMode.OFF, defaults.crossfadeMode)
+        assertEquals(CrossfadeMode.OFF, defaults.effectiveCrossfadeMode)
+        assertEquals(0, defaults.effectivePreloadCrossfadeSec)
         assertEquals(1024, defaults.cacheSizeLimitMb)
         assertFalse(defaults.directBypass)
         assertEquals(DsdOutputMode.PCM_CONVERSION, defaults.dsdOutputMode)
@@ -74,6 +78,8 @@ class PlaybackSettingsAndNetworkPolicyTest {
         assertEquals(ReplayGainMode.ALBUM, updated.replayGainMode)
         assertEquals(12.0, updated.replayGainPreAmpDb, 1e-6)
         assertEquals(12, updated.crossfadeDurationSec)
+        assertEquals(CrossfadeMode.FIXED, updated.crossfadeMode)
+        assertEquals(12, updated.effectivePreloadCrossfadeSec)
         assertEquals(2048, updated.cacheSizeLimitMb)
         assertEquals(true, updated.offlineMode)
         assertEquals(false, updated.wifiOnlyDownloads)
@@ -142,6 +148,25 @@ class PlaybackSettingsAndNetworkPolicyTest {
         }
         repository.updateSettings { it.copy(streamingQualityCeiling = AudioQualityTier.LOSSLESS) }
         assertEquals(AudioQualityTier.LOSSLESS, repository.settings.first().streamingQualityCeiling)
+
+        // 3-state CrossfadeMode persistence & Automix preload budget
+        repository.updateCrossfadeMode(CrossfadeMode.AUTOMIX)
+        val automix = repository.settings.first()
+        assertEquals(CrossfadeMode.AUTOMIX, automix.crossfadeMode)
+        assertEquals(CrossfadeMode.AUTOMIX, automix.effectiveCrossfadeMode)
+        assertTrue(automix.isCrossfadeOrAutomixEnabled)
+        assertTrue(automix.effectivePreloadCrossfadeSec >= PlaybackSettings.AUTOMIX_PRELOAD_CROSSFADE_BUDGET_SEC)
+
+        repository.updateCrossfadeMode(CrossfadeMode.OFF)
+        val off = repository.settings.first()
+        assertEquals(CrossfadeMode.OFF, off.crossfadeMode)
+        assertEquals(0, off.crossfadeDurationSec)
+        assertFalse(off.isCrossfadeOrAutomixEnabled)
+
+        repository.updateCrossfadeMode(CrossfadeMode.FIXED)
+        val fixedRestored = repository.settings.first()
+        assertEquals(CrossfadeMode.FIXED, fixedRestored.crossfadeMode)
+        assertEquals(PlaybackSettings.DEFAULT_ENABLED_FIXED_CROSSFADE_SEC, fixedRestored.crossfadeDurationSec)
     }
 
     @Test

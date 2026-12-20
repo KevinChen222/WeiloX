@@ -5,6 +5,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.ui.geometry.Rect
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.Podcast
@@ -77,6 +78,13 @@ data class NowPlayingLyricsActions(
 @Stable
 data class NowPlayingAudioActions(
     val onUpdateCrossfadeDurationSec: (Int) -> Unit,
+    val onUpdateCrossfadeMode: (CrossfadeMode, Int?) -> Unit = { mode, sec ->
+        when (mode) {
+            CrossfadeMode.OFF -> onUpdateCrossfadeDurationSec(0)
+            CrossfadeMode.FIXED -> onUpdateCrossfadeDurationSec((sec ?: 3).coerceAtLeast(1))
+            CrossfadeMode.AUTOMIX -> Unit
+        }
+    },
     val onStartSleepTimer: (Int) -> Unit = {},
     val onStartSleepTimerEndOfTrack: () -> Unit = {},
     val onCancelSleepTimer: () -> Unit = {},

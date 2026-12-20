@@ -538,7 +538,7 @@ internal fun NowPlayingPortraitStage(
                             playbackSettings.dspSettings.limiter.enabled ||
                             playbackSettings.dspSettings.dither == DitherMode.TPDF ||
                             abs(playbackState.playbackSpeed - 1.0f) > 0.02f ||
-                            playbackSettings.crossfadeDurationSec > 0
+                            playbackSettings.isCrossfadeOrAutomixEnabled
                         )),
                     bottomPadding = consoleMetrics.dockBottomPadding,
                     onToggleLyrics = {

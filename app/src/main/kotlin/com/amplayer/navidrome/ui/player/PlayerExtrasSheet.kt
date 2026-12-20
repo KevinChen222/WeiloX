@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.player
 
 import android.content.Intent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -27,8 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import com.amplayer.navidrome.R
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +56,7 @@ import ui.feice.mochi.picker.MochiWheelPicker
 import ui.feice.mochi.picker.MochiWheelPickerDefaults
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
@@ -103,6 +108,22 @@ internal fun resolveToggledCrossfadeDurationSec(
 }
 
 /**
+ * Resolves the `(mode, optionalFixedDurationSec)` transition when selecting one of the 3 states
+ * (`OFF` / `FIXED` / `AUTOMIX`) in [PlayerExtrasSheet].
+ */
+internal fun resolveSelectedCrossfadeTransition(
+    mode: CrossfadeMode,
+    lastEnabledDurationSec: Int,
+): Pair<CrossfadeMode, Int?> = when (mode) {
+    CrossfadeMode.OFF -> CrossfadeMode.OFF to 0
+    CrossfadeMode.FIXED -> CrossfadeMode.FIXED to lastEnabledDurationSec.coerceIn(
+        1,
+        PlaybackSettings.MAX_CROSSFADE_DURATION_SEC,
+    )
+    CrossfadeMode.AUTOMIX -> CrossfadeMode.AUTOMIX to null
+}
+
+/**
  * M6.6 ~ M6.8 Player Extras Toolbox Sheet (Sleep Timer, Crossfade, Speed & Pitch, 5-Band Equalizer
  * & System/Wavelet AudioEffect launcher).
  */
@@ -126,7 +147,17 @@ internal fun PlayerExtrasSheet(
     isPodcastOnlySpeedEnabled: Boolean = false,
     onSetPodcastOnlyPlaybackSpeedEnabled: (Boolean) -> Unit = {},
     crossfadeDurationSec: Int = 0,
+    crossfadeMode: CrossfadeMode = CrossfadeMode.fromLegacyDurationSec(crossfadeDurationSec),
     onUpdateCrossfadeDurationSec: (Int) -> Unit = {},
+    onUpdateCrossfadeMode: (CrossfadeMode, Int?) -> Unit = { mode, sec ->
+        when (mode) {
+            CrossfadeMode.OFF -> onUpdateCrossfadeDurationSec(0)
+            CrossfadeMode.FIXED -> onUpdateCrossfadeDurationSec(
+                (sec ?: DEFAULT_ENABLED_CROSSFADE_SEC).coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC),
+            )
+            CrossfadeMode.AUTOMIX -> Unit
+        }
+    },
     sleepTimerSource: SleepTimerSource? = null,
     directBypass: Boolean = false,
     onOpenHifiDsp: (() -> Unit)? = null,
@@ -368,66 +399,127 @@ internal fun PlayerExtrasSheet(
                     return@Column
                 }
 
-                // --- 2. Crossfade ---
+                // --- 2. Crossfade & Automix (3-state) ---
                 val crossfadeHeader = stringResource(R.string.player_extras_crossfade_header)
+                val effectiveCrossfadeMode = when (crossfadeMode) {
+                    CrossfadeMode.OFF -> CrossfadeMode.OFF
+                    CrossfadeMode.FIXED -> if (crossfadeDurationSec > 0) CrossfadeMode.FIXED else CrossfadeMode.OFF
+                    CrossfadeMode.AUTOMIX -> CrossfadeMode.AUTOMIX
+                }
                 WeiloMochiListSection(
                     header = crossfadeHeader,
                     onDarkGlass = true,
                     animateHeight = false,
                 ) {
-                    val isCrossfadeEnabled = crossfadeDurationSec > 0
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = crossfadeHeader,
-                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White,
-                            )
-                            if (isCrossfadeEnabled) {
-                                MochiCounterText(
-                                    value = crossfadeDurationSec.toLong(),
-                                    format = { context.getString(R.string.player_extras_crossfade_overlap_sec, it) },
-                                    style = AmTheme.typography.caption1.tabularNumbers.copy(fontSize = 11.sp),
-                                    color = accentRed,
-                                    modifier = Modifier.testTag("crossfade_duration_label"),
-                                )
-                            } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = stringResource(R.string.player_extras_off),
-                                    style = LocalTextStyle.current.copy(fontSize = 11.sp),
-                                    color = Color(0x99FFFFFF),
-                                    modifier = Modifier.testTag("crossfade_duration_label"),
+                                    text = crossfadeHeader,
+                                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                )
+                                when (effectiveCrossfadeMode) {
+                                    CrossfadeMode.OFF -> {
+                                        Text(
+                                            text = stringResource(R.string.player_extras_crossfade_gapless_summary),
+                                            style = LocalTextStyle.current.copy(fontSize = 11.sp),
+                                            color = Color(0x99FFFFFF),
+                                            modifier = Modifier.testTag("crossfade_duration_label"),
+                                        )
+                                    }
+
+                                    CrossfadeMode.FIXED -> {
+                                        MochiCounterText(
+                                            value = crossfadeDurationSec.toLong(),
+                                            format = { context.getString(R.string.player_extras_crossfade_overlap_sec, it) },
+                                            style = AmTheme.typography.caption1.tabularNumbers.copy(fontSize = 11.sp),
+                                            color = accentRed,
+                                            modifier = Modifier.testTag("crossfade_duration_label"),
+                                        )
+                                    }
+
+                                    CrossfadeMode.AUTOMIX -> {
+                                        Text(
+                                            text = stringResource(R.string.player_extras_crossfade_automix_summary),
+                                            style = LocalTextStyle.current.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                                            color = accentRed,
+                                            modifier = Modifier.testTag("crossfade_duration_label"),
+                                        )
+                                    }
+                                }
+                            }
+                            if (effectiveCrossfadeMode != CrossfadeMode.OFF) {
+                                Image(
+                                    painter = painterResource(
+                                        if (effectiveCrossfadeMode == CrossfadeMode.AUTOMIX) {
+                                            R.drawable.ic_automix_mode
+                                        } else {
+                                            R.drawable.ic_crossfade_mode
+                                        },
+                                    ),
+                                    contentDescription = null,
+                                    colorFilter = ColorFilter.tint(accentRed),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
-                        WeiloMochiSwitch(
-                            checked = isCrossfadeEnabled,
-                            onCheckedChange = { enabled ->
-                                onUpdateCrossfadeDurationSec(
-                                    resolveToggledCrossfadeDurationSec(
-                                        enabled = enabled,
-                                        lastEnabledDurationSec = lastEnabledCrossfadeSec,
-                                    ),
-                                )
-                            },
-                            onDarkGlass = true,
-                            modifier = Modifier.testTag("crossfade_enable_switch"),
-                        )
-                    }
 
-                    if (isCrossfadeEnabled) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        WeiloMochiChipGroup(
+                            contentPadding = PaddingValues(0.dp),
+                            spacing = 6.dp,
                         ) {
+                            WeiloMochiChip(
+                                label = stringResource(R.string.crossfade_mode_off),
+                                selected = effectiveCrossfadeMode == CrossfadeMode.OFF,
+                                onDarkGlass = true,
+                                onClick = {
+                                    val (mode, sec) = resolveSelectedCrossfadeTransition(
+                                        mode = CrossfadeMode.OFF,
+                                        lastEnabledDurationSec = lastEnabledCrossfadeSec,
+                                    )
+                                    onUpdateCrossfadeMode(mode, sec)
+                                },
+                                modifier = Modifier.testTag("crossfade_mode_off"),
+                            )
+                            WeiloMochiChip(
+                                label = stringResource(R.string.crossfade_mode_fixed),
+                                selected = effectiveCrossfadeMode == CrossfadeMode.FIXED,
+                                onDarkGlass = true,
+                                onClick = {
+                                    val (mode, sec) = resolveSelectedCrossfadeTransition(
+                                        mode = CrossfadeMode.FIXED,
+                                        lastEnabledDurationSec = lastEnabledCrossfadeSec,
+                                    )
+                                    onUpdateCrossfadeMode(mode, sec)
+                                },
+                                modifier = Modifier.testTag("crossfade_mode_fixed"),
+                            )
+                            WeiloMochiChip(
+                                label = stringResource(R.string.crossfade_mode_automix),
+                                selected = effectiveCrossfadeMode == CrossfadeMode.AUTOMIX,
+                                onDarkGlass = true,
+                                onClick = {
+                                    val (mode, sec) = resolveSelectedCrossfadeTransition(
+                                        mode = CrossfadeMode.AUTOMIX,
+                                        lastEnabledDurationSec = lastEnabledCrossfadeSec,
+                                    )
+                                    onUpdateCrossfadeMode(mode, sec)
+                                },
+                                modifier = Modifier.testTag("crossfade_mode_automix"),
+                            )
+                        }
+
+                        if (effectiveCrossfadeMode == CrossfadeMode.FIXED) {
                             WeiloMochiChipGroup(
                                 contentPadding = PaddingValues(0.dp),
                                 spacing = 6.dp,
@@ -493,6 +585,13 @@ internal fun PlayerExtrasSheet(
                                     plusTestTag = "crossfade_duration_plus",
                                 )
                             }
+                        } else if (effectiveCrossfadeMode == CrossfadeMode.AUTOMIX) {
+                            Text(
+                                text = stringResource(R.string.player_extras_crossfade_automix_detail),
+                                style = LocalTextStyle.current.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                                color = Color(0xB3FFFFFF),
+                                modifier = Modifier.testTag("crossfade_automix_detail"),
+                            )
                         }
                     }
                 }

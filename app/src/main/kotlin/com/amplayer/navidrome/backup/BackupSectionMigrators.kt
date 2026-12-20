@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.EndpointNetworkScope
 import com.amplayer.navidrome.core.model.EndpointRouteMode
@@ -57,6 +58,7 @@ internal data class ValidatedBackupRestorePlan(
     val replayGainMode: ReplayGainMode,
     val replayGainPreAmpDb: Double,
     val crossfadeDurationSec: Int,
+    val crossfadeMode: CrossfadeMode? = null,
     val directBypass: Boolean?,
     val audioCacheLimitMb: Int? = null,
     val outputBackendPreference: AudioOutputBackendPreference? = null,
@@ -185,6 +187,7 @@ internal object BackupSectionMigrators {
         val baseV2 = v3Payload.copy(
             schemaVersion = AmPlayerBackupPayload.V2_SCHEMA_VERSION,
             streamingQualityCeilingKey = null,
+            crossfadeModeName = null,
             otherCacheLimitMb = null,
             cacheRefreshPresetName = null,
             imageCacheLimitMb = null,
@@ -250,6 +253,10 @@ internal object BackupSectionMigrators {
         ) {
             "Backup crossfadeDurationSec is out of range"
         }
+        val crossfadeMode = payload.crossfadeModeName
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(::decodeBackupCrossfadeMode)
         val audioCacheLimitMb = payload.audioCacheLimitMb?.also { limit ->
             require(limit in PlaybackSettings.MIN_CACHE_SIZE_LIMIT_MB..PlaybackSettings.MAX_CACHE_SIZE_LIMIT_MB) {
                 "Backup audioCacheLimitMb is out of range"
@@ -302,6 +309,7 @@ internal object BackupSectionMigrators {
             replayGainMode = replayGainMode,
             replayGainPreAmpDb = payload.replayGainPreAmpDb,
             crossfadeDurationSec = payload.crossfadeDurationSec,
+            crossfadeMode = crossfadeMode,
             directBypass = payload.directBypass,
             audioCacheLimitMb = audioCacheLimitMb,
             outputBackendPreference = outputBackendPreference,

@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.EndpointNetworkScope
 import com.amplayer.navidrome.core.model.EndpointRouteMode
@@ -40,6 +41,7 @@ internal object BackupArchiveCodec {
         "replayGainModeName",
         "replayGainPreAmpDb",
         "crossfadeDurationSec",
+        "crossfadeModeName",
         "lyricsShowTranslation",
         "lyricsShowRomanization",
         "lyricsEnableLrcLib",
@@ -162,6 +164,13 @@ internal fun encodeBackupDsdOutputMode(mode: DsdOutputMode): String = mode.name
 internal fun decodeBackupDsdOutputMode(raw: String): DsdOutputMode =
     requireNotNull(DsdOutputMode.entries.find { it.name == raw }) {
         "Unsupported backup dsdOutputModeName"
+    }
+
+internal fun encodeBackupCrossfadeMode(mode: CrossfadeMode): String = mode.wireKey
+
+internal fun decodeBackupCrossfadeMode(raw: String): CrossfadeMode =
+    requireNotNull(CrossfadeMode.fromWireKey(raw)) {
+        "Unsupported backup crossfadeModeName"
     }
 
 /** Stable published wire codec for [ReplayGainMode] decoupled from Kotlin enum constant names. */

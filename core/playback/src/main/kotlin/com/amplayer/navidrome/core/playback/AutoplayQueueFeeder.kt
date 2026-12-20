@@ -149,7 +149,7 @@ internal class AutoplayQueueFeeder(
                 hasNetwork = host.hasNetwork,
                 isStreamCacheEnabled = currentSettings.cacheSizeLimitMb > 0 && streamCacheController.isStreamCacheEnabled,
                 qualityTier = nextSong?.takeIf { it.serverId.isPluginId }?.let { currentSettings.streamingQualityCeiling },
-                crossfadeDurationSec = currentSettings.crossfadeDurationSec,
+                crossfadeDurationSec = currentSettings.effectivePreloadCrossfadeSec,
                 approachingTransition = approachingTransition,
             ),
         )

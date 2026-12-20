@@ -46,6 +46,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.DitherMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.ReplayGainMode
@@ -282,6 +283,13 @@ internal fun PlaybackSettingsSection(
     onCrossfade: (Int) -> Unit,
     onDirectBypass: (Boolean) -> Unit,
     onOpenHifiDsp: (() -> Unit)? = null,
+    onCrossfadeMode: (CrossfadeMode, Int?) -> Unit = { mode, sec ->
+        when (mode) {
+            CrossfadeMode.OFF -> onCrossfade(0)
+            CrossfadeMode.FIXED -> onCrossfade((sec ?: PlaybackSettings.DEFAULT_ENABLED_FIXED_CROSSFADE_SEC).coerceAtLeast(1))
+            CrossfadeMode.AUTOMIX -> Unit
+        }
+    },
 ) {
     val context = LocalContext.current
     val directTitle = stringResource(R.string.audio_direct_title)
@@ -304,6 +312,19 @@ internal fun PlaybackSettingsSection(
     }
     val zeroDetents = remember { listOf(0f) }
     val crossfadeOffLabel = stringResource(R.string.settings_audio_replaygain_off)
+    val cfOffTitle = stringResource(R.string.settings_audio_crossfade_mode_info_off_label)
+    val cfOffDesc = stringResource(R.string.settings_audio_crossfade_mode_info_off_body)
+    val cfFixedTitle = stringResource(R.string.settings_audio_crossfade_mode_info_fixed_label)
+    val cfFixedDesc = stringResource(R.string.settings_audio_crossfade_mode_info_fixed_body)
+    val cfAutomixTitle = stringResource(R.string.settings_audio_crossfade_mode_info_automix_label)
+    val cfAutomixDesc = stringResource(R.string.settings_audio_crossfade_mode_info_automix_body)
+    val crossfadeModePoints = remember(cfOffTitle, cfOffDesc, cfFixedTitle, cfFixedDesc, cfAutomixTitle, cfAutomixDesc) {
+        listOf(
+            cfOffTitle to cfOffDesc,
+            cfFixedTitle to cfFixedDesc,
+            cfAutomixTitle to cfAutomixDesc,
+        )
+    }
 
     AudioSection(stringResource(R.string.settings_audio_effects_section)) {
         WeiloMochiListRow(
@@ -374,18 +395,50 @@ internal fun PlaybackSettingsSection(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
-        SettingsSlider(
-            title = stringResource(R.string.settings_audio_crossfade_title),
-            value = settings.crossfadeDurationSec.toFloat(),
-            range = PlaybackSettings.MIN_CROSSFADE_DURATION_SEC.toFloat()..PlaybackSettings.MAX_CROSSFADE_DURATION_SEC.toFloat(),
-            step = 1f,
-            format = {
-                val sec = it.roundToInt()
-                if (sec == 0) crossfadeOffLabel else context.getString(R.string.settings_audio_crossfade_seconds, sec)
+        val effectiveCrossfadeMode = settings.effectiveCrossfadeMode
+        AudiophileOptionMenuRow(
+            title = stringResource(R.string.settings_audio_crossfade_mode_title),
+            options = CrossfadeMode.entries,
+            current = effectiveCrossfadeMode,
+            label = { mode ->
+                when (mode) {
+                    CrossfadeMode.OFF -> context.getString(R.string.crossfade_mode_off)
+                    CrossfadeMode.FIXED -> context.getString(R.string.crossfade_mode_fixed)
+                    CrossfadeMode.AUTOMIX -> context.getString(R.string.crossfade_mode_automix)
+                }
             },
-            onCommit = { onCrossfade(it.roundToInt()) }, tag = "settings_crossfade",
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            onSelect = { mode ->
+                val fixedSec = if (mode == CrossfadeMode.FIXED) {
+                    settings.crossfadeDurationSec.takeIf { it > 0 }
+                        ?: PlaybackSettings.DEFAULT_ENABLED_FIXED_CROSSFADE_SEC
+                } else {
+                    null
+                }
+                onCrossfadeMode(mode, fixedSec)
+            },
+            rowTestTag = "settings_crossfade_mode",
+            triggerTestTag = "settings_crossfade_mode_trigger",
+            optionTestTag = { "settings_crossfade_mode_${it.name}" },
+            anchorId = "settings_crossfade_mode",
+            infoTitle = stringResource(R.string.settings_audio_crossfade_mode_info_title),
+            infoSummary = stringResource(R.string.settings_audio_crossfade_mode_info_summary),
+            infoPoints = crossfadeModePoints,
+            infoTestTag = "settings_crossfade_mode_info",
         )
+        if (effectiveCrossfadeMode == CrossfadeMode.FIXED) {
+            SettingsSlider(
+                title = stringResource(R.string.settings_audio_crossfade_title),
+                value = settings.crossfadeDurationSec.toFloat(),
+                range = PlaybackSettings.MIN_CROSSFADE_DURATION_SEC.toFloat()..PlaybackSettings.MAX_CROSSFADE_DURATION_SEC.toFloat(),
+                step = 1f,
+                format = {
+                    val sec = it.roundToInt()
+                    if (sec == 0) crossfadeOffLabel else context.getString(R.string.settings_audio_crossfade_seconds, sec)
+                },
+                onCommit = { onCrossfade(it.roundToInt()) }, tag = "settings_crossfade",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 

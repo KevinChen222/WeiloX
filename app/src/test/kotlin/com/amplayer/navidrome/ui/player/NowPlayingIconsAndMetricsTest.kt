@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.jelly.JellyTransitionPhase
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -788,6 +789,30 @@ class NowPlayingIconsAndMetricsTest {
         assertEquals(5, resolveToggledCrossfadeDurationSec(enabled = true, lastEnabledDurationSec = 5))
         assertEquals(1, resolveToggledCrossfadeDurationSec(enabled = true, lastEnabledDurationSec = 0))
         assertEquals(12, resolveToggledCrossfadeDurationSec(enabled = true, lastEnabledDurationSec = 25))
+    }
+
+    @Test
+    fun `resolveSelectedCrossfadeTransition handles off fixed and automix cleanly`() {
+        assertEquals(
+            CrossfadeMode.OFF to 0,
+            resolveSelectedCrossfadeTransition(CrossfadeMode.OFF, lastEnabledDurationSec = 6),
+        )
+        assertEquals(
+            CrossfadeMode.FIXED to 6,
+            resolveSelectedCrossfadeTransition(CrossfadeMode.FIXED, lastEnabledDurationSec = 6),
+        )
+        assertEquals(
+            CrossfadeMode.FIXED to 1,
+            resolveSelectedCrossfadeTransition(CrossfadeMode.FIXED, lastEnabledDurationSec = 0),
+        )
+        assertEquals(
+            CrossfadeMode.FIXED to 12,
+            resolveSelectedCrossfadeTransition(CrossfadeMode.FIXED, lastEnabledDurationSec = 20),
+        )
+        assertEquals(
+            CrossfadeMode.AUTOMIX to null,
+            resolveSelectedCrossfadeTransition(CrossfadeMode.AUTOMIX, lastEnabledDurationSec = 6),
+        )
     }
 
     @Test

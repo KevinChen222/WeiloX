@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="crossfade_mode_off">Off (Gapless)</string>
+    <string name="crossfade_mode_fixed">Fixed (1s–12s)</string>
+    <string name="crossfade_mode_automix">Automix</string>
+    <string name="crossfade_mode_off_short">Off</string>
+    <string name="crossfade_mode_fixed_short">Fixed</string>
+    <string name="crossfade_mode_automix_short">Automix</string>
+    <string name="player_extras_crossfade_gapless_summary">Off · Native gapless playback</string>
+    <string name="player_extras_crossfade_automix_summary">Automix · Silence trim, adaptive overlap &amp; bass swap</string>
+    <string name="player_extras_crossfade_automix_detail">Automatically trims dead air, adapts overlap length to fade-outs or sudden drops, aligns matching beats without changing speed, and swaps lows cleanly during long blends. Sequential album tracks stay gapless.</string>
+    <string name="settings_audio_crossfade_mode_title">Track Transitions</string>
+    <string name="settings_audio_crossfade_mode_info_title">Track Transitions &amp; Automix</string>
+    <string name="settings_audio_crossfade_mode_info_summary">Choose how tracks blend into one another. Sequential album tracks, CUE sheets, podcasts, Repeat One, Direct mode, and Bit-Perfect output automatically stay gapless.</string>
+    <string name="settings_audio_crossfade_mode_info_off_label">Off (Gapless)</string>
+    <string name="settings_audio_crossfade_mode_info_off_body">Zero overlap. Preserves exact track boundaries and studio mastering continuity.</string>
+    <string name="settings_audio_crossfade_mode_info_fixed_label">Fixed (1s–12s)</string>
+    <string name="settings_audio_crossfade_mode_info_fixed_body">Applies a consistent logarithmic overlap between non-album tracks.</string>
+    <string name="settings_audio_crossfade_mode_info_automix_label">Automix</string>
+    <string name="settings_audio_crossfade_mode_info_automix_body">Analyzes preloaded intro/outro envelopes locally with zero extra network requests to trim silence, choose adaptive overlap and gain curves, align close tempos at native speed, and apply a transient low-end bass swap on blends of 3s or longer.</string>
+</resources>

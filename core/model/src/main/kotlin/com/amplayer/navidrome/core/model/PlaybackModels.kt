@@ -20,6 +20,33 @@ enum class RepeatMode {
 }
 
 /**
+ * 3-state track transition mode persisted in playback settings and Backup v5.
+ *
+ * - [OFF]: Native gapless playback (0s overlap).
+ * - [FIXED]: Fixed-seconds logarithmic overlap (`1s–12s`).
+ * - [AUTOMIX]: Content-aware seamless transition (silence trim, adaptive overlap & gain curve,
+ *   optional beat-phase alignment at original speed, and transient low-end bass swap).
+ */
+enum class CrossfadeMode(val wireKey: String) {
+    OFF("off"),
+    FIXED("fixed"),
+    AUTOMIX("automix");
+
+    companion object {
+        fun fromWireKey(raw: String?): CrossfadeMode? {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull {
+                it.wireKey.equals(trimmed, ignoreCase = true) ||
+                    it.name.equals(trimmed, ignoreCase = true)
+            }
+        }
+
+        fun fromLegacyDurationSec(crossfadeDurationSec: Int): CrossfadeMode =
+            if (crossfadeDurationSec > 0) FIXED else OFF
+    }
+}
+
+/**
  * Logical partition of an item inside the Apple Music dual-tier playback queue.
  */
 enum class QueueSection {

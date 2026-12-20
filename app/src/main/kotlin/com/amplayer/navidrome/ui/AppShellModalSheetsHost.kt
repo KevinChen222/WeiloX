@@ -354,6 +354,7 @@ private fun SettingsModalHost(
         onUpdateReplayGainMode = uiSettingsViewModel::updateReplayGainMode,
         onUpdateReplayGainPreAmpDb = uiSettingsViewModel::updateReplayGainPreAmpDb,
         onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
+        onUpdateCrossfadeMode = uiSettingsViewModel::updateCrossfadeMode,
         onDirectBypass = uiSettingsViewModel::setDirectBypass,
         onSetLyricsShowTranslation = lyricsViewModel::setShowTranslation,
         onSetLyricsShowRomanization = lyricsViewModel::setShowRomanization,

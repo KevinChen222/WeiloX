@@ -77,7 +77,7 @@ sealed interface RemoteQueueDecision {
 object RemotePlayQueueSyncPolicy {
 
     const val WEILOX_CLIENT_NAME: String = "WeiloX"
-    const val EXT_PLAY_QUEUE_BY_INDEX: String = "playQueueByIndex"
+    const val EXT_INDEX_BASED_QUEUE: String = "indexBasedQueue"
     const val MAX_SYNC_QUEUE_ITEMS: Int = 200
     const val MAX_HISTORY_ANCHOR_ITEMS: Int = 40
     const val SAVE_DEBOUNCE_MS: Long = 2_500L
@@ -85,8 +85,11 @@ object RemotePlayQueueSyncPolicy {
     const val PLAYING_HEARTBEAT_INTERVAL_MS: Long = 45_000L
     const val FOREGROUND_CHECK_THROTTLE_MS: Long = 15_000L
 
+    fun supportsIndexBasedQueue(capabilities: OpenSubsonicCapabilities?): Boolean =
+        capabilities?.supportsExtension(EXT_INDEX_BASED_QUEUE, minVersion = 1) == true
+
     fun supportsPlayQueueByIndex(capabilities: OpenSubsonicCapabilities?): Boolean =
-        capabilities?.supportsExtension(EXT_PLAY_QUEUE_BY_INDEX, minVersion = 1) == true
+        supportsIndexBasedQueue(capabilities)
 
     fun isWeiloXClient(changedBy: String?): Boolean =
         changedBy?.trim().equals(WEILOX_CLIENT_NAME, ignoreCase = true)

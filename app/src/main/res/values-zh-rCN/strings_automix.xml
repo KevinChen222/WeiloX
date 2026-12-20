@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="crossfade_mode_off">关闭（无缝播放）</string>
+    <string name="crossfade_mode_fixed">固定秒数（1s–12s）</string>
+    <string name="crossfade_mode_automix">智能自动混音（Automix）</string>
+    <string name="crossfade_mode_off_short">关闭</string>
+    <string name="crossfade_mode_fixed_short">固定秒数</string>
+    <string name="crossfade_mode_automix_short">智能自动混音</string>
+    <string name="player_extras_crossfade_gapless_summary">关闭 · 原样无缝播放（Gapless）</string>
+    <string name="player_extras_crossfade_automix_summary">智能自动混音 · 裁静音、自适应重叠与低频交接</string>
+    <string name="player_extras_crossfade_automix_detail">自动跳过首尾静音，按淡出或急起特性自适应过渡时长，近节拍相位对齐且保持原速原调，长重叠自动启用低频交接。顺序播放同专辑保持原样无缝。</string>
+    <string name="settings_audio_crossfade_mode_title">切歌过渡模式</string>
+    <string name="settings_audio_crossfade_mode_info_title">切歌过渡与智能自动混音</string>
+    <string name="settings_audio_crossfade_mode_info_summary">选择曲目间的衔接方式。顺序同专辑、同源 CUE、播客、单曲循环、直通模式及 Bit-Perfect 输出会自动保持原样无缝衔接。</string>
+    <string name="settings_audio_crossfade_mode_info_off_label">关闭（无缝播放）</string>
+    <string name="settings_audio_crossfade_mode_info_off_body">0 秒重叠，完整保留原曲首尾边界与母带衔接。</string>
+    <string name="settings_audio_crossfade_mode_info_fixed_label">固定秒数（1s–12s）</string>
+    <string name="settings_audio_crossfade_mode_info_fixed_body">在非同专辑连续曲目之间应用固定时长的对数交叉淡化。</string>
+    <string name="settings_audio_crossfade_mode_info_automix_label">智能自动混音（Automix）</string>
+    <string name="settings_audio_crossfade_mode_info_automix_body">仅基于本地与已预载音频零额外请求分析首尾能量与节拍，自动裁切静音、匹配长短淡化曲线与原速相位对齐，并在 3 秒及以上重叠期启用瞬态低频交接。</string>
+</resources>

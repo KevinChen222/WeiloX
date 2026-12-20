@@ -23,7 +23,7 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * Coordinates cross-player cloud play queue synchronization for OpenSubsonic servers
- * (`getPlayQueue`/`savePlayQueue` + `playQueueByIndex` extension) and capable plugins
+ * (`getPlayQueue`/`savePlayQueue` + `indexBasedQueue` v1 extension) and capable plugins
  * (`getPlayQueue`/`savePlayQueue`).
  *
  * Strictly zero Compose dependencies and zero idle timers when paused or stopped.

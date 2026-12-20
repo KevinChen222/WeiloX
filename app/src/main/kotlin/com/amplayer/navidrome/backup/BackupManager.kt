@@ -40,6 +40,7 @@ data class AmPlayerBackupPayload(
     val replayGainModeName: String = "AUTO",
     val replayGainPreAmpDb: Double = 0.0,
     val crossfadeDurationSec: Int = 0,
+    val crossfadeModeName: String? = null,
     val lyricsShowTranslation: Boolean = true,
     val lyricsShowRomanization: Boolean = false,
     val lyricsEnableLrcLib: Boolean = false,

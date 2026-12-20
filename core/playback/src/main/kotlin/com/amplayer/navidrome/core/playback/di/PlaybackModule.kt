@@ -39,6 +39,8 @@ import com.amplayer.navidrome.core.playback.cache.InMemoryAdaptivePrefetchCache
 import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.cache.SubsonicResolvingDataSourceFactory
+import com.amplayer.navidrome.core.playback.crossfade.AndroidMediaCodecAutomixDecoder
+import com.amplayer.navidrome.core.playback.crossfade.AutomixAnalysisCoordinator
 import com.amplayer.navidrome.core.playback.download.DynamicLruCacheEvictor
 import com.amplayer.navidrome.core.playback.download.OfflineDownloadManager
 import com.amplayer.navidrome.core.playback.download.OfflineStorageDirs
@@ -540,6 +542,26 @@ internal object PlaybackModule {
 
     @Provides
     @Singleton
+    internal fun provideAutomixAnalysisCoordinator(
+        @ApplicationContext context: Context,
+        simpleCache: SimpleCache,
+        adaptivePrefetchCache: InMemoryAdaptivePrefetchCache,
+        offlineDownloadManager: OfflineDownloadManager,
+        streamResolvingFactory: StreamResolvingDataSourceFactory,
+    ): AutomixAnalysisCoordinator = AutomixAnalysisCoordinator(
+        decoder = AndroidMediaCodecAutomixDecoder(context),
+        offlineFileLookup = { serverId, songId ->
+            offlineDownloadManager.resolveCompletedOfflineFile(serverId, songId)
+        },
+        simpleCache = simpleCache,
+        adaptivePrefetchCache = adaptivePrefetchCache,
+        peekPluginStream = streamResolvingFactory::peekFreshPluginStream,
+        peekPluginTelemetry = streamResolvingFactory::peekResolvedStreamTelemetry,
+        ownsScope = true,
+    )
+
+    @Provides
+    @Singleton
     internal fun providePlaybackEngine(
         @ApplicationContext context: Context,
         settingsRepository: PlaybackSettingsRepository,
@@ -568,6 +590,7 @@ internal object PlaybackModule {
         subsonicApiClient: SubsonicApiClient,
         sourceRegistry: Optional<SourceRegistry>,
         playbackPersistenceDao: PlaybackPersistenceDao,
+        automixAnalysisCoordinator: AutomixAnalysisCoordinator,
     ): PlaybackEngine = PlaybackEngine(
         settingsRepository = settingsRepository,
         networkStreamPolicy = networkStreamPolicy,
@@ -639,6 +662,7 @@ internal object PlaybackModule {
         localQueueUpdatedAtProvider = { serverId ->
             playbackPersistenceDao.getQueueState(serverId.value)?.updatedAtEpochMs ?: 0L
         },
+        automixAnalyzer = automixAnalysisCoordinator,
     )
 
     @Provides

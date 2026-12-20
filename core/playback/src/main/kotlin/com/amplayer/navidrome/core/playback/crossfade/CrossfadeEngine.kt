@@ -49,7 +49,9 @@ internal class CrossfadeEngine(
     private var fadeJob: Job? = null
     private var focusFadeJob: Job? = null
     private var secondaryChain: PlayerAudioChain? = null
+    private var activePrimaryDspChain: DspProcessorChain? = null
     private var activeTransition: CrossfadeTransition? = null
+    private var standbyStartPositionMs: Long = 0L
     private var isStandbyOnly: Boolean = false
     private var handoffClaimed: Boolean = false
     private var removeSecondaryListener: (() -> Unit)? = null
@@ -71,9 +73,12 @@ internal class CrossfadeEngine(
     val hasStandbySecondary: Boolean
         get() = isStandbyOnly && secondaryChain != null
 
-    fun hasStandbyFor(transition: CrossfadeTransition): Boolean {
+    fun hasStandbyFor(transition: CrossfadeTransition, startPositionMs: Long = 0L): Boolean {
         val active = activeTransition ?: return false
         if (!isStandbyOnly || secondaryChain == null || !active.matchesItems(transition)) return false
+        if (kotlin.math.abs(standbyStartPositionMs - startPositionMs.coerceAtLeast(0L)) > STANDBY_POSITION_TOLERANCE_MS) {
+            return false
+        }
         if (active.targetQueueIndex != transition.targetQueueIndex) {
             activeTransition = transition
         }
@@ -88,8 +93,9 @@ internal class CrossfadeEngine(
 
     /**
      * Pre-prepares [secondaryChain] silently (`volume = 0f`, `playWhenReady = false`) slightly
-     * ahead of the fixed-seconds crossfade window on normal-length tracks so decoder startup and
-     * initial buffer priming complete before the overlap ramp begins.
+     * ahead of the crossfade / Automix window so decoder startup, initial buffer priming, and
+     * optional silence-trim pre-positioning at [secondaryStartPositionMs] complete before the
+     * overlap ramp begins.
      */
     fun maybePrepareStandby(
         primaryPlayer: ExoPlayer,
@@ -98,11 +104,13 @@ internal class CrossfadeEngine(
         nextMediaItem: () -> MediaItem,
         configureReplayGain: (ReplayGainAudioProcessor) -> Unit,
         configureDsp: (DspProcessorChain) -> Unit = {},
+        secondaryStartPositionMs: Long = 0L,
     ) {
+        val safeStartPosMs = secondaryStartPositionMs.coerceAtLeast(0L)
         if (failedTransition != null && !hasFailedTransition(transition)) resetFailedTransition()
         if (hasFailedTransition(transition)) return
         if (!primaryPlayer.isPlaying || isCrossfading || !isStillCurrent()) return
-        if (hasStandbyFor(transition)) return
+        if (hasStandbyFor(transition, safeStartPosMs)) return
 
         cancelFades(primaryPlayer)
         var createdChain: PlayerAudioChain? = null
@@ -112,6 +120,7 @@ internal class CrossfadeEngine(
                 secondaryChain = it
             }
             activeTransition = transition
+            standbyStartPositionMs = safeStartPosMs
             isStandbyOnly = true
             handoffClaimed = false
             val secondary = chain.player
@@ -139,7 +148,11 @@ internal class CrossfadeEngine(
             val removeListener = { secondary.removeListener(listener) }
             secondary.addListener(listener)
             removeSecondaryListener = removeListener
-            secondary.setMediaItem(secondaryItem)
+            if (safeStartPosMs > 0L) {
+                secondary.setMediaItem(secondaryItem, safeStartPosMs)
+            } else {
+                secondary.setMediaItem(secondaryItem)
+            }
             secondary.prepare()
             secondary.playerError?.let { error ->
                 failedTransition = transition
@@ -165,9 +178,33 @@ internal class CrossfadeEngine(
         configureReplayGain: (ReplayGainAudioProcessor) -> Unit,
         configureDsp: (DspProcessorChain) -> Unit = {},
         onCrossfadeComplete: (promoted: PlayerAudioChain) -> Boolean,
+    ) = maybeStartPlannedTransition(
+        primaryPlayer = primaryPlayer,
+        primaryDspChain = null,
+        remainingMs = remainingMs,
+        plan = AutomixTransitionPlanner.fixedCrossfadePlan(effectiveCrossfadeSec),
+        transition = transition,
+        isStillCurrent = isStillCurrent,
+        nextMediaItem = nextMediaItem,
+        configureReplayGain = configureReplayGain,
+        configureDsp = configureDsp,
+        onCrossfadeComplete = onCrossfadeComplete,
+    )
+
+    fun maybeStartPlannedTransition(
+        primaryPlayer: ExoPlayer,
+        primaryDspChain: DspProcessorChain?,
+        remainingMs: Long,
+        plan: AutomixTransitionPlan,
+        transition: CrossfadeTransition,
+        isStillCurrent: () -> Boolean,
+        nextMediaItem: () -> MediaItem,
+        configureReplayGain: (ReplayGainAudioProcessor) -> Unit,
+        configureDsp: (DspProcessorChain) -> Unit = {},
+        onCrossfadeComplete: (promoted: PlayerAudioChain) -> Boolean,
     ) {
         if (failedTransition != null && !hasFailedTransition(transition)) resetFailedTransition()
-        if (effectiveCrossfadeSec <= 0 || hasFailedTransition(transition)) return
+        if (plan.cutOutRemainingMs <= 0L || plan.overlapDurationMs <= 0L || hasFailedTransition(transition)) return
         if (!primaryPlayer.isPlaying || isCrossfading || !isStillCurrent()) return
         if (activeTransition?.matchesItems(transition) == true && activeTransition?.targetQueueIndex != transition.targetQueueIndex) {
             activeTransition = transition
@@ -175,9 +212,11 @@ internal class CrossfadeEngine(
 
         val playbackParameters = primaryPlayer.playbackParameters
         val remainingAtCurrentSpeedMs = remainingMs / playbackParameters.speed
-        if (remainingAtCurrentSpeedMs <= MIN_REMAINING_MS || remainingAtCurrentSpeedMs > effectiveCrossfadeSec * 1_000L) return
+        val triggerWindowAtSpeedMs = plan.cutOutRemainingMs / playbackParameters.speed
+        if (remainingAtCurrentSpeedMs <= MIN_REMAINING_MS || remainingAtCurrentSpeedMs > triggerWindowAtSpeedMs) return
 
-        val reusableStandby = if (hasStandbyFor(transition) && secondaryChain?.player?.playerError == null) {
+        val safeStartPosMs = plan.secondaryStartPositionMs.coerceAtLeast(0L)
+        val reusableStandby = if (hasStandbyFor(transition, safeStartPosMs) && secondaryChain?.player?.playerError == null) {
             removeSecondaryListener?.invoke()
             removeSecondaryListener = null
             isStandbyOnly = false
@@ -195,9 +234,16 @@ internal class CrossfadeEngine(
         }
 
         activeTransition = transition
+        activePrimaryDspChain = primaryDspChain
+        standbyStartPositionMs = safeStartPosMs
         isStandbyOnly = false
         handoffClaimed = false
         val endPositionMs = primaryPlayer.currentPosition + remainingMs
+        val gainCurve = plan.gainCurve
+        val bassSwap = plan.bassSwap
+        val plannedOverlapMs = plan.overlapDurationMs
+        val isSilenceTrimmedAutomix = !plan.isFallback
+
         val fade = scope.launch(start = CoroutineStart.LAZY) {
             var promoted: PlayerAudioChain? = null
             var restoredFullVolume = 1f
@@ -209,6 +255,11 @@ internal class CrossfadeEngine(
                 configureReplayGain(chain.replayGain)
                 secondary.playbackParameters = playbackParameters
                 secondary.volume = 0f
+                if (bassSwap.enabled) {
+                    val (p0, s0) = bassSwap.gainsAt(0f)
+                    primaryDspChain?.setTransientAutomixBassSwap(p0, bassSwap.cutoffHz, bassSwap.q)
+                    chain.dspChain.setTransientAutomixBassSwap(s0, bassSwap.cutoffHz, bassSwap.q)
+                }
                 if (reusableStandby == null) {
                     // Give the secondary player its own source observation so post-promotion telemetry,
                     // transcode-offset seek, and decoder retry work identically without sharing state.
@@ -218,7 +269,11 @@ internal class CrossfadeEngine(
                     } else {
                         item
                     }
-                    secondary.setMediaItem(secondaryItem)
+                    if (safeStartPosMs > 0L) {
+                        secondary.setMediaItem(secondaryItem, safeStartPosMs)
+                    } else {
+                        secondary.setMediaItem(secondaryItem)
+                    }
                     secondary.prepare()
                 }
                 secondary.play()
@@ -251,7 +306,12 @@ internal class CrossfadeEngine(
                     HANDOFF_LEAD_MS * primaryPlayer.playbackParameters.speed,
                     remainingMediaMs * MAX_HANDOFF_LEAD_FRACTION,
                 )
-                val fadeDurationMs = (remainingMediaMs - leadMediaMs).coerceAtLeast(1f)
+                val maxAvailableFadeMediaMs = (remainingMediaMs - leadMediaMs).coerceAtLeast(1f)
+                val fadeDurationMs = if (isSilenceTrimmedAutomix) {
+                    minOf(plannedOverlapMs.toFloat(), maxAvailableFadeMediaMs).coerceAtLeast(1f)
+                } else {
+                    maxAvailableFadeMediaMs
+                }
                 val fullVolume = primaryPlayer.volume
                 restoredFullVolume = fullVolume
                 primaryVolumeBeforeFade = fullVolume
@@ -262,7 +322,7 @@ internal class CrossfadeEngine(
                         return@launch
                     }
                     val mediaElapsedMs = (primaryPlayer.currentPosition - fadeStartPositionMs).coerceAtLeast(0L).toFloat()
-                    val wallElapsedMediaMs = if (fadeStartElapsedMs != null && elapsedRealtimeMsProvider != null) {
+                    val wallElapsedMediaMs = if (fadeStartElapsedMs != null) {
                         ((elapsedRealtimeMsProvider.invoke() - fadeStartElapsedMs).coerceAtLeast(0L)).toFloat() *
                             primaryPlayer.playbackParameters.speed
                     } else {
@@ -270,23 +330,32 @@ internal class CrossfadeEngine(
                     }
                     val elapsedMs = maxOf(mediaElapsedMs, wallElapsedMediaMs)
                     val progress = (elapsedMs / fadeDurationMs).coerceIn(0f, 1f)
-                    primaryPlayer.volume = fullVolume * CrossfadePolicy.logarithmicFadeOutGain(progress)
-                    secondary.volume = fullVolume * CrossfadePolicy.logarithmicFadeInGain(progress)
+                    primaryPlayer.volume = fullVolume * AutomixGainCurves.fadeOutGain(gainCurve, progress)
+                    secondary.volume = fullVolume * AutomixGainCurves.fadeInGain(gainCurve, progress)
+                    if (bassSwap.enabled) {
+                        val (primaryDb, secondaryDb) = bassSwap.gainsAt(progress)
+                        primaryDspChain?.setTransientAutomixBassSwap(primaryDb, bassSwap.cutoffHz, bassSwap.q)
+                        chain.dspChain.setTransientAutomixBassSwap(secondaryDb, bassSwap.cutoffHz, bassSwap.q)
+                    }
                     if (progress >= 1f) break
                     delay(RAMP_STEP_MS)
                 }
                 if (!isActive || !stillFading()) return@launch
 
-                // Claim atomic single-handoff ownership and keep secondary playing continuously at
-                // full volume before `finally` runs so it is never released or re-seeked.
+                // Claim atomic single-handoff ownership, zero transient bass-swap coefficients, and
+                // keep secondary playing continuously at full volume before `finally` runs.
                 handoffClaimed = true
+                chain.dspChain.clearTransientAutomixDsp()
+                primaryDspChain?.clearTransientAutomixDsp()
                 primaryPlayer.volume = 0f
                 secondary.volume = fullVolume
                 removeSecondaryListener?.invoke()
                 removeSecondaryListener = null
                 promoted = secondaryChain
                 secondaryChain = null
+                activePrimaryDspChain = null
                 activeTransition = null
+                standbyStartPositionMs = 0L
                 isStandbyOnly = false
                 configureSecondaryGain = null
                 primaryVolumeBeforeFade = null
@@ -300,7 +369,7 @@ internal class CrossfadeEngine(
                 logPlaybackFailure("crossfade", error)
                 return@launch
             } finally {
-                // A cancelled or failed crossfade restores the primary volume and releases secondary.
+                // A cancelled or failed crossfade restores the primary volume, clears bass-swap, and releases secondary.
                 if (promoted == null && fadeJob === coroutineContext[Job]) {
                     fadeJob = null
                     finishCrossfade(primaryPlayer)
@@ -338,6 +407,9 @@ internal class CrossfadeEngine(
         if (!hasStartedAudio && !isStandbyReady) return null
 
         handoffClaimed = true
+        chain.dspChain.clearTransientAutomixDsp()
+        activePrimaryDspChain?.clearTransientAutomixDsp()
+        activePrimaryDspChain = null
         val restoredFullVolume = primaryVolumeBeforeFade
             ?: focusVolumeBeforeFade
             ?: primaryPlayer?.volume?.takeIf { it > 0f }
@@ -350,6 +422,7 @@ internal class CrossfadeEngine(
 
         secondaryChain = null
         activeTransition = null
+        standbyStartPositionMs = 0L
         isStandbyOnly = false
         configureSecondaryGain = null
         primaryVolumeBeforeFade = null
@@ -456,11 +529,16 @@ internal class CrossfadeEngine(
     }
 
     private fun finishCrossfade(primaryPlayer: Player?) {
+        activePrimaryDspChain?.clearTransientAutomixDsp()
+        activePrimaryDspChain = null
         primaryVolumeBeforeFade?.let { primaryPlayer?.volume = it }
         primaryVolumeBeforeFade = null
-        val secondary = secondaryChain?.player
+        val chain = secondaryChain
+        chain?.dspChain?.clearTransientAutomixDsp()
+        val secondary = chain?.player
         secondaryChain = null
         activeTransition = null
+        standbyStartPositionMs = 0L
         isStandbyOnly = false
         configureSecondaryGain = null
         removeSecondaryListener?.invoke()
@@ -484,6 +562,7 @@ internal class CrossfadeEngine(
         const val MIN_TRACK_DURATION_FOR_STANDBY_PREWARM_MS: Long = 20_000L
         const val STANDBY_SETTLE_GUARD_MS: Long = 1_500L
         private const val MIN_REMAINING_MS = 300L
+        private const val STANDBY_POSITION_TOLERANCE_MS = 120L
         private const val RAMP_STEP_MS = 40L
         private const val HANDOFF_LEAD_MS = 220L
         private const val MAX_HANDOFF_LEAD_FRACTION = 0.25f

@@ -255,6 +255,7 @@ private fun NowPlayingFullScreenHost(
     val audioActions = remember(uiSettingsViewModel, downloadsViewModel) {
         NowPlayingAudioActions(
             onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
+            onUpdateCrossfadeMode = uiSettingsViewModel::updateCrossfadeMode,
             onStartSleepTimer = downloadsViewModel::startSleepTimer,
             onStartSleepTimerEndOfTrack = downloadsViewModel::startSleepTimerEndOfTrack,
             onCancelSleepTimer = downloadsViewModel::cancelSleepTimer,

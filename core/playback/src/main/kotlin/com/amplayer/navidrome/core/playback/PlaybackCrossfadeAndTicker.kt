@@ -204,7 +204,7 @@ internal class PlaybackCrossfadeAndTicker(
                     val speed = host.effects.effectiveSpeed.coerceAtLeast(0.1f)
                     val remainingAtSpeedMs = ((totalDurationMs - sampledPosMs).coerceAtLeast(0L) / speed).toLong()
                     val preloadCheckWindowMs = maxOf(
-                        host.currentSettings.crossfadeDurationSec * 1_000L + PRE_HANDOFF_PRELOAD_MARGIN_MS,
+                        host.currentSettings.effectivePreloadCrossfadeSec * 1_000L + PRE_HANDOFF_PRELOAD_MARGIN_MS,
                         MIN_PRE_HANDOFF_PRELOAD_WINDOW_MS,
                     )
                     if (remainingAtSpeedMs <= preloadCheckWindowMs) {
@@ -441,6 +441,8 @@ internal class PlaybackCrossfadeAndTicker(
                     userSkip = false,
                 )
             },
+            transcodeProfile = host.activeTranscodeProfile(),
+            isCurrentItemPreview = audioOutputFallbackCoordinator.isCurrentItemPreview(exo),
         )
     }
 

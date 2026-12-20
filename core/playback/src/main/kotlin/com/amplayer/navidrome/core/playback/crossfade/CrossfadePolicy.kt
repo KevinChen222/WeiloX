@@ -30,8 +30,9 @@ object CrossfadePolicy {
         repeatMode: RepeatMode = RepeatMode.OFF,
         directBypass: Boolean = false,
         hasSessionEqualizer: Boolean = false,
+        isBitPerfectOutput: Boolean = false,
     ): Int {
-        if (directBypass || hasSessionEqualizer) return 0
+        if (directBypass || hasSessionEqualizer || isBitPerfectOutput) return 0
         val clamped = configuredDurationSec.coerceIn(
             PlaybackSettings.MIN_CROSSFADE_DURATION_SEC,
             PlaybackSettings.MAX_CROSSFADE_DURATION_SEC,
@@ -64,7 +65,7 @@ object CrossfadePolicy {
         return isConsecutiveAlbumTrack(currentSong, nextSong)
     }
 
-    private fun isSameCueSource(currentSong: Song, nextSong: Song): Boolean {
+    internal fun isSameCueSource(currentSong: Song, nextSong: Song): Boolean {
         if (!currentSong.serverId.isLocalFolderId || currentSong.serverId != nextSong.serverId) return false
         val current = LocalCuePlaybackPath.decode(currentSong.path) ?: return false
         val next = LocalCuePlaybackPath.decode(nextSong.path) ?: return false

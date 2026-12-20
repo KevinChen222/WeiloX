@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.playback
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
@@ -34,6 +35,7 @@ data class PlaybackSettings(
     val replayGainMode: ReplayGainMode = ReplayGainMode.AUTO,
     val replayGainPreAmpDb: Double = DEFAULT_PRE_AMP_DB,
     val crossfadeDurationSec: Int = DEFAULT_CROSSFADE_DURATION_SEC,
+    val crossfadeMode: CrossfadeMode = CrossfadeMode.fromLegacyDurationSec(crossfadeDurationSec),
     val cacheSizeLimitMb: Int = DEFAULT_CACHE_SIZE_LIMIT_MB,
     val offlineMode: Boolean = false,
     val wifiOnlyDownloads: Boolean = true,
@@ -75,6 +77,47 @@ data class PlaybackSettings(
 
     val cacheSizeLimitBytes: Long
         get() = cacheSizeLimitMb.toLong() * 1024L * 1024L
+
+    val effectiveCrossfadeMode: CrossfadeMode
+        get() = when (crossfadeMode) {
+            CrossfadeMode.OFF -> CrossfadeMode.OFF
+            CrossfadeMode.FIXED -> if (crossfadeDurationSec > 0) CrossfadeMode.FIXED else CrossfadeMode.OFF
+            CrossfadeMode.AUTOMIX -> CrossfadeMode.AUTOMIX
+        }
+
+    val isCrossfadeOrAutomixEnabled: Boolean
+        get() = effectiveCrossfadeMode != CrossfadeMode.OFF
+
+    val effectivePreloadCrossfadeSec: Int
+        get() = when (effectiveCrossfadeMode) {
+            CrossfadeMode.OFF -> 0
+            CrossfadeMode.FIXED -> crossfadeDurationSec
+            CrossfadeMode.AUTOMIX -> maxOf(crossfadeDurationSec, AUTOMIX_PRELOAD_CROSSFADE_BUDGET_SEC)
+        }
+
+    fun withCrossfadeMode(
+        mode: CrossfadeMode,
+        fixedDurationSec: Int? = null,
+    ): PlaybackSettings = when (mode) {
+        CrossfadeMode.OFF -> copy(
+            crossfadeMode = CrossfadeMode.OFF,
+            crossfadeDurationSec = 0,
+        )
+        CrossfadeMode.FIXED -> {
+            val resolvedSec = (fixedDurationSec ?: crossfadeDurationSec.takeIf { it > 0 } ?: DEFAULT_ENABLED_FIXED_CROSSFADE_SEC)
+                .coerceIn(1, MAX_CROSSFADE_DURATION_SEC)
+            copy(
+                crossfadeMode = CrossfadeMode.FIXED,
+                crossfadeDurationSec = resolvedSec,
+            )
+        }
+        CrossfadeMode.AUTOMIX -> copy(
+            crossfadeMode = CrossfadeMode.AUTOMIX,
+            crossfadeDurationSec = fixedDurationSec
+                ?.coerceIn(MIN_CROSSFADE_DURATION_SEC, MAX_CROSSFADE_DURATION_SEC)
+                ?: crossfadeDurationSec,
+        )
+    }
 
     val speedConfig: PlaybackSpeedConfig
         get() = PlaybackSpeedConfig(speed = playbackSpeed, lockPitch = lockPitch)
@@ -126,6 +169,8 @@ data class PlaybackSettings(
         const val MIN_CROSSFADE_DURATION_SEC: Int = 0
         const val MAX_CROSSFADE_DURATION_SEC: Int = 12
         const val DEFAULT_CROSSFADE_DURATION_SEC: Int = 0
+        const val DEFAULT_ENABLED_FIXED_CROSSFADE_SEC: Int = 3
+        const val AUTOMIX_PRELOAD_CROSSFADE_BUDGET_SEC: Int = 10
 
         const val MIN_CACHE_SIZE_LIMIT_MB: Int = 0
         const val MAX_CACHE_SIZE_LIMIT_MB: Int = 16_384
@@ -148,6 +193,11 @@ interface PlaybackSettingsRepository {
     suspend fun updateReplayGainPreAmpDb(preAmpDb: Double)
 
     suspend fun updateCrossfadeDurationSec(seconds: Int)
+
+    suspend fun updateCrossfadeMode(
+        mode: CrossfadeMode,
+        fixedDurationSec: Int? = null,
+    ) = updateSettings { it.withCrossfadeMode(mode = mode, fixedDurationSec = fixedDurationSec) }
 
     suspend fun updateCacheSizeLimitMb(limitMb: Int)
 

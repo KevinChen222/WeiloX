@@ -331,12 +331,29 @@ internal class LimiterStage : PcmDspStage {
     @Volatile
     private var threshold = 1f
 
+    @Volatile
+    private var transientGuardEnabled = false
+
+    @Volatile
+    private var transientGuardThreshold = 0.96605f // -0.3 dBFS
+
     override val isActive: Boolean
-        get() = enabled
+        get() = enabled || transientGuardEnabled
 
     fun setSettings(settings: LimiterSettings) {
         enabled = settings.enabled
         threshold = 10.0.pow(settings.thresholdDb / 20.0).toFloat().coerceIn(0.01f, 1f)
+    }
+
+    fun setTransientGuard(enabled: Boolean, ceilingDb: Double = -0.3) {
+        transientGuardThreshold = 10.0.pow(ceilingDb.coerceIn(-6.0, 0.0) / 20.0).toFloat().coerceIn(0.1f, 1f)
+        transientGuardEnabled = enabled
+    }
+
+    private fun effectiveLimit(): Float = when {
+        enabled && transientGuardEnabled -> minOf(threshold, transientGuardThreshold)
+        enabled -> threshold
+        else -> transientGuardThreshold
     }
 
     override fun configure(sampleRateHz: Int, channelCount: Int) = Unit
@@ -345,7 +362,7 @@ internal class LimiterStage : PcmDspStage {
         val start = output.position()
         output.put(input)
         val end = output.position()
-        if (!enabled) return
+        if (!isActive) return
         val savedLimit = output.limit()
         output.limit(end)
         output.position(start)
@@ -355,8 +372,8 @@ internal class LimiterStage : PcmDspStage {
     }
 
     override fun processInPlace(buffer: ByteBuffer, encoding: Int, applyDither: Boolean) {
-        if (!enabled) return
-        val limit = threshold
+        if (!isActive) return
+        val limit = effectiveLimit()
         when (encoding) {
             C.ENCODING_PCM_FLOAT -> {
                 var offset = buffer.position()
@@ -437,9 +454,11 @@ internal class DspProcessorChain(
     val replayGain: ReplayGainAudioProcessor = ReplayGainAudioProcessor(),
 ) {
     val eqStage = ParametricEqStage()
+    val bassSwapStage = TransientBassSwapStage()
     val stereoStage = StereoDspStage()
     val limiterStage = LimiterStage()
     val ditherStage = DitherStage()
+    val outroStatsTap = AutomixOutroStatsTap()
 
     @Volatile
     var directBypass: Boolean = false
@@ -455,6 +474,7 @@ internal class DspProcessorChain(
     val audioProcessors: Array<AudioProcessor> = arrayOf(
         replayGain,
         ParametricEqAudioProcessor(eqStage) { isDirectBypassed },
+        TransientBassSwapAudioProcessor(bassSwapStage) { isDirectBypassed },
         StereoDspAudioProcessor(stereoStage) { isDirectBypassed },
         LimiterAudioProcessor(limiterStage) { isDirectBypassed },
         DitherAudioProcessor(ditherStage) { isDirectBypassed },
@@ -464,6 +484,7 @@ internal class DspProcessorChain(
         get() = !isDirectBypassed && (
             !isUnity(replayGain.effectiveLinearGain) ||
                 eqStage.isActive ||
+                bassSwapStage.isActive ||
                 stereoStage.isActive ||
                 limiterStage.isActive ||
                 ditherStage.isActive
@@ -471,9 +492,11 @@ internal class DspProcessorChain(
 
     fun configureStages(sampleRateHz: Int, channelCount: Int) {
         eqStage.configure(sampleRateHz, channelCount)
+        bassSwapStage.configure(sampleRateHz, channelCount)
         stereoStage.configure(sampleRateHz, channelCount)
         limiterStage.configure(sampleRateHz, channelCount)
         ditherStage.configure(sampleRateHz, channelCount)
+        outroStatsTap.configure(sampleRateHz, channelCount)
     }
 
     fun applySettings(settings: DspSettings, directBypass: Boolean) {
@@ -485,6 +508,40 @@ internal class DspProcessorChain(
         stereoStage.setSettings(settings.balance, settings.mono, settings.crossfeed)
         limiterStage.setSettings(settings.limiter)
         ditherStage.setMode(settings.dither)
+        if (directBypass) {
+            clearTransientAutomixDsp()
+            setOutroStatsEnabled(false)
+        }
+    }
+
+    fun setTransientAutomixBassSwap(
+        lowShelfGainDb: Double,
+        cutoffHz: Double = com.amplayer.navidrome.core.playback.crossfade.AutomixBassSwapPlan.DEFAULT_CUTOFF_HZ,
+        q: Double = com.amplayer.navidrome.core.playback.crossfade.AutomixBassSwapPlan.DEFAULT_Q,
+    ) {
+        if (isDirectBypassed) {
+            clearTransientAutomixDsp()
+            return
+        }
+        bassSwapStage.setLowShelfGainDb(gainDb = lowShelfGainDb, cutoffHz = cutoffHz, q = q)
+        limiterStage.setTransientGuard(enabled = bassSwapStage.isActive)
+    }
+
+    fun clearTransientAutomixDsp() {
+        bassSwapStage.clear()
+        limiterStage.setTransientGuard(enabled = false)
+    }
+
+    fun setOutroStatsEnabled(enabled: Boolean) {
+        val active = enabled && !isDirectBypassed
+        if (outroStatsTap.enabled != active) {
+            outroStatsTap.enabled = active
+            if (!active) outroStatsTap.reset()
+        }
+    }
+
+    fun resetOutroStats() {
+        outroStatsTap.reset()
     }
 
     fun processFloatBuffer(buffer: ByteBuffer, outputPcm16: Boolean) {
@@ -500,8 +557,12 @@ internal class DspProcessorChain(
             }
         }
         eqStage.processInPlace(buffer, C.ENCODING_PCM_FLOAT)
+        bassSwapStage.processInPlace(buffer, C.ENCODING_PCM_FLOAT)
         stereoStage.processInPlace(buffer, C.ENCODING_PCM_FLOAT)
         limiterStage.processInPlace(buffer, C.ENCODING_PCM_FLOAT)
         ditherStage.processInPlace(buffer, C.ENCODING_PCM_FLOAT, outputPcm16)
+        if (outroStatsTap.enabled) {
+            outroStatsTap.observeFloatBuffer(buffer)
+        }
     }
 }

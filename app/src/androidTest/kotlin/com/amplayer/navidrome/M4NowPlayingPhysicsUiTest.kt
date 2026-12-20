@@ -166,7 +166,7 @@ class M4NowPlayingPhysicsUiTest {
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
-        composeRule.onNodeWithTag("crossfade_enable_switch").performClick()
+        composeRule.onNodeWithTag("crossfade_mode_fixed").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule
                 .onAllNodesWithTag("crossfade_preset_3s")

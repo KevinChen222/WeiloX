@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.DitherMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
@@ -78,7 +79,24 @@ internal class DataStorePlaybackSettingsRepository(
             PlaybackSettings.MIN_CROSSFADE_DURATION_SEC,
             PlaybackSettings.MAX_CROSSFADE_DURATION_SEC,
         )
-        dataStore.edit { prefs -> prefs[KEY_CROSSFADE_SEC] = clamped }
+        dataStore.edit { prefs ->
+            prefs[KEY_CROSSFADE_SEC] = clamped
+            prefs[KEY_CROSSFADE_MODE] = CrossfadeMode.fromLegacyDurationSec(clamped).wireKey
+        }
+    }
+
+    override suspend fun updateCrossfadeMode(
+        mode: CrossfadeMode,
+        fixedDurationSec: Int?,
+    ) {
+        dataStore.edit { prefs ->
+            val updated = prefs.toPlaybackSettings().withCrossfadeMode(
+                mode = mode,
+                fixedDurationSec = fixedDurationSec,
+            )
+            prefs[KEY_CROSSFADE_MODE] = updated.crossfadeMode.wireKey
+            prefs[KEY_CROSSFADE_SEC] = updated.crossfadeDurationSec
+        }
     }
 
     override suspend fun updateCacheSizeLimitMb(limitMb: Int) {
@@ -206,6 +224,7 @@ internal class DataStorePlaybackSettingsRepository(
             prefs[KEY_REPLAY_GAIN_MODE] = updated.replayGainMode.name
             prefs[KEY_REPLAY_GAIN_PRE_AMP_DB] = updated.replayGainPreAmpDb
             prefs[KEY_CROSSFADE_SEC] = updated.crossfadeDurationSec
+            prefs[KEY_CROSSFADE_MODE] = updated.crossfadeMode.wireKey
             prefs[KEY_CACHE_LIMIT_MB] = updated.cacheSizeLimitMb
             prefs[KEY_OFFLINE_MODE] = updated.offlineMode
             prefs[KEY_WIFI_ONLY_DOWNLOADS] = updated.wifiOnlyDownloads
@@ -266,6 +285,8 @@ internal class DataStorePlaybackSettingsRepository(
                 PlaybackSettings.MIN_CROSSFADE_DURATION_SEC,
                 PlaybackSettings.MAX_CROSSFADE_DURATION_SEC,
             )
+        val crossfadeMode = this[KEY_CROSSFADE_MODE]?.let(CrossfadeMode::fromWireKey)
+            ?: CrossfadeMode.fromLegacyDurationSec(crossfadeSec)
         val cacheLimitMb = (this[KEY_CACHE_LIMIT_MB] ?: PlaybackSettings.DEFAULT_CACHE_SIZE_LIMIT_MB)
             .coerceIn(
                 PlaybackSettings.MIN_CACHE_SIZE_LIMIT_MB,
@@ -317,6 +338,7 @@ internal class DataStorePlaybackSettingsRepository(
             replayGainMode = rgMode,
             replayGainPreAmpDb = rgPreAmp,
             crossfadeDurationSec = crossfadeSec,
+            crossfadeMode = crossfadeMode,
             cacheSizeLimitMb = cacheLimitMb,
             offlineMode = this[KEY_OFFLINE_MODE] ?: false,
             wifiOnlyDownloads = this[KEY_WIFI_ONLY_DOWNLOADS] ?: true,
@@ -373,6 +395,7 @@ internal class DataStorePlaybackSettingsRepository(
         val KEY_REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
         val KEY_REPLAY_GAIN_PRE_AMP_DB = doublePreferencesKey("replay_gain_pre_amp_db")
         val KEY_CROSSFADE_SEC = intPreferencesKey("crossfade_duration_sec")
+        val KEY_CROSSFADE_MODE = stringPreferencesKey("crossfade_mode")
         val KEY_CACHE_LIMIT_MB = intPreferencesKey("cache_size_limit_mb")
         val KEY_OFFLINE_MODE = booleanPreferencesKey("offline_mode")
         val KEY_WIFI_ONLY_DOWNLOADS = booleanPreferencesKey("wifi_only_downloads")

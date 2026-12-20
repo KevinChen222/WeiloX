@@ -89,6 +89,7 @@ import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
@@ -164,6 +165,13 @@ fun SettingsCenterScreen(
     onUpdateReplayGainMode: (ReplayGainMode) -> Unit,
     onUpdateReplayGainPreAmpDb: (Double) -> Unit,
     onUpdateCrossfadeDurationSec: (Int) -> Unit,
+    onUpdateCrossfadeMode: (CrossfadeMode, Int?) -> Unit = { mode, sec ->
+        when (mode) {
+            CrossfadeMode.OFF -> onUpdateCrossfadeDurationSec(0)
+            CrossfadeMode.FIXED -> onUpdateCrossfadeDurationSec((sec ?: 3).coerceAtLeast(1))
+            CrossfadeMode.AUTOMIX -> Unit
+        }
+    },
     onSetLyricsShowTranslation: (Boolean) -> Unit = {},
     onSetLyricsShowRomanization: (Boolean) -> Unit = {},
     onSetLyricsInactiveLineBlurEnabled: (Boolean) -> Unit = {},
@@ -623,6 +631,7 @@ fun SettingsCenterScreen(
                                                     onMode = onUpdateReplayGainMode,
                                                     onGain = onUpdateReplayGainPreAmpDb,
                                                     onCrossfade = onUpdateCrossfadeDurationSec,
+                                                    onCrossfadeMode = onUpdateCrossfadeMode,
                                                     onDirectBypass = onDirectBypass,
                                                     onOpenHifiDsp = {
                                                         dragScope.launch { dragOffsetPx.snapTo(0f) }

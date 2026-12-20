@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
+import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
@@ -517,6 +518,10 @@ class UiSettingsViewModel internal constructor(
 
     fun updateCrossfadeDurationSec(seconds: Int) {
         scope.launch { playbackSettingsRepository.updateCrossfadeDurationSec(seconds) }
+    }
+
+    fun updateCrossfadeMode(mode: CrossfadeMode, fixedDurationSec: Int? = null) {
+        scope.launch { playbackSettingsRepository.updateCrossfadeMode(mode, fixedDurationSec) }
     }
 
     fun updateOutputBackendPreference(preference: AudioOutputBackendPreference) {

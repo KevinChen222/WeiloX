@@ -22,6 +22,7 @@ import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.MixerNegotiationStatus
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
@@ -36,6 +37,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
 import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
+import com.amplayer.navidrome.core.playback.crossfade.AutomixTransitionAnalyzer
 import com.amplayer.navidrome.core.playback.download.OfflineDownloadManager
 import com.amplayer.navidrome.core.playback.download.StreamCacheController
 import com.amplayer.navidrome.core.playback.dsp.AudioEffectsManager
@@ -148,6 +150,7 @@ internal class PlaybackEngine(
     private val subsonicApiClient: SubsonicApiClient? = null,
     private val sourceRegistry: SourceRegistry? = null,
     private val localQueueUpdatedAtProvider: (suspend (ServerId) -> Long)? = null,
+    private val automixAnalyzer: AutomixTransitionAnalyzer? = null,
 ) {
     private val mainScope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -195,6 +198,12 @@ internal class PlaybackEngine(
         scope = mainScope,
         sessionEffects = audioEffectsManager,
         elapsedRealtimeMsProvider = elapsedRealtimeMsProvider,
+        automixAnalyzer = automixAnalyzer,
+        activeMixerStatusProvider = {
+            PlaybackOutputRoutes.currentTelemetrySnapshot()?.mixerStatus ?: MixerNegotiationStatus.NOT_APPLICABLE
+        },
+        isWeakOrMeteredNetworkProvider = { !hasNetwork || networkStreamPolicy.isMetered.value },
+        onAutomixAnalysisReady = { mainScope.launch { crossfadeAndTicker.wake() } },
     )
     private val initialSettingsApplied = CompletableDeferred<Unit>()
     private var attachJob: Job? = null
@@ -555,7 +564,10 @@ internal class PlaybackEngine(
             if (shouldSnapClock) {
                 if (!isInternalMutation) {
                     effects.cancelCrossfade()
-                    if (reason == Player.DISCONTINUITY_REASON_SEEK) effects.resetCrossfadeAttempt()
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                        effects.resetCrossfadeAttempt()
+                        effects.resetOutroStatsTap()
+                    }
                 }
                 lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
                 refreshUiState(forceSnapClock = true)
@@ -1505,6 +1517,7 @@ internal class PlaybackEngine(
             val previousId = seekController.activeQueueItemId
             seekController.onTrackChanged(currentId)
             effects.resetCrossfadeAttempt()
+            effects.resetOutroStatsTap()
             player?.let { queueRestoreCoordinator.restoreFullStream(it, previousId) }
         }
         _uiState.update { it.copy(errorMessage = null, errorPluginCode = null) }

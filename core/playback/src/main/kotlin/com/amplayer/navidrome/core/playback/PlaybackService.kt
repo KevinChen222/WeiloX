@@ -286,6 +286,11 @@ class PlaybackService : MediaLibraryService() {
         oldPrimary: PlayerAudioChain,
         newPrimary: PlayerAudioChain,
     ) {
+        // Atomically zero any transient Automix bass-swap coefficients so user 32-band PEQ and
+        // normal DSP are 100% restored on the promoted primary with zero seekTo and zero decoder reset.
+        newPrimary.dspChain.clearTransientAutomixDsp()
+        oldPrimary.dspChain.clearTransientAutomixDsp()
+
         val oldHandle = primaryHandle
         val newHandle = secondaryHandle
         oldHandle?.isPrimary = false

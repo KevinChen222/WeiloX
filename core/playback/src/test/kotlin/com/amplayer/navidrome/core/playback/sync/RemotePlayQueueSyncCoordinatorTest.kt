@@ -133,7 +133,7 @@ class RemotePlayQueueSyncCoordinatorTest {
             subsonicApiClient = fakeApi,
             sourceRegistry = null,
             persistenceRepository = fakePersistence,
-            serverConfigProvider = { serverConfig(subsonicServerId, playQueueByIndex = false) },
+            serverConfigProvider = { serverConfig(subsonicServerId, indexBasedQueue = false) },
             capabilitiesProvider = { SourceCapabilities.SUBSONIC_DEFAULT },
             isOfflineModeProvider = { false },
             hasNetworkProvider = { true },
@@ -195,7 +195,7 @@ class RemotePlayQueueSyncCoordinatorTest {
     }
 
     @Test
-    fun `outbound save debounces rapid mutations, prefers playQueueByIndex when supported, and stops heartbeat on pause`() = runTest {
+    fun `outbound save debounces rapid mutations, prefers indexBasedQueue v1 when supported, and stops heartbeat on pause`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val fakeApi = FakePlayQueueSubsonicClient()
         val fakePersistence = FakePlaybackPersistenceRepository()
@@ -209,7 +209,7 @@ class RemotePlayQueueSyncCoordinatorTest {
             subsonicApiClient = fakeApi,
             sourceRegistry = null,
             persistenceRepository = fakePersistence,
-            serverConfigProvider = { serverConfig(subsonicServerId, playQueueByIndex = true) },
+            serverConfigProvider = { serverConfig(subsonicServerId, indexBasedQueue = true) },
             capabilitiesProvider = { SourceCapabilities.SUBSONIC_DEFAULT },
             isOfflineModeProvider = { false },
             hasNetworkProvider = { true },
@@ -308,7 +308,7 @@ class RemotePlayQueueSyncCoordinatorTest {
             subsonicApiClient = fakeApi,
             sourceRegistry = registry,
             persistenceRepository = fakePersistence,
-            serverConfigProvider = { serverConfig(subsonicServerId, playQueueByIndex = false) },
+            serverConfigProvider = { serverConfig(subsonicServerId, indexBasedQueue = false) },
             capabilitiesProvider = { registry.capabilitiesFor(it) },
             isOfflineModeProvider = { offline },
             hasNetworkProvider = { true },
@@ -358,15 +358,142 @@ class RemotePlayQueueSyncCoordinatorTest {
         assertTrue("Plugin songs must never be written to Room catalog", fakePersistence.stubbedSongs.isEmpty())
     }
 
-    private fun serverConfig(id: ServerId, playQueueByIndex: Boolean): ServerConfig = ServerConfig(
+    @Test
+    fun `duplicate track queue A-B-A at index 2 saves and restores exact second occurrence with indexBasedQueue v1`() = runTest {
+        val fakeApi = FakePlayQueueSubsonicClient()
+        val fakePersistence = FakePlaybackPersistenceRepository()
+        val adopted = mutableListOf<Pair<RemotePlayQueuePrompt, Boolean>>()
+        val duplicateQueue = persistentListOf(song("a"), song("b"), song("a"))
+        val snapshot = snapshotOf(duplicateQueue, currentIndex = 2, positionMs = 12_000L)
+
+        val coordinator = RemotePlayQueueSyncCoordinator(
+            ioScope = backgroundScope,
+            subsonicApiClient = fakeApi,
+            sourceRegistry = null,
+            persistenceRepository = fakePersistence,
+            serverConfigProvider = { serverConfig(subsonicServerId, indexBasedQueue = true) },
+            capabilitiesProvider = { SourceCapabilities.SUBSONIC_DEFAULT },
+            isOfflineModeProvider = { false },
+            hasNetworkProvider = { true },
+            isLocalPlayingProvider = { false },
+            currentSnapshotProvider = { snapshot },
+            currentPositionMsProvider = { 12_000L },
+            activeServerIdProvider = { subsonicServerId },
+            localQueueUpdatedAtProvider = { 1_000L },
+            onAdoptRemoteQueue = { prompt, autoPlay -> adopted.add(prompt to autoPlay) },
+            clockMs = { 50_000L },
+        )
+
+        assertTrue(RemotePlayQueueSyncPolicy.supportsIndexBasedQueue(serverConfig(subsonicServerId, indexBasedQueue = true).capabilities))
+        assertTrue(coordinator.pushOutboundNow(subsonicServerId, forceBypassThrottle = true, exactPosition = true))
+        assertEquals(0, fakeApi.savePlayQueueCalls.size)
+        assertEquals(1, fakeApi.savePlayQueueByIndexCalls.size)
+        val saved = fakeApi.savePlayQueueByIndexCalls.single()
+        assertEquals(listOf("a", "b", "a"), saved.songIds)
+        assertEquals(2, saved.currentIndex)
+        assertEquals(12_000L, saved.positionMs)
+
+        // Simulate Navidrome returning the saved index-based queue for another client (or manual pull)
+        fakeApi.remoteQueueByIndex = SubsonicPlayQueue(
+            entries = duplicateQueue,
+            currentSongId = null,
+            currentIndex = saved.currentIndex,
+            positionMs = saved.positionMs ?: 0L,
+            changedEpochMs = 60_000L,
+            changedBy = "NavidromeWeb",
+        )
+        // Legacy endpoint would only know songId="a" and lose duplicate index
+        fakeApi.remoteQueue = SubsonicPlayQueue(
+            entries = duplicateQueue,
+            currentSongId = "a",
+            currentIndex = null,
+            positionMs = saved.positionMs ?: 0L,
+            changedEpochMs = 60_000L,
+            changedBy = "NavidromeWeb",
+        )
+
+        val decision = coordinator.checkRemotePlayQueue(subsonicServerId, autoResumeOnPause = true)
+        assertTrue(decision is RemoteQueueDecision.AutoAdopt)
+        assertEquals(1, fakeApi.getPlayQueueByIndexCalls)
+        assertEquals(0, fakeApi.getPlayQueueCalls)
+        val restored = adopted.single().first
+        assertEquals(2, restored.currentIndex)
+        assertEquals("a", restored.currentSongId)
+        assertEquals(12_000L, restored.positionMs)
+        assertEquals(false, adopted.single().second)
+    }
+
+    @Test
+    fun `falls back to legacy getPlayQueue and savePlayQueue when indexBasedQueue extension is absent`() = runTest {
+        val fakeApi = FakePlayQueueSubsonicClient()
+        val fakePersistence = FakePlaybackPersistenceRepository()
+        val queue = persistentListOf(song("a"), song("b"), song("a"))
+        val snapshot = snapshotOf(queue, currentIndex = 2, positionMs = 12_000L)
+
+        // Even if a server advertises an unrelated extension, indexBasedQueue must be strictly required
+        val legacyServerConfig = ServerConfig(
+            id = subsonicServerId,
+            name = "Legacy Server",
+            primaryUrl = "https://legacy.example.com",
+            username = "listener",
+            capabilities = OpenSubsonicCapabilities(
+                isOpenSubsonic = true,
+                supportedExtensions = persistentMapOf("playQueueByIndex" to persistentListOf(1)),
+            ),
+        )
+        assertFalse(RemotePlayQueueSyncPolicy.supportsIndexBasedQueue(legacyServerConfig.capabilities))
+        assertFalse(RemotePlayQueueSyncPolicy.supportsPlayQueueByIndex(legacyServerConfig.capabilities))
+
+        fakeApi.remoteQueue = SubsonicPlayQueue(
+            entries = queue,
+            currentSongId = "a",
+            currentIndex = null,
+            positionMs = 12_000L,
+            changedEpochMs = 80_000L,
+            changedBy = "Feishin",
+        )
+
+        val coordinator = RemotePlayQueueSyncCoordinator(
+            ioScope = backgroundScope,
+            subsonicApiClient = fakeApi,
+            sourceRegistry = null,
+            persistenceRepository = fakePersistence,
+            serverConfigProvider = { legacyServerConfig },
+            capabilitiesProvider = { SourceCapabilities.SUBSONIC_DEFAULT },
+            isOfflineModeProvider = { false },
+            hasNetworkProvider = { true },
+            isLocalPlayingProvider = { false },
+            currentSnapshotProvider = { snapshot },
+            currentPositionMsProvider = { 12_000L },
+            activeServerIdProvider = { subsonicServerId },
+            localQueueUpdatedAtProvider = { 1_000L },
+            onAdoptRemoteQueue = { _, _ -> },
+            clockMs = { 50_000L },
+        )
+
+        assertTrue(coordinator.pushOutboundNow(subsonicServerId, forceBypassThrottle = true, exactPosition = true))
+        assertEquals(1, fakeApi.savePlayQueueCalls.size)
+        assertEquals(0, fakeApi.savePlayQueueByIndexCalls.size)
+        assertEquals("a", fakeApi.savePlayQueueCalls.single().currentSongId)
+        assertEquals(12_000L, fakeApi.savePlayQueueCalls.single().positionMs)
+
+        val decision = coordinator.checkRemotePlayQueue(subsonicServerId, autoResumeOnPause = false)
+        assertTrue(decision is RemoteQueueDecision.ShowPrompt)
+        assertEquals(1, fakeApi.getPlayQueueCalls)
+        assertEquals(0, fakeApi.getPlayQueueByIndexCalls)
+        assertEquals(0, (decision as RemoteQueueDecision.ShowPrompt).prompt.currentIndex)
+        assertEquals(12_000L, decision.prompt.positionMs)
+    }
+
+    private fun serverConfig(id: ServerId, indexBasedQueue: Boolean): ServerConfig = ServerConfig(
         id = id,
         name = "Server",
         primaryUrl = "https://music.example.com",
         username = "listener",
         capabilities = OpenSubsonicCapabilities(
             isOpenSubsonic = true,
-            supportedExtensions = if (playQueueByIndex) {
-                persistentMapOf("playQueueByIndex" to persistentListOf(1))
+            supportedExtensions = if (indexBasedQueue) {
+                persistentMapOf(RemotePlayQueueSyncPolicy.EXT_INDEX_BASED_QUEUE to persistentListOf(1))
             } else {
                 persistentMapOf()
             },
@@ -378,11 +505,20 @@ class RemotePlayQueueSyncCoordinatorTest {
 
     private class FakePlayQueueSubsonicClient : SubsonicApiClient {
         var remoteQueue: SubsonicPlayQueue? = null
+        var remoteQueueByIndex: SubsonicPlayQueue? = null
+        var getPlayQueueCalls: Int = 0
+        var getPlayQueueByIndexCalls: Int = 0
         val savePlayQueueCalls = mutableListOf<SaveByIdCall>()
         val savePlayQueueByIndexCalls = mutableListOf<SaveByIndexCall>()
 
-        override suspend fun getPlayQueue(serverId: ServerId): SubsonicPlayQueue? = remoteQueue
-        override suspend fun getPlayQueueByIndex(serverId: ServerId): SubsonicPlayQueue? = remoteQueue
+        override suspend fun getPlayQueue(serverId: ServerId): SubsonicPlayQueue? {
+            getPlayQueueCalls++
+            return remoteQueue
+        }
+        override suspend fun getPlayQueueByIndex(serverId: ServerId): SubsonicPlayQueue? {
+            getPlayQueueByIndexCalls++
+            return remoteQueueByIndex ?: remoteQueue
+        }
         override suspend fun savePlayQueue(serverId: ServerId, songIds: List<String>, currentSongId: String?, positionMs: Long?) {
             savePlayQueueCalls.add(SaveByIdCall(songIds, currentSongId, positionMs))
         }

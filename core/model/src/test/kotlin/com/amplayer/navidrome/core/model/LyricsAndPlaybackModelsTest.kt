@@ -118,4 +118,15 @@ class LyricsAndPlaybackModelsTest {
             snapshot.copy(currentIndex = 4)
         }
     }
+
+    @Test
+    fun crossfadeModeParsesWireKeysAndLegacyDurationCompatibly() {
+        assertEquals(CrossfadeMode.OFF, CrossfadeMode.fromWireKey("off"))
+        assertEquals(CrossfadeMode.FIXED, CrossfadeMode.fromWireKey("FIXED"))
+        assertEquals(CrossfadeMode.AUTOMIX, CrossfadeMode.fromWireKey(" automix "))
+        assertEquals(null, CrossfadeMode.fromWireKey("unknown"))
+        assertEquals(null, CrossfadeMode.fromWireKey(""))
+        assertEquals(CrossfadeMode.OFF, CrossfadeMode.fromLegacyDurationSec(0))
+        assertEquals(CrossfadeMode.FIXED, CrossfadeMode.fromLegacyDurationSec(5))
+    }
 }
