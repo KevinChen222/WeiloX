@@ -83,6 +83,7 @@ import com.amplayer.navidrome.ui.shell.LibrarySubRouteHost
 import com.amplayer.navidrome.ui.shell.LibraryTabHost
 import com.amplayer.navidrome.ui.shell.ListenNowTabHost
 import com.amplayer.navidrome.ui.shell.LocalPluginAuthLauncher
+import com.amplayer.navidrome.ui.shell.PinnedLibraryTabHost
 import com.amplayer.navidrome.ui.shell.PlaylistDetailRouteHost
 import com.amplayer.navidrome.ui.shell.PluginAuthLauncher
 import com.amplayer.navidrome.ui.shell.PodcastDetailRouteHost
@@ -395,12 +396,16 @@ private fun SignedInBrowseHost(
     val libraryListState = rememberLazyListState()
     val libraryRootScrollAnchor = rememberBrowseScrollAnchor()
     val librarySubScrollStates = rememberLibrarySubPageScrollStates()
+    val downloadsTabListState = rememberLazyListState()
     val searchListState = rememberLazyListState()
     val detailScrollStates = rememberBrowseDetailScrollStates()
     var hasVisitedAllAlbums by remember(signedInServer.id) { mutableStateOf(false) }
     if (!hasVisitedAllAlbums &&
         !signedInServer.isPlugin &&
-        navState.backStack.any { (it.route as? BrowseRoute.LibrarySub)?.page == LibrarySubPage.ALL_ALBUMS }
+        (
+            navState.selectedTab == AmTabDestination.ALBUMS ||
+                navState.backStack.any { (it.route as? BrowseRoute.LibrarySub)?.page == LibrarySubPage.ALL_ALBUMS }
+            )
     ) {
         hasVisitedAllAlbums = true
     }
@@ -492,10 +497,17 @@ private fun SignedInBrowseHost(
     }
     val predictiveBackScope = rememberCoroutineScope()
     val currentAnchorKey = anchorCardKeyForBrowseRoute(navState.currentRoute)
-    val isInLocalSubfolder =
-        navState.currentRoute == BrowseRoute.LibrarySub(LibrarySubPage.MUSIC_FOLDERS) &&
+    val isInPinnedLocalSubfolder =
+        navState.selectedTab == AmTabDestination.MUSIC_FOLDERS &&
+            navState.currentRoute == BrowseRoute.TabRoot &&
             signedInServer.isLocalFolder &&
             LocalFolderBrowserLogic.navigateUp(localFolderLocation) != null
+    val isInLocalSubfolder =
+        (
+            navState.currentRoute == BrowseRoute.LibrarySub(LibrarySubPage.MUSIC_FOLDERS) &&
+                signedInServer.isLocalFolder &&
+                LocalFolderBrowserLogic.navigateUp(localFolderLocation) != null
+            ) || isInPinnedLocalSubfolder
     val predictiveBackEnabled = LocalMochiPredictiveBack.current
     val predictiveUnderlayEntry = navState.backStack.getOrNull(navState.backStack.lastIndex - 1)
     val canPredictiveAnchorBack = PredictiveBackPolicy.shouldEnableAnchorPredictiveBack(
@@ -560,6 +572,8 @@ private fun SignedInBrowseHost(
         },
         onClearSearchQuery = { libraryBrowseViewModel.updateSearchQuery("") },
         excludePredictiveAnchorBack = canPredictiveAnchorBack,
+        isInPinnedLocalSubfolder = isInPinnedLocalSubfolder,
+        onNavigatePinnedLocalFolderUp = { libraryBrowseViewModel.navigateLocalFolderUp() },
     )
 
     PredictiveBackHandler(enabled = canPredictiveAnchorBack) { events ->
@@ -820,6 +834,23 @@ private fun SignedInBrowseHost(
                                             navigator = navigator,
                                         )
                                     }
+
+                                    else -> {
+                                        PinnedLibraryTabHost(
+                                            tab = renderedTab,
+                                            activeServer = signedInServer,
+                                            pagedAlbums = pagedAlbums,
+                                            scrollStates = librarySubScrollStates,
+                                            downloadsListState = downloadsTabListState,
+                                            serverSessionViewModel = serverSessionViewModel,
+                                            libraryBrowseViewModel = libraryBrowseViewModel,
+                                            uiSettingsViewModel = uiSettingsViewModel,
+                                            downloadsViewModel = downloadsViewModel,
+                                            navState = navState,
+                                            navigator = navigator,
+                                            onOpenAlbumWithZoom = openAlbumWithZoom,
+                                        )
+                                    }
                                 }
                             }
 
@@ -1004,10 +1035,17 @@ private fun SignedInBrowseBackHandler(
     onPopRoute: () -> Unit,
     onClearSearchQuery: () -> Unit,
     excludePredictiveAnchorBack: Boolean = false,
+    isInPinnedLocalSubfolder: Boolean = false,
+    onNavigatePinnedLocalFolderUp: () -> Unit = {},
 ) {
     val isSearchRoot = navState.selectedTab == AmTabDestination.SEARCH && !navState.canPopBrowseRoute
     BackHandler(
-        enabled = (albumZoomController.isBlockingBackNavigation || navState.canPopBrowseRoute || isSearchRoot) &&
+        enabled = (
+            albumZoomController.isBlockingBackNavigation ||
+                navState.canPopBrowseRoute ||
+                isSearchRoot ||
+                isInPinnedLocalSubfolder
+            ) &&
             !navState.isModalOpen &&
             !contextMenuState.isVisible &&
             !playerSheetState.isExpanded &&
@@ -1020,6 +1058,7 @@ private fun SignedInBrowseBackHandler(
             when {
                 albumZoomController.isBlockingBackNavigation -> albumZoomController.dismissWithSpring()
                 navState.canPopBrowseRoute -> onPopRoute()
+                isInPinnedLocalSubfolder -> onNavigatePinnedLocalFolderUp()
                 navState.isSearchActive -> {
                     albumZoomController.dismissImmediately()
                     navState.exitSearchInput(onClearSearchQuery)

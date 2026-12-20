@@ -67,6 +67,7 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
 import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
@@ -234,6 +235,10 @@ fun SettingsCenterScreen(
     onSetCloudQueueAutoResumeEnabled: ((Boolean) -> Unit)? = null,
     predictiveBackEnabled: Boolean? = null,
     onSetPredictiveBackEnabled: ((Boolean) -> Unit)? = null,
+    pinnedBottomBarTabs: ImmutableList<AmTabDestination>? = null,
+    onTogglePinnedBottomBarTab: ((AmTabDestination) -> Unit)? = null,
+    onSetPinnedBottomBarTabs: ((List<AmTabDestination>) -> Unit)? = null,
+    onResetPinnedBottomBarTabs: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -300,6 +305,7 @@ fun SettingsCenterScreen(
     val vmCloudQueueSyncEnabled = perSourceStorageViewModel?.cloudQueueSyncEnabled?.collectAsStateWithLifecycle()?.value
     val vmCloudQueueAutoResumeEnabled = perSourceStorageViewModel?.cloudQueueAutoResumeEnabled?.collectAsStateWithLifecycle()?.value
     val vmPredictiveBackEnabled = perSourceStorageViewModel?.predictiveBackEnabled?.collectAsStateWithLifecycle()?.value
+    val vmPinnedBottomBarTabs = perSourceStorageViewModel?.pinnedBottomBarTabs?.collectAsStateWithLifecycle()?.value
     val resolvedHomeSectionOrder = homeSectionOrder ?: vmHomeSectionOrder ?: HomeSectionKey.DefaultOrder
     val resolvedHiddenHomeSections = hiddenHomeSections ?: vmHiddenHomeSections ?: HomeSectionKey.DefaultHidden
     val resolvedOnToggleHomeSection: (HomeSectionKey) -> Unit = onToggleHomeSection ?: { key ->
@@ -328,6 +334,16 @@ fun SettingsCenterScreen(
         ?: AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED
     val resolvedOnSetPredictiveBackEnabled: (Boolean) -> Unit = onSetPredictiveBackEnabled ?: { enabled ->
         perSourceStorageViewModel?.setPredictiveBackEnabled(enabled)
+    }
+    val resolvedPinnedBottomBarTabs = pinnedBottomBarTabs ?: vmPinnedBottomBarTabs ?: persistentListOf()
+    val resolvedOnTogglePinnedBottomBarTab: (AmTabDestination) -> Unit = onTogglePinnedBottomBarTab ?: { tab ->
+        perSourceStorageViewModel?.togglePinnedBottomBarTab(tab)
+    }
+    val resolvedOnSetPinnedBottomBarTabs: (List<AmTabDestination>) -> Unit = onSetPinnedBottomBarTabs ?: { tabs ->
+        perSourceStorageViewModel?.setPinnedBottomBarTabs(tabs)
+    }
+    val resolvedOnResetPinnedBottomBarTabs: () -> Unit = onResetPinnedBottomBarTabs ?: {
+        perSourceStorageViewModel?.resetPinnedBottomBarTabs()
     }
     var activeSubPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var subPageNavForward by remember { mutableStateOf(true) }
@@ -858,6 +874,10 @@ fun SettingsCenterScreen(
                                         onSetCloudQueueAutoResumeEnabled = resolvedOnSetCloudQueueAutoResumeEnabled,
                                         predictiveBackEnabled = resolvedPredictiveBackEnabled,
                                         onSetPredictiveBackEnabled = resolvedOnSetPredictiveBackEnabled,
+                                        pinnedBottomBarTabs = resolvedPinnedBottomBarTabs,
+                                        onTogglePinnedBottomBarTab = resolvedOnTogglePinnedBottomBarTab,
+                                        onSetPinnedBottomBarTabs = resolvedOnSetPinnedBottomBarTabs,
+                                        onResetPinnedBottomBarTabs = resolvedOnResetPinnedBottomBarTabs,
                                         onBack = {
                                             subPageNavForward = false
                                             activeSubPage = SettingsSubPage.ROOT

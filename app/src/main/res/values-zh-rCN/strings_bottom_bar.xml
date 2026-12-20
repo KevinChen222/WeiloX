@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_personalization_bottom_bar_header">底部导航栏</string>
+    <string name="settings_personalization_bottom_bar_footer">除主页、资料库与右侧独立搜索按钮外，最多可在左侧底栏额外固定 2 个资料库项目。</string>
+    <string name="settings_personalization_bottom_bar_row">自定义底栏项目</string>
+    <string name="bottom_bar_editor_pinned_count">已添加 %1$d/%2$d</string>
+    <string name="bottom_bar_editor_title">自定义底栏项目</string>
+    <string name="bottom_bar_editor_subtitle">主页、资料库和右侧独立搜索圆钮保持固定，最多可额外固定 2 个资料库项目（左侧胶囊共 2–4 项）。</string>
+    <string name="bottom_bar_editor_preview_label">效果预览</string>
+    <string name="bottom_bar_editor_pinned_section_header">已固定项目（%1$d/%2$d）</string>
+    <string name="bottom_bar_editor_pinned_empty">暂未添加额外项目，可在下方资料库列表中选择最多 2 项固定到底栏。</string>
+    <string name="bottom_bar_editor_pinned_reorder_hint">长按或拖动右侧手柄可调整顺序，点击移除按钮可取消固定。</string>
+    <string name="bottom_bar_editor_available_section_header">资料库项目</string>
+    <string name="bottom_bar_editor_limit_reached">最多只能额外添加 2 个底栏项目，请先取消固定一项再更换。</string>
+    <string name="bottom_bar_editor_drag_a11y">拖动排序</string>
+    <string name="bottom_bar_editor_remove_a11y">取消固定 %1$s</string>
+    <string name="bottom_bar_editor_reset">恢复默认</string>
+    <string name="bottom_bar_tab_unavailable_title">当前音源暂不支持%1$s</string>
+    <string name="bottom_bar_tab_unavailable_message">当前所选音源未提供「%1$s」内容，可切换音源或前往资料库浏览可用栏目。</string>
+    <string name="bottom_bar_tab_unavailable_open_library">前往资料库</string>
+</resources>

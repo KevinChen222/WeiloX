@@ -2,6 +2,7 @@ package com.amplayer.navidrome.backup
 
 import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
 import com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
@@ -79,6 +80,7 @@ internal data class ValidatedBackupRestorePlan(
     val cloudQueueSyncEnabled: Boolean? = null,
     val cloudQueueAutoResumeEnabled: Boolean? = null,
     val predictiveBackEnabled: Boolean? = null,
+    val pinnedBottomBarTabs: List<AmTabDestination>? = null,
     val serverEntries: List<ServerBackupEntry>,
     val localScannerConfig: LocalScannerConfig? = null,
     val listeningProfiles: List<ValidatedListeningProfile> = emptyList(),
@@ -209,6 +211,7 @@ internal object BackupSectionMigrators {
             cloudQueueSyncEnabled = null,
             cloudQueueAutoResumeEnabled = null,
             predictiveBackEnabled = null,
+            pinnedBottomBarTabs = null,
         )
         return if (issues.isEmpty()) {
             V2ExportAssessment.Lossless(baseV2.copy(servers = losslessServers))
@@ -297,6 +300,8 @@ internal object BackupSectionMigrators {
             ?.let(::decodeBackupHiddenHomeSections)
         val pluginHomeSectionOrders = payload.pluginHomeSectionOrders
             ?.let(::decodeBackupPluginHomeSectionOrders)
+        val pinnedBottomBarTabs = payload.pinnedBottomBarTabs
+            ?.let(::decodeBackupPinnedBottomBarTabs)
         val serverEntries = validatedEntries(payload)
         val listeningProfiles = validatedListeningProfiles(payload)
         val plugins = validatedPlugins(payload)
@@ -334,6 +339,7 @@ internal object BackupSectionMigrators {
             cloudQueueSyncEnabled = payload.cloudQueueSyncEnabled,
             cloudQueueAutoResumeEnabled = payload.cloudQueueAutoResumeEnabled,
             predictiveBackEnabled = payload.predictiveBackEnabled,
+            pinnedBottomBarTabs = pinnedBottomBarTabs,
             serverEntries = serverEntries,
             localScannerConfig = payload.localScannerConfig,
             listeningProfiles = listeningProfiles,

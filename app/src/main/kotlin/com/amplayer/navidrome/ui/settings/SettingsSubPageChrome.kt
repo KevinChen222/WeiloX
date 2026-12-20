@@ -73,6 +73,7 @@ internal fun BoxScope.SettingsSubPageFloatingHeader(
     modifier: Modifier = Modifier,
     backContentDescription: String = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_back),
     backEnabled: Boolean = true,
+    showBackButton: Boolean = true,
     baseColor: Color = AmTheme.colors.bgGroupedPrimary,
     enableProgressiveBlur: Boolean = true,
     canSampleBackdrop: () -> Boolean = { true },
@@ -104,17 +105,19 @@ internal fun BoxScope.SettingsSubPageFloatingHeader(
         DetailCornerTopBar(
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            DetailCornerBackButton(
-                onClick = onBack,
-                spec = cornerGlassSpec,
-                iconTint = colors.labelPrimary,
-                backdrop = topBarBackdrop,
-                enabled = backEnabled,
-                contentDescription = backContentDescription,
-                testTag = backTestTag,
-                canSampleBackdrop = canSampleBackdrop,
-                modifier = Modifier.align(Alignment.CenterStart),
-            )
+            if (showBackButton) {
+                DetailCornerBackButton(
+                    onClick = onBack,
+                    spec = cornerGlassSpec,
+                    iconTint = colors.labelPrimary,
+                    backdrop = topBarBackdrop,
+                    enabled = backEnabled,
+                    contentDescription = backContentDescription,
+                    testTag = backTestTag,
+                    canSampleBackdrop = canSampleBackdrop,
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+            }
 
             MochiText(
                 text = title,

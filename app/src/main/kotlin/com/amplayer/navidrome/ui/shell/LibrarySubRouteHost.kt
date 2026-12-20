@@ -51,7 +51,9 @@ internal fun LibrarySubRouteHost(
     navState: AppShellNavigationState,
     navigator: BrowseNavigator,
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
+    onBackOverride: (() -> Unit)? = null,
 ) {
+    val handleBack = onBackOverride ?: navigator::popRoute
     val pluginLibraryState = if (activeServer.isPlugin) {
         libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle().value
     } else {
@@ -546,7 +548,7 @@ internal fun LibrarySubRouteHost(
                     activeServer = activeServer,
                     currentPlayingSongId = trackIndicator.songId,
                     isPlaying = trackIndicator.isPlaying,
-                    onBack = navigator::popRoute,
+                    onBack = handleBack,
                     localFolders = localFolders,
                     localDirectoryListing = localDirectoryListing,
                     localFolderLocation = localFolderLocation,

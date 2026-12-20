@@ -460,6 +460,7 @@ fun AppleMusicAppShell(
                             if (isSignedIn) {
                                 AppShellBottomDockHost(
                                     libraryBrowseViewModel = libraryBrowseViewModel,
+                                    uiSettingsViewModel = uiSettingsViewModel,
                                     navState = navState,
                                     playerSheetState = playerSheetState,
                                     albumZoomController = albumZoomController,

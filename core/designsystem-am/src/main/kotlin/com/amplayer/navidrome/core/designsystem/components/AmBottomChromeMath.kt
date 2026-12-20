@@ -20,6 +20,9 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 
 /**
  * Propagates the exact bottom safe-clearance height occupied by the floating TabBar + optional
@@ -29,18 +32,205 @@ import kotlin.math.roundToInt
 val LocalAmBottomChromePadding: ProvidableCompositionLocal<Dp> = compositionLocalOf { 0.dp }
 
 /**
- * Primary top-level Apple Music navigation tabs (iOS 26 split layout: left pill hosts
- * [LISTEN_NOW] & [LIBRARY]; right standalone glass circle hosts [SEARCH]).
+ * Top-level Apple Music navigation tabs (iOS 26 split layout: left pill hosts the fixed primary
+ * tabs [LISTEN_NOW] & [LIBRARY] plus up to 2 user-pinned extra Library tabs — 2..4 total tabs —
+ * while the right standalone glass circle hosts [SEARCH]).
  */
 @Immutable
 enum class AmTabDestination(
     val label: String,
     @param:StringRes val labelRes: Int,
     val testTag: String,
+    val wireKey: String,
+    val isPinnableExtra: Boolean = false,
 ) {
-    LISTEN_NOW(label = "Home", labelRes = R.string.am_tab_listen_now, testTag = "tab_listen_now"),
-    LIBRARY(label = "Library", labelRes = R.string.am_tab_library, testTag = "tab_library"),
-    SEARCH(label = "Search", labelRes = R.string.am_tab_search, testTag = "tab_search"),
+    LISTEN_NOW(
+        label = "Home",
+        labelRes = R.string.am_tab_listen_now,
+        testTag = "tab_listen_now",
+        wireKey = "home",
+    ),
+    LIBRARY(
+        label = "Library",
+        labelRes = R.string.am_tab_library,
+        testTag = "tab_library",
+        wireKey = "library",
+    ),
+    SEARCH(
+        label = "Search",
+        labelRes = R.string.am_tab_search,
+        testTag = "tab_search",
+        wireKey = "search",
+    ),
+    PLAYLISTS(
+        label = "Playlists",
+        labelRes = R.string.am_tab_playlists,
+        testTag = "tab_playlists",
+        wireKey = "playlists",
+        isPinnableExtra = true,
+    ),
+    ARTISTS(
+        label = "Artists",
+        labelRes = R.string.am_tab_artists,
+        testTag = "tab_artists",
+        wireKey = "artists",
+        isPinnableExtra = true,
+    ),
+    ALBUMS(
+        label = "Albums",
+        labelRes = R.string.am_tab_albums,
+        testTag = "tab_albums",
+        wireKey = "albums",
+        isPinnableExtra = true,
+    ),
+    SONGS(
+        label = "Songs",
+        labelRes = R.string.am_tab_songs,
+        testTag = "tab_songs",
+        wireKey = "songs",
+        isPinnableExtra = true,
+    ),
+    STARRED(
+        label = "Favorites",
+        labelRes = R.string.am_tab_starred,
+        testTag = "tab_starred",
+        wireKey = "starred",
+        isPinnableExtra = true,
+    ),
+    GENRES(
+        label = "Genres",
+        labelRes = R.string.am_tab_genres,
+        testTag = "tab_genres",
+        wireKey = "genres",
+        isPinnableExtra = true,
+    ),
+    DOWNLOADS(
+        label = "Downloads",
+        labelRes = R.string.am_tab_downloads,
+        testTag = "tab_downloads",
+        wireKey = "downloads",
+        isPinnableExtra = true,
+    ),
+    MUSIC_FOLDERS(
+        label = "Folders",
+        labelRes = R.string.am_tab_music_folders,
+        testTag = "tab_music_folders",
+        wireKey = "music_folders",
+        isPinnableExtra = true,
+    ),
+    PODCASTS(
+        label = "Podcasts",
+        labelRes = R.string.am_tab_podcasts,
+        testTag = "tab_podcasts",
+        wireKey = "podcasts",
+        isPinnableExtra = true,
+    ),
+    ;
+
+    val isPrimaryFixed: Boolean
+        get() = this == LISTEN_NOW || this == LIBRARY
+
+    val isPrimaryTab: Boolean
+        get() = this != SEARCH
+
+    companion object {
+        const val MAX_EXTRA_PINNED_TABS: Int = 2
+
+        val DefaultPrimaryTabs: ImmutableList<AmTabDestination> = persistentListOf(
+            LISTEN_NOW,
+            LIBRARY,
+        )
+
+        val PinnableExtraTabs: ImmutableList<AmTabDestination> = persistentListOf(
+            PLAYLISTS,
+            ARTISTS,
+            ALBUMS,
+            SONGS,
+            STARRED,
+            GENRES,
+            DOWNLOADS,
+            MUSIC_FOLDERS,
+            PODCASTS,
+        )
+
+        fun fromWireKeyOrNull(raw: String?): AmTabDestination? {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull {
+                it.wireKey.equals(trimmed, ignoreCase = true) ||
+                    it.name.equals(trimmed, ignoreCase = true)
+            }
+        }
+
+        /**
+         * Filters to valid pinnable extra tabs, removes duplicates preserving order, and clamps
+         * strictly to [MAX_EXTRA_PINNED_TABS] (`0..2`).
+         */
+        fun sanitizeExtraPinnedTabs(tabs: Collection<AmTabDestination>): ImmutableList<AmTabDestination> {
+            if (tabs.isEmpty()) return persistentListOf()
+            val seen = LinkedHashSet<AmTabDestination>(MAX_EXTRA_PINNED_TABS)
+            for (tab in tabs) {
+                if (!tab.isPinnableExtra) continue
+                seen.add(tab)
+                if (seen.size >= MAX_EXTRA_PINNED_TABS) break
+            }
+            return seen.toList().toImmutableList()
+        }
+
+        fun parseExtraPinnedTabsFromRaw(rawKeys: Collection<String>): ImmutableList<AmTabDestination> {
+            if (rawKeys.isEmpty()) return persistentListOf()
+            val parsed = rawKeys.mapNotNull(::fromWireKeyOrNull)
+            return sanitizeExtraPinnedTabs(parsed)
+        }
+
+        /**
+         * Builds the ordered left-capsule tab list (`2..4` tabs): `[LISTEN_NOW, LIBRARY]` followed
+         * by up to 2 sanitized extra pinned tabs.
+         */
+        fun resolvePrimaryTabs(extraTabs: Collection<AmTabDestination>): ImmutableList<AmTabDestination> {
+            val sanitized = sanitizeExtraPinnedTabs(extraTabs)
+            if (sanitized.isEmpty()) return DefaultPrimaryTabs
+            return (DefaultPrimaryTabs + sanitized).toImmutableList()
+        }
+    }
+}
+
+/**
+ * Mochi-calibrated multi-tab ergonomics metrics for [AmFloatingTabItem] inside the left primary
+ * capsule (`2..4` tabs): preserves exact 2-tab defaults while tightening horizontal cell padding
+ * and subtly balancing icon optical weight at 3–4 tabs so labels stay crisp and uncrowded on
+ * compact 360dp widths.
+ */
+@Immutable
+internal data class AmDockTabItemMetrics(
+    val horizontalPaddingDp: Float,
+    val iconSizeDp: Float,
+    val labelFontSizeSp: Float,
+    val labelLineHeightSp: Float,
+    val lensPressScaleX: Float,
+)
+
+internal fun resolveDockTabItemMetrics(tabCount: Int): AmDockTabItemMetrics = when {
+    tabCount <= 2 -> AmDockTabItemMetrics(
+        horizontalPaddingDp = 8f,
+        iconSizeDp = DOCK_TAB_ICON_SIZE_DP,
+        labelFontSizeSp = DOCK_TAB_LABEL_FONT_SIZE_SP,
+        labelLineHeightSp = DOCK_TAB_LABEL_LINE_HEIGHT_SP,
+        lensPressScaleX = 1.14f,
+    )
+    tabCount == 3 -> AmDockTabItemMetrics(
+        horizontalPaddingDp = 5f,
+        iconSizeDp = 21.5f,
+        labelFontSizeSp = DOCK_TAB_LABEL_FONT_SIZE_SP,
+        labelLineHeightSp = DOCK_TAB_LABEL_LINE_HEIGHT_SP,
+        lensPressScaleX = 1.12f,
+    )
+    else -> AmDockTabItemMetrics(
+        horizontalPaddingDp = 3f,
+        iconSizeDp = 20.5f,
+        labelFontSizeSp = DOCK_TAB_LABEL_FONT_SIZE_SP,
+        labelLineHeightSp = DOCK_TAB_LABEL_LINE_HEIGHT_SP,
+        lensPressScaleX = 1.10f,
+    )
 }
 
 /**

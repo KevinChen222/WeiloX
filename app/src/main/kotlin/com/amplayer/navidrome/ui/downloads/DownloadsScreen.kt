@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
@@ -70,6 +71,7 @@ import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.ui.ServerConfirmation
 import com.amplayer.navidrome.ui.ServerConfirmationHost
+import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvider
 import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
@@ -115,6 +117,8 @@ fun DownloadsScreen(
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
     isClearingAllDownloads: Boolean = false,
+    isEmbeddedTab: Boolean = false,
+    onScrollMinimizedChanged: (Boolean) -> Unit = {},
 ) {
     val colors = AmTheme.colors
     val toastController = LocalWeiloToastController.current
@@ -123,9 +127,17 @@ fun DownloadsScreen(
     val dialogBackdropTracker = rememberModalBackdropDemandTracker()
     val isNavTransitioning = LocalIsNavTransitioning.current
     val context = LocalContext.current
+    if (isEmbeddedTab) {
+        BindDockScrollMinimization(
+            listState = listState,
+            onScrollMinimizedChanged = onScrollMinimizedChanged,
+            allowUpwardExpand = true,
+        )
+    }
     val collapseState = rememberLargeTitleCollapseState(listState)
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val embeddedBottomClearance = LocalAmBottomChromePadding.current
     val topContentClearance = computeSettingsSubPageTopClearance(statusBarTop)
     var pendingClearAllServerId by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingClearTarget = activeServerId?.takeIf {
@@ -137,7 +149,7 @@ fun DownloadsScreen(
         }
     }
 
-    BackHandler(enabled = pendingClearTarget == null, onBack = onBack)
+    BackHandler(enabled = !isEmbeddedTab && pendingClearTarget == null, onBack = onBack)
 
     CompositionLocalProvider(
         LocalLiquidBackdrop provides backdrop,
@@ -204,7 +216,11 @@ fun DownloadsScreen(
                     start = SettingsSubPageMetrics.HorizontalPadding,
                     end = SettingsSubPageMetrics.HorizontalPadding,
                     top = topContentClearance,
-                    bottom = navBottom + SettingsSubPageMetrics.BottomClearanceExtra,
+                    bottom = if (isEmbeddedTab) {
+                        embeddedBottomClearance + 16.dp
+                    } else {
+                        navBottom + SettingsSubPageMetrics.BottomClearanceExtra
+                    },
                 ),
                 verticalArrangement = Arrangement.spacedBy(DownloadsListItemSpacing),
             ) {
@@ -531,6 +547,7 @@ fun DownloadsScreen(
                 onBack = onBack,
                 backTestTag = "downloads_back",
                 topBarBackdrop = topBarBackdrop,
+                showBackButton = !isEmbeddedTab,
                 canSampleBackdrop = { !isNavTransitioning },
                 titleAlphaProvider = { (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f) },
             )

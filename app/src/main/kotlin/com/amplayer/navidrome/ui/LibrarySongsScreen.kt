@@ -764,15 +764,17 @@ fun LibrarySongsScreen(
             DetailCornerTopBar(
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                DetailCornerBackButton(
-                    onClick = onBack,
-                    spec = cornerGlassSpec,
-                    iconTint = colors.labelPrimary,
-                    backdrop = topBarBackdrop,
-                    canSampleBackdrop = { topBarBackdropEnabled },
-                    testTag = "library_songs_back",
-                    modifier = Modifier.align(Alignment.CenterStart),
-                )
+                if (!LocalLibrarySubPageIsRootTab.current) {
+                    DetailCornerBackButton(
+                        onClick = onBack,
+                        spec = cornerGlassSpec,
+                        iconTint = colors.labelPrimary,
+                        backdrop = topBarBackdrop,
+                        canSampleBackdrop = { topBarBackdropEnabled },
+                        testTag = "library_songs_back",
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
+                }
                 Text(
                     text = stringResource(R.string.bm_library_songs_title),
                     style = AmTheme.typography.navInlineTitle,

@@ -2,6 +2,7 @@ package com.amplayer.navidrome.backup
 
 import android.content.Context
 import android.net.Uri
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioFormat
@@ -58,6 +59,7 @@ internal object BackupArchiveCodec {
         "cloudQueueSyncEnabled",
         "cloudQueueAutoResumeEnabled",
         "predictiveBackEnabled",
+        "pinnedBottomBarTabs",
     )
 
     private val json = Json {
@@ -245,6 +247,12 @@ internal fun decodeBackupPluginHomeSectionOrders(
     rawOrders: Map<String, List<String>>,
 ): Map<String, List<String>> = PluginHomeSectionOrderCodec.sanitizeMap(rawOrders)
     .mapValuesTo(LinkedHashMap()) { (_, value) -> value.toList() }
+
+internal fun encodeBackupPinnedBottomBarTabs(tabs: Collection<AmTabDestination>): List<String> =
+    AmTabDestination.sanitizeExtraPinnedTabs(tabs).map { it.wireKey }
+
+internal fun decodeBackupPinnedBottomBarTabs(rawKeys: List<String>): List<AmTabDestination> =
+    AmTabDestination.parseExtraPinnedTabsFromRaw(rawKeys)
 
 internal fun encodeBackupRouteMode(mode: EndpointRouteMode): String = when (mode) {
     EndpointRouteMode.AUTO -> "AUTO"

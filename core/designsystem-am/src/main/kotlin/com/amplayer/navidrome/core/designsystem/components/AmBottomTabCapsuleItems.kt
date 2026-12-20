@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
 import com.amplayer.navidrome.core.designsystem.theme.AmColors
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -295,6 +296,7 @@ internal fun AmFloatingTabItem(
     selected: Boolean,
     bounceSelected: Boolean = selected,
     tabIndex: Int,
+    tabCount: Int = AmTabDestination.DefaultPrimaryTabs.size,
     isMotionActive: Boolean,
     indicatorProgressProvider: () -> Float,
     onSemanticClick: () -> Unit,
@@ -305,6 +307,7 @@ internal fun AmFloatingTabItem(
     val colors = AmTheme.colors
     val icon = destinationIcon(destination)
     val destinationLabel = stringResource(destination.labelRes)
+    val itemMetrics = remember(tabCount) { resolveDockTabItemMetrics(tabCount) }
     // Animate only selection weight (0f <-> 1f) so unselectedTint follows backdropDarkness
     // frame-for-frame in lockstep with MiniPlayer and Search controls without restarting a tween.
     val selectionWeightState = animateFloatAsState(
@@ -326,18 +329,18 @@ internal fun AmFloatingTabItem(
     }
     val selectedBrandTint = remember(colors.brandPrimary) { ColorProducer { colors.brandPrimary } }
     val baseLabelStyle = AmTheme.typography.caption1
-    val normalLabelStyle = remember(baseLabelStyle) {
+    val normalLabelStyle = remember(baseLabelStyle, itemMetrics) {
         baseLabelStyle.copy(
-            fontSize = DOCK_TAB_LABEL_FONT_SIZE_SP.sp,
-            lineHeight = DOCK_TAB_LABEL_LINE_HEIGHT_SP.sp,
+            fontSize = itemMetrics.labelFontSizeSp.sp,
+            lineHeight = itemMetrics.labelLineHeightSp.sp,
             fontWeight = FontWeight.Normal,
             platformStyle = PlatformTextStyle(includeFontPadding = false),
         )
     }
-    val boldLabelStyle = remember(baseLabelStyle) {
+    val boldLabelStyle = remember(baseLabelStyle, itemMetrics) {
         baseLabelStyle.copy(
-            fontSize = DOCK_TAB_LABEL_FONT_SIZE_SP.sp,
-            lineHeight = DOCK_TAB_LABEL_LINE_HEIGHT_SP.sp,
+            fontSize = itemMetrics.labelFontSizeSp.sp,
+            lineHeight = itemMetrics.labelLineHeightSp.sp,
             fontWeight = FontWeight.SemiBold,
             platformStyle = PlatformTextStyle(includeFontPadding = false),
         )
@@ -346,7 +349,7 @@ internal fun AmFloatingTabItem(
     Column(
         modifier = modifier
             .fillMaxHeight()
-            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .padding(horizontal = itemMetrics.horizontalPaddingDp.dp, vertical = 2.dp)
             .graphicsLayer {
                 val activeBoost = lensProximityProvider().coerceIn(0f, 1.15f)
                 val s = 1f + 0.12f * activeBoost
@@ -371,7 +374,7 @@ internal fun AmFloatingTabItem(
             contentDescription = null,
             tint = animatedTint,
             modifier = Modifier
-                .size(DOCK_TAB_ICON_SIZE_DP.dp)
+                .size(itemMetrics.iconSizeDp.dp)
                 .mochiBounce(trigger = bounceSelected, depth = 0.16f),
         )
         Spacer(modifier = Modifier.height(DOCK_TAB_ICON_LABEL_GAP_DP.dp))
@@ -382,6 +385,7 @@ internal fun AmFloatingTabItem(
                 color = animatedTint,
                 style = if (selected) boldLabelStyle else normalLabelStyle,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
             )
         } else {
@@ -392,6 +396,7 @@ internal fun AmFloatingTabItem(
                     color = unselectedTint,
                     style = normalLabelStyle,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.graphicsLayer {
                         alpha = 1f - AmTabLensMath.computeTabLabelSelectionWeight(
@@ -405,6 +410,7 @@ internal fun AmFloatingTabItem(
                     color = selectedBrandTint,
                     style = boldLabelStyle,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.graphicsLayer {
                         alpha = AmTabLensMath.computeTabLabelSelectionWeight(
@@ -418,8 +424,25 @@ internal fun AmFloatingTabItem(
     }
 }
 
-internal fun destinationIcon(destination: AmTabDestination): ImageVector = when (destination) {
+@Composable
+fun amTabDestinationIcon(
+    destination: AmTabDestination,
+    selected: Boolean = true,
+): ImageVector = when (destination) {
     AmTabDestination.LISTEN_NOW -> AmIcons.ListenNow
     AmTabDestination.LIBRARY -> AmIcons.Library
     AmTabDestination.SEARCH -> AmIcons.Search
+    AmTabDestination.PLAYLISTS -> WeiloMochiIcons.listView(selected = selected)
+    AmTabDestination.ARTISTS -> WeiloMochiIcons.people(selected = selected)
+    AmTabDestination.ALBUMS -> WeiloMochiIcons.albums(selected = selected)
+    AmTabDestination.SONGS -> WeiloMochiIcons.musicalNote(selected = selected)
+    AmTabDestination.STARRED -> WeiloMochiIcons.star(selected = selected)
+    AmTabDestination.GENRES -> WeiloMochiIcons.musicalNotes(selected = selected)
+    AmTabDestination.DOWNLOADS -> WeiloMochiIcons.cloudDownload(selected = selected)
+    AmTabDestination.MUSIC_FOLDERS -> WeiloMochiIcons.folder(selected = selected)
+    AmTabDestination.PODCASTS -> WeiloMochiIcons.radio(selected = selected)
 }
+
+@Composable
+internal fun destinationIcon(destination: AmTabDestination): ImageVector =
+    amTabDestinationIcon(destination = destination, selected = true)

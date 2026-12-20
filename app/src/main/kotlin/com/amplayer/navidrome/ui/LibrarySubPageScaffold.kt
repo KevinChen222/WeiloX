@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import ui.feice.mochi.basic.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +46,8 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.list.MochiIndexBar
 import ui.feice.mochi.list.MochiIndexBarDefaults
+
+internal val LocalLibrarySubPageIsRootTab = compositionLocalOf { false }
 
 internal val LibraryAzLetters: List<Char> = ('A'..'Z').toList() + '#'
 internal val LibraryAzLabels: ImmutableList<String> = LibraryAzLetters.map { it.toString() }.toImmutableList()
@@ -208,15 +211,17 @@ internal fun LibrarySubPageScaffold(
                 DetailCornerTopBar(
                     modifier = Modifier.align(Alignment.TopCenter),
                 ) {
-                    DetailCornerBackButton(
-                        onClick = onBack,
-                        spec = cornerGlassSpec,
-                        iconTint = colors.labelPrimary,
-                        backdrop = topBarBackdrop,
-                        canSampleBackdrop = { topBarBackdropEnabled },
-                        testTag = "library_subpage_back",
-                        modifier = Modifier.align(Alignment.CenterStart),
-                    )
+                    if (!LocalLibrarySubPageIsRootTab.current) {
+                        DetailCornerBackButton(
+                            onClick = onBack,
+                            spec = cornerGlassSpec,
+                            iconTint = colors.labelPrimary,
+                            backdrop = topBarBackdrop,
+                            canSampleBackdrop = { topBarBackdropEnabled },
+                            testTag = "library_subpage_back",
+                            modifier = Modifier.align(Alignment.CenterStart),
+                        )
+                    }
                     Text(
                         text = pageTitle,
                         style = AmTheme.typography.navInlineTitle,

@@ -119,6 +119,7 @@ object WeiloMochiIcons {
     val CodeSlash: WeiloMochiIconSpec = WeiloMochiIconSpec("code-slash")
     val Reload: WeiloMochiIconSpec = WeiloMochiIconSpec("reload")
     val AlertCircle: WeiloMochiIconSpec = WeiloMochiIconSpec("alert-circle")
+    val Radio: WeiloMochiIconSpec = WeiloMochiIconSpec("radio")
 
     // --- @Composable ImageVector accessors (Checklist A & B complete coverage) ---
 
@@ -268,6 +269,10 @@ object WeiloMochiIcons {
 
     @Composable
     fun sync(): ImageVector = resolveOrFallback(Sync, selected = false, fallback = EmptyFallbackIcon)
+
+    @Composable
+    fun radio(selected: Boolean = false): ImageVector =
+        resolveOrFallback(Radio, selected = selected, fallback = AmIcons.ArtistMic)
 
     /**
      * All 35 Checklist A & B icon specs registered for Day 2 verification and Ionicons asset auditing.

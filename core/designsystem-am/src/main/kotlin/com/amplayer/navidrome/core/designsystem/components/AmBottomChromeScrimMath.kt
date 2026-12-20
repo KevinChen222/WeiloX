@@ -221,6 +221,7 @@ internal fun resolveDockTextProbeRegions(
     isSearchMode: Boolean = false,
     isSearchActive: Boolean = false,
     isSearchImeOpen: Boolean = false,
+    primaryTabs: List<AmTabDestination> = AmTabDestination.DefaultPrimaryTabs,
 ): List<BackdropSampleRegion> = when {
     isSearchMode && isSearchImeOpen -> listOf(
         // State C: [Search input][✕] — focus on search text field + close button
@@ -250,44 +251,103 @@ internal fun resolveDockTextProbeRegions(
     )
 
     else -> {
-        // Expanded 54dp TabBar: [主页 | 资料库] [7dp gap] [🔍]
-        // Selected tab uses fixed brandPrimary red; prioritize the unselected adaptive-ink tab's
-        // icon+label band (extra emphasis on label text v ∈ [0.56..0.84]) + Search icon.
-        val isLibrarySelected = selectedTab == AmTabDestination.LIBRARY
-        val adaptiveTabLeft = if (isLibrarySelected) 0.10f else 0.48f
-        val adaptiveTabRight = if (isLibrarySelected) 0.34f else 0.74f
-        val selectedTabLeft = if (isLibrarySelected) 0.48f else 0.10f
-        val selectedTabRight = if (isLibrarySelected) 0.74f else 0.34f
-        listOf(
-            BackdropSampleRegion(
-                left = adaptiveTabLeft,
-                top = 0.18f,
-                right = adaptiveTabRight,
-                bottom = 0.84f,
-                weight = 2.5f,
-            ),
-            BackdropSampleRegion(
-                left = adaptiveTabLeft,
-                top = 0.56f,
-                right = adaptiveTabRight,
-                bottom = 0.84f,
-                weight = 1.5f,
-            ),
-            BackdropSampleRegion(
-                left = 0.87f,
-                top = 0.28f,
-                right = 0.96f,
-                bottom = 0.72f,
-                weight = 1.2f,
-            ),
-            BackdropSampleRegion(
-                left = selectedTabLeft,
-                top = 0.18f,
-                right = selectedTabRight,
-                bottom = 0.84f,
-                weight = 0.35f,
-            ),
-        )
+        val effectiveTabs = if (primaryTabs.size >= 2) primaryTabs else AmTabDestination.DefaultPrimaryTabs
+        if (effectiveTabs.size == 2) {
+            // Expanded 54dp 2-tab bar: [主页 | 资料库] [7dp gap] [🔍]
+            // Selected tab uses fixed brandPrimary red; prioritize the unselected adaptive-ink tab's
+            // icon+label band (extra emphasis on label text v ∈ [0.56..0.84]) + Search icon.
+            val isSecondSelected = selectedTab == effectiveTabs[1]
+            val adaptiveTabLeft = if (isSecondSelected) 0.10f else 0.48f
+            val adaptiveTabRight = if (isSecondSelected) 0.34f else 0.74f
+            val selectedTabLeft = if (isSecondSelected) 0.48f else 0.10f
+            val selectedTabRight = if (isSecondSelected) 0.74f else 0.34f
+            listOf(
+                BackdropSampleRegion(
+                    left = adaptiveTabLeft,
+                    top = 0.18f,
+                    right = adaptiveTabRight,
+                    bottom = 0.84f,
+                    weight = 2.5f,
+                ),
+                BackdropSampleRegion(
+                    left = adaptiveTabLeft,
+                    top = 0.56f,
+                    right = adaptiveTabRight,
+                    bottom = 0.84f,
+                    weight = 1.5f,
+                ),
+                BackdropSampleRegion(
+                    left = 0.87f,
+                    top = 0.28f,
+                    right = 0.96f,
+                    bottom = 0.72f,
+                    weight = 1.2f,
+                ),
+                BackdropSampleRegion(
+                    left = selectedTabLeft,
+                    top = 0.18f,
+                    right = selectedTabRight,
+                    bottom = 0.84f,
+                    weight = 0.35f,
+                ),
+            )
+        } else {
+            // Expanded 3..4 tab bar: partition the left capsule span [0.04..0.78] across N slots,
+            // prioritizing unselected adaptive-ink icon+label bands and keeping Search circle weight.
+            val capsuleLeft = 0.04f
+            val capsuleSpan = 0.74f
+            val slotSpan = capsuleSpan / effectiveTabs.size.toFloat()
+            val slotInset = slotSpan * 0.12f
+            val selectedIdx = effectiveTabs.indexOf(selectedTab)
+            val unselectedCount = (effectiveTabs.size - if (selectedIdx >= 0) 1 else 0).coerceAtLeast(1)
+            val unselectedFullWeight = 2.5f / unselectedCount.toFloat()
+            val unselectedLabelWeight = 1.5f / unselectedCount.toFloat()
+            buildList {
+                effectiveTabs.forEachIndexed { idx, _ ->
+                    val left = capsuleLeft + idx * slotSpan + slotInset
+                    val right = capsuleLeft + (idx + 1) * slotSpan - slotInset
+                    if (idx == selectedIdx) {
+                        add(
+                            BackdropSampleRegion(
+                                left = left,
+                                top = 0.18f,
+                                right = right,
+                                bottom = 0.84f,
+                                weight = 0.35f,
+                            ),
+                        )
+                    } else {
+                        add(
+                            BackdropSampleRegion(
+                                left = left,
+                                top = 0.18f,
+                                right = right,
+                                bottom = 0.84f,
+                                weight = unselectedFullWeight,
+                            ),
+                        )
+                        add(
+                            BackdropSampleRegion(
+                                left = left,
+                                top = 0.56f,
+                                right = right,
+                                bottom = 0.84f,
+                                weight = unselectedLabelWeight,
+                            ),
+                        )
+                    }
+                }
+                add(
+                    BackdropSampleRegion(
+                        left = 0.87f,
+                        top = 0.28f,
+                        right = 0.96f,
+                        bottom = 0.72f,
+                        weight = 1.2f,
+                    ),
+                )
+            }
+        }
     }
 }
 

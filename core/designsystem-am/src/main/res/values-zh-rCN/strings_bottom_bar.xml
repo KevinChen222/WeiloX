@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="am_tab_playlists">播放列表</string>
+    <string name="am_tab_artists">艺人</string>
+    <string name="am_tab_albums">专辑</string>
+    <string name="am_tab_songs">歌曲</string>
+    <string name="am_tab_starred">收藏</string>
+    <string name="am_tab_genres">流派</string>
+    <string name="am_tab_downloads">已下载</string>
+    <string name="am_tab_music_folders">文件夹</string>
+    <string name="am_tab_podcasts">播客</string>
+</resources>

@@ -185,6 +185,7 @@ internal fun rememberMiniPlayerLongPressMenuCallbacks(
 @Composable
 internal fun BoxScope.AppShellBottomDockHost(
     libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
     navState: AppShellNavigationState,
     playerSheetState: PlayerSheetState,
     albumZoomController: AlbumZoomController? = null,
@@ -201,7 +202,12 @@ internal fun BoxScope.AppShellBottomDockHost(
     val keyboardController = LocalSoftwareKeyboardController.current
     val miniSnapshot by libraryBrowseViewModel.miniPlayerSnapshot.collectAsStateWithLifecycle()
     val searchQuery by libraryBrowseViewModel.searchQuery.collectAsStateWithLifecycle()
+    val primaryTabs by uiSettingsViewModel.bottomBarPrimaryTabs.collectAsStateWithLifecycle()
     val currentMiniPlayerData = remember(miniSnapshot) { miniSnapshot?.toMiniPlayerUiData() }
+
+    LaunchedEffect(primaryTabs) {
+        navState.ensureValidSelectedTab(primaryTabs)
+    }
 
     val sheetDragTravelPx = remember(context) {
         (context.resources.displayMetrics.heightPixels * 0.76f).coerceAtLeast(1f)
@@ -307,6 +313,7 @@ internal fun BoxScope.AppShellBottomDockHost(
 
     AmSplitGlassBottomDock(
         selectedTab = navState.selectedTab,
+        primaryTabs = primaryTabs,
         onSelectTab = { tab ->
             val hadCanPopBrowseRoute = navState.canPopBrowseRoute
             val hasActiveZoomOverlay = albumZoomController?.isActive == true &&

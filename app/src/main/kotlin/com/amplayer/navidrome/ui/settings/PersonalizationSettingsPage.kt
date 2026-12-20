@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
@@ -60,6 +61,7 @@ import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvi
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
@@ -93,6 +95,10 @@ internal fun PersonalizationSettingsPage(
     onSetCloudQueueAutoResumeEnabled: (Boolean) -> Unit = {},
     predictiveBackEnabled: Boolean = AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED,
     onSetPredictiveBackEnabled: (Boolean) -> Unit = {},
+    pinnedBottomBarTabs: ImmutableList<AmTabDestination> = persistentListOf(),
+    onTogglePinnedBottomBarTab: (AmTabDestination) -> Unit = {},
+    onSetPinnedBottomBarTabs: (List<AmTabDestination>) -> Unit = {},
+    onResetPinnedBottomBarTabs: () -> Unit = {},
 ) {
     val colors = AmTheme.colors
     val density = LocalDensity.current
@@ -102,6 +108,7 @@ internal fun PersonalizationSettingsPage(
     val isNavTransitioning = LocalIsNavTransitioning.current
     val popoverTracker = LocalSettingsPopoverBackdropTracker.current
     var showHomeSectionEditor by rememberSaveable { mutableStateOf(false) }
+    var showBottomBarEditor by rememberSaveable { mutableStateOf(false) }
     val isScrolled by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
@@ -174,6 +181,14 @@ internal fun PersonalizationSettingsPage(
                     enabledCount = enabledCount,
                     totalCount = HomeSectionKey.entries.size,
                     onOpenHomeSectionEditor = { showHomeSectionEditor = true },
+                )
+            }
+
+            item(key = "personalization_bottom_bar") {
+                BottomBarSettingsSection(
+                    pinnedCount = pinnedBottomBarTabs.size,
+                    maxExtraCount = AmTabDestination.MAX_EXTRA_PINNED_TABS,
+                    onOpenBottomBarEditor = { showBottomBarEditor = true },
                 )
             }
 
@@ -287,6 +302,15 @@ internal fun PersonalizationSettingsPage(
             onResetToDefault = onResetHomeSectionsToDefault,
             onDismiss = { showHomeSectionEditor = false },
         )
+
+        BottomBarTabEditorSheet(
+            visible = showBottomBarEditor,
+            pinnedTabs = pinnedBottomBarTabs,
+            onToggleTab = onTogglePinnedBottomBarTab,
+            onSetPinnedTabs = onSetPinnedBottomBarTabs,
+            onResetToDefault = onResetPinnedBottomBarTabs,
+            onDismiss = { showBottomBarEditor = false },
+        )
     }
 }
 
@@ -359,6 +383,32 @@ internal fun HomeScreenSettingsSection(
             onClick = {
                 DebugEventRecorder.log("SETTINGS", "Open HomeSectionEditorSheet")
                 onOpenHomeSectionEditor()
+            },
+        )
+    }
+}
+
+@Composable
+internal fun BottomBarSettingsSection(
+    pinnedCount: Int,
+    maxExtraCount: Int,
+    onOpenBottomBarEditor: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    WeiloMochiListSection(
+        header = stringResource(R.string.settings_personalization_bottom_bar_header),
+        footer = stringResource(R.string.settings_personalization_bottom_bar_footer),
+        modifier = modifier,
+    ) {
+        SettingsNavigationRow(
+            title = stringResource(R.string.settings_personalization_bottom_bar_row),
+            titleColor = colors.labelPrimary,
+            trailingText = stringResource(R.string.bottom_bar_editor_pinned_count, pinnedCount, maxExtraCount),
+            testTag = "settings_personalization_bottom_bar_row",
+            onClick = {
+                DebugEventRecorder.log("SETTINGS", "Open BottomBarTabEditorSheet")
+                onOpenBottomBarEditor()
             },
         )
     }

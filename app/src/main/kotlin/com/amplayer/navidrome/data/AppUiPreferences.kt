@@ -14,6 +14,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
@@ -280,6 +281,7 @@ data class AppUiPrefsSnapshot(
     val cloudQueueSyncEnabled: Boolean = DEFAULT_CLOUD_QUEUE_SYNC_ENABLED,
     val cloudQueueAutoResumeEnabled: Boolean = DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED,
     val predictiveBackEnabled: Boolean = DEFAULT_PREDICTIVE_BACK_ENABLED,
+    val pinnedBottomBarTabs: ImmutableList<AmTabDestination> = persistentListOf(),
 ) {
     /** Backward-compatible alias pointing to [otherCacheLimitMb]. */
     val imageCacheLimitMb: Int
@@ -308,6 +310,9 @@ data class AppUiPrefsSnapshot(
 
     fun pluginHomeSectionOrderFor(serverId: ServerId): ImmutableList<String> =
         pluginHomeSectionOrders[serverId.value] ?: persistentListOf()
+
+    val bottomBarPrimaryTabs: ImmutableList<AmTabDestination>
+        get() = AmTabDestination.resolvePrimaryTabs(pinnedBottomBarTabs)
 
     companion object {
         const val DEFAULT_THEME_MODE_NAME = "SYSTEM"
@@ -423,6 +428,11 @@ class AppUiPreferencesRepository internal constructor(
             val predictiveBackEnabled = prefs[KEY_PREDICTIVE_BACK_ENABLED]
                 ?: context?.let(::readPersistedPredictiveBackEnabled)
                 ?: AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED
+            val pinnedBottomBarTabs = AmTabDestination.parseExtraPinnedTabsFromRaw(
+                (prefs[KEY_PINNED_BOTTOM_BAR_TABS] ?: "")
+                    .split(CATEGORY_ORDER_SEPARATOR)
+                    .filter { it.isNotBlank() },
+            )
             val searches = (prefs[KEY_RECENT_SEARCHES] ?: "")
                 .split(SEARCH_SEPARATOR)
                 .map { it.trim() }
@@ -472,6 +482,7 @@ class AppUiPreferencesRepository internal constructor(
                 cloudQueueSyncEnabled = cloudQueueSyncEnabled,
                 cloudQueueAutoResumeEnabled = cloudQueueAutoResumeEnabled,
                 predictiveBackEnabled = predictiveBackEnabled,
+                pinnedBottomBarTabs = pinnedBottomBarTabs,
             )
         }
 
@@ -785,6 +796,46 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
+    suspend fun setPinnedBottomBarTabs(tabs: List<AmTabDestination>) {
+        val sanitized = AmTabDestination.sanitizeExtraPinnedTabs(tabs)
+        dataStore.edit { prefs ->
+            if (sanitized.isEmpty()) {
+                prefs.remove(KEY_PINNED_BOTTOM_BAR_TABS)
+            } else {
+                prefs[KEY_PINNED_BOTTOM_BAR_TABS] = sanitized.joinToString(CATEGORY_ORDER_SEPARATOR) { it.wireKey }
+            }
+        }
+    }
+
+    suspend fun togglePinnedBottomBarTab(tab: AmTabDestination) {
+        if (!tab.isPinnableExtra) return
+        dataStore.edit { prefs ->
+            val current = AmTabDestination.parseExtraPinnedTabsFromRaw(
+                (prefs[KEY_PINNED_BOTTOM_BAR_TABS] ?: "")
+                    .split(CATEGORY_ORDER_SEPARATOR)
+                    .filter { it.isNotBlank() },
+            ).toMutableList()
+            if (tab in current) {
+                current.remove(tab)
+            } else if (current.size < AmTabDestination.MAX_EXTRA_PINNED_TABS) {
+                current.add(tab)
+            } else {
+                return@edit
+            }
+            if (current.isEmpty()) {
+                prefs.remove(KEY_PINNED_BOTTOM_BAR_TABS)
+            } else {
+                prefs[KEY_PINNED_BOTTOM_BAR_TABS] = current.joinToString(CATEGORY_ORDER_SEPARATOR) { it.wireKey }
+            }
+        }
+    }
+
+    suspend fun resetPinnedBottomBarTabs() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_PINNED_BOTTOM_BAR_TABS)
+        }
+    }
+
     suspend fun recordRecentSearch(query: String) {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return
@@ -825,6 +876,7 @@ class AppUiPreferencesRepository internal constructor(
         internal val KEY_CLOUD_QUEUE_SYNC_ENABLED = booleanPreferencesKey("cloud_queue_sync_enabled")
         internal val KEY_CLOUD_QUEUE_AUTO_RESUME_ENABLED = booleanPreferencesKey("cloud_queue_auto_resume_enabled")
         internal val KEY_PREDICTIVE_BACK_ENABLED = booleanPreferencesKey("predictive_back_enabled")
+        internal val KEY_PINNED_BOTTOM_BAR_TABS = stringPreferencesKey("pinned_bottom_bar_tabs")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         private val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")

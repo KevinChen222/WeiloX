@@ -413,6 +413,10 @@ private fun SettingsModalHost(
         onSetCloudQueueAutoResumeEnabled = uiSettingsViewModel::setCloudQueueAutoResumeEnabled,
         predictiveBackEnabled = uiPrefs.predictiveBackEnabled,
         onSetPredictiveBackEnabled = uiSettingsViewModel::setPredictiveBackEnabled,
+        pinnedBottomBarTabs = uiPrefs.pinnedBottomBarTabs,
+        onTogglePinnedBottomBarTab = uiSettingsViewModel::togglePinnedBottomBarTab,
+        onSetPinnedBottomBarTabs = uiSettingsViewModel::setPinnedBottomBarTabs,
+        onResetPinnedBottomBarTabs = uiSettingsViewModel::resetPinnedBottomBarTabs,
     )
 }
 

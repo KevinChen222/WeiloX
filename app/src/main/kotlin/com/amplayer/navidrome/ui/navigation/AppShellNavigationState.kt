@@ -51,8 +51,7 @@ internal fun resolveTabTapAction(
     targetTab != currentTab -> TabTapAction.SWITCH_TAB
     isDockVisuallyMinimized || wasJustExpandedFromMinimized -> TabTapAction.EXPAND_MINIMIZED_DOCK
     canPopBrowseRoute || hasActiveZoomOverlay -> TabTapAction.POP_TO_TAB_ROOT
-    targetTab == AmTabDestination.LISTEN_NOW || targetTab == AmTabDestination.LIBRARY ->
-        TabTapAction.RESELECT_TAB_ROOT
+    targetTab.isPrimaryTab -> TabTapAction.RESELECT_TAB_ROOT
     else -> TabTapAction.NO_OP
 }
 
@@ -71,7 +70,7 @@ internal fun resolveRootTabReselectOutcome(
     isRefreshOnCooldown: Boolean = false,
     topEpsilonPx: Int = AppShellNavigationState.DEFAULT_SCROLL_TOP_EPSILON_PX,
 ): RootTabReselectOutcome {
-    if (tab != AmTabDestination.LISTEN_NOW && tab != AmTabDestination.LIBRARY) {
+    if (!tab.isPrimaryTab) {
         return RootTabReselectOutcome.NO_OP
     }
     if (isScrollToTopInProgress) {
@@ -352,6 +351,24 @@ class AppShellNavigationState(
 
     fun exitSearchToPreviousTab() {
         selectTab(lastPrimaryTab) {}
+    }
+
+    /**
+     * Keeps [selectedTab] and [lastPrimaryTab] aligned with the currently configured [primaryTabs]
+     * so unpinning an active custom bottom-bar tab falls back cleanly to [AmTabDestination.LISTEN_NOW].
+     */
+    fun ensureValidSelectedTab(primaryTabs: List<AmTabDestination>) {
+        val fallback = primaryTabs.firstOrNull { it.isPrimaryTab } ?: AmTabDestination.LISTEN_NOW
+        if (lastPrimaryTab !in primaryTabs) {
+            lastPrimaryTab = fallback
+        }
+        if (selectedTab != AmTabDestination.SEARCH && selectedTab !in primaryTabs) {
+            selectedTab = fallback
+            isSearchActive = false
+            isDockMinimized = false
+            lastNavWasRootSwitch = true
+            resetBackStackToRoot()
+        }
     }
 
     fun commitDockSearch() {

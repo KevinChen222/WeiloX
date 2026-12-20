@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import coil3.SingletonImageLoader
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.OtherCacheRepository
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
@@ -243,6 +244,12 @@ class UiSettingsViewModel internal constructor(
     val predictiveBackEnabled: StateFlow<Boolean> = uiPrefs
         .mapBrowseState { it.predictiveBackEnabled }
 
+    val pinnedBottomBarTabs: StateFlow<ImmutableList<AmTabDestination>> = uiPrefs
+        .mapBrowseState { it.pinnedBottomBarTabs }
+
+    val bottomBarPrimaryTabs: StateFlow<ImmutableList<AmTabDestination>> = uiPrefs
+        .mapBrowseState { it.bottomBarPrimaryTabs }
+
     val recentSearches: StateFlow<ImmutableList<String>> = uiPrefs
         .mapBrowseState { it.recentSearches }
 
@@ -355,6 +362,24 @@ class UiSettingsViewModel internal constructor(
     fun setPredictiveBackEnabled(enabled: Boolean) {
         scope.launch {
             uiPreferencesRepository.setPredictiveBackEnabled(enabled)
+        }
+    }
+
+    fun togglePinnedBottomBarTab(tab: AmTabDestination) {
+        scope.launch {
+            uiPreferencesRepository.togglePinnedBottomBarTab(tab)
+        }
+    }
+
+    fun setPinnedBottomBarTabs(tabs: List<AmTabDestination>) {
+        scope.launch {
+            uiPreferencesRepository.setPinnedBottomBarTabs(tabs)
+        }
+    }
+
+    fun resetPinnedBottomBarTabs() {
+        scope.launch {
+            uiPreferencesRepository.resetPinnedBottomBarTabs()
         }
     }
 

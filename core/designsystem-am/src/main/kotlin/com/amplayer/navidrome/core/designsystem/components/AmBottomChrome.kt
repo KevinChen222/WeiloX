@@ -62,6 +62,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import kotlin.math.roundToInt
+import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.effect.mask.MochiSmoothGradient
 
@@ -172,6 +173,7 @@ fun AmFloatingGlassTabBar(
     selectedTab: AmTabDestination,
     onSelectTab: (AmTabDestination) -> Unit,
     modifier: Modifier = Modifier,
+    primaryTabs: ImmutableList<AmTabDestination> = AmTabDestination.DefaultPrimaryTabs,
     blurEnabled: Boolean = true,
     isMinimizedOnScroll: Boolean = false,
     isDragging: Boolean = false,
@@ -205,10 +207,11 @@ fun AmFloatingGlassTabBar(
     val colors = AmTheme.colors
     val scrollSignal = LocalAmDockBackdropScrollSignal.current
     val probeBounds = rememberDockBackdropProbeBounds()
-    val probeRegions = remember(selectedTab, isMinimizedOnScroll) {
+    val probeRegions = remember(selectedTab, isMinimizedOnScroll, primaryTabs) {
         resolveDockTextProbeRegions(
             selectedTab = selectedTab,
             isCompactInline = isMinimizedOnScroll,
+            primaryTabs = primaryTabs,
         )
     }
     val probeSurfaceVeil = remember(colors.isDark) {
@@ -281,6 +284,7 @@ fun AmFloatingGlassTabBar(
             blurEnabled = blurEnabled,
             glassTier = glassTier,
             backdrop = backdrop,
+            primaryTabs = primaryTabs,
             isMinimized = isMinimizedOnScroll,
             expandedMaxWidthPx = expandedMaxWidthPx,
             expandFraction = expandFraction,
@@ -360,6 +364,7 @@ fun AmSplitGlassBottomDock(
     selectedTab: AmTabDestination,
     onSelectTab: (AmTabDestination) -> Unit,
     modifier: Modifier = Modifier,
+    primaryTabs: ImmutableList<AmTabDestination> = AmTabDestination.DefaultPrimaryTabs,
     isMinimizedOnScroll: Boolean = false,
     onExpandFromMinimized: (() -> Unit)? = null,
     blurEnabled: Boolean = true,
@@ -555,6 +560,7 @@ fun AmSplitGlassBottomDock(
         isSearchDockMode,
         isSearchActive,
         isSearchImeOpen,
+        primaryTabs,
     ) {
         resolveDockTextProbeRegions(
             selectedTab = selectedTab,
@@ -562,6 +568,7 @@ fun AmSplitGlassBottomDock(
             isSearchMode = isSearchDockMode,
             isSearchActive = isSearchActive,
             isSearchImeOpen = isSearchImeOpen,
+            primaryTabs = primaryTabs,
         )
     }
     val probeSurfaceVeil = remember(colors.isDark) {
@@ -740,6 +747,7 @@ fun AmSplitGlassBottomDock(
                 blurEnabled = blurEnabled,
                 glassTier = glassTier,
                 backdrop = backdrop,
+                primaryTabs = primaryTabs,
                 isMinimized = targetCompactMode,
                 expandedMaxWidthPx = expandedLeftWidthPx,
                 expandFraction = if (isLeftCapsuleLayoutExpanded) 1f else 0f,
@@ -875,6 +883,7 @@ fun AmSplitGlassBottomDock(
                     blurEnabled = blurEnabled,
                     glassTier = glassTier,
                     backdrop = backdrop,
+                    primaryTabs = primaryTabs,
                     isMinimized = targetCompactMode,
                     expandedMaxWidthPx = expandedLeftWidthPx,
                     expandFraction = leftCapsuleExpandFraction,
