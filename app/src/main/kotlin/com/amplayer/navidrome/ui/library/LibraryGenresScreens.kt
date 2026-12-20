@@ -46,6 +46,7 @@ import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.libraryGenreAlbumsGridItems
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.rememberLibrarySubPageScrollStates
@@ -78,6 +79,7 @@ internal fun LibraryGenreAlbumsScreen(
         onScrollMinimizedChanged = onScrollMinimizedChanged,
         allowUpwardExpand = true,
     )
+    RequestDockBackdropResampleOnChange(selectedGenreName)
     val collapseState = rememberLargeTitleCollapseState(gridState)
 
     LaunchedEffect(selectedGenreName) {

@@ -61,7 +61,9 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.navigation.BindDockBackdropScrollState
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
@@ -248,6 +250,16 @@ private fun SearchActiveContent(
         Unit
     }
     val listBottomPadding = maxOf(imeBottomDp + 80.dp, bottomClearance + 16.dp)
+
+    BindDockBackdropScrollState(listState)
+    RequestDockBackdropResampleOnChange(
+        searchQuery.isBlank(),
+        scopeFilter,
+        pluginSearchState.activeType,
+        pluginSearchState.activeCustomTabId,
+        searchState.isLoading,
+        pluginSearchState.isLoadingInitial,
+    )
 
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }

@@ -113,4 +113,35 @@ class AmDynamicVolumeIconTest {
                 }
         }
     }
+
+    @Test
+    fun `low and high volume speakers share identical physical scale and clean bounds`() {
+        // Density-scaled equivalents of 14.dp x 18.dp (low) and 24.dp x 18.dp (high) at 3x density
+        val lowTransform = computeAmVolumeGlyphTransform(
+            canvasWidth = 42f,
+            canvasHeight = 54f,
+            viewportWidth = AM_VOLUME_LOW_VIEWPORT_WIDTH,
+        )
+        val highTransform = computeAmVolumeGlyphTransform(
+            canvasWidth = 72f,
+            canvasHeight = 54f,
+            viewportWidth = AM_VOLUME_HIGH_VIEWPORT_WIDTH,
+        )
+        assertEquals(lowTransform.scale, highTransform.scale, 1e-5f)
+        assertEquals(0f, lowTransform.offsetX, 1e-5f)
+        assertEquals(0f, lowTransform.offsetY, 1e-5f)
+        assertEquals(0f, highTransform.offsetX, 1e-5f)
+        assertEquals(0f, highTransform.offsetY, 1e-5f)
+
+        // Low speaker cone must be optically centered inside the 14-unit viewport
+        val lowSpeakerCenterX = AM_VOLUME_LOW_SPEAKER_ORIGIN_X + AM_VOLUME_SPEAKER_WIDTH * 0.5f
+        assertEquals(AM_VOLUME_LOW_VIEWPORT_WIDTH * 0.5f, lowSpeakerCenterX, 1e-4f)
+
+        // High speaker cone + 3 sound waves + half stroke must fit inside 24x18 without clipping
+        val outermostWaveRight = AM_VOLUME_WAVE_CENTER_X + AM_VOLUME_WAVE_RADII.last() + AM_VOLUME_WAVE_STROKE_WIDTH * 0.5f
+        assertTrue("outer wave must not clip right edge: $outermostWaveRight", outermostWaveRight < AM_VOLUME_HIGH_VIEWPORT_WIDTH)
+        assertTrue("speaker top must stay inside viewport", AM_VOLUME_SPEAKER_TOP_Y > 0f)
+        assertTrue("speaker bottom must stay inside viewport", AM_VOLUME_SPEAKER_BOTTOM_Y < AM_VOLUME_VIEWPORT_HEIGHT)
+        assertTrue("wave alpha floor keeps high icon unmistakably distinct", AM_VOLUME_WAVE_ALPHA_FLOOR >= 0.30f)
+    }
 }

@@ -89,6 +89,7 @@ import com.amplayer.navidrome.ui.shell.SearchTabHost
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
+import kotlin.math.abs
 import dagger.hilt.components.SingletonComponent
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CancellationException
@@ -158,7 +159,7 @@ internal fun AppShellBrowseHost(
         }
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available != Offset.Zero) {
+                if (isVerticalNestedScroll(consumed = Offset.Zero, available = available)) {
                     markScrollingActive()
                 }
                 return Offset.Zero
@@ -169,7 +170,7 @@ internal fun AppShellBrowseHost(
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
-                if (consumed != Offset.Zero || available != Offset.Zero) {
+                if (isVerticalNestedScroll(consumed = consumed, available = available)) {
                     markScrollingActive()
                 }
                 return Offset.Zero
@@ -1090,6 +1091,15 @@ internal fun navigateToArtistPreservingZoom(
         route = BrowseRoute.ArtistDetail(serverId, ref.id, ref.name),
         onSyncRoute = onSyncRoute,
     )
+}
+
+internal fun isVerticalNestedScroll(
+    consumed: Offset,
+    available: Offset,
+): Boolean {
+    val totalX = abs(consumed.x) + abs(available.x)
+    val totalY = abs(consumed.y) + abs(available.y)
+    return totalY > 0.5f && totalY >= totalX
 }
 
 internal fun syncBrowseViewModelToRoute(

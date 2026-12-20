@@ -431,7 +431,7 @@ object AmIcons {
         }.build()
     }
 
-    /** Generic horizontal ellipsis retained for non-Composable callers; prefer `WeiloMochiIcons.ellipsisHorizontal()` in Compose UI. */
+    /** Unified solid three-dot horizontal overflow icon used across all more-menu triggers. */
     val MoreHorizontal: ImageVector by lazy {
         iconBuilder("AmMoreHorizontal").apply {
             path(fill = SolidColor(Color.Black)) {
@@ -656,12 +656,12 @@ object AmIcons {
         }.build()
     }
 
-    /** Apple SF Symbols `square.and.arrow.up` share icon (`2.6f` stroke, `2.8` tray radius). Prefer `WeiloMochiIcons.share(selected = false)` in Compose UI. */
+    /** Bold Apple SF Symbols `square.and.arrow.up` share icon (`2.7f` stroke, `2.8` tray radius) matching sibling chrome controls. */
     val Share: ImageVector by lazy {
         iconBuilder("AmShare").apply {
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.6f,
+                strokeLineWidth = 2.7f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             ) {
@@ -699,12 +699,12 @@ object AmIcons {
         }.build()
     }
 
-    /** Filled SF `square.and.arrow.up.fill` quick-action icon. Prefer `WeiloMochiIcons.share(selected = true)` in Compose UI. */
+    /** Bold filled SF `square.and.arrow.up.fill` quick-action icon (`2.65f` arrow stroke). */
     val ShareSquareFilled: ImageVector by lazy {
         iconBuilder("AmShareSquareFilled").apply {
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.3f,
+                strokeLineWidth = 2.65f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             ) {

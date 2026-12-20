@@ -51,6 +51,7 @@ import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.local.localFolderBrowserItems
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.showSongMenu
 import kotlinx.collections.immutable.ImmutableList
@@ -93,6 +94,7 @@ internal fun LibraryMusicFoldersScreen(
         onScrollMinimizedChanged = onScrollMinimizedChanged,
         allowUpwardExpand = true,
     )
+    RequestDockBackdropResampleOnChange(localFolderLocation, localDirectorySortMode)
     val collapseState = rememberLargeTitleCollapseState(listState)
 
     val mergedLocalFolders = remember(isLocalFolder, activeServer?.primaryUrl, localFolders) {

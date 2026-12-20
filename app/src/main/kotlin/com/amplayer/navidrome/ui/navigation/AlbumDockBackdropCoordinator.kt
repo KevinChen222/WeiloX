@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.model.ServerId
 
 /**
  * Command sink bridging [AlbumDockBackdropCoordinator] to `AmDockBackdropScrollSignal` in
@@ -36,6 +37,8 @@ internal data class AlbumDockBackdropSnapshot(
     val isZoomHandingOffToNavPush: Boolean,
     val extractedAlbumColor: Color?,
     val isNavArtistRoute: Boolean = false,
+    val activeServerId: ServerId? = null,
+    val isSearchActive: Boolean = false,
 )
 
 /**
@@ -73,6 +76,13 @@ internal class AlbumDockBackdropCoordinator {
             restoredForCurrentClose = false
             prevSnapshot = current
             return
+        }
+
+        if (current.activeServerId != prev.activeServerId && hasActiveParentSnapshot) {
+            sink.clearParentBackdropSnapshot()
+            hasActiveParentSnapshot = false
+            lastPreviewedColor = null
+            restoredForCurrentClose = false
         }
 
         val prevWasZoomAlbum = prev.isSignedIn && prev.isZoomActive && !prev.isZoomHandingOffToNavPush
@@ -222,6 +232,8 @@ internal class AlbumDockBackdropCoordinator {
                 current.isModalOpen != prev.isModalOpen ||
                 current.isZoomActive != prev.isZoomActive ||
                 (current.isZoomActive && current.zoomSessionId != prev.zoomSessionId) ||
+                current.activeServerId != prev.activeServerId ||
+                current.isSearchActive != prev.isSearchActive ||
                 reversedMidClose
 
         if (discreteRouteChanged && !current.isModalOpen) {

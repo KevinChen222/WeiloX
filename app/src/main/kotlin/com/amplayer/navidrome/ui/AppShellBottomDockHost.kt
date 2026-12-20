@@ -35,6 +35,7 @@ import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmDockSearchConfig
 import com.amplayer.navidrome.core.designsystem.components.AmSplitGlassBottomDock
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
+import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.computeDockSearchImeLiftPx
 import com.amplayer.navidrome.core.designsystem.components.resolveEffectiveDockNavigationBarBottom
 import com.amplayer.navidrome.core.designsystem.components.resolveEffectiveDockNavigationBarBottomPx
@@ -226,10 +227,12 @@ internal fun BoxScope.AppShellBottomDockHost(
 
     // Clear TextField focus cleanly when the user dismisses IME externally (Back / keyboard chevron),
     // or when opening a modal / expanding Now Playing so the cursor does not linger in State D.
+    val dockBackdropScrollSignal = LocalAmDockBackdropScrollSignal.current
     var wasSearchImeOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(isSearchImeOpen) {
+    LaunchedEffect(isSearchImeOpen, dockBackdropScrollSignal) {
         if (wasSearchImeOpen && !isSearchImeOpen) {
             focusManager.clearFocus(force = false)
+            dockBackdropScrollSignal?.requestSettledSample()
         }
         wasSearchImeOpen = isSearchImeOpen
     }

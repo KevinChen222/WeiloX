@@ -735,9 +735,9 @@ internal fun NowPlayingVolumeRow(
             volumeProvider = { volumeLevel },
             tint = vibrantColors.volumeLow,
             contentDescription = stringResource(R.string.player_a11y_volume_down),
-            modifier = Modifier.size(width = 13.dp, height = 15.dp),
+            modifier = Modifier.size(width = 14.dp, height = 18.dp),
         )
-        Spacer(modifier = Modifier.width(13.dp))
+        Spacer(modifier = Modifier.width(12.dp))
         AmElasticSlider(
             value = { volumeLevel },
             onValueChange = onVolumeChange,
@@ -753,7 +753,7 @@ internal fun NowPlayingVolumeRow(
             volumeProvider = { volumeLevel },
             tint = vibrantColors.volumeHigh,
             contentDescription = stringResource(R.string.player_a11y_volume_up),
-            modifier = Modifier.size(width = 21.dp, height = 15.dp),
+            modifier = Modifier.size(width = 24.dp, height = 18.dp),
         )
     }
 }

@@ -89,6 +89,7 @@ import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginCustomLibrarySectionState
@@ -302,6 +303,7 @@ internal fun LibraryStarredScreen(
         onScrollMinimizedChanged = onScrollMinimizedChanged,
         allowUpwardExpand = true,
     )
+    RequestDockBackdropResampleOnChange(currentTabKey)
     val collapseState = rememberLargeTitleCollapseState(gridState)
 
     val pageTitle = stringResource(R.string.favorites_title)

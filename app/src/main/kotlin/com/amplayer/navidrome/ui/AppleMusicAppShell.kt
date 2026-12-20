@@ -230,6 +230,7 @@ fun AppleMusicAppShell(
 
     AppShellDockBackdropSignalEffect(
         isSignedIn = isSignedIn,
+        activeServerId = activeServerId,
         navState = navState,
         albumZoomController = albumZoomController,
         albumBackdropPolarityRegistry = albumBackdropPolarityRegistry,
@@ -602,6 +603,7 @@ fun AppleMusicAppShell(
 @Composable
 private fun AppShellDockBackdropSignalEffect(
     isSignedIn: Boolean,
+    activeServerId: ServerId?,
     navState: com.amplayer.navidrome.ui.navigation.AppShellNavigationState,
     albumZoomController: AlbumZoomController,
     albumBackdropPolarityRegistry: AlbumBackdropPolarityRegistry,
@@ -645,6 +647,8 @@ private fun AppShellDockBackdropSignalEffect(
             isArtist = preferArtistBackdrop,
         ),
         isNavArtistRoute = isNavArtistRoute,
+        activeServerId = activeServerId,
+        isSearchActive = navState.isSearchActive,
     )
 
     LaunchedEffect(snapshot, sink) {

@@ -1,9 +1,12 @@
 package com.amplayer.navidrome.ui.navigation
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.AlbumBackdropPolarityRegistry
+import com.amplayer.navidrome.ui.isVerticalNestedScroll
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -59,6 +62,8 @@ class AlbumDockBackdropCoordinatorTest {
         isZoomHandingOffToNavPush: Boolean = false,
         extractedAlbumColor: Color? = null,
         isNavArtistRoute: Boolean = false,
+        activeServerId: ServerId? = ServerId("srv-1"),
+        isSearchActive: Boolean = false,
     ) = AlbumDockBackdropSnapshot(
         isSignedIn = isSignedIn,
         isModalOpen = isModalOpen,
@@ -72,6 +77,8 @@ class AlbumDockBackdropCoordinatorTest {
         isZoomHandingOffToNavPush = isZoomHandingOffToNavPush,
         extractedAlbumColor = extractedAlbumColor,
         isNavArtistRoute = isNavArtistRoute,
+        activeServerId = activeServerId,
+        isSearchActive = isSearchActive,
     )
 
     @Test
@@ -951,5 +958,63 @@ class AlbumDockBackdropCoordinatorTest {
         assertNull(registry.currentExtractedBackgroundColorFor(isArtist = false))
         assertEquals(false, registry.currentIsLightFor(isArtist = true))
         assertEquals(olive, registry.currentExtractedBackgroundColorFor(isArtist = true))
+    }
+
+    @Test
+    fun `server switch and search active toggle request settled dock backdrop samples`() {
+        val coordinator = AlbumDockBackdropCoordinator()
+        val sink = RecordingSink()
+
+        coordinator.onStateChanged(
+            homeSnapshot(
+                selectedTab = AmTabDestination.SEARCH,
+                activeServerId = ServerId("srv-a"),
+                isSearchActive = false,
+            ),
+            sink,
+        )
+        sink.drain()
+
+        // Entering Search Active mode on the same TabRoot must request a confirming sample
+        coordinator.onStateChanged(
+            homeSnapshot(
+                selectedTab = AmTabDestination.SEARCH,
+                activeServerId = ServerId("srv-a"),
+                isSearchActive = true,
+            ),
+            sink,
+        )
+        assertEquals(listOf(Event.RequestSettledSample), sink.drain())
+
+        // Exiting Search Active back to Search Browse must also re-sample
+        coordinator.onStateChanged(
+            homeSnapshot(
+                selectedTab = AmTabDestination.SEARCH,
+                activeServerId = ServerId("srv-a"),
+                isSearchActive = false,
+            ),
+            sink,
+        )
+        assertEquals(listOf(Event.RequestSettledSample), sink.drain())
+
+        // Switching active server (e.g. Navidrome -> Local Folder / Plugin) must re-sample
+        coordinator.onStateChanged(
+            homeSnapshot(
+                selectedTab = AmTabDestination.SEARCH,
+                activeServerId = ServerId("srv-b"),
+                isSearchActive = false,
+            ),
+            sink,
+        )
+        assertEquals(listOf(Event.RequestSettledSample), sink.drain())
+    }
+
+    @Test
+    fun `isVerticalNestedScroll gates out horizontal carousels and sub-pixel jitter`() {
+        assertTrue(isVerticalNestedScroll(consumed = Offset.Zero, available = Offset(0f, -16f)))
+        assertTrue(isVerticalNestedScroll(consumed = Offset(2f, 12f), available = Offset.Zero))
+        assertFalse(isVerticalNestedScroll(consumed = Offset.Zero, available = Offset(24f, 0f)))
+        assertFalse(isVerticalNestedScroll(consumed = Offset(18f, 4f), available = Offset.Zero))
+        assertFalse(isVerticalNestedScroll(consumed = Offset.Zero, available = Offset(0f, 0.25f)))
     }
 }

@@ -1061,4 +1061,30 @@ class AppleMusicContextMenusTest {
         )
         assertTrue(detailActions.any { it.id == PLAYLIST_MENU_ACTION_SHARE && it.groupId == 1 })
     }
+
+    @Test
+    fun `buildSongMoreMenuSpec supports custom saveOfflineLabel for Now Playing while keeping download action`() {
+        val song = sampleSong()
+        val nowPlayingSpec = buildSongMoreMenuSpec(
+            song = song,
+            isDownloaded = false,
+            saveOfflineLabel = "缓存",
+        )
+        val offlineAction = nowPlayingSpec.quickActions.single { it.id == "add_to_library" }
+        assertEquals("缓存", offlineAction.label)
+        assertFalse(offlineAction.isActive)
+
+        val downloadedSpec = buildSongMoreMenuSpec(
+            song = song,
+            isDownloaded = true,
+            saveOfflineLabel = "缓存",
+        )
+        assertEquals("Saved", downloadedSpec.quickActions.single { it.id == "add_to_library" }.label)
+
+        val defaultSpec = buildSongMoreMenuSpec(
+            song = song,
+            isDownloaded = false,
+        )
+        assertEquals("Save Offline", defaultSpec.quickActions.single { it.id == "add_to_library" }.label)
+    }
 }

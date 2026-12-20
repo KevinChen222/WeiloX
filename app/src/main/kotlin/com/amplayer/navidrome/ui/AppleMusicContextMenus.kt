@@ -161,6 +161,7 @@ internal fun buildSongMoreMenuSpec(
     accentColor: Color? = null,
     albumSubtitleFallback: String? = null,
     mediaInfoLabel: String? = null,
+    saveOfflineLabel: String? = null,
     showLyricsControls: Boolean = false,
     lyricsControlsSubtitle: String? = null,
     includeAddToLibrary: Boolean = true,
@@ -179,7 +180,8 @@ internal fun buildSongMoreMenuSpec(
                     label = if (isDownloaded) {
                         ctx.menuStr(R.string.bm_saved_offline, "Saved")
                     } else {
-                        ctx.menuStr(R.string.bm_save_offline, "Save Offline")
+                        saveOfflineLabel?.takeIf { it.isNotBlank() }
+                            ?: ctx.menuStr(R.string.bm_save_offline, "Save Offline")
                     },
                     icon = AmIcons.AddCircleFilled,
                     isActive = isDownloaded,
@@ -433,6 +435,7 @@ internal fun AmContextMenuState.showSongMenu(
     onOpenSleepTimer: (() -> Unit)? = null,
     onShareLyrics: (() -> Unit)? = null,
     mediaInfoLabel: String? = null,
+    saveOfflineLabel: String? = null,
     showLyricsControls: Boolean = false,
     lyricsControlsSubtitle: String? = null,
     onOpenLyricsControls: (() -> Unit)? = null,
@@ -448,6 +451,7 @@ internal fun AmContextMenuState.showSongMenu(
         accentColor = accentColor,
         albumSubtitleFallback = albumSubtitleFallback,
         mediaInfoLabel = mediaInfoLabel,
+        saveOfflineLabel = saveOfflineLabel,
         showLyricsControls = showLyricsControls,
         lyricsControlsSubtitle = lyricsControlsSubtitle,
         includeAddToLibrary = onDownload != null,

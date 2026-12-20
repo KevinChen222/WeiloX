@@ -11,11 +11,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -49,6 +52,9 @@ import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
+import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
@@ -722,6 +728,10 @@ internal fun AlbumDetailTopBar(
     ambientPalette: ArtworkPalette,
     cornerGlassSpec: DetailCornerGlassSpec,
     animatedTopBarIconInk: Color,
+    topScrimBaseColor: Color,
+    topScrimAlphaProvider: () -> Float,
+    enableTopProgressiveBlur: Boolean,
+    canSampleTopProgressiveBlur: () -> Boolean,
     pinnedTitleAlphaState: State<Float>,
     topChromeAlphaProvider: (() -> Float)?,
     activeGlassBackdrop: LiquidBackdrop,
@@ -742,10 +752,25 @@ internal fun AlbumDetailTopBar(
     val colors = AmTheme.colors
     val context = LocalContext.current
     val view = LocalView.current
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
-    DetailCornerTopBar(
-        topChromeAlphaProvider = topChromeAlphaProvider,
-    ) {
+    Box(modifier = Modifier.fillMaxWidth()) {
+        AmTopProgressiveScrim(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 18.dp),
+            baseColor = topScrimBaseColor,
+            alphaProvider = topScrimAlphaProvider,
+            backdrop = activeGlassBackdrop,
+            enableProgressiveBlur = enableTopProgressiveBlur,
+            canSampleBackdrop = canSampleTopProgressiveBlur,
+        )
+
+        DetailCornerTopBar(
+            topChromeAlphaProvider = topChromeAlphaProvider,
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
         DetailCornerBackButton(
             onClick = onBack,
             spec = cornerGlassSpec,
@@ -869,14 +894,15 @@ internal fun AlbumDetailTopBar(
                 modifier = Modifier.align(Alignment.CenterEnd),
             ) {
                 Image(
-                    painter = rememberVectorPainter(WeiloMochiIcons.share(selected = false)),
+                    painter = rememberVectorPainter(AmIcons.Share),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(animatedTopBarIconInk),
                     modifier = Modifier
-                        .offset(x = (-1).dp)
-                        .size(24.dp),
+                        .offset(x = (-1).dp, y = (-0.5).dp)
+                        .size(22.dp),
                 )
             }
         }
+    }
     }
 }

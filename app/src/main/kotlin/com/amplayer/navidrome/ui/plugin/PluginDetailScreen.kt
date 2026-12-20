@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.plugin
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -37,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
@@ -562,10 +566,11 @@ internal fun PluginDetailScreen(
                                     .background(colors.brandContainer, tileShape),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                WeiloMochiIcon(
-                                    spec = WeiloMochiIcons.Share,
-                                    tint = colors.brandPrimary,
-                                    size = 16.dp,
+                                Image(
+                                    painter = rememberVectorPainter(AmIcons.Share),
+                                    contentDescription = null,
+                                    colorFilter = ColorFilter.tint(colors.brandPrimary),
+                                    modifier = Modifier.size(16.dp),
                                 )
                             }
                         },

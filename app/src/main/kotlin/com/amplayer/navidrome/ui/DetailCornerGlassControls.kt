@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
@@ -116,7 +117,7 @@ internal object DetailCornerChromeMetrics {
 
     val BackIconSize: Dp = 23.dp
     val BackIconOffsetX: Dp = (-1).dp
-    val MoreIconSize: Dp = 24.dp
+    val MoreIconSize: Dp = 22.dp
     val MoreIconOffsetX: Dp = 1.dp
 
     val BlurRadius: Dp = LiquidOpticsPresets.Default.buttonDefault.blurRadius
@@ -775,7 +776,7 @@ internal fun DetailCornerMoreButton(
         modifier = modifier.size(DetailCornerChromeMetrics.ControlHeight),
     ) {
         Image(
-            painter = rememberVectorPainter(WeiloMochiIcons.ellipsisHorizontal()),
+            painter = rememberVectorPainter(AmIcons.MoreHorizontal),
             contentDescription = null,
             colorFilter = ColorFilter.tint(iconTint),
             modifier = Modifier.size(DetailCornerChromeMetrics.MoreIconSize),
@@ -1521,7 +1522,7 @@ internal fun DetailCornerActionCapsule(
             contentAlignment = Alignment.Center,
         ) {
             Image(
-                painter = rememberVectorPainter(WeiloMochiIcons.ellipsisHorizontal()),
+                painter = rememberVectorPainter(AmIcons.MoreHorizontal),
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(moreIconTint),
                 modifier = Modifier

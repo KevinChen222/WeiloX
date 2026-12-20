@@ -29,6 +29,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
+import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
@@ -169,11 +170,13 @@ internal fun LibrarySubPageScaffold(
             }
 
             if (showAzBar && onSelectAzLetter != null) {
+                val dockBackdropScrollSignal = LocalAmDockBackdropScrollSignal.current
                 MochiIndexBar(
                     labels = LibraryAzLabels,
                     onSelect = { index ->
                         val letter = LibraryAzLetters.getOrNull(index) ?: return@MochiIndexBar
                         onSelectAzLetter(letter)
+                        dockBackdropScrollSignal?.requestSettledSample()
                     },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)

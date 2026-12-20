@@ -177,4 +177,14 @@ class AlbumDetailTrackListStateTest {
         )
         assertFalse(preservedFromExisting.backgroundCatalogSyncEnabled)
     }
+
+    @Test
+    fun albumTopScrimAlphaStaysZeroAtRestAndRampsSmoothlyOnScroll() {
+        assertEquals(0f, computeAlbumTopScrimAlpha(0, 0, rampPx = 54f), 1e-5f)
+        assertEquals(0f, computeAlbumTopScrimAlpha(0, -10, rampPx = 54f), 1e-5f)
+        assertEquals(0.5f, computeAlbumTopScrimAlpha(0, 27, rampPx = 54f), 1e-5f)
+        assertEquals(1f, computeAlbumTopScrimAlpha(0, 54, rampPx = 54f), 1e-5f)
+        assertEquals(1f, computeAlbumTopScrimAlpha(0, 120, rampPx = 54f), 1e-5f)
+        assertEquals(1f, computeAlbumTopScrimAlpha(1, 0, rampPx = 54f), 1e-5f)
+    }
 }

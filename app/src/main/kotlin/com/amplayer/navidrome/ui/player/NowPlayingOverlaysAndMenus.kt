@@ -252,6 +252,7 @@ internal fun rememberNowPlayingMenuHandlers(
                 },
                 onShowMediaInfo = navigationActions.onShowMediaInfo,
                 mediaInfoLabel = context.getString(R.string.player_media_info_label),
+                saveOfflineLabel = context.getString(R.string.player_menu_cache_offline),
                 showLyricsControls = isLyricsMode,
                 lyricsControlsSubtitle = if (isLyricsMode) {
                     formatLyricsControlsSubtitle(lyricsState)

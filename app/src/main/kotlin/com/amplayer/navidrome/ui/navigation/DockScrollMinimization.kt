@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -346,24 +347,12 @@ internal class VisibleItemDeltaAnchor {
 }
 
 /**
- * Binds a [LazyListState] to the bottom dock/MiniPlayer scroll-minimization callback.
+ * Connects a vertical [LazyListState] to [LocalAmDockBackdropScrollSignal] so behind-dock GPU
+ * luminance sampling pauses during active scroll and runs one debounced settle sample on stop.
  */
 @Composable
-fun BindDockScrollMinimization(
-    listState: LazyListState,
-    onScrollMinimizedChanged: (Boolean) -> Unit,
-    allowUpwardExpand: Boolean = true,
-    suppressMinimizationProvider: () -> Boolean = { false },
-) {
-    val latestCallback by rememberUpdatedState(onScrollMinimizedChanged)
-    val latestSuppressMinimization by rememberUpdatedState(suppressMinimizationProvider)
+fun BindDockBackdropScrollState(listState: LazyListState) {
     val scrollSignal = LocalAmDockBackdropScrollSignal.current
-    val density = LocalDensity.current
-    val minimizeDistancePx = with(density) { 32.dp.toPx() }
-    val expandDistancePx = with(density) { 320.dp.toPx() }
-    val expandVelocityPxPerSec = with(density) { 1850.dp.toPx() }
-    val expandVelocityMinDistancePx = with(density) { 56.dp.toPx() }
-
     DisposableEffect(scrollSignal, listState) {
         onDispose { scrollSignal?.clearSource(listState) }
     }
@@ -378,6 +367,68 @@ fun BindDockScrollMinimization(
             scrollSignal.clearSource(listState)
         }
     }
+}
+
+/**
+ * Connects a vertical [LazyGridState] to [LocalAmDockBackdropScrollSignal] so behind-dock GPU
+ * luminance sampling pauses during active scroll and runs one debounced settle sample on stop.
+ */
+@Composable
+fun BindDockBackdropScrollState(gridState: LazyGridState) {
+    val scrollSignal = LocalAmDockBackdropScrollSignal.current
+    DisposableEffect(scrollSignal, gridState) {
+        onDispose { scrollSignal?.clearSource(gridState) }
+    }
+    LaunchedEffect(scrollSignal, gridState) {
+        if (scrollSignal == null) return@LaunchedEffect
+        try {
+            snapshotFlow { gridState.isScrollInProgress }
+                .collect { scrolling ->
+                    scrollSignal.setSourceScrolling(gridState, scrolling)
+                }
+        } finally {
+            scrollSignal.clearSource(gridState)
+        }
+    }
+}
+
+/**
+ * Requests a single confirming settled behind-dock luminance sample whenever in-page content keys
+ * (such as sort order, filter tab, folder location, or search query mode) change without a route
+ * stack entry change. Skips the initial composition so route entry sampling is never duplicated.
+ */
+@Composable
+fun RequestDockBackdropResampleOnChange(vararg keys: Any?) {
+    val scrollSignal = LocalAmDockBackdropScrollSignal.current
+    val initialized = remember { BooleanArray(1) }
+    LaunchedEffect(scrollSignal, *keys) {
+        if (!initialized[0]) {
+            initialized[0] = true
+            return@LaunchedEffect
+        }
+        scrollSignal?.requestSettledSample()
+    }
+}
+
+/**
+ * Binds a [LazyListState] to the bottom dock/MiniPlayer scroll-minimization callback.
+ */
+@Composable
+fun BindDockScrollMinimization(
+    listState: LazyListState,
+    onScrollMinimizedChanged: (Boolean) -> Unit,
+    allowUpwardExpand: Boolean = true,
+    suppressMinimizationProvider: () -> Boolean = { false },
+) {
+    val latestCallback by rememberUpdatedState(onScrollMinimizedChanged)
+    val latestSuppressMinimization by rememberUpdatedState(suppressMinimizationProvider)
+    val density = LocalDensity.current
+    val minimizeDistancePx = with(density) { 32.dp.toPx() }
+    val expandDistancePx = with(density) { 320.dp.toPx() }
+    val expandVelocityPxPerSec = with(density) { 1850.dp.toPx() }
+    val expandVelocityMinDistancePx = with(density) { 56.dp.toPx() }
+
+    BindDockBackdropScrollState(listState)
 
     LaunchedEffect(
         listState,
@@ -442,27 +493,13 @@ fun BindDockScrollMinimization(
 ) {
     val latestCallback by rememberUpdatedState(onScrollMinimizedChanged)
     val latestSuppressMinimization by rememberUpdatedState(suppressMinimizationProvider)
-    val scrollSignal = LocalAmDockBackdropScrollSignal.current
     val density = LocalDensity.current
     val minimizeDistancePx = with(density) { 32.dp.toPx() }
     val expandDistancePx = with(density) { 320.dp.toPx() }
     val expandVelocityPxPerSec = with(density) { 1850.dp.toPx() }
     val expandVelocityMinDistancePx = with(density) { 56.dp.toPx() }
 
-    DisposableEffect(scrollSignal, gridState) {
-        onDispose { scrollSignal?.clearSource(gridState) }
-    }
-    LaunchedEffect(scrollSignal, gridState) {
-        if (scrollSignal == null) return@LaunchedEffect
-        try {
-            snapshotFlow { gridState.isScrollInProgress }
-                .collect { scrolling ->
-                    scrollSignal.setSourceScrolling(gridState, scrolling)
-                }
-        } finally {
-            scrollSignal.clearSource(gridState)
-        }
-    }
+    BindDockBackdropScrollState(gridState)
 
     LaunchedEffect(
         gridState,

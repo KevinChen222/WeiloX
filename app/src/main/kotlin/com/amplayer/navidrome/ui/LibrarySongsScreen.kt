@@ -71,6 +71,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
+import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
@@ -96,6 +97,7 @@ import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.player.formatPlayerTime
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -246,12 +248,14 @@ fun LibrarySongsScreen(
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
+    val dockBackdropScrollSignal = LocalAmDockBackdropScrollSignal.current
 
     BindDockScrollMinimization(
         listState = listState,
         onScrollMinimizedChanged = onScrollMinimizedChanged,
         allowUpwardExpand = true,
     )
+    RequestDockBackdropResampleOnChange(selectedSortOrder)
 
     val collapseState = rememberLargeTitleCollapseState(listState)
     val topBarBackdrop = rememberLiquidBackdrop()
@@ -308,6 +312,7 @@ fun LibrarySongsScreen(
             ) ?: return
             pendingJumpJob = scope.launch {
                 listState.scrollToItem(targetListIndex)
+                dockBackdropScrollSignal?.requestSettledSample()
             }
             return
         }
@@ -322,6 +327,7 @@ fun LibrarySongsScreen(
                 )
             } ?: return@launch
             listState.scrollToItem(targetListIndex)
+            dockBackdropScrollSignal?.requestSettledSample()
         }
     }
 

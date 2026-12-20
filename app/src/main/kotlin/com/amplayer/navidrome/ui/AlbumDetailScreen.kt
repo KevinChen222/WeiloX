@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -46,6 +47,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmImmersiveColorBackdrop
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -176,6 +178,7 @@ fun AlbumDetailScreen(
     val glassTier = LocalLiquidGlassTier.current
     val isNavTransitioning = LocalIsNavTransitioning.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
+    val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val bottomClearance = LocalAmBottomChromePadding.current
     val dockBackdropSignal = LocalAmDockBackdropScrollSignal.current
     val contextMenu = LocalAmContextMenuState.current
@@ -418,6 +421,23 @@ fun AlbumDetailScreen(
         animationSpec = spring(dampingRatio = 1f, stiffness = 580f),
         label = "album_pinned_title_alpha",
     )
+    val animatedTopScrimBaseColor by animateColorAsState(
+        targetValue = albumBackdrop.backgroundColor,
+        animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
+        label = "album_top_scrim_backdrop_color",
+    )
+    val topScrimRampPx = with(density) { 18.dp.toPx() }
+    val topScrimAlphaProvider: () -> Float = remember(listState, topScrimRampPx, topChromeAlphaProvider) {
+        {
+            val scrollAlpha = computeAlbumTopScrimAlpha(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                rampPx = topScrimRampPx,
+            )
+            val chromeAlpha = topChromeAlphaProvider?.invoke()?.coerceIn(0f, 1f) ?: 1f
+            (scrollAlpha * chromeAlpha).coerceIn(0f, 1f)
+        }
+    }
 
     val albumOverscroll = rememberMochiOverscrollEffect()
     val isZoomPullActive = zoomController != null &&
@@ -686,7 +706,7 @@ fun AlbumDetailScreen(
                 }
             }
 
-            // Layer C: Floating Liquid Glass top controls (44dp `<` circle + 104x44dp `[Share | ...]` pill)
+            // Layer C: Progressive gradient blur + floating Liquid Glass top controls (44dp `<` circle + 104x44dp `[Share | ...]` pill)
             AlbumDetailTopBar(
                 album = album,
                 songs = songs,
@@ -695,6 +715,10 @@ fun AlbumDetailScreen(
                 ambientPalette = ambient.palette,
                 cornerGlassSpec = cornerGlassSpec,
                 animatedTopBarIconInk = animatedTopBarIconInk,
+                topScrimBaseColor = animatedTopScrimBaseColor,
+                topScrimAlphaProvider = topScrimAlphaProvider,
+                enableTopProgressiveBlur = browseBackdropAllowed(),
+                canSampleTopProgressiveBlur = { !isZoomTransitioning && !isNavTransitioning },
                 pinnedTitleAlphaState = pinnedTitleAlphaState,
                 topChromeAlphaProvider = topChromeAlphaProvider,
                 activeGlassBackdrop = activeGlassBackdrop,
@@ -830,5 +854,21 @@ internal suspend fun loadAlbumHeroArtwork(
     load: suspend (CoverArtTier) -> CoilImage?,
 ): CoilImage? = load(CoverArtTier.ORIGINAL)
     ?: if (hasPreviewOrZoomRequest()) null else load(CoverArtTier.DETAIL_640)
+
+/**
+ * Smoothly ramps [AlbumDetailTopBar]'s progressive blur scrim from `0f` at rest (`index == 0, offset == 0`,
+ * zero idle/zoom shader work) to `1f` across the first [rampPx] of vertical scroll before artwork reaches
+ * the top bar band.
+ */
+internal fun computeAlbumTopScrimAlpha(
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+    rampPx: Float,
+): Float {
+    if (firstVisibleItemIndex > 0) return 1f
+    if (firstVisibleItemScrollOffset <= 0) return 0f
+    val safeRamp = if (rampPx.isFinite() && rampPx > 1f) rampPx else 1f
+    return (firstVisibleItemScrollOffset.toFloat() / safeRamp).coerceIn(0f, 1f)
+}
 
 private const val ALBUM_LOAD_MORE_PREFETCH_THRESHOLD: Int = 15

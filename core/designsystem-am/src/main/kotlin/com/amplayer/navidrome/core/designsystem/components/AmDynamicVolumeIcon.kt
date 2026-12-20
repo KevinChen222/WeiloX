@@ -41,27 +41,65 @@ internal const val AM_VOLUME_MID_WAVE_END: Float = 0.60f
 internal const val AM_VOLUME_HIGH_WAVE_START: Float = 0.60f
 internal const val AM_VOLUME_HIGH_WAVE_END: Float = 0.92f
 
-/** Minimum wave opacity floor so the speaker stays legible even at near-silent volume. */
-internal const val AM_VOLUME_WAVE_ALPHA_FLOOR: Float = 0.26f
+/** Minimum wave opacity floor so the high-volume speaker stays unmistakably distinct at all volumes. */
+internal const val AM_VOLUME_WAVE_ALPHA_FLOOR: Float = 0.34f
 
 /** Subtle radial breathing range applied to each concentric wave arc. */
-internal const val AM_VOLUME_WAVE_SCALE_MIN: Float = 0.90f
+internal const val AM_VOLUME_WAVE_SCALE_MIN: Float = 0.92f
 internal const val AM_VOLUME_WAVE_SCALE_MAX: Float = 1.0f
 
-private const val VOLUME_VIEWPORT: Float = 24f
-private const val LOW_SPEAKER_ORIGIN_X: Float = 5.6f
-private const val HIGH_SPEAKER_ORIGIN_X: Float = 2.0f
-private const val MUTE_STRIKE_WIDTH: Float = 2.6f
-private const val MUTE_STRIKE_HALF_LENGTH: Float = 6.9f
-private const val MUTE_STRIKE_ANGLE_DEG: Float = 130f
-private const val MUTE_STRIKE_CENTER_X: Float = 11.6f
-private const val MUTE_STRIKE_CENTER_Y: Float = 12f
-private const val WAVE_CENTER_X: Float = 12.4f
-private const val WAVE_CENTER_Y: Float = 12f
-private const val WAVE_STROKE_WIDTH: Float = 2.5f
-private const val WAVE_SWEEP_DEG: Float = 94f
-private val WAVE_RADII: FloatArray = floatArrayOf(3.1f, 5.6f, 8.1f)
-private val WAVE_STROKE: Stroke = Stroke(width = WAVE_STROKE_WIDTH, cap = StrokeCap.Round)
+/** Tight-cropped viewports sharing an identical 18-unit height so low and high speakers match 1:1. */
+internal const val AM_VOLUME_VIEWPORT_HEIGHT: Float = 18f
+internal const val AM_VOLUME_LOW_VIEWPORT_WIDTH: Float = 14f
+internal const val AM_VOLUME_HIGH_VIEWPORT_WIDTH: Float = 24f
+
+internal const val AM_VOLUME_LOW_SPEAKER_ORIGIN_X: Float = 1.9f
+internal const val AM_VOLUME_HIGH_SPEAKER_ORIGIN_X: Float = 0.8f
+internal const val AM_VOLUME_SPEAKER_WIDTH: Float = 10.2f
+internal const val AM_VOLUME_SPEAKER_TOP_Y: Float = 2.7f
+internal const val AM_VOLUME_SPEAKER_BOTTOM_Y: Float = 15.3f
+private const val SPEAKER_CENTER_Y: Float = 9.0f
+
+private const val MUTE_STRIKE_WIDTH: Float = 1.95f
+private const val MUTE_STRIKE_HALF_LENGTH: Float = 6.4f
+private const val MUTE_STRIKE_ANGLE_DEG: Float = 45f
+private const val MUTE_STRIKE_CENTER_X: Float = 7.0f
+private const val MUTE_STRIKE_CENTER_Y: Float = SPEAKER_CENTER_Y
+
+internal const val AM_VOLUME_WAVE_CENTER_X: Float = 11.8f
+private const val WAVE_CENTER_Y: Float = SPEAKER_CENTER_Y
+internal const val AM_VOLUME_WAVE_STROKE_WIDTH: Float = 1.95f
+private const val WAVE_SWEEP_DEG: Float = 88f
+internal val AM_VOLUME_WAVE_RADII: FloatArray = floatArrayOf(2.85f, 5.45f, 8.05f)
+private val WAVE_STROKE: Stroke = Stroke(width = AM_VOLUME_WAVE_STROKE_WIDTH, cap = StrokeCap.Round)
+
+@Immutable
+internal data class AmVolumeGlyphTransform(
+    val scale: Float,
+    val offsetX: Float,
+    val offsetY: Float,
+)
+
+/**
+ * Computes uniform aspect-preserving glyph placement inside a [canvasWidth] × [canvasHeight] box
+ * for a [viewportWidth] × [viewportHeight] speaker glyph so low and high icons render with equal
+ * optical height and crisp centering.
+ */
+internal fun computeAmVolumeGlyphTransform(
+    canvasWidth: Float,
+    canvasHeight: Float,
+    viewportWidth: Float,
+    viewportHeight: Float = AM_VOLUME_VIEWPORT_HEIGHT,
+): AmVolumeGlyphTransform {
+    val safeW = if (canvasWidth.isFinite() && canvasWidth > 0f) canvasWidth else 0f
+    val safeH = if (canvasHeight.isFinite() && canvasHeight > 0f) canvasHeight else 0f
+    val safeVw = if (viewportWidth.isFinite() && viewportWidth > 0f) viewportWidth else 1f
+    val safeVh = if (viewportHeight.isFinite() && viewportHeight > 0f) viewportHeight else 1f
+    val scale = minOf(safeW / safeVw, safeH / safeVh)
+    val offsetX = (safeW - safeVw * scale) * 0.5f
+    val offsetY = (safeH - safeVh * scale) * 0.5f
+    return AmVolumeGlyphTransform(scale = scale, offsetX = offsetX, offsetY = offsetY)
+}
 
 /**
  * Pure draw-state snapshot for the Apple speaker icon's progressive sound waves.
@@ -143,14 +181,16 @@ fun AmVolumeLowIcon(
             }
     }
 
-    val speakerPath = remember { appleSpeakerPath(LOW_SPEAKER_ORIGIN_X) }
+    val speakerPath = remember { appleSpeakerPath(AM_VOLUME_LOW_SPEAKER_ORIGIN_X) }
     Canvas(modifier = modifier.volumeIconSemantics(contentDescription)) {
-        val ox = glyphOffsetX()
-        val oy = glyphOffsetY()
-        val gs = glyphScale()
+        val transform = computeAmVolumeGlyphTransform(
+            canvasWidth = size.width,
+            canvasHeight = size.height,
+            viewportWidth = AM_VOLUME_LOW_VIEWPORT_WIDTH,
+        )
         withTransform({
-            translate(left = ox, top = oy)
-            scale(scaleX = gs, scaleY = gs, pivot = Offset.Zero)
+            translate(left = transform.offsetX, top = transform.offsetY)
+            scale(scaleX = transform.scale, scaleY = transform.scale, pivot = Offset.Zero)
         }) {
             drawPath(path = speakerPath, color = tint)
 
@@ -185,7 +225,7 @@ fun AmVolumeHighIcon(
     contentDescription: String?,
     modifier: Modifier = Modifier,
 ) {
-    val speakerPath = remember { appleSpeakerPath(HIGH_SPEAKER_ORIGIN_X) }
+    val speakerPath = remember { appleSpeakerPath(AM_VOLUME_HIGH_SPEAKER_ORIGIN_X) }
     Canvas(modifier = modifier.volumeIconSemantics(contentDescription)) {
         val rawVolume = volumeProvider()
         val isMuted = !rawVolume.isFinite() || rawVolume <= AM_VOLUME_MUTE_THRESHOLD
@@ -193,12 +233,14 @@ fun AmVolumeHighIcon(
         val lowAlpha = if (isMuted) 0f else waveRamp(clamped, AM_VOLUME_LOW_WAVE_START, AM_VOLUME_LOW_WAVE_END)
         val midAlpha = if (isMuted) 0f else waveRamp(clamped, AM_VOLUME_MID_WAVE_START, AM_VOLUME_MID_WAVE_END)
         val highAlpha = if (isMuted) 0f else waveRamp(clamped, AM_VOLUME_HIGH_WAVE_START, AM_VOLUME_HIGH_WAVE_END)
-        val ox = glyphOffsetX()
-        val oy = glyphOffsetY()
-        val gs = glyphScale()
+        val transform = computeAmVolumeGlyphTransform(
+            canvasWidth = size.width,
+            canvasHeight = size.height,
+            viewportWidth = AM_VOLUME_HIGH_VIEWPORT_WIDTH,
+        )
         withTransform({
-            translate(left = ox, top = oy)
-            scale(scaleX = gs, scaleY = gs, pivot = Offset.Zero)
+            translate(left = transform.offsetX, top = transform.offsetY)
+            scale(scaleX = transform.scale, scaleY = transform.scale, pivot = Offset.Zero)
         }) {
             drawPath(path = speakerPath, color = tint)
             drawVolumeWave(radiusIndex = 0, waveAlpha = lowAlpha, tint = tint)
@@ -213,51 +255,69 @@ private fun DrawScope.drawVolumeWave(radiusIndex: Int, waveAlpha: Float, tint: C
         (1f - AM_VOLUME_WAVE_ALPHA_FLOOR) * waveAlpha.coerceIn(0f, 1f)
     val scale = AM_VOLUME_WAVE_SCALE_MIN +
         (AM_VOLUME_WAVE_SCALE_MAX - AM_VOLUME_WAVE_SCALE_MIN) * waveAlpha.coerceIn(0f, 1f)
-    val radius = WAVE_RADII[radiusIndex] * scale
+    val radius = AM_VOLUME_WAVE_RADII[radiusIndex] * scale
     drawArc(
         color = tint.copy(alpha = tint.alpha * alpha),
         startAngle = -WAVE_SWEEP_DEG * 0.5f,
         sweepAngle = WAVE_SWEEP_DEG,
         useCenter = false,
-        topLeft = Offset(WAVE_CENTER_X - radius, WAVE_CENTER_Y - radius),
+        topLeft = Offset(AM_VOLUME_WAVE_CENTER_X - radius, WAVE_CENTER_Y - radius),
         size = Size(radius * 2f, radius * 2f),
         style = WAVE_STROKE,
     )
 }
 
-/** Samples a 24x24 Apple speaker cone silhouette matching `AmIcons.VolumeLow/VolumeHigh`. */
+/**
+ * Tight-cropped filled Apple speaker cone silhouette (`width = 10.2`, `height = 12.6`, centered at
+ * `y = 9.0` inside the 18-unit viewport) shared 1:1 by [AmVolumeLowIcon] and [AmVolumeHighIcon].
+ */
 private fun appleSpeakerPath(originX: Float): Path = Path().apply {
-    moveTo(originX + 1.7f, 8.9f)
-    lineTo(originX + 4.35f, 8.9f)
-    lineTo(originX + 8.95f, 5.25f)
+    val cornerR = 1.55f
+    val bodyTop = 6.25f
+    val bodyBottom = 11.75f
+    val bodyRight = originX + 4.05f
+    val coneRight = originX + AM_VOLUME_SPEAKER_WIDTH
+    moveTo(originX + cornerR, bodyTop)
+    lineTo(bodyRight, bodyTop)
+    lineTo(originX + 8.45f, AM_VOLUME_SPEAKER_TOP_Y + 0.15f)
     cubicTo(
-        originX + 9.75f,
-        4.62f,
-        originX + 10.8f,
-        5.18f,
-        originX + 10.8f,
-        6.20f,
+        originX + 9.25f,
+        AM_VOLUME_SPEAKER_TOP_Y - 0.35f,
+        coneRight,
+        AM_VOLUME_SPEAKER_TOP_Y + 0.18f,
+        coneRight,
+        AM_VOLUME_SPEAKER_TOP_Y + 1.15f,
     )
-    lineTo(originX + 10.8f, 17.80f)
+    lineTo(coneRight, AM_VOLUME_SPEAKER_BOTTOM_Y - 1.15f)
     cubicTo(
-        originX + 10.8f,
-        18.82f,
-        originX + 9.75f,
-        19.38f,
-        originX + 8.95f,
-        18.75f,
+        coneRight,
+        AM_VOLUME_SPEAKER_BOTTOM_Y - 0.18f,
+        originX + 9.25f,
+        AM_VOLUME_SPEAKER_BOTTOM_Y + 0.35f,
+        originX + 8.45f,
+        AM_VOLUME_SPEAKER_BOTTOM_Y - 0.15f,
     )
-    lineTo(originX + 4.35f, 15.1f)
-    lineTo(originX + 1.7f, 15.1f)
+    lineTo(bodyRight, bodyBottom)
+    lineTo(originX + cornerR, bodyBottom)
     arcTo(
-        rect = Rect(left = originX, top = 11.7f, right = originX + 3.4f, bottom = 15.1f),
+        rect = Rect(
+            left = originX,
+            top = bodyBottom - cornerR * 2f,
+            right = originX + cornerR * 2f,
+            bottom = bodyBottom,
+        ),
         startAngleDegrees = 90f,
         sweepAngleDegrees = 90f,
         forceMoveTo = false,
     )
-    lineTo(originX, 10.6f)
+    lineTo(originX, bodyTop + cornerR)
     arcTo(
-        rect = Rect(left = originX, top = 8.9f, right = originX + 3.4f, bottom = 12.3f),
+        rect = Rect(
+            left = originX,
+            top = bodyTop,
+            right = originX + cornerR * 2f,
+            bottom = bodyTop + cornerR * 2f,
+        ),
         startAngleDegrees = 180f,
         sweepAngleDegrees = 90f,
         forceMoveTo = false,
@@ -274,9 +334,3 @@ private fun Modifier.volumeIconSemantics(contentDescription: String?): Modifier 
             role = Role.Image
         }
     }
-
-private fun DrawScope.glyphScale(): Float = size.minDimension / VOLUME_VIEWPORT
-
-private fun DrawScope.glyphOffsetX(): Float = (size.width - VOLUME_VIEWPORT * glyphScale()) * 0.5f
-
-private fun DrawScope.glyphOffsetY(): Float = (size.height - VOLUME_VIEWPORT * glyphScale()) * 0.5f

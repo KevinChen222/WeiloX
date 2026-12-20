@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.server
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -31,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -477,10 +481,13 @@ private fun ServerShareItemCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    WeiloMochiIcon(
-                        spec = WeiloMochiIcons.Share,
-                        tint = if (!isDeleting) colors.labelPrimary else colors.labelTertiary,
-                        size = 15.dp,
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.Share),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(
+                            if (!isDeleting) colors.labelPrimary else colors.labelTertiary,
+                        ),
+                        modifier = Modifier.size(16.dp),
                     )
                     Text(
                         text = stringResource(R.string.server_shares_share_action),

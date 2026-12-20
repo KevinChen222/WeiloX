@@ -157,6 +157,25 @@ class AmIconsAndMotionTest {
         assertTrue(PLAY_OPTICAL_OFFSET_FRACTION in 0.02f..0.05f)
     }
 
+    @Test
+    fun `MoreHorizontal uses three solid filled dots and Share uses bold stroke matching siblings`() {
+        val morePath = collectPaths(AmIcons.MoreHorizontal.root).single()
+        assertNotNull("MoreHorizontal dots must be solid-filled", morePath.fill)
+        assertNull("MoreHorizontal dots must have no hollow outline stroke", morePath.stroke)
+        assertEquals(
+            "MoreHorizontal must contain exactly 3 closed dot subpaths",
+            3,
+            morePath.pathData.count { it is androidx.compose.ui.graphics.vector.PathNode.Close },
+        )
+
+        val sharePath = collectPaths(AmIcons.Share.root).single()
+        assertNotNull("Share path must be stroked", sharePath.stroke)
+        assertNull("Share path must not be filled", sharePath.fill)
+        assertEquals(2.7f, sharePath.strokeLineWidth, 1e-4f)
+        assertEquals(StrokeCap.Round, sharePath.strokeLineCap)
+        assertEquals(StrokeJoin.Round, sharePath.strokeLineJoin)
+    }
+
     private fun collectPaths(group: VectorGroup): List<VectorPath> {
         val result = mutableListOf<VectorPath>()
         for (i in 0 until group.size) {

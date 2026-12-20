@@ -78,6 +78,7 @@ import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
+import com.amplayer.navidrome.ui.navigation.BindDockBackdropScrollState
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
@@ -113,6 +114,7 @@ internal fun SearchBrowseContent(
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
     val collapseState = rememberLargeTitleCollapseState(listState)
+    BindDockBackdropScrollState(listState)
     val density = LocalDensity.current
     val statusBarInsets = WindowInsets.statusBars
     val topBarMaxRecordHeightProvider = remember(statusBarInsets, density) {

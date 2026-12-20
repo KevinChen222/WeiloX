@@ -154,19 +154,15 @@ object WeiloMochiIcons {
         resolveOrFallback(AddCircle, selected = selected, fallback = AmIcons.AddCircleFilled)
 
     @Composable
-    fun ellipsisHorizontal(): ImageVector =
-        resolveOrFallback(EllipsisHorizontal, selected = false, fallback = AmIcons.MoreHorizontal)
+    fun ellipsisHorizontal(): ImageVector = AmIcons.MoreHorizontal
 
     @Composable
     fun infoCircle(selected: Boolean = false): ImageVector =
         resolveOrFallback(InfoCircle, selected = selected, fallback = AmIcons.InfoCircle)
 
     @Composable
-    fun share(selected: Boolean = false): ImageVector = resolveOrFallback(
-        Share,
-        selected = selected,
-        fallback = if (selected) AmIcons.ShareSquareFilled else AmIcons.Share,
-    )
+    fun share(selected: Boolean = false): ImageVector =
+        if (selected) AmIcons.ShareSquareFilled else AmIcons.Share
 
     @Composable
     fun star(selected: Boolean = false): ImageVector = resolveOrFallback(

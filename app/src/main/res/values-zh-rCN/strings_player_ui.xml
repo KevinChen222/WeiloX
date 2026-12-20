@@ -19,6 +19,7 @@
     <string name="player_a11y_output_and_audio_effects">播放设备与音效</string>
     <string name="player_a11y_up_next_queue">待播清单</string>
     <string name="player_media_info_label">查看媒体信息</string>
+    <string name="player_menu_cache_offline">缓存</string>
     <string name="player_lyrics_share_unavailable">当前歌曲暂无可分享歌词</string>
     <string name="player_close">关闭</string>
     <string name="player_retry">重试</string>

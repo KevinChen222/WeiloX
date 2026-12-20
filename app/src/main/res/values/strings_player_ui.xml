@@ -19,6 +19,7 @@
     <string name="player_a11y_output_and_audio_effects">Playback devices and audio effects</string>
     <string name="player_a11y_up_next_queue">Playing Next</string>
     <string name="player_media_info_label">View Media Info</string>
+    <string name="player_menu_cache_offline">Cache</string>
     <string name="player_lyrics_share_unavailable">No shareable lyrics available for this song</string>
     <string name="player_close">Close</string>
     <string name="player_retry">Retry</string>
