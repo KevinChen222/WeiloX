@@ -118,6 +118,7 @@ import com.amplayer.navidrome.ui.playlists.PlaylistEditorViewModel
 import com.amplayer.navidrome.ui.player.CloudQueueSyncBanner
 import com.amplayer.navidrome.ui.player.CloudQueueSyncViewModel
 import com.amplayer.navidrome.ui.player.currentAudioTelemetry
+import ui.feice.mochi.navigation.LocalMochiPredictiveBack
 import com.amplayer.navidrome.ui.plugin.PendingPluginDeepLink
 import com.amplayer.navidrome.ui.plugin.PluginActiveAuthSheetHost
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
@@ -380,6 +381,7 @@ fun AppleMusicAppShell(
 
         val swipeRightAction by uiSettingsViewModel.swipeRightAction.collectAsStateWithLifecycle()
         val swipeLeftAction by uiSettingsViewModel.swipeLeftAction.collectAsStateWithLifecycle()
+        val predictiveBackEnabled by uiSettingsViewModel.predictiveBackEnabled.collectAsStateWithLifecycle()
         val trackSwipeConfig = remember(swipeRightAction, swipeLeftAction) {
             TrackSwipeConfig(
                 rightAction = swipeRightAction,
@@ -388,6 +390,7 @@ fun AppleMusicAppShell(
         }
 
         CompositionLocalProvider(
+            LocalMochiPredictiveBack provides predictiveBackEnabled,
             LocalCustomAvatarPath provides uiSettingsViewModel.customAvatarPath.collectAsStateWithLifecycle().value,
             LocalCustomArtworkState provides uiSettingsViewModel.customArtworkState.collectAsStateWithLifecycle().value,
             LocalCustomArtworkController provides customArtworkController,

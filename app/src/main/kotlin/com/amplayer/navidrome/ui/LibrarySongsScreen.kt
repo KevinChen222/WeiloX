@@ -90,6 +90,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
@@ -378,9 +379,11 @@ fun LibrarySongsScreen(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
     val songsTopChromeKey = remember { AlbumZoomTopChromeKey() }
+    val rowStartPadding = 20.dp
+    val indexBarReserve = if (showAlphabetIndexBar) MochiIndexBarDefaults.Width else 0.dp
+    val rowEndPadding = if (showAlphabetIndexBar) 6.dp else 20.dp
+    val totalEndPadding = indexBarReserve + rowEndPadding
     val contentPadding = PaddingValues(
-        start = 20.dp,
-        end = if (showAlphabetIndexBar) MochiIndexBarDefaults.Width + 6.dp else 20.dp,
         top = topChromeClearance + 10.dp,
         bottom = bottomClearance + 16.dp,
     )
@@ -413,7 +416,7 @@ fun LibrarySongsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 14.dp),
+                        .padding(start = rowStartPadding, end = totalEndPadding, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     val compactSortLabel = stringResource(selectedSortOrder.compactLabelRes())
@@ -482,6 +485,11 @@ fun LibrarySongsScreen(
 
             if (loadedCount == 0) {
                 item(key = "library_songs_empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = rowStartPadding, end = totalEndPadding),
+                    ) {
                     if (isPluginMode && pluginShowSignInPrompt && onOpenPluginAuth != null) {
                         PluginLibrarySignInCard(
                             onSignIn = onOpenPluginAuth,
@@ -551,6 +559,7 @@ fun LibrarySongsScreen(
                             }
                         }
                     }
+                    }
                 }
             } else {
                 items(
@@ -582,9 +591,15 @@ fun LibrarySongsScreen(
                         pagedSongs?.safeGet(index)
                     }
                     if (song == null) {
-                        LibrarySongPlaceholderRow(surfaceColor = colors.surfaceElevated)
+                        LibrarySongPlaceholderRow(
+                            surfaceColor = colors.surfaceElevated,
+                            modifier = Modifier.padding(start = rowStartPadding, end = totalEndPadding),
+                        )
                         if (index < loadedCount - 1) {
-                            AmHairlineDivider(startIndent = 54.dp)
+                            AmHairlineDivider(
+                                startIndent = rowStartPadding + 54.dp,
+                                endIndent = totalEndPadding,
+                            )
                         }
                         return@items
                     }
@@ -612,78 +627,96 @@ fun LibrarySongsScreen(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("library_song_row_${song.id}")
-                            .weiloTrackRowPressFeedback(
-                                shape = AmShapes.ArtworkCard,
-                                tint = colors.labelPrimary,
-                                alpha = 0.11f,
-                            )
-                            .amContextMenuAnchorTrigger(
-                                onTap = {
-                                    haptics.tick()
-                                    launchPlaybackWindow(
-                                        targetIndex = index,
-                                        targetSong = song,
-                                        shuffle = false,
-                                    )
-                                },
-                                onOpenMenu = { anchorY, anchorBounds -> openSongMenu(anchorY, anchorBounds) },
-                            )
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    val swipeRowKey = if (isPluginMode) {
+                        "library_plugin_song_${song.serverId.value}_${index}_${song.id}"
+                    } else {
+                        "library_song_${song.serverId.value}_${index}_${song.id}"
+                    }
+                    TrackSwipeActionRow(
+                        itemKey = swipeRowKey,
+                        song = song,
+                        onPlayNext = { songActions.playNext(song) },
+                        onPlayLater = { songActions.playLater(song) },
+                        onToggleFavorite = { songActions.toggleStar(song) },
+                        onAddToPlaylist = { playlistActions.add(listOf(song)) },
+                        modifier = Modifier.padding(end = indexBarReserve),
                     ) {
-                        AmCoverArtwork(
-                            request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-                            contentDescription = song.title,
-                            shape = AmShapes.ArtworkThumb,
-                            deferColdLoad = isNavTransitioning,
-                            modifier = Modifier.size(44.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = song.title,
-                                style = AmTheme.typography.body.copy(
-                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
-                                color = if (isCurrent) colors.brandText else colors.labelPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("library_song_row_${song.id}")
+                                .weiloTrackRowPressFeedback(
+                                    shape = AmShapes.ArtworkCard,
+                                    tint = colors.labelPrimary,
+                                    alpha = 0.11f,
+                                )
+                                .amContextMenuAnchorTrigger(
+                                    onTap = {
+                                        haptics.tick()
+                                        launchPlaybackWindow(
+                                            targetIndex = index,
+                                            targetSong = song,
+                                            shuffle = false,
+                                        )
+                                    },
+                                    onOpenMenu = { anchorY, anchorBounds -> openSongMenu(anchorY, anchorBounds) },
+                                )
+                                .padding(start = rowStartPadding, end = rowEndPadding, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AmCoverArtwork(
+                                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                                contentDescription = song.title,
+                                shape = AmShapes.ArtworkThumb,
+                                deferColdLoad = isNavTransitioning,
+                                modifier = Modifier.size(44.dp),
                             )
-                            Text(
-                                text = subtitle,
-                                style = AmTheme.typography.caption1,
-                                color = colors.labelSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = song.title,
+                                    style = AmTheme.typography.body.copy(
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = subtitle,
+                                    style = AmTheme.typography.caption1,
+                                    color = colors.labelSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (isCurrent) {
+                                AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                            } else if (song.durationMs > 0L) {
+                                Text(
+                                    text = formatPlayerTime(song.durationMs),
+                                    style = AmTheme.typography.caption1.tabularNumbers,
+                                    color = colors.labelTertiary,
+                                )
+                            }
+                            val moreActionsLabel = stringResource(R.string.bm_more_actions)
+                            AmTrackMoreButton(
+                                tint = colors.labelSecondary,
+                                onOpenMenu = { anchorY, anchorBounds ->
+                                    haptics.tick()
+                                    openSongMenu(anchorY, anchorBounds)
+                                },
+                                testTag = "library_song_more_${song.id}",
+                                contentDescription = moreActionsLabel,
+                                onClickLabel = moreActionsLabel,
                             )
                         }
-                        if (isCurrent) {
-                            AmNowPlayingEqualizerBars(isPlaying = isPlaying)
-                        } else if (song.durationMs > 0L) {
-                            Text(
-                                text = formatPlayerTime(song.durationMs),
-                                style = AmTheme.typography.caption1.tabularNumbers,
-                                color = colors.labelTertiary,
-                            )
-                        }
-                        val moreActionsLabel = stringResource(R.string.bm_more_actions)
-                        AmTrackMoreButton(
-                            tint = colors.labelSecondary,
-                            onOpenMenu = { anchorY, anchorBounds ->
-                                haptics.tick()
-                                openSongMenu(anchorY, anchorBounds)
-                            },
-                            testTag = "library_song_more_${song.id}",
-                            contentDescription = moreActionsLabel,
-                            onClickLabel = moreActionsLabel,
-                        )
                     }
                     if (index < loadedCount - 1) {
-                        AmHairlineDivider(startIndent = 54.dp)
+                        AmHairlineDivider(
+                            startIndent = rowStartPadding + 54.dp,
+                            endIndent = totalEndPadding,
+                        )
                     }
                 }
                 if ((!isPluginMode && pagedSongs?.loadState?.append is LoadState.Loading) ||
@@ -789,9 +822,10 @@ fun LibrarySongsScreen(
 @Composable
 private fun LibrarySongPlaceholderRow(
     surfaceColor: Color,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(60.dp)
             .padding(vertical = 8.dp),

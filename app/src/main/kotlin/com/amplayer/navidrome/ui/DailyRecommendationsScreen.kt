@@ -90,6 +90,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -297,7 +298,14 @@ internal fun PluginDailyRecommendationsRouteHost(
         },
     ) { collapseState ->
         item(key = "daily_header", contentType = "daily_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(
+                    start = DAILY_CONTENT_HORIZONTAL_PADDING,
+                    end = DAILY_CONTENT_HORIZONTAL_PADDING,
+                    bottom = 16.dp,
+                ),
+            ) {
                 MochiText(
                     text = title,
                     style = AmTheme.typography.largeTitle,
@@ -355,10 +363,10 @@ internal fun PluginDailyRecommendationsRouteHost(
                     showSubtitle = true,
                     showTrailingActionSlot = true,
                     rowMinHeight = 52.dp,
-                    horizontalPadding = 0.dp,
+                    horizontalPadding = DAILY_CONTENT_HORIZONTAL_PADDING,
                     verticalRowPadding = 6.dp,
                     itemSpacing = 8.dp,
-                    dividerStartIndent = DAILY_TRACK_DIVIDER_START_INDENT,
+                    dividerStartIndent = DAILY_CONTENT_HORIZONTAL_PADDING + DAILY_TRACK_DIVIDER_START_INDENT,
                 )
             }
         } else if (songs.isEmpty() && !pluginLibrary.dailySongsError.isNullOrBlank()) {
@@ -368,12 +376,14 @@ internal fun PluginDailyRecommendationsRouteHost(
                     remediation = pluginLibrary.dailySongsRemediation,
                     onRetry = { libraryBrowseViewModel.refreshPluginDailyRecommendations() },
                     onOpenPluginAuth = onOpenPluginAuth,
-                    modifier = Modifier.padding(horizontal = 0.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = DAILY_CONTENT_HORIZONTAL_PADDING, vertical = 12.dp),
                 )
             }
         } else if (songs.isEmpty()) {
             item(key = "plugin_daily_empty") {
-                DailyCaption(stringResource(R.string.daily_recommendations_empty))
+                Box(modifier = Modifier.padding(horizontal = DAILY_CONTENT_HORIZONTAL_PADDING)) {
+                    DailyCaption(stringResource(R.string.daily_recommendations_empty))
+                }
             }
         } else {
             itemsIndexed(
@@ -415,28 +425,43 @@ internal fun PluginDailyRecommendationsRouteHost(
                     activeTrack = trackIndicator,
                     animateWhenPlaying = isExposed,
                 )
-                DailyRecommendationTrackRow(
+                TrackSwipeActionRow(
+                    itemKey = "plugin_daily_swipe_${index}_${song.id}",
                     song = song,
-                    rank = index + 1,
-                    playbackIndicator = playbackIndicator,
-                    cover = cover,
-                    artworkModifier = Modifier.albumZoomSourceArtwork(sourceKey, artworkBounds),
-                    menuLabel = songMenuLabel,
-                    playLabel = playLabel,
                     enabled = isExposed,
-                    deferColdArtwork = deferColdArtwork,
-                    onPlay = {
-                        libraryBrowseViewModel.playSongs(
-                            songs = songs,
-                            startIndex = index,
-                            sourceContext = sourceContext,
-                            shuffle = false,
-                        )
-                    },
-                    onOpenMenu = openMenu,
-                    subtitleOverride = trackSubtitle,
-                )
-                if (index < songs.lastIndex) AmHairlineDivider(startIndent = DAILY_TRACK_DIVIDER_START_INDENT)
+                    onPlayNext = { songActions.playNext(song) },
+                    onPlayLater = { songActions.playLater(song) },
+                    onToggleFavorite = { songActions.toggleStar(song) },
+                    onAddToPlaylist = { playlistActions.add(listOf(song)) },
+                ) {
+                    DailyRecommendationTrackRow(
+                        song = song,
+                        rank = index + 1,
+                        playbackIndicator = playbackIndicator,
+                        cover = cover,
+                        artworkModifier = Modifier.albumZoomSourceArtwork(sourceKey, artworkBounds),
+                        menuLabel = songMenuLabel,
+                        playLabel = playLabel,
+                        enabled = isExposed,
+                        deferColdArtwork = deferColdArtwork,
+                        onPlay = {
+                            libraryBrowseViewModel.playSongs(
+                                songs = songs,
+                                startIndex = index,
+                                sourceContext = sourceContext,
+                                shuffle = false,
+                            )
+                        },
+                        onOpenMenu = openMenu,
+                        subtitleOverride = trackSubtitle,
+                    )
+                }
+                if (index < songs.lastIndex) {
+                    AmHairlineDivider(
+                        startIndent = DAILY_CONTENT_HORIZONTAL_PADDING + DAILY_TRACK_DIVIDER_START_INDENT,
+                        endIndent = DAILY_CONTENT_HORIZONTAL_PADDING,
+                    )
+                }
             }
         }
     }
@@ -543,7 +568,14 @@ internal fun DailyRecommendationsRouteHost(
         },
     ) { collapseState ->
         item(key = "daily_header", contentType = "daily_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(
+                    start = DAILY_CONTENT_HORIZONTAL_PADDING,
+                    end = DAILY_CONTENT_HORIZONTAL_PADDING,
+                    bottom = 16.dp,
+                ),
+            ) {
                 MochiText(
                     text = title,
                     style = AmTheme.typography.largeTitle,
@@ -595,10 +627,10 @@ internal fun DailyRecommendationsRouteHost(
                     showSubtitle = true,
                     showTrailingActionSlot = true,
                     rowMinHeight = 52.dp,
-                    horizontalPadding = 0.dp,
+                    horizontalPadding = DAILY_CONTENT_HORIZONTAL_PADDING,
                     verticalRowPadding = 6.dp,
                     itemSpacing = 8.dp,
-                    dividerStartIndent = DAILY_TRACK_DIVIDER_START_INDENT,
+                    dividerStartIndent = DAILY_CONTENT_HORIZONTAL_PADDING + DAILY_TRACK_DIVIDER_START_INDENT,
                 )
             }
         }
@@ -669,20 +701,36 @@ internal fun DailyRecommendationsRouteHost(
                 activeTrack = trackIndicator,
                 animateWhenPlaying = isExposed,
             )
-            DailyRecommendationTrackRow(
+            TrackSwipeActionRow(
+                itemKey = "daily_swipe_${index}_${song.id}",
                 song = song,
-                rank = index + 1,
-                playbackIndicator = playbackIndicator,
-                cover = cover,
-                artworkModifier = Modifier.albumZoomSourceArtwork(sourceKey, artworkBounds),
-                menuLabel = songMenuLabel,
-                playLabel = playLabel,
                 enabled = isExposed,
-                deferColdArtwork = deferColdArtwork,
-                onPlay = { if (canActOnSong(song)) dailyViewModel.play(state, libraryBrowseViewModel, songId = song.id) },
-                onOpenMenu = openMenu,
-            )
-            if (index < state.songs.lastIndex) AmHairlineDivider(startIndent = DAILY_TRACK_DIVIDER_START_INDENT)
+                onPlayNext = { if (canActOnSong(song)) dailyViewModel.enqueue(state, libraryBrowseViewModel, song, next = true) },
+                onPlayLater = { if (canActOnSong(song)) dailyViewModel.enqueue(state, libraryBrowseViewModel, song, next = false) },
+                onToggleFavorite = { if (canActOnSong(song)) songActions.toggleStar(song) },
+                onAddToPlaylist = { if (canActOnSong(song)) playlistActions.add(listOf(song)) },
+                onDownloadOffline = { if (canActOnSong(song)) songActions.downloadSong(song) },
+            ) {
+                DailyRecommendationTrackRow(
+                    song = song,
+                    rank = index + 1,
+                    playbackIndicator = playbackIndicator,
+                    cover = cover,
+                    artworkModifier = Modifier.albumZoomSourceArtwork(sourceKey, artworkBounds),
+                    menuLabel = songMenuLabel,
+                    playLabel = playLabel,
+                    enabled = isExposed,
+                    deferColdArtwork = deferColdArtwork,
+                    onPlay = { if (canActOnSong(song)) dailyViewModel.play(state, libraryBrowseViewModel, songId = song.id) },
+                    onOpenMenu = openMenu,
+                )
+            }
+            if (index < state.songs.lastIndex) {
+                AmHairlineDivider(
+                    startIndent = DAILY_CONTENT_HORIZONTAL_PADDING + DAILY_TRACK_DIVIDER_START_INDENT,
+                    endIndent = DAILY_CONTENT_HORIZONTAL_PADDING,
+                )
+            }
         }
     }
 }
@@ -704,6 +752,7 @@ internal fun resolveDailyTrackIndicator(
 }
 
 private const val DAILY_RECOMMENDATIONS_MORE_ANCHOR_ID = "daily_recommendations_more_menu"
+private val DAILY_CONTENT_HORIZONTAL_PADDING = 20.dp
 private val DAILY_TRACK_RANK_SLOT_WIDTH = 22.dp
 private val DAILY_TRACK_DIVIDER_START_INDENT = 70.dp
 
@@ -778,8 +827,6 @@ private fun DailyRecommendationsGlassScaffold(
                         .fillMaxSize()
                         .testTag("daily_recommendations_detail"),
                     contentPadding = PaddingValues(
-                        start = 20.dp,
-                        end = 20.dp,
                         top = topChromeClearance + 10.dp,
                         bottom = bottomClearance + 20.dp,
                     ),
@@ -934,7 +981,12 @@ private fun DailyRecommendationTrackRow(
     val colors = AmTheme.colors
     val isCurrent = playbackIndicator != DailyTrackPlaybackIndicator.INACTIVE
     val isPlaying = playbackIndicator == DailyTrackPlaybackIndicator.PLAYING
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = DAILY_CONTENT_HORIZONTAL_PADDING),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Row(
             modifier = Modifier
                 .weight(1f)

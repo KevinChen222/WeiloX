@@ -257,6 +257,7 @@ internal class BackupTransfer internal constructor(
             hiddenHomeSections = ui?.hiddenHomeSections?.let { encodeBackupHomeSectionKeys(it).sorted() },
             cloudQueueSyncEnabled = ui?.cloudQueueSyncEnabled,
             cloudQueueAutoResumeEnabled = ui?.cloudQueueAutoResumeEnabled,
+            predictiveBackEnabled = ui?.predictiveBackEnabled,
             servers = backupServerProfiles,
             localScannerConfig = scannerConfig,
             listeningProfiles = listeningProfiles,
@@ -305,6 +306,7 @@ internal class BackupTransfer internal constructor(
                 plan.hiddenHomeSections?.let { uiPreferences.setHiddenHomeSections(it) }
                 plan.cloudQueueSyncEnabled?.let { uiPreferences.setCloudQueueSyncEnabled(it) }
                 plan.cloudQueueAutoResumeEnabled?.let { uiPreferences.setCloudQueueAutoResumeEnabled(it) }
+                plan.predictiveBackEnabled?.let { uiPreferences.setPredictiveBackEnabled(it) }
                 plan.audioCacheLimitMb?.let { playback.updateCacheSizeLimitMb(it) }
             }
             applied += BackupRestoreStage.APPEARANCE

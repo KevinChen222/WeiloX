@@ -75,6 +75,7 @@ internal data class ValidatedBackupRestorePlan(
     val hiddenHomeSections: Set<HomeSectionKey>? = null,
     val cloudQueueSyncEnabled: Boolean? = null,
     val cloudQueueAutoResumeEnabled: Boolean? = null,
+    val predictiveBackEnabled: Boolean? = null,
     val serverEntries: List<ServerBackupEntry>,
     val localScannerConfig: LocalScannerConfig? = null,
     val listeningProfiles: List<ValidatedListeningProfile> = emptyList(),
@@ -202,6 +203,7 @@ internal object BackupSectionMigrators {
             hiddenHomeSections = null,
             cloudQueueSyncEnabled = null,
             cloudQueueAutoResumeEnabled = null,
+            predictiveBackEnabled = null,
         )
         return if (issues.isEmpty()) {
             V2ExportAssessment.Lossless(baseV2.copy(servers = losslessServers))
@@ -318,6 +320,7 @@ internal object BackupSectionMigrators {
             hiddenHomeSections = hiddenHomeSections,
             cloudQueueSyncEnabled = payload.cloudQueueSyncEnabled,
             cloudQueueAutoResumeEnabled = payload.cloudQueueAutoResumeEnabled,
+            predictiveBackEnabled = payload.predictiveBackEnabled,
             serverEntries = serverEntries,
             localScannerConfig = payload.localScannerConfig,
             listeningProfiles = listeningProfiles,

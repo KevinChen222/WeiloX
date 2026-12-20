@@ -2,8 +2,10 @@ package com.amplayer.navidrome.ui.common
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastKind
+import com.amplayer.navidrome.data.TrackSwipeAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -567,5 +569,209 @@ class TrackSwipeActionRowTest {
         )
         assertEquals(2, playNextCount)
         assertEquals(2L, toastController.showCount)
+    }
+
+    @Test
+    fun `resolveActionToastRes maps every TrackSwipeAction to its expected Dynamic Island toast resource`() {
+        assertEquals(
+            R.string.bm_toast_added_play_next,
+            TrackSwipeActionMath.resolveActionToastRes(TrackSwipeAction.PLAY_NEXT),
+        )
+        assertEquals(
+            R.string.bm_toast_added_play_later,
+            TrackSwipeActionMath.resolveActionToastRes(TrackSwipeAction.PLAY_LATER),
+        )
+        assertEquals(
+            R.string.bm_toast_favorited,
+            TrackSwipeActionMath.resolveActionToastRes(
+                action = TrackSwipeAction.TOGGLE_FAVORITE,
+                isStarredBeforeToggle = false,
+            ),
+        )
+        assertEquals(
+            R.string.bm_toast_unfavorited,
+            TrackSwipeActionMath.resolveActionToastRes(
+                action = TrackSwipeAction.TOGGLE_FAVORITE,
+                isStarredBeforeToggle = true,
+            ),
+        )
+        assertEquals(
+            R.string.swipe_toast_download_started,
+            TrackSwipeActionMath.resolveActionToastRes(TrackSwipeAction.DOWNLOAD_OFFLINE),
+        )
+        assertNull(TrackSwipeActionMath.resolveActionToastRes(TrackSwipeAction.ADD_TO_PLAYLIST))
+        assertNull(TrackSwipeActionMath.resolveActionToastRes(TrackSwipeAction.NONE))
+    }
+
+    @Test
+    fun `dispatchConfiguredAction respects custom config, disabled directions, local download guard, and single toast`() {
+        val toastController = WeiloToastController.createForTest()
+        var playNextCount = 0
+        var playLaterCount = 0
+        var favoriteCount = 0
+        var addToPlaylistCount = 0
+        var downloadCount = 0
+        var isStarred = false
+
+        val titleLookup: (TrackSwipeAction) -> String? = { action ->
+            when (action) {
+                TrackSwipeAction.PLAY_NEXT -> "Added to Play Next"
+                TrackSwipeAction.PLAY_LATER -> "Added to Play Later"
+                TrackSwipeAction.TOGGLE_FAVORITE -> if (isStarred) "Removed from Favorites" else "Added to Favorites"
+                TrackSwipeAction.DOWNLOAD_OFFLINE -> "Started offline download"
+                TrackSwipeAction.ADD_TO_PLAYLIST, TrackSwipeAction.NONE -> null
+            }
+        }
+
+        // Default config: right = Play Next, left = Play Later
+        assertTrue(
+            TrackSwipeActionMath.dispatchConfiguredAction(
+                direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+                config = TrackSwipeConfig.Default,
+                onPlayNext = { playNextCount++ },
+                onPlayLater = { playLaterCount++ },
+                toastController = toastController,
+                toastTitleForAction = titleLookup,
+                toastSubtitle = "Track A",
+            ),
+        )
+        assertEquals(1, playNextCount)
+        assertEquals(1L, toastController.showCount)
+        assertEquals("Added to Play Next", toastController.activeToast?.title)
+        assertEquals("Track A", toastController.activeToast?.subtitle)
+
+        // Swapped custom config: right = Toggle Favorite, left = Add to Playlist
+        val customConfig = TrackSwipeConfig(
+            rightAction = TrackSwipeAction.TOGGLE_FAVORITE,
+            leftAction = TrackSwipeAction.ADD_TO_PLAYLIST,
+        )
+        assertTrue(
+            TrackSwipeActionMath.dispatchConfiguredAction(
+                direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+                config = customConfig,
+                onPlayNext = { playNextCount++ },
+                onPlayLater = { playLaterCount++ },
+                onToggleFavorite = {
+                    isStarred = !isStarred
+                    favoriteCount++
+                },
+                onAddToPlaylist = { addToPlaylistCount++ },
+                toastController = toastController,
+                toastTitleForAction = titleLookup,
+                toastSubtitle = "Track A",
+            ),
+        )
+        // Toast title was resolved from pre-toggle starred=false ("Added to Favorites")
+        assertTrue(isStarred)
+        assertEquals(1, favoriteCount)
+        assertEquals(2L, toastController.showCount)
+        assertEquals("Added to Favorites", toastController.activeToast?.title)
+
+        // Second toggle resolves pre-toggle starred=true ("Removed from Favorites")
+        assertTrue(
+            TrackSwipeActionMath.dispatchConfiguredAction(
+                direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+                config = customConfig,
+                onPlayNext = { playNextCount++ },
+                onPlayLater = { playLaterCount++ },
+                onToggleFavorite = {
+                    isStarred = !isStarred
+                    favoriteCount++
+                },
+                toastController = toastController,
+                toastTitleForAction = titleLookup,
+                toastSubtitle = "Track A",
+            ),
+        )
+        assertFalse(isStarred)
+        assertEquals(2, favoriteCount)
+        assertEquals(3L, toastController.showCount)
+        assertEquals("Removed from Favorites", toastController.activeToast?.title)
+
+        // Add to Playlist invokes callback but emits NO duplicate completion toast (modal handles its own feedback)
+        assertTrue(
+            TrackSwipeActionMath.dispatchConfiguredAction(
+                direction = TrackSwipeActionMath.SwipeDirection.PLAY_LATER,
+                config = customConfig,
+                onPlayNext = { playNextCount++ },
+                onPlayLater = { playLaterCount++ },
+                onAddToPlaylist = { addToPlaylistCount++ },
+                toastController = toastController,
+                toastTitleForAction = titleLookup,
+                toastSubtitle = "Track A",
+            ),
+        )
+        assertEquals(1, addToPlaylistCount)
+        assertEquals(3L, toastController.showCount)
+
+        // Disabled direction (NONE) dispatches nothing and emits zero toasts
+        val disabledRightConfig = TrackSwipeConfig(
+            rightAction = TrackSwipeAction.NONE,
+            leftAction = TrackSwipeAction.DOWNLOAD_OFFLINE,
+        )
+        assertFalse(
+            TrackSwipeActionMath.dispatchConfiguredAction(
+                direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+                config = disabledRightConfig,
+                onPlayNext = { playNextCount++ },
+                onPlayLater = { playLaterCount++ },
+                onDownloadOffline = { downloadCount++ },
+                toastController = toastController,
+                toastTitleForAction = titleLookup,
+            ),
+        )
+        assertEquals(1, playNextCount)
+        assertEquals(3L, toastController.showCount)
+
+        // Local folder song cannot trigger DOWNLOAD_OFFLINE
+        assertFalse(
+            TrackSwipeActionMath.dispatchConfiguredAction(
+                direction = TrackSwipeActionMath.SwipeDirection.PLAY_LATER,
+                config = disabledRightConfig,
+                onPlayNext = { playNextCount++ },
+                onPlayLater = { playLaterCount++ },
+                onDownloadOffline = { downloadCount++ },
+                isLocalFolderSong = true,
+                toastController = toastController,
+                toastTitleForAction = titleLookup,
+            ),
+        )
+        assertEquals(0, downloadCount)
+        assertEquals(3L, toastController.showCount)
+
+        // Online song triggers DOWNLOAD_OFFLINE and emits single toast
+        assertTrue(
+            TrackSwipeActionMath.dispatchConfiguredAction(
+                direction = TrackSwipeActionMath.SwipeDirection.PLAY_LATER,
+                config = disabledRightConfig,
+                onPlayNext = { playNextCount++ },
+                onPlayLater = { playLaterCount++ },
+                onDownloadOffline = { downloadCount++ },
+                isLocalFolderSong = false,
+                isDownloadSupported = true,
+                toastController = toastController,
+                toastTitleForAction = titleLookup,
+                toastSubtitle = "Track B",
+            ),
+        )
+        assertEquals(1, downloadCount)
+        assertEquals(4L, toastController.showCount)
+        assertEquals("Started offline download", toastController.activeToast?.title)
+        assertEquals("Track B", toastController.activeToast?.subtitle)
+
+        // Below-threshold / cancelled (NONE direction) emits zero toasts and invokes zero callbacks
+        assertFalse(
+            TrackSwipeActionMath.dispatchConfiguredAction(
+                direction = TrackSwipeActionMath.SwipeDirection.NONE,
+                config = TrackSwipeConfig.Default,
+                onPlayNext = { playNextCount++ },
+                onPlayLater = { playLaterCount++ },
+                toastController = toastController,
+                toastTitleForAction = titleLookup,
+            ),
+        )
+        assertEquals(1, playNextCount)
+        assertEquals(0, playLaterCount)
+        assertEquals(4L, toastController.showCount)
     }
 }

@@ -224,6 +224,8 @@ fun SettingsCenterScreen(
     cloudQueueAutoResumeEnabled: Boolean? = null,
     onSetCloudQueueSyncEnabled: ((Boolean) -> Unit)? = null,
     onSetCloudQueueAutoResumeEnabled: ((Boolean) -> Unit)? = null,
+    predictiveBackEnabled: Boolean? = null,
+    onSetPredictiveBackEnabled: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -289,6 +291,7 @@ fun SettingsCenterScreen(
     val vmHiddenHomeSections = perSourceStorageViewModel?.hiddenHomeSections?.collectAsStateWithLifecycle()?.value
     val vmCloudQueueSyncEnabled = perSourceStorageViewModel?.cloudQueueSyncEnabled?.collectAsStateWithLifecycle()?.value
     val vmCloudQueueAutoResumeEnabled = perSourceStorageViewModel?.cloudQueueAutoResumeEnabled?.collectAsStateWithLifecycle()?.value
+    val vmPredictiveBackEnabled = perSourceStorageViewModel?.predictiveBackEnabled?.collectAsStateWithLifecycle()?.value
     val resolvedHomeSectionOrder = homeSectionOrder ?: vmHomeSectionOrder ?: HomeSectionKey.DefaultOrder
     val resolvedHiddenHomeSections = hiddenHomeSections ?: vmHiddenHomeSections ?: HomeSectionKey.DefaultHidden
     val resolvedOnToggleHomeSection: (HomeSectionKey) -> Unit = onToggleHomeSection ?: { key ->
@@ -311,6 +314,12 @@ fun SettingsCenterScreen(
     }
     val resolvedOnSetCloudQueueAutoResumeEnabled: (Boolean) -> Unit = onSetCloudQueueAutoResumeEnabled ?: { enabled ->
         perSourceStorageViewModel?.setCloudQueueAutoResumeEnabled(enabled)
+    }
+    val resolvedPredictiveBackEnabled = predictiveBackEnabled
+        ?: vmPredictiveBackEnabled
+        ?: AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED
+    val resolvedOnSetPredictiveBackEnabled: (Boolean) -> Unit = onSetPredictiveBackEnabled ?: { enabled ->
+        perSourceStorageViewModel?.setPredictiveBackEnabled(enabled)
     }
     var activeSubPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var subPageNavForward by remember { mutableStateOf(true) }
@@ -835,6 +844,8 @@ fun SettingsCenterScreen(
                                         cloudQueueAutoResumeEnabled = resolvedCloudQueueAutoResumeEnabled,
                                         onSetCloudQueueSyncEnabled = resolvedOnSetCloudQueueSyncEnabled,
                                         onSetCloudQueueAutoResumeEnabled = resolvedOnSetCloudQueueAutoResumeEnabled,
+                                        predictiveBackEnabled = resolvedPredictiveBackEnabled,
+                                        onSetPredictiveBackEnabled = resolvedOnSetPredictiveBackEnabled,
                                         onBack = {
                                             subPageNavForward = false
                                             activeSubPage = SettingsSubPage.ROOT

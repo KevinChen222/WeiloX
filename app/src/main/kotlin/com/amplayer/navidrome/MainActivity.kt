@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -23,6 +25,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
 import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
 import com.amplayer.navidrome.ui.AppleMusicAppShell
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
@@ -30,6 +33,7 @@ import com.amplayer.navidrome.ui.ServerSessionViewModel
 import com.amplayer.navidrome.ui.UiSettingsViewModel
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
+import com.amplayer.navidrome.ui.navigation.PredictiveBackPolicy
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorViewModel
 import com.amplayer.navidrome.ui.plugin.PendingPluginDeepLink
 import com.amplayer.navidrome.ui.plugin.PluginDeepLinkParser
@@ -60,11 +64,32 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         requestHighestRefreshRateMode()
         enableEdgeToEdge()
+        val initialPredictiveBackEnabled = AppUiPreferencesRepository.readPersistedPredictiveBackEnabled(this)
+        val rootPredictiveBackGuardCallback = object : OnBackPressedCallback(
+            PredictiveBackPolicy.shouldEnableRootBackInterceptor(initialPredictiveBackEnabled),
+        ) {
+            override fun handleOnBackPressed() {
+                if (isTaskRoot) {
+                    moveTaskToBack(false)
+                } else {
+                    finishAfterTransition()
+                }
+            }
+        }
+        // Registered before setContent so it stays at the bottom of OnBackPressedDispatcher's LIFO
+        // stack: in-app BackHandlers always win first, and at the root tab this suppresses
+        // Android's predictive back-to-home animation whenever the user toggle is OFF.
+        onBackPressedDispatcher.addCallback(this, rootPredictiveBackGuardCallback)
         val launchShortcutAction = intent?.action
         if (savedInstanceState == null) {
             capturePluginDeepLink(intent)
         }
         setContent {
+            val predictiveBackEnabled by uiSettingsViewModel.predictiveBackEnabled.collectAsStateWithLifecycle()
+            LaunchedEffect(predictiveBackEnabled) {
+                rootPredictiveBackGuardCallback.isEnabled =
+                    PredictiveBackPolicy.shouldEnableRootBackInterceptor(predictiveBackEnabled)
+            }
             val windowSizeClass = calculateWindowSizeClass(this)
             val configuration = LocalConfiguration.current
             val isWideLayout = windowSizeClass.widthSizeClass == WindowWidthSizeClass.Expanded ||

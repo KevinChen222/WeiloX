@@ -82,6 +82,7 @@ import com.amplayer.navidrome.ui.LibrarySubPageScaffold
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
@@ -619,87 +620,96 @@ internal fun LibraryStarredScreen(
                                 )
                             }
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("favorite_song_row_${song.id}"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                TrackSwipeActionRow(
+                                    itemKey = "fav_song_${index}_${song.id}",
+                                    song = song,
+                                    onPlayNext = { songActions.playNext(song) },
+                                    onPlayLater = { songActions.playLater(song) },
+                                    onToggleFavorite = { songActions.toggleStar(song) },
+                                    onAddToPlaylist = { playlistActions.add(listOf(song)) },
                                 ) {
                                     Row(
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .clip(AmHardwareShapes.ListThumb)
-                                            .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
-                                            .amContextMenuAnchorTrigger(
-                                                onTap = { onPlaySongsAtIndex(starredSongs, index, false) },
-                                                onOpenMenu = openSongMenu,
-                                            )
-                                            .padding(vertical = 8.dp),
+                                            .fillMaxWidth()
+                                            .testTag("favorite_song_row_${song.id}"),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        AmCoverArtwork(
-                                            request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-                                            contentDescription = song.title,
-                                            shape = AmShapes.ArtworkThumb,
-                                            deferColdLoad = isNavTransitioning,
-                                            modifier = Modifier.size(44.dp),
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = song.title,
-                                                style = AmTheme.typography.body.copy(
-                                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                                ),
-                                                color = if (isCurrent) colors.brandText else colors.labelPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(AmHardwareShapes.ListThumb)
+                                                .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
+                                                .amContextMenuAnchorTrigger(
+                                                    onTap = { onPlaySongsAtIndex(starredSongs, index, false) },
+                                                    onOpenMenu = openSongMenu,
+                                                )
+                                                .padding(vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            AmCoverArtwork(
+                                                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                                                contentDescription = song.title,
+                                                shape = AmShapes.ArtworkThumb,
+                                                deferColdLoad = isNavTransitioning,
+                                                modifier = Modifier.size(44.dp),
                                             )
-                                            Text(
-                                                text = song.displayArtist,
-                                                style = AmTheme.typography.caption1,
-                                                color = colors.labelSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        if (isCurrent) {
-                                            AmNowPlayingEqualizerBars(isPlaying = isPlaying)
-                                        }
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .testTag("favorite_song_star_${song.id}")
-                                            .semantics {
-                                                role = Role.Button
-                                                contentDescription = unstarLabel
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = song.title,
+                                                    style = AmTheme.typography.body.copy(
+                                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                    ),
+                                                    color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = song.displayArtist,
+                                                    style = AmTheme.typography.caption1,
+                                                    color = colors.labelSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
                                             }
-                                            .clickable {
+                                            if (isCurrent) {
+                                                AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .testTag("favorite_song_star_${song.id}")
+                                                .semantics {
+                                                    role = Role.Button
+                                                    contentDescription = unstarLabel
+                                                }
+                                                .clickable {
+                                                    haptics.tick()
+                                                    songActions.toggleStar(song)
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Image(
+                                                painter = rememberVectorPainter(filledStarIcon),
+                                                contentDescription = null,
+                                                colorFilter = ColorFilter.tint(colors.brandPrimary),
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        AmTrackMoreButton(
+                                            tint = colors.labelSecondary,
+                                            onOpenMenu = { anchorY, anchorBounds ->
                                                 haptics.tick()
-                                                songActions.toggleStar(song)
+                                                openSongMenu(anchorY, anchorBounds)
                                             },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Image(
-                                            painter = rememberVectorPainter(filledStarIcon),
-                                            contentDescription = null,
-                                            colorFilter = ColorFilter.tint(colors.brandPrimary),
-                                            modifier = Modifier.size(16.dp),
+                                            testTag = "favorite_song_more_${song.id}",
+                                            contentDescription = moreActionsLabel,
+                                            onClickLabel = moreActionsLabel,
                                         )
                                     }
-                                    AmTrackMoreButton(
-                                        tint = colors.labelSecondary,
-                                        onOpenMenu = { anchorY, anchorBounds ->
-                                            haptics.tick()
-                                            openSongMenu(anchorY, anchorBounds)
-                                        },
-                                        testTag = "favorite_song_more_${song.id}",
-                                        contentDescription = moreActionsLabel,
-                                        onClickLabel = moreActionsLabel,
-                                    )
                                 }
                                 if (index < starredSongs.lastIndex) {
                                     AmHairlineDivider(startIndent = 54.dp)

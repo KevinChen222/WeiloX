@@ -278,6 +278,7 @@ data class AppUiPrefsSnapshot(
     val hiddenHomeSections: ImmutableSet<HomeSectionKey> = HomeSectionKey.DefaultHidden,
     val cloudQueueSyncEnabled: Boolean = DEFAULT_CLOUD_QUEUE_SYNC_ENABLED,
     val cloudQueueAutoResumeEnabled: Boolean = DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED,
+    val predictiveBackEnabled: Boolean = DEFAULT_PREDICTIVE_BACK_ENABLED,
 ) {
     /** Backward-compatible alias pointing to [otherCacheLimitMb]. */
     val imageCacheLimitMb: Int
@@ -312,6 +313,7 @@ data class AppUiPrefsSnapshot(
         const val MAX_GLASS_BLUR_STRENGTH: Float = 2.0f
         const val DEFAULT_CLOUD_QUEUE_SYNC_ENABLED: Boolean = true
         const val DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED: Boolean = false
+        const val DEFAULT_PREDICTIVE_BACK_ENABLED: Boolean = false
         const val DEFAULT_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.DEFAULT_LIMIT_MB
         const val MIN_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.MIN_LIMIT_MB
         const val MAX_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.MAX_LIMIT_MB
@@ -411,6 +413,9 @@ class AppUiPreferencesRepository internal constructor(
                 ?: AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_SYNC_ENABLED
             val cloudQueueAutoResumeEnabled = prefs[KEY_CLOUD_QUEUE_AUTO_RESUME_ENABLED]
                 ?: AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED
+            val predictiveBackEnabled = prefs[KEY_PREDICTIVE_BACK_ENABLED]
+                ?: context?.let(::readPersistedPredictiveBackEnabled)
+                ?: AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED
             val searches = (prefs[KEY_RECENT_SEARCHES] ?: "")
                 .split(SEARCH_SEPARATOR)
                 .map { it.trim() }
@@ -458,6 +463,7 @@ class AppUiPreferencesRepository internal constructor(
                 hiddenHomeSections = hiddenHomeSections,
                 cloudQueueSyncEnabled = cloudQueueSyncEnabled,
                 cloudQueueAutoResumeEnabled = cloudQueueAutoResumeEnabled,
+                predictiveBackEnabled = predictiveBackEnabled,
             )
         }
 
@@ -713,6 +719,16 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
+    suspend fun setPredictiveBackEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_PREDICTIVE_BACK_ENABLED] = enabled
+        }
+        val appContext = context ?: return
+        withContext(Dispatchers.IO) {
+            persistPredictiveBackEnabled(appContext, enabled)
+        }
+    }
+
     suspend fun recordRecentSearch(query: String) {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return
@@ -751,6 +767,7 @@ class AppUiPreferencesRepository internal constructor(
         internal val KEY_HIDDEN_HOME_SECTIONS = stringSetPreferencesKey("hidden_home_sections")
         internal val KEY_CLOUD_QUEUE_SYNC_ENABLED = booleanPreferencesKey("cloud_queue_sync_enabled")
         internal val KEY_CLOUD_QUEUE_AUTO_RESUME_ENABLED = booleanPreferencesKey("cloud_queue_auto_resume_enabled")
+        internal val KEY_PREDICTIVE_BACK_ENABLED = booleanPreferencesKey("predictive_back_enabled")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         private val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")
@@ -763,6 +780,8 @@ class AppUiPreferencesRepository internal constructor(
         internal const val SHARED_PREFS_KEY_CACHE_REFRESH_PRESET = "cache_refresh_preset"
         internal const val APP_LANGUAGE_PREFS_NAME = "am_app_language_prefs"
         internal const val SHARED_PREFS_KEY_APP_LANGUAGE = "app_language"
+        internal const val PREDICTIVE_BACK_PREFS_NAME = "am_predictive_back_prefs"
+        internal const val SHARED_PREFS_KEY_PREDICTIVE_BACK_ENABLED = "predictive_back_enabled"
         private const val SEARCH_SEPARATOR = "\u001F"
         private const val CATEGORY_ORDER_SEPARATOR = ","
         private const val MAX_RECENT_SEARCHES = 10
@@ -798,6 +817,20 @@ class AppUiPreferencesRepository internal constructor(
             context.getSharedPreferences(APP_LANGUAGE_PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(SHARED_PREFS_KEY_APP_LANGUAGE, language.wireKey)
+                .apply()
+        }
+
+        fun readPersistedPredictiveBackEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREDICTIVE_BACK_PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(
+                    SHARED_PREFS_KEY_PREDICTIVE_BACK_ENABLED,
+                    AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED,
+                )
+
+        internal fun persistPredictiveBackEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREDICTIVE_BACK_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(SHARED_PREFS_KEY_PREDICTIVE_BACK_ENABLED, enabled)
                 .apply()
         }
     }

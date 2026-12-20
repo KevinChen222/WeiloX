@@ -410,6 +410,8 @@ private fun SettingsModalHost(
         cloudQueueAutoResumeEnabled = uiPrefs.cloudQueueAutoResumeEnabled,
         onSetCloudQueueSyncEnabled = uiSettingsViewModel::setCloudQueueSyncEnabled,
         onSetCloudQueueAutoResumeEnabled = uiSettingsViewModel::setCloudQueueAutoResumeEnabled,
+        predictiveBackEnabled = uiPrefs.predictiveBackEnabled,
+        onSetPredictiveBackEnabled = uiSettingsViewModel::setPredictiveBackEnabled,
     )
 }
 

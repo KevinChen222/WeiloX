@@ -347,71 +347,83 @@ internal fun LazyListScope.pluginSearchSongItems(
         val playlistActions = LocalPlaylistActions.current
         val songActions = LocalSongActions.current
         val isCurrent = song.id == currentPlayingSongId
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weiloTrackRowPressFeedback()
-                .amContextMenuAnchorTrigger(
-                    onTap = { onTapSong(song) },
-                    onOpenMenu = { anchorY, anchorBounds ->
-                        contextMenu?.showSongMenu(
-                            song = song,
-                            anchorYFraction = anchorY,
-                            anchorBoundsInRoot = anchorBounds,
-                            onPlayNext = onPlayNextSong,
-                            onPlayLater = onPlayLaterSong,
-                            showQueueActions = true,
-                            onToggleStar = songActions::toggleStar,
-                            onAddToPlaylist = { target ->
-                                onDismissKeyboard()
-                                playlistActions.add(listOf(target))
-                            },
-                            onGoToAlbum = songActions::goToAlbum,
-                            onGoToPodcast = songActions::goToPodcast,
-                            onGoToArtists = songActions::goToArtists,
-                            onShowMediaInfo = songActions::showMediaInfo,
-                            onRateSong = songActions.rateSongCallbackFor(song),
-                        )
-                    },
-                )
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        TrackSwipeActionRow(
+            itemKey = "${keyPrefix}_${index}_${song.id}",
+            song = song,
+            onPlayNext = { onPlayNextSong(song) },
+            onPlayLater = { onPlayLaterSong(song) },
+            onToggleFavorite = { songActions.toggleStar(song) },
+            onAddToPlaylist = {
+                onDismissKeyboard()
+                playlistActions.add(listOf(song))
+            },
         ) {
-            AmCoverArtwork(
-                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-                contentDescription = song.title,
-                shape = AmShapes.ArtworkThumb,
-                modifier = Modifier.size(44.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = song.title,
-                    style = AmTheme.typography.body.copy(
-                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
-                    color = if (isCurrent) colors.brandText else colors.labelPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weiloTrackRowPressFeedback()
+                    .amContextMenuAnchorTrigger(
+                        onTap = { onTapSong(song) },
+                        onOpenMenu = { anchorY, anchorBounds ->
+                            contextMenu?.showSongMenu(
+                                song = song,
+                                anchorYFraction = anchorY,
+                                anchorBoundsInRoot = anchorBounds,
+                                onPlayNext = onPlayNextSong,
+                                onPlayLater = onPlayLaterSong,
+                                showQueueActions = true,
+                                onToggleStar = songActions::toggleStar,
+                                onAddToPlaylist = { target ->
+                                    onDismissKeyboard()
+                                    playlistActions.add(listOf(target))
+                                },
+                                onGoToAlbum = songActions::goToAlbum,
+                                onGoToPodcast = songActions::goToPodcast,
+                                onGoToArtists = songActions::goToArtists,
+                                onShowMediaInfo = songActions::showMediaInfo,
+                                onRateSong = songActions.rateSongCallbackFor(song),
+                            )
+                        },
+                    )
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                AmCoverArtwork(
+                    request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                    contentDescription = song.title,
+                    shape = AmShapes.ArtworkThumb,
+                    modifier = Modifier.size(44.dp),
                 )
-                val sub = buildString {
-                    append(song.displayArtist)
-                    val albumName = song.albumTitle?.trim().orEmpty()
-                    if (albumName.isNotEmpty()) {
-                        if (isNotEmpty()) append(" · ")
-                        append(albumName)
-                    }
-                }.ifBlank { stringResource(R.string.bm_search_scope_songs) }
-                Text(
-                    text = sub,
-                    style = AmTheme.typography.caption1,
-                    color = colors.labelSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (isCurrent) {
-                AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = song.title,
+                        style = AmTheme.typography.body.copy(
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val sub = buildString {
+                        append(song.displayArtist)
+                        val albumName = song.albumTitle?.trim().orEmpty()
+                        if (albumName.isNotEmpty()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(albumName)
+                        }
+                    }.ifBlank { stringResource(R.string.bm_search_scope_songs) }
+                    Text(
+                        text = sub,
+                        style = AmTheme.typography.caption1,
+                        color = colors.labelSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (isCurrent) {
+                    AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                }
             }
         }
         if (index < songs.lastIndex) {

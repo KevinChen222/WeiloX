@@ -27,4 +27,24 @@ class IndexBarGeometryTest {
         assertEquals(0f, IndexBarGeometry.centerOf(0, 520f, 0), 1e-4f)
         assertEquals(0, IndexBarGeometry.indexAt(999f, 40f, 1))
     }
+
+    @Test
+    fun gestureDisambiguationYieldsHorizontalAndEngagesVertical() {
+        assertEquals(
+            IndexBarGestureDecision.UNDECIDED,
+            IndexBarGestureSession.evaluateDirection(4f, 6f, 16f),
+        )
+        assertEquals(
+            IndexBarGestureDecision.YIELD,
+            IndexBarGestureSession.evaluateDirection(-20f, 2f, 16f),
+        )
+        assertEquals(
+            IndexBarGestureDecision.YIELD,
+            IndexBarGestureSession.evaluateDirection(-14f, 16f, 16f),
+        )
+        assertEquals(
+            IndexBarGestureDecision.ENGAGE_VERTICAL_DRAG,
+            IndexBarGestureSession.evaluateDirection(-4f, 24f, 16f),
+        )
+    }
 }

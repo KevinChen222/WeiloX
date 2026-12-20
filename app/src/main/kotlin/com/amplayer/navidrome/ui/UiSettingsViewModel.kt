@@ -164,6 +164,8 @@ class UiSettingsViewModel internal constructor(
                     ?: AppLanguagePreference.SYSTEM,
                 otherCacheLimitMb = CacheRuntimePolicy.otherCacheLimitMb,
                 cacheRefreshPreset = CacheRuntimePolicy.refreshPreset,
+                predictiveBackEnabled = appContext?.let(AppUiPreferencesRepository::readPersistedPredictiveBackEnabled)
+                    ?: AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED,
             ),
         )
 
@@ -232,6 +234,9 @@ class UiSettingsViewModel internal constructor(
 
     val cloudQueueAutoResumeEnabled: StateFlow<Boolean> = uiPrefs
         .mapBrowseState { it.cloudQueueAutoResumeEnabled }
+
+    val predictiveBackEnabled: StateFlow<Boolean> = uiPrefs
+        .mapBrowseState { it.predictiveBackEnabled }
 
     val recentSearches: StateFlow<ImmutableList<String>> = uiPrefs
         .mapBrowseState { it.recentSearches }
@@ -327,6 +332,12 @@ class UiSettingsViewModel internal constructor(
     fun setCloudQueueAutoResumeEnabled(enabled: Boolean) {
         scope.launch {
             uiPreferencesRepository.setCloudQueueAutoResumeEnabled(enabled)
+        }
+    }
+
+    fun setPredictiveBackEnabled(enabled: Boolean) {
+        scope.launch {
+            uiPreferencesRepository.setPredictiveBackEnabled(enabled)
         }
     }
 

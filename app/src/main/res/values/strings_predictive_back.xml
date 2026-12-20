@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_personalization_navigation_header">Navigation &amp; Back Gestures</string>
+    <string name="settings_personalization_navigation_footer">Off by default to avoid back-animation jumps on some Android devices. System edge-swipe back continues to navigate normally when turned off.</string>
+    <string name="settings_predictive_back_title">Predictive Back Gesture</string>
+    <string name="settings_predictive_back_subtitle">Enable Android predictive back preview animations during edge-swipe navigation</string>
+</resources>

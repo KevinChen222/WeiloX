@@ -76,6 +76,7 @@ import com.amplayer.navidrome.ui.AlbumQuickPlayMode
 import com.amplayer.navidrome.ui.UserAvatarButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.SongActions
+import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
@@ -541,66 +542,78 @@ internal fun LazyListScope.catalogActiveSearchItems(
                 contentType = { _, _ -> "search_song_row" },
             ) { index, song ->
                 val isCurrent = song.id == currentPlayingSongId
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weiloTrackRowPressFeedback()
-                        .amContextMenuAnchorTrigger(
-                            onTap = {
-                                dismissKeyboard()
-                                onCommitSearch(searchQuery)
-                                onPlaySong(song)
-                            },
-                            onOpenMenu = { anchorY, anchorBounds ->
-                                contextMenu?.showSongMenu(
-                                    song = song,
-                                    anchorYFraction = anchorY,
-                                    anchorBoundsInRoot = anchorBounds,
-                                    onPlayNext = onPlayNextSong,
-                                    onPlayLater = onPlayLaterSong,
-                                    showQueueActions = true,
-                                    onToggleStar = songActions::toggleStar,
-                                    onAddToPlaylist = { target ->
-                                        dismissKeyboard()
-                                        playlistActions.add(listOf(target))
-                                    },
-                                    onGoToAlbum = songActions::goToAlbum,
-                                    onGoToArtists = songActions::goToArtists,
-                                    onShowMediaInfo = songActions::showMediaInfo,
-                                    onRateSong = songActions.rateSongCallbackFor(song),
-                                )
-                            },
-                        )
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                TrackSwipeActionRow(
+                    itemKey = "sr_sg_${index}_${song.id}",
+                    song = song,
+                    onPlayNext = { onPlayNextSong(song) },
+                    onPlayLater = { onPlayLaterSong(song) },
+                    onToggleFavorite = { songActions.toggleStar(song) },
+                    onAddToPlaylist = {
+                        dismissKeyboard()
+                        playlistActions.add(listOf(song))
+                    },
                 ) {
-                    AmCoverArtwork(
-                        request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-                        contentDescription = song.title,
-                        shape = AmShapes.ArtworkThumb,
-                        modifier = Modifier.size(44.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = song.title,
-                            style = AmTheme.typography.body.copy(
-                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = if (isCurrent) colors.brandText else colors.labelPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weiloTrackRowPressFeedback()
+                            .amContextMenuAnchorTrigger(
+                                onTap = {
+                                    dismissKeyboard()
+                                    onCommitSearch(searchQuery)
+                                    onPlaySong(song)
+                                },
+                                onOpenMenu = { anchorY, anchorBounds ->
+                                    contextMenu?.showSongMenu(
+                                        song = song,
+                                        anchorYFraction = anchorY,
+                                        anchorBoundsInRoot = anchorBounds,
+                                        onPlayNext = onPlayNextSong,
+                                        onPlayLater = onPlayLaterSong,
+                                        showQueueActions = true,
+                                        onToggleStar = songActions::toggleStar,
+                                        onAddToPlaylist = { target ->
+                                            dismissKeyboard()
+                                            playlistActions.add(listOf(target))
+                                        },
+                                        onGoToAlbum = songActions::goToAlbum,
+                                        onGoToArtists = songActions::goToArtists,
+                                        onShowMediaInfo = songActions::showMediaInfo,
+                                        onRateSong = songActions.rateSongCallbackFor(song),
+                                    )
+                                },
+                            )
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AmCoverArtwork(
+                            request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                            contentDescription = song.title,
+                            shape = AmShapes.ArtworkThumb,
+                            modifier = Modifier.size(44.dp),
                         )
-                        Text(
-                            text = stringResource(R.string.bm_search_song_subtitle, song.displayArtist),
-                            style = AmTheme.typography.caption1,
-                            color = colors.labelSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (isCurrent) {
-                        AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = song.title,
+                                style = AmTheme.typography.body.copy(
+                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = stringResource(R.string.bm_search_song_subtitle, song.displayArtist),
+                                style = AmTheme.typography.caption1,
+                                color = colors.labelSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (isCurrent) {
+                            AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                        }
                     }
                 }
                 if (index < searchState.results.songs.lastIndex) {

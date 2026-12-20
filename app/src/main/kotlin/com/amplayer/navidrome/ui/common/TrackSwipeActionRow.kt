@@ -812,6 +812,7 @@ internal fun TrackSwipeActionRow(
     onPlayLater: (() -> Unit)?,
     modifier: Modifier = Modifier,
     song: Song? = null,
+    enabled: Boolean = true,
     onToggleFavorite: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onDownloadOffline: (() -> Unit)? = null,
@@ -880,7 +881,7 @@ internal fun TrackSwipeActionRow(
 
     val rowState = remember(itemKey) { TrackSwipeRowState(scope) }
 
-    val enablePlayNext = TrackSwipeActionMath.isActionAvailable(
+    val enablePlayNext = enabled && TrackSwipeActionMath.isActionAvailable(
         action = swipeConfig.rightAction,
         hasPlayNext = effectivePlayNext != null,
         hasPlayLater = effectivePlayLater != null,
@@ -890,7 +891,7 @@ internal fun TrackSwipeActionRow(
         isLocalFolderSong = isLocalFolderSong,
         isDownloadSupported = isDownloadSupported,
     )
-    val enablePlayLater = TrackSwipeActionMath.isActionAvailable(
+    val enablePlayLater = enabled && TrackSwipeActionMath.isActionAvailable(
         action = swipeConfig.leftAction,
         hasPlayNext = effectivePlayNext != null,
         hasPlayLater = effectivePlayLater != null,

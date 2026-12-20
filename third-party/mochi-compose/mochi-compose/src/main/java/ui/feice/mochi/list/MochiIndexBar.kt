@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.launch
@@ -69,6 +69,136 @@ internal object IndexBarGeometry {
 
     /** 第 i 个字母的中心 */
     fun centerOf(i: Int, height: Float, count: Int): Float = if (count <= 0) 0f else (i + 0.5f) * height / count
+}
+
+/**
+ * 字母索引条手势方向仲裁结果：区分垂直滑动检索与右侧边缘横向系统返回。
+ */
+public enum class IndexBarGestureDecision {
+    /** 位移未超过 touchSlop，尚未判定方向；不消费事件、不触发选中。 */
+    UNDECIDED,
+    /** 位移超过 touchSlop 且明确以纵向为主，锁定进入字母条连续滑动。 */
+    ENGAGE_VERTICAL_DRAG,
+    /** 位移超过 touchSlop 但偏向横向或斜向歧义，放弃拦截并让位于系统返回手势。 */
+    YIELD,
+}
+
+/**
+ * 字母索引条纯手势状态机：
+ * - 触摸按下及未超 touchSlop 的抖动期不消费指针事件、不提前触发列表跳转；
+ * - 横向或斜向歧义手势直接让出，不干扰 Android 右侧边缘返回手势；
+ * - 明确纵向拖动超过 touchSlop 后锁定并持续跨多字母顺滑检索；
+ * - 未被取消且总位移小于 touchSlop 的普通点击在抬手时立即选中对应字母。
+ */
+public class IndexBarGestureSession(
+    private val downX: Float,
+    private val downY: Float,
+    private val touchSlopPx: Float,
+    private val verticalDominanceRatio: Float = VERTICAL_DOMINANCE_RATIO,
+) {
+    public var state: State = State.UNDECIDED
+        private set
+
+    public enum class State {
+        UNDECIDED,
+        ENGAGED,
+        YIELDED,
+        TAPPED,
+    }
+
+    public enum class MoveOutcome {
+        WAIT,
+        ENGAGE_AND_SCRUB,
+        SCRUB,
+        YIELD,
+        IGNORE,
+    }
+
+    public fun onMove(x: Float, y: Float, isConsumed: Boolean = false): MoveOutcome {
+        return when (state) {
+            State.YIELDED, State.TAPPED -> MoveOutcome.IGNORE
+            State.ENGAGED -> MoveOutcome.SCRUB
+            State.UNDECIDED -> {
+                if (isConsumed) {
+                    state = State.YIELDED
+                    return MoveOutcome.YIELD
+                }
+                when (
+                    evaluateDirection(
+                        totalDxPx = x - downX,
+                        totalDyPx = y - downY,
+                        touchSlopPx = touchSlopPx,
+                        verticalDominanceRatio = verticalDominanceRatio,
+                    )
+                ) {
+                    IndexBarGestureDecision.UNDECIDED -> MoveOutcome.WAIT
+                    IndexBarGestureDecision.ENGAGE_VERTICAL_DRAG -> {
+                        state = State.ENGAGED
+                        MoveOutcome.ENGAGE_AND_SCRUB
+                    }
+                    IndexBarGestureDecision.YIELD -> {
+                        state = State.YIELDED
+                        MoveOutcome.YIELD
+                    }
+                }
+            }
+        }
+    }
+
+    public fun onRelease(x: Float, y: Float, isConsumed: Boolean): Boolean {
+        if (state != State.UNDECIDED || isConsumed) {
+            if (state == State.UNDECIDED && isConsumed) {
+                state = State.YIELDED
+            }
+            return false
+        }
+        val decision = evaluateDirection(
+            totalDxPx = x - downX,
+            totalDyPx = y - downY,
+            touchSlopPx = touchSlopPx,
+            verticalDominanceRatio = verticalDominanceRatio,
+        )
+        if (decision == IndexBarGestureDecision.UNDECIDED) {
+            state = State.TAPPED
+            return true
+        }
+        state = State.YIELDED
+        return false
+    }
+
+    public companion object {
+        /**
+         * 纵向主导最小比值（`|dy| / |dx| >= 1.5`，约垂直 ±33.7° 内），
+         * 过滤横向返回手势与 45° 附近斜向歧义滑动。
+         */
+        public const val VERTICAL_DOMINANCE_RATIO: Float = 1.5f
+
+        public fun evaluateDirection(
+            totalDxPx: Float,
+            totalDyPx: Float,
+            touchSlopPx: Float,
+            verticalDominanceRatio: Float = VERTICAL_DOMINANCE_RATIO,
+        ): IndexBarGestureDecision {
+            if (!totalDxPx.isFinite() || !totalDyPx.isFinite()) return IndexBarGestureDecision.YIELD
+            val safeSlop = if (touchSlopPx.isFinite()) touchSlopPx.coerceAtLeast(1f) else 1f
+            val distanceSq = totalDxPx * totalDxPx + totalDyPx * totalDyPx
+            if (distanceSq < safeSlop * safeSlop) {
+                return IndexBarGestureDecision.UNDECIDED
+            }
+            val absDx = abs(totalDxPx)
+            val absDy = abs(totalDyPx)
+            val safeRatio = if (verticalDominanceRatio.isFinite()) {
+                verticalDominanceRatio.coerceAtLeast(1f)
+            } else {
+                VERTICAL_DOMINANCE_RATIO
+            }
+            return if (absDy >= absDx * safeRatio && absDy > 0f) {
+                IndexBarGestureDecision.ENGAGE_VERTICAL_DRAG
+            } else {
+                IndexBarGestureDecision.YIELD
+            }
+        }
+    }
 }
 
 public object MochiIndexBarDefaults {
@@ -115,11 +245,10 @@ public fun MochiIndexBar(labels: ImmutableList<String>, onSelect: (Int) -> Unit,
         Column(
             Modifier
                 .width(MochiIndexBarDefaults.Width)
-                .systemGestureExclusion()
                 .pointerInput(labels.size) {
+                    val touchSlopPx = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown()
-                        down.consume()
                         val count = labels.size
                         if (count <= 0) return@awaitEachGesture
                         val padPx = VerticalPad.toPx()
@@ -137,20 +266,55 @@ public fun MochiIndexBar(labels: ImmutableList<String>, onSelect: (Int) -> Unit,
                                 select(i)
                             }
                         }
-                        touching = true
-                        scope.launch { bubble.animateTo(1f, MochiMotionTokens.Pop) }
+                        val session = IndexBarGestureSession(
+                            downX = down.position.x,
+                            downY = down.position.y,
+                            touchSlopPx = touchSlopPx,
+                        )
                         try {
-                            track(down.position.y)
                             while (true) {
                                 val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                                if (!c.pressed) break
-                                c.consume()
-                                track(c.position.y)
+                                if (!c.pressed) {
+                                    if (
+                                        session.onRelease(
+                                            x = c.position.x,
+                                            y = c.position.y,
+                                            isConsumed = c.isConsumed,
+                                        )
+                                    ) {
+                                        c.consume()
+                                        track(down.position.y)
+                                    }
+                                    break
+                                }
+                                when (
+                                    session.onMove(
+                                        x = c.position.x,
+                                        y = c.position.y,
+                                        isConsumed = c.isConsumed,
+                                    )
+                                ) {
+                                    IndexBarGestureSession.MoveOutcome.WAIT -> Unit
+                                    IndexBarGestureSession.MoveOutcome.ENGAGE_AND_SCRUB -> {
+                                        c.consume()
+                                        touching = true
+                                        scope.launch { bubble.animateTo(1f, MochiMotionTokens.Pop) }
+                                        track(c.position.y)
+                                    }
+                                    IndexBarGestureSession.MoveOutcome.SCRUB -> {
+                                        c.consume()
+                                        track(c.position.y)
+                                    }
+                                    IndexBarGestureSession.MoveOutcome.YIELD,
+                                    IndexBarGestureSession.MoveOutcome.IGNORE -> break
+                                }
                             }
                         } finally {
                             activeIndex[0] = -1
-                            touching = false
-                            scope.launch { bubble.animateTo(0f, MochiMotionTokens.Settle) }
+                            if (touching) {
+                                touching = false
+                                scope.launch { bubble.animateTo(0f, MochiMotionTokens.Settle) }
+                            }
                         }
                     }
                 }

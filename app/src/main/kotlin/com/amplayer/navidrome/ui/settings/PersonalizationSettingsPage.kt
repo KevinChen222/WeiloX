@@ -91,6 +91,8 @@ internal fun PersonalizationSettingsPage(
     cloudQueueAutoResumeEnabled: Boolean = AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED,
     onSetCloudQueueSyncEnabled: (Boolean) -> Unit = {},
     onSetCloudQueueAutoResumeEnabled: (Boolean) -> Unit = {},
+    predictiveBackEnabled: Boolean = AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED,
+    onSetPredictiveBackEnabled: (Boolean) -> Unit = {},
 ) {
     val colors = AmTheme.colors
     val density = LocalDensity.current
@@ -154,6 +156,13 @@ internal fun PersonalizationSettingsPage(
                     swipeLeftAction = swipeLeftAction,
                     onSelectSwipeRightAction = onSelectSwipeRightAction,
                     onSelectSwipeLeftAction = onSelectSwipeLeftAction,
+                )
+            }
+
+            item(key = "personalization_predictive_back") {
+                PredictiveBackSettingsSection(
+                    predictiveBackEnabled = predictiveBackEnabled,
+                    onSetPredictiveBackEnabled = onSetPredictiveBackEnabled,
                 )
             }
 
@@ -387,5 +396,29 @@ internal fun CloudPlayQueueSettingsSection(
                 },
             )
         }
+    }
+}
+
+@Composable
+internal fun PredictiveBackSettingsSection(
+    predictiveBackEnabled: Boolean,
+    onSetPredictiveBackEnabled: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    WeiloMochiListSection(
+        header = stringResource(R.string.settings_personalization_navigation_header),
+        footer = stringResource(R.string.settings_personalization_navigation_footer),
+        modifier = modifier,
+    ) {
+        SettingsToggleRow(
+            title = stringResource(R.string.settings_predictive_back_title),
+            subtitle = stringResource(R.string.settings_predictive_back_subtitle),
+            checked = predictiveBackEnabled,
+            testTag = "settings_predictive_back_switch",
+            onCheckedChange = { enabled ->
+                DebugEventRecorder.log("SETTINGS", "PredictiveBackEnabled -> $enabled")
+                onSetPredictiveBackEnabled(enabled)
+            },
+        )
     }
 }

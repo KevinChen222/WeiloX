@@ -64,6 +64,7 @@ data class AmPlayerBackupPayload(
     val hiddenHomeSections: List<String>? = null,
     val cloudQueueSyncEnabled: Boolean? = null,
     val cloudQueueAutoResumeEnabled: Boolean? = null,
+    val predictiveBackEnabled: Boolean? = null,
 ) {
     companion object {
         const val LEGACY_V1_SCHEMA_VERSION = 1

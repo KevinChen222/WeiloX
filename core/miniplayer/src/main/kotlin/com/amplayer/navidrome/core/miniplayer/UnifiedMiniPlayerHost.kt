@@ -2,7 +2,9 @@ package com.amplayer.navidrome.core.miniplayer
 
 import android.os.Build
 import android.view.RoundedCorner
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
+import ui.feice.mochi.navigation.LocalMochiPredictiveBack
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -293,8 +295,13 @@ fun UnifiedMiniPlayerHost(
         }
     }
 
+    val predictiveBackEnabled = LocalMochiPredictiveBack.current
+    val canCollapseOnBack = enabled && sheetState.isExpanded && !interceptBackForSubView
+    BackHandler(enabled = !predictiveBackEnabled && canCollapseOnBack) {
+        sheetState.collapse()
+    }
     PredictiveBackHandler(
-        enabled = enabled && sheetState.isExpanded && !interceptBackForSubView,
+        enabled = predictiveBackEnabled && canCollapseOnBack,
     ) { progressFlow ->
         sheetState.beginInteractiveDrag(fromExpanded = true)
         try {

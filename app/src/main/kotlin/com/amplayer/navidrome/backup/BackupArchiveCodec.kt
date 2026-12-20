@@ -53,6 +53,7 @@ internal object BackupArchiveCodec {
         "hiddenHomeSections",
         "cloudQueueSyncEnabled",
         "cloudQueueAutoResumeEnabled",
+        "predictiveBackEnabled",
     )
 
     private val json = Json {

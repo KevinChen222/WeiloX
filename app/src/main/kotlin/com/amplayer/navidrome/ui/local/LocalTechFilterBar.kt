@@ -37,6 +37,7 @@ import com.amplayer.navidrome.core.model.LibraryTechFilter
 import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import ui.feice.mochi.basic.MochiBadge
 
 private val SupportedCodecOrder = listOf("FLAC", "ALAC", "WAV", "AIFF", "DSD", "APE", "WV")
@@ -193,57 +194,65 @@ internal fun LocalTechSongRow(
         ).joinToString(" · ")
     }
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .weiloTrackRowPressFeedback(shape = AmShapes.ArtworkThumb)
-            .amContextMenuAnchorTrigger(
-                onTap = onClick,
-                isInScrollableContainer = true,
-                anchorId = "local_song_${song.id}",
-                onOpenMenuLabel = song.title,
-                onOpenMenu = onOpenMenu,
-            )
-            .padding(vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    TrackSwipeActionRow(
+        itemKey = "local_tech_${song.serverId.value}_${song.id}",
+        song = song,
+        onPlayNext = null,
+        onPlayLater = null,
+        isDownloadSupported = false,
     ) {
-        AmCoverArtwork(
-            request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-            contentDescription = song.title,
-            shape = AmShapes.ArtworkThumb,
-            deferColdLoad = deferColdLoad,
-            modifier = Modifier.size(44.dp),
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = song.title,
-                style = AmTheme.typography.body.copy(
-                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-                color = if (isCurrent) colors.brandText else colors.labelPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .weiloTrackRowPressFeedback(shape = AmShapes.ArtworkThumb)
+                .amContextMenuAnchorTrigger(
+                    onTap = onClick,
+                    isInScrollableContainer = true,
+                    anchorId = "local_song_${song.id}",
+                    onOpenMenuLabel = song.title,
+                    onOpenMenu = onOpenMenu,
+                )
+                .padding(vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AmCoverArtwork(
+                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                contentDescription = song.title,
+                shape = AmShapes.ArtworkThumb,
+                deferColdLoad = deferColdLoad,
+                modifier = Modifier.size(44.dp),
             )
-            if (subtitle.isNotEmpty()) {
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = subtitle,
-                    style = AmTheme.typography.caption1.tabularNumbers,
-                    color = colors.labelSecondary,
+                    text = song.title,
+                    style = AmTheme.typography.body.copy(
+                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (isCurrent) colors.brandText else colors.labelPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (subtitle.isNotEmpty()) {
+                    Text(
+                        text = subtitle,
+                        style = AmTheme.typography.caption1.tabularNumbers,
+                        color = colors.labelSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
+            if (isCurrent) {
+                AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+            AmTrackMoreButton(
+                contentDescription = song.title,
+                tint = colors.labelSecondary,
+                onOpenMenu = onOpenMenu,
+            )
         }
-        if (isCurrent) {
-            AmNowPlayingEqualizerBars(isPlaying = isPlaying)
-            Spacer(modifier = Modifier.width(4.dp))
-        }
-        AmTrackMoreButton(
-            contentDescription = song.title,
-            tint = colors.labelSecondary,
-            onOpenMenu = onOpenMenu,
-        )
     }
 }

@@ -67,6 +67,7 @@ import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.NavStackEntry
+import com.amplayer.navidrome.ui.navigation.PredictiveBackPolicy
 import com.amplayer.navidrome.ui.navigation.anchorCardKeyForBrowseRoute
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayBlurDp
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayScale
@@ -96,6 +97,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.effect.content.mochiBlur
+import ui.feice.mochi.navigation.LocalMochiPredictiveBack
 
 private class BrowseAnchorRegistryHolder {
     var registry: AnchorCardRegistry? by mutableStateOf(null)
@@ -491,19 +493,24 @@ private fun SignedInBrowseHost(
         navState.currentRoute == BrowseRoute.LibrarySub(LibrarySubPage.MUSIC_FOLDERS) &&
             signedInServer.isLocalFolder &&
             LocalFolderBrowserLogic.navigateUp(localFolderLocation) != null
+    val predictiveBackEnabled = LocalMochiPredictiveBack.current
     val predictiveUnderlayEntry = navState.backStack.getOrNull(navState.backStack.lastIndex - 1)
-    val canPredictiveAnchorBack = !reduceMotion &&
-        currentAnchorKey != null &&
-        !isInLocalSubfolder &&
-        navState.backStack.size >= 2 &&
-        predictiveUnderlayEntry != null &&
-        anchorCardRegistry.hasAnchor(currentAnchorKey) &&
-        !navState.isModalOpen &&
-        !contextMenuState.isVisible &&
-        !playerSheetState.isExpanded &&
-        !albumZoomController.isBlockingBackNavigation
+    val canPredictiveAnchorBack = PredictiveBackPolicy.shouldEnableAnchorPredictiveBack(
+        predictiveBackEnabled = predictiveBackEnabled,
+        reduceMotion = reduceMotion,
+        hasAnchorKey = currentAnchorKey != null,
+        isInLocalSubfolder = isInLocalSubfolder,
+        backStackSize = navState.backStack.size,
+        hasUnderlayEntry = predictiveUnderlayEntry != null,
+        hasRegisteredAnchor = currentAnchorKey != null && anchorCardRegistry.hasAnchor(currentAnchorKey),
+        isModalOpen = navState.isModalOpen,
+        isContextMenuVisible = contextMenuState.isVisible,
+        isPlayerExpanded = playerSheetState.isExpanded,
+        isAlbumZoomBlockingBack = albumZoomController.isBlockingBackNavigation,
+    )
 
     LaunchedEffect(
+        predictiveBackEnabled,
         navState.isModalOpen,
         contextMenuState.isVisible,
         playerSheetState.isExpanded,
@@ -513,7 +520,8 @@ private fun SignedInBrowseHost(
         if (
             predictiveBackState.isActive &&
             (
-                navState.isModalOpen ||
+                !predictiveBackEnabled ||
+                    navState.isModalOpen ||
                     contextMenuState.isVisible ||
                     playerSheetState.isExpanded ||
                     albumZoomController.isActive ||
