@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.LibrarySubPageScrollStates
+import com.amplayer.navidrome.ui.shouldResetDownloadsScrollOnModalOpen
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -222,8 +223,10 @@ class LibraryTitleZoomTransitionTest {
         // Parent list & hairline dividers must be 100% untouched at Frame 0
         assertEquals(1f, startOpen.parentUnderlayScale, 1e-4f)
         assertEquals(0f, startOpen.parentUnderlayBlurDp, 1e-4f)
+        assertEquals(0f, startOpen.parentUnderlayScrimAlpha, 1e-4f)
         assertEquals(0f, startOpen.destinationCanvasAlpha, 1e-4f)
         assertEquals(0f, startOpen.destinationContentAlpha, 1e-4f)
+        assertEquals(LibraryTitleZoomMath.DESTINATION_MAX_CORNER_DP, startOpen.destinationCornerDp, 1e-4f)
 
         val endOpen = LibraryTitleZoomMath.computeFrame(
             expandFraction = 1f,
@@ -245,10 +248,12 @@ class LibraryTitleZoomTransitionTest {
         assertEquals(0f, endOpen.sourceRowAccessoryAlpha, 1e-4f)
         assertEquals(LibraryTitleZoomMath.PARENT_UNDERLAY_MIN_SCALE, endOpen.parentUnderlayScale, 1e-4f)
         assertEquals(LibraryTitleZoomMath.PARENT_UNDERLAY_MAX_BLUR_DP, endOpen.parentUnderlayBlurDp, 1e-4f)
+        assertEquals(LibraryTitleZoomMath.PARENT_UNDERLAY_MAX_SCRIM_ALPHA_LIGHT, endOpen.parentUnderlayScrimAlpha, 1e-4f)
         assertEquals(1f, endOpen.destinationCanvasAlpha, 1e-4f)
         assertEquals(1f, endOpen.destinationContentAlpha, 1e-4f)
         assertEquals(1f, endOpen.destinationContentScale, 1e-4f)
         assertEquals(0f, endOpen.destinationContentTranslationY, 1e-4f)
+        assertEquals(0f, endOpen.destinationCornerDp, 1e-4f)
     }
 
     @Test
@@ -354,6 +359,8 @@ class LibraryTitleZoomTransitionTest {
         assertEquals(0f, reduced.targetTextAlpha, 1e-4f)
         assertEquals(1f, reduced.parentUnderlayScale, 1e-4f)
         assertEquals(0f, reduced.parentUnderlayBlurDp, 1e-4f)
+        assertEquals(0f, reduced.parentUnderlayScrimAlpha, 1e-4f)
+        assertEquals(0f, reduced.destinationCornerDp, 1e-4f)
         assertEquals(0.45f * 0.8f, reduced.destinationCanvasAlpha, 1e-4f)
         assertEquals(0.45f * 0.8f, reduced.destinationContentAlpha, 1e-4f)
 
@@ -652,85 +659,184 @@ class LibraryTitleZoomTransitionTest {
     }
 
     @Test
-    fun closeCurtainShieldsCrossingPhaseFromAdjacentRowsAndRevealsCleanlyOnLanding() {
-        // Bottom-of-card row (e.g., Music Folders at y = 1304..1362 -> top title at y = 294..399)
-        val longTravelSrc = Rect(201f, 1304f, 906f, 1362f)
-        val longTravelIcon = Rect(95f, 1298f, 179f, 1368f)
-        val topLargeRect = Rect(53f, 294f, 607f, 399f)
-        val inlineTopBarRect = Rect(450f, 184f, 630f, 236f)
+    fun albumZoomStyleDepthBlurAndScaleNeverFlashBlankCanvasAndReverseContinuously() {
+        // Long vertical travel (bottom row -> top large title / inline title) and short travel
+        val scenarios = listOf(
+            Triple(Rect(201f, 1304f, 906f, 1362f), Rect(95f, 1298f, 179f, 1368f), Rect(53f, 294f, 607f, 399f)),
+            Triple(Rect(201f, 1304f, 906f, 1362f), Rect(95f, 1298f, 179f, 1368f), Rect(450f, 184f, 630f, 236f)),
+            Triple(Rect(168f, 320f, 640f, 388f), Rect(72f, 314f, 156f, 398f), Rect(53f, 294f, 607f, 399f)),
+        )
 
-        // While the closing title is crossing upper rows (f >= 0.08f -> >79px above source row),
-        // destinationCanvasAlpha MUST stay 1f opaque so adjacent rows ("Favorites"/"Genres")
-        // never bleed through behind the flying title.
-        for (f in listOf(0.85f, 0.50f, 0.20f, 0.10f)) {
-            val frame = LibraryTitleZoomMath.computeFrame(
-                expandFraction = f,
-                isClosing = true,
-                sourceTitleRect = longTravelSrc,
-                sourceIconRect = longTravelIcon,
-                targetTitleRect = inlineTopBarRect,
-                sourceFontSizeSp = 19f,
-                targetFontSizeSp = 17f,
-                hostHeightPx = 2400f,
-            )
-            assertEquals("Canvas curtain must stay opaque at f=$f", 1f, frame.destinationCanvasAlpha, 1e-4f)
+        // Underlay scale & blur match AlbumZoom constants (0.955f, 7.0dp)
+        assertEquals(ALBUM_ZOOM_UNDERLAY_MIN_SCALE, LibraryTitleZoomMath.PARENT_UNDERLAY_MIN_SCALE, 1e-4f)
+        assertEquals(ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP, LibraryTitleZoomMath.PARENT_UNDERLAY_MAX_BLUR_DP, 1e-4f)
+
+        for ((srcRect, iconRect, dstRect) in scenarios) {
+            var prevContentAlpha = -1f
+            var prevCanvasAlpha = -1f
+            var prevBlur = -1f
+            var prevScrim = -1f
+            var prevScale = 2f
+            for (step in 0..40) {
+                val f = step / 40f
+                val openFrame = LibraryTitleZoomMath.computeFrame(
+                    expandFraction = f,
+                    isClosing = false,
+                    sourceTitleRect = srcRect,
+                    sourceIconRect = iconRect,
+                    targetTitleRect = dstRect,
+                    sourceFontSizeSp = 19f,
+                    targetFontSizeSp = 34f,
+                    hostHeightPx = 2400f,
+                )
+                val closeFrame = LibraryTitleZoomMath.computeFrame(
+                    expandFraction = f,
+                    isClosing = true,
+                    sourceTitleRect = srcRect,
+                    sourceIconRect = iconRect,
+                    targetTitleRect = dstRect,
+                    sourceFontSizeSp = 19f,
+                    targetFontSizeSp = 34f,
+                    hostHeightPx = 2400f,
+                )
+
+                // Zero blank-canvas white flash invariant: settle backing NEVER leads destination content.
+                assertTrue(
+                    "destinationCanvasAlpha (${openFrame.destinationCanvasAlpha}) must never exceed destinationContentAlpha (${openFrame.destinationContentAlpha}) at f=$f",
+                    openFrame.destinationCanvasAlpha <= openFrame.destinationContentAlpha + 1e-5f,
+                )
+                // Symmetric open/close math guarantees 0.000 jump on mid-flight reversals.
+                assertEquals(openFrame, closeFrame)
+
+                // Monotonic progression of parent depth blur, scale, scrim, and destination reveal.
+                assertTrue(openFrame.destinationContentAlpha >= prevContentAlpha - 1e-5f)
+                assertTrue(openFrame.destinationCanvasAlpha >= prevCanvasAlpha - 1e-5f)
+                assertTrue(openFrame.parentUnderlayBlurDp >= prevBlur - 1e-5f)
+                assertTrue(openFrame.parentUnderlayScrimAlpha >= prevScrim - 1e-5f)
+                assertTrue(openFrame.parentUnderlayScale <= prevScale + 1e-5f)
+
+                prevContentAlpha = openFrame.destinationContentAlpha
+                prevCanvasAlpha = openFrame.destinationCanvasAlpha
+                prevBlur = openFrame.parentUnderlayBlurDp
+                prevScrim = openFrame.parentUnderlayScrimAlpha
+                prevScale = openFrame.parentUnderlayScale
+            }
         }
 
-        // Outgoing content clears swiftly before the closing title descends onto upper list rows.
-        val earlyClose = LibraryTitleZoomMath.computeFrame(
-            expandFraction = 0.70f,
-            isClosing = true,
-            sourceTitleRect = longTravelSrc,
-            sourceIconRect = longTravelIcon,
-            targetTitleRect = topLargeRect,
-            sourceFontSizeSp = 19f,
-            targetFontSizeSp = 34f,
-            hostHeightPx = 2400f,
-        )
-        assertEquals(0f, earlyClose.destinationContentAlpha, 1e-4f)
-
-        // During OPEN, incoming content waits until the rising title clears lower rows.
-        val midOpen = LibraryTitleZoomMath.computeFrame(
-            expandFraction = 0.60f,
+        // Mid-flight (f = 0.50): parent has rack-focused deep into AlbumZoom-style blur/scale,
+        // destination content is gently blooming in with zero separate white canvas slab, and
+        // Light vs Dark scrims stay theme-calibrated.
+        val midFlightLight = LibraryTitleZoomMath.computeFrame(
+            expandFraction = 0.50f,
             isClosing = false,
-            sourceTitleRect = longTravelSrc,
-            sourceIconRect = longTravelIcon,
-            targetTitleRect = topLargeRect,
+            sourceTitleRect = Rect(201f, 1304f, 906f, 1362f),
+            sourceIconRect = Rect(95f, 1298f, 179f, 1368f),
+            targetTitleRect = Rect(53f, 294f, 607f, 399f),
+            sourceFontSizeSp = 19f,
+            targetFontSizeSp = 34f,
+            hostHeightPx = 2400f,
+            isDarkTheme = false,
+        )
+        val midFlightDark = LibraryTitleZoomMath.computeFrame(
+            expandFraction = 0.50f,
+            isClosing = false,
+            sourceTitleRect = Rect(201f, 1304f, 906f, 1362f),
+            sourceIconRect = Rect(95f, 1298f, 179f, 1368f),
+            targetTitleRect = Rect(53f, 294f, 607f, 399f),
+            sourceFontSizeSp = 19f,
+            targetFontSizeSp = 34f,
+            hostHeightPx = 2400f,
+            isDarkTheme = true,
+        )
+        assertEquals(0f, midFlightLight.destinationCanvasAlpha, 1e-4f)
+        assertTrue(midFlightLight.destinationContentAlpha in 0.15f..0.35f)
+        assertTrue(midFlightLight.parentUnderlayBlurDp in 5.0f..5.6f)
+        assertTrue(midFlightLight.parentUnderlayScale in 0.960f..0.970f)
+        assertTrue(midFlightLight.parentUnderlayScrimAlpha in 0.03f..0.05f)
+        assertTrue(midFlightDark.parentUnderlayScrimAlpha in 0.08f..0.10f)
+        assertTrue(midFlightDark.parentUnderlayScrimAlpha > midFlightLight.parentUnderlayScrimAlpha)
+
+        // Optical rack-focus invariant: before destination content enters (f = 0.36), parent is
+        // already genuinely out-of-focus (>4dp blur) and zero blank canvas slab is painted.
+        val revealOnset = LibraryTitleZoomMath.computeFrame(
+            expandFraction = LibraryTitleZoomMath.CONTENT_FADE_START,
+            isClosing = false,
+            sourceTitleRect = Rect(201f, 1304f, 906f, 1362f),
+            sourceIconRect = Rect(95f, 1298f, 179f, 1368f),
+            targetTitleRect = Rect(53f, 294f, 607f, 399f),
             sourceFontSizeSp = 19f,
             targetFontSizeSp = 34f,
             hostHeightPx = 2400f,
         )
-        assertEquals(1f, midOpen.destinationCanvasAlpha, 1e-4f)
-        assertEquals(0f, midOpen.destinationContentAlpha, 1e-4f)
+        assertEquals(0f, revealOnset.destinationContentAlpha, 1e-4f)
+        assertEquals(0f, revealOnset.destinationCanvasAlpha, 1e-4f)
+        assertTrue(revealOnset.parentUnderlayBlurDp >= 4.0f)
 
-        // Once the title enters its target row slot (f = 0.035f -> ~39px from row center),
-        // canvas curtain dissolves smoothly alongside icon & accessory restoration.
-        val landingMid = LibraryTitleZoomMath.computeFrame(
-            expandFraction = 0.035f,
-            isClosing = true,
-            sourceTitleRect = longTravelSrc,
-            sourceIconRect = longTravelIcon,
-            targetTitleRect = inlineTopBarRect,
+        // Long-travel clearance invariant: by the time destination reaches 100% opacity (f = 0.84),
+        // the flying title has led past Row 0 (>90% of travel) and rounded corners are nearly flush.
+        val fullReveal = LibraryTitleZoomMath.computeFrame(
+            expandFraction = LibraryTitleZoomMath.CONTENT_FADE_END,
+            isClosing = false,
+            sourceTitleRect = Rect(201f, 1350f, 906f, 1410f),
+            sourceIconRect = Rect(95f, 1344f, 179f, 1414f),
+            targetTitleRect = Rect(53f, 294f, 607f, 399f),
             sourceFontSizeSp = 19f,
-            targetFontSizeSp = 17f,
+            targetFontSizeSp = 34f,
             hostHeightPx = 2400f,
         )
-        assertTrue(landingMid.destinationCanvasAlpha in 0.2f..0.85f)
-        assertEquals(0f, landingMid.destinationContentAlpha, 1e-4f)
+        assertEquals(1f, fullReveal.destinationContentAlpha, 1e-4f)
+        assertEquals(0f, fullReveal.destinationCanvasAlpha, 1e-4f)
+        assertTrue("Long-travel title should clear Row 0 by full reveal (y=${fullReveal.titleAnchorY})", fullReveal.titleAnchorY < 450f)
+        assertTrue("Rounded corners should be nearly flush at full reveal (${fullReveal.destinationCornerDp}dp)", fullReveal.destinationCornerDp <= 2.5f)
 
-        val landed = LibraryTitleZoomMath.computeFrame(
-            expandFraction = 0f,
+        // Fresh Library -> Downloads modal entry resets scroll to top on Frame 0, while mid-flight
+        // cancel-reversals and Settings -> Downloads entries preserve state appropriately.
+        assertTrue(
+            shouldResetDownloadsScrollOnModalOpen(
+                wasClosed = true,
+                targetModal = AppShellModalOverlay.DOWNLOADS,
+                downloadsReturnTarget = AppShellModalOverlay.NONE,
+            ),
+        )
+        assertFalse(
+            shouldResetDownloadsScrollOnModalOpen(
+                wasClosed = false,
+                targetModal = AppShellModalOverlay.DOWNLOADS,
+                downloadsReturnTarget = AppShellModalOverlay.NONE,
+            ),
+        )
+        assertFalse(
+            shouldResetDownloadsScrollOnModalOpen(
+                wasClosed = true,
+                targetModal = AppShellModalOverlay.DOWNLOADS,
+                downloadsReturnTarget = AppShellModalOverlay.SETTINGS,
+            ),
+        )
+        assertFalse(
+            shouldResetDownloadsScrollOnModalOpen(
+                wasClosed = true,
+                targetModal = AppShellModalOverlay.SETTINGS,
+                downloadsReturnTarget = AppShellModalOverlay.NONE,
+            ),
+        )
+
+        // Offscreen dissolve smoothly clears blur, scrim, content, and scale back to rest.
+        val dissolved = LibraryTitleZoomMath.computeFrame(
+            expandFraction = 0.50f,
             isClosing = true,
-            sourceTitleRect = longTravelSrc,
-            sourceIconRect = longTravelIcon,
-            targetTitleRect = inlineTopBarRect,
+            dissolveAlpha = 0f,
+            sourceTitleRect = Rect(201f, 1304f, 906f, 1362f),
+            sourceIconRect = Rect(95f, 1298f, 179f, 1368f),
+            targetTitleRect = Rect(53f, 294f, 607f, 399f),
             sourceFontSizeSp = 19f,
-            targetFontSizeSp = 17f,
+            targetFontSizeSp = 34f,
             hostHeightPx = 2400f,
         )
-        assertEquals(0f, landed.destinationCanvasAlpha, 1e-4f)
-        assertEquals(1f, landed.sourceRowAccessoryAlpha, 1e-4f)
-        assertEquals(1f, landed.iconAlpha, 1e-4f)
+        assertEquals(1f, dissolved.parentUnderlayScale, 1e-4f)
+        assertEquals(0f, dissolved.parentUnderlayBlurDp, 1e-4f)
+        assertEquals(0f, dissolved.parentUnderlayScrimAlpha, 1e-4f)
+        assertEquals(0f, dissolved.destinationContentAlpha, 1e-4f)
+        assertEquals(0f, dissolved.destinationCanvasAlpha, 1e-4f)
     }
 
     @Test

@@ -71,6 +71,8 @@ import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomPodcastOpener
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
+import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomKey
+import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomMath
 import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomParentRoute
 import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
 import com.amplayer.navidrome.ui.navigation.NavStackEntry
@@ -754,7 +756,7 @@ private fun SignedInBrowseHost(
                     .fillMaxSize()
                     .zIndex(if (isZoomPushHandoff) 2f else 0f)
                     .graphicsLayer {
-                        val s = computeAlbumZoomUnderlayScale(
+                        val albumScale = computeAlbumZoomUnderlayScale(
                             isActive = albumZoomController.isActive,
                             phase = albumZoomController.phase,
                             isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
@@ -763,12 +765,25 @@ private fun SignedInBrowseHost(
                             reduceMotion = reduceMotion,
                             retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
                         )
-                        albumZoomController.currentUnderlayScale = s
+                        val downloadsScale = if (
+                            !reduceMotion &&
+                            libraryTitleZoomRegistry?.activeFlightKey == LibraryTitleZoomKey.Downloads
+                        ) {
+                            LibraryTitleZoomMath.parentUnderlayScale(
+                                expandFraction = libraryTitleZoomRegistry.observeFlightExpandFraction(),
+                            ).also { scale ->
+                                libraryTitleZoomRegistry.currentUnderlayScale = scale
+                            }
+                        } else {
+                            1f
+                        }
+                        val s = minOf(albumScale, downloadsScale)
+                        albumZoomController.currentUnderlayScale = albumScale
                         scaleX = s
                         scaleY = s
                     }
                     .mochiBlur(continuous = true, overflow = 16.dp, minDownsample = 4) {
-                        computeAlbumZoomUnderlayBlurDp(
+                        val albumBlur = computeAlbumZoomUnderlayBlurDp(
                             isActive = albumZoomController.isActive,
                             phase = albumZoomController.phase,
                             isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
@@ -776,7 +791,18 @@ private fun SignedInBrowseHost(
                             dissolveAlpha = albumZoomController.dissolveAlpha,
                             reduceMotion = reduceMotion,
                             retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
-                        ).dp
+                        )
+                        val downloadsBlur = if (
+                            !reduceMotion &&
+                            libraryTitleZoomRegistry?.activeFlightKey == LibraryTitleZoomKey.Downloads
+                        ) {
+                            LibraryTitleZoomMath.parentUnderlayBlurDp(
+                                expandFraction = libraryTitleZoomRegistry.observeFlightExpandFraction(),
+                            )
+                        } else {
+                            0f
+                        }
+                        maxOf(albumBlur, downloadsBlur).dp
                     },
             ) {
                 key(dailyNavigationReset) {

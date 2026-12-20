@@ -3,11 +3,18 @@ package com.amplayer.navidrome.ui.navigation
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
 import com.amplayer.navidrome.ui.LibrarySubPage
 
@@ -155,13 +162,52 @@ data class LibraryTitleZoomFrame(
     val sourceRowAccessoryAlpha: Float,
     val parentUnderlayScale: Float,
     val parentUnderlayBlurDp: Float,
+    val parentUnderlayScrimAlpha: Float = 0f,
     val destinationCanvasAlpha: Float,
     val destinationContentAlpha: Float,
     val destinationContentScale: Float,
     val destinationContentTranslationY: Float,
     val destinationPivotYFraction: Float,
+    val destinationCornerDp: Float = 0f,
     val flyingTopClipPx: Float,
 )
+
+/**
+ * Hardware analytic rounded-rectangle clip (`Outline.Rounded`) for the blooming Library sub-list
+ * sheet during `LibraryTitleZoom` transitions. Uses strict structural value equality so Compose's
+ * `OutlineResolver` never freezes stale corners across 120Hz frames and never allocates `Path`s.
+ */
+@Immutable
+internal data class LibraryTitleZoomSheetShape(
+    val cornerRadiusPx: Float,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val w = size.width.coerceAtLeast(1f)
+        val h = size.height.coerceAtLeast(1f)
+        val r = if (cornerRadiusPx.isFinite()) {
+            cornerRadiusPx.coerceIn(0f, minOf(w, h) * 0.5f)
+        } else {
+            0f
+        }
+        return if (r <= 0.5f) {
+            Outline.Rectangle(Rect(0f, 0f, w, h))
+        } else {
+            Outline.Rounded(
+                RoundRect(
+                    left = 0f,
+                    top = 0f,
+                    right = w,
+                    bottom = h,
+                    cornerRadius = CornerRadius(r, r),
+                ),
+            )
+        }
+    }
+}
 
 /**
  * Pure, stateless geometry and timing math for the Library sub-list title-anchored zoom
@@ -179,12 +225,21 @@ object LibraryTitleZoomMath {
     const val REDUCE_MOTION_OPEN_MS: Int = 160
     const val REDUCE_MOTION_CLOSE_MS: Int = 150
 
+    // Matches AlbumZoom underlay depth scale (0.955f) and blur (7.0dp) with theme-calibrated scrim:
+    // Light Mode stays subtle (0.08f) to prevent muddy gray bezel rims, Dark/OLED Mode uses 0.18f.
     const val PARENT_UNDERLAY_MIN_SCALE: Float = 0.955f
-    const val PARENT_UNDERLAY_MAX_BLUR_DP: Float = 5.5f
+    const val PARENT_UNDERLAY_MAX_BLUR_DP: Float = 7.0f
+    const val PARENT_UNDERLAY_MAX_SCRIM_ALPHA_LIGHT: Float = 0.08f
+    const val PARENT_UNDERLAY_MAX_SCRIM_ALPHA_DARK: Float = 0.18f
 
-    const val DESTINATION_MIN_CONTENT_SCALE: Float = 0.93f
-    const val DESTINATION_FOLLOW_FACTOR: Float = 0.32f
-    const val DESTINATION_MAX_SHIFT_FRACTION: Float = 0.14f
+    const val TITLE_TRAVEL_LEAD_BLEND: Float = 0.55f
+
+    const val DESTINATION_MIN_CONTENT_SCALE: Float = 0.945f
+    const val DESTINATION_FOLLOW_FACTOR: Float = 0.14f
+    const val DESTINATION_MAX_SHIFT_FRACTION: Float = 0.05f
+    const val DESTINATION_MAX_CORNER_DP: Float = 22f
+    const val DESTINATION_CORNER_RELAX_START: Float = 0.45f
+    const val DESTINATION_CORNER_RELAX_END: Float = 0.90f
 
     const val ICON_FADE_START: Float = 0.05f
     const val ICON_FADE_END: Float = 0.58f
@@ -201,18 +256,17 @@ object LibraryTitleZoomMath {
     const val DIFF_TEXT_TARGET_FADE_START: Float = 0.18f
     const val DIFF_TEXT_TARGET_FADE_END: Float = 0.62f
 
-    const val OPEN_CANVAS_FADE_MIN_END: Float = 0.08f
-    const val OPEN_CANVAS_FADE_MAX_END: Float = 0.24f
-    const val CLOSE_CANVAS_FADE_START: Float = 0.0f
-    const val CLOSE_CANVAS_FADE_MIN_END: Float = 0.065f
-    const val CLOSE_CANVAS_FADE_MAX_END: Float = 0.24f
-
-    const val OPEN_CONTENT_FADE_MIN_START: Float = 0.55f
-    const val OPEN_CONTENT_FADE_MAX_START: Float = 0.84f
-    const val OPEN_CONTENT_FADE_END: Float = 0.98f
-    const val CLOSE_CONTENT_FADE_MIN_START: Float = 0.64f
-    const val CLOSE_CONTENT_FADE_MAX_START: Float = 0.86f
-    const val CLOSE_CONTENT_FADE_END: Float = 0.98f
+    // Symmetric optical rack-focus & bloom curves:
+    // - Parent blurs quickly on launch (easeOutQuad) before destination content enters at 0.36f,
+    //   avoiding sharp-on-sharp double-exposure text soup while keeping 0% blank-canvas flash.
+    // - Flying title leads slightly ahead of the spring tail so long-travel rows clear Row 0
+    //   before destination content reaches 100% opacity at 0.84f.
+    // - destinationCanvasAlpha stays strictly 0f until destinationContentAlpha == 1f (0.86..0.98),
+    //   sealing only final sub-pixel bezel edges with zero white flash and 0.000-jump symmetry.
+    const val CONTENT_FADE_START: Float = 0.36f
+    const val CONTENT_FADE_END: Float = 0.84f
+    const val CANVAS_SETTLE_FADE_START: Float = 0.86f
+    const val CANVAS_SETTLE_FADE_END: Float = 0.98f
 
     const val TOP_CLIP_UNCLIP_END: Float = 0.25f
 
@@ -301,6 +355,53 @@ object LibraryTitleZoomMath {
     }
 
     /**
+     * Optical rack-focus depth scale (`1.0f -> 0.955f`) applied to the receding parent stage.
+     * Uses `easeOutQuad` so the parent immediately begins receding on launch and snaps crisply
+     * back to `1.0f` on close landing while remaining 100% symmetric across mid-flight reversals.
+     */
+    fun parentUnderlayScale(expandFraction: Float, dissolveAlpha: Float = 1f): Float {
+        val factor = easeOutQuad(safeFraction(expandFraction)) * safeFraction(dissolveAlpha)
+        return lerp(1f, PARENT_UNDERLAY_MIN_SCALE, factor)
+    }
+
+    /**
+     * Progressive optical rack-focus blur (`0dp -> 7.0dp`) applied to the receding parent stage.
+     * Reaches ~4.1dp before destination content starts revealing at `f = 0.36f`, preventing
+     * sharp-on-sharp text overlap without an opaque white curtain.
+     */
+    fun parentUnderlayBlurDp(expandFraction: Float, dissolveAlpha: Float = 1f): Float {
+        val factor = easeOutQuad(safeFraction(expandFraction)) * safeFraction(dissolveAlpha)
+        return PARENT_UNDERLAY_MAX_BLUR_DP * factor
+    }
+
+    /**
+     * Theme-calibrated black depth scrim above the receding parent stage: subtle (`0.08f`) in
+     * Light Mode to avoid gray bezel frames, deeper (`0.18f`) in Dark/OLED Mode.
+     */
+    fun parentUnderlayScrimAlpha(
+        expandFraction: Float,
+        dissolveAlpha: Float = 1f,
+        isDarkTheme: Boolean = false,
+    ): Float {
+        val maxScrim = if (isDarkTheme) {
+            PARENT_UNDERLAY_MAX_SCRIM_ALPHA_DARK
+        } else {
+            PARENT_UNDERLAY_MAX_SCRIM_ALPHA_LIGHT
+        }
+        val factor = smoothStep(safeFraction(expandFraction)) * safeFraction(dissolveAlpha)
+        return maxScrim * factor
+    }
+
+    /**
+     * Slightly leading, C∞-smooth travel fraction for the flying title and its font scale so
+     * long-travel rows clear Row 0 before the destination list finishes blooming to 100% opacity.
+     */
+    fun titleTravelFraction(expandFraction: Float): Float {
+        val f = safeFraction(expandFraction)
+        return lerp(f, easeOutQuad(f), TITLE_TRAVEL_LEAD_BLEND)
+    }
+
+    /**
      * Computes every visual property of the title-anchored Library zoom transition at
      * [expandFraction] (`0f` = collapsed on source row, `1f` = settled on destination sub-page).
      */
@@ -317,6 +418,7 @@ object LibraryTitleZoomMath {
         hostHeightPx: Float,
         topChromeBottomInHostPx: Float = 0f,
         isSameLabel: Boolean = true,
+        isDarkTheme: Boolean = false,
     ): LibraryTitleZoomFrame {
         val f = safeFraction(expandFraction)
         val d = safeFraction(dissolveAlpha)
@@ -343,24 +445,27 @@ object LibraryTitleZoomMath {
                 sourceRowAccessoryAlpha = 1f,
                 parentUnderlayScale = 1f,
                 parentUnderlayBlurDp = 0f,
+                parentUnderlayScrimAlpha = 0f,
                 destinationCanvasAlpha = f * d,
                 destinationContentAlpha = f * d,
                 destinationContentScale = 1f,
                 destinationContentTranslationY = 0f,
                 destinationPivotYFraction = 0.15f,
+                destinationCornerDp = 0f,
                 flyingTopClipPx = 0f,
             )
         }
 
-        val anchorX = lerp(srcLeft, dstLeft, f)
-        val anchorY = lerp(srcCenterY, dstCenterY, f)
+        val titleT = titleTravelFraction(f)
+        val anchorX = lerp(srcLeft, dstLeft, titleT)
+        val anchorY = lerp(srcCenterY, dstCenterY, titleT)
 
         val safeSrcSp = if (sourceFontSizeSp.isFinite() && sourceFontSizeSp > 1f) sourceFontSizeSp else 19f
         val safeDstSp = if (targetFontSizeSp.isFinite() && targetFontSizeSp > 1f) targetFontSizeSp else 34f
         val sizeRatio = (safeSrcSp / safeDstSp).coerceIn(0.25f, 2.5f)
 
-        val targetTextScale = lerp(sizeRatio, 1f, f)
-        val sourceTextScale = lerp(1f, 1f / sizeRatio, f)
+        val targetTextScale = lerp(sizeRatio, 1f, titleT)
+        val sourceTextScale = lerp(1f, 1f / sizeRatio, titleT)
 
         val sourceTextAlpha: Float
         val targetTextAlpha: Float
@@ -411,51 +516,33 @@ object LibraryTitleZoomMath {
         }
 
         val accessoryAlpha = sourceRowAccessoryAlpha(f)
-        val underlayFactor = f * d
-        val parentScale = lerp(1f, PARENT_UNDERLAY_MIN_SCALE, underlayFactor)
-        val parentBlurDp = PARENT_UNDERLAY_MAX_BLUR_DP * underlayFactor
+        val parentScale = parentUnderlayScale(expandFraction = f, dissolveAlpha = d)
+        val parentBlurDp = parentUnderlayBlurDp(expandFraction = f, dissolveAlpha = d)
+        val parentScrimAlpha = parentUnderlayScrimAlpha(
+            expandFraction = f,
+            dissolveAlpha = d,
+            isDarkTheme = isDarkTheme,
+        )
 
-        val verticalTravelPx = kotlin.math.abs(dstCenterY - srcCenterY).coerceAtLeast(1f)
-        val sourceHeightPx = finiteOrZero(sourceTitleRect.height).coerceAtLeast(0f)
-        val targetHeightPx = finiteOrZero(targetTitleRect.height).coerceAtLeast(0f)
-        val sourceClearancePx = maxOf(sourceHeightPx * 0.9f, 44f)
-        val targetClearancePx = maxOf(targetHeightPx * 0.9f, 64f)
+        val contentAlpha = smoothStep(
+            ((f - CONTENT_FADE_START) / (CONTENT_FADE_END - CONTENT_FADE_START))
+                .coerceIn(0f, 1f),
+        ) * d
+        val canvasAlpha = smoothStep(
+            ((f - CANVAS_SETTLE_FADE_START) / (CANVAS_SETTLE_FADE_END - CANVAS_SETTLE_FADE_START))
+                .coerceIn(0f, 1f),
+        ) * d
 
-        val openCanvasEnd = (sourceClearancePx / verticalTravelPx)
-            .coerceIn(OPEN_CANVAS_FADE_MIN_END, OPEN_CANVAS_FADE_MAX_END)
-        val closeCanvasEnd = (sourceClearancePx / verticalTravelPx)
-            .coerceIn(CLOSE_CANVAS_FADE_MIN_END, CLOSE_CANVAS_FADE_MAX_END)
-        val openContentStart = (1f - targetClearancePx / verticalTravelPx)
-            .coerceIn(OPEN_CONTENT_FADE_MIN_START, OPEN_CONTENT_FADE_MAX_START)
-        val closeContentStart = (1f - targetClearancePx / verticalTravelPx)
-            .coerceIn(CLOSE_CONTENT_FADE_MIN_START, CLOSE_CONTENT_FADE_MAX_START)
-
-        val canvasAlpha = if (!isClosing) {
-            smoothStep((f / openCanvasEnd).coerceIn(0f, 1f)) * d
-        } else {
-            smoothStep(
-                ((f - CLOSE_CANVAS_FADE_START) / (closeCanvasEnd - CLOSE_CANVAS_FADE_START))
-                    .coerceIn(0f, 1f),
-            ) * d
-        }
-
-        val contentAlpha = if (!isClosing) {
-            smoothStep(
-                ((f - openContentStart) / (OPEN_CONTENT_FADE_END - openContentStart))
-                    .coerceIn(0f, 1f),
-            ) * d
-        } else {
-            smoothStep(
-                ((f - closeContentStart) / (CLOSE_CONTENT_FADE_END - closeContentStart))
-                    .coerceIn(0f, 1f),
-            ) * d
-        }
-
-        val contentScale = lerp(DESTINATION_MIN_CONTENT_SCALE, 1f, f)
-        val maxShiftPx = (safeHostH * DESTINATION_MAX_SHIFT_FRACTION).coerceIn(48f, 220f)
+        val contentScale = lerp(DESTINATION_MIN_CONTENT_SCALE, 1f, easeOutQuad(f))
+        val maxShiftPx = (safeHostH * DESTINATION_MAX_SHIFT_FRACTION).coerceIn(20f, 84f)
         val deltaY = (srcCenterY - dstCenterY).coerceIn(-maxShiftPx, maxShiftPx)
-        val contentTranslationY = deltaY * DESTINATION_FOLLOW_FACTOR * (1f - f)
+        val contentTranslationY = deltaY * DESTINATION_FOLLOW_FACTOR * (1f - titleT)
         val pivotYFraction = (dstCenterY / safeHostH).coerceIn(0.05f, 0.50f)
+        val cornerRelaxT = smoothStep(
+            ((f - DESTINATION_CORNER_RELAX_START) / (DESTINATION_CORNER_RELAX_END - DESTINATION_CORNER_RELAX_START))
+                .coerceIn(0f, 1f),
+        )
+        val cornerDp = DESTINATION_MAX_CORNER_DP * (1f - cornerRelaxT)
 
         val safeTopChrome = if (topChromeBottomInHostPx.isFinite()) {
             topChromeBottomInHostPx.coerceAtLeast(0f)
@@ -485,11 +572,13 @@ object LibraryTitleZoomMath {
             sourceRowAccessoryAlpha = accessoryAlpha,
             parentUnderlayScale = parentScale,
             parentUnderlayBlurDp = parentBlurDp,
+            parentUnderlayScrimAlpha = parentScrimAlpha,
             destinationCanvasAlpha = canvasAlpha,
             destinationContentAlpha = contentAlpha,
             destinationContentScale = contentScale,
             destinationContentTranslationY = contentTranslationY,
             destinationPivotYFraction = pivotYFraction,
+            destinationCornerDp = cornerDp,
             flyingTopClipPx = flyingTopClipPx,
         )
     }
@@ -502,6 +591,12 @@ object LibraryTitleZoomMath {
 
     private fun lerp(start: Float, stop: Float, fraction: Float): Float =
         start + (stop - start) * fraction
+
+    internal fun easeOutQuad(fraction: Float): Float {
+        val t = fraction.coerceIn(0f, 1f)
+        val inv = 1f - t
+        return 1f - inv * inv
+    }
 
     internal fun smoothStep(fraction: Float): Float {
         val t = fraction.coerceIn(0f, 1f)

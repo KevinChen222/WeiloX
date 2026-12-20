@@ -14,6 +14,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +62,7 @@ import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomCoordinateRootRef
 import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomFlyingOverlay
 import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomKey
 import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomMath
+import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomSheetShape
 import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomSourceHostGeometry
 import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomTargetHostGeometry
 import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomCoordinateRoot
@@ -74,12 +76,20 @@ import com.amplayer.navidrome.ui.settings.CustomFontSettingsSection
 import com.amplayer.navidrome.ui.settings.rememberBackupImportTrigger
 import kotlinx.collections.immutable.persistentListOf
 
+internal fun shouldResetDownloadsScrollOnModalOpen(
+    wasClosed: Boolean,
+    targetModal: AppShellModalOverlay,
+    downloadsReturnTarget: AppShellModalOverlay,
+): Boolean = wasClosed &&
+    targetModal == AppShellModalOverlay.DOWNLOADS &&
+    downloadsReturnTarget == AppShellModalOverlay.NONE
+
 /**
  * Layer 1.5 GPU-cheap modal overlay host (Settings / Downloads / Servers / Licenses).
  *
- * Stays mounted so list scroll states survive modal dismissal/re-entry pixel-for-pixel, while
- * keeping all Settings/Downloads/Servers ViewModel subscriptions strictly inside their own modal
- * child hosts so background download progress ticks never recompose the browse tree.
+ * Stays mounted so Settings/Servers/Licenses scroll states survive modal dismissal/re-entry
+ * pixel-for-pixel, while fresh Library -> Downloads entries reset to top on Frame 0 (matching all
+ * other Library sub-lists) and keeping all ViewModel subscriptions strictly inside their child hosts.
  */
 @Composable
 internal fun AppShellModalOverlayHost(
@@ -92,11 +102,9 @@ internal fun AppShellModalOverlayHost(
     navState: AppShellNavigationState,
     onSettledModalOcclusionChanged: (Boolean) -> Unit = {},
 ) {
-    // Remembered outside the conditional branch so closing & reopening Settings/Downloads/Servers
-    // preserves exact scroll offset.
     val settingsListState = rememberLazyListState()
     val serverListState = rememberLazyListState()
-    val downloadsListState = rememberLazyListState()
+    var downloadsEntryId by remember { mutableLongStateOf(0L) }
     val licensesListState = rememberLazyListState()
     val modalProgress = remember { Animatable(0f) }
     val modalPresentSpring = rememberScaledMochiSpring(AmMotion.Present)
@@ -133,6 +141,15 @@ internal fun AppShellModalOverlayHost(
         }
         if (navState.modalOverlay != AppShellModalOverlay.NONE) {
             val wasClosed = navState.renderedModalOverlay == AppShellModalOverlay.NONE
+            if (
+                shouldResetDownloadsScrollOnModalOpen(
+                    wasClosed = wasClosed,
+                    targetModal = navState.modalOverlay,
+                    downloadsReturnTarget = navState.downloadsReturnTarget,
+                )
+            ) {
+                downloadsEntryId += 1L
+            }
             val downloadsSource = if (
                 (wasClosed || wasDownloadsOpenedWithTitleZoom) &&
                 navState.modalOverlay == AppShellModalOverlay.DOWNLOADS &&
@@ -391,11 +408,17 @@ internal fun AppShellModalOverlayHost(
                                     sourceIconRect = currentSource.iconRectInHost,
                                     targetTitleRect = currentTarget.titleRectInHost,
                                     sourceFontSizeSp = currentSource.payload.textStyle.resolvedFontSizeSp(19f),
-                                    targetFontSizeSp = currentTarget.textStyle.resolvedFontSizeSp(34f),
+                                    targetFontSizeSp = currentTarget.textStyle.resolvedFontSizeSp(
+                                        if (currentTarget.isInlineTopBarTitle) 17f else 34f,
+                                    ),
                                     hostHeightPx = effectiveHostHeightPx,
                                     topChromeBottomInHostPx = currentSource.topChromeBottomInHostPx,
                                     isSameLabel = currentSource.payload.label == currentTarget.label,
+                                    isDarkTheme = amColors.isDark,
                                 )
+                                if (frame.parentUnderlayScrimAlpha > 0.001f) {
+                                    drawRect(Color.Black.copy(alpha = frame.parentUnderlayScrimAlpha))
+                                }
                                 if (frame.destinationCanvasAlpha > 0.001f) {
                                     drawRect(amColors.bgGroupedPrimary.copy(alpha = frame.destinationCanvasAlpha))
                                 }
@@ -434,22 +457,33 @@ internal fun AppShellModalOverlayHost(
                                     sourceIconRect = currentSource.iconRectInHost,
                                     targetTitleRect = currentTarget.titleRectInHost,
                                     sourceFontSizeSp = currentSource.payload.textStyle.resolvedFontSizeSp(19f),
-                                    targetFontSizeSp = currentTarget.textStyle.resolvedFontSizeSp(34f),
+                                    targetFontSizeSp = currentTarget.textStyle.resolvedFontSizeSp(
+                                        if (currentTarget.isInlineTopBarTitle) 17f else 34f,
+                                    ),
                                     hostHeightPx = effectiveHostHeightPx,
                                     topChromeBottomInHostPx = currentSource.topChromeBottomInHostPx,
                                     isSameLabel = currentSource.payload.label == currentTarget.label,
+                                    isDarkTheme = amColors.isDark,
                                 )
                                 transformOrigin = TransformOrigin(0.5f, frame.destinationPivotYFraction)
                                 translationY = frame.destinationContentTranslationY
                                 scaleX = frame.destinationContentScale
                                 scaleY = frame.destinationContentScale
                                 alpha = frame.destinationContentAlpha
+                                val cornerPx = frame.destinationCornerDp.dp.toPx()
+                                if (cornerPx > 0.5f && frame.destinationContentAlpha > 0.001f) {
+                                    shape = LibraryTitleZoomSheetShape(cornerPx)
+                                    clip = true
+                                } else {
+                                    clip = false
+                                }
                             } else {
                                 transformOrigin = TransformOrigin.Center
                                 translationY = lerp(size.height * 0.065f, 0f, p)
                                 scaleX = 1f
                                 scaleY = 1f
                                 alpha = (p * 1.6f).coerceIn(0f, 1f)
+                                clip = false
                             }
                         }
                         .libraryTitleZoomCoordinateRoot(modalCoordRootRef)
@@ -483,13 +517,16 @@ internal fun AppShellModalOverlayHost(
                                     }
 
                                     AppShellModalOverlay.DOWNLOADS -> {
-                                        DownloadsModalHost(
-                                            serverSessionViewModel = serverSessionViewModel,
-                                            uiSettingsViewModel = uiSettingsViewModel,
-                                            downloadsViewModel = downloadsViewModel,
-                                            navState = navState,
-                                            listState = downloadsListState,
-                                        )
+                                        key(downloadsEntryId) {
+                                            val freshDownloadsListState = rememberLazyListState()
+                                            DownloadsModalHost(
+                                                serverSessionViewModel = serverSessionViewModel,
+                                                uiSettingsViewModel = uiSettingsViewModel,
+                                                downloadsViewModel = downloadsViewModel,
+                                                navState = navState,
+                                                listState = freshDownloadsListState,
+                                            )
+                                        }
                                     }
 
                                     AppShellModalOverlay.SERVERS -> {

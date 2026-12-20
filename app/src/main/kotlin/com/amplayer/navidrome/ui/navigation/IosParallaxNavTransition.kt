@@ -452,6 +452,7 @@ fun <T> IosParallaxNavHost(
     val albumZoomController = LocalAlbumZoomController.current
     val amLargeTitleStyle = AmTheme.typography.largeTitle
     val amLabelPrimaryColor = AmTheme.colors.labelPrimary
+    val isDarkTheme = AmTheme.colors.isDark
     var hostOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var hostSizePx by remember { mutableStateOf(Size.Zero) }
     val resolvedKey = contentKey(targetState)
@@ -820,6 +821,7 @@ fun <T> IosParallaxNavHost(
             hostHeightPx = effectiveHostHeightPx,
             topChromeBottomInHostPx = currentSource.topChromeBottomInHostPx,
             isSameLabel = currentSource.payload.label == currentTarget.label,
+            isDarkTheme = isDarkTheme,
         )
     }
     val closingCommitStart = activeCommitStart?.takeIf {
@@ -1342,9 +1344,9 @@ fun <T> IosParallaxNavHost(
                             }
                         }
 
-                        // Title-zoom expanding page: full-bleed canvas smoothly fades in behind the
-                        // cohesively scaled & shifted destination content while the flying title
-                        // zooms across the top.
+                        // Title-zoom expanding page: subtle AlbumZoom-style depth scrim above the
+                        // blurred & scaled parent underlay, with settle-only edge backing once the
+                        // blooming rounded destination sheet is already opaque (zero white flash).
                         isTitleZoomMode &&
                             isTopMovingSheet &&
                             activeTitleSource != null &&
@@ -1357,6 +1359,9 @@ fun <T> IosParallaxNavHost(
                                     fallbackTgt = tgt,
                                     isClosing = mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
                                 )
+                                if (frame.parentUnderlayScrimAlpha > 0.001f) {
+                                    drawRect(Color.Black.copy(alpha = frame.parentUnderlayScrimAlpha))
+                                }
                                 if (frame.destinationCanvasAlpha > 0.001f) {
                                     drawRect(containerColor.copy(alpha = frame.destinationCanvasAlpha))
                                 }
@@ -1368,10 +1373,7 @@ fun <T> IosParallaxNavHost(
                         isTitleZoomMode &&
                             isUnderlyingSheet &&
                             activeTitleSource != null &&
-                            fallbackTitleTarget != null -> {
-                            val src = activeTitleSource
-                            val tgt = fallbackTitleTarget
-                            Modifier
+                            fallbackTitleTarget != null -> Modifier
                                 .background(containerColor)
                                 .graphicsLayer {
                                     val dissolve = if (isInterruptibleTitleZoomCollapse) {
@@ -1379,13 +1381,10 @@ fun <T> IosParallaxNavHost(
                                     } else {
                                         1f
                                     }
-                                    val frame = computeActiveTitleFrame(
-                                        src = src,
-                                        fallbackTgt = tgt,
-                                        isClosing = mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
-                                        dissolve = dissolve,
+                                    val scale = LibraryTitleZoomMath.parentUnderlayScale(
+                                        expandFraction = readExpandFraction(),
+                                        dissolveAlpha = dissolve,
                                     )
-                                    val scale = frame.parentUnderlayScale
                                     titleZoomRegistry?.currentUnderlayScale = scale
                                     scaleX = scale
                                     scaleY = scale
@@ -1397,14 +1396,11 @@ fun <T> IosParallaxNavHost(
                                     } else {
                                         1f
                                     }
-                                    computeActiveTitleFrame(
-                                        src = src,
-                                        fallbackTgt = tgt,
-                                        isClosing = mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
-                                        dissolve = dissolve,
-                                    ).parentUnderlayBlurDp.dp
+                                    LibraryTitleZoomMath.parentUnderlayBlurDp(
+                                        expandFraction = readExpandFraction(),
+                                        dissolveAlpha = dissolve,
+                                    ).dp
                                 }
-                        }
 
                         // Expanded page itself: hardware rounded-rect clip growing from the source
                         // card rect, with a colour-blended opaque surface, analytical Gaussian
@@ -1640,9 +1636,17 @@ fun <T> IosParallaxNavHost(
                                             scaleX = frame.destinationContentScale
                                             scaleY = frame.destinationContentScale
                                             alpha = frame.destinationContentAlpha
+                                            val cornerPx = frame.destinationCornerDp.dp.toPx()
+                                            if (cornerPx > 0.5f && frame.destinationContentAlpha > 0.001f) {
+                                                shape = LibraryTitleZoomSheetShape(cornerPx)
+                                                clip = true
+                                            } else {
+                                                clip = false
+                                            }
                                         }
 
                                         isAnchorTopSheet && activeAnchor != null -> {
+                                            clip = false
                                             val anchor = liveAnchorFor(activeAnchor)
                                             val expand = readExpandFraction()
                                             val reveal = resolveAnchorRevealRect(
@@ -1687,6 +1691,7 @@ fun <T> IosParallaxNavHost(
                                         }
 
                                         isPredictiveTopSheet && predictiveState != null -> {
+                                            clip = false
                                             val state = predictiveState
                                             val rect =
                                                 AnchorCardTransitionSpec.predictiveFloatingCardRect(
@@ -1717,6 +1722,7 @@ fun <T> IosParallaxNavHost(
                                             scaleX = 1f
                                             scaleY = 1f
                                             alpha = 1f
+                                            clip = false
                                         }
                                     }
                                 }
@@ -2292,6 +2298,9 @@ fun <T> IosParallaxNavHost(
                                 isClosing = true,
                                 dissolve = readDissolveAlpha(),
                             )
+                            if (frame.parentUnderlayScrimAlpha > 0.001f) {
+                                drawRect(Color.Black.copy(alpha = frame.parentUnderlayScrimAlpha))
+                            }
                             if (frame.destinationCanvasAlpha > 0.001f) {
                                 drawRect(containerColor.copy(alpha = frame.destinationCanvasAlpha))
                             }
@@ -2317,6 +2326,15 @@ fun <T> IosParallaxNavHost(
                                     translationY = frame.destinationContentTranslationY
                                     scaleX = frame.destinationContentScale
                                     scaleY = frame.destinationContentScale
+                                    val cornerPx = frame.destinationCornerDp.dp.toPx()
+                                    if (cornerPx > 0.5f) {
+                                        shape = LibraryTitleZoomSheetShape(cornerPx)
+                                        clip = true
+                                    } else {
+                                        clip = false
+                                    }
+                                } else {
+                                    clip = false
                                 }
                             }
                             .drawBehind {
