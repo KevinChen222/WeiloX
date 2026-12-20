@@ -5,7 +5,7 @@
     <string name="settings_personalization_bottom_bar_row">自定义底栏项目</string>
     <string name="bottom_bar_editor_pinned_count">已添加 %1$d/%2$d</string>
     <string name="bottom_bar_editor_title">自定义底栏项目</string>
-    <string name="bottom_bar_editor_subtitle">主页、资料库和右侧独立搜索圆钮保持固定，最多可额外固定 2 个资料库项目（左侧胶囊共 2–4 项）。</string>
+    <string name="bottom_bar_editor_subtitle">主页固定在最左侧、资料库固定在最右侧，搜索保持独立圆钮，最多可在中间额外固定 2 个资料库项目（左侧胶囊共 2–4 项）。</string>
     <string name="bottom_bar_editor_preview_label">效果预览</string>
     <string name="bottom_bar_editor_pinned_section_header">已固定项目（%1$d/%2$d）</string>
     <string name="bottom_bar_editor_pinned_empty">暂未添加额外项目，可在下方资料库列表中选择最多 2 项固定到底栏。</string>

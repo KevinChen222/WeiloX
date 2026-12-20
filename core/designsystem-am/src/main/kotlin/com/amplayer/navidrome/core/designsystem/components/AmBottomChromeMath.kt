@@ -183,13 +183,21 @@ enum class AmTabDestination(
         }
 
         /**
-         * Builds the ordered left-capsule tab list (`2..4` tabs): `[LISTEN_NOW, LIBRARY]` followed
-         * by up to 2 sanitized extra pinned tabs.
+         * Builds the ordered left-capsule tab list (`2..4` tabs) with [LISTEN_NOW] always pinned
+         * at index `0` (leftmost), up to 2 sanitized extra pinned tabs placed in between, and
+         * [LIBRARY] always pinned at `lastIndex` (rightmost):
+         * - 0 extras -> `[LISTEN_NOW, LIBRARY]`
+         * - 1 extra  -> `[LISTEN_NOW, extra1, LIBRARY]`
+         * - 2 extras -> `[LISTEN_NOW, extra1, extra2, LIBRARY]`
          */
         fun resolvePrimaryTabs(extraTabs: Collection<AmTabDestination>): ImmutableList<AmTabDestination> {
             val sanitized = sanitizeExtraPinnedTabs(extraTabs)
             if (sanitized.isEmpty()) return DefaultPrimaryTabs
-            return (DefaultPrimaryTabs + sanitized).toImmutableList()
+            return buildList(sanitized.size + 2) {
+                add(LISTEN_NOW)
+                addAll(sanitized)
+                add(LIBRARY)
+            }.toImmutableList()
         }
     }
 }

@@ -5,7 +5,7 @@
     <string name="settings_personalization_bottom_bar_row">Customize Bottom Bar Tabs</string>
     <string name="bottom_bar_editor_pinned_count">%1$d/%2$d added</string>
     <string name="bottom_bar_editor_title">Customize Bottom Bar</string>
-    <string name="bottom_bar_editor_subtitle">Home, Library, and the separate Search button stay fixed. You can pin up to 2 additional Library items (2–4 tabs total in the left bar).</string>
+    <string name="bottom_bar_editor_subtitle">Home stays fixed on the left, Library stays fixed on the right, and Search remains separate. Pin up to 2 extra Library items in between (2–4 tabs in the left bar).</string>
     <string name="bottom_bar_editor_preview_label">Preview</string>
     <string name="bottom_bar_editor_pinned_section_header">Pinned Items (%1$d/%2$d)</string>
     <string name="bottom_bar_editor_pinned_empty">No extra tabs pinned yet. Select up to 2 Library items below to pin them to the bottom bar.</string>

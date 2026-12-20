@@ -226,17 +226,31 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
         }
     }
 
-    // Synchronize external tab & tab-list changes with Mochi TabBarState dual-spring glide
-    LaunchedEffect(selectedPrimaryIndex, resolvedPrimaryTabs, isPointerActive, motion, reduceMotion) {
+    var syncedPrimaryTabs by remember { mutableStateOf(resolvedPrimaryTabs) }
+    var syncedSelectedTab by remember { mutableStateOf(selectedTab) }
+
+    // Synchronize external tab & tab-list changes with Mochi TabBarState dual-spring glide.
+    // Normal tab switches (same tab list) never snap on spring overshoot past maxIndex so tapping
+    // the last tab and then an earlier tab always glides smoothly across the capsule.
+    LaunchedEffect(selectedTab, selectedPrimaryIndex, resolvedPrimaryTabs, isPointerActive, motion, reduceMotion) {
         if (!isPointerActive) {
-            val maxIndex = (resolvedPrimaryTabs.size - 1).coerceAtLeast(0).toFloat()
-            if (liveHeadPos > maxIndex || liveTailPos > maxIndex) {
-                val clamped = (if (selectedPrimaryIndex >= 0) selectedPrimaryIndex.toFloat() else 0f)
-                    .coerceIn(0f, maxIndex)
-                dualSpring.snapTo(clamped)
-                liveHeadPos = clamped
-                liveTailPos = clamped
+            val snapTarget = resolveTabBarListChangeSnapTarget(
+                previousTabs = syncedPrimaryTabs,
+                currentTabs = resolvedPrimaryTabs,
+                previousSelectedTab = syncedSelectedTab,
+                currentSelectedTab = selectedTab,
+                selectedPrimaryIndex = selectedPrimaryIndex,
+                liveHeadPos = liveHeadPos,
+                liveTailPos = liveTailPos,
+            )
+            syncedPrimaryTabs = resolvedPrimaryTabs
+            syncedSelectedTab = selectedTab
+            if (snapTarget != null) {
+                dualSpring.snapTo(snapTarget)
+                liveHeadPos = snapTarget
+                liveTailPos = snapTarget
                 liveLensVelocity = 0f
+                dualSpringTarget = snapTarget
             }
             if (selectedPrimaryIndex >= 0) {
                 dualSpringTarget = selectedPrimaryIndex.toFloat()

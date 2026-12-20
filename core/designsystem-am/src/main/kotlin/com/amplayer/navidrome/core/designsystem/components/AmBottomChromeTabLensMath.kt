@@ -442,3 +442,40 @@ internal class AmTabDualSpringState(initialPos: Float = 0f) {
         )
     }
 }
+
+/**
+ * Decides whether a change in [currentTabs] / [selectedPrimaryIndex] requires snapping the
+ * dual-spring indicator position instead of gliding smoothly.
+ *
+ * Returns a non-null snap target only when the tab list itself changed (tabs added, removed, or
+ * reordered) or when indicator coordinates are non-finite:
+ * - If the tab list shrank leaving [liveHeadPos] / [liveTailPos] outside `[0, maxIndex]`, clamps
+ *   cleanly to the valid target slot.
+ * - If the same active tab remained selected while shifting to a new slot index (for example,
+ *   [AmTabDestination.LIBRARY] shifting between index 1, 2, and 3 when extra tabs are edited),
+ *   snaps to its new index without a spurious cross-bar glide.
+ *
+ * Always returns `null` on normal tab switches (`previousTabs == currentTabs`), even when
+ * underdamped spring overshoot or endpoint rubber-band temporarily puts [liveHeadPos] or
+ * [liveTailPos] beyond `maxIndex` (`> lastIndex`) or below `0f`, so reversing from the last tab
+ * to any earlier tab always animates smoothly instead of flashing/snapping.
+ */
+internal fun resolveTabBarListChangeSnapTarget(
+    previousTabs: List<AmTabDestination>,
+    currentTabs: List<AmTabDestination>,
+    previousSelectedTab: AmTabDestination,
+    currentSelectedTab: AmTabDestination,
+    selectedPrimaryIndex: Int,
+    liveHeadPos: Float,
+    liveTailPos: Float,
+): Float? {
+    val maxIndex = (currentTabs.size - 1).coerceAtLeast(0).toFloat()
+    val safeTarget = (if (selectedPrimaryIndex >= 0) selectedPrimaryIndex.toFloat() else 0f)
+        .coerceIn(0f, maxIndex)
+    if (!liveHeadPos.isFinite() || !liveTailPos.isFinite()) return safeTarget
+    if (previousTabs == currentTabs) return null
+    val outOfBoundsAfterShrink = currentTabs.size < previousTabs.size &&
+        (liveHeadPos > maxIndex || liveTailPos > maxIndex || liveHeadPos < 0f || liveTailPos < 0f)
+    val sameTabMovedIndex = currentSelectedTab == previousSelectedTab && selectedPrimaryIndex >= 0
+    return if (outOfBoundsAfterShrink || sameTabMovedIndex) safeTarget else null
+}

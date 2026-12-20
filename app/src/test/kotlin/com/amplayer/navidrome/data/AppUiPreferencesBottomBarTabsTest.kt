@@ -59,9 +59,9 @@ class AppUiPreferencesBottomBarTabsTest {
             assertEquals(
                 listOf(
                     AmTabDestination.LISTEN_NOW,
-                    AmTabDestination.LIBRARY,
                     AmTabDestination.PLAYLISTS,
                     AmTabDestination.ALBUMS,
+                    AmTabDestination.LIBRARY,
                 ),
                 afterThreeToggles.bottomBarPrimaryTabs,
             )
