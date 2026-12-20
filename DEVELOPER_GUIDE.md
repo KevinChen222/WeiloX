@@ -185,7 +185,7 @@ flowchart LR
 ```
 4. **歌词预加载、负缓存与低耗 120Hz 渲染**：`LyricsViewModel` 起播/缓冲预加载（插件延至 `STATE_READY`，歌词可见即拉；200ms 切歌去抖、点开 0ms 唤醒、冷启暂停 `CACHE_ONLY`）；`@IntoSet` 多源落库与负缓存；UI 经 `PositionProvider` + 提前 `260ms` 边界轮询驱动 `LyricsWaveSpringChain` GPU `translationY` 波浪弹簧（`112dp` `keepAliveZone`，0 `LookaheadScope`）+ `LyricsLineLayoutCache` + 4 槽 `KaraokeSweepShaderPool` + 封顶 `18f` 景深模糊（近焦 `1.5px`/远行 `3.0px`）；换行/滚动期经 `preferredFrameRate` + `HighRefreshBurstController` 投票 120Hz，静置释放；Focus Mode 冻结 `activeNowPlayingBackdrop`（显控 2.5Hz）+ 双 5s 自动隐藏；M4A 探测延至音质弹窗缓存。
 5. **分体底栏 4 态搜索 + 果冻/容器转场 + 统一 Liquid Glass 与全量 G2 圆角**：
-   - **搜索 4 态与可定制底栏**：常规 `[主页|资料库|最多+2自定义分类][🔍]` ↔ 浏览 `[回原Tab][搜索框]`（MiniPlayer 原位、`7dp` 间距、不强弹键盘）↔ 输入 `[搜索框][✕]`（隐藏左钮与 MiniPlayer，`offset` 零重组跟键盘）↔ 收键盘 `[回原Tab][搜索框][✕]`（恢复 MiniPlayer）。
+   - **搜索 4 态与可定制底栏**：常规 `[主页|最多+2自定义分类|资料库][🔍]`（主页恒居最左、资料库恒居最右）↔ 浏览 `[回原Tab][搜索框]`（MiniPlayer 原位、`7dp` 间距、不强弹键盘）↔ 输入 `[搜索框][✕]`（隐藏左钮与 MiniPlayer，`offset` 零重组跟键盘）↔ 收键盘 `[回原Tab][搜索框][✕]`（恢复 MiniPlayer）。
    - **页面与播放页转场**：MiniPlayer ↔ 播放页由 `MiniPlayerSheetState` + `MiniPlayerMorphEngine` 驱动等比封面与 `finalizeCollapseHandoff` 同帧切换；日推/歌单走 `AnchorCardTransition`；资料库分类/流派/多级本地文件夹/下载弹层走 `LibraryTitleZoom`（标题+图标锚定飞行、保留列表底衬与分隔线、可打断回弹）；专辑与播客卡/长按预览均复用 `AlbumZoom`（外置 `Offscreen` 快照、`effectiveVisualProgress` C0 交接、退场 `<=3`、`minDownsample = 4`）。
    - **Liquid Glass 分层与 G2 圆角**：Layer 0（弹窗/全屏停录）、`topBarBackdrop`（滚停门控）、详情页、弹层/设置页（`ProvideWeiloMochiBackdrop` + `LocalModalBackdropDemandTracker`）与播放页独立维护 `LiquidBackdrop`；默认 **Clear**（可选 **Tinted**）+ **0%–200%** 模糊；API 33+ 两级金字塔（`1.0x` L0 + `0.5x` L1/L2 + `SrcOver`）配 `MochiContinuity` G2 圆角、亮色深底柔和白膜（白底去双黑边）、暗色抗过曝 roll-off 与防递归守卫。
 6. **每日推荐与多端云同步**：
