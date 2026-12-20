@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.LibraryTechFilter
 import com.amplayer.navidrome.core.model.LocalTechFacets
@@ -20,6 +21,7 @@ import com.amplayer.navidrome.ui.LibraryCountsState
 import com.amplayer.navidrome.ui.LibrarySongsScreen
 import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.LibrarySubPageScrollStates
+import com.amplayer.navidrome.ui.LocalLibrarySubPageIsRootTab
 import com.amplayer.navidrome.ui.ServerSessionViewModel
 import com.amplayer.navidrome.ui.UiSettingsViewModel
 import com.amplayer.navidrome.ui.library.LibraryAlbumsScreen
@@ -75,9 +77,10 @@ internal fun LibrarySubRouteHost(
         null
     }
 
-    val currentRoute = BrowseRoute.LibrarySub(subPage)
-    val activeDestinationZoomKey = remember(currentRoute) {
-        libraryTitleZoomKeyForBrowseRoute(currentRoute)
+    val isRootTab = LocalLibrarySubPageIsRootTab.current
+    val currentRoute = if (isRootTab) BrowseRoute.TabRoot else BrowseRoute.LibrarySub(subPage)
+    val activeDestinationZoomKey = remember(currentRoute, isRootTab) {
+        if (isRootTab) null else libraryTitleZoomKeyForBrowseRoute(currentRoute)
     }
 
     CompositionLocalProvider(
@@ -598,6 +601,7 @@ internal fun LibrarySubRouteHost(
                             localFolders = localFolders,
                             location = loc,
                             libraryBrowseViewModel = libraryBrowseViewModel,
+                            navState = navState,
                             navigator = navigator,
                         )
                     },
@@ -616,6 +620,7 @@ internal fun LibrarySubRouteHost(
                                 localFolders = localFolders,
                                 location = loc,
                                 libraryBrowseViewModel = libraryBrowseViewModel,
+                                navState = navState,
                                 navigator = navigator,
                             )
                         }
@@ -682,6 +687,7 @@ internal fun LibrarySubRouteHost(
                             localFolders = localFolders,
                             location = loc,
                             libraryBrowseViewModel = libraryBrowseViewModel,
+                            navState = navState,
                             navigator = navigator,
                         )
                     },
@@ -700,6 +706,7 @@ internal fun LibrarySubRouteHost(
                                 localFolders = localFolders,
                                 location = loc,
                                 libraryBrowseViewModel = libraryBrowseViewModel,
+                                navState = navState,
                                 navigator = navigator,
                             )
                         }
@@ -865,12 +872,17 @@ private fun navigateToLocalFolderBreadcrumb(
     localFolders: List<LocalFolderStats>,
     location: LocalFolderNavLocation,
     libraryBrowseViewModel: LibraryBrowseViewModel,
+    navState: AppShellNavigationState,
     navigator: BrowseNavigator,
 ) {
     val rootId = location.rootId
     if (rootId == null && location.relativePath.isEmpty()) {
         libraryBrowseViewModel.selectLocalFolderLocation(LocalFolderNavLocation())
-        navigator.openLibrarySub(LibrarySubPage.MUSIC_FOLDERS)
+        if (navState.selectedTab == AmTabDestination.MUSIC_FOLDERS) {
+            navigator.pushRoute(BrowseRoute.TabRoot)
+        } else {
+            navigator.openLibrarySub(LibrarySubPage.MUSIC_FOLDERS)
+        }
         return
     }
     if (rootId == null) return

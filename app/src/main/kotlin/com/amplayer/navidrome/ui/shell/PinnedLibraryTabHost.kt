@@ -47,7 +47,6 @@ import com.amplayer.navidrome.ui.ServerSessionViewModel
 import com.amplayer.navidrome.ui.UiSettingsViewModel
 import com.amplayer.navidrome.ui.downloads.DownloadsScreen
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
-import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseNavigator
@@ -237,7 +236,7 @@ internal fun PinnedLibraryTabHost(
     }
 
     // Support tap-active-tab scroll-to-top for every pinned Library tab.
-    LaunchedEffect(navState, scrollStates, tab) {
+    LaunchedEffect(navState, scrollStates, tab, activeServer.isLocalFolder) {
         navState.tabReselectEvents.collect { reselected ->
             if (reselected != tab) return@collect
             when (tab) {
@@ -314,15 +313,20 @@ internal fun PinnedLibraryTabHost(
                     }
                 }
                 AmTabDestination.MUSIC_FOLDERS -> {
+                    val folderListState = if (activeServer.isLocalFolder) {
+                        scrollStates.listStateForLocalFolder(rootId = null, relativePath = "")
+                    } else {
+                        scrollStates.foldersListState
+                    }
                     if (resolveRootTabReselectOutcome(
                             tab = reselected,
-                            firstVisibleItemIndex = scrollStates.foldersListState.firstVisibleItemIndex,
-                            firstVisibleItemScrollOffset = scrollStates.foldersListState.firstVisibleItemScrollOffset,
+                            firstVisibleItemIndex = folderListState.firstVisibleItemIndex,
+                            firstVisibleItemScrollOffset = folderListState.firstVisibleItemScrollOffset,
                             isScrollToTopInProgress = false,
                             isHomeRefreshing = false,
                         ) == RootTabReselectOutcome.SCROLL_TO_TOP
                     ) {
-                        launch { scrollStates.foldersListState.animateScrollToItem(0) }
+                        launch { folderListState.animateScrollToItem(0) }
                     }
                 }
                 AmTabDestination.PODCASTS -> {
@@ -342,15 +346,8 @@ internal fun PinnedLibraryTabHost(
         }
     }
 
-    val isLocalFoldersInSubfolder = if (tab == AmTabDestination.MUSIC_FOLDERS && activeServer.isLocalFolder) {
-        val loc by libraryBrowseViewModel.localFolderLocation.collectAsStateWithLifecycle()
-        LocalFolderBrowserLogic.navigateUp(loc) != null
-    } else {
-        false
-    }
-
     CompositionLocalProvider(
-        LocalLibrarySubPageIsRootTab provides !isLocalFoldersInSubfolder,
+        LocalLibrarySubPageIsRootTab provides true,
     ) {
         LibrarySubRouteHost(
             subPage = subPage,
@@ -363,11 +360,6 @@ internal fun PinnedLibraryTabHost(
             navState = navState,
             navigator = navigator,
             onOpenAlbumWithZoom = onOpenAlbumWithZoom,
-            onBackOverride = if (isLocalFoldersInSubfolder) {
-                { libraryBrowseViewModel.navigateLocalFolderUp() }
-            } else {
-                null
-            },
         )
     }
 }
