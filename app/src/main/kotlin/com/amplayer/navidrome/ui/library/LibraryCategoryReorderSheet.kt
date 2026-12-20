@@ -60,7 +60,6 @@ import com.amplayer.navidrome.ui.common.podcast
 import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.AnchorListRowBridgeVisual
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
-import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.libraryCategoryKeyToSubPage
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
@@ -125,7 +124,6 @@ internal fun LibraryCategoryReorderCard(
     }
     val editControlSpring = rememberScaledMochiSpring(AmMotion.Control)
     val anchorRegistry = LocalAnchorCardRegistry.current
-    val isNavTransitioning = LocalIsNavTransitioning.current
     val editProgressState = animateFloatAsState(
         targetValue = if (editMode) 1f else 0f,
         animationSpec = editControlSpring,
@@ -198,6 +196,7 @@ internal fun LibraryCategoryReorderCard(
                 } else {
                     null
                 }
+                val rowSourceId = "library_cat_${category.name}"
                 val rowIcon = category.vectorIcon()
                 if (anchorKey != null) {
                     LaunchedEffect(
@@ -206,9 +205,8 @@ internal fun LibraryCategoryReorderCard(
                         rowLabel,
                         countLabel,
                         cardContainerColor,
-                        isNavTransitioning,
+                        category,
                     ) {
-                        if (isNavTransitioning) return@LaunchedEffect
                         anchorRegistry?.updateListRowBridge(
                             anchorKey,
                             AnchorListRowBridgeVisual(
@@ -217,6 +215,7 @@ internal fun LibraryCategoryReorderCard(
                                 label = rowLabel,
                                 countLabel = countLabel,
                                 containerColor = cardContainerColor,
+                                showCountAsBadge = category == LibraryCategoryKey.DOWNLOADS,
                             ),
                         )
                     }
@@ -250,7 +249,11 @@ internal fun LibraryCategoryReorderCard(
                         index = index,
                         liftedColor = draggedRowContainerColor,
                         enabled = editMode,
-                    ).anchorCardSource(key = anchorKey, cornerRadiusDp = anchorCornerDp),
+                    ).anchorCardSource(
+                        key = anchorKey,
+                        cornerRadiusDp = anchorCornerDp,
+                        sourceId = rowSourceId,
+                    ),
                     onClick = {
                         if (reorderState.isDragging) return@LibraryCategoryRow
                         if (editMode) {
@@ -260,6 +263,9 @@ internal fun LibraryCategoryReorderCard(
                             }
                         } else {
                             onHapticTick()
+                            if (anchorKey != null) {
+                                anchorRegistry?.selectSourceForNextTransition(anchorKey, rowSourceId)
+                            }
                             if (category == LibraryCategoryKey.DOWNLOADS) {
                                 onOpenDownloads?.invoke()
                             } else {
@@ -286,7 +292,6 @@ internal fun PluginCustomLibrarySectionsCard(
     val listColors = weiloMochiListColors()
     val cardContainerColor = if (colors.isDark) listColors.container else colors.bgGroupedPrimary
     val anchorRegistry = LocalAnchorCardRegistry.current
-    val isNavTransitioning = LocalIsNavTransitioning.current
     val cardListColors = remember(listColors, cardContainerColor) {
         if (listColors.container == cardContainerColor) {
             listColors
@@ -344,22 +349,23 @@ internal fun PluginCustomLibrarySectionsCard(
                 val sectionIcon = WeiloMochiIcons.pluginSectionIcon(section.safeIcon, selected = false)
                 val anchorKey =
                     AnchorCardKey.LibraryCategory(LibrarySubPage.CUSTOM_SECTION(section.id))
+                val sectionSourceId = "library_custom_section_${section.id}"
                 LaunchedEffect(
                     anchorRegistry,
                     anchorKey,
                     sectionIcon,
                     section.title,
+                    section.subtitle,
                     sectionCountLabel,
                     cardContainerColor,
-                    isNavTransitioning,
                 ) {
-                    if (isNavTransitioning) return@LaunchedEffect
                     anchorRegistry?.updateListRowBridge(
                         anchorKey,
                         AnchorListRowBridgeVisual(
                             icon = sectionIcon,
                             chevronIcon = hoistedChevronForward,
                             label = section.title,
+                            subtitle = section.subtitle.orEmpty(),
                             countLabel = sectionCountLabel,
                             containerColor = cardContainerColor,
                         ),
@@ -381,9 +387,11 @@ internal fun PluginCustomLibrarySectionsCard(
                     modifier = rowDividerModifier.anchorCardSource(
                         key = anchorKey,
                         cornerRadiusDp = anchorCornerDp,
+                        sourceId = sectionSourceId,
                     ),
                     onClick = {
                         onHapticTick()
+                        anchorRegistry?.selectSourceForNextTransition(anchorKey, sectionSourceId)
                         onOpenCustomLibrarySection(section)
                     },
                 )

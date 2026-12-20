@@ -343,7 +343,7 @@ class AlbumZoomController(
         } else {
             computeZoomSourceTopChromeAlpha(
                 phase = phase,
-                progress = progress,
+                progress = effectiveVisualProgress,
                 settledHandoffLatched = settledHandoffLatched,
                 isHandingOffToNavPush = isHandingOffToNavPush,
                 isOffscreenDissolving = isOffscreenDissolving,
@@ -773,6 +773,26 @@ class AlbumZoomController(
             pendingInitialProgress
         }
 
+    /**
+     * Unified `[0, 1]` visual scale progress that remains C0-continuous across `DRAGGING -> CLOSING`
+     * finger-lift handoffs by mapping the `1 -> 0` drag-dismiss spring into `releaseScale -> 0`.
+     */
+    val effectiveVisualProgress: Float
+        get() = computeDragDismissEffectiveProgress(
+            phase = phase,
+            rawProgress = progress,
+            closingOriginRect = closingOriginRect,
+            fullViewportWidthPx = hostViewportSize.width,
+        )
+
+    internal fun resolveRetiringEffectiveVisualProgress(flight: AlbumZoomRetiringFlight): Float =
+        computeDragDismissEffectiveProgress(
+            phase = JellyZoomPhase.CLOSING,
+            rawProgress = flight.progress,
+            closingOriginRect = flight.closingOriginRect,
+            fullViewportWidthPx = hostViewportSize.width,
+        )
+
     val offsetPx: Offset
         get() = if (activeAnimationEpoch == transitionEpoch) {
             Offset(offsetXAnim.value, offsetYAnim.value)
@@ -809,15 +829,24 @@ class AlbumZoomController(
      * finishes shrinking into its slot.
      */
     val isClosingDetailFadeActive: Boolean by derivedStateOf {
-        isActive &&
-            phase == JellyZoomPhase.CLOSING &&
-            !isOffscreenDissolving &&
+        if (!isActive || phase != JellyZoomPhase.CLOSING || isOffscreenDissolving) {
+            false
+        } else if (closingOriginRect != null) {
+            computeAlbumDetailContentAlpha(
+                phase = JellyZoomPhase.CLOSING,
+                progress = effectiveVisualProgress,
+                settledHandoffLatched = false,
+                isHandingOffToNavPush = false,
+                baseDetailAlpha = 1f,
+            ) > 0.001f
+        } else {
             JellyZoomTransitionMath.isClosingDetailContentVisible(
                 rawProgress = progress,
-                hasClosingOriginRect = closingOriginRect != null,
+                hasClosingOriginRect = false,
                 closingFromScrolledHero = closingFromScrolledHero,
                 closingFromMidOpen = closingFromMidOpen,
             )
+        }
     }
 
     /**
@@ -851,9 +880,15 @@ class AlbumZoomController(
         (isActive && activeAnchor?.sourceKey == sourceKey) ||
             retiringFlights.any { it.anchor.sourceKey == sourceKey }
 
-    /** Strongest `progress * dissolveAlpha` across all retiring flights, for Layer-0 underlay depth. */
+    /** Strongest `effectiveVisualProgress * dissolveAlpha` across retiring flights, for Layer-0 depth. */
+    val maxRetiringEffectiveVisualProgress: Float
+        get() = retiringFlights.maxOfOrNull {
+            resolveRetiringEffectiveVisualProgress(it) * it.dissolveAlpha
+        } ?: 0f
+
+    /** Strongest effective underlay factor across all retiring flights, for Layer-0 underlay depth. */
     val maxRetiringUnderlayFactor: Float
-        get() = retiringFlights.maxOfOrNull { it.progress.coerceIn(0f, 1f) * it.dissolveAlpha } ?: 0f
+        get() = maxRetiringEffectiveVisualProgress
 
     /**
      * Draw-phase atomic guard checked inside [AlbumZoomTransitionHost] `graphicsLayer` blocks so
@@ -1100,7 +1135,7 @@ class AlbumZoomController(
             liveActiveAnchorVisibleBoundsInRoot = pickedRetiring.liveVisibleBoundsInRoot
             closingOriginRect = null
             closingOriginCornerPx = null
-            val pickedP = pickedRetiring.progress.coerceIn(0f, 1f)
+            val pickedP = resolveRetiringEffectiveVisualProgress(pickedRetiring)
             val pickedOff = pickedRetiring.offsetPx
             pendingInitialProgress = pickedP
             pendingInitialOffset = pickedOff
@@ -1513,7 +1548,13 @@ class AlbumZoomController(
                     settledHandoffLatched = false,
                 )
                 closingOriginRect = releaseFrame.containerRect
-                closingOriginCornerPx = releaseFrame.containerCornerRadiusPx
+                closingOriginCornerPx = computeDragStartCornerRadiusPx(
+                    phase = JellyZoomPhase.DRAGGING,
+                    rawProgress = currentP,
+                    offsetPx = currentOffset,
+                    baseCornerRadiusPx = releaseFrame.containerCornerRadiusPx,
+                    densityPxPerDp = dp,
+                )
                 startOffsetX = releaseFrame.containerRect.center.x - sourceInHost.center.x
                 startOffsetY = releaseFrame.containerRect.center.y - sourceInHost.center.y
             } else {

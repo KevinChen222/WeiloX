@@ -9,6 +9,7 @@ import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.unit.IntSize
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.ui.LibrarySubPage
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -441,5 +442,234 @@ class AnchorCardTransitionTest {
         assertEquals(shelfId, nextOpenFromShelf!!.sourceId)
         assertEquals(shelfRect.left, nextOpenFromShelf.left, 1e-3f)
         assertEquals(shelfRect.top, nextOpenFromShelf.top, 1e-3f)
+    }
+
+    @Test
+    fun coverSignatureMatchingDistinguishesSameCoverDifferentCoverAndDailyRecs() {
+        val registry = AnchorCardRegistry()
+        val sameKey = playlistKey("pl_same")
+        val diffKey = playlistKey("pl_diff")
+        val sameSource = "shelf_playlist_pl_same"
+        val diffSource = "shelf_playlist_pl_diff"
+
+        // Daily Recommendations has no detail cover and must always use mismatched curves.
+        assertFalse(
+            registry.isCoverMatchedBridge(
+                AnchorCardKey.DailyRecommendations,
+                "home_daily_recommendations",
+            ),
+        )
+
+        // Same-cover playlist stays on matched cover-bridge curves.
+        registry.updateSourceCoverSignature(sameKey, "art:srv:cover_a", sourceId = sameSource)
+        assertTrue(registry.isCoverMatchedBridge(sameKey, sameSource))
+        registry.updateDestinationCoverSignature(sameKey, "art:srv:cover_a")
+        assertTrue(registry.isCoverMatchedBridge(sameKey, sameSource))
+
+        // Different-cover playlist switches to mismatched curves once detail cover diverges.
+        registry.updateSourceCoverSignature(diffKey, "art:srv:cover_home", sourceId = diffSource)
+        registry.updateDestinationCoverSignature(diffKey, "art:srv:cover_detail")
+        assertFalse(registry.isCoverMatchedBridge(diffKey, diffSource))
+
+        // Coverless detail playlist also uses mismatched curves.
+        registry.updateDestinationCoverSignature(sameKey, "")
+        assertFalse(registry.isCoverMatchedBridge(sameKey, sameSource))
+    }
+
+    @Test
+    fun activeFlightPainterIsProtectedFromNullOverwriteAndPendingTapDoesNotLeak() {
+        val registry = AnchorCardRegistry()
+        val keyA = playlistKey("pl_a")
+        val keyB = playlistKey("pl_b")
+        val sourceA = "shelf_playlist_pl_a"
+        val sourceB = "shelf_playlist_pl_b"
+        val painterA = ColorPainter(Color.Green)
+        val painterB = ColorPainter(Color.Blue)
+
+        val liveA = AnchorCardRegistry.LiveAnchorSource(
+            coordinates = FakeLayoutCoordinates(Rect(40f, 1200f, 440f, 1600f)),
+            cornerRadiusDp = 12f,
+            isHeroCard = true,
+            hasEditorialBridge = false,
+            sourceId = sourceA,
+        )
+        val liveB = AnchorCardRegistry.LiveAnchorSource(
+            coordinates = FakeLayoutCoordinates(Rect(480f, 1200f, 880f, 1600f)),
+            cornerRadiusDp = 12f,
+            isHeroCard = true,
+            hasEditorialBridge = false,
+            sourceId = sourceB,
+        )
+        registry.registerLiveSource(keyA, liveA)
+        registry.registerLiveSource(keyB, liveB)
+        registry.updatePainter(keyA, painterA, sourceId = sourceA)
+        registry.updatePainter(keyB, painterB, sourceId = sourceB)
+
+        // Stale pending tap on A must be cleared when B actually begins flight.
+        registry.selectSourceForNextTransition(keyA, sourceA)
+        val resolvedB = registry.resolveInHost(keyB, Offset.Zero, 1080f, 2400f)!!
+        registry.beginFlight(
+            key = keyB,
+            hasSourceBridge = true,
+            isClosing = false,
+            readExpandFraction = { 0.5f },
+            anchorRect = resolvedB,
+        )
+
+        // Null overwrite during active flight must NOT erase B's bridge painter.
+        registry.updatePainter(keyB, null, sourceId = sourceB)
+        assertSame(painterB, registry.resolvePainter(keyB, sourceB))
+
+        // Home unmounts -> A detaches; when Home remounts during B's collapse, A re-registers its
+        // painter even while transitioning and subsequent open of A still has its bridge painter.
+        registry.clearFlight()
+        registry.unregisterLiveSource(keyA, liveA)
+        registry.unregisterLiveSource(keyB, liveB)
+
+        val closeAnchorB = registry.resolveInHost(keyB, Offset.Zero, 1080f, 2400f)!!
+        registry.beginFlight(
+            key = keyB,
+            hasSourceBridge = true,
+            isClosing = true,
+            readExpandFraction = { 0.8f },
+            anchorRect = closeAnchorB,
+        )
+        val remountedA = AnchorCardRegistry.LiveAnchorSource(
+            coordinates = FakeLayoutCoordinates(Rect(40f, 1200f, 440f, 1600f)),
+            cornerRadiusDp = 12f,
+            isHeroCard = true,
+            hasEditorialBridge = false,
+            sourceId = sourceA,
+        )
+        registry.registerLiveSource(keyA, remountedA)
+        registry.updatePainter(keyA, painterA, sourceId = sourceA)
+        registry.clearFlight()
+
+        assertSame(painterA, registry.resolvePainter(keyA, sourceA))
+    }
+
+    @Test
+    fun libraryRowTracksLiveScrollAcrossRemountAndUsesMonotonicOffscreenDissolve() {
+        val registry = AnchorCardRegistry()
+        val key = AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)
+        val sourceId = "library_cat_ALBUMS"
+        val topChromeKey = AlbumZoomTopChromeKey("library_root")
+        registry.hostOriginInRoot = Offset.Zero
+        registry.hostViewportSize = Size(1080f, 2400f)
+        registry.underlayPivotInRoot = Offset(540f, 1200f)
+        registry.updateTopChromeBottom(topChromeKey, 300f)
+
+        val initialRect = Rect(56f, 726f, 1024f, 872f)
+        val openSource = AnchorCardRegistry.LiveAnchorSource(
+            coordinates = FakeLayoutCoordinates(initialRect),
+            cornerRadiusDp = 12f,
+            isHeroCard = false,
+            topChromeKey = topChromeKey,
+            hasEditorialBridge = false,
+            sourceId = sourceId,
+        )
+        registry.registerLiveSource(key, openSource)
+        val openAnchor = registry.resolveInHost(key, Offset.Zero, 1080f, 2400f)!!
+        assertEquals(sourceId, openAnchor.sourceId)
+
+        // Open settles and Library unmounts.
+        registry.beginFlight(
+            key = key,
+            hasSourceBridge = true,
+            isClosing = false,
+            readExpandFraction = { 1f },
+            topChromeKey = topChromeKey,
+            anchorRect = openAnchor,
+        )
+        registry.clearFlight()
+        registry.unregisterLiveSource(key, openSource)
+
+        // Begin collapse before Library remounts, then remount with the same stable sourceId.
+        val closeAnchor = registry.resolveInHost(key, Offset.Zero, 1080f, 2400f)!!
+        registry.beginFlight(
+            key = key,
+            hasSourceBridge = true,
+            isClosing = true,
+            readExpandFraction = { 0.6f },
+            topChromeKey = topChromeKey,
+            anchorRect = closeAnchor,
+        )
+        val remountedSource = AnchorCardRegistry.LiveAnchorSource(
+            coordinates = FakeLayoutCoordinates(initialRect),
+            cornerRadiusDp = 12f,
+            isHeroCard = false,
+            topChromeKey = topChromeKey,
+            hasEditorialBridge = false,
+            sourceId = sourceId,
+        )
+        registry.registerLiveSource(key, remountedSource)
+        assertTrue(registry.isActiveSourceAttached)
+        assertEquals(0f, registry.readSourceAlpha(key, sourceId), 1e-4f)
+
+        // Scroll Library upward mid-collapse while underlay is depth-scaled (0.955f).
+        registry.currentUnderlayScale = 0.955f
+        val restingScrolledRect = Rect(56f, 220f, 1024f, 366f)
+        val scaledScrolledRect = Rect(
+            left = 540f + (restingScrolledRect.left - 540f) * 0.955f,
+            top = 1200f + (restingScrolledRect.top - 1200f) * 0.955f,
+            right = 540f + (restingScrolledRect.right - 540f) * 0.955f,
+            bottom = 1200f + (restingScrolledRect.bottom - 1200f) * 0.955f,
+        )
+        registry.updateLiveFlightBounds(
+            key = key,
+            rawUnclippedInRoot = scaledScrolledRect,
+            cornerRadiusDp = 12f,
+            isHeroCard = false,
+            topChromeKey = topChromeKey,
+            hasEditorialBridge = false,
+            sourceId = sourceId,
+            rawVisibleInRoot = scaledScrolledRect,
+        )
+        val tracked = registry.resolveLiveHostRect(closeAnchor)
+        assertEquals(restingScrolledRect.top, tracked.top, 1f)
+        assertTrue(registry.hasActiveSourceScrolled())
+        assertFalse(registry.isOffscreenDissolving)
+        assertTrue(registry.shouldProxyTopChrome(topChromeKey))
+
+        // Scroll target row completely above the viewport -> monotonic offscreen dissolve freezes
+        // last valid target rect, releases source alpha, and disables top-chrome proxy.
+        registry.currentUnderlayScale = 1f
+        val offscreenRect = Rect(56f, -200f, 1024f, -54f)
+        registry.updateLiveFlightBounds(
+            key = key,
+            rawUnclippedInRoot = offscreenRect,
+            cornerRadiusDp = 12f,
+            isHeroCard = false,
+            topChromeKey = topChromeKey,
+            hasEditorialBridge = false,
+            sourceId = sourceId,
+        )
+        assertTrue(registry.isOffscreenDissolving)
+        assertFalse(registry.shouldFinishCollapseImmediately)
+        assertEquals(
+            "Last valid target rect must stay frozen while dissolving offscreen",
+            restingScrolledRect.top,
+            registry.resolveLiveHostRect(closeAnchor).top,
+            1f,
+        )
+        assertEquals(1f, registry.readSourceAlpha(key, sourceId), 1e-4f)
+        assertFalse(registry.shouldProxyTopChrome(topChromeKey))
+
+        // Scroll target row back into view while dissolving -> immediate clean handoff (no ghost).
+        registry.updateLiveFlightBounds(
+            key = key,
+            rawUnclippedInRoot = restingScrolledRect,
+            cornerRadiusDp = 12f,
+            isHeroCard = false,
+            topChromeKey = topChromeKey,
+            hasEditorialBridge = false,
+            sourceId = sourceId,
+        )
+        assertTrue(registry.shouldFinishCollapseImmediately)
+
+        // Root-switch clearFlight(clearRetained = true) prunes retained keys cleanly.
+        registry.clearFlight(clearRetained = true)
+        assertFalse(registry.isOffscreenDissolving)
+        assertFalse(registry.shouldFinishCollapseImmediately)
     }
 }

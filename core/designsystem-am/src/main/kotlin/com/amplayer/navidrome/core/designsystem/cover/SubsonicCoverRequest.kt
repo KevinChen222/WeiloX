@@ -158,11 +158,36 @@ fun SubsonicCoverRequest.cachedHeroPreview(context: Context): Image? =
     cachedHeroPreview(SingletonImageLoader.get(context).memoryCache)
 
 /**
+ * Returns the first cached lower-tier memory-cache key for a `DETAIL_640` / `ORIGINAL` request
+ * so Coil can display the already-decoded grid/thumbnail bitmap synchronously on Frame 0 while
+ * decoding the higher resolution tier.
+ */
+fun SubsonicCoverRequest.cachedFallbackMemoryCacheKey(memoryCache: MemoryCache?): String? {
+    val cache = memoryCache ?: return null
+    val candidates = when (tier) {
+        CoverArtTier.DETAIL_640 -> listOf(CoverArtTier.GRID_400, CoverArtTier.THUMBNAIL_240)
+        CoverArtTier.ORIGINAL -> listOf(CoverArtTier.DETAIL_640, CoverArtTier.GRID_400, CoverArtTier.THUMBNAIL_240)
+        else -> return null
+    }
+    for (candidateTier in candidates) {
+        val candidateKey = copy(tier = candidateTier).stableCacheKey
+        if (cache[MemoryCache.Key(candidateKey)] != null) {
+            return candidateKey
+        }
+    }
+    return null
+}
+
+fun SubsonicCoverRequest.cachedFallbackMemoryCacheKey(context: Context): String? =
+    cachedFallbackMemoryCacheKey(SingletonImageLoader.get(context).memoryCache)
+
+/**
  * Applies the tier-specific decode configuration, target size, and stable memory/disk cache keys.
  */
 fun SubsonicCoverRequest.toCoilImageRequest(
     context: Context,
     crossfadeMillis: Int = 180,
+    placeholderMemoryCacheKey: String? = null,
 ): ImageRequest {
     val key = stableCacheKey
     return ImageRequest.Builder(context)
@@ -172,6 +197,9 @@ fun SubsonicCoverRequest.toCoilImageRequest(
             if (tier == CoverArtTier.ORIGINAL) {
                 scale(Scale.FIT)
                 maxBitmapSize(Size(tier.sizePx, tier.sizePx))
+            }
+            if (!placeholderMemoryCacheKey.isNullOrBlank() && placeholderMemoryCacheKey != key) {
+                placeholderMemoryCacheKey(placeholderMemoryCacheKey)
             }
         }
         .memoryCacheKey(key)

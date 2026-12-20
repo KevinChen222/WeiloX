@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.jelly.JellyPhysics
 import com.amplayer.navidrome.core.jelly.JellyZoomFrame
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 internal fun applyTopOcclusionToVisibleRect(
@@ -526,6 +527,63 @@ internal fun computePreviewOpeningScrimAlpha(
     return lerp(safeStart, safeBase, JellyPhysics.smoothstep(p)).coerceIn(0f, 1f)
 }
 
+internal const val DRAG_CORNER_RAMP_PROGRESS_SPAN: Float = 0.04f
+internal const val DRAG_CORNER_RAMP_OFFSET_DP: Float = 24f
+
+/**
+ * Maps a raw `1 -> 0` drag-dismiss `CLOSING` spring progress back into the unified `[0, 1]`
+ * visual scale domain (`releaseScale -> 0`) so detail opacity, top-chrome opacity, shadow,
+ * border, and Layer-0 underlay curves stay C0-continuous across the `DRAGGING -> CLOSING`
+ * finger-lift handoff instead of snapping back up to `1.0f`.
+ */
+internal fun computeDragDismissEffectiveProgress(
+    phase: JellyZoomPhase,
+    rawProgress: Float,
+    closingOriginRect: Rect?,
+    fullViewportWidthPx: Float,
+): Float {
+    val p = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
+    if (
+        phase != JellyZoomPhase.CLOSING ||
+        closingOriginRect == null ||
+        closingOriginRect.isEmpty ||
+        !fullViewportWidthPx.isFinite() ||
+        fullViewportWidthPx <= 1f
+    ) {
+        return p
+    }
+    val originW = closingOriginRect.width
+    if (!originW.isFinite() || originW <= 0f) return p
+    val releaseScale = (originW / fullViewportWidthPx).coerceIn(0f, 1f)
+    return (p * releaseScale).coerceIn(0f, 1f)
+}
+
+/**
+ * Smoothly ramps the dragged card's outer corner radius from `0f` at full-screen rest
+ * (`p = 1f, offset = 0`) to [baseCornerRadiusPx] as the card detaches from the display bezel
+ * during [JellyZoomPhase.DRAGGING] / [JellyZoomPhase.CANCELING], eliminating Frame-0 corner snap
+ * and bright bezel-corner wedges.
+ */
+internal fun computeDragStartCornerRadiusPx(
+    phase: JellyZoomPhase,
+    rawProgress: Float,
+    offsetPx: Offset,
+    baseCornerRadiusPx: Float,
+    densityPxPerDp: Float,
+): Float {
+    val safeBase = if (baseCornerRadiusPx.isFinite()) baseCornerRadiusPx.coerceAtLeast(0f) else 0f
+    if (phase != JellyZoomPhase.DRAGGING && phase != JellyZoomPhase.CANCELING) return safeBase
+    if (safeBase <= 0f) return 0f
+    val p = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
+    val dp = if (densityPxPerDp.isFinite()) densityPxPerDp.coerceAtLeast(1f) else 1f
+    val dx = if (offsetPx.x.isFinite()) offsetPx.x else 0f
+    val dy = if (offsetPx.y.isFinite()) offsetPx.y else 0f
+    val detachFromScale = ((1f - p) / DRAG_CORNER_RAMP_PROGRESS_SPAN).coerceIn(0f, 1f)
+    val detachFromOffset = (hypot(dx, dy) / (DRAG_CORNER_RAMP_OFFSET_DP * dp)).coerceIn(0f, 1f)
+    val detachT = JellyPhysics.smoothstep(maxOf(detachFromScale, detachFromOffset))
+    return safeBase * detachT
+}
+
 /**
  * Refines [JellyZoomFrame] in `:app` for seamless portrait-card (`HeroAlbumCard`) drag-dismiss
  * aspect interpolation, tight backing-shell collapse, smooth top-bar/content fades, and
@@ -551,15 +609,21 @@ internal fun refineZoomFrameForHost(
 ): JellyZoomFrame {
     val p = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
     val dp = densityPxPerDp.coerceAtLeast(1f)
+    val effectiveProgress = computeDragDismissEffectiveProgress(
+        phase = phase,
+        rawProgress = p,
+        closingOriginRect = closingOriginRect,
+        fullViewportWidthPx = fullRect.width,
+    )
     val refinedTopChrome = computeAlbumTopChromeAlpha(
         phase = phase,
-        progress = p,
+        progress = effectiveProgress,
         settledHandoffLatched = settledHandoffLatched,
         isHandingOffToNavPush = isHandingOffToNavPush,
     )
     val refinedDetailAlpha = computeAlbumDetailContentAlpha(
         phase = phase,
-        progress = p,
+        progress = effectiveProgress,
         settledHandoffLatched = settledHandoffLatched,
         isHandingOffToNavPush = isHandingOffToNavPush,
         baseDetailAlpha = baseFrame.detailContentAlpha,
@@ -586,7 +650,15 @@ internal fun refineZoomFrameForHost(
     }
 
     if (phase != JellyZoomPhase.CLOSING || closingOriginRect == null || closingOriginRect.isEmpty) {
+        val refinedCornerPx = computeDragStartCornerRadiusPx(
+            phase = phase,
+            rawProgress = p,
+            offsetPx = offsetPx,
+            baseCornerRadiusPx = baseFrame.containerCornerRadiusPx,
+            densityPxPerDp = dp,
+        )
         return baseFrame.copy(
+            containerCornerRadiusPx = refinedCornerPx,
             topChromeAlpha = refinedTopChrome,
             detailContentAlpha = refinedDetailAlpha,
             backdropScrimAlpha = refinedBackdropScrimAlpha,
@@ -645,7 +717,7 @@ internal fun refineZoomFrameForHost(
         t,
     )
     val artCornerPx = refinedArtworkCornerDp * dp
-    val startContainerCornerPx = (closingOriginCornerPx ?: baseFrame.containerCornerRadiusPx).coerceAtLeast(artCornerPx)
+    val startContainerCornerPx = (closingOriginCornerPx ?: baseFrame.containerCornerRadiusPx).coerceAtLeast(0f)
     val refinedContainerCornerPx = lerp(artCornerPx, startContainerCornerPx, marginT)
         .coerceIn(0f, minOf(refinedContainerRect.width, refinedContainerRect.height) * 0.5f)
     val refinedCardBgAlpha = JellyPhysics.smoothstep(((p - 0.18f) / 0.24f).coerceIn(0f, 1f))

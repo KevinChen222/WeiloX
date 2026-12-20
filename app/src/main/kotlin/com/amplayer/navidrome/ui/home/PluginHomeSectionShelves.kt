@@ -17,13 +17,18 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -57,18 +62,20 @@ import com.amplayer.navidrome.ui.HomeCarouselCardLayoutMetrics
 import com.amplayer.navidrome.ui.HomeSectionSpec
 import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
+import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.fromPodcast
 import com.amplayer.navidrome.ui.common.podcast
+import com.amplayer.navidrome.ui.common.resolveCachedPlaylistCoverPainter
+import com.amplayer.navidrome.ui.common.resolvePlaylistCoverSignature
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_DOWNSCALE
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_RADIUS_DP
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
-import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
@@ -613,13 +620,34 @@ internal fun HomeShelfPlaylistCard(
     onPlaylistLongPress: (Playlist, String, String, Float, Rect, Rect) -> Unit,
 ) {
     val playlist = item.playlist
+    val context = LocalContext.current
     val anchorRegistry = LocalAnchorCardRegistry.current
-    val isNavTransitioning = LocalIsNavTransitioning.current
+    val customCoverPath = LocalCustomArtworkState.current
+        .playlistCoverPath(playlist.serverId, playlist.id)
     val anchorKey = remember(playlist.serverId, playlist.id) {
         AnchorCardKey.Playlist(playlist.serverId, playlist.id)
     }
     val sourceKey = remember(section.testTagPrefix, playlist.id) {
         "${section.testTagPrefix}playlist_${playlist.id}"
+    }
+    val coverSignature = remember(playlist.serverId, playlist.id, playlist.coverArtId, customCoverPath) {
+        resolvePlaylistCoverSignature(playlist, customCoverPath)
+    }
+    val cachedBridgePainter = remember(context, playlist.serverId, playlist.id, playlist.coverArtId, customCoverPath) {
+        resolveCachedPlaylistCoverPainter(
+            context = context,
+            playlist = playlist,
+            customCoverPath = customCoverPath,
+            preferredTier = CoverArtTier.GRID_400,
+        )
+    }
+    var loadedPainter by remember(playlist.serverId, playlist.id, playlist.coverArtId, customCoverPath) {
+        mutableStateOf<Painter?>(null)
+    }
+    val effectiveBridgePainter = loadedPainter ?: cachedBridgePainter
+    LaunchedEffect(anchorRegistry, anchorKey, sourceKey, effectiveBridgePainter, coverSignature) {
+        anchorRegistry?.updateSourceCoverSignature(anchorKey, coverSignature, sourceId = sourceKey)
+        anchorRegistry?.updatePainter(anchorKey, effectiveBridgePainter, sourceId = sourceKey)
     }
     val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
     val onTapPlaylist = remember(anchorRegistry, anchorKey, sourceKey, playlist, onOpenPlaylist) {
@@ -675,9 +703,8 @@ internal fun HomeShelfPlaylistCard(
             contentDescription = null,
             shape = HomeArtworkCardShape,
             onPainterLoaded = { painter ->
-                if (!isNavTransitioning) {
-                    anchorRegistry?.updatePainter(anchorKey, painter, sourceId = sourceKey)
-                }
+                loadedPainter = painter
+                anchorRegistry?.updatePainter(anchorKey, painter, sourceId = sourceKey)
             },
             modifier = Modifier
                 .size(cardMetrics.coverSize)

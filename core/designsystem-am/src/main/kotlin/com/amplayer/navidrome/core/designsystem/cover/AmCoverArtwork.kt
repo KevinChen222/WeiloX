@@ -5,7 +5,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,14 +66,30 @@ fun AmCoverArtwork(
             }.getOrDefault(false)
         }
     }
-    val shouldLoadImage = request != null && (!deferColdLoad || isMemoryCached)
-    val imageRequest = remember(context, request, shouldLoadImage, isMemoryCached) {
+    val fallbackPlaceholderKey = remember(context, request, isMemoryCached) {
+        if (request == null || isMemoryCached) {
+            null
+        } else {
+            runCatching { request.cachedFallbackMemoryCacheKey(context) }.getOrNull()
+        }
+    }
+    // Latch once loading has been permitted for this request so a subsequent outgoing transition
+    // (`deferColdLoad: false -> true`) never unmounts an already-loaded AsyncImage on Close Frame 0.
+    var hasInitiatedLoad by remember(context, request) {
+        mutableStateOf(request != null && (!deferColdLoad || isMemoryCached || fallbackPlaceholderKey != null))
+    }
+    if (!hasInitiatedLoad && request != null && (!deferColdLoad || isMemoryCached || fallbackPlaceholderKey != null)) {
+        hasInitiatedLoad = true
+    }
+    val shouldLoadImage = request != null && hasInitiatedLoad
+    val imageRequest = remember(context, request, shouldLoadImage, isMemoryCached, fallbackPlaceholderKey) {
         if (!shouldLoadImage) {
             null
         } else {
             request.toCoilImageRequest(
                 context = context,
-                crossfadeMillis = if (isMemoryCached) 0 else 180,
+                crossfadeMillis = if (isMemoryCached || fallbackPlaceholderKey != null) 0 else 180,
+                placeholderMemoryCacheKey = fallbackPlaceholderKey,
             )
         }
     }

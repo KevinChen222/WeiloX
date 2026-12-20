@@ -1798,6 +1798,82 @@ class AnchorCardTransitionMathTest {
         assertNull(registry.resolvePainter(heroKey))
     }
 
+    @Test
+    fun mismatchedBridgeAndContentAlphaMaintainFullSrcOverCoverageWithoutBgCanvasBleed() {
+        assertEquals(0f, AnchorCardTransitionSpec.anchorMismatchedContentAlpha(Float.NaN), 1e-4f)
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorMismatchedContentAlpha(Float.NaN, isClosing = true),
+            1e-4f,
+        )
+        assertEquals(1f, AnchorCardTransitionSpec.anchorMismatchedBridgeAlpha(Float.NaN), 1e-4f)
+        assertEquals(
+            1f,
+            AnchorCardTransitionSpec.anchorMismatchedBridgeAlpha(Float.NaN, isClosing = true),
+            1e-4f,
+        )
+        // Unrelated source cover must disappear before the card fills the viewport.
+        assertEquals(0f, AnchorCardTransitionSpec.anchorMismatchedBridgeAlpha(0.32f, isClosing = false), 1e-4f)
+        assertEquals(0f, AnchorCardTransitionSpec.anchorMismatchedBridgeAlpha(0.40f, isClosing = true), 1e-4f)
+        assertEquals(1f, AnchorCardTransitionSpec.anchorMismatchedBridgeAlpha(0.04f, isClosing = false), 1e-4f)
+        assertEquals(1f, AnchorCardTransitionSpec.anchorMismatchedBridgeAlpha(0.08f, isClosing = true), 1e-4f)
+
+        // Verify SrcOver total coverage stays >= 0.96 across [0, 1] on BOTH open and close
+        // (no 52.5% bgCanvas bleed trough).
+        for (i in 0..100) {
+            val f = i / 100f
+            val openBridge = AnchorCardTransitionSpec.anchorMismatchedBridgeAlpha(f, isClosing = false)
+            val openContent = AnchorCardTransitionSpec.anchorMismatchedContentAlpha(f, isClosing = false)
+            val openCoverage = openBridge + (1f - openBridge) * openContent
+            assertTrue(
+                "Open SrcOver coverage dipped to $openCoverage at expand=$f",
+                openCoverage >= 0.96f,
+            )
+
+            val closeBridge = AnchorCardTransitionSpec.anchorMismatchedBridgeAlpha(f, isClosing = true)
+            val closeContent = AnchorCardTransitionSpec.anchorMismatchedContentAlpha(f, isClosing = true)
+            val closeCoverage = closeBridge + (1f - closeBridge) * closeContent
+            assertTrue(
+                "Close SrcOver coverage dipped to $closeCoverage at expand=$f",
+                closeCoverage >= 0.96f,
+            )
+        }
+    }
+
+    @Test
+    fun listRowBridgeAndContentAlphaMaintainFullCoverageWithoutBlankWhiteSlab() {
+        assertEquals(0f, AnchorCardTransitionSpec.anchorListRowContentAlpha(Float.NaN), 1e-4f)
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorListRowContentAlpha(Float.NaN, isClosing = true),
+            1e-4f,
+        )
+        assertEquals(
+            1f,
+            AnchorCardTransitionSpec.anchorListRowContentAlpha(0.26f, isClosing = true),
+            1e-4f,
+        )
+
+        for (i in 0..100) {
+            val f = i / 100f
+            val openBridge = AnchorCardTransitionSpec.anchorListRowBridgeAlpha(f, isClosing = false)
+            val openContent = AnchorCardTransitionSpec.anchorListRowContentAlpha(f, isClosing = false)
+            val openCoverage = openBridge + (1f - openBridge) * openContent
+            assertTrue(
+                "List-row open coverage dipped to $openCoverage at expand=$f",
+                openCoverage >= 0.90f,
+            )
+
+            val closeBridge = AnchorCardTransitionSpec.anchorListRowBridgeAlpha(f, isClosing = true)
+            val closeContent = AnchorCardTransitionSpec.anchorListRowContentAlpha(f, isClosing = true)
+            val closeCoverage = closeBridge + (1f - closeBridge) * closeContent
+            assertTrue(
+                "List-row close coverage dipped to $closeCoverage at expand=$f",
+                closeCoverage >= 0.99f,
+            )
+        }
+    }
+
     private fun assertRectEquals(expected: Rect, actual: Rect, delta: Float = 1e-4f) {
         assertEquals("left", expected.left, actual.left, delta)
         assertEquals("top", expected.top, actual.top, delta)

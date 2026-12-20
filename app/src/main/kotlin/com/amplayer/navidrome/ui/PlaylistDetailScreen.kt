@@ -121,10 +121,13 @@ import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
+import com.amplayer.navidrome.ui.common.resolvePlaylistCoverSignature
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
+import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
+import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.common.LocalSongActions
@@ -220,6 +223,34 @@ fun PlaylistDetailScreen(
 
     val playlist = playlistDetail?.playlist ?: playlistSummary
     val songs = playlistDetail?.songs.orEmpty()
+    val anchorRegistry = LocalAnchorCardRegistry.current
+    val customCoverPath = playlist?.let {
+        customArtworkState.playlistCoverPath(it.serverId, it.id)
+    }
+    val detailCoverSignature = remember(playlist?.serverId, playlist?.id, playlist?.coverArtId, customCoverPath) {
+        playlist?.let { resolvePlaylistCoverSignature(it, customCoverPath) }
+    }
+    LaunchedEffect(anchorRegistry, playlist?.serverId, playlist?.id, detailCoverSignature) {
+        val currentPlaylist = playlist ?: return@LaunchedEffect
+        anchorRegistry?.updateDestinationCoverSignature(
+            AnchorCardKey.Playlist(currentPlaylist.serverId, currentPlaylist.id),
+            detailCoverSignature,
+        )
+    }
+    // Defer mid-open cover swaps until the opening spring settles so a late network detail payload
+    // with a different coverArtId never flashes inside the flying hero card.
+    val initialHadDetail = remember(playlist?.serverId, playlist?.id) { playlistDetail != null }
+    val heroCoverPlaylist = if (
+        isNavTransitioning &&
+        !initialHadDetail &&
+        playlistSummary != null &&
+        playlist != null &&
+        playlistSummary.coverArtId != playlist.coverArtId
+    ) {
+        playlistSummary
+    } else {
+        playlist
+    }
 
     val latestOnLoadMoreSongs by rememberUpdatedState(onLoadMoreSongs)
     val latestHasMoreSongs by rememberUpdatedState(hasMoreSongs)
@@ -421,7 +452,7 @@ fun PlaylistDetailScreen(
                             var heroCoverBounds by remember { mutableStateOf<Rect?>(null) }
                             val coverClickable = canCustomizeCover || hasCustomCover
                             PlaylistCoverArtwork(
-                                playlist = playlist,
+                                playlist = heroCoverPlaylist ?: playlist,
                                 tier = CoverArtTier.DETAIL_640,
                                 contentDescription = playlist.name,
                                 shape = AmShapes.ArtworkHero,

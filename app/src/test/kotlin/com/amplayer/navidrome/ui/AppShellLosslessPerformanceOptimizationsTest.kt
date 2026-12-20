@@ -1,14 +1,9 @@
 package com.amplayer.navidrome.ui
 
 import androidx.compose.runtime.MonotonicFrameClock
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
 import com.amplayer.navidrome.core.model.Album
@@ -20,8 +15,6 @@ import com.amplayer.navidrome.shortcuts.shouldSkipDynamicShortcutsPublish
 import com.amplayer.navidrome.ui.browse.mapBrowseState
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
-import com.amplayer.navidrome.ui.navigation.AnalyticViewportClipShapePingPong
-import com.amplayer.navidrome.ui.navigation.AnalyticZoomCardShapePingPong
 import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.AnchorPredictiveBackState
 import kotlin.coroutines.resume
@@ -44,8 +37,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -324,54 +315,5 @@ class AppShellLosslessPerformanceOptimizationsTest {
         )
         assertEquals(overviewState.sortedArtists, artistsState.sortedArtists)
         assertEquals(overviewState.artistLetterIndexMap, artistsState.artistLetterIndexMap)
-    }
-
-    @Test
-    fun `AnalyticZoomCardShapePingPong and AnalyticViewportClipShapePingPong alternate slots on geometry changes and reuse slot at rest`() {
-        val density = Density(3f)
-        val size = Size(1080f, 2400f)
-
-        val cardPingPong = AnalyticZoomCardShapePingPong()
-        val cardFrame0 = cardPingPong.obtain(Rect(60f, 800f, 480f, 1220f), cornerRadiusPx = 36f)
-        // Stationary frame returns exact same instance
-        assertSame(cardFrame0, cardPingPong.obtain(Rect(60f, 800f, 480f, 1220f), cornerRadiusPx = 36f))
-        assertEquals(
-            Outline.Rounded(RoundRect(60f, 800f, 480f, 1220f, CornerRadius(36f, 36f))),
-            cardFrame0.createOutline(size, LayoutDirection.Ltr, density),
-        )
-
-        // Moving frame flips to the second ping-pong instance so OutlineResolver sees oldShape != newShape
-        val cardFrame1 = cardPingPong.obtain(Rect(30f, 400f, 780f, 1800f), cornerRadiusPx = 72f)
-        assertNotSame(cardFrame0, cardFrame1)
-        assertNotEquals(cardFrame0, cardFrame1)
-        assertEquals(
-            Outline.Rounded(RoundRect(30f, 400f, 780f, 1800f, CornerRadius(72f, 72f))),
-            cardFrame1.createOutline(size, LayoutDirection.Ltr, density),
-        )
-
-        // Next moving frame flips back to slot 0 with zero new allocation
-        val cardFrame2 = cardPingPong.obtain(Rect(0f, 0f, 1080f, 2400f), cornerRadiusPx = 0f)
-        assertSame(cardFrame0, cardFrame2)
-        assertNotSame(cardFrame1, cardFrame2)
-        assertEquals(
-            Outline.Rectangle(Rect(0f, 0f, 1080f, 2400f)),
-            cardFrame2.createOutline(size, LayoutDirection.Ltr, density),
-        )
-
-        val viewportPingPong = AnalyticViewportClipShapePingPong()
-        val vpFrame0 = viewportPingPong.obtain(Rect(0f, 260f, 1080f, 2400f))
-        assertSame(vpFrame0, viewportPingPong.obtain(Rect(0f, 260f, 1080f, 2400f)))
-        assertEquals(
-            Outline.Rectangle(Rect(0f, 260f, 1080f, 2400f)),
-            vpFrame0.createOutline(size, LayoutDirection.Ltr, density),
-        )
-
-        val vpFrame1 = viewportPingPong.obtain(Rect(0f, 180f, 1080f, 2400f))
-        assertNotSame(vpFrame0, vpFrame1)
-        assertNotEquals(vpFrame0, vpFrame1)
-        assertEquals(
-            Outline.Rectangle(Rect(0f, 180f, 1080f, 2400f)),
-            vpFrame1.createOutline(size, LayoutDirection.Ltr, density),
-        )
     }
 }

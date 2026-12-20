@@ -278,7 +278,7 @@ internal fun PluginDailyRecommendationsRouteHost(
         title = title,
         listState = listState,
         onBack = onBack,
-        moreEnabled = canOpenMoreMenu,
+        moreEnabled = canOpenMoreMenu || deferColdArtwork,
         moreContentDescription = overflowLabel,
         onOpenMoreMenu = { anchorY, anchorBounds ->
             if (contextMenu != null && canOpenMoreMenu) {
@@ -321,6 +321,7 @@ internal fun PluginDailyRecommendationsRouteHost(
                         playDescription = playDescription,
                         shuffleDescription = shuffleDescription,
                         enabled = isExposed,
+                        visuallyEnabled = isExposed || deferColdArtwork,
                         onPlay = {
                             libraryBrowseViewModel.playSongs(
                                 songs = songs,
@@ -522,7 +523,7 @@ internal fun DailyRecommendationsRouteHost(
         title = title,
         listState = listState,
         onBack = onBack,
-        moreEnabled = isExposed && state.isFor(route) && !state.refreshing,
+        moreEnabled = (isExposed || deferColdArtwork) && state.isFor(route) && !state.refreshing,
         moreContentDescription = overflowLabel,
         onOpenMoreMenu = { anchorY, anchorBounds ->
             if (canActOnPage() && contextMenu != null && !dailyViewModel.state.value.refreshing) {
@@ -570,6 +571,7 @@ internal fun DailyRecommendationsRouteHost(
                         playDescription = playDescription,
                         shuffleDescription = shuffleDescription,
                         enabled = isExposed,
+                        visuallyEnabled = isExposed || deferColdArtwork,
                         onPlay = { if (canActOnPage()) dailyViewModel.play(state, libraryBrowseViewModel) },
                         onShuffle = { if (canActOnPage()) dailyViewModel.play(state, libraryBrowseViewModel, shuffle = true) },
                     )
@@ -858,6 +860,7 @@ private fun DailyRecommendationsActionRow(
     playDescription: String,
     shuffleDescription: String,
     enabled: Boolean,
+    visuallyEnabled: Boolean = enabled,
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
 ) {
@@ -875,19 +878,19 @@ private fun DailyRecommendationsActionRow(
             glow = colors.brandPrimary.copy(alpha = 0.22f),
         )
     }
-    val playInk = if (enabled) colors.onBrandPrimary else colors.labelTertiary
-    val shuffleInk = if (enabled) colors.brandText else colors.labelTertiary
+    val playInk = if (visuallyEnabled) colors.onBrandPrimary else colors.labelTertiary
+    val shuffleInk = if (visuallyEnabled) colors.brandText else colors.labelTertiary
     WeiloMochiButtonGroup(
         modifier = Modifier.fillMaxWidth(),
         spacing = 12.dp,
     ) {
         WeiloMochiButton(
-            onClick = onPlay,
+            onClick = { if (enabled) onPlay() },
             modifier = Modifier
                 .weight(1f)
                 .testTag("daily_recommendations_play")
                 .semantics { contentDescription = playDescription },
-            enabled = enabled,
+            enabled = visuallyEnabled,
             style = MochiButtonStyle.Filled,
             yieldToScroll = true,
             minHeight = 48.dp,
@@ -896,12 +899,12 @@ private fun DailyRecommendationsActionRow(
             MochiText(text = playLabel, style = AmTheme.typography.headline, color = playInk)
         }
         WeiloMochiButton(
-            onClick = onShuffle,
+            onClick = { if (enabled) onShuffle() },
             modifier = Modifier
                 .weight(1f)
                 .testTag("daily_recommendations_shuffle")
                 .semantics { contentDescription = shuffleDescription },
-            enabled = enabled,
+            enabled = visuallyEnabled,
             style = MochiButtonStyle.Tonal,
             colors = shuffleColors,
             yieldToScroll = true,

@@ -30,18 +30,22 @@ import ui.feice.mochi.basic.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -87,12 +91,15 @@ import com.amplayer.navidrome.ui.LibrarySubPageLargeTitle
 import com.amplayer.navidrome.ui.LibrarySubPageScaffold
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
+import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.formatEpisodeMetaLine
+import com.amplayer.navidrome.ui.common.resolveCachedPlaylistCoverPainter
+import com.amplayer.navidrome.ui.common.resolvePlaylistCoverSignature
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AnchorCardKey
@@ -805,13 +812,35 @@ private fun PluginPlaylistGridCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
+    val context = LocalContext.current
     val contextMenu = LocalAmContextMenuState.current
     val songActions = LocalSongActions.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val anchorRegistry = LocalAnchorCardRegistry.current
     val isNavTransitioning = LocalIsNavTransitioning.current
+    val customCoverPath = LocalCustomArtworkState.current
+        .playlistCoverPath(playlist.serverId, playlist.id)
     val anchorKey = remember(playlist.serverId, playlist.id) {
         AnchorCardKey.Playlist(playlist.serverId, playlist.id)
+    }
+    val coverSignature = remember(playlist.serverId, playlist.id, playlist.coverArtId, customCoverPath) {
+        resolvePlaylistCoverSignature(playlist, customCoverPath)
+    }
+    val cachedBridgePainter = remember(context, playlist.serverId, playlist.id, playlist.coverArtId, customCoverPath) {
+        resolveCachedPlaylistCoverPainter(
+            context = context,
+            playlist = playlist,
+            customCoverPath = customCoverPath,
+            preferredTier = CoverArtTier.GRID_400,
+        )
+    }
+    var loadedPainter by remember(playlist.serverId, playlist.id, playlist.coverArtId, customCoverPath) {
+        mutableStateOf<Painter?>(null)
+    }
+    val effectiveBridgePainter = loadedPainter ?: cachedBridgePainter
+    LaunchedEffect(anchorRegistry, anchorKey, sourceKey, effectiveBridgePainter, coverSignature) {
+        anchorRegistry?.updateSourceCoverSignature(anchorKey, coverSignature, sourceId = sourceKey)
+        anchorRegistry?.updatePainter(anchorKey, effectiveBridgePainter, sourceId = sourceKey)
     }
     val coverCoordsRef = remember(sourceKey) { arrayOfNulls<LayoutCoordinates>(1) }
     val subtitle = remember(playlist.songCount, playlist.owner, playlist.comment) {
@@ -875,9 +904,8 @@ private fun PluginPlaylistGridCard(
             cornerRadius = AmArtworkRadii.GridCardDp.dp,
             deferColdLoad = isNavTransitioning,
             onPainterLoaded = { painter ->
-                if (!isNavTransitioning) {
-                    anchorRegistry?.updatePainter(anchorKey, painter, sourceId = sourceKey)
-                }
+                loadedPainter = painter
+                anchorRegistry?.updatePainter(anchorKey, painter, sourceId = sourceKey)
             },
             modifier = Modifier
                 .fillMaxWidth()

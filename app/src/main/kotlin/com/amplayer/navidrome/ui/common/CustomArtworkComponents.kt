@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.common
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.compose.asPainter
 import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -50,6 +52,7 @@ import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -220,7 +223,15 @@ fun CustomOverrideArtwork(
                 ?.get(MemoryCache.Key(cacheKey)) != null
         }.getOrDefault(false)
     }
-    val shouldLoadImage = !deferColdLoad || isMemoryCached
+    // Latch once loading has been permitted for this image so a subsequent outgoing transition
+    // (`deferColdLoad: false -> true`) never unmounts an already-loaded AsyncImage on Close Frame 0.
+    var hasInitiatedLoad by remember(context, cacheKey) {
+        mutableStateOf(!deferColdLoad || isMemoryCached)
+    }
+    if (!hasInitiatedLoad && (!deferColdLoad || isMemoryCached)) {
+        hasInitiatedLoad = true
+    }
+    val shouldLoadImage = hasInitiatedLoad
     val imageRequest = remember(context, cleanPath, cacheKey, placeholderKey, shouldLoadImage) {
         if (!shouldLoadImage) {
             null
@@ -300,6 +311,21 @@ fun PlaylistCoverArtwork(
     val fallbackRequest = remember(playlist.serverId, playlist.coverArtId, tier) {
         SubsonicCoverRequest.from(playlist, tier)
     }
+    val customPlaceholderTag = if (tier == CoverArtTier.DETAIL_640 && !customPath.isNullOrBlank()) {
+        val context = LocalContext.current
+        remember(context, customPath) {
+            val cache = runCatching { SingletonImageLoader.get(context).memoryCache }.getOrNull()
+            when {
+                cache?.get(MemoryCache.Key("custom_artwork:${CoverArtTier.GRID_400.name}:$customPath")) != null ->
+                    CoverArtTier.GRID_400.name
+                else -> CoverArtTier.THUMBNAIL_240.name
+            }
+        }
+    } else if (tier == CoverArtTier.DETAIL_640) {
+        CoverArtTier.THUMBNAIL_240.name
+    } else {
+        null
+    }
     CustomOverrideArtwork(
         customFilePath = customPath,
         fallbackRequest = fallbackRequest,
@@ -312,7 +338,7 @@ fun PlaylistCoverArtwork(
         enforceSquare = enforceSquare,
         deferColdLoad = deferColdLoad,
         cacheKeyTag = tier.name,
-        placeholderCacheKeyTag = if (tier == CoverArtTier.DETAIL_640) CoverArtTier.THUMBNAIL_240.name else null,
+        placeholderCacheKeyTag = customPlaceholderTag,
         onPainterLoaded = onPainterLoaded,
         placeholderContent = placeholderContent,
     )
@@ -351,6 +377,52 @@ fun ArtistAvatarArtwork(
         placeholderCacheKeyTag = if (tier == CoverArtTier.DETAIL_640) CoverArtTier.THUMBNAIL_240.name else null,
         placeholderContent = placeholderContent,
     )
+}
+
+/**
+ * Normalized cover identity shared between source cards and [PlaylistDetailScreen] so the
+ * anchor transition host can detect whether the home card cover matches the expanded detail cover.
+ */
+internal fun resolvePlaylistCoverSignature(
+    playlist: Playlist,
+    customCoverPath: String?,
+): String {
+    val cleanCustom = customCoverPath?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanCustom != null) return "custom:$cleanCustom"
+    val cleanArtId = playlist.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
+    return cleanArtId?.let { "art:${playlist.serverId.value}:$it" }.orEmpty()
+}
+
+/**
+ * Synchronously resolves a standalone decoded [Painter] from Coil's memory cache for a playlist
+ * card so anchor transitions never rely on an [coil3.compose.AsyncImagePainter] that gets forgotten
+ * when the source screen unmounts.
+ */
+internal fun resolveCachedPlaylistCoverPainter(
+    context: Context,
+    playlist: Playlist,
+    customCoverPath: String?,
+    preferredTier: CoverArtTier,
+): Painter? {
+    val cache = runCatching { SingletonImageLoader.get(context).memoryCache }.getOrNull() ?: return null
+    val cleanCustom = customCoverPath?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanCustom != null) {
+        val tiers = listOf(
+            preferredTier,
+            CoverArtTier.DETAIL_640,
+            CoverArtTier.GRID_400,
+            CoverArtTier.THUMBNAIL_240,
+        )
+        for (tier in tiers) {
+            val image = cache[MemoryCache.Key("custom_artwork:${tier.name}:$cleanCustom")]?.image
+            if (image != null) {
+                return runCatching { image.asPainter(context) }.getOrNull()
+            }
+        }
+        return null
+    }
+    val req = SubsonicCoverRequest.from(playlist, preferredTier) ?: return null
+    return runCatching { req.cachedHeroPreview(cache)?.asPainter(context) }.getOrNull()
 }
 
 @StringRes

@@ -35,6 +35,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.ScaleFactor
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.LayoutAwareModifierNode
@@ -158,6 +159,8 @@ data class AnchorListRowBridgeVisual(
     val label: String,
     val countLabel: String,
     val containerColor: Color,
+    val subtitle: String = "",
+    val showCountAsBadge: Boolean = false,
 )
 
 /**
@@ -197,6 +200,9 @@ class AnchorCardRegistry {
     private val painterBySource = HashMap<SourceSlotKey, Painter>()
     private val heroBridgeMap = HashMap<AnchorCardKey, AnchorHeroBridgeVisual>()
     private val heroBridgeBySource = HashMap<SourceSlotKey, AnchorHeroBridgeVisual>()
+    private val sourceCoverSignatureMap = HashMap<AnchorCardKey, String>()
+    private val sourceCoverSignatureBySource = HashMap<SourceSlotKey, String>()
+    private val destinationCoverSignatureMap = HashMap<AnchorCardKey, String>()
     private val listRowBridgeMap = HashMap<AnchorCardKey, AnchorListRowBridgeVisual>()
     private val topChromeBottomMap = HashMap<AlbumZoomTopChromeKey, Float>()
 
@@ -204,7 +210,13 @@ class AnchorCardRegistry {
     var activeTopChromeKey by mutableStateOf<AlbumZoomTopChromeKey?>(null)
     var liveActiveAnchorHostRect by mutableStateOf<AnchorCardHostRect?>(null)
         private set
+    var liveActiveVisibleHostRect by mutableStateOf<Rect?>(null)
+        private set
     var isActiveSourceAttached by mutableStateOf(false)
+        private set
+    var isOffscreenDissolving by mutableStateOf(false)
+        private set
+    var shouldFinishCollapseImmediately by mutableStateOf(false)
         private set
 
     internal var currentUnderlayScale: Float = 1f
@@ -286,14 +298,15 @@ class AnchorCardRegistry {
         activeExpandFractionProvider = readExpandFraction
         activeAnchorHostRect = anchorRect
         liveActiveAnchorHostRect = anchorRect
+        liveActiveVisibleHostRect = null
         activeContainerColor = containerColor
         activeClosingStartRect = closingStartRect
         activeClosingStartCornerDp = closingStartCornerDp
         activeFlightSourceId = resolvedFlightSourceId
-        if (key != null && pendingTapKey == key) {
-            pendingTapKey = null
-            pendingTapSourceId = null
-        }
+        pendingTapKey = null
+        pendingTapSourceId = null
+        isOffscreenDissolving = false
+        shouldFinishCollapseImmediately = false
         val attachedNow = key != null && hasAttachedSourceForActiveFlight(key)
         isActiveSourceAttached = attachedNow
         wasSourceAttachedDuringFlight = attachedNow
@@ -305,7 +318,7 @@ class AnchorCardRegistry {
         }
     }
 
-    fun clearFlight() {
+    fun clearFlight(clearRetained: Boolean = false) {
         val previousKey = activeHiddenKey
         val wasClosing = activeIsClosing
         activeHiddenKey = null
@@ -315,17 +328,45 @@ class AnchorCardRegistry {
         activeExpandFractionProvider = null
         activeAnchorHostRect = null
         liveActiveAnchorHostRect = null
+        liveActiveVisibleHostRect = null
         activeClosingStartRect = null
         activeClosingStartCornerDp = null
         activeFlightSourceId = null
         isActiveSourceAttached = false
         wasSourceAttachedDuringFlight = false
+        isOffscreenDissolving = false
+        shouldFinishCollapseImmediately = false
         currentUnderlayScale = 1f
-        if (wasClosing && previousKey != null) {
+        if (clearRetained) {
+            retainedAnchorKeys.clear()
+            retainedSourceIdByKey.clear()
+            lastResolvedSourceIdByKey.clear()
+            pendingTapKey = null
+            pendingTapSourceId = null
+        } else if (wasClosing && previousKey != null) {
             retainedAnchorKeys.remove(previousKey)
             retainedSourceIdByKey.remove(previousKey)
             lastResolvedSourceIdByKey.remove(previousKey)
         }
+    }
+
+    /**
+     * Latches offscreen dissolve once the collapsing target is scrolled out of view or missing
+     * after Layer 0 mounts, matching AlbumZoom's monotonic dissolve behavior.
+     */
+    fun triggerOffscreenDissolveIfNeeded() {
+        if (!isActiveFlightClosing || isOffscreenDissolving) return
+        isOffscreenDissolving = true
+    }
+
+    /** True if the active anchor moved meaningfully from its flight-start rect (e.g. user scroll). */
+    fun hasActiveSourceScrolled(): Boolean {
+        val initial = activeAnchorHostRect ?: return false
+        val live = liveActiveAnchorHostRect ?: return false
+        return abs(live.left - initial.left) > 1f ||
+            abs(live.top - initial.top) > 1f ||
+            abs(live.right - initial.right) > 1f ||
+            abs(live.bottom - initial.bottom) > 1f
     }
 
     internal fun registerLiveSource(key: AnchorCardKey, source: LiveAnchorSource) {
@@ -358,6 +399,9 @@ class AnchorCardRegistry {
             }
             if (!stillPresent) {
                 isActiveSourceAttached = false
+                if (activeIsClosing && wasSourceAttachedDuringFlight && !isOffscreenDissolving) {
+                    isOffscreenDissolving = true
+                }
             }
         }
         val isRetainedSource = key in retainedAnchorKeys &&
@@ -368,6 +412,7 @@ class AnchorCardRegistry {
             boundsBySource.remove(slotKey)
             painterBySource.remove(slotKey)
             heroBridgeBySource.remove(slotKey)
+            sourceCoverSignatureBySource.remove(slotKey)
             if (lastResolvedSourceIdByKey[key] == source.sourceId) {
                 lastResolvedSourceIdByKey.remove(key)
             }
@@ -393,6 +438,7 @@ class AnchorCardRegistry {
         topChromeKey: AlbumZoomTopChromeKey? = null,
         hasEditorialBridge: Boolean = isHeroCard,
         sourceId: Any? = null,
+        rawVisibleInRoot: Rect? = null,
     ) {
         if (activeHiddenKey != key) return
         if (sourceId != null && activeFlightSourceId != null && activeFlightSourceId != sourceId) {
@@ -406,8 +452,47 @@ class AnchorCardRegistry {
         if (!isValidAnchorRect(restingRect)) {
             return
         }
+        val restingVisible = rawVisibleInRoot?.takeIf {
+            !it.isEmpty && it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite()
+        }?.let { vis ->
+            if (abs(currentUnderlayScale - 1f) > 1e-4f) {
+                unscaleRectAroundPivot(vis, underlayPivotInRoot, currentUnderlayScale)
+            } else {
+                vis
+            }
+        }
         val resolvedSourceId = sourceId ?: activeFlightSourceId
         val safeCorner = if (cornerRadiusDp.isFinite()) cornerRadiusDp.coerceAtLeast(0f) else 0f
+        isActiveSourceAttached = true
+        wasSourceAttachedDuringFlight = true
+        if (!hostOriginInRoot.x.isFinite() || !hostOriginInRoot.y.isFinite()) return
+
+        val vw = hostViewportSize.width
+        val vh = hostViewportSize.height
+        val hasViewport = vw.isFinite() && vh.isFinite() && vw > 1f && vh > 1f
+        val intersectsViewport = !hasViewport || (
+            restingRect.right > hostOriginInRoot.x + 1f &&
+                restingRect.left < hostOriginInRoot.x + vw - 1f &&
+                restingRect.bottom > hostOriginInRoot.y + 1f &&
+                restingRect.top < hostOriginInRoot.y + vh - 1f
+            )
+
+        if (activeIsClosing) {
+            if (!intersectsViewport) {
+                // Mirror AlbumZoom: freeze last valid target rect and dissolve smoothly off-edge
+                // instead of snapping to off-screen coordinates or overlapping another row.
+                isOffscreenDissolving = true
+                liveActiveVisibleHostRect = null
+                return
+            }
+            if (isOffscreenDissolving) {
+                // Target scrolled back into view while dissolving -> hand off immediately so the
+                // collapsing ghost and the live visible row never flash or coexist.
+                shouldFinishCollapseImmediately = true
+                return
+            }
+        }
+
         update(
             key = key,
             rectInRoot = restingRect,
@@ -425,9 +510,6 @@ class AnchorCardRegistry {
                 hasEditorialBridge = hasEditorialBridge,
             )
         }
-        isActiveSourceAttached = true
-        wasSourceAttachedDuringFlight = true
-        if (!hostOriginInRoot.x.isFinite() || !hostOriginInRoot.y.isFinite()) return
         val next = AnchorCardHostRect(
             left = restingRect.left - hostOriginInRoot.x,
             top = restingRect.top - hostOriginInRoot.y,
@@ -440,7 +522,27 @@ class AnchorCardRegistry {
             hasEditorialBridge = hasEditorialBridge,
             sourceId = resolvedSourceId,
         )
+        val nextVisible = if (intersectsViewport && restingVisible != null) {
+            Rect(
+                left = restingVisible.left - hostOriginInRoot.x,
+                top = restingVisible.top - hostOriginInRoot.y,
+                right = restingVisible.right - hostOriginInRoot.x,
+                bottom = restingVisible.bottom - hostOriginInRoot.y,
+            )
+        } else {
+            null
+        }
         val prev = liveActiveAnchorHostRect
+        val prevVisible = liveActiveVisibleHostRect
+        val visibleUnchanged = (prevVisible == null && nextVisible == null) ||
+            (
+                prevVisible != null &&
+                    nextVisible != null &&
+                    abs(prevVisible.left - nextVisible.left) <= BOUNDS_EPSILON_PX &&
+                    abs(prevVisible.top - nextVisible.top) <= BOUNDS_EPSILON_PX &&
+                    abs(prevVisible.right - nextVisible.right) <= BOUNDS_EPSILON_PX &&
+                    abs(prevVisible.bottom - nextVisible.bottom) <= BOUNDS_EPSILON_PX
+                )
         if (prev != null &&
             prev.anchorKey == next.anchorKey &&
             prev.sourceId == next.sourceId &&
@@ -451,11 +553,13 @@ class AnchorCardRegistry {
             abs(prev.cornerRadiusDp - next.cornerRadiusDp) <= CORNER_EPSILON_DP &&
             prev.isHeroCard == next.isHeroCard &&
             prev.topChromeKey == next.topChromeKey &&
-            prev.hasEditorialBridge == next.hasEditorialBridge
+            prev.hasEditorialBridge == next.hasEditorialBridge &&
+            visibleUnchanged
         ) {
             return
         }
         liveActiveAnchorHostRect = next
+        liveActiveVisibleHostRect = nextVisible
     }
 
     /** Returns the latest live-tracked host rect for an in-flight card, or [fallback] if stationary. */
@@ -479,12 +583,13 @@ class AnchorCardRegistry {
     fun isLiveTargetOffscreen(fallback: AnchorCardHostRect): Boolean {
         val key = fallback.anchorKey ?: return false
         if (activeHiddenKey != key) return false
+        if (isOffscreenDissolving) return true
         if (wasSourceAttachedDuringFlight && !isActiveSourceAttached) return true
         val vw = hostViewportSize.width
         val vh = hostViewportSize.height
-        if (!vw.isFinite() || !vh.isFinite() || vw <= 0f || vh <= 0f) return false
+        if (!vw.isFinite() || !vh.isFinite() || vw <= 1f || vh <= 1f) return false
         val rect = resolveLiveHostRect(fallback)
-        return rect.right <= 0f || rect.left >= vw || rect.bottom <= 0f || rect.top >= vh
+        return rect.right <= 1f || rect.left >= vw - 1f || rect.bottom <= 1f || rect.top >= vh - 1f
     }
 
     fun hasAnchor(key: AnchorCardKey): Boolean =
@@ -521,6 +626,7 @@ class AnchorCardRegistry {
      */
     fun shouldProxyTopChrome(key: AlbumZoomTopChromeKey): Boolean {
         if (activeTopChromeKey != key) return false
+        if (isOffscreenDissolving) return false
         val baseRect = activeAnchorHostRect ?: return true
         if (isLiveTargetOffscreen(baseRect)) return false
         val liveRect = resolveLiveHostRect(baseRect)
@@ -625,15 +731,22 @@ class AnchorCardRegistry {
         drawScope.clipPath(backdropPatchClipPath) {
             drawRect(color = activeContainerColor)
             val painter = if (source.isHeroCard) {
-                (if (source.hasEditorialBridge) resolveHeroBridge(anchorKey)?.painter else null)
-                    ?: resolvePainter(anchorKey)
+                (if (source.hasEditorialBridge) resolveHeroBridge(anchorKey, source.sourceId)?.painter else null)
+                    ?: resolvePainter(anchorKey, source.sourceId)
             } else {
                 null
             }
-            val bridgeAlpha = AnchorCardTransitionSpec.anchorSourceBridgeAlpha(
-                expandFraction = expand,
-                isClosing = activeIsClosing,
-            )
+            val bridgeAlpha = if (isCoverMatchedBridge(anchorKey, source.sourceId)) {
+                AnchorCardTransitionSpec.anchorSourceBridgeAlpha(
+                    expandFraction = expand,
+                    isClosing = activeIsClosing,
+                )
+            } else {
+                AnchorCardTransitionSpec.anchorMismatchedBridgeAlpha(
+                    expandFraction = expand,
+                    isClosing = activeIsClosing,
+                )
+            }
             if (painter != null && bridgeAlpha > 0.001f) {
                 val intrinsic = painter.intrinsicSize
                 val bridgeSize = Size(dstW, dstH)
@@ -672,6 +785,7 @@ class AnchorCardRegistry {
 
     fun readSourceAlpha(key: AnchorCardKey, sourceId: Any? = null): Float {
         if (activeHiddenKey != key) return 1f
+        if (isOffscreenDissolving) return 1f
         if (sourceId != null && activeFlightSourceId != null && activeFlightSourceId != sourceId) {
             return 1f
         }
@@ -723,14 +837,14 @@ class AnchorCardRegistry {
             val slotKey = SourceSlotKey(key, sourceId)
             if (painter != null) {
                 painterBySource[slotKey] = painter
-            } else {
+            } else if (!isActiveFlightSource(key, sourceId)) {
                 painterBySource.remove(slotKey)
             }
             return
         }
         if (painter != null) {
             painterMap[key] = painter
-        } else {
+        } else if (activeHiddenKey != key) {
             painterMap.remove(key)
         }
     }
@@ -749,9 +863,28 @@ class AnchorCardRegistry {
         sourceId: Any? = null,
     ) {
         if (sourceId != null) {
-            heroBridgeBySource[SourceSlotKey(key, sourceId)] = visual
+            val slotKey = SourceSlotKey(key, sourceId)
+            val existing = heroBridgeBySource[slotKey]
+            heroBridgeBySource[slotKey] = if (
+                visual.painter == null &&
+                existing?.painter != null &&
+                isActiveFlightSource(key, sourceId)
+            ) {
+                visual.copy(painter = existing.painter)
+            } else {
+                visual
+            }
         } else {
-            heroBridgeMap[key] = visual
+            val existing = heroBridgeMap[key]
+            heroBridgeMap[key] = if (
+                visual.painter == null &&
+                existing?.painter != null &&
+                activeHiddenKey == key
+            ) {
+                visual.copy(painter = existing.painter)
+            } else {
+                visual
+            }
         }
     }
 
@@ -761,6 +894,55 @@ class AnchorCardRegistry {
             heroBridgeBySource[SourceSlotKey(key, targetSourceId)]?.let { return it }
         }
         return heroBridgeMap[key]
+    }
+
+    fun updateSourceCoverSignature(
+        key: AnchorCardKey,
+        signature: String?,
+        sourceId: Any? = null,
+    ) {
+        val normalized = signature?.trim().orEmpty()
+        if (sourceId != null) {
+            val slotKey = SourceSlotKey(key, sourceId)
+            if (normalized.isNotEmpty()) {
+                sourceCoverSignatureBySource[slotKey] = normalized
+            } else {
+                sourceCoverSignatureBySource.remove(slotKey)
+            }
+            return
+        }
+        if (normalized.isNotEmpty()) {
+            sourceCoverSignatureMap[key] = normalized
+        } else {
+            sourceCoverSignatureMap.remove(key)
+        }
+    }
+
+    fun resolveSourceCoverSignature(key: AnchorCardKey, sourceId: Any? = null): String? {
+        val targetSourceId = sourceId ?: preferredSourceIdForVisual(key)
+        if (targetSourceId != null) {
+            sourceCoverSignatureBySource[SourceSlotKey(key, targetSourceId)]?.let { return it }
+        }
+        return sourceCoverSignatureMap[key]
+    }
+
+    fun updateDestinationCoverSignature(key: AnchorCardKey, signature: String?) {
+        destinationCoverSignatureMap[key] = signature?.trim().orEmpty()
+    }
+
+    /**
+     * True when the destination screen's hero cover matches the tapped source card's cover.
+     * Coverless destinations ([AnchorCardKey.DailyRecommendations]) and playlists whose detail
+     * cover diverges from the home card cover return `false` so [IosParallaxNavHost] uses a
+     * tight, zero-bleed container cross-dissolve instead of stretching a mismatched photo across
+     * the full screen.
+     */
+    fun isCoverMatchedBridge(key: AnchorCardKey, sourceId: Any? = null): Boolean {
+        if (key is AnchorCardKey.DailyRecommendations) return false
+        val dst = destinationCoverSignatureMap[key] ?: return true
+        if (dst.isEmpty()) return false
+        val src = resolveSourceCoverSignature(key, sourceId) ?: return true
+        return src == dst
     }
 
     fun updateListRowBridge(key: AnchorCardKey, visual: AnchorListRowBridgeVisual) {
@@ -1023,13 +1205,14 @@ private class AnchorCardSourceNode(
     DrawModifierNode,
     PointerInputModifierNode {
 
-    private val fallbackSourceId: Any = Any()
     private var registeredRegistry: AnchorCardRegistry? = null
     private var registeredKey: AnchorCardKey? = null
     private var sourceEntry: AnchorCardRegistry.LiveAnchorSource? = null
     private var fadePaint: Paint? = null
 
-    private fun effectiveSourceId(): Any = sourceId ?: fallbackSourceId
+    // Fall back to the semantic AnchorCardKey (never a fresh per-node Any()) so unique cards that
+    // omit sourceId survive screen unmount/remount and keep live scroll tracking on collapse.
+    private fun effectiveSourceId(): Any = sourceId ?: key
 
     override fun onAttach() {
         syncBinding(coordinates = null)
@@ -1135,6 +1318,7 @@ private class AnchorCardSourceNode(
         if (registry == null || !registry.isActiveFlightSource(key, entry.sourceId)) return
         val coords = coordinates?.takeIf { it.isAttached } ?: return
         val rawRect = coords.unclippedBoundsInRoot()
+        val rawVisible = coords.boundsInRoot().takeIf { !it.isEmpty }
         if (!rawRect.isEmpty) {
             registry.updateLiveFlightBounds(
                 key = key,
@@ -1144,6 +1328,7 @@ private class AnchorCardSourceNode(
                 topChromeKey = entry.topChromeKey,
                 hasEditorialBridge = entry.hasEditorialBridge,
                 sourceId = entry.sourceId,
+                rawVisibleInRoot = rawVisible,
             )
         }
     }
@@ -1410,6 +1595,49 @@ object AnchorCardTransitionSpec {
             else -> PEAK_CORNER_DP * (
                 1f - smoothStep((fraction - CORNER_RELAX_START) / (1f - CORNER_RELAX_START))
                 )
+        }
+    }
+
+    /**
+     * Destination page content opacity for coverless / cover-mismatched cards (Daily Recs or a
+     * playlist whose detail cover differs from its home card). Ramps in early on open (`0.00 ->
+     * 0.14`) and stays full on close until `0.14` (`0.14 -> 0.04`), guaranteeing `~1.0` SrcOver
+     * coverage under [anchorMismatchedBridgeAlpha] with zero mid-flight `bgCanvas` bleed.
+     */
+    fun anchorMismatchedContentAlpha(expandFraction: Float, isClosing: Boolean = false): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return if (isClosing) {
+            smoothStep(((fraction - 0.04f) / 0.10f).coerceIn(0f, 1f))
+        } else {
+            smoothStep((fraction / 0.14f).coerceIn(0f, 1f))
+        }
+    }
+
+    /**
+     * Source-card bridge opacity for coverless / cover-mismatched cards. Confines the source card
+     * face to the card-scale portion of the flight (`0.04 -> 0.32` open, `0.40 -> 0.08` close) so
+     * an unrelated card photo never stretches across the full viewport over the detail tracklist.
+     */
+    fun anchorMismatchedBridgeAlpha(expandFraction: Float, isClosing: Boolean = false): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return if (isClosing) {
+            1f - smoothStep(((fraction - 0.08f) / 0.32f).coerceIn(0f, 1f))
+        } else {
+            1f - smoothStep(((fraction - 0.04f) / 0.28f).coerceIn(0f, 1f))
+        }
+    }
+
+    /**
+     * Destination page content opacity for bridged list-row transitions (Library categories).
+     * Keeps destination content crisp under the pixel-matched [anchorListRowBridgeAlpha] overlay
+     * (`0.00 -> 0.14` open, `0.08 -> 0.02` close) so no blank white slab ever appears.
+     */
+    fun anchorListRowContentAlpha(expandFraction: Float, isClosing: Boolean = false): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return if (isClosing) {
+            smoothStep(((fraction - 0.02f) / 0.06f).coerceIn(0f, 1f))
+        } else {
+            smoothStep((fraction / 0.14f).coerceIn(0f, 1f))
         }
     }
 

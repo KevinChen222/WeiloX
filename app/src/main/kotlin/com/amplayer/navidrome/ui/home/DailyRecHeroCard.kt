@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
+import coil3.compose.asPainter
 import coil3.compose.rememberAsyncImagePainter
 import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
@@ -68,6 +69,7 @@ import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
@@ -84,6 +86,8 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
+import com.amplayer.navidrome.ui.common.resolveCachedPlaylistCoverPainter
+import com.amplayer.navidrome.ui.common.resolvePlaylistCoverSignature
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
 import com.amplayer.navidrome.ui.navigation.AnchorCardKey
@@ -92,7 +96,6 @@ import com.amplayer.navidrome.ui.navigation.HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FR
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_DOWNSCALE
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
-import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.computeHeroBottomBlurStripLayout
@@ -373,7 +376,6 @@ internal fun HomeHeroPlaylistCard(
     val colors = AmTheme.colors
     val context = LocalContext.current
     val anchorRegistry = LocalAnchorCardRegistry.current
-    val isNavTransitioning = LocalIsNavTransitioning.current
     val anchorKey = remember(playlist.serverId, playlist.id) {
         AnchorCardKey.Playlist(playlist.serverId, playlist.id)
     }
@@ -433,17 +435,28 @@ internal fun HomeHeroPlaylistCard(
             }
         },
     )
-    val resolvedBridgePainter = loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
+    val coverSignature = remember(playlist.serverId, playlist.id, playlist.coverArtId, activeCustomPath) {
+        resolvePlaylistCoverSignature(playlist, activeCustomPath)
+    }
+    val cachedBridgePainter = remember(context, playlist.serverId, playlist.id, playlist.coverArtId, activeCustomPath) {
+        resolveCachedPlaylistCoverPainter(
+            context = context,
+            playlist = playlist,
+            customCoverPath = activeCustomPath,
+            preferredTier = CoverArtTier.DETAIL_640,
+        )
+    }
+    val resolvedBridgePainter = loadedCoverPainter ?: cachedBridgePainter
     LaunchedEffect(
         anchorRegistry,
         anchorKey,
         sourceKey,
         resolvedBridgePainter,
+        coverSignature,
         editorialOverlay,
         bottomBlurEffect,
-        isNavTransitioning,
     ) {
-        if (isNavTransitioning) return@LaunchedEffect
+        anchorRegistry?.updateSourceCoverSignature(anchorKey, coverSignature, sourceId = sourceKey)
         anchorRegistry?.updatePainter(anchorKey, resolvedBridgePainter, sourceId = sourceKey)
         anchorRegistry?.updateHeroBridge(
             anchorKey,
@@ -708,11 +721,17 @@ internal fun HomeDailyRecommendationsHeroCard(
         )
     }
     val cardInteractionSource = remember { MutableInteractionSource() }
-    val isNavTransitioning = LocalIsNavTransitioning.current
     val showPlayButtonVisual = onPlayClick != null && leadSong != null
     val effectivePlayClick = onPlayClick.takeIf { enabled && leadSong != null }
+    val cachedBridgePainter = remember(context, coverRequest) {
+        if (coverRequest == null) {
+            null
+        } else {
+            runCatching { coverRequest.cachedHeroPreview(context)?.asPainter(context) }.getOrNull()
+        }
+    }
     val resolvedBridgePainter = if (leadSong != null) {
-        loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
+        loadedCoverPainter ?: cachedBridgePainter
     } else {
         null
     }
@@ -722,9 +741,7 @@ internal fun HomeDailyRecommendationsHeroCard(
         editorialOverlay,
         bottomBlurEffect,
         showPlayButtonVisual,
-        isNavTransitioning,
     ) {
-        if (isNavTransitioning) return@LaunchedEffect
         anchorRegistry?.updatePainter(
             AnchorCardKey.DailyRecommendations,
             resolvedBridgePainter,

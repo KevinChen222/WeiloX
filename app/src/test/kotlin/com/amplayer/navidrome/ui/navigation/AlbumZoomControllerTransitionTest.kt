@@ -2048,4 +2048,239 @@ class AlbumZoomControllerTransitionTest {
             ),
         )
     }
+
+    @Test
+    fun `drag-dismiss finger lift preserves C0 continuity for effectiveVisualProgress, detail alpha, chrome alpha, shadow, underlay, and retiring flights`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        zoom.densityPxPerDp = 3f
+        try {
+            val albumA = testAlbum("alb-A")
+            val anchorA = testAnchor("grid_alb_A", top = 800f)
+            val albumB = testAlbum("alb-B")
+            val anchorB = testAnchor("grid_alb_B", top = 1300f)
+
+            // 1. Moderate drag (~0.845 scale) where detail UI & top chrome are still visible
+            zoom.open(albumA, anchorA)
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            assertTrue(zoom.beginCoverDrag())
+            assertEquals(JellyZoomPhase.DRAGGING, zoom.phase)
+            val dragFrame0 = zoom.resolveCurrentFrame()
+            assertNotNull(dragFrame0)
+            assertEquals(
+                "Drag-lock Frame 0 at p=1f, offset=0 must start with 0px outer corner to avoid bezel wedges",
+                0f,
+                dragFrame0!!.containerCornerRadiusPx,
+                1e-4f,
+            )
+
+            zoom.updateCoverDrag(Offset(0f, 450f), 1080f, 2400f)
+            val dragFrame = zoom.resolveCurrentFrame()!!
+            val dragEffectiveP = zoom.effectiveVisualProgress
+            assertTrue("Expected moderate drag scale in (0.76, 0.90), got $dragEffectiveP", dragEffectiveP in 0.76f..0.90f)
+            assertTrue("Detail content must still be visibly fading before lift", dragFrame.detailContentAlpha > 0.5f)
+            assertTrue("Top chrome must still be visibly fading before lift", dragFrame.topChromeAlpha > 0.2f)
+
+            val dragShadow = computeAlbumHeroShadowStrength(dragEffectiveP)
+            val dragUnderlayBlur = computeAlbumZoomUnderlayBlurDp(
+                isActive = true,
+                phase = zoom.phase,
+                isHandingOffToNavPush = false,
+                progress = dragEffectiveP,
+                dissolveAlpha = zoom.dissolveAlpha,
+                reduceMotion = false,
+            )
+            val dragUnderlayScale = computeAlbumZoomUnderlayScale(
+                isActive = true,
+                phase = zoom.phase,
+                isHandingOffToNavPush = false,
+                progress = dragEffectiveP,
+                dissolveAlpha = zoom.dissolveAlpha,
+                reduceMotion = false,
+            )
+
+            zoom.endCoverDrag(
+                totalDragDeltaPx = Offset(0f, 480f),
+                velocityPxPerSec = Offset(0f, 1600f),
+                densityPxPerDp = 3f,
+            )
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertTrue("Moderate drag-dismiss must keep detail layer mounted for smooth fade", zoom.isClosingDetailFadeActive)
+            assertEquals(
+                "Finger lift must NOT teleport effectiveVisualProgress back up to 1.0f",
+                dragEffectiveP,
+                zoom.effectiveVisualProgress,
+                1e-4f,
+            )
+            val closeFrame0 = zoom.resolveCurrentFrame()!!
+            assertEquals("Zero detailContentAlpha jump on finger lift", dragFrame.detailContentAlpha, closeFrame0.detailContentAlpha, 1e-4f)
+            assertEquals("Zero topChromeAlpha jump on finger lift", dragFrame.topChromeAlpha, closeFrame0.topChromeAlpha, 1e-4f)
+            assertEquals("Zero containerCornerRadiusPx jump on finger lift", dragFrame.containerCornerRadiusPx, closeFrame0.containerCornerRadiusPx, 0.5f)
+            assertEquals("Zero hero shadow puff on finger lift", dragShadow, computeAlbumHeroShadowStrength(zoom.effectiveVisualProgress), 1e-4f)
+            assertEquals(
+                "Zero Layer-0 underlay blur reverse-jolt on finger lift",
+                dragUnderlayBlur,
+                computeAlbumZoomUnderlayBlurDp(
+                    isActive = true,
+                    phase = zoom.phase,
+                    isHandingOffToNavPush = false,
+                    progress = zoom.effectiveVisualProgress,
+                    dissolveAlpha = zoom.dissolveAlpha,
+                    reduceMotion = false,
+                ),
+                1e-4f,
+            )
+            assertEquals(
+                "Zero Layer-0 underlay scale reverse-jolt on finger lift",
+                dragUnderlayScale,
+                computeAlbumZoomUnderlayScale(
+                    isActive = true,
+                    phase = zoom.phase,
+                    isHandingOffToNavPush = false,
+                    progress = zoom.effectiveVisualProgress,
+                    dissolveAlpha = zoom.dissolveAlpha,
+                    reduceMotion = false,
+                ),
+                1e-4f,
+            )
+
+            // Verify monotonic decay during CLOSING and clean detail unmount once effectiveVisualProgress <= 0.58f
+            var prevEffP = zoom.effectiveVisualProgress
+            var prevDetailAlpha = closeFrame0.detailContentAlpha
+            var unmountedDetail = false
+            repeat(40) {
+                clock.advanceFrame()
+                if (!zoom.isActive) return@repeat
+                val curEffP = zoom.effectiveVisualProgress
+                val curFrame = zoom.resolveCurrentFrame()!!
+                assertTrue("effectiveVisualProgress must not jump upward ($curEffP <= $prevEffP)", curEffP <= prevEffP + 1e-4f)
+                assertTrue("detailContentAlpha must fade monotonically (${curFrame.detailContentAlpha} <= $prevDetailAlpha)", curFrame.detailContentAlpha <= prevDetailAlpha + 1e-4f)
+                if (curEffP <= 0.58f) {
+                    assertFalse("Detail fade must unmount once effectiveVisualProgress <= 0.58f", zoom.isClosingDetailFadeActive)
+                    unmountedDetail = true
+                }
+                prevEffP = curEffP
+                prevDetailAlpha = curFrame.detailContentAlpha
+            }
+            assertTrue("Expected drag-dismiss detail layer to unmount cleanly mid-flight", unmountedDetail)
+            clock.advanceFrames(120)
+            assertFalse(zoom.isActive)
+
+            // 2. Deep drag past detailContentAlpha == 0f (releaseP < 0.58f) + retiring flight demotion
+            zoom.open(albumA, anchorA)
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+
+            assertTrue(zoom.beginCoverDrag())
+            zoom.updateCoverDrag(Offset(0f, 5000f), 1080f, 2400f)
+            val deepDragEffectiveP = zoom.effectiveVisualProgress
+            assertTrue("Expected deep drag scale < 0.58f, got $deepDragEffectiveP", deepDragEffectiveP < 0.58f)
+            assertEquals(0f, zoom.resolveCurrentFrame()!!.detailContentAlpha, 1e-5f)
+
+            zoom.endCoverDrag(
+                totalDragDeltaPx = Offset(0f, 5000f),
+                velocityPxPerSec = Offset(0f, 1800f),
+                densityPxPerDp = 3f,
+            )
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertFalse(
+                "Deep drag already at detailContentAlpha=0 must unmount detail immediately on Frame 0",
+                zoom.isClosingDetailFadeActive,
+            )
+            assertEquals(deepDragEffectiveP, zoom.effectiveVisualProgress, 1e-4f)
+            assertEquals(0f, zoom.resolveCurrentFrame()!!.detailContentAlpha, 1e-5f)
+
+            // Demoting a drag-dismiss closing flight into a retiring flight keeps retiring effective progress bounded
+            clock.advanceFrames(2)
+            val preDemoteEffectiveP = zoom.effectiveVisualProgress
+            zoom.open(albumB, anchorB)
+            assertTrue(
+                "Retiring drag-dismiss flight must preserve effectiveVisualProgress (${zoom.maxRetiringEffectiveVisualProgress} <= $preDemoteEffectiveP)",
+                zoom.maxRetiringEffectiveVisualProgress <= preDemoteEffectiveP + 1e-4f,
+            )
+            assertEquals(zoom.maxRetiringEffectiveVisualProgress, zoom.maxRetiringUnderlayFactor, 1e-5f)
+            clock.advanceFrames(140)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `computeDragStartCornerRadiusPx ramps smoothly from 0px at rest and hands off without jump on short flicks`() {
+        val densityPx = 3f
+        val baseCornerPx = 108f
+
+        // 1. At full-screen rest (p=1, offset=0), DRAGGING & CANCELING stay strictly at 0px
+        assertEquals(
+            0f,
+            computeDragStartCornerRadiusPx(JellyZoomPhase.DRAGGING, 1f, Offset.Zero, baseCornerPx, densityPx),
+            1e-5f,
+        )
+        assertEquals(
+            0f,
+            computeDragStartCornerRadiusPx(JellyZoomPhase.CANCELING, 1f, Offset.Zero, baseCornerPx, densityPx),
+            1e-5f,
+        )
+        // Non-drag phases pass through baseCornerPx untouched
+        assertEquals(
+            baseCornerPx,
+            computeDragStartCornerRadiusPx(JellyZoomPhase.OPENING, 1f, Offset.Zero, baseCornerPx, densityPx),
+            1e-5f,
+        )
+        assertEquals(
+            baseCornerPx,
+            computeDragStartCornerRadiusPx(JellyZoomPhase.CLOSING, 1f, Offset.Zero, baseCornerPx, densityPx),
+            1e-5f,
+        )
+
+        // 2. Monotonic smooth ramp from 0px -> baseCornerPx as card detaches from screen edges
+        var prev = 0f
+        for (step in 1..20) {
+            val dy = step * 5f
+            val p = 1f - step * 0.002f
+            val cur = computeDragStartCornerRadiusPx(JellyZoomPhase.DRAGGING, p, Offset(0f, dy), baseCornerPx, densityPx)
+            assertTrue("Corner ramp must be monotonic ($cur >= $prev at step=$step)", cur >= prev - 1e-5f)
+            prev = cur
+        }
+        assertEquals(baseCornerPx, prev, 1e-4f)
+
+        // 3. Short fast flick where ramped corner < artwork corner (36px) still hands off C0-continuously into CLOSING
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        zoom.densityPxPerDp = densityPx
+        try {
+            zoom.open(testAlbum("alb-flick"), testAnchor("grid_alb_flick", top = 800f))
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+
+            assertTrue(zoom.beginCoverDrag())
+            zoom.updateCoverDrag(Offset(0f, 30f), 1080f, 2400f)
+            val dragCornerPx = zoom.resolveCurrentFrame()!!.containerCornerRadiusPx
+            assertTrue("Short flick corner ($dragCornerPx) should be partially ramped in (0, 36)", dragCornerPx in 1f..36f)
+
+            zoom.endCoverDrag(
+                totalDragDeltaPx = Offset(0f, 45f),
+                velocityPxPerSec = Offset(0f, 2400f),
+                densityPxPerDp = densityPx,
+            )
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            val closeFrame0 = zoom.resolveCurrentFrame()!!
+            assertEquals(
+                "Short flick must hand off corner radius into CLOSING with 0px pop",
+                dragCornerPx,
+                closeFrame0.containerCornerRadiusPx,
+                0.5f,
+            )
+            clock.advanceFrames(140)
+            assertFalse(zoom.isActive)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

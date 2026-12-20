@@ -218,7 +218,7 @@ internal fun AppShellBrowseHost(
                     }
                     shouldFreezeBrowseBackdropDuringCloseTail(
                         isClosing = true,
-                        closeProgress = albumZoomController.progress,
+                        closeProgress = albumZoomController.effectiveVisualProgress,
                         isUserScrolling = false,
                         targetBottomInHostPx = targetBottomInHostPx,
                         viewportHeightPx = albumZoomController.hostViewportSize.height,
@@ -231,11 +231,11 @@ internal fun AppShellBrowseHost(
                     true
                 } else {
                     val registry = anchorRegistryHolder.registry
-                    if (registry != null && registry.isActiveFlightClosing) {
+                    if (registry != null && registry.isActiveFlightClosing && !registry.isOffscreenDissolving) {
                         shouldFreezeBrowseBackdropDuringCloseTail(
                             isClosing = true,
                             closeProgress = registry.observeTopChromeMotionFrame(),
-                            isUserScrolling = false,
+                            isUserScrolling = registry.hasActiveSourceScrolled(),
                             targetBottomInHostPx = registry.liveActiveAnchorHostRect?.bottom ?: Float.NaN,
                             viewportHeightPx = registry.hostViewportSize.height,
                             dockExclusionHeightPx = dockExclusionHeightPx,
@@ -696,7 +696,7 @@ private fun SignedInBrowseHost(
                             isActive = albumZoomController.isActive,
                             phase = albumZoomController.phase,
                             isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
-                            progress = albumZoomController.progress,
+                            progress = albumZoomController.effectiveVisualProgress,
                             dissolveAlpha = albumZoomController.dissolveAlpha,
                             reduceMotion = reduceMotion,
                             retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
@@ -710,7 +710,7 @@ private fun SignedInBrowseHost(
                             isActive = albumZoomController.isActive,
                             phase = albumZoomController.phase,
                             isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
-                            progress = albumZoomController.progress,
+                            progress = albumZoomController.effectiveVisualProgress,
                             dissolveAlpha = albumZoomController.dissolveAlpha,
                             reduceMotion = reduceMotion,
                             retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
