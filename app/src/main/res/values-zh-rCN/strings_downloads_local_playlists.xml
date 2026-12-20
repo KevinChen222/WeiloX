@@ -166,7 +166,7 @@
     <string name="playlist_editor_added">已添加到「%1$s」</string>
     <string name="playlist_editor_added_multiple">已添加到 %1$d 个歌单</string>
     <string name="playlist_editor_added_multiple_with_existing">已添加到 %1$d 个歌单（%2$d 个歌单中已存在）</string>
-    <string name="playlist_editor_already_in_playlist">歌曲已在「%1$s」中</string>
+    <string name="playlist_editor_already_in_playlist">歌曲已存在！</string>
     <string name="playlist_editor_already_in_playlists">歌曲已在所选歌单中</string>
     <string name="playlist_editor_batch_partial_failed">已添加到 %1$d 个歌单，%2$d 个失败，可再次点击重试。</string>
     <string name="playlist_editor_added_skipped">已添加 %1$d 首到「%2$s」，已跳过 %3$d 首重复歌曲</string>

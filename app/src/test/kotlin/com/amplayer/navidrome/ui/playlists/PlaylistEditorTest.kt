@@ -156,7 +156,10 @@ class PlaylistEditorTest {
         editor.setServer(online)
         editor.add(songs)
         editor.select(target())
-        assertEquals("Tracks are already in \"Roadtrip\"", editor.messages.first())
+        assertEquals(
+            PlaylistEditorNotice("Song already exists!", PlaylistNoticeTone.INFO),
+            editor.notices.first(),
+        )
     }
 
     @Test fun partialAlbumCacheLoadsAllTracksInAlbumOrder() {
@@ -371,32 +374,49 @@ class PlaylistEditorTest {
         assertEquals(listOf("track-99"), missing.map { it.id })
     }
 
-    @Test fun singleSelectTogglesRemoveWhenPlaylistAlreadyContainsSong() = runBlocking {
+    @Test fun singleSelectAlreadyContainedShowsSongAlreadyExistsWithoutRemoving() = runBlocking {
         val track = song("s-1", online)
         val p1 = target("pl-1", online).copy(name = "Favorites Mix", songCount = 2)
         val p2 = target("device-playlist:local-1", online).copy(name = "Device Mix", songCount = 1)
+        val p3 = target("pl-3", online).copy(name = "Workout", songCount = 4)
         library.containedPlaylistIds = setOf("pl-1", "device-playlist:local-1")
 
         editor.setServer(online)
         editor.add(listOf(track))
-        editor.resolveMembershipFor(listOf(p1, p2))
+        editor.resolveMembershipFor(listOf(p1, p2, p3))
         assertEquals(setOf("pl-1", "device-playlist:local-1"), editor.draft.value!!.containingPlaylistIds)
 
-        // Tapping an already-containing online playlist removes the track with clear feedback
+        // Tapping an already-containing online playlist does NOT remove or duplicate; shows info toast
         editor.select(p1)
         assertNull(editor.draft.value)
-        assertEquals(listOf("removeRemoteBatch"), library.calls.map { it.action })
-        assertEquals("pl-1", library.calls.single().target)
-        assertEquals("Removed from \"Favorites Mix\"", editor.messages.first())
+        assertTrue(library.calls.isEmpty())
+        assertEquals(
+            PlaylistEditorNotice("Song already exists!", PlaylistNoticeTone.INFO),
+            editor.notices.first(),
+        )
 
-        // Tapping an already-containing device playlist removes from device storage
+        // Tapping an already-containing device playlist does NOT remove or duplicate; shows info toast
         editor.add(listOf(track))
-        editor.resolveMembershipFor(listOf(p1, p2))
+        editor.resolveMembershipFor(listOf(p1, p2, p3))
         editor.select(p2)
         assertNull(editor.draft.value)
-        assertEquals("removeDeviceBatch", library.calls.last().action)
-        assertEquals("device-playlist:local-1", library.calls.last().target)
-        assertEquals("Removed from \"Device Mix\"", editor.messages.first())
+        assertTrue(library.calls.isEmpty())
+        assertEquals(
+            PlaylistEditorNotice("Song already exists!", PlaylistNoticeTone.INFO),
+            editor.notices.first(),
+        )
+
+        // Tapping a playlist that does NOT contain the song still adds normally
+        editor.add(listOf(track))
+        editor.resolveMembershipFor(listOf(p1, p2, p3))
+        editor.select(p3)
+        assertNull(editor.draft.value)
+        assertEquals(listOf("appendRemote"), library.calls.map { it.action })
+        assertEquals("pl-3", library.calls.single().target)
+        assertEquals(
+            PlaylistEditorNotice("Added to \"Workout\"", PlaylistNoticeTone.SUCCESS),
+            editor.notices.first(),
+        )
     }
 
     @Test fun multiSelectPreCheckMergesAsyncDiscoveryAndAppliesAddRemoveDiff() = runBlocking {
@@ -449,7 +469,7 @@ class PlaylistEditorTest {
         assertEquals("No playlist changes to save", editor.messages.first())
     }
 
-    @Test fun pluginPlaylistDedupPreventsDuplicateAddsAndSupportsToggleRemove() = runBlocking {
+    @Test fun pluginPlaylistDedupPreventsDuplicateAddsAndPreservesSongOnSingleSelect() = runBlocking {
         val pluginServer = ServerId.forPlugin("editable-plugin")
         val s1High = song("p-1", pluginServer).copy(bitRateKbps = 900, sourcePayloadJson = """{"q":"flac"}""")
         val s1Low = song("p-1", pluginServer).copy(bitRateKbps = 128, sourcePayloadJson = """{"q":"mp3"}""")
@@ -529,13 +549,32 @@ class PlaylistEditorTest {
         pluginEditor.add(listOf(s1High))
         pluginEditor.select(pl)
         assertEquals(1, addCalls.size)
-        assertEquals("Tracks are already in \"Cloud Playlist\"", pluginEditor.messages.first())
+        assertTrue(removeCalls.isEmpty())
+        assertEquals(listOf("p-1", "p-2"), remoteTracks.map { it.id })
+        assertEquals(
+            PlaylistEditorNotice("Song already exists!", PlaylistNoticeTone.INFO),
+            pluginEditor.notices.first(),
+        )
 
-        // 3. With membership resolved, tapping pl toggles removal of s1High cleanly and syncs cache
+        // 3. With membership resolved, tapping pl in single-select does NOT remove s1High; order & count stay intact
         pluginEditor.add(listOf(s1High))
         pluginEditor.resolveMembershipFor(listOf(pl))
         assertEquals(setOf("pl-plugin-1"), pluginEditor.draft.value!!.containingPlaylistIds)
         pluginEditor.select(pl)
+        assertNull(pluginEditor.draft.value)
+        assertEquals(1, addCalls.size)
+        assertTrue(removeCalls.isEmpty())
+        assertTrue(mutationCallbacks.isEmpty())
+        assertEquals(listOf("p-1", "p-2"), remoteTracks.map { it.id })
+        assertEquals(
+            PlaylistEditorNotice("Song already exists!", PlaylistNoticeTone.INFO),
+            pluginEditor.notices.first(),
+        )
+
+        // 4. Explicit removal via multi-select diff still removes s1High cleanly and syncs cache
+        pluginEditor.add(listOf(s1High))
+        pluginEditor.resolveMembershipFor(listOf(pl))
+        pluginEditor.applyMultiSelectChanges(allPlaylists = listOf(pl), selectedPlaylistIds = emptySet())
         assertEquals(listOf(listOf("p-1")), removeCalls)
         assertEquals(listOf("p-2"), remoteTracks.map { it.id })
         assertEquals(listOf("pl-plugin-1" to setOf("p-1")), mutationCallbacks)

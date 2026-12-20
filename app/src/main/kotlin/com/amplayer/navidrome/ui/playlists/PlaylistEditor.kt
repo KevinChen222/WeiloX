@@ -815,46 +815,13 @@ internal class PlaylistEditor(
         val alreadyContained = playlist.id in current.containingPlaylistIds
 
         if (alreadyContained) {
-            if (current.serverId.isPluginId && !device) {
-                if (pluginCapabilities(current.serverId)?.supportsPlaylistEditTracks != true) {
-                    notify(
-                        str(R.string.playlist_editor_plugin_not_editable, "This plugin does not support editing playlist tracks"),
-                        PlaylistNoticeTone.INFO,
-                    )
-                    return
-                }
-                submit(current, playlist.name, deviceOnly = false) {
-                    removeSongsFromPluginPlaylist(current.serverId, playlist, uniqueSongs)
-                    PlaylistEditorNotice(
-                        str(R.string.playlist_editor_removed, "Removed from \"${playlist.name}\"", playlist.name),
-                        PlaylistNoticeTone.SUCCESS,
-                    )
-                }
-                return
-            }
-            submit(current, playlist.name, device) {
-                val targetIds = uniqueSongs.map(::canonicalPlaylistSongKey)
-                val removedCount = if (device) {
-                    library.removeSongsFromDevicePlaylist(current.serverId, playlist.id, targetIds).getOrThrow()
-                } else {
-                    library.removeSongsFromOnlinePlaylist(current.serverId, playlist.id, targetIds).getOrThrow()
-                }
-                if (removedCount > 0) {
-                    PlaylistEditorNotice(
-                        str(R.string.playlist_editor_removed, "Removed from \"${playlist.name}\"", playlist.name),
-                        PlaylistNoticeTone.SUCCESS,
-                    )
-                } else {
-                    PlaylistEditorNotice(
-                        str(
-                            R.string.playlist_editor_song_not_in_playlist,
-                            "Track is not in \"${playlist.name}\"",
-                            playlist.name,
-                        ),
-                        PlaylistNoticeTone.INFO,
-                    )
-                }
-            }
+            cancelPlaylistRefresh()
+            cancelMembershipResolution()
+            mutableDraft.value = null
+            notify(
+                str(R.string.playlist_editor_already_in_playlist, "Song already exists!"),
+                PlaylistNoticeTone.INFO,
+            )
             return
         }
 
@@ -881,7 +848,7 @@ internal class PlaylistEditor(
 
     private fun formatSingleAddNotice(playlistName: String, added: Int, skipped: Int): PlaylistEditorNotice = when {
         added == 0 -> PlaylistEditorNotice(
-            str(R.string.playlist_editor_already_in_playlist, "Tracks are already in \"$playlistName\"", playlistName),
+            str(R.string.playlist_editor_already_in_playlist, "Song already exists!"),
             PlaylistNoticeTone.INFO,
         )
         skipped > 0 -> PlaylistEditorNotice(

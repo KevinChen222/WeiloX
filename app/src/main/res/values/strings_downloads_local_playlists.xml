@@ -166,7 +166,7 @@
     <string name="playlist_editor_added">Added to \"%1$s\"</string>
     <string name="playlist_editor_added_multiple">Added to %1$d playlists</string>
     <string name="playlist_editor_added_multiple_with_existing">Added to %1$d playlist(s) (%2$d already contained them)</string>
-    <string name="playlist_editor_already_in_playlist">Tracks are already in \"%1$s\"</string>
+    <string name="playlist_editor_already_in_playlist">Song already exists!</string>
     <string name="playlist_editor_already_in_playlists">Tracks are already in the selected playlists</string>
     <string name="playlist_editor_batch_partial_failed">Added to %1$d playlist(s); %2$d failed. Tap again to retry failed playlists.</string>
     <string name="playlist_editor_added_skipped">Added %1$d track(s) to \"%2$s\" (%3$d duplicate(s) skipped)</string>
