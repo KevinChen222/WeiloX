@@ -30,6 +30,7 @@ import com.amplayer.navidrome.ui.DailyRecommendationsViewModel
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import com.amplayer.navidrome.ui.LibraryRootScreen
 import com.amplayer.navidrome.ui.LibrarySubPage
+import com.amplayer.navidrome.ui.ListenNowDisplaySection
 import com.amplayer.navidrome.ui.ListenNowScreen
 import com.amplayer.navidrome.ui.ListenNowScrollStates
 import com.amplayer.navidrome.ui.SearchScreen
@@ -40,7 +41,11 @@ import com.amplayer.navidrome.ui.dailyRecommendationsRoute
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.forScope
 import com.amplayer.navidrome.ui.home.HomeSectionEditorSheet
+import com.amplayer.navidrome.ui.home.PluginHomeSectionEditorSheet
+import com.amplayer.navidrome.ui.home.PluginHomeSectionItem
 import com.amplayer.navidrome.ui.isFor
+import com.amplayer.navidrome.ui.resolveEffectiveRecentShelfItems
+import com.amplayer.navidrome.ui.resolveListenNowDisplaySections
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
@@ -54,6 +59,7 @@ import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
 import com.amplayer.navidrome.ui.pluginDailyRecommendationsHeroSubtitle
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.toImmutableList
 
 /**
  * Single hoisted controller for the active plugin's Auth & Variables sheet across the signed-in
@@ -120,6 +126,14 @@ internal fun ListenNowTabHost(
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
     val homeSectionOrder by uiSettingsViewModel.homeSectionOrder.collectAsStateWithLifecycle()
     val hiddenHomeSections by uiSettingsViewModel.hiddenHomeSections.collectAsStateWithLifecycle()
+    val pluginHomeSectionOrders by uiSettingsViewModel.pluginHomeSectionOrders.collectAsStateWithLifecycle()
+    val activePluginHomeSectionOrder = remember(activeServer.id, activeServer.isPlugin, pluginHomeSectionOrders) {
+        if (activeServer.isPlugin) {
+            pluginHomeSectionOrders[activeServer.id.value] ?: persistentListOf()
+        } else {
+            persistentListOf()
+        }
+    }
     val showPlaylistsShelf = !activeServer.isPlugin && HomeSectionKey.PLAYLISTS !in hiddenHomeSections
     val showGenresShelf = !activeServer.isPlugin && HomeSectionKey.GENRES !in hiddenHomeSections
     val showStarredSongsShelf = !activeServer.isPlugin && HomeSectionKey.STARRED_SONGS !in hiddenHomeSections
@@ -144,6 +158,10 @@ internal fun ListenNowTabHost(
         persistentListOf()
     }
     var showHomeSectionEditor by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(activeServer.id) {
+        showHomeSectionEditor = false
+    }
 
     LaunchedEffect(activeServer.id, showGenresShelf, homeGenres) {
         if (showGenresShelf && homeGenres.isNotEmpty()) {
@@ -212,6 +230,28 @@ internal fun ListenNowTabHost(
         activeServer.isPlugin -> null
         else -> scopedDailyState.songs.firstOrNull()
     }
+    val recentAccountPlaylists = remember(
+        activeServer.isPlugin,
+        scopedPluginLibrary?.createdPlaylists,
+        scopedPluginLibrary?.subscribedPlaylists,
+        scopedPluginLibrary?.likedPlaylist,
+    ) {
+        if (activeServer.isPlugin && scopedPluginLibrary != null) {
+            scopedPluginLibrary.recentAccountPlaylists
+        } else {
+            persistentListOf()
+        }
+    }
+    val recentRecordedItems = remember(
+        activeServer.isPlugin,
+        scopedPluginLibrary?.recentlyPlayedItems,
+    ) {
+        if (activeServer.isPlugin && scopedPluginLibrary != null) {
+            scopedPluginLibrary.recentlyPlayedItems
+        } else {
+            persistentListOf()
+        }
+    }
 
     ListenNowScreen(
         activeServer = activeServer,
@@ -267,28 +307,8 @@ internal fun ListenNowTabHost(
         },
         onPlayPodcastEpisode = libraryBrowseViewModel::playPodcastEpisode,
         onOpenArtist = navigator::openArtist,
-        recentAccountPlaylists = remember(
-            activeServer.isPlugin,
-            scopedPluginLibrary?.createdPlaylists,
-            scopedPluginLibrary?.subscribedPlaylists,
-            scopedPluginLibrary?.likedPlaylist,
-        ) {
-            if (activeServer.isPlugin && scopedPluginLibrary != null) {
-                scopedPluginLibrary.recentAccountPlaylists
-            } else {
-                persistentListOf()
-            }
-        },
-        recentRecordedItems = remember(
-            activeServer.isPlugin,
-            scopedPluginLibrary?.recentlyPlayedItems,
-        ) {
-            if (activeServer.isPlugin && scopedPluginLibrary != null) {
-                scopedPluginLibrary.recentlyPlayedItems
-            } else {
-                persistentListOf()
-            }
-        },
+        recentAccountPlaylists = recentAccountPlaylists,
+        recentRecordedItems = recentRecordedItems,
         onPlaySong = { song -> libraryBrowseViewModel.playSongs(listOf(song)) },
         offlineMode = offlineMode,
         onOpenDownloads = {
@@ -401,17 +421,14 @@ internal fun ListenNowTabHost(
         },
         homeSectionOrder = homeSectionOrder,
         hiddenHomeSections = hiddenHomeSections,
+        pluginHomeSectionOrder = activePluginHomeSectionOrder,
         homePlaylists = homePlaylists,
         homeGenres = homeGenres,
         genreCoverArtIds = genreCoverArtIds,
         homeStarredSongs = homeStarredSongs,
         onOpenGenre = navigator::openGenre,
         onPlayArtistRadio = { artist -> libraryBrowseViewModel.playArtistRadio(artist) },
-        onOpenCustomizeHome = if (!activeServer.isPlugin) {
-            { showHomeSectionEditor = true }
-        } else {
-            null
-        },
+        onOpenCustomizeHome = { showHomeSectionEditor = true },
     )
 
     if (!activeServer.isPlugin) {
@@ -422,6 +439,58 @@ internal fun ListenNowTabHost(
             onToggleSection = uiSettingsViewModel::toggleHomeSection,
             onReorderSections = uiSettingsViewModel::setHomeSectionOrder,
             onResetToDefault = uiSettingsViewModel::resetHomeSectionsToDefault,
+            onDismiss = { showHomeSectionEditor = false },
+        )
+    } else {
+        val recentTitle = stringResource(R.string.bm_home_shelf_recent)
+        val newestTitle = stringResource(R.string.bm_home_shelf_newest)
+        val frequentTitle = stringResource(R.string.bm_home_shelf_frequent)
+        val favoritesTitle = stringResource(R.string.favorites_title)
+        val randomTitle = stringResource(R.string.bm_home_shelf_random)
+        val pluginDefaultSections = remember(
+            effectiveListenNow,
+            recentRecordedItems,
+            effectiveRecentHistory,
+            recentAccountPlaylists,
+            recentTitle,
+            newestTitle,
+            frequentTitle,
+            favoritesTitle,
+            randomTitle,
+        ) {
+            val recentShelfItems = resolveEffectiveRecentShelfItems(
+                recentRecordedItems = recentRecordedItems,
+                listenNowRecentItems = effectiveListenNow.recentItems,
+                listenNowRecentAlbums = effectiveListenNow.recentAlbums,
+                recentHistory = effectiveRecentHistory,
+                recentAccountPlaylists = recentAccountPlaylists,
+            )
+            resolveListenNowDisplaySections(
+                listenNow = effectiveListenNow,
+                effectiveNewest = persistentListOf(),
+                favoritesTitle = favoritesTitle,
+                recentShelfItemsOverride = recentShelfItems,
+                recentTitle = recentTitle,
+                newestTitle = newestTitle,
+                frequentTitle = frequentTitle,
+                randomTitle = randomTitle,
+                applySectionCustomization = false,
+                pluginSectionOrder = emptyList(),
+            ).filterIsInstance<ListenNowDisplaySection.Shelf>()
+                .map { PluginHomeSectionItem(id = it.spec.id, title = it.spec.title) }
+                .toImmutableList()
+        }
+        PluginHomeSectionEditorSheet(
+            visible = showHomeSectionEditor,
+            sourceKey = activeServer.id.value,
+            defaultSections = pluginDefaultSections,
+            savedOrder = activePluginHomeSectionOrder,
+            onReorderSections = { orderedIds ->
+                uiSettingsViewModel.setPluginHomeSectionOrder(activeServer.id, orderedIds)
+            },
+            onResetToDefault = {
+                uiSettingsViewModel.resetPluginHomeSectionOrder(activeServer.id)
+            },
             onDismiss = { showHomeSectionEditor = false },
         )
     }

@@ -75,6 +75,7 @@ internal data class ValidatedBackupRestorePlan(
     val swipeLeftAction: TrackSwipeAction? = null,
     val homeSectionOrder: List<HomeSectionKey>? = null,
     val hiddenHomeSections: Set<HomeSectionKey>? = null,
+    val pluginHomeSectionOrders: Map<String, List<String>>? = null,
     val cloudQueueSyncEnabled: Boolean? = null,
     val cloudQueueAutoResumeEnabled: Boolean? = null,
     val predictiveBackEnabled: Boolean? = null,
@@ -204,6 +205,7 @@ internal object BackupSectionMigrators {
             swipeLeftAction = null,
             homeSectionOrder = null,
             hiddenHomeSections = null,
+            pluginHomeSectionOrders = null,
             cloudQueueSyncEnabled = null,
             cloudQueueAutoResumeEnabled = null,
             predictiveBackEnabled = null,
@@ -293,6 +295,8 @@ internal object BackupSectionMigrators {
             ?.let(::decodeBackupHomeSectionOrder)
         val hiddenHomeSections = payload.hiddenHomeSections
             ?.let(::decodeBackupHiddenHomeSections)
+        val pluginHomeSectionOrders = payload.pluginHomeSectionOrders
+            ?.let(::decodeBackupPluginHomeSectionOrders)
         val serverEntries = validatedEntries(payload)
         val listeningProfiles = validatedListeningProfiles(payload)
         val plugins = validatedPlugins(payload)
@@ -326,6 +330,7 @@ internal object BackupSectionMigrators {
             swipeLeftAction = swipeLeftAction,
             homeSectionOrder = homeSectionOrder,
             hiddenHomeSections = hiddenHomeSections,
+            pluginHomeSectionOrders = pluginHomeSectionOrders,
             cloudQueueSyncEnabled = payload.cloudQueueSyncEnabled,
             cloudQueueAutoResumeEnabled = payload.cloudQueueAutoResumeEnabled,
             predictiveBackEnabled = payload.predictiveBackEnabled,

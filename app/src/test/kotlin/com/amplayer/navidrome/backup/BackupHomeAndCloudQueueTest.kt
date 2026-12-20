@@ -16,6 +16,10 @@ class BackupHomeAndCloudQueueTest {
             exportedAtEpochMs = 1_700_000_000_000L,
             homeSectionOrder = listOf("artist_radio", "genres", "recent", "future_unknown_key"),
             hiddenHomeSections = listOf("random_albums", "future_unknown_hidden"),
+            pluginHomeSectionOrders = mapOf(
+                "plugin:alpha" to listOf("plugin_hot", "recent", "plugin_hot"),
+                "plugin:beta" to listOf("plugin_podcasts", " "),
+            ),
             cloudQueueSyncEnabled = false,
             cloudQueueAutoResumeEnabled = true,
         )
@@ -29,6 +33,13 @@ class BackupHomeAndCloudQueueTest {
         assertEquals(HomeSectionKey.GENRES, plan.homeSectionOrder?.get(1))
         assertEquals(HomeSectionKey.RECENT, plan.homeSectionOrder?.get(2))
         assertEquals(setOf(HomeSectionKey.RANDOM_ALBUMS), plan.hiddenHomeSections)
+        assertEquals(
+            mapOf(
+                "plugin:alpha" to listOf("plugin_hot", "recent"),
+                "plugin:beta" to listOf("plugin_podcasts"),
+            ),
+            plan.pluginHomeSectionOrders,
+        )
         assertEquals(false, plan.cloudQueueSyncEnabled)
         assertEquals(true, plan.cloudQueueAutoResumeEnabled)
     }
@@ -49,6 +60,7 @@ class BackupHomeAndCloudQueueTest {
 
         assertNull(plan.homeSectionOrder)
         assertNull(plan.hiddenHomeSections)
+        assertNull(plan.pluginHomeSectionOrders)
         assertNull(plan.cloudQueueSyncEnabled)
         assertNull(plan.cloudQueueAutoResumeEnabled)
     }
@@ -59,6 +71,7 @@ class BackupHomeAndCloudQueueTest {
             schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION,
             homeSectionOrder = listOf("genres", "recent"),
             hiddenHomeSections = listOf("random_albums"),
+            pluginHomeSectionOrders = mapOf("plugin:alpha" to listOf("plugin_hot", "recent")),
             cloudQueueSyncEnabled = false,
             cloudQueueAutoResumeEnabled = true,
         )
@@ -69,8 +82,10 @@ class BackupHomeAndCloudQueueTest {
         assertEquals(AmPlayerBackupPayload.V2_SCHEMA_VERSION, v2.schemaVersion)
         assertNull(v2.homeSectionOrder)
         assertNull(v2.hiddenHomeSections)
+        assertNull(v2.pluginHomeSectionOrders)
         assertNull(v2.cloudQueueSyncEnabled)
         assertNull(v2.cloudQueueAutoResumeEnabled)
         assertFalse(BackupManager.encode(v2).contains("\"homeSectionOrder\": ["))
+        assertFalse(BackupManager.encode(v2).contains("\"pluginHomeSectionOrders\": {"))
     }
 }

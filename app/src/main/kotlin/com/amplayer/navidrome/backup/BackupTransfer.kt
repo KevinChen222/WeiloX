@@ -257,6 +257,9 @@ internal class BackupTransfer internal constructor(
             swipeLeftAction = ui?.swipeLeftAction?.let(::encodeBackupTrackSwipeAction),
             homeSectionOrder = ui?.orderedHomeSections?.let(::encodeBackupHomeSectionKeys),
             hiddenHomeSections = ui?.hiddenHomeSections?.let { encodeBackupHomeSectionKeys(it).sorted() },
+            pluginHomeSectionOrders = ui?.pluginHomeSectionOrders
+                ?.takeIf { it.isNotEmpty() }
+                ?.let(::encodeBackupPluginHomeSectionOrders),
             cloudQueueSyncEnabled = ui?.cloudQueueSyncEnabled,
             cloudQueueAutoResumeEnabled = ui?.cloudQueueAutoResumeEnabled,
             predictiveBackEnabled = ui?.predictiveBackEnabled,
@@ -306,6 +309,7 @@ internal class BackupTransfer internal constructor(
                 plan.swipeLeftAction?.let { uiPreferences.setSwipeLeftAction(it) }
                 plan.homeSectionOrder?.let { uiPreferences.setHomeSectionOrder(it) }
                 plan.hiddenHomeSections?.let { uiPreferences.setHiddenHomeSections(it) }
+                plan.pluginHomeSectionOrders?.let { uiPreferences.setAllPluginHomeSectionOrders(it) }
                 plan.cloudQueueSyncEnabled?.let { uiPreferences.setCloudQueueSyncEnabled(it) }
                 plan.cloudQueueAutoResumeEnabled?.let { uiPreferences.setCloudQueueAutoResumeEnabled(it) }
                 plan.predictiveBackEnabled?.let { uiPreferences.setPredictiveBackEnabled(it) }

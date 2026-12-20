@@ -63,6 +63,7 @@ data class AmPlayerBackupPayload(
     val swipeLeftAction: String? = null,
     val homeSectionOrder: List<String>? = null,
     val hiddenHomeSections: List<String>? = null,
+    val pluginHomeSectionOrders: Map<String, List<String>>? = null,
     val cloudQueueSyncEnabled: Boolean? = null,
     val cloudQueueAutoResumeEnabled: Boolean? = null,
     val predictiveBackEnabled: Boolean? = null,

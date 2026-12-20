@@ -16,6 +16,7 @@
     <string name="home_customize_button">Customize Home</string>
     <string name="home_editor_title">Customize Home</string>
     <string name="home_editor_subtitle">Choose which sections appear on Home and drag to reorder them.</string>
+    <string name="home_editor_plugin_subtitle">Drag to reorder Home sections for this plugin source.</string>
     <string name="home_editor_reset">Reset to Default</string>
     <string name="home_editor_drag_a11y">Drag to reorder section</string>
     <string name="home_editor_move_up_a11y">Move up</string>
@@ -23,7 +24,7 @@
     <string name="home_editor_enabled_count">%1$d / %2$d</string>
 
     <string name="settings_personalization_home_section_header">Home Screen</string>
-    <string name="settings_personalization_home_section_footer">Toggle extra shelves and drag to reorder sections on the Home screen. Does not affect plugin sources.</string>
+    <string name="settings_personalization_home_section_footer">Toggle extra shelves and drag to reorder sections on the Home screen. Plugin sources can be reordered directly on the Home screen.</string>
     <string name="settings_personalization_home_customize_row">Customize Home Sections</string>
 
     <string name="settings_personalization_cloud_queue_header">Cloud Play Queue</string>

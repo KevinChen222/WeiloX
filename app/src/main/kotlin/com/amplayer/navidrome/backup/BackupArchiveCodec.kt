@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.data.HomeSectionKey
+import com.amplayer.navidrome.data.PluginHomeSectionOrderCodec
 import com.amplayer.navidrome.data.TrackSwipeAction
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -53,6 +54,7 @@ internal object BackupArchiveCodec {
         "swipeLeftAction",
         "homeSectionOrder",
         "hiddenHomeSections",
+        "pluginHomeSectionOrders",
         "cloudQueueSyncEnabled",
         "cloudQueueAutoResumeEnabled",
         "predictiveBackEnabled",
@@ -233,6 +235,16 @@ internal fun decodeBackupHomeSectionOrder(rawKeys: List<String>): List<HomeSecti
 
 internal fun decodeBackupHiddenHomeSections(rawKeys: List<String>): Set<HomeSectionKey> =
     HomeSectionKey.parseHiddenFromRaw(rawKeys)
+
+internal fun encodeBackupPluginHomeSectionOrders(
+    orders: Map<String, List<String>>,
+): Map<String, List<String>> = PluginHomeSectionOrderCodec.sanitizeMap(orders)
+    .mapValuesTo(LinkedHashMap()) { (_, value) -> value.toList() }
+
+internal fun decodeBackupPluginHomeSectionOrders(
+    rawOrders: Map<String, List<String>>,
+): Map<String, List<String>> = PluginHomeSectionOrderCodec.sanitizeMap(rawOrders)
+    .mapValuesTo(LinkedHashMap()) { (_, value) -> value.toList() }
 
 internal fun encodeBackupRouteMode(mode: EndpointRouteMode): String = when (mode) {
     EndpointRouteMode.AUTO -> "AUTO"

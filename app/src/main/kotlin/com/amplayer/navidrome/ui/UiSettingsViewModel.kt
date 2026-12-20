@@ -67,6 +67,7 @@ import java.util.Optional
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
@@ -230,6 +231,9 @@ class UiSettingsViewModel internal constructor(
     val hiddenHomeSections: StateFlow<ImmutableSet<HomeSectionKey>> = uiPrefs
         .mapBrowseState { it.hiddenHomeSections }
 
+    val pluginHomeSectionOrders: StateFlow<ImmutableMap<String, ImmutableList<String>>> = uiPrefs
+        .mapBrowseState { it.pluginHomeSectionOrders }
+
     val cloudQueueSyncEnabled: StateFlow<Boolean> = uiPrefs
         .mapBrowseState { it.cloudQueueSyncEnabled }
 
@@ -321,6 +325,18 @@ class UiSettingsViewModel internal constructor(
     fun resetHomeSectionsToDefault() {
         scope.launch {
             uiPreferencesRepository.resetHomeSectionsToDefault()
+        }
+    }
+
+    fun setPluginHomeSectionOrder(serverId: ServerId, order: List<String>) {
+        scope.launch {
+            uiPreferencesRepository.setPluginHomeSectionOrder(serverId, order)
+        }
+    }
+
+    fun resetPluginHomeSectionOrder(serverId: ServerId) {
+        scope.launch {
+            uiPreferencesRepository.resetPluginHomeSectionOrder(serverId)
         }
     }
 

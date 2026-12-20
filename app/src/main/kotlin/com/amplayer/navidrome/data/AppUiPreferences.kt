@@ -276,6 +276,7 @@ data class AppUiPrefsSnapshot(
     val swipeLeftAction: TrackSwipeAction = TrackSwipeAction.DefaultLeft,
     val homeSectionOrder: ImmutableList<HomeSectionKey> = HomeSectionKey.DefaultOrder,
     val hiddenHomeSections: ImmutableSet<HomeSectionKey> = HomeSectionKey.DefaultHidden,
+    val pluginHomeSectionOrders: ImmutableMap<String, ImmutableList<String>> = persistentMapOf(),
     val cloudQueueSyncEnabled: Boolean = DEFAULT_CLOUD_QUEUE_SYNC_ENABLED,
     val cloudQueueAutoResumeEnabled: Boolean = DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED,
     val predictiveBackEnabled: Boolean = DEFAULT_PREDICTIVE_BACK_ENABLED,
@@ -304,6 +305,9 @@ data class AppUiPrefsSnapshot(
         get() = orderedHomeSections
             .filterNot { it in hiddenHomeSections }
             .toImmutableSet()
+
+    fun pluginHomeSectionOrderFor(serverId: ServerId): ImmutableList<String> =
+        pluginHomeSectionOrders[serverId.value] ?: persistentListOf()
 
     companion object {
         const val DEFAULT_THEME_MODE_NAME = "SYSTEM"
@@ -409,6 +413,9 @@ class AppUiPreferencesRepository internal constructor(
             val hiddenHomeSections = prefs[KEY_HIDDEN_HOME_SECTIONS]
                 ?.let(HomeSectionKey::parseHiddenFromRaw)
                 ?: HomeSectionKey.DefaultHidden
+            val pluginHomeSectionOrders = PluginHomeSectionOrderCodec.decode(
+                prefs[KEY_PLUGIN_HOME_SECTION_ORDERS],
+            )
             val cloudQueueSyncEnabled = prefs[KEY_CLOUD_QUEUE_SYNC_ENABLED]
                 ?: AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_SYNC_ENABLED
             val cloudQueueAutoResumeEnabled = prefs[KEY_CLOUD_QUEUE_AUTO_RESUME_ENABLED]
@@ -461,6 +468,7 @@ class AppUiPreferencesRepository internal constructor(
                 swipeLeftAction = swipeLeftAction,
                 homeSectionOrder = homeSectionOrder,
                 hiddenHomeSections = hiddenHomeSections,
+                pluginHomeSectionOrders = pluginHomeSectionOrders,
                 cloudQueueSyncEnabled = cloudQueueSyncEnabled,
                 cloudQueueAutoResumeEnabled = cloudQueueAutoResumeEnabled,
                 predictiveBackEnabled = predictiveBackEnabled,
@@ -707,6 +715,54 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
+    suspend fun setPluginHomeSectionOrder(serverId: ServerId, order: List<String>) {
+        val key = serverId.value.trim()
+        if (key.isEmpty()) return
+        val cleaned = PluginHomeSectionOrderCodec.sanitizeOrder(order)
+        dataStore.edit { prefs ->
+            val updated = PluginHomeSectionOrderCodec.decode(prefs[KEY_PLUGIN_HOME_SECTION_ORDERS])
+                .mapValuesTo(LinkedHashMap()) { (_, value) -> value.toList() }
+            if (cleaned.isEmpty()) {
+                updated.remove(key)
+            } else {
+                updated[key] = cleaned.toList()
+            }
+            val encoded = PluginHomeSectionOrderCodec.encode(updated)
+            if (encoded == null) {
+                prefs.remove(KEY_PLUGIN_HOME_SECTION_ORDERS)
+            } else {
+                prefs[KEY_PLUGIN_HOME_SECTION_ORDERS] = encoded
+            }
+        }
+    }
+
+    suspend fun resetPluginHomeSectionOrder(serverId: ServerId) {
+        val key = serverId.value.trim()
+        if (key.isEmpty()) return
+        dataStore.edit { prefs ->
+            val updated = PluginHomeSectionOrderCodec.decode(prefs[KEY_PLUGIN_HOME_SECTION_ORDERS])
+                .mapValuesTo(LinkedHashMap()) { (_, value) -> value.toList() }
+            if (updated.remove(key) == null) return@edit
+            val encoded = PluginHomeSectionOrderCodec.encode(updated)
+            if (encoded == null) {
+                prefs.remove(KEY_PLUGIN_HOME_SECTION_ORDERS)
+            } else {
+                prefs[KEY_PLUGIN_HOME_SECTION_ORDERS] = encoded
+            }
+        }
+    }
+
+    suspend fun setAllPluginHomeSectionOrders(orders: Map<String, List<String>>) {
+        val encoded = PluginHomeSectionOrderCodec.encode(orders)
+        dataStore.edit { prefs ->
+            if (encoded == null) {
+                prefs.remove(KEY_PLUGIN_HOME_SECTION_ORDERS)
+            } else {
+                prefs[KEY_PLUGIN_HOME_SECTION_ORDERS] = encoded
+            }
+        }
+    }
+
     suspend fun setCloudQueueSyncEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_CLOUD_QUEUE_SYNC_ENABLED] = enabled
@@ -765,6 +821,7 @@ class AppUiPreferencesRepository internal constructor(
         internal val KEY_SWIPE_LEFT_ACTION = stringPreferencesKey("swipe_left_action")
         internal val KEY_HOME_SECTION_ORDER = stringPreferencesKey("home_section_order")
         internal val KEY_HIDDEN_HOME_SECTIONS = stringSetPreferencesKey("hidden_home_sections")
+        internal val KEY_PLUGIN_HOME_SECTION_ORDERS = stringPreferencesKey("plugin_home_section_orders_json")
         internal val KEY_CLOUD_QUEUE_SYNC_ENABLED = booleanPreferencesKey("cloud_queue_sync_enabled")
         internal val KEY_CLOUD_QUEUE_AUTO_RESUME_ENABLED = booleanPreferencesKey("cloud_queue_auto_resume_enabled")
         internal val KEY_PREDICTIVE_BACK_ENABLED = booleanPreferencesKey("predictive_back_enabled")

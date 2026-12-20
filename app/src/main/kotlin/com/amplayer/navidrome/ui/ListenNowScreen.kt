@@ -252,6 +252,7 @@ fun ListenNowScreen(
     onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
     homeSectionOrder: ImmutableList<HomeSectionKey> = HomeSectionKey.DefaultOrder,
     hiddenHomeSections: ImmutableSet<HomeSectionKey> = HomeSectionKey.DefaultHidden,
+    pluginHomeSectionOrder: ImmutableList<String> = persistentListOf(),
     homePlaylists: ImmutableList<Playlist> = persistentListOf(),
     homeGenres: ImmutableList<Genre> = persistentListOf(),
     genreCoverArtIds: ImmutableMap<String, String> = persistentMapOf(),
@@ -586,17 +587,12 @@ fun ListenNowScreen(
         recentHistory,
         recentAccountPlaylists,
     ) {
-        val combinedRecorded = when {
-            recentRecordedItems.isNotEmpty() && listenNow.recentItems.isNotEmpty() ->
-                (recentRecordedItems + listenNow.recentItems).distinctBy { it.stableKey }
-            recentRecordedItems.isNotEmpty() -> recentRecordedItems
-            else -> listenNow.recentItems
-        }
-        buildHomeRecentlyPlayedShelfItems(
-            recordedRecentItems = combinedRecorded,
-            recentAlbums = listenNow.recentAlbums,
-            recentSongs = recentHistory,
-            accountPlaylists = recentAccountPlaylists,
+        resolveEffectiveRecentShelfItems(
+            recentRecordedItems = recentRecordedItems,
+            listenNowRecentItems = listenNow.recentItems,
+            listenNowRecentAlbums = listenNow.recentAlbums,
+            recentHistory = recentHistory,
+            recentAccountPlaylists = recentAccountPlaylists,
         )
     }
     val recentHeadKey = effectiveRecentShelfItems.firstOrNull()?.stableKey
@@ -647,6 +643,7 @@ fun ListenNowScreen(
         randomTitle,
         homeSectionOrder,
         hiddenHomeSections,
+        pluginHomeSectionOrder,
         homePlaylists,
         homeGenres,
         genreCoverArtIds,
@@ -670,6 +667,7 @@ fun ListenNowScreen(
             sectionOrder = homeSectionOrder,
             hiddenSections = hiddenHomeSections,
             applySectionCustomization = !activeServer.isPlugin,
+            pluginSectionOrder = if (activeServer.isPlugin) pluginHomeSectionOrder else emptyList(),
             playlists = homePlaylists,
             genres = homeGenres,
             genreCoverArtIds = genreCoverArtIds,
@@ -843,7 +841,7 @@ fun ListenNowScreen(
                     }
                 }
 
-                if (!activeServer.isPlugin && onOpenCustomizeHome != null) {
+                if (onOpenCustomizeHome != null && (!activeServer.isPlugin || displaySections.isNotEmpty())) {
                     item(key = "home_customize_footer", contentType = "home_customize_footer") {
                         HomeCustomizeFooterButton(onClick = onOpenCustomizeHome)
                     }

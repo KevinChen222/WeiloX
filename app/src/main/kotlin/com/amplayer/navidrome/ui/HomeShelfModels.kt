@@ -414,6 +414,60 @@ internal fun buildHomeRecentlyPlayedShelfItems(
     return items.toImmutableList()
 }
 
+internal fun resolveEffectiveRecentShelfItems(
+    recentRecordedItems: List<HomeShelfItem>,
+    listenNowRecentItems: List<HomeShelfItem>,
+    listenNowRecentAlbums: List<DomainAlbum>,
+    recentHistory: List<DomainSong>,
+    recentAccountPlaylists: List<DomainPlaylist>,
+): ImmutableList<HomeShelfItem> {
+    val combinedRecorded = when {
+        recentRecordedItems.isNotEmpty() && listenNowRecentItems.isNotEmpty() ->
+            (recentRecordedItems + listenNowRecentItems).distinctBy { it.stableKey }
+        recentRecordedItems.isNotEmpty() -> recentRecordedItems
+        else -> listenNowRecentItems
+    }
+    return buildHomeRecentlyPlayedShelfItems(
+        recordedRecentItems = combinedRecorded,
+        recentAlbums = listenNowRecentAlbums,
+        recentSongs = recentHistory,
+        accountPlaylists = recentAccountPlaylists,
+    )
+}
+
+/**
+ * Applies a persisted per-plugin section ID order [savedOrder] to the currently provided
+ * [sections]:
+ * - Known IDs present in [savedOrder] appear first in saved order (deduplicated).
+ * - Removed/absent IDs in [savedOrder] are ignored gracefully.
+ * - Newly introduced sections not in [savedOrder] are appended in their original default order.
+ */
+internal fun orderPluginHomeSections(
+    sections: List<HomeSectionSpec>,
+    savedOrder: List<String>,
+): ImmutableList<HomeSectionSpec> {
+    if (sections.size <= 1 || savedOrder.isEmpty()) return sections.toImmutableList()
+    val byId = LinkedHashMap<String, HomeSectionSpec>(sections.size)
+    for (section in sections) {
+        byId.putIfAbsent(section.id, section)
+    }
+    val ordered = ArrayList<HomeSectionSpec>(sections.size)
+    val seen = HashSet<String>(sections.size)
+    for (rawId in savedOrder) {
+        val id = rawId.trim()
+        val match = byId[id]
+        if (match != null && seen.add(id)) {
+            ordered.add(match)
+        }
+    }
+    for (section in sections) {
+        if (seen.add(section.id)) {
+            ordered.add(section)
+        }
+    }
+    return ordered.toImmutableList()
+}
+
 private const val HERO_RECOMMENDED_ALBUM_LIMIT = 8
 
 private fun HomeShelfItem.withSanitizedHeroEyebrow(): HomeShelfItem {
@@ -561,6 +615,7 @@ internal fun resolveListenNowDisplaySections(
     sectionOrder: List<HomeSectionKey> = HomeSectionKey.DefaultOrder,
     hiddenSections: Set<HomeSectionKey> = HomeSectionKey.DefaultHidden,
     applySectionCustomization: Boolean = true,
+    pluginSectionOrder: List<String> = emptyList(),
     playlists: ImmutableList<DomainPlaylist> = persistentListOf(),
     genres: ImmutableList<DomainGenre> = persistentListOf(),
     genreCoverArtIds: Map<String, String> = emptyMap(),
@@ -816,6 +871,12 @@ internal fun resolveListenNowDisplaySections(
         if (!custom.isEmpty && seenIds.add(custom.id)) {
             rows.add(ListenNowDisplaySection.Shelf(custom))
         }
+    }
+
+    if (!applySectionCustomization && pluginSectionOrder.isNotEmpty() && rows.size > 1) {
+        val specs = rows.filterIsInstance<ListenNowDisplaySection.Shelf>().map { it.spec }
+        val orderedSpecs = orderPluginHomeSections(specs, pluginSectionOrder)
+        return orderedSpecs.map { ListenNowDisplaySection.Shelf(it) }.toImmutableList()
     }
 
     return rows.toImmutableList()
