@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -26,6 +28,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,6 +69,7 @@ internal fun LyricsShareCardPreview(
     model: LyricsShareCardModel,
     coverRequest: SubsonicCoverRequest?,
     modifier: Modifier = Modifier,
+    fontFamily: FontFamily = FontFamily.Default,
 ) {
     val isLight = model.theme == LyricsShareCardTheme.FLUID_LIGHT
     val primaryColor = if (isLight) Color(0xFF121216) else Color.White
@@ -112,6 +116,7 @@ internal fun LyricsShareCardPreview(
                     text = model.songTitle,
                     color = primaryColor,
                     fontSize = 15.sp,
+                    fontFamily = fontFamily,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -120,6 +125,7 @@ internal fun LyricsShareCardPreview(
                     text = model.artistName,
                     color = secondaryColor,
                     fontSize = 12.sp,
+                    fontFamily = fontFamily,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -133,6 +139,7 @@ internal fun LyricsShareCardPreview(
                 text = line.text,
                 color = primaryColor,
                 style = TextStyle(
+                    fontFamily = fontFamily,
                     fontSize = 18.sp,
                     lineHeight = 24.sp,
                     fontWeight = FontWeight.Bold,
@@ -147,6 +154,7 @@ internal fun LyricsShareCardPreview(
                     text = line.translation!!,
                     color = secondaryColor,
                     style = TextStyle(
+                        fontFamily = fontFamily,
                         fontSize = 12.sp,
                         lineBreak = LyricsWordLineBreak,
                         hyphens = Hyphens.None,
@@ -165,6 +173,7 @@ internal fun LyricsShareCardPreview(
                 ),
                 color = secondaryColor,
                 fontSize = 11.sp,
+                fontFamily = fontFamily,
             )
         }
     }
@@ -181,6 +190,8 @@ internal fun LyricsShareLineSelectorList(
     includeTranslation: Boolean,
     onLineTap: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    listState: LazyListState = rememberLazyListState(),
+    fontFamily: FontFamily = FontFamily.Default,
 ) {
     WeiloMochiListCard(
         modifier = modifier.fillMaxWidth(),
@@ -189,6 +200,7 @@ internal fun LyricsShareLineSelectorList(
         onDarkGlass = true,
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .clip(AmShapes.FloatingSheetCard)
@@ -231,6 +243,7 @@ internal fun LyricsShareLineSelectorList(
                             text = line.text,
                             color = if (isSelected) Color.White else Color.White.copy(alpha = 0.72f),
                             style = TextStyle(
+                                fontFamily = fontFamily,
                                 fontSize = 15.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 lineBreak = LyricsWordLineBreak,
@@ -244,6 +257,7 @@ internal fun LyricsShareLineSelectorList(
                                 text = line.translation!!,
                                 color = Color.White.copy(alpha = 0.50f),
                                 style = TextStyle(
+                                    fontFamily = fontFamily,
                                     fontSize = 12.sp,
                                     lineBreak = LyricsWordLineBreak,
                                     hyphens = Hyphens.None,
@@ -275,4 +289,81 @@ internal fun updateContiguousSelection(
     if (tapped == start - 1 && (end - tapped + 1) <= maxLines) return tapped to end
     if (tapped == end + 1 && (tapped - start + 1) <= maxLines) return start to tapped
     return tapped to tapped
+}
+
+internal fun isSelectableShareLine(line: LyricLine): Boolean =
+    !line.isInterlude && line.text.isNotBlank()
+
+/**
+ * Maps an exact index from [trackLines] (which may include interludes or blank lines) to the
+ * corresponding index in the filtered selectable lyrics list without text matching.
+ */
+internal fun resolveInitialSelectableLineIndex(
+    trackLines: List<LyricLine>,
+    initialTrackLineIndex: Int?,
+): Int {
+    if (trackLines.isEmpty()) return -1
+    val selectableTrackIndices = ArrayList<Int>(trackLines.size)
+    for (i in trackLines.indices) {
+        if (isSelectableShareLine(trackLines[i])) {
+            selectableTrackIndices.add(i)
+        }
+    }
+    if (selectableTrackIndices.isEmpty()) return -1
+    if (initialTrackLineIndex == null) return 0
+    if (initialTrackLineIndex <= selectableTrackIndices.first()) return 0
+    if (initialTrackLineIndex >= selectableTrackIndices.last()) return selectableTrackIndices.lastIndex
+
+    val exact = selectableTrackIndices.binarySearch(initialTrackLineIndex)
+    if (exact >= 0) return exact
+    val nextSelectable = -exact - 1
+    return nextSelectable.coerceIn(0, selectableTrackIndices.lastIndex)
+}
+
+internal data class LyricsShareScrollTarget(
+    val index: Int,
+    val scrollOffsetPx: Int,
+)
+
+/**
+ * Initial first visible index for `rememberLazyListState` so the target line is already near the
+ * viewport on the first frame before layout measurements arrive.
+ */
+internal fun computeInitialSelectorScrollIndex(
+    targetIndex: Int,
+    itemCount: Int,
+    contextLinesAbove: Int = 1,
+): Int {
+    if (itemCount <= 0 || targetIndex <= 0) return 0
+    return (targetIndex - contextLinesAbove.coerceAtLeast(0)).coerceIn(0, itemCount - 1)
+}
+
+/**
+ * Computes the `LazyListState.scrollToItem(index, scrollOffset)` target that centers [targetIndex]
+ * vertically in the viewport (keeping adjacent lines visible for multi-line selection), with safe
+ * clamping for boundary indices and unmeasured viewports.
+ */
+internal fun computeSelectorScrollTarget(
+    targetIndex: Int,
+    itemCount: Int,
+    viewportHeightPx: Int,
+    estimatedItemHeightPx: Int,
+    contextLinesAbove: Int = 1,
+): LyricsShareScrollTarget {
+    if (itemCount <= 0 || targetIndex <= 0) {
+        return LyricsShareScrollTarget(index = 0, scrollOffsetPx = 0)
+    }
+    val clampedTarget = targetIndex.coerceIn(0, itemCount - 1)
+    if (viewportHeightPx <= 0) {
+        return LyricsShareScrollTarget(
+            index = computeInitialSelectorScrollIndex(clampedTarget, itemCount, contextLinesAbove),
+            scrollOffsetPx = 0,
+        )
+    }
+    val effectiveItemHeight = estimatedItemHeightPx.coerceIn(0, viewportHeightPx)
+    val centeredOffsetPx = -((viewportHeightPx - effectiveItemHeight) / 2).coerceAtLeast(0)
+    return LyricsShareScrollTarget(
+        index = clampedTarget,
+        scrollOffsetPx = centeredOffsetPx,
+    )
 }

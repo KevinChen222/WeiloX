@@ -16,6 +16,10 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontSynthesis
+import androidx.compose.ui.text.font.FontWeight
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.lyrics.ui.R
 import com.amplayer.navidrome.core.model.AppBrand
@@ -50,6 +54,73 @@ data class LyricsShareCardModel(
 )
 
 /**
+ * Resolved Android [Typeface] pair used by [LyricsShareCardRenderer] when rasterizing
+ * share poster bitmaps on an offscreen [Canvas].
+ */
+@Immutable
+data class LyricsShareCardTypefaces(
+    val regular: Typeface,
+    val bold: Typeface,
+) {
+    companion object {
+        fun systemDefault(): LyricsShareCardTypefaces = LyricsShareCardTypefaces(
+            regular = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL),
+            bold = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD),
+        )
+    }
+}
+
+/**
+ * Pure resolution helper for regular/bold share-card fonts with safe fallback to defaults.
+ */
+internal fun <T> resolveShareCardFontPair(
+    hasCustomFont: Boolean,
+    resolveRegular: () -> T?,
+    resolveBold: () -> T?,
+    defaultRegular: () -> T,
+    defaultBold: () -> T,
+): Pair<T, T> {
+    if (!hasCustomFont) {
+        return defaultRegular() to defaultBold()
+    }
+    val regular = runCatching { resolveRegular() }.getOrNull()
+    val bold = runCatching { resolveBold() }.getOrNull()
+    return (regular ?: defaultRegular()) to (bold ?: regular ?: defaultBold())
+}
+
+/**
+ * Resolves the active Compose [customFontFamily] into Android [Typeface] instances for
+ * offscreen [Canvas] rendering, falling back to system sans-serif when unset or unavailable.
+ */
+internal fun resolveLyricsShareCardTypefaces(
+    customFontFamily: FontFamily?,
+    fontFamilyResolver: FontFamily.Resolver,
+): LyricsShareCardTypefaces {
+    val (regular, bold) = resolveShareCardFontPair(
+        hasCustomFont = customFontFamily != null,
+        resolveRegular = {
+            fontFamilyResolver.resolve(
+                fontFamily = customFontFamily,
+                fontWeight = FontWeight.Normal,
+                fontStyle = FontStyle.Normal,
+                fontSynthesis = FontSynthesis.All,
+            ).value as? Typeface
+        },
+        resolveBold = {
+            fontFamilyResolver.resolve(
+                fontFamily = customFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontStyle = FontStyle.Normal,
+                fontSynthesis = FontSynthesis.All,
+            ).value as? Typeface
+        },
+        defaultRegular = { Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL) },
+        defaultBold = { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) },
+    )
+    return LyricsShareCardTypefaces(regular = regular, bold = bold)
+}
+
+/**
  * Offscreen high-resolution PNG poster renderer for Apple Music style lyric share cards (M5.7).
  */
 object LyricsShareCardRenderer {
@@ -62,6 +133,7 @@ object LyricsShareCardRenderer {
         model: LyricsShareCardModel,
         coverBitmap: Bitmap? = null,
         widthPx: Int = CARD_WIDTH_PX,
+        typefaces: LyricsShareCardTypefaces = LyricsShareCardTypefaces.systemDefault(),
     ): Bitmap {
         val scale = widthPx / CARD_WIDTH_PX.toFloat()
         val pad = CARD_PADDING_PX * scale
@@ -75,12 +147,12 @@ object LyricsShareCardRenderer {
         val lyricPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = primaryTextColor
             textSize = 56f * scale
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            typeface = typefaces.bold
         }
         val translationPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = secondaryTextColor
             textSize = 32f * scale
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            typeface = typefaces.regular
         }
 
         val lineLayouts = model.selectedLines.map { line ->
@@ -129,7 +201,18 @@ object LyricsShareCardRenderer {
         canvas.clipPath(clipPath)
 
         drawFluidBackdrop(canvas, cardRect, model)
-        drawHeader(canvas, pad, widthPx, scale, coverBitmap, model, primaryTextColor, secondaryTextColor, isLight)
+        drawHeader(
+            canvas = canvas,
+            pad = pad,
+            widthPx = widthPx,
+            scale = scale,
+            coverBitmap = coverBitmap,
+            model = model,
+            primaryColor = primaryTextColor,
+            secondaryColor = secondaryTextColor,
+            isLight = isLight,
+            typefaces = typefaces,
+        )
 
         var cursorY = pad + headerHeight + headerGap
         for ((main, trans) in lineLayouts) {
@@ -149,7 +232,7 @@ object LyricsShareCardRenderer {
         val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = footerTextColor
             textSize = 26f * scale
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            typeface = typefaces.bold
         }
         canvas.drawText("${AppBrand.NAME} · Live Lyrics", pad, totalHeight - pad + 12f * scale, footerPaint)
         canvas.restore()
@@ -166,6 +249,7 @@ object LyricsShareCardRenderer {
         primaryColor: Int,
         secondaryColor: Int,
         isLight: Boolean,
+        typefaces: LyricsShareCardTypefaces,
     ) {
         val artSize = 132f * scale
         val artRect = RectF(pad, pad, pad + artSize, pad + artSize)
@@ -193,13 +277,13 @@ object LyricsShareCardRenderer {
             .obtain(model.songTitle, 0, model.songTitle.length, TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = primaryColor
                 textSize = 40f * scale
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                typeface = typefaces.bold
             }, titleWidth).setMaxLines(1).build()
         val artistLayout = StaticLayout.Builder
             .obtain(model.artistName, 0, model.artistName.length, TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = secondaryColor
                 textSize = 30f * scale
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                typeface = typefaces.regular
             }, titleWidth).setMaxLines(1).build()
 
         val headerTextTop = pad + (artSize - (titleLayout.height + 8f * scale + artistLayout.height)) * 0.5f

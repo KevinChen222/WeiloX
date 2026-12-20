@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,9 +31,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,11 +47,13 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
+import com.amplayer.navidrome.core.designsystem.theme.LocalAmCustomFontFamily
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiContract
 import com.amplayer.navidrome.core.model.LyricsTrack
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -105,17 +110,58 @@ fun LyricsShareCardSheet(
     val context = LocalContext.current
     val haptics = rememberAmHaptics()
     val scope = rememberCoroutineScope()
+    val customFontFamily = LocalAmCustomFontFamily.current
+    val effectiveFontFamily = customFontFamily ?: FontFamily.Default
+    val fontFamilyResolver = LocalFontFamilyResolver.current
+    val shareTypefaces = remember(customFontFamily, fontFamilyResolver) {
+        resolveLyricsShareCardTypefaces(
+            customFontFamily = customFontFamily,
+            fontFamilyResolver = fontFamilyResolver,
+        )
+    }
 
     val selectableLines = remember(track) {
-        track.lines.filter { !it.isInterlude && it.text.isNotBlank() }.toImmutableList()
+        track.lines.filter(::isSelectableShareLine).toImmutableList()
     }
-    val defaultIndex = remember(selectableLines, initialLineIndex) {
-        if (selectableLines.isEmpty()) -1
-        else (initialLineIndex ?: 0).coerceIn(0, selectableLines.lastIndex)
+    val defaultIndex = remember(track, initialLineIndex) {
+        resolveInitialSelectableLineIndex(
+            trackLines = track.lines,
+            initialTrackLineIndex = initialLineIndex,
+        )
     }
 
     var selectionStart by remember(track.songId, defaultIndex) { mutableStateOf(defaultIndex) }
     var selectionEnd by remember(track.songId, defaultIndex) { mutableStateOf(defaultIndex) }
+    val selectorListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = computeInitialSelectorScrollIndex(
+            targetIndex = defaultIndex,
+            itemCount = selectableLines.size,
+        ),
+    )
+    LaunchedEffect(track.songId, defaultIndex, selectableLines.size) {
+        if (defaultIndex < 0 || selectableLines.isEmpty()) return@LaunchedEffect
+        val viewportHeightPx = snapshotFlow {
+            val info = selectorListState.layoutInfo
+            info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding
+        }.first { it > 0 }
+        val visibleItems = selectorListState.layoutInfo.visibleItemsInfo
+        val estimatedItemHeightPx = visibleItems.firstOrNull { it.index == defaultIndex }?.size
+            ?: if (visibleItems.isNotEmpty()) {
+                visibleItems.sumOf { it.size } / visibleItems.size
+            } else {
+                0
+            }
+        val target = computeSelectorScrollTarget(
+            targetIndex = defaultIndex,
+            itemCount = selectableLines.size,
+            viewportHeightPx = viewportHeightPx,
+            estimatedItemHeightPx = estimatedItemHeightPx,
+        )
+        selectorListState.scrollToItem(
+            index = target.index,
+            scrollOffset = target.scrollOffsetPx,
+        )
+    }
     val themeOptions = LyricsShareCardTheme.entries
     var cardTheme by remember { mutableStateOf(LyricsShareCardTheme.FLUID_DARK) }
     val pagerState = rememberPagerState(
@@ -204,6 +250,7 @@ fun LyricsShareCardSheet(
                 text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_action_share),
                 color = Color.White,
                 fontSize = 20.sp,
+                fontFamily = effectiveFontFamily,
                 fontWeight = FontWeight.Bold,
             )
             WeiloMochiButton(
@@ -219,6 +266,7 @@ fun LyricsShareCardSheet(
                     text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_done),
                     color = Color.White,
                     fontSize = 14.sp,
+                    fontFamily = effectiveFontFamily,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -246,6 +294,7 @@ fun LyricsShareCardSheet(
             LyricsShareCardPreview(
                 model = pageModel,
                 coverRequest = coverRequest,
+                fontFamily = effectiveFontFamily,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -313,6 +362,7 @@ fun LyricsShareCardSheet(
             ),
             color = Color.White.copy(alpha = 0.62f),
             fontSize = 12.sp,
+            fontFamily = effectiveFontFamily,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 20.dp),
         )
@@ -335,6 +385,8 @@ fun LyricsShareCardSheet(
                 selectionStart = updated.first
                 selectionEnd = updated.second
             },
+            listState = selectorListState,
+            fontFamily = effectiveFontFamily,
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 20.dp),
@@ -354,6 +406,7 @@ fun LyricsShareCardSheet(
                 text = lastVisibleStatusMessage,
                 color = Color.White.copy(alpha = 0.85f),
                 fontSize = 12.sp,
+                fontFamily = effectiveFontFamily,
                 modifier = Modifier
                     .padding(top = 6.dp)
                     .testTag("lyrics_share_status"),
@@ -378,10 +431,15 @@ fun LyricsShareCardSheet(
                 onClick = {
                     haptics.confirm()
                     activeExportAction = ShareExportAction.SAVE_GALLERY
+                    val activeTypefaces = shareTypefaces
                     scope.launch {
                         val coverBmp = runCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
                         val cardBmp = withContext(Dispatchers.Default) {
-                            LyricsShareCardRenderer.renderCardBitmap(cardModel, coverBmp)
+                            LyricsShareCardRenderer.renderCardBitmap(
+                                model = cardModel,
+                                coverBitmap = coverBmp,
+                                typefaces = activeTypefaces,
+                            )
                         }
                         val result = LyricsShareExporter.saveBitmapToGallery(context, cardBmp, songTitle)
                         cardBmp.recycle()
@@ -416,6 +474,7 @@ fun LyricsShareCardSheet(
                     ),
                     color = Color.White,
                     fontSize = 15.sp,
+                    fontFamily = effectiveFontFamily,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -424,10 +483,15 @@ fun LyricsShareCardSheet(
                 onClick = {
                     haptics.confirm()
                     activeExportAction = ShareExportAction.SYSTEM_SHARE
+                    val activeTypefaces = shareTypefaces
                     scope.launch {
                         val coverBmp = runCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
                         val cardBmp = withContext(Dispatchers.Default) {
-                            LyricsShareCardRenderer.renderCardBitmap(cardModel, coverBmp)
+                            LyricsShareCardRenderer.renderCardBitmap(
+                                model = cardModel,
+                                coverBitmap = coverBmp,
+                                typefaces = activeTypefaces,
+                            )
                         }
                         val intentResult = LyricsShareExporter.createShareIntent(context, cardBmp)
                         cardBmp.recycle()
@@ -468,6 +532,7 @@ fun LyricsShareCardSheet(
                     ),
                     color = Color.Black,
                     fontSize = 15.sp,
+                    fontFamily = effectiveFontFamily,
                     fontWeight = FontWeight.Bold,
                 )
             }
