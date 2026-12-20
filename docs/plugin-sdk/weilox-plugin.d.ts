@@ -638,6 +638,13 @@ export interface AlbumInfoResult {
   data?: MusicItem[];
 }
 
+export interface ArtistWorksResult<T = MusicItem | AlbumItem> extends PaginatedResult<T> {
+  /** Optional hydrated artist metadata (e.g., portrait `avatar`/`artwork`/`picUrl` and `albumNum`). */
+  artistItem?: Partial<ArtistItem>;
+  /** Alias for `artistItem`. */
+  artist?: Partial<ArtistItem>;
+}
+
 export interface ArtistInfoResult {
   biography?: string;
   bio?: string;
@@ -646,6 +653,13 @@ export interface ArtistInfoResult {
   /** Validated `http://` or `https://` artist page URL (alias: `lastFmUrl`). */
   externalUrl?: string;
   lastFmUrl?: string;
+  /** Optional artist portrait URL (`//` normalized to `https:`; aliases: `artwork`, `picUrl`). */
+  avatar?: string;
+  artwork?: string;
+  picUrl?: string;
+  /** Optional artist object fallback supplying `avatar`/`artwork`/`picUrl` (alias: `artist`). */
+  artistItem?: Partial<ArtistItem>;
+  artist?: Partial<ArtistItem>;
 }
 
 export interface MusicSheetInfoResult {
@@ -1156,14 +1170,16 @@ export interface WeiloXPlugin {
    * WeiloX paginates BOTH `type === "album"` and `type === "music"` across pages `1, 2, 3...`
    * until `isEnd === true` (or `data` is empty). Return accurate `isEnd: false` whenever more
    * pages remain so prolific artists' full discographies load completely.
+   * May optionally include `artistItem` (alias `artist`) to hydrate artist photo & metadata.
    */
   getArtistWorks?(
     artistItem: ArtistItem,
     page: number,
     type: "music" | "album"
-  ): Promise<PaginatedResult<MusicItem | AlbumItem>> | PaginatedResult<MusicItem | AlbumItem>;
+  ): Promise<ArtistWorksResult<MusicItem | AlbumItem>> | ArtistWorksResult<MusicItem | AlbumItem>;
   /**
-   * Optional artist biography, similar artists, MusicBrainz ID, and external URL hook.
+   * Optional artist biography, similar artists, photo (`avatar`/`artwork`/`picUrl`/`artistItem`),
+   * MusicBrainz ID, and external URL hook.
    * Returned biography HTML is sanitized by the host; `externalUrl`/`lastFmUrl` must use `http://` or `https://`.
    */
   getArtistInfo?(

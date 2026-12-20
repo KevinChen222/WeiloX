@@ -355,7 +355,12 @@ internal class PluginCatalogDelegate(
         )
     }
 
-    suspend fun getArtistWorks(
+    private data class ArtistWorksFetchResult(
+        val searchResult: PluginSearchResult,
+        val updatedArtist: Artist? = null,
+    )
+
+    private suspend fun fetchArtistWorks(
         pluginId: String,
         serverId: ServerId,
         scriptCode: String,
@@ -364,7 +369,7 @@ internal class PluginCatalogDelegate(
         type: PluginSearchType,
         page: Int,
         codeBundle: PluginCodeBundle? = null,
-    ): PluginSearchResult {
+    ): ArtistWorksFetchResult {
         val safePage = page.coerceAtLeast(1)
         val raw = invoker.callMethod(
             pluginId = pluginId,
@@ -379,10 +384,15 @@ internal class PluginCatalogDelegate(
             codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject
-            ?: return PluginSearchResult(query = artist.name, type = type, page = safePage, isEnd = true)
+            ?: return ArtistWorksFetchResult(
+                searchResult = PluginSearchResult(query = artist.name, type = type, page = safePage, isEnd = true),
+            )
         val declaredIsEnd = obj.bool("isEnd") ?: true
         val dataArray = (obj["data"] as? JsonArray) ?: JsonArray(emptyList())
-        return when (type) {
+        val updatedArtist = ((obj["artistItem"] as? JsonObject) ?: (obj["artist"] as? JsonObject))?.let {
+            mapper.mapArtist(serverId = serverId, raw = it, fallback = artist)
+        }
+        val searchResult = when (type) {
             PluginSearchType.ALBUM -> {
                 val mappedAlbums = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapper.mapAlbum(serverId, item) } }
                 PluginSearchResult(
@@ -404,7 +414,31 @@ internal class PluginCatalogDelegate(
                 )
             }
         }
+        return ArtistWorksFetchResult(
+            searchResult = searchResult,
+            updatedArtist = updatedArtist,
+        )
     }
+
+    suspend fun getArtistWorks(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        artist: Artist,
+        type: PluginSearchType,
+        page: Int,
+        codeBundle: PluginCodeBundle? = null,
+    ): PluginSearchResult = fetchArtistWorks(
+        pluginId = pluginId,
+        serverId = serverId,
+        scriptCode = scriptCode,
+        userVariables = userVariables,
+        artist = artist,
+        type = type,
+        page = page,
+        codeBundle = codeBundle,
+    ).searchResult
 
     suspend fun getArtistAlbums(
         pluginId: String,
@@ -462,34 +496,104 @@ internal class PluginCatalogDelegate(
         codeBundle: PluginCodeBundle? = null,
     ): PluginArtistDetail = coroutineScope {
         val safePage = page.coerceAtLeast(1)
-        val (songsPage, albumsPage) = if (safePage == 1) {
+        val (songsOutcome, albumsOutcome) = if (safePage == 1) {
             val songsDeferred = async {
-                safeCatalogCall(defaultPage = PluginCatalogPage(page = 1, isEnd = true)) {
-                    getArtistSongs(pluginId, serverId, scriptCode, userVariables, artist, 1, codeBundle = codeBundle)
+                safeCatalogCall(
+                    defaultPage = ArtistWorksFetchResult(
+                        searchResult = PluginSearchResult(query = artist.name, type = PluginSearchType.SONG, page = 1, isEnd = true),
+                    ),
+                ) {
+                    fetchArtistWorks(
+                        pluginId = pluginId,
+                        serverId = serverId,
+                        scriptCode = scriptCode,
+                        userVariables = userVariables,
+                        artist = artist,
+                        type = PluginSearchType.SONG,
+                        page = 1,
+                        codeBundle = codeBundle,
+                    )
                 }
             }
             val albumsDeferred = async {
-                safeCatalogCall(defaultPage = PluginCatalogPage(page = 1, isEnd = true)) {
-                    getArtistAlbums(pluginId, serverId, scriptCode, userVariables, artist, 1, codeBundle = codeBundle)
+                safeCatalogCall(
+                    defaultPage = ArtistWorksFetchResult(
+                        searchResult = PluginSearchResult(query = artist.name, type = PluginSearchType.ALBUM, page = 1, isEnd = true),
+                    ),
+                ) {
+                    fetchArtistWorks(
+                        pluginId = pluginId,
+                        serverId = serverId,
+                        scriptCode = scriptCode,
+                        userVariables = userVariables,
+                        artist = artist,
+                        type = PluginSearchType.ALBUM,
+                        page = 1,
+                        codeBundle = codeBundle,
+                    )
                 }
             }
             songsDeferred.await() to albumsDeferred.await()
         } else {
-            val songs = safeCatalogCall(defaultPage = PluginCatalogPage(page = safePage, isEnd = true)) {
-                getArtistSongs(pluginId, serverId, scriptCode, userVariables, artist, safePage, codeBundle = codeBundle)
+            val songs = safeCatalogCall(
+                defaultPage = ArtistWorksFetchResult(
+                    searchResult = PluginSearchResult(query = artist.name, type = PluginSearchType.SONG, page = safePage, isEnd = true),
+                ),
+            ) {
+                fetchArtistWorks(
+                    pluginId = pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = userVariables,
+                    artist = artist,
+                    type = PluginSearchType.SONG,
+                    page = safePage,
+                    codeBundle = codeBundle,
+                )
             }
-            songs to PluginCatalogPage(page = 1, isEnd = true)
+            songs to ArtistWorksFetchResult(
+                searchResult = PluginSearchResult(query = artist.name, type = PluginSearchType.ALBUM, page = 1, isEnd = true),
+            )
         }
+        val songsPage = PluginCatalogPage(
+            items = songsOutcome.searchResult.songs,
+            page = songsOutcome.searchResult.page,
+            isEnd = songsOutcome.searchResult.isEnd,
+        )
+        val albumsPage = PluginCatalogPage(
+            items = albumsOutcome.searchResult.albums,
+            page = albumsOutcome.searchResult.page,
+            isEnd = albumsOutcome.searchResult.isEnd,
+        )
+        val hydratedArtist = listOfNotNull(songsOutcome.updatedArtist, albumsOutcome.updatedArtist)
+            .fold(artist) { acc, candidate -> mergeHydratedArtist(acc, candidate) }
         val albumsIsEnd = albumsPage.isEnd
         val songsIsEnd = songsPage.isEnd
         PluginArtistDetail(
-            artist = artist,
+            artist = hydratedArtist,
             songs = songsPage,
             albums = albumsPage,
             albumsIsEnd = albumsIsEnd,
             songsIsEnd = songsIsEnd,
             albumsNextPage = if (albumsIsEnd) null else albumsPage.page + 1,
             songsNextPage = if (songsIsEnd) null else songsPage.page + 1,
+        )
+    }
+
+    private fun mergeHydratedArtist(base: Artist, incoming: Artist): Artist {
+        val artwork = incoming.coverArtId?.takeUnless(String::isBlank)
+            ?: incoming.artistImageUrl?.takeUnless(String::isBlank)
+            ?: base.coverArtId?.takeUnless(String::isBlank)
+            ?: base.artistImageUrl?.takeUnless(String::isBlank)
+        val name = incoming.name.takeIf { it.isNotBlank() && it != base.id } ?: base.name
+        val albumCount = if (incoming.albumCount > 0) incoming.albumCount else base.albumCount
+        val payload = incoming.sourcePayloadJson?.takeUnless(String::isBlank) ?: base.sourcePayloadJson
+        return base.copy(
+            name = name,
+            albumCount = albumCount,
+            coverArtId = artwork,
+            artistImageUrl = artwork,
+            sourcePayloadJson = payload,
         )
     }
 
@@ -522,11 +626,15 @@ internal class PluginCatalogDelegate(
         val musicBrainzId = obj.str("musicBrainzId")?.trim()?.takeIf { it.isNotEmpty() }
         val rawExternalUrl = obj.str("externalUrl") ?: obj.str("lastFmUrl")
         val externalUrl = PluginShareUrlExtractor.normalizeValidHttpShareUrl(rawExternalUrl)
+        val nestedArtistObj = (obj["artistItem"] as? JsonObject) ?: (obj["artist"] as? JsonObject)
+        val avatarUrl = mapper.extractArtistArtwork(obj)
+            ?: nestedArtistObj?.let(mapper::extractArtistArtwork)
         val info = PluginArtistInfo(
             biography = biography,
             similarArtists = similarArtists,
             musicBrainzId = musicBrainzId,
             externalUrl = externalUrl,
+            avatarUrl = avatarUrl,
         )
         return info.takeUnless { it.isEmpty }
     }

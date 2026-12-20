@@ -325,9 +325,18 @@ fun ArtistDetailScreen(
         }
     }
     val heroFallbackAlbum = defaultSortedPrimaryAlbums.firstOrNull() ?: sortedAlbums.firstOrNull()
-    val heroCoverRequest = remember(artist?.serverId, artist?.coverArtId, heroFallbackAlbum?.serverId, heroFallbackAlbum?.coverArtId) {
-        val artistCoverId = artist?.coverArtId?.takeUnless(String::isBlank)
-        if (artistCoverId != null) {
+    val heroCoverRequest = remember(
+        artist?.serverId,
+        artist?.coverArtId,
+        artist?.artistImageUrl,
+        heroFallbackAlbum?.serverId,
+        heroFallbackAlbum?.coverArtId,
+    ) {
+        val artistCoverId = artist?.let { resolved ->
+            resolved.coverArtId?.takeUnless(String::isBlank)
+                ?: resolved.artistImageUrl?.takeUnless(String::isBlank)
+        }
+        if (artist != null && artistCoverId != null) {
             SubsonicCoverRequest(artist.serverId, artistCoverId, CoverArtTier.DETAIL_640)
         } else {
             heroFallbackAlbum?.let { SubsonicCoverRequest.from(it, CoverArtTier.DETAIL_640) }

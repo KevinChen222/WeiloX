@@ -4,6 +4,8 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.CacheResourceKind
+import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -16,6 +18,7 @@ import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.ui.DetailRefreshEngine
 import com.amplayer.navidrome.ui.DetailRouteKey
 import com.amplayer.navidrome.ui.PluginMutationNotice
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
@@ -312,6 +315,7 @@ internal class CatalogMutationCoordinator(
         val nextSaved = !currentlySaved
         val epoch = sessionCoordinator.currentEpoch()
 
+        detailCoordinator.savedCheckCache.invalidate(album.serverId, PluginCollectionType.ALBUM, album.id)
         applyPluginAlbumStarOptimistic(key, album, nextSaved)
         scope.launch {
             val result = runCatchingCancellable {
@@ -379,6 +383,7 @@ internal class CatalogMutationCoordinator(
         val nextFollowed = !currentlyFollowed
         val epoch = sessionCoordinator.currentEpoch()
 
+        detailCoordinator.savedCheckCache.invalidate(artist.serverId, PluginCollectionType.ARTIST, artist.id)
         applyPluginArtistStarOptimistic(key, artist, nextFollowed)
         scope.launch {
             val result = runCatchingCancellable {
@@ -430,6 +435,7 @@ internal class CatalogMutationCoordinator(
         val nextSubscribed = !currentlySubscribed
         val epoch = sessionCoordinator.currentEpoch()
 
+        detailCoordinator.savedCheckCache.invalidate(playlist.serverId, PluginCollectionType.PLAYLIST, playlist.id)
         pluginCoordinator.updateState { state ->
             if (state.serverId == playlist.serverId) {
                 state.withPlaylistSubscribedOptimistic(playlist, nextSubscribed)
@@ -494,6 +500,9 @@ internal class CatalogMutationCoordinator(
             return
         }
         val epoch = sessionCoordinator.currentEpoch()
+        val routeKey = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
+        detailCoordinator.invalidateDetailFreshness(DetailRefreshEngine.DetailType.PLAYLIST, routeKey)
+        detailCoordinator.savedCheckCache.invalidate(playlist.serverId, PluginCollectionType.PLAYLIST, playlist.id)
         pluginCoordinator.updateState { state ->
             if (state.serverId == playlist.serverId) state.withCreatedPlaylistRemoved(playlist.id) else state
         }
@@ -551,6 +560,7 @@ internal class CatalogMutationCoordinator(
             }
         }
 
+        detailCoordinator.invalidateDetailFreshness(DetailRefreshEngine.DetailType.PLAYLIST, routeKey)
         applyNameLocally(trimmedTitle)
         scope.launch {
             val result = runCatchingCancellable {
@@ -600,6 +610,7 @@ internal class CatalogMutationCoordinator(
         val reorderedSongs = movePlaylistTrack(previousSongs, fromIndex, toIndex) ?: return
         val epoch = sessionCoordinator.currentEpoch()
 
+        detailCoordinator.invalidateDetailFreshness(DetailRefreshEngine.DetailType.PLAYLIST, routeKey)
         detailCoordinator.playlistDetailCache.updateDetailIfPresent(routeKey) { detail ->
             detail.copy(songs = reorderedSongs)
         }
@@ -664,6 +675,7 @@ internal class CatalogMutationCoordinator(
                 )
             }
         }
+        detailCoordinator.invalidateDetailFreshness(DetailRefreshEngine.DetailType.PLAYLIST, key)
         detailCoordinator.launchPlaylistRefresh(key, force = true)
         pluginCoordinator.ensurePluginPlaylistsLoaded(force = true)
     }
@@ -674,11 +686,21 @@ internal class CatalogMutationCoordinator(
         if (state.serverId != serverId || !state.isLoggedIn) return
         if (state.isPlaylistOwned(playlistId) || !state.capabilities.supportsCollectionSaveMutation) return
         val registry = sourceRegistry ?: return
+        val ttlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)
+        val cacheKey = SavedCheckKey(
+            serverId = serverId,
+            authRevision = state.authRevision,
+            type = PluginCollectionType.PLAYLIST,
+            entityId = playlistId,
+        )
+        if (detailCoordinator.savedCheckCache.getFresh(cacheKey, ttlMs) != null) return
         val epoch = sessionCoordinator.currentEpoch()
         scope.launch {
-            val saved = runCatchingCancellable {
-                registry.checkCollectionSaved(serverId, PluginCollectionType.PLAYLIST, playlistId).getOrThrow()
-            }.getOrNull() ?: return@launch
+            val saved = detailCoordinator.savedCheckCache.checkOrJoin(cacheKey, ttlMs) {
+                runCatchingCancellable {
+                    registry.checkCollectionSaved(serverId, PluginCollectionType.PLAYLIST, playlistId).getOrThrow()
+                }.getOrNull()
+            } ?: return@launch
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
             pluginCoordinator.updateState { cur ->
                 if (cur.serverId == serverId) cur.withPlaylistSavedOverride(playlistId, saved) else cur
@@ -693,11 +715,21 @@ internal class CatalogMutationCoordinator(
         if (state.serverId != serverId || !state.isLoggedIn) return
         if (!state.capabilities.supportsCollectionSaveMutation) return
         val registry = sourceRegistry ?: return
+        val ttlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)
+        val cacheKey = SavedCheckKey(
+            serverId = serverId,
+            authRevision = state.authRevision,
+            type = PluginCollectionType.PODCAST,
+            entityId = podcast.id,
+        )
+        if (detailCoordinator.savedCheckCache.getFresh(cacheKey, ttlMs) != null) return
         val epoch = sessionCoordinator.currentEpoch()
         scope.launch {
-            val subscribed = runCatchingCancellable {
-                registry.checkPodcastSubscribed(serverId, podcast).getOrThrow()
-            }.getOrNull() ?: return@launch
+            val subscribed = detailCoordinator.savedCheckCache.checkOrJoin(cacheKey, ttlMs) {
+                runCatchingCancellable {
+                    registry.checkPodcastSubscribed(serverId, podcast).getOrThrow()
+                }.getOrNull()
+            } ?: return@launch
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
             pluginCoordinator.updateState { cur ->
                 if (cur.serverId == serverId) cur.withPodcastSubscribedOverride(podcast.id, subscribed) else cur
@@ -750,6 +782,7 @@ internal class CatalogMutationCoordinator(
             }
         }
 
+        detailCoordinator.savedCheckCache.invalidate(serverId, PluginCollectionType.PODCAST, normalized.id)
         applyLocal(nextSubscribed)
         val epoch = sessionCoordinator.currentEpoch()
         scope.launch {

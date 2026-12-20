@@ -25,7 +25,9 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.StarredItems
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.MusicSource
+import com.amplayer.navidrome.core.source.PluginArtistDetail
 import com.amplayer.navidrome.core.source.PluginArtistInfo
+import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
@@ -34,8 +36,10 @@ import com.amplayer.navidrome.core.subsonic.model.IndexesResult
 import com.amplayer.navidrome.core.subsonic.model.PingResult
 import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import com.amplayer.navidrome.core.subsonic.model.SubsonicArtistInfo2
+import com.amplayer.navidrome.ui.DetailRouteKey
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.artist.partitionArtistAlbumsAndAppearsOn
+import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.collections.immutable.ImmutableList
@@ -329,7 +333,7 @@ class ArtistExtrasCoordinatorTest {
     }
 
     @Test
-    fun `cache enforces 16 entry LRU bound and clearAll resets on session switch`() = runTest {
+    fun `cache enforces LRU bound and clearAll resets on session switch`() = runTest {
         val repo = FakeLibraryRepository(topSongsByArtist = persistentListOf(song("room-1")))
         val api = FakeSubsonicApiClient()
         val coordinator = ArtistExtrasCoordinator(
@@ -342,7 +346,7 @@ class ArtistExtrasCoordinatorTest {
             cacheLimit = BROWSE_DETAIL_CACHE_LIMIT,
         )
 
-        repeat(24) { idx ->
+        repeat(BROWSE_DETAIL_CACHE_LIMIT + 8) { idx ->
             coordinator.ensureLoaded(subsonicServerId, artistId = "ar-$idx", artistName = "Artist $idx")
         }
         coordinator.awaitPendingForTest()
@@ -390,6 +394,119 @@ class ArtistExtrasCoordinatorTest {
         assertEquals(listOf("g2", "g1"), sections[2].albums.map { it.id })
     }
 
+    @Test
+    fun `plugin artist avatar hydrates from getArtistInfo, openArtist upgrade, and followedArtists without race loss`() = runTest {
+        val repo = FakeLibraryRepository()
+        val api = FakeSubsonicApiClient()
+        val artistDetailGate = CompletableDeferred<Unit>()
+        val latestAlbum = album("al-2026", artistId = "ar-oasis", year = 2026, serverId = pluginServerId)
+            .copy(coverArtId = "https://cdn.example.com/album_2026.jpg")
+        val pluginSource = FakePluginMusicSource(
+            serverId = pluginServerId,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsArtistInfo = true),
+            artistInfoHandler = { artist ->
+                when (artist.id) {
+                    "ar-oasis" -> PluginArtistInfo(
+                        biography = "Manchester rock band",
+                        avatarUrl = "https://cdn.example.com/oasis_photo.jpg",
+                    )
+                    else -> null
+                }
+            },
+            artistDetailHandler = { artist, _ ->
+                if (artist.id == "ar-oasis") {
+                    // Wait until getArtistInfo has already hydrated to exercise commit ordering
+                    artistDetailGate.await()
+                    PluginArtistDetail(
+                        artist = artist, // lacks avatar (old plugin without getArtistWorks.artistItem)
+                        albums = PluginCatalogPage(items = persistentListOf(latestAlbum), page = 1, isEnd = true),
+                    )
+                } else {
+                    PluginArtistDetail(
+                        artist = artist,
+                        albums = PluginCatalogPage(items = persistentListOf(latestAlbum), page = 1, isEnd = true),
+                    )
+                }
+            },
+        )
+        val registry = SingleSourceRegistry(pluginSource)
+        val followedAdele = Artist(
+            id = "ar-adele",
+            serverId = pluginServerId,
+            name = "Adele",
+            coverArtId = "https://cdn.example.com/adele_followed.jpg",
+            artistImageUrl = "https://cdn.example.com/adele_followed.jpg",
+        )
+        val libraryState = PluginLibraryState(
+            serverId = pluginServerId,
+            followedArtists = persistentListOf(followedAdele),
+        )
+        val detailCoordinator = DetailRouteCoordinator(
+            scope = backgroundScope,
+            activeServer = MutableStateFlow(null),
+            libraryRepository = repo,
+            subsonicApiClient = api,
+            sessionCoordinator = newSessionCoordinator(pluginServerId),
+            sourceRegistry = registry,
+            isOfflineMode = { false },
+            getString = { _, _ -> "" },
+            currentPluginLibraryState = { libraryState },
+            updatePluginLibraryState = {},
+        )
+
+        // 1. Open Oasis via ArtistRef (coverArtId = null); getArtistInfo completes BEFORE getArtistDetail
+        detailCoordinator.prepareArtistByRef(pluginServerId, ArtistRef(id = "ar-oasis", name = "Oasis"))
+        val oasisKey = DetailRouteKey(pluginServerId, "ar-oasis")
+        // Wait for getArtistInfo to hydrate while getArtistDetail is still suspended on artistDetailGate
+        detailCoordinator.awaitPendingArtistExtrasForTest()
+        val oasisExtras = detailCoordinator.observeArtistExtras(pluginServerId, "ar-oasis").value
+        assertTrue("Expected extras loaded, got $oasisExtras", oasisExtras.hasLoaded)
+        assertEquals(
+            "https://cdn.example.com/oasis_photo.jpg",
+            oasisExtras.artistAvatarUrl,
+        )
+        assertEquals(
+            "https://cdn.example.com/oasis_photo.jpg",
+            detailCoordinator.artistDetailCache.snapshot(oasisKey, ArtistWithAlbums::artist).summary?.coverArtId,
+        )
+        artistDetailGate.complete(Unit)
+        detailCoordinator.awaitPendingDetailRefreshes()
+
+        val oasisSnapshot = detailCoordinator.artistDetailCache.snapshot(oasisKey, ArtistWithAlbums::artist)
+        assertEquals("https://cdn.example.com/oasis_photo.jpg", oasisSnapshot.detail?.artist?.coverArtId)
+        assertEquals("https://cdn.example.com/oasis_photo.jpg", oasisSnapshot.detail?.artist?.artistImageUrl)
+        assertEquals(listOf("al-2026"), oasisSnapshot.detail?.albums?.map { it.id })
+
+        // 2. Open an artist via ArtistRef (no getArtistInfo avatar), then later openArtist with real avatar upgrades cache
+        detailCoordinator.prepareArtistByRef(pluginServerId, ArtistRef(id = "ar-blur", name = "Blur"))
+        detailCoordinator.awaitPendingDetailRefreshes()
+        detailCoordinator.awaitPendingArtistExtrasForTest()
+        val blurKey = DetailRouteKey(pluginServerId, "ar-blur")
+        assertNull(detailCoordinator.artistDetailCache.snapshot(blurKey, ArtistWithAlbums::artist).detail?.artist?.coverArtId)
+
+        val blurWithAvatar = Artist(
+            id = "ar-blur",
+            serverId = pluginServerId,
+            name = "Blur",
+            coverArtId = "https://cdn.example.com/blur_search.jpg",
+            artistImageUrl = "https://cdn.example.com/blur_search.jpg",
+        )
+        detailCoordinator.openArtist(blurWithAvatar)
+        detailCoordinator.awaitPendingDetailRefreshes()
+        val upgradedBlur = detailCoordinator.artistDetailCache.snapshot(blurKey, ArtistWithAlbums::artist)
+        assertEquals("https://cdn.example.com/blur_search.jpg", upgradedBlur.summary?.coverArtId)
+        assertEquals("https://cdn.example.com/blur_search.jpg", upgradedBlur.detail?.artist?.coverArtId)
+        assertEquals("https://cdn.example.com/blur_search.jpg", upgradedBlur.detail?.artist?.artistImageUrl)
+
+        // 3. Open followed artist via ArtistRef immediately reuses in-memory followedArtists avatar
+        detailCoordinator.prepareArtistByRef(pluginServerId, ArtistRef(id = "ar-adele", name = "Adele"))
+        val adeleKey = DetailRouteKey(pluginServerId, "ar-adele")
+        assertEquals(
+            "https://cdn.example.com/adele_followed.jpg",
+            detailCoordinator.artistDetailCache.snapshot(adeleKey, ArtistWithAlbums::artist).summary?.coverArtId,
+        )
+    }
+
     private class SingleSourceRegistry(private val source: MusicSource) : SourceRegistry {
         override val sources: StateFlow<ImmutableList<MusicSource>> = MutableStateFlow(persistentListOf(source))
         override fun getSource(serverId: ServerId): MusicSource? = source.takeIf { it.serverId == serverId }
@@ -399,7 +516,9 @@ class ArtistExtrasCoordinatorTest {
     private class FakePluginMusicSource(
         override val serverId: ServerId,
         override val capabilities: SourceCapabilities,
-        private val artistInfo: PluginArtistInfo?,
+        private val artistInfo: PluginArtistInfo? = null,
+        private val artistInfoHandler: (suspend (Artist) -> PluginArtistInfo?)? = null,
+        private val artistDetailHandler: (suspend (Artist, Int) -> PluginArtistDetail)? = null,
     ) : MusicSource {
         override val displayName: String = "Demo Plugin"
         override suspend fun resolveStream(
@@ -407,7 +526,10 @@ class ArtistExtrasCoordinatorTest {
             qualityTier: AudioQualityTier,
             forceRefresh: Boolean,
         ): ResolvedStreamMedia? = null
-        override suspend fun getArtistInfo(artist: Artist): Result<PluginArtistInfo?> = Result.success(artistInfo)
+        override suspend fun getArtistInfo(artist: Artist): Result<PluginArtistInfo?> =
+            Result.success(artistInfoHandler?.invoke(artist) ?: artistInfo)
+        override suspend fun getArtistDetail(artist: Artist, page: Int): Result<PluginArtistDetail> =
+            artistDetailHandler?.let { Result.success(it(artist, page)) } ?: super.getArtistDetail(artist, page)
     }
 
     private class FakeLibraryRepository(

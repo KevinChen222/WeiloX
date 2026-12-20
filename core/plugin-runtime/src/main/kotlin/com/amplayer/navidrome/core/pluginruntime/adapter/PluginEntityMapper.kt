@@ -120,22 +120,39 @@ internal class PluginEntityMapper(
         )
     }
 
+    fun extractArtistArtwork(raw: JsonObject): String? =
+        PluginPayloadCodec.normalizeHttpUrl(raw.str("avatar"))
+            ?: PluginPayloadCodec.normalizeHttpUrl(raw.str("artwork"))
+            ?: PluginPayloadCodec.normalizeHttpUrl(raw.str("picUrl"))
+
     fun mapArtist(
         serverId: ServerId,
         raw: JsonObject,
+        fallback: Artist? = null,
     ): Artist? {
-        val id = raw.str("id")?.takeIf { it.isNotBlank() } ?: return null
-        val name = (raw.str("name") ?: raw.str("title"))?.takeIf { it.isNotBlank() } ?: return null
-        val artwork = PluginPayloadCodec.normalizeHttpUrl(raw.str("avatar") ?: raw.str("artwork") ?: raw.str("picUrl"))
-        val albumCount = (raw.int("albumNum") ?: raw.int("albumCount") ?: raw.int("worksNum") ?: 0).coerceAtLeast(0)
+        val id = raw.str("id")?.takeIf { it.isNotBlank() } ?: fallback?.id ?: return null
+        val name = (raw.str("name") ?: raw.str("title"))?.takeIf { it.isNotBlank() } ?: fallback?.name ?: return null
+        val artwork = extractArtistArtwork(raw)
+            ?: fallback?.coverArtId?.takeUnless(String::isBlank)
+            ?: fallback?.artistImageUrl?.takeUnless(String::isBlank)
+        val parsedAlbumCount = (raw.int("albumNum") ?: raw.int("albumCount") ?: raw.int("worksNum"))?.coerceAtLeast(0)
+        val albumCount = when {
+            parsedAlbumCount != null && parsedAlbumCount > 0 -> parsedAlbumCount
+            fallback != null && fallback.albumCount > 0 -> fallback.albumCount
+            else -> parsedAlbumCount ?: 0
+        }
         return Artist(
             id = id,
             serverId = serverId,
             name = name,
+            sortName = fallback?.sortName,
             albumCount = albumCount,
             coverArtId = artwork,
             artistImageUrl = artwork,
-            sourcePayloadJson = payloadCodec.encodePayloadSafely(raw),
+            isStarred = fallback?.isStarred ?: false,
+            starredAtEpochMs = fallback?.starredAtEpochMs,
+            roles = fallback?.roles ?: persistentListOf(),
+            sourcePayloadJson = payloadCodec.mergePayloadJson(raw, fallback?.sourcePayloadJson),
         )
     }
 

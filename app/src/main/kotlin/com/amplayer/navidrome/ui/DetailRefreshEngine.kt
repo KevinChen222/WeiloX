@@ -64,6 +64,8 @@ internal class DetailRefreshEngine(
         starOverlay: DetailRouteStarOverlay? = null,
         extractStarred: ((D) -> Boolean)? = null,
         withStarred: ((D, Boolean) -> D)? = null,
+        reconcileBeforeCommit: ((D) -> D)? = null,
+        inMemoryFreshTtlMs: () -> Long = { 0L },
     ) {
         val epoch = sessionCoordinator.currentEpoch()
         val refreshKey = DetailRefreshKey(type, key)
@@ -143,11 +145,24 @@ internal class DetailRefreshEngine(
                             return
                         }
 
-                        // Persistent lazy-TTL gate: if Room already has complete data and the
-                        // ledger entry is still fresh (including across app restarts), serve
-                        // directly with 0 network requests.
+                        // In-memory freshness gate (for plugin details & podcasts) and persistent
+                        // lazy-TTL gate (for Room-backed Subsonic details): serve directly with 0 network calls.
                         val hasCompleteCache = currentCached != null && isDetailComplete(currentCached)
                         if (!force && hasCompleteCache) {
+                            val ttlMs = inMemoryFreshTtlMs()
+                            val freshInMemory = if (ttlMs > 0L) {
+                                synchronized(commitLock) {
+                                    isFreshInMemoryLocked(refreshKey, epoch, ttlMs)
+                                }
+                            } else {
+                                false
+                            }
+                            if (freshInMemory) {
+                                commitIfCurrent {
+                                    cache.clearError(key)
+                                }
+                                return
+                            }
                             val freshInLedger = runCatchingCancellable {
                                 isFreshInLedger(key.serverId, key.entityId)
                             }.getOrDefault(false)
@@ -195,8 +210,14 @@ internal class DetailRefreshEngine(
                                 withStarred = withStarred,
                                 isAuthoritativeServerRefresh = true,
                             )
+                            val committed = reconcileBeforeCommit?.invoke(reconciled) ?: reconciled
+                            // Guard against silent empty-payload overwrite when upstream soft-rate-limits
+                            // while valid cached content is already present.
+                            if (!force && hasContent && !hasDisplayableContent(committed) && !isDetailComplete(committed)) {
+                                return@commitIfCurrent
+                            }
                             cache.clearError(key)
-                            cache.putDetail(key, reconciled, summary)
+                            cache.putDetail(key, committed, summary)
                             recordFreshDetailLocked(refreshKey, epoch)
                         }
                     } finally {
@@ -245,10 +266,33 @@ internal class DetailRefreshEngine(
         }
     }
 
+    fun invalidate(type: DetailType, key: DetailRouteKey) {
+        synchronized(commitLock) {
+            freshDetails.remove(DetailRefreshKey(type, key))
+        }
+    }
+
     fun cancelAll() {
         synchronized(commitLock) {
             freshDetails.clear()
             lanes.values.mapNotNull { it.latest?.job }.forEach { it.cancel() }
+        }
+    }
+
+    private fun isFreshInMemoryLocked(
+        refreshKey: DetailRefreshKey,
+        epoch: Long,
+        ttlMs: Long,
+    ): Boolean {
+        if (ttlMs <= 0L) return false
+        val entry = freshDetails[refreshKey] ?: return false
+        if (entry.epoch != epoch) return false
+        val ageMs = clockMs() - entry.loadedAtMs
+        return if (ageMs in 0L until ttlMs) {
+            true
+        } else {
+            freshDetails.remove(refreshKey)
+            false
         }
     }
 

@@ -480,19 +480,25 @@ class Stage3AppBrowseSplitTest {
                 vm.pluginLibraryState.first { it.serverId == pluginServerId }
             }
 
-            // 1. Bounded podcast sort & pagination maps (<= 16 even after opening 25 distinct podcasts)
-            for (i in 1..25) {
+            // 1. Bounded podcast sort & pagination maps (<= BROWSE_DETAIL_CACHE_LIMIT even after opening 40 distinct podcasts)
+            for (i in 1..(BROWSE_DETAIL_CACHE_LIMIT + 8)) {
                 val p = podcast("pod_$i")
                 vm.openPodcast(p)
                 vm.setPodcastSortOrder(pluginServerId, p.id, PodcastEpisodeSortOrder.OLDEST_FIRST)
             }
             vm.awaitPendingDetailRefreshes()
-            assertTrue("podcastSortOrders must stay bounded <= 16", vm.podcastSortOrderMapSizeForTest <= BROWSE_DETAIL_CACHE_LIMIT)
-            assertTrue("podcastPaginationStates must stay bounded <= 16", vm.podcastPaginationMapSizeForTest <= BROWSE_DETAIL_CACHE_LIMIT)
+            assertTrue(
+                "podcastSortOrders must stay bounded <= $BROWSE_DETAIL_CACHE_LIMIT",
+                vm.podcastSortOrderMapSizeForTest <= BROWSE_DETAIL_CACHE_LIMIT,
+            )
+            assertTrue(
+                "podcastPaginationStates must stay bounded <= $BROWSE_DETAIL_CACHE_LIMIT",
+                vm.podcastPaginationMapSizeForTest <= BROWSE_DETAIL_CACHE_LIMIT,
+            )
 
             // 2. Under OLDEST_FIRST with hasMoreSongs=true, playPodcastLatestByFetch MUST fetch NEWEST_FIRST
             //    and play ep_200_newest instead of page-1's ep_20!
-            val targetPodcast = podcast("pod_25")
+            val targetPodcast = podcast("pod_${BROWSE_DETAIL_CACHE_LIMIT + 8}")
             vm.playPodcastLatestByFetch(targetPodcast)
             vm.awaitPendingPlayFetches()
             assertEquals("ep_200_newest", playback.lastPlayedSongs.firstOrNull()?.id)

@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 
-internal const val BROWSE_DETAIL_CACHE_LIMIT: Int = 16
+internal const val BROWSE_DETAIL_CACHE_LIMIT: Int = 32
 
 internal fun isRemotePluginPlaylist(serverId: ServerId, playlistId: String): Boolean =
     serverId.isPluginId &&

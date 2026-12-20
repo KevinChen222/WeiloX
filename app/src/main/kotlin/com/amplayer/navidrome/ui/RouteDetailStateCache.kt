@@ -70,6 +70,22 @@ internal class RouteDetailStateCache<Summary, Detail>(
         }
     }
 
+    fun seedOrMergeSummary(
+        key: DetailRouteKey,
+        summary: Summary,
+        merge: (existing: Summary, incoming: Summary) -> Summary,
+    ) {
+        summaries.update { current ->
+            val existing = current[key]
+            val next = if (existing == null) summary else merge(existing, summary)
+            if (next == existing) {
+                current
+            } else {
+                putBounded(current, key, next, maxEntries)
+            }
+        }
+    }
+
     fun putDetail(
         key: DetailRouteKey,
         detail: Detail,

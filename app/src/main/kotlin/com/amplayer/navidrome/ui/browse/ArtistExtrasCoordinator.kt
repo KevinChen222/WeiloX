@@ -37,6 +37,7 @@ data class ArtistExtrasState(
     val isLoadingTopSongs: Boolean = false,
     val biography: String? = null,
     val similarArtists: ImmutableList<Artist> = persistentListOf(),
+    val artistAvatarUrl: String? = null,
     val isLoadingInfo: Boolean = false,
     val hasLoaded: Boolean = false,
     internal val loadedArtistName: String? = null,
@@ -61,6 +62,7 @@ internal class ArtistExtrasCoordinator(
     private val sourceRegistry: SourceRegistry?,
     private val isOfflineMode: () -> Boolean,
     private val cacheLimit: Int = BROWSE_DETAIL_CACHE_LIMIT,
+    private val onPluginArtistAvatarResolved: (ServerId, String, String) -> Unit = { _, _, _ -> },
 ) {
     private data class InFlightRequest(
         val job: Job,
@@ -126,6 +128,11 @@ internal class ArtistExtrasCoordinator(
                     (existing.loadedArtistName.isNullOrBlank() || existing.loadedArtistName == artistId)
                 val cameOnline = existing.loadedOffline && !offlineNow && !serverId.isLocalFolderId
                 if (!upgradedName && !cameOnline) {
+                    if (serverId.isPluginId) {
+                        existing.artistAvatarUrl?.takeUnless(String::isBlank)?.let { cachedAvatar ->
+                            onPluginArtistAvatarResolved(serverId, artistId, cachedAvatar)
+                        }
+                    }
                     return
                 }
             }
@@ -237,6 +244,7 @@ internal class ArtistExtrasCoordinator(
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
 
         val sanitizedBio = ArtistBiographySanitizer.sanitize(info?.biography)
+        val resolvedAvatarUrl = info?.avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
         val filteredSimilar = info?.similarArtists
             .orEmpty()
             .asSequence()
@@ -249,11 +257,15 @@ internal class ArtistExtrasCoordinator(
             existing.copy(
                 biography = sanitizedBio ?: existing.biography,
                 similarArtists = if (filteredSimilar.isNotEmpty()) filteredSimilar else existing.similarArtists,
+                artistAvatarUrl = resolvedAvatarUrl ?: existing.artistAvatarUrl,
                 isLoadingInfo = false,
                 hasLoaded = true,
                 loadedArtistName = artistSeed.name,
                 loadedOffline = false,
             )
+        }
+        if (resolvedAvatarUrl != null) {
+            onPluginArtistAvatarResolved(serverId, artistId, resolvedAvatarUrl)
         }
     }
 

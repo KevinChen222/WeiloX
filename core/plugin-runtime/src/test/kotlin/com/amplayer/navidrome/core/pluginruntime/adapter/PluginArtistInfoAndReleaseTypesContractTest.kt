@@ -251,4 +251,109 @@ class PluginArtistInfoAndReleaseTypesContractTest {
         assertTrue(infoResult.isSuccess)
         assertNull(infoResult.getOrThrow())
     }
+
+    @Test
+    fun `getArtistWorks artistItem and getArtistInfo avatar hydrate plugin artist photo`() = runBlocking {
+        val script = """
+            module.exports = {
+              platform: "ArtistPhotoHydrationDemo",
+              version: "1.0.0",
+              supportedSearchType: ["music", "album", "artist"],
+              async search() { return { isEnd: true, data: [] }; },
+              async getArtistWorks(artist, page, type) {
+                if (artist.id === "ar_hydrate" && type === "album") {
+                  return {
+                    isEnd: true,
+                    artistItem: {
+                      id: "ar_hydrate",
+                      name: "Oasis",
+                      avatar: "//cdn.example.com/oasis_portrait.jpg",
+                      albumNum: 12,
+                      briefTag: "britpop"
+                    },
+                    data: [
+                      { id: "al_latest", title: "Live 2026", artist: "Oasis", artistId: "ar_hydrate", artwork: "https://cdn.example.com/album.jpg", year: 2026 }
+                    ]
+                  };
+                }
+                if (artist.id === "ar_preserve_seed" && type === "album") {
+                  return {
+                    isEnd: true,
+                    artist: { id: "ar_preserve_seed", name: "Adele", albumNum: 4 },
+                    data: []
+                  };
+                }
+                return { isEnd: true, data: [] };
+              },
+              async getArtistInfo(artist) {
+                if (artist.id === "ar_top_avatar") {
+                  return {
+                    avatar: "",
+                    artwork: "//cdn.example.com/top_artwork.jpg"
+                  };
+                }
+                if (artist.id === "ar_nested_item") {
+                  return {
+                    biography: "Nested artist bio",
+                    artistItem: { id: "ar_nested_item", name: "Nested", picUrl: "https://cdn.example.com/nested_pic.jpg" }
+                  };
+                }
+                if (artist.id === "ar_nested_artist") {
+                  return {
+                    artist: { id: "ar_nested_artist", name: "Alias", avatar: "https://cdn.example.com/alias_avatar.jpg" }
+                  };
+                }
+                return null;
+              }
+            };
+        """.trimIndent()
+
+        val preview = manager.previewPluginFromSource(script).getOrThrow()
+        val installed = manager.confirmInstallPlugin(preview).getOrThrow().plugin
+
+        // 1. Bare ArtistRef seed gets hydrated from getArtistWorks(album).artistItem
+        val bareSeed = Artist(id = "ar_hydrate", serverId = installed.serverId, name = "Oasis")
+        val detail = manager.getArtistDetail(installed.serverId, bareSeed, page = 1).getOrThrow()
+        assertEquals("https://cdn.example.com/oasis_portrait.jpg", detail.artist.coverArtId)
+        assertEquals("https://cdn.example.com/oasis_portrait.jpg", detail.artist.artistImageUrl)
+        assertEquals(12, detail.artist.albumCount)
+        assertTrue(detail.artist.sourcePayloadJson.orEmpty().contains("britpop"))
+        assertEquals(listOf("al_latest"), detail.albums.items.map(Album::id))
+
+        // 2. Existing seed avatar is preserved when artistItem/artist omits avatar
+        val seedWithPhoto = Artist(
+            id = "ar_preserve_seed",
+            serverId = installed.serverId,
+            name = "Adele",
+            coverArtId = "https://cdn.example.com/existing_adele.jpg",
+            artistImageUrl = "https://cdn.example.com/existing_adele.jpg",
+        )
+        val preservedDetail = manager.getArtistDetail(installed.serverId, seedWithPhoto, page = 1).getOrThrow()
+        assertEquals("https://cdn.example.com/existing_adele.jpg", preservedDetail.artist.coverArtId)
+        assertEquals("https://cdn.example.com/existing_adele.jpg", preservedDetail.artist.artistImageUrl)
+        assertEquals(4, preservedDetail.artist.albumCount)
+
+        // 3. getArtistInfo with avatar-only (empty avatar falls through to // artwork) is non-null & normalized
+        val topAvatarInfo = manager.getArtistInfo(
+            installed.serverId,
+            Artist(id = "ar_top_avatar", serverId = installed.serverId, name = "Top"),
+        ).getOrThrow()
+        assertNotNull(topAvatarInfo)
+        assertEquals("https://cdn.example.com/top_artwork.jpg", topAvatarInfo?.avatarUrl)
+
+        // 4. getArtistInfo falls back to nested artistItem.picUrl and artist.avatar
+        val nestedItemInfo = manager.getArtistInfo(
+            installed.serverId,
+            Artist(id = "ar_nested_item", serverId = installed.serverId, name = "Nested"),
+        ).getOrThrow()
+        assertEquals("Nested artist bio", nestedItemInfo?.biography)
+        assertEquals("https://cdn.example.com/nested_pic.jpg", nestedItemInfo?.avatarUrl)
+
+        val nestedArtistInfo = manager.getArtistInfo(
+            installed.serverId,
+            Artist(id = "ar_nested_artist", serverId = installed.serverId, name = "Alias"),
+        ).getOrThrow()
+        assertNotNull(nestedArtistInfo)
+        assertEquals("https://cdn.example.com/alias_avatar.jpg", nestedArtistInfo?.avatarUrl)
+    }
 }
