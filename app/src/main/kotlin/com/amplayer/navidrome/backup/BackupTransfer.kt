@@ -264,6 +264,7 @@ internal class BackupTransfer internal constructor(
             cloudQueueAutoResumeEnabled = ui?.cloudQueueAutoResumeEnabled,
             predictiveBackEnabled = ui?.predictiveBackEnabled,
             pinnedBottomBarTabs = ui?.pinnedBottomBarTabs?.let(::encodeBackupPinnedBottomBarTabs),
+            includePrereleaseUpdates = ui?.includePrereleaseUpdates,
             servers = backupServerProfiles,
             localScannerConfig = scannerConfig,
             listeningProfiles = listeningProfiles,
@@ -315,6 +316,7 @@ internal class BackupTransfer internal constructor(
                 plan.cloudQueueAutoResumeEnabled?.let { uiPreferences.setCloudQueueAutoResumeEnabled(it) }
                 plan.predictiveBackEnabled?.let { uiPreferences.setPredictiveBackEnabled(it) }
                 plan.pinnedBottomBarTabs?.let { uiPreferences.setPinnedBottomBarTabs(it) }
+                plan.includePrereleaseUpdates?.let { uiPreferences.setIncludePrereleaseUpdates(it) }
                 plan.audioCacheLimitMb?.let { playback.updateCacheSizeLimitMb(it) }
             }
             applied += BackupRestoreStage.APPEARANCE

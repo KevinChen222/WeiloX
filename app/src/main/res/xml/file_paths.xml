@@ -10,6 +10,9 @@
         name="plugin_diagnostics"
         path="plugin_diagnostics/" />
     <cache-path
+        name="app_updates"
+        path="app_updates/" />
+    <cache-path
         name="shared_cache"
         path="." />
 </paths>

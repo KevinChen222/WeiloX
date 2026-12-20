@@ -81,6 +81,7 @@ internal data class ValidatedBackupRestorePlan(
     val cloudQueueAutoResumeEnabled: Boolean? = null,
     val predictiveBackEnabled: Boolean? = null,
     val pinnedBottomBarTabs: List<AmTabDestination>? = null,
+    val includePrereleaseUpdates: Boolean? = null,
     val serverEntries: List<ServerBackupEntry>,
     val localScannerConfig: LocalScannerConfig? = null,
     val listeningProfiles: List<ValidatedListeningProfile> = emptyList(),
@@ -212,6 +213,7 @@ internal object BackupSectionMigrators {
             cloudQueueAutoResumeEnabled = null,
             predictiveBackEnabled = null,
             pinnedBottomBarTabs = null,
+            includePrereleaseUpdates = null,
         )
         return if (issues.isEmpty()) {
             V2ExportAssessment.Lossless(baseV2.copy(servers = losslessServers))
@@ -340,6 +342,7 @@ internal object BackupSectionMigrators {
             cloudQueueAutoResumeEnabled = payload.cloudQueueAutoResumeEnabled,
             predictiveBackEnabled = payload.predictiveBackEnabled,
             pinnedBottomBarTabs = pinnedBottomBarTabs,
+            includePrereleaseUpdates = payload.includePrereleaseUpdates,
             serverEntries = serverEntries,
             localScannerConfig = payload.localScannerConfig,
             listeningProfiles = listeningProfiles,

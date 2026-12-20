@@ -72,6 +72,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
@@ -127,6 +128,8 @@ import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
 import com.amplayer.navidrome.ui.settings.SettingsPopoverBackdropTracker
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
+import com.amplayer.navidrome.update.AppUpdateViewModel
+import com.amplayer.navidrome.update.UpdateCheckStatus
 import dagger.hilt.internal.GeneratedComponentManagerHolder
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -138,6 +141,7 @@ import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
+import ui.feice.mochi.list.MochiListStatusChip
 
 private enum class SettingsSubPage {
     ROOT,
@@ -239,6 +243,8 @@ fun SettingsCenterScreen(
     onTogglePinnedBottomBarTab: ((AmTabDestination) -> Unit)? = null,
     onSetPinnedBottomBarTabs: ((List<AmTabDestination>) -> Unit)? = null,
     onResetPinnedBottomBarTabs: (() -> Unit)? = null,
+    includePrereleaseUpdates: Boolean? = null,
+    onSetIncludePrereleaseUpdates: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -306,6 +312,7 @@ fun SettingsCenterScreen(
     val vmCloudQueueAutoResumeEnabled = perSourceStorageViewModel?.cloudQueueAutoResumeEnabled?.collectAsStateWithLifecycle()?.value
     val vmPredictiveBackEnabled = perSourceStorageViewModel?.predictiveBackEnabled?.collectAsStateWithLifecycle()?.value
     val vmPinnedBottomBarTabs = perSourceStorageViewModel?.pinnedBottomBarTabs?.collectAsStateWithLifecycle()?.value
+    val vmIncludePrereleaseUpdates = perSourceStorageViewModel?.includePrereleaseUpdates?.collectAsStateWithLifecycle()?.value
     val resolvedHomeSectionOrder = homeSectionOrder ?: vmHomeSectionOrder ?: HomeSectionKey.DefaultOrder
     val resolvedHiddenHomeSections = hiddenHomeSections ?: vmHiddenHomeSections ?: HomeSectionKey.DefaultHidden
     val resolvedOnToggleHomeSection: (HomeSectionKey) -> Unit = onToggleHomeSection ?: { key ->
@@ -344,6 +351,12 @@ fun SettingsCenterScreen(
     }
     val resolvedOnResetPinnedBottomBarTabs: () -> Unit = onResetPinnedBottomBarTabs ?: {
         perSourceStorageViewModel?.resetPinnedBottomBarTabs()
+    }
+    val resolvedIncludePrereleaseUpdates = includePrereleaseUpdates
+        ?: vmIncludePrereleaseUpdates
+        ?: AppUiPrefsSnapshot.DEFAULT_INCLUDE_PRERELEASE_UPDATES
+    val resolvedOnSetIncludePrereleaseUpdates: (Boolean) -> Unit = onSetIncludePrereleaseUpdates ?: { enabled ->
+        perSourceStorageViewModel?.setIncludePrereleaseUpdates(enabled)
     }
     var activeSubPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var subPageNavForward by remember { mutableStateOf(true) }
@@ -730,6 +743,10 @@ fun SettingsCenterScreen(
                                             // About
                                             item(key = "settings_about") {
                                                 WeiloMochiListSection(header = stringResource(R.string.settings_section_about)) {
+                                                    SettingsAboutUpdateRows(
+                                                        includePrereleaseUpdates = resolvedIncludePrereleaseUpdates,
+                                                        onSetIncludePrereleaseUpdates = resolvedOnSetIncludePrereleaseUpdates,
+                                                    )
                                                     SettingsNavigationRow(
                                                         title = stringResource(R.string.settings_about_licenses),
                                                         titleColor = colors.labelPrimary,
@@ -978,4 +995,78 @@ fun SettingsCenterScreen(
             }
         }
     }
+}
+
+@Composable
+private fun SettingsAboutUpdateRows(
+    includePrereleaseUpdates: Boolean,
+    onSetIncludePrereleaseUpdates: (Boolean) -> Unit,
+) {
+    val colors = AmTheme.colors
+    val viewModelStoreOwner = LocalViewModelStoreOwner.current
+    val appUpdateViewModel: AppUpdateViewModel? = if (viewModelStoreOwner is GeneratedComponentManagerHolder) {
+        viewModel()
+    } else {
+        null
+    }
+    val updateUiState = appUpdateViewModel?.uiState?.collectAsStateWithLifecycle()?.value
+    val checkStatus = updateUiState?.checkStatus ?: UpdateCheckStatus.Idle
+    val isChecking = checkStatus is UpdateCheckStatus.Checking
+
+    val valueText = when (checkStatus) {
+        UpdateCheckStatus.Checking -> stringResource(R.string.update_status_checking)
+        is UpdateCheckStatus.UpToDate -> stringResource(R.string.update_status_up_to_date)
+        is UpdateCheckStatus.UpdateAvailable -> null
+        UpdateCheckStatus.Idle,
+        is UpdateCheckStatus.Failed,
+        -> "v${BuildConfig.VERSION_NAME}"
+    }
+
+    val trailingContent: (@Composable () -> Unit)? = when (checkStatus) {
+        UpdateCheckStatus.Checking -> {
+            {
+                WeiloMochiActivityIndicator(
+                    size = 16.dp,
+                    color = colors.brandPrimary,
+                )
+            }
+        }
+
+        is UpdateCheckStatus.UpdateAvailable -> {
+            {
+                MochiListStatusChip(
+                    text = "v${checkStatus.release.version.rawNormalized}",
+                    containerColor = colors.brandPrimary.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
+                    contentColor = colors.brandPrimary,
+                    modifier = Modifier.testTag("settings_update_available_badge"),
+                )
+            }
+        }
+
+        else -> null
+    }
+
+    WeiloMochiListRow(
+        title = stringResource(R.string.update_settings_check_title),
+        value = valueText,
+        trailing = trailingContent,
+        chevron = !isChecking,
+        enabled = !isChecking,
+        onClick = {
+            DebugEventRecorder.log("SETTINGS", "Manual check for updates")
+            appUpdateViewModel?.checkForUpdatesManually()
+        },
+        modifier = Modifier.testTag("settings_check_for_updates"),
+    )
+
+    SettingsToggleRow(
+        title = stringResource(R.string.update_settings_receive_beta_title),
+        subtitle = stringResource(R.string.update_settings_receive_beta_subtitle),
+        checked = includePrereleaseUpdates,
+        testTag = "settings_receive_beta_updates",
+        onCheckedChange = { enabled ->
+            DebugEventRecorder.log("SETTINGS", "IncludePrereleaseUpdates -> $enabled")
+            onSetIncludePrereleaseUpdates(enabled)
+        },
+    )
 }

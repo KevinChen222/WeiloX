@@ -282,6 +282,7 @@ data class AppUiPrefsSnapshot(
     val cloudQueueAutoResumeEnabled: Boolean = DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED,
     val predictiveBackEnabled: Boolean = DEFAULT_PREDICTIVE_BACK_ENABLED,
     val pinnedBottomBarTabs: ImmutableList<AmTabDestination> = persistentListOf(),
+    val includePrereleaseUpdates: Boolean = DEFAULT_INCLUDE_PRERELEASE_UPDATES,
 ) {
     /** Backward-compatible alias pointing to [otherCacheLimitMb]. */
     val imageCacheLimitMb: Int
@@ -323,6 +324,7 @@ data class AppUiPrefsSnapshot(
         const val DEFAULT_CLOUD_QUEUE_SYNC_ENABLED: Boolean = true
         const val DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED: Boolean = false
         const val DEFAULT_PREDICTIVE_BACK_ENABLED: Boolean = false
+        const val DEFAULT_INCLUDE_PRERELEASE_UPDATES: Boolean = false
         const val DEFAULT_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.DEFAULT_LIMIT_MB
         const val MIN_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.MIN_LIMIT_MB
         const val MAX_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.MAX_LIMIT_MB
@@ -433,6 +435,8 @@ class AppUiPreferencesRepository internal constructor(
                     .split(CATEGORY_ORDER_SEPARATOR)
                     .filter { it.isNotBlank() },
             )
+            val includePrereleaseUpdates = prefs[KEY_INCLUDE_PRERELEASE_UPDATES]
+                ?: AppUiPrefsSnapshot.DEFAULT_INCLUDE_PRERELEASE_UPDATES
             val searches = (prefs[KEY_RECENT_SEARCHES] ?: "")
                 .split(SEARCH_SEPARATOR)
                 .map { it.trim() }
@@ -483,6 +487,7 @@ class AppUiPreferencesRepository internal constructor(
                 cloudQueueAutoResumeEnabled = cloudQueueAutoResumeEnabled,
                 predictiveBackEnabled = predictiveBackEnabled,
                 pinnedBottomBarTabs = pinnedBottomBarTabs,
+                includePrereleaseUpdates = includePrereleaseUpdates,
             )
         }
 
@@ -836,6 +841,12 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
+    suspend fun setIncludePrereleaseUpdates(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_INCLUDE_PRERELEASE_UPDATES] = enabled
+        }
+    }
+
     suspend fun recordRecentSearch(query: String) {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return
@@ -877,6 +888,7 @@ class AppUiPreferencesRepository internal constructor(
         internal val KEY_CLOUD_QUEUE_AUTO_RESUME_ENABLED = booleanPreferencesKey("cloud_queue_auto_resume_enabled")
         internal val KEY_PREDICTIVE_BACK_ENABLED = booleanPreferencesKey("predictive_back_enabled")
         internal val KEY_PINNED_BOTTOM_BAR_TABS = stringPreferencesKey("pinned_bottom_bar_tabs")
+        internal val KEY_INCLUDE_PRERELEASE_UPDATES = booleanPreferencesKey("include_prerelease_updates")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         private val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")

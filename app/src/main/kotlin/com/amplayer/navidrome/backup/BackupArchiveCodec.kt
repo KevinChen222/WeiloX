@@ -60,6 +60,7 @@ internal object BackupArchiveCodec {
         "cloudQueueAutoResumeEnabled",
         "predictiveBackEnabled",
         "pinnedBottomBarTabs",
+        "includePrereleaseUpdates",
     )
 
     private val json = Json {

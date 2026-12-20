@@ -127,6 +127,7 @@ import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginDeepLinkImportHost
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.plugin.toPreferredAuthTab
+import com.amplayer.navidrome.ui.update.AppShellUpdateHost
 import kotlinx.collections.immutable.ImmutableList
 
 /**
@@ -561,6 +562,7 @@ fun AppleMusicAppShell(
                                 navState = navState,
                                 albumZoomController = albumZoomController,
                             )
+                            AppShellUpdateHost()
                         }
                     }
 

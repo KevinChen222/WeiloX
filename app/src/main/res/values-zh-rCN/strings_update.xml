@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 设置 -> 关于 -->
+    <string name="update_settings_check_title">检查更新</string>
+    <string name="update_settings_receive_beta_title">接收测试版更新</string>
+    <string name="update_settings_receive_beta_subtitle">检查更新时包含 GitHub Pre-release 测试版本</string>
+    <string name="update_status_checking">检查中…</string>
+    <string name="update_status_up_to_date">已是最新</string>
+    <string name="update_toast_up_to_date">当前 WeiloX v%1$s 已是最新版本</string>
+
+    <!-- 弹窗标题与徽章 -->
+    <string name="update_dialog_title_available">发现新版本</string>
+    <string name="update_dialog_title_downloading">正在下载更新</string>
+    <string name="update_dialog_title_permission">需要安装权限</string>
+    <string name="update_dialog_title_ready">准备安装</string>
+    <string name="update_dialog_title_error">更新失败</string>
+    <string name="update_badge_stable">正式版</string>
+    <string name="update_badge_prerelease">测试版</string>
+    <string name="update_version_transition">v%1$s → v%2$s</string>
+    <string name="update_apk_size_label">安装包大小：%1$s</string>
+    <string name="update_apk_size_with_abi">%1$s · %2$s</string>
+    <string name="update_release_notes_header">更新内容</string>
+    <string name="update_release_notes_empty">包含问题修复与性能优化。</string>
+
+    <!-- 操作按钮 -->
+    <string name="update_action_update">更新</string>
+    <string name="update_action_later">稍后</string>
+    <string name="update_action_cancel">取消</string>
+    <string name="update_action_retry">重试</string>
+    <string name="update_action_close">关闭</string>
+    <string name="update_action_install">立即安装</string>
+    <string name="update_action_open_settings">前往设置</string>
+
+    <!-- 下载与安装状态 -->
+    <string name="update_downloading_connecting">正在准备下载…</string>
+    <string name="update_downloading_percent">%1$d%%</string>
+    <string name="update_downloading_bytes_progress">%1$s / %2$s</string>
+    <string name="update_permission_banner_title">需要允许 WeiloX 安装应用</string>
+    <string name="update_permission_banner_message">请在系统设置中开启“安装未知应用”权限。安装包已下载完成，授权返回后将自动继续安装，无需重新下载。</string>
+    <string name="update_ready_banner_title">安装包已就绪</string>
+    <string name="update_ready_banner_message_verified">已通过 SHA-256 完整性校验，点击“立即安装”调起系统安装器。</string>
+    <string name="update_ready_banner_message">点击“立即安装”调起系统安装器。</string>
+
+    <!-- 错误提示 -->
+    <string name="update_error_network">无法连接 GitHub，请检查网络连接后重试。</string>
+    <string name="update_error_timeout">连接 GitHub 超时，请稍后重试。</string>
+    <string name="update_error_rate_limited">GitHub API 请求过于频繁，请稍后再试。</string>
+    <string name="update_error_http">服务器返回错误（HTTP %1$d），请稍后重试。</string>
+    <string name="update_error_parse">无法解析 GitHub Releases 响应数据。</string>
+    <string name="update_error_no_compatible_apk">检测到新版本 %1$s，但暂未找到适配当前设备架构的 APK 安装包。</string>
+    <string name="update_error_no_compatible_apk_generic">未找到适配当前设备架构的 APK 安装包。</string>
+    <string name="update_error_checksum_mismatch">安装包 SHA-256 校验失败，已自动清理受损文件，请重试。</string>
+    <string name="update_error_storage">无法保存安装包，请检查设备剩余存储空间后重试。</string>
+    <string name="update_error_install_unavailable">无法在此设备上启动系统安装程序。</string>
+    <string name="update_error_unknown">更新过程中发生未知错误，请稍后重试。</string>
+</resources>

@@ -250,6 +250,9 @@ class UiSettingsViewModel internal constructor(
     val bottomBarPrimaryTabs: StateFlow<ImmutableList<AmTabDestination>> = uiPrefs
         .mapBrowseState { it.bottomBarPrimaryTabs }
 
+    val includePrereleaseUpdates: StateFlow<Boolean> = uiPrefs
+        .mapBrowseState { it.includePrereleaseUpdates }
+
     val recentSearches: StateFlow<ImmutableList<String>> = uiPrefs
         .mapBrowseState { it.recentSearches }
 
@@ -380,6 +383,12 @@ class UiSettingsViewModel internal constructor(
     fun resetPinnedBottomBarTabs() {
         scope.launch {
             uiPreferencesRepository.resetPinnedBottomBarTabs()
+        }
+    }
+
+    fun setIncludePrereleaseUpdates(enabled: Boolean) {
+        scope.launch {
+            uiPreferencesRepository.setIncludePrereleaseUpdates(enabled)
         }
     }
 

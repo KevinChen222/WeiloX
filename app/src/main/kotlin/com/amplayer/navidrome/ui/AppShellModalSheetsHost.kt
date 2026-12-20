@@ -708,6 +708,8 @@ private fun SettingsModalHost(
         onTogglePinnedBottomBarTab = uiSettingsViewModel::togglePinnedBottomBarTab,
         onSetPinnedBottomBarTabs = uiSettingsViewModel::setPinnedBottomBarTabs,
         onResetPinnedBottomBarTabs = uiSettingsViewModel::resetPinnedBottomBarTabs,
+        includePrereleaseUpdates = uiPrefs.includePrereleaseUpdates,
+        onSetIncludePrereleaseUpdates = uiSettingsViewModel::setIncludePrereleaseUpdates,
     )
 }
 
