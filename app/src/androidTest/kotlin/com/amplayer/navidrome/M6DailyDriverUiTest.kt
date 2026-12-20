@@ -25,11 +25,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * M6 Daily-Driver & Debug Motion Lab end-to-end instrumentation test covering:
- * 1. Opening Debug Motion Lab directly from Onboarding via Debug Perf HUD (`LAB`) + switching slow-mo & scenes
- * 2. Offline mode toggle, Downloads & Stream Cache Management (`DownloadsScreen`)
- * 3. Status Bar / ColorOS lyrics toggle, ColorOS keep-alive guide & Backup section in Settings Center
- * 4. Album offline download trigger -> Play -> Now Playing Extras Toolbox (Sleep Timer, Speed/Pitch, 5-Band EQ)
+ * M6 Daily-Driver end-to-end instrumentation test covering:
+ * 1. Offline mode toggle, Downloads & Stream Cache Management (`DownloadsScreen`)
+ * 2. Status Bar / ColorOS lyrics toggle, ColorOS keep-alive guide & Backup section in Settings Center
+ * 3. Album offline download trigger -> Play -> Now Playing Extras Toolbox (Sleep Timer, Speed/Pitch, 5-Band EQ)
  */
 @RunWith(AndroidJUnit4::class)
 class M6DailyDriverUiTest {
@@ -54,21 +53,10 @@ class M6DailyDriverUiTest {
     }
 
     @Test
-    fun motionLabOfflineDownloadsExtrasToolboxAndSettingsCompatEndToEnd() {
+    fun offlineDownloadsExtrasToolboxAndSettingsCompatEndToEnd() {
         val baseUrl = mockServer.url("/").toString()
 
-        // 1. Open Debug Motion Lab without logging in -> test slow-mo & scenes -> close
-        composeRule.onNodeWithTag("debug_perf_hud").performClick()
-        composeRule.onNodeWithTag("debug_hud_lab_button").performClick()
-        composeRule.onNodeWithTag("motion_lab_screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("motion_lab_speed_25").performClick()
-        composeRule.onNodeWithTag("motion_lab_scene_2").performScrollTo().performClick()
-        composeRule.onNodeWithTag("motion_lab_parallax_scene").assertIsDisplayed()
-        composeRule.onNodeWithTag("motion_lab_scene_4").performScrollTo().performClick()
-        composeRule.onNodeWithTag("motion_lab_elastic_slider_scene").assertIsDisplayed()
-        composeRule.onNodeWithTag("motion_lab_close").performClick()
-
-        // 2. Login via Onboarding
+        // 1. Login via Onboarding
         composeRule.onNodeWithTag("onboarding_server_screen").assertIsDisplayed()
         composeRule.onNodeWithTag("server_name_input").performTextClearance()
         composeRule.onNodeWithTag("server_name_input").performTextInput("M6 Daily NAS")
@@ -86,7 +74,7 @@ class M6DailyDriverUiTest {
                 .isNotEmpty()
         }
 
-        // 3. Settings Center -> verify Offline, ColorOS, StatusBar Lyrics, Backup -> open Downloads screen
+        // 2. Settings Center -> verify Offline, ColorOS, StatusBar Lyrics, Backup -> open Downloads screen
         composeRule.onNodeWithTag("open_settings_avatar").performClick()
         composeRule.onNodeWithTag("settings_center_list").performScrollToKey("settings_system_compat")
         composeRule.onNodeWithTag("settings_statusbar_lyrics_switch").assertIsDisplayed()
@@ -120,7 +108,7 @@ class M6DailyDriverUiTest {
                 .isEmpty()
         }
 
-        // 4. Open Album Detail -> Trigger offline download -> Play -> Open Now Playing Extras Toolbox
+        // 3. Open Album Detail -> Trigger offline download -> Play -> Open Now Playing Extras Toolbox
         composeRule.onNodeWithTag("m0_home_list").performScrollToKey("section_newest")
         composeRule.waitUntil(timeoutMillis = 8_000L) {
             composeRule

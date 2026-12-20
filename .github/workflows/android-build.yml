@@ -1,89 +1,418 @@
-name: Build APK
+name: Build & Release APK
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
-      build_variant:
-        description: 'Build variant to assemble'
+      mode:
+        description: 'Release mode: promote_stable (fast, no rebuild), prerelease (build & publish Pre-release), stable (build & publish Stable)'
         required: true
-        default: 'release'
+        default: 'promote_stable'
         type: choice
         options:
-          - release
-          - debug
-          - both
-      run_unit_tests:
-        description: 'Run all-module JVM unit tests before building APKs'
-        required: true
-        default: true
-        type: boolean
-      run_lint_vital:
-        description: 'Run :app:lintVitalRelease when building release APKs (always enforced when publish_release=true)'
+          - promote_stable
+          - prerelease
+          - stable
+      promote_tag:
+        description: 'Existing release tag to promote when mode=promote_stable (leave blank to auto-select latest Pre-release)'
         required: false
-        default: false
-        type: boolean
-      publish_release:
-        description: 'Create/update GitHub Release with release-signed APKs only'
+        default: ''
+        type: string
+      run_unit_tests:
+        description: 'Run all-module JVM unit tests (verifyJvm) before building APKs'
         required: false
         default: true
         type: boolean
       release_notes:
-        description: 'Optional brief changelog summary for the GitHub Release (defaults to latest commit message)'
+        description: 'Optional release notes summary (overrides auto-generated changelog)'
         required: false
         default: ''
         type: string
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build Android APK (${{ inputs.build_variant }})
+  promote_stable:
+    name: Promote Release to Stable
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'promote_stable' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Resolve and promote target release to Stable
+        id: promote
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_PROMOTE_TAG: ${{ inputs.promote_tag }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+
+          RELEASES_JSON="$(gh release list \
+            --repo "${GITHUB_REPOSITORY}" \
+            --exclude-drafts \
+            --limit 200 \
+            --json tagName,isDraft,isPrerelease,isLatest,publishedAt,createdAt,name)"
+
+          TARGET_TAG="$(RELEASES_JSON="${RELEASES_JSON}" INPUT_PROMOTE_TAG="${INPUT_PROMOTE_TAG}" python3 - <<'PY'
+          import json, os, re, sys
+
+          releases = [r for r in json.loads(os.environ["RELEASES_JSON"]) if not r.get("isDraft")]
+          req = os.environ.get("INPUT_PROMOTE_TAG", "").strip()
+
+          def ver_key(tag: str):
+              m = re.match(r"^v?(\d+(?:\.\d+)*)", tag or "")
+              if not m:
+                  return (0, ())
+              return (1, tuple(int(p) for p in m.group(1).split(".")))
+
+          if req:
+              by_tag = {r["tagName"]: r for r in releases}
+              if req in by_tag:
+                  print(req)
+                  sys.exit(0)
+              if not req.startswith("v") and f"v{req}" in by_tag:
+                  print(f"v{req}")
+                  sys.exit(0)
+              sys.stderr.write(f"ERROR: Requested promote_tag '{req}' was not found among published GitHub Releases.\n")
+              sys.exit(1)
+
+          prereleases = [r for r in releases if r.get("isPrerelease")]
+          if not prereleases:
+              sys.stderr.write("ERROR: No published Pre-release found to promote. Specify promote_tag or push a build first.\n")
+              sys.exit(1)
+
+          prereleases.sort(
+              key=lambda r: (r.get("publishedAt") or r.get("createdAt") or "", ver_key(r.get("tagName", ""))),
+              reverse=True,
+          )
+          print(prereleases[0]["tagName"])
+          PY
+          )"
+
+          echo "Promoting release tag: ${TARGET_TAG}"
+
+          EXPECTED_ASSET_NAMES=(
+            "WeiloX-${TARGET_TAG}-arm64-v8a-release.apk"
+            "WeiloX-${TARGET_TAG}-x86_64-release.apk"
+            "SHA256SUMS.txt"
+          )
+          UPLOADED_ASSETS="$(gh release view "${TARGET_TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
+          for expected_name in "${EXPECTED_ASSET_NAMES[@]}"; do
+            if ! printf '%s\n' "${UPLOADED_ASSETS}" | grep -Fxq "${expected_name}"; then
+              echo "ERROR: Refusing to promote ${TARGET_TAG}: required release asset '${expected_name}' is missing." >&2
+              exit 1
+            fi
+          done
+
+          EXISTING_BODY="$(gh release view "${TARGET_TAG}" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body')"
+          NOTES_FILE="${RUNNER_TEMP}/promoted-notes.md"
+          TARGET_TAG="${TARGET_TAG}" EXISTING_BODY="${EXISTING_BODY}" INPUT_RELEASE_NOTES="${INPUT_RELEASE_NOTES}" NOTES_FILE="${NOTES_FILE}" python3 - <<'PY'
+          import os, re
+
+          tag = os.environ["TARGET_TAG"]
+          existing_body = os.environ.get("EXISTING_BODY", "")
+          custom_notes = os.environ.get("INPUT_RELEASE_NOTES", "").strip()
+          notes_file = os.environ["NOTES_FILE"]
+
+          checksum_match = re.search(r"(?m)^### SHA-256 Checksums\b[\s\S]*$", existing_body)
+          checksum_block = checksum_match.group(0).strip() if checksum_match else ""
+
+          if custom_notes:
+              parts = [
+                  f"## WeiloX {tag}",
+                  "",
+                  "### 更新内容",
+                  "",
+                  custom_notes,
+                  "",
+                  "Release APKs only (ABI-split `arm64-v8a` & `x86_64`, R8 Full Mode).",
+              ]
+              if checksum_block:
+                  parts.extend(["", checksum_block])
+              content = "\n".join(parts) + "\n"
+          else:
+              updated = re.sub(
+                  rf"(?m)^## WeiloX {re.escape(tag)}\s*\(Test\)\s*$",
+                  f"## WeiloX {tag}",
+                  existing_body,
+              ).strip()
+              if not updated:
+                  updated = f"## WeiloX {tag}\n\nRelease APKs only (ABI-split `arm64-v8a` & `x86_64`, R8 Full Mode)."
+              content = updated + "\n"
+
+          with open(notes_file, "w", encoding="utf-8") as f:
+              f.write(content)
+          PY
+
+          gh release edit "${TARGET_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --prerelease=false \
+            --latest \
+            --title "WeiloX ${TARGET_TAG}" \
+            --notes-file "${NOTES_FILE}"
+
+          echo "promoted_tag=${TARGET_TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Enforce 2-release retention (1 Stable + at most 1 Pre-release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTIVE_TAG: ${{ steps.promote.outputs.promoted_tag }}
+          ACTION_CHANNEL: stable
+        run: |
+          set -euo pipefail
+
+          RELEASES_JSON="$(gh release list \
+            --repo "${GITHUB_REPOSITORY}" \
+            --exclude-drafts \
+            --limit 200 \
+            --json tagName,isDraft,isPrerelease,isLatest,publishedAt,createdAt,name)"
+
+          PLAN_JSON="$(RELEASES_JSON="${RELEASES_JSON}" ACTIVE_TAG="${ACTIVE_TAG}" ACTION_CHANNEL="${ACTION_CHANNEL}" python3 - <<'PY'
+          import json, os, re
+
+          releases = [r for r in json.loads(os.environ["RELEASES_JSON"]) if not r.get("isDraft")]
+          active_tag = os.environ["ACTIVE_TAG"]
+          action_channel = os.environ["ACTION_CHANNEL"]
+
+          def parse_ver(tag: str):
+              m = re.match(r"^v?(\d+(?:\.\d+)*)$", (tag or "").strip())
+              if not m:
+                  return None
+              return tuple(int(p) for p in m.group(1).split("."))
+
+          def sort_key(r):
+              ver = parse_ver(r.get("tagName", ""))
+              return (
+                  r.get("publishedAt") or r.get("createdAt") or "",
+                  1 if ver is not None else 0,
+                  ver or (),
+              )
+
+          stables = sorted([r for r in releases if not r.get("isPrerelease")], key=sort_key, reverse=True)
+          prereleases = sorted([r for r in releases if r.get("isPrerelease")], key=sort_key, reverse=True)
+
+          kept_stable = None
+          if stables:
+              if action_channel == "stable":
+                  kept_stable = next((r for r in stables if r["tagName"] == active_tag), None)
+              if kept_stable is None:
+                  kept_stable = next((r for r in stables if r.get("isLatest")), None)
+              if kept_stable is None:
+                  kept_stable = stables[0]
+
+          kept_prerelease = None
+          if action_channel == "prerelease":
+              kept_prerelease = next((r for r in prereleases if r["tagName"] == active_tag), None)
+          elif kept_stable is not None:
+              stable_tag = kept_stable["tagName"]
+              stable_ver = parse_ver(stable_tag)
+              stable_time = kept_stable.get("publishedAt") or kept_stable.get("createdAt") or ""
+              newer_prereleases = []
+              for p in prereleases:
+                  p_tag = p["tagName"]
+                  if p_tag == stable_tag:
+                      continue
+                  p_ver = parse_ver(p_tag)
+                  p_time = p.get("publishedAt") or p.get("createdAt") or ""
+                  if p_ver is not None and stable_ver is not None and p_ver <= stable_ver:
+                      continue
+                  if p_time and stable_time and p_time <= stable_time:
+                      continue
+                  newer_prereleases.append(p)
+              if newer_prereleases:
+                  kept_prerelease = newer_prereleases[0]
+
+          kept_tags = {r["tagName"] for r in (kept_stable, kept_prerelease) if r is not None}
+          delete_tags = [r["tagName"] for r in releases if r["tagName"] not in kept_tags]
+          ensure_latest_tag = (
+              kept_stable["tagName"]
+              if kept_stable is not None and not kept_stable.get("isLatest")
+              else ""
+          )
+
+          print(json.dumps({
+              "kept_stable": kept_stable["tagName"] if kept_stable else "",
+              "kept_prerelease": kept_prerelease["tagName"] if kept_prerelease else "",
+              "ensure_latest_tag": ensure_latest_tag,
+              "delete_tags": delete_tags,
+          }))
+          PY
+          )"
+
+          KEPT_STABLE="$(printf '%s' "${PLAN_JSON}" | jq -r '.kept_stable')"
+          KEPT_PRERELEASE="$(printf '%s' "${PLAN_JSON}" | jq -r '.kept_prerelease')"
+          ENSURE_LATEST_TAG="$(printf '%s' "${PLAN_JSON}" | jq -r '.ensure_latest_tag')"
+
+          if [ -n "${ENSURE_LATEST_TAG}" ]; then
+            echo "Ensuring Stable release ${ENSURE_LATEST_TAG} is marked --latest"
+            gh release edit "${ENSURE_LATEST_TAG}" --repo "${GITHUB_REPOSITORY}" --latest
+          fi
+
+          DELETED_TAGS=()
+          while IFS= read -r del_tag; do
+            [ -n "${del_tag}" ] || continue
+            echo "Pruning historical GitHub Release object (preserving git tag): ${del_tag}"
+            gh release delete "${del_tag}" --repo "${GITHUB_REPOSITORY}" --yes
+            DELETED_TAGS+=("${del_tag}")
+          done < <(printf '%s' "${PLAN_JSON}" | jq -r '.delete_tags[]')
+
+          {
+            echo "## WeiloX Stable Promotion Summary"
+            echo ""
+            echo "- **Promoted Tag**: \`${ACTIVE_TAG}\` (zero rebuild; APKs & signature unchanged)"
+            echo "- **Retained Stable (Latest)**: \`${KEPT_STABLE:-none}\`"
+            echo "- **Retained Pre-release**: \`${KEPT_PRERELEASE:-none}\`"
+            if [ "${#DELETED_TAGS[@]}" -gt 0 ]; then
+              echo "- **Pruned Release Objects (git tags preserved)**: \`${DELETED_TAGS[*]}\`"
+            else
+              echo "- **Pruned Release Objects**: none"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  build_and_publish:
+    name: ${{ github.event_name == 'push' && 'Build & Publish Pre-release (push)' || (inputs.mode == 'stable' && 'Build & Publish Stable Release' || 'Build & Publish Pre-release') }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'prerelease' || inputs.mode == 'stable')) }}
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract app versionName and target channel
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | awk 'NR==1')"
+          if [ -z "${VERSION_NAME}" ]; then
+            echo "ERROR: Failed to parse versionName from app/build.gradle.kts" >&2
+            exit 1
+          fi
+          if [[ ! "${VERSION_NAME}" =~ ^[0-9A-Za-z._-]+$ ]]; then
+            echo "ERROR: Unexpected characters in versionName '${VERSION_NAME}'" >&2
+            exit 1
+          fi
+          TARGET_CHANNEL="prerelease"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_MODE}" = "stable" ]; then
+            TARGET_CHANNEL="stable"
+          fi
+          echo "version_name=${VERSION_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "tag=v${VERSION_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "target_channel=${TARGET_CHANNEL}" >> "${GITHUB_OUTPUT}"
+          echo "Detected WeiloX versionName=${VERSION_NAME}, tag=v${VERSION_NAME}, target_channel=${TARGET_CHANNEL}"
+
+      - name: Pre-flight tag and release safety check
+        id: preflight
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          TARGET_CHANNEL: ${{ steps.version.outputs.target_channel }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+
+          TAG_REFS="$(git ls-remote --tags origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}")"
+          EXISTING_TAG_SHA="$(printf '%s\n' "${TAG_REFS}" | awk '$2 ~ /\^\{\}$/ {print $1}')"
+          if [ -z "${EXISTING_TAG_SHA}" ]; then
+            EXISTING_TAG_SHA="$(printf '%s\n' "${TAG_REFS}" | awk 'NR==1 {print $1}')"
+          fi
+
+          RELEASES_JSON="$(gh release list \
+            --repo "${GITHUB_REPOSITORY}" \
+            --exclude-drafts \
+            --limit 200 \
+            --json tagName,isDraft,isPrerelease,isLatest)"
+
+          EXISTING_STATE="$(printf '%s' "${RELEASES_JSON}" | jq -r --arg tag "${TAG}" '
+            map(select(.tagName == $tag and (.isDraft | not)))[0]
+            | if . == null then "none"
+              elif .isPrerelease then "prerelease"
+              else "stable"
+              end
+          ')"
+
+          if [ "${EXISTING_STATE}" = "stable" ]; then
+            if [ "${EXISTING_TAG_SHA}" != "${GITHUB_SHA}" ]; then
+              echo "ERROR: ${TAG} already exists as a Stable release at ${EXISTING_TAG_SHA:-unknown}, which differs from current commit ${GITHUB_SHA}. Bump versionName/versionCode in app/build.gradle.kts before publishing." >&2
+              exit 1
+            fi
+            if [ "${TARGET_CHANNEL}" = "prerelease" ] && [ "${EVENT_NAME}" = "push" ]; then
+              echo "Tag ${TAG} is already published as a Stable release on this exact commit (${GITHUB_SHA}); skipping push Pre-release cleanly without downgrading."
+              {
+                echo "## WeiloX Build Skipped (Already Published as Stable)"
+                echo ""
+                echo "- **Tag**: \`${TAG}\`"
+                echo "- **Commit**: \`${GITHUB_SHA}\`"
+                echo "- **Reason**: \`${TAG}\` is already a published Stable release on this commit; skipped automatic Pre-release build to avoid downgrading Stable."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              echo "should_skip=true" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            if [ "${TARGET_CHANNEL}" = "prerelease" ]; then
+              echo "ERROR: ${TAG} is already published as a Stable release; refusing to downgrade to Pre-release. Bump versionName/versionCode first." >&2
+              exit 1
+            fi
+            echo "Same-commit Stable release update allowed for ${TAG} (${GITHUB_SHA})."
+          elif [ "${EXISTING_STATE}" = "prerelease" ]; then
+            echo "Existing Pre-release ${TAG} found (remote tag SHA: ${EXISTING_TAG_SHA:-none}); will update atomically for commit ${GITHUB_SHA}."
+          else
+            if [ -n "${EXISTING_TAG_SHA}" ] && [ "${EXISTING_TAG_SHA}" != "${GITHUB_SHA}" ]; then
+              echo "ERROR: Remote git tag ${TAG} already points to ${EXISTING_TAG_SHA}, which differs from current commit ${GITHUB_SHA}. Bump versionName/versionCode in app/build.gradle.kts instead of reusing a historical tag." >&2
+              exit 1
+            fi
+          fi
+
+          echo "should_skip=false" >> "${GITHUB_OUTPUT}"
 
       - name: Set up JDK 17 (Temurin)
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Accept Android SDK licenses
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
         run: |
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
             yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
 
       - name: Set up Gradle
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
         uses: gradle/actions/setup-gradle@v4
 
       - name: Grant execute permission for gradlew
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
         run: chmod +x ./gradlew
 
       - name: Run all-module JVM unit tests
-        if: ${{ inputs.run_unit_tests }}
+        if: ${{ steps.preflight.outputs.should_skip != 'true' && (github.event_name == 'push' || inputs.run_unit_tests) }}
         run: ./gradlew verifyJvm --no-daemon --stacktrace
 
-      - name: Build Debug APKs
-        if: ${{ inputs.build_variant == 'debug' || inputs.build_variant == 'both' }}
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
-
       - name: Build Release APKs
-        if: ${{ inputs.build_variant == 'release' || inputs.build_variant == 'both' }}
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
         run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
       - name: Run lintVitalRelease
-        if: ${{ (inputs.run_lint_vital || inputs.publish_release) && (inputs.build_variant == 'release' || inputs.build_variant == 'both') }}
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
         run: ./gradlew :app:lintVitalRelease --no-daemon --stacktrace
 
       - name: Re-sign and verify Release APKs with repository keystore
         id: sign_release
-        if: ${{ inputs.build_variant == 'release' || inputs.build_variant == 'both' }}
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
         env:
-          PUBLISH_RELEASE: ${{ inputs.publish_release }}
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
@@ -102,181 +431,134 @@ jobs:
               '/^((V[0-9]+(\.[0-9]+)?[[:space:]]+(Hybrid[[:space:]]+(Classical|PQC)[[:space:]]+)?)?Signer([[:space:]]+#[0-9]+)?:?([[:space:]]+\(minSdkVersion=[^)]*(\(dev release=true\)[^)]*)?\))?)[[:space:]]+certificate SHA-256 digest:[[:space:]]*[0-9A-Fa-f:]+[[:space:]]*$/s/.*certificate SHA-256 digest:[[:space:]]*([0-9A-Fa-f:]+)[[:space:]]*$/\1/p'
           }
 
-          if [ -n "${SIGNING_KEYSTORE_BASE64}" ] && \
-             [ -n "${SIGNING_KEYSTORE_PASSWORD}" ] && \
-             [ -n "${SIGNING_KEY_ALIAS}" ] && \
-             [ -n "${SIGNING_KEY_PASSWORD}" ]; then
-            KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
-            trap 'rm -f "${KEYSTORE_FILE}"' EXIT
-            umask 077
-            printf '%s' "${SIGNING_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
-
-            APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
-            if [ -z "${APKSIGNER}" ]; then
-              echo "ERROR: apksigner not found under ${ANDROID_HOME}/build-tools" >&2
-              exit 1
-            fi
-
-            KEYSTORE_SHA256_RAW="$(keytool -list -v \
-              -keystore "${KEYSTORE_FILE}" \
-              -alias "${SIGNING_KEY_ALIAS}" \
-              -storepass:env SIGNING_KEYSTORE_PASSWORD \
-              | sed -nE 's/^[[:space:]]*SHA256:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n 1)"
-            KEYSTORE_SHA256="$(normalize_sha256 "${KEYSTORE_SHA256_RAW}")"
-            if [[ ! "${KEYSTORE_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
-              echo "ERROR: Failed to extract a valid SHA-256 certificate digest from keystore alias '${SIGNING_KEY_ALIAS}'." >&2
-              exit 1
-            fi
-
-            if [ -n "${EXPECTED_RELEASE_CERT_SHA256}" ]; then
-              EXPECTED_NORM="$(normalize_sha256 "${EXPECTED_RELEASE_CERT_SHA256}")"
-              if [ "${KEYSTORE_SHA256}" != "${EXPECTED_NORM}" ]; then
-                echo "ERROR: Keystore certificate SHA-256 (${KEYSTORE_SHA256}) does not match EXPECTED_RELEASE_CERT_SHA256 (${EXPECTED_NORM})." >&2
-                exit 1
-              fi
-            fi
-
-            REQUIRED_RELEASE_APKS=(
-              "app/build/outputs/apk/release/app-arm64-v8a-release.apk"
-              "app/build/outputs/apk/release/app-x86_64-release.apk"
-            )
-            for req_apk in "${REQUIRED_RELEASE_APKS[@]}"; do
-              if [ ! -f "${req_apk}" ]; then
-                echo "ERROR: Expected release APK missing: ${req_apk}" >&2
-                exit 1
-              fi
-            done
-
-            shopt -s nullglob
-            RELEASE_APKS=(app/build/outputs/apk/release/*.apk)
-            if [ "${#RELEASE_APKS[@]}" -eq 0 ]; then
-              echo "ERROR: No release APKs found under app/build/outputs/apk/release/" >&2
-              exit 1
-            fi
-
-            for apk in "${RELEASE_APKS[@]}"; do
-              "${APKSIGNER}" sign \
-                --ks "${KEYSTORE_FILE}" \
-                --ks-key-alias "${SIGNING_KEY_ALIAS}" \
-                --ks-pass "env:SIGNING_KEYSTORE_PASSWORD" \
-                --key-pass "env:SIGNING_KEY_PASSWORD" \
-                --out "${apk}.signed" \
-                "${apk}"
-              mv -f "${apk}.signed" "${apk}"
-
-              VERIFY_OUT="$("${APKSIGNER}" verify --verbose --print-certs "${apk}")"
-              if printf '%s\n' "${VERIFY_OUT}" | grep -qi "CN=Android Debug"; then
-                echo "ERROR: ${apk} is still signed with Android Debug certificate!" >&2
-                exit 1
-              fi
-              APK_SHA256_LIST=()
-              while IFS= read -r raw_digest; do
-                [ -n "${raw_digest}" ] || continue
-                APK_SHA256_LIST+=("$(normalize_sha256 "${raw_digest}")")
-              done < <(extract_apk_signer_sha256s "${VERIFY_OUT}")
-              if [ "${#APK_SHA256_LIST[@]}" -eq 0 ]; then
-                echo "ERROR: Failed to extract any APK signer SHA-256 certificate digest for ${apk}." >&2
-                printf '%s\n' "${VERIFY_OUT}" >&2
-                exit 1
-              fi
-              for apk_sha256 in "${APK_SHA256_LIST[@]}"; do
-                if [[ ! "${apk_sha256}" =~ ^[0-9a-f]{64}$ ]] || [ "${apk_sha256}" != "${KEYSTORE_SHA256}" ]; then
-                  echo "ERROR: ${apk} SHA-256 cert digest (${apk_sha256}) does not match keystore (${KEYSTORE_SHA256})." >&2
-                  exit 1
-                fi
-              done
-              echo "Verified ${apk} signing cert SHA-256 (${#APK_SHA256_LIST[@]} signer(s)): ${KEYSTORE_SHA256}"
-            done
-
-            echo "signed_with_release_key=true" >> "${GITHUB_OUTPUT}"
-            echo "release_cert_sha256=${KEYSTORE_SHA256}" >> "${GITHUB_OUTPUT}"
-            echo "Release APKs signed and fingerprint-verified with configured repository keystore."
-          else
-            if [ "${PUBLISH_RELEASE}" = "true" ]; then
-              echo "ERROR: publish_release=true requires SIGNING_KEYSTORE_BASE64, SIGNING_KEYSTORE_PASSWORD, SIGNING_KEY_ALIAS, and SIGNING_KEY_PASSWORD secrets; refusing to publish debug-signed Release APKs." >&2
-              exit 1
-            fi
-            echo "signed_with_release_key=false" >> "${GITHUB_OUTPUT}"
-            echo "release_cert_sha256=" >> "${GITHUB_OUTPUT}"
-            echo "Signing secrets not configured (publish_release=false); keeping default assembleRelease debug-signed APKs for artifact download only."
-          fi
-
-      - name: Extract app versionName
-        id: version
-        run: |
-          set -euo pipefail
-          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
-          if [ -z "${VERSION_NAME}" ]; then
-            echo "ERROR: Failed to parse versionName from app/build.gradle.kts" >&2
+          if [ -z "${SIGNING_KEYSTORE_BASE64}" ] || \
+             [ -z "${SIGNING_KEYSTORE_PASSWORD}" ] || \
+             [ -z "${SIGNING_KEY_ALIAS}" ] || \
+             [ -z "${SIGNING_KEY_PASSWORD}" ]; then
+            echo "ERROR: Publishing requires SIGNING_KEYSTORE_BASE64, SIGNING_KEYSTORE_PASSWORD, SIGNING_KEY_ALIAS, and SIGNING_KEY_PASSWORD secrets; refusing to publish debug-signed Release APKs." >&2
             exit 1
           fi
-          echo "version_name=${VERSION_NAME}" >> "${GITHUB_OUTPUT}"
-          echo "Detected WeiloX versionName: ${VERSION_NAME}"
 
-      - name: Collect APKs and generate SHA-256 checksums
+          KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
+          trap 'rm -f "${KEYSTORE_FILE}"' EXIT
+          umask 077
+          printf '%s' "${SIGNING_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
+          if [ -z "${APKSIGNER}" ]; then
+            echo "ERROR: apksigner not found under ${ANDROID_HOME}/build-tools" >&2
+            exit 1
+          fi
+
+          KEYSTORE_SHA256_RAW="$(keytool -list -v \
+            -keystore "${KEYSTORE_FILE}" \
+            -alias "${SIGNING_KEY_ALIAS}" \
+            -storepass:env SIGNING_KEYSTORE_PASSWORD \
+            | sed -nE 's/^[[:space:]]*SHA256:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | awk 'NR==1')"
+          KEYSTORE_SHA256="$(normalize_sha256 "${KEYSTORE_SHA256_RAW}")"
+          if [[ ! "${KEYSTORE_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR: Failed to extract a valid SHA-256 certificate digest from keystore alias '${SIGNING_KEY_ALIAS}'." >&2
+            exit 1
+          fi
+
+          if [ -n "${EXPECTED_RELEASE_CERT_SHA256}" ]; then
+            EXPECTED_NORM="$(normalize_sha256 "${EXPECTED_RELEASE_CERT_SHA256}")"
+            if [ "${KEYSTORE_SHA256}" != "${EXPECTED_NORM}" ]; then
+              echo "ERROR: Keystore certificate SHA-256 (${KEYSTORE_SHA256}) does not match EXPECTED_RELEASE_CERT_SHA256 (${EXPECTED_NORM})." >&2
+              exit 1
+            fi
+          fi
+
+          REQUIRED_RELEASE_APKS=(
+            "app/build/outputs/apk/release/app-arm64-v8a-release.apk"
+            "app/build/outputs/apk/release/app-x86_64-release.apk"
+          )
+          for req_apk in "${REQUIRED_RELEASE_APKS[@]}"; do
+            if [ ! -f "${req_apk}" ]; then
+              echo "ERROR: Expected release APK missing: ${req_apk}" >&2
+              exit 1
+            fi
+          done
+
+          shopt -s nullglob
+          RELEASE_APKS=(app/build/outputs/apk/release/*.apk)
+          if [ "${#RELEASE_APKS[@]}" -eq 0 ]; then
+            echo "ERROR: No release APKs found under app/build/outputs/apk/release/" >&2
+            exit 1
+          fi
+
+          for apk in "${RELEASE_APKS[@]}"; do
+            "${APKSIGNER}" sign \
+              --ks "${KEYSTORE_FILE}" \
+              --ks-key-alias "${SIGNING_KEY_ALIAS}" \
+              --ks-pass "env:SIGNING_KEYSTORE_PASSWORD" \
+              --key-pass "env:SIGNING_KEY_PASSWORD" \
+              --out "${apk}.signed" \
+              "${apk}"
+            mv -f "${apk}.signed" "${apk}"
+
+            VERIFY_OUT="$("${APKSIGNER}" verify --verbose --print-certs "${apk}")"
+            if printf '%s\n' "${VERIFY_OUT}" | grep -qi "CN=Android Debug"; then
+              echo "ERROR: ${apk} is still signed with Android Debug certificate!" >&2
+              exit 1
+            fi
+            APK_SHA256_LIST=()
+            while IFS= read -r raw_digest; do
+              [ -n "${raw_digest}" ] || continue
+              APK_SHA256_LIST+=("$(normalize_sha256 "${raw_digest}")")
+            done < <(extract_apk_signer_sha256s "${VERIFY_OUT}")
+            if [ "${#APK_SHA256_LIST[@]}" -eq 0 ]; then
+              echo "ERROR: Failed to extract any APK signer SHA-256 certificate digest for ${apk}." >&2
+              printf '%s\n' "${VERIFY_OUT}" >&2
+              exit 1
+            fi
+            for apk_sha256 in "${APK_SHA256_LIST[@]}"; do
+              if [[ ! "${apk_sha256}" =~ ^[0-9a-f]{64}$ ]] || [ "${apk_sha256}" != "${KEYSTORE_SHA256}" ]; then
+                echo "ERROR: ${apk} SHA-256 cert digest (${apk_sha256}) does not match keystore (${KEYSTORE_SHA256})." >&2
+                exit 1
+              fi
+            done
+            echo "Verified ${apk} signing cert SHA-256 (${#APK_SHA256_LIST[@]} signer(s)): ${KEYSTORE_SHA256}"
+          done
+
+          echo "signed_with_release_key=true" >> "${GITHUB_OUTPUT}"
+          echo "release_cert_sha256=${KEYSTORE_SHA256}" >> "${GITHUB_OUTPUT}"
+          echo "Release APKs signed and fingerprint-verified with configured repository keystore."
+
+      - name: Collect Release APKs and generate SHA-256 checksums
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
         env:
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
-          SIGNED_WITH_RELEASE_KEY: ${{ steps.sign_release.outputs.signed_with_release_key }}
-          RELEASE_CERT_SHA256: ${{ steps.sign_release.outputs.release_cert_sha256 }}
         run: |
           set -euo pipefail
-          mkdir -p dist/apk dist/release
+          mkdir -p dist/release
           shopt -s nullglob
-          if [ "${{ inputs.build_variant }}" = "debug" ] || [ "${{ inputs.build_variant }}" = "both" ]; then
-            for apk in app/build/outputs/apk/debug/*.apk; do
-              base="$(basename "${apk}")"
-              cp "${apk}" "dist/apk/WeiloX-v${VERSION_NAME}-${base#app-}"
-            done
-          fi
-          if [ "${{ inputs.build_variant }}" = "release" ] || [ "${{ inputs.build_variant }}" = "both" ]; then
-            for apk in app/build/outputs/apk/release/*.apk; do
-              base="$(basename "${apk}")"
-              versioned="WeiloX-v${VERSION_NAME}-${base#app-}"
-              cp "${apk}" "dist/apk/${versioned}"
-              cp "${apk}" "dist/release/${versioned}"
-            done
-            (cd dist/release && sha256sum *-release.apk > SHA256SUMS.txt)
-          fi
+          for apk in app/build/outputs/apk/release/*.apk; do
+            base="$(basename "${apk}")"
+            cp "${apk}" "dist/release/WeiloX-v${VERSION_NAME}-${base#app-}"
+          done
+          (cd dist/release && sha256sum *-release.apk > SHA256SUMS.txt)
+          ls -lh dist/release
 
-          (cd dist/apk && sha256sum *.apk > SHA256SUMS.txt)
-          ls -lh dist/apk
-
-          {
-            echo "## WeiloX Manual Build Summary"
-            echo ""
-            echo "- **Version**: \`v${VERSION_NAME}\`"
-            echo "- **Variant**: \`${{ inputs.build_variant }}\`"
-            echo "- **Unit Tests**: \`${{ inputs.run_unit_tests }}\`"
-            echo "- **lintVitalRelease**: \`${{ inputs.run_lint_vital || inputs.publish_release }}\`"
-            if [ "${{ inputs.build_variant }}" = "release" ] || [ "${{ inputs.build_variant }}" = "both" ]; then
-              if [ "${SIGNED_WITH_RELEASE_KEY}" = "true" ]; then
-                echo "- **Release Signing**: Custom repository keystore (\`apksigner\` verified, SHA-256 \`${RELEASE_CERT_SHA256}\`)"
-              else
-                echo "- **Release Signing**: Fallback debug key (artifact-only; blocked from GitHub Release publish)"
-              fi
-            fi
-            echo ""
-            echo "### Artifacts (SHA-256)"
-            echo '```text'
-            cat dist/apk/SHA256SUMS.txt
-            echo '```'
-          } >> "${GITHUB_STEP_SUMMARY}"
-
-      - name: Upload APK artifacts
+      - name: Upload Release APK workflow artifacts
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          name: weilox-v${{ steps.version.outputs.version_name }}-apks-${{ inputs.build_variant }}
+          name: weilox-v${{ steps.version.outputs.version_name }}-apks-${{ steps.version.outputs.target_channel }}
           path: |
-            dist/apk/*.apk
-            dist/apk/SHA256SUMS.txt
+            dist/release/*.apk
+            dist/release/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish GitHub Release (release APKs only)
-        if: ${{ inputs.publish_release && (inputs.build_variant == 'release' || inputs.build_variant == 'both') }}
+      - name: Publish GitHub Release (${{ steps.version.outputs.target_channel }})
+        id: publish
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          TAG: ${{ steps.version.outputs.tag }}
+          TARGET_CHANNEL: ${{ steps.version.outputs.target_channel }}
+          EVENT_NAME: ${{ github.event_name }}
           INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
           SIGNED_WITH_RELEASE_KEY: ${{ steps.sign_release.outputs.signed_with_release_key }}
           RELEASE_CERT_SHA256: ${{ steps.sign_release.outputs.release_cert_sha256 }}
@@ -287,9 +569,6 @@ jobs:
             printf '%s' "$1" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]'
           }
           extract_apk_signer_sha256s() {
-            # Supports both legacy (`Signer #1`, `Signer (minSdkVersion=...)`) and
-            # newer build-tools (`V1/V2/V3.0/V3.1/V3.2 ... Signer: (...)`) formats,
-            # while strictly excluding `Source Stamp Signer` and `public key SHA-256 digest`.
             printf '%s\n' "$1" | sed -nE \
               '/^((V[0-9]+(\.[0-9]+)?[[:space:]]+(Hybrid[[:space:]]+(Classical|PQC)[[:space:]]+)?)?Signer([[:space:]]+#[0-9]+)?:?([[:space:]]+\(minSdkVersion=[^)]*(\(dev release=true\)[^)]*)?\))?)[[:space:]]+certificate SHA-256 digest:[[:space:]]*[0-9A-Fa-f:]+[[:space:]]*$/s/.*certificate SHA-256 digest:[[:space:]]*([0-9A-Fa-f:]+)[[:space:]]*$/\1/p'
           }
@@ -305,11 +584,14 @@ jobs:
             exit 1
           fi
 
-          TAG="v${VERSION_NAME}"
           EXPECTED_APKS=(
             "dist/release/WeiloX-${TAG}-arm64-v8a-release.apk"
             "dist/release/WeiloX-${TAG}-x86_64-release.apk"
           )
+          EXPECTED_NORM=""
+          if [ -n "${EXPECTED_RELEASE_CERT_SHA256}" ]; then
+            EXPECTED_NORM="$(normalize_sha256 "${EXPECTED_RELEASE_CERT_SHA256}")"
+          fi
           for apk in "${EXPECTED_APKS[@]}"; do
             if [ ! -f "${apk}" ]; then
               echo "ERROR: Expected staged release APK missing: ${apk}" >&2
@@ -330,10 +612,6 @@ jobs:
               printf '%s\n' "${VERIFY_OUT}" >&2
               exit 1
             fi
-            EXPECTED_NORM=""
-            if [ -n "${EXPECTED_RELEASE_CERT_SHA256}" ]; then
-              EXPECTED_NORM="$(normalize_sha256 "${EXPECTED_RELEASE_CERT_SHA256}")"
-            fi
             for apk_sha256 in "${APK_SHA256_LIST[@]}"; do
               if [[ ! "${apk_sha256}" =~ ^[0-9a-f]{64}$ ]] || [ "${apk_sha256}" != "${RELEASE_CERT_SHA256}" ]; then
                 echo "ERROR: Staged APK ${apk} cert SHA-256 (${apk_sha256}) != verified release cert (${RELEASE_CERT_SHA256})." >&2
@@ -346,24 +624,85 @@ jobs:
             done
           done
 
-          # Refuse to force-move an existing version tag to a different commit.
+          # Re-verify remote tag & release state right before publishing to avoid race conditions.
           TAG_REFS="$(git ls-remote --tags origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}")"
           EXISTING_TAG_SHA="$(printf '%s\n' "${TAG_REFS}" | awk '$2 ~ /\^\{\}$/ {print $1}')"
           if [ -z "${EXISTING_TAG_SHA}" ]; then
             EXISTING_TAG_SHA="$(printf '%s\n' "${TAG_REFS}" | awk 'NR==1 {print $1}')"
           fi
-          if [ -n "${EXISTING_TAG_SHA}" ] && [ "${EXISTING_TAG_SHA}" != "${GITHUB_SHA}" ]; then
-            echo "ERROR: Remote tag ${TAG} already points to ${EXISTING_TAG_SHA}, which differs from current commit ${GITHUB_SHA}. Bump versionName/versionCode instead of force-moving an existing release tag." >&2
-            exit 1
+
+          PUBLISHED_RELEASES_JSON="$(gh release list \
+            --repo "${GITHUB_REPOSITORY}" \
+            --exclude-drafts \
+            --limit 200 \
+            --json tagName,isDraft,isPrerelease,isLatest,publishedAt,createdAt)"
+
+          EXISTING_STATE="$(printf '%s' "${PUBLISHED_RELEASES_JSON}" | jq -r --arg tag "${TAG}" '
+            map(select(.tagName == $tag and (.isDraft | not)))[0]
+            | if . == null then "none"
+              elif .isPrerelease then "prerelease"
+              else "stable"
+              end
+          ')"
+
+          if [ "${EXISTING_STATE}" = "stable" ]; then
+            if [ "${EXISTING_TAG_SHA}" != "${GITHUB_SHA}" ]; then
+              echo "ERROR: ${TAG} already exists as a Stable release at ${EXISTING_TAG_SHA:-unknown}, which differs from current commit ${GITHUB_SHA}. Bump versionName/versionCode in app/build.gradle.kts before publishing." >&2
+              exit 1
+            fi
+            if [ "${TARGET_CHANNEL}" = "prerelease" ] && [ "${EVENT_NAME}" = "push" ]; then
+              echo "Tag ${TAG} became a Stable release on this commit during build; skipping publish without downgrading."
+              echo "skipped_publish=true" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            if [ "${TARGET_CHANNEL}" = "prerelease" ]; then
+              echo "ERROR: ${TAG} is already published as a Stable release; refusing to downgrade to Pre-release." >&2
+              exit 1
+            fi
+          elif [ "${EXISTING_STATE}" = "none" ]; then
+            if [ -n "${EXISTING_TAG_SHA}" ] && [ "${EXISTING_TAG_SHA}" != "${GITHUB_SHA}" ]; then
+              echo "ERROR: Remote git tag ${TAG} already points to ${EXISTING_TAG_SHA}, differing from ${GITHUB_SHA}. Bump versionName/versionCode instead of reusing an existing tag." >&2
+              exit 1
+            fi
+          fi
+
+          # Generate changelog notes: custom input > commits since current Latest Stable tag > latest commit message.
+          SUMMARY="${INPUT_RELEASE_NOTES}"
+          if [ -z "${SUMMARY}" ]; then
+            LATEST_STABLE_TAG="$(printf '%s' "${PUBLISHED_RELEASES_JSON}" | jq -r '
+              map(select((.isDraft | not) and (.isPrerelease | not)))
+              | (map(select(.isLatest == true))[0].tagName)
+                // (sort_by(.publishedAt // .createdAt) | reverse | .[0].tagName)
+                // ""
+            ')"
+            if [ -n "${LATEST_STABLE_TAG}" ] && [ "${LATEST_STABLE_TAG}" != "${TAG}" ]; then
+              if ! git rev-parse --verify --quiet "refs/tags/${LATEST_STABLE_TAG}^{commit}" >/dev/null 2>&1; then
+                git fetch --tags origin --quiet || true
+              fi
+              if git rev-parse --verify --quiet "refs/tags/${LATEST_STABLE_TAG}^{commit}" >/dev/null 2>&1; then
+                CHANGELOG_LINES="$(git log -n 50 --no-merges --pretty='- %s (`%h`)' "${LATEST_STABLE_TAG}..${GITHUB_SHA}")"
+                if [ -z "${CHANGELOG_LINES}" ]; then
+                  CHANGELOG_LINES="$(git log -n 50 --pretty='- %s (`%h`)' "${LATEST_STABLE_TAG}..${GITHUB_SHA}")"
+                fi
+                if [ -n "${CHANGELOG_LINES}" ]; then
+                  SUMMARY="$(printf 'Changes since `%s`:\n\n%s' "${LATEST_STABLE_TAG}" "${CHANGELOG_LINES}")"
+                fi
+              fi
+            fi
+            if [ -z "${SUMMARY}" ]; then
+              SUMMARY="$(git log -1 --pretty=%B "${GITHUB_SHA}" | sed '/^[[:space:]]*$/d')"
+            fi
+          fi
+
+          if [ "${TARGET_CHANNEL}" = "prerelease" ]; then
+            RELEASE_TITLE="WeiloX ${TAG} (Test)"
+          else
+            RELEASE_TITLE="WeiloX ${TAG}"
           fi
 
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
-          SUMMARY="${INPUT_RELEASE_NOTES}"
-          if [ -z "${SUMMARY}" ]; then
-            SUMMARY="$(git log -1 --pretty=%B "${GITHUB_SHA}" | sed '/^[[:space:]]*$/d')"
-          fi
           {
-            echo "## WeiloX ${TAG}"
+            echo "## ${RELEASE_TITLE}"
             echo ""
             if [ -n "${SUMMARY}" ]; then
               echo "### 更新内容"
@@ -396,13 +735,37 @@ jobs:
             done
           }
 
-          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            # Same-commit update (or resuming a prior draft): upload replacement assets BEFORE
-            # pruning obsolete assets so a mid-upload failure never leaves an empty release.
+          if [ "${EXISTING_STATE}" != "none" ]; then
+            # Atomic upload-before-prune update of an existing Pre-release (or same-commit Stable release).
             PRE_UPLOAD_ASSETS="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
             gh release upload "${TAG}" "${UPLOAD_FILES[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
             verify_uploaded_assets
-            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "WeiloX ${TAG}" --notes-file "${NOTES_FILE}" --draft=false
+
+            if [ "${EXISTING_STATE}" = "prerelease" ] && [ -n "${EXISTING_TAG_SHA}" ] && [ "${EXISTING_TAG_SHA}" != "${GITHUB_SHA}" ]; then
+              echo "Moving Pre-release tag ${TAG} from ${EXISTING_TAG_SHA} to ${GITHUB_SHA}"
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" \
+                -f sha="${GITHUB_SHA}" \
+                -F force=true >/dev/null
+            fi
+
+            if [ "${TARGET_CHANNEL}" = "prerelease" ]; then
+              gh release edit "${TAG}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --target "${GITHUB_SHA}" \
+                --title "${RELEASE_TITLE}" \
+                --notes-file "${NOTES_FILE}" \
+                --draft=false \
+                --prerelease=true
+            else
+              gh release edit "${TAG}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --target "${GITHUB_SHA}" \
+                --title "${RELEASE_TITLE}" \
+                --notes-file "${NOTES_FILE}" \
+                --draft=false \
+                --prerelease=false \
+                --latest
+            fi
 
             while IFS= read -r existing; do
               [ -n "${existing}" ] || continue
@@ -418,14 +781,168 @@ jobs:
               fi
             done <<< "${PRE_UPLOAD_ASSETS}"
           else
-            # Stage a new release as a draft, upload and verify all assets, then publish atomically.
-            gh release create "${TAG}" \
-              "${UPLOAD_FILES[@]}" \
-              --draft \
-              --repo "${GITHUB_REPOSITORY}" \
-              --title "WeiloX ${TAG}" \
-              --notes-file "${NOTES_FILE}" \
+            # Clean up any orphaned draft releases for the same tag before staging a fresh draft.
+            STALE_DRAFT_IDS="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              | jq -r --arg tag "${TAG}" '.[] | select(.draft == true and .tag_name == $tag) | .id')"
+            while IFS= read -r draft_id; do
+              [ -n "${draft_id}" ] || continue
+              echo "Cleaning up stale draft release id=${draft_id} for ${TAG}"
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${draft_id}"
+            done <<< "${STALE_DRAFT_IDS}"
+
+            # Stage as draft, upload & verify assets, then publish atomically.
+            CREATE_FLAGS=(
+              --draft
+              --repo "${GITHUB_REPOSITORY}"
+              --title "${RELEASE_TITLE}"
+              --notes-file "${NOTES_FILE}"
               --target "${GITHUB_SHA}"
+            )
+            if [ "${TARGET_CHANNEL}" = "prerelease" ]; then
+              CREATE_FLAGS+=(--prerelease)
+            fi
+
+            gh release create "${TAG}" "${UPLOAD_FILES[@]}" "${CREATE_FLAGS[@]}"
             verify_uploaded_assets
-            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
+
+            if [ "${TARGET_CHANNEL}" = "prerelease" ]; then
+              gh release edit "${TAG}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --draft=false \
+                --prerelease=true
+            else
+              gh release edit "${TAG}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --draft=false \
+                --prerelease=false \
+                --latest
+            fi
           fi
+
+          echo "skipped_publish=false" >> "${GITHUB_OUTPUT}"
+
+      - name: Enforce 2-release retention (1 Stable + at most 1 Pre-release)
+        if: ${{ steps.preflight.outputs.should_skip != 'true' && steps.publish.outputs.skipped_publish != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTIVE_TAG: ${{ steps.version.outputs.tag }}
+          ACTION_CHANNEL: ${{ steps.version.outputs.target_channel }}
+          RELEASE_CERT_SHA256: ${{ steps.sign_release.outputs.release_cert_sha256 }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+
+          RELEASES_JSON="$(gh release list \
+            --repo "${GITHUB_REPOSITORY}" \
+            --exclude-drafts \
+            --limit 200 \
+            --json tagName,isDraft,isPrerelease,isLatest,publishedAt,createdAt,name)"
+
+          PLAN_JSON="$(RELEASES_JSON="${RELEASES_JSON}" ACTIVE_TAG="${ACTIVE_TAG}" ACTION_CHANNEL="${ACTION_CHANNEL}" python3 - <<'PY'
+          import json, os, re
+
+          releases = [r for r in json.loads(os.environ["RELEASES_JSON"]) if not r.get("isDraft")]
+          active_tag = os.environ["ACTIVE_TAG"]
+          action_channel = os.environ["ACTION_CHANNEL"]
+
+          def parse_ver(tag: str):
+              m = re.match(r"^v?(\d+(?:\.\d+)*)$", (tag or "").strip())
+              if not m:
+                  return None
+              return tuple(int(p) for p in m.group(1).split("."))
+
+          def sort_key(r):
+              ver = parse_ver(r.get("tagName", ""))
+              return (
+                  r.get("publishedAt") or r.get("createdAt") or "",
+                  1 if ver is not None else 0,
+                  ver or (),
+              )
+
+          stables = sorted([r for r in releases if not r.get("isPrerelease")], key=sort_key, reverse=True)
+          prereleases = sorted([r for r in releases if r.get("isPrerelease")], key=sort_key, reverse=True)
+
+          kept_stable = None
+          if stables:
+              if action_channel == "stable":
+                  kept_stable = next((r for r in stables if r["tagName"] == active_tag), None)
+              if kept_stable is None:
+                  kept_stable = next((r for r in stables if r.get("isLatest")), None)
+              if kept_stable is None:
+                  kept_stable = stables[0]
+
+          kept_prerelease = None
+          if action_channel == "prerelease":
+              kept_prerelease = next((r for r in prereleases if r["tagName"] == active_tag), None)
+          elif kept_stable is not None:
+              stable_tag = kept_stable["tagName"]
+              stable_ver = parse_ver(stable_tag)
+              stable_time = kept_stable.get("publishedAt") or kept_stable.get("createdAt") or ""
+              newer_prereleases = []
+              for p in prereleases:
+                  p_tag = p["tagName"]
+                  if p_tag == stable_tag:
+                      continue
+                  p_ver = parse_ver(p_tag)
+                  p_time = p.get("publishedAt") or p.get("createdAt") or ""
+                  if p_ver is not None and stable_ver is not None and p_ver <= stable_ver:
+                      continue
+                  if p_time and stable_time and p_time <= stable_time:
+                      continue
+                  newer_prereleases.append(p)
+              if newer_prereleases:
+                  kept_prerelease = newer_prereleases[0]
+
+          kept_tags = {r["tagName"] for r in (kept_stable, kept_prerelease) if r is not None}
+          delete_tags = [r["tagName"] for r in releases if r["tagName"] not in kept_tags]
+          ensure_latest_tag = (
+              kept_stable["tagName"]
+              if kept_stable is not None and not kept_stable.get("isLatest")
+              else ""
+          )
+
+          print(json.dumps({
+              "kept_stable": kept_stable["tagName"] if kept_stable else "",
+              "kept_prerelease": kept_prerelease["tagName"] if kept_prerelease else "",
+              "ensure_latest_tag": ensure_latest_tag,
+              "delete_tags": delete_tags,
+          }))
+          PY
+          )"
+
+          KEPT_STABLE="$(printf '%s' "${PLAN_JSON}" | jq -r '.kept_stable')"
+          KEPT_PRERELEASE="$(printf '%s' "${PLAN_JSON}" | jq -r '.kept_prerelease')"
+          ENSURE_LATEST_TAG="$(printf '%s' "${PLAN_JSON}" | jq -r '.ensure_latest_tag')"
+
+          if [ -n "${ENSURE_LATEST_TAG}" ]; then
+            echo "Ensuring Stable release ${ENSURE_LATEST_TAG} is marked --latest"
+            gh release edit "${ENSURE_LATEST_TAG}" --repo "${GITHUB_REPOSITORY}" --latest
+          fi
+
+          DELETED_TAGS=()
+          while IFS= read -r del_tag; do
+            [ -n "${del_tag}" ] || continue
+            echo "Pruning historical GitHub Release object (preserving git tag): ${del_tag}"
+            gh release delete "${del_tag}" --repo "${GITHUB_REPOSITORY}" --yes
+            DELETED_TAGS+=("${del_tag}")
+          done < <(printf '%s' "${PLAN_JSON}" | jq -r '.delete_tags[]')
+
+          {
+            echo "## WeiloX Release Pipeline Summary"
+            echo ""
+            echo "- **Trigger**: \`${EVENT_NAME}\`"
+            echo "- **Published Tag**: \`${ACTIVE_TAG}\` (\`${ACTION_CHANNEL}\`)"
+            echo "- **Release Signing**: Custom repository keystore (\`apksigner\` verified, SHA-256 \`${RELEASE_CERT_SHA256}\`)"
+            echo "- **Retained Stable (Latest)**: \`${KEPT_STABLE:-none}\`"
+            echo "- **Retained Pre-release**: \`${KEPT_PRERELEASE:-none}\`"
+            if [ "${#DELETED_TAGS[@]}" -gt 0 ]; then
+              echo "- **Pruned Release Objects (git tags preserved)**: \`${DELETED_TAGS[*]}\`"
+            else
+              echo "- **Pruned Release Objects**: none"
+            fi
+            echo ""
+            echo "### Artifacts (SHA-256)"
+            echo '```text'
+            cat dist/release/SHA256SUMS.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"

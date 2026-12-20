@@ -58,7 +58,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.metrics.performance.JankStats
-import com.amplayer.navidrome.debug.motionlab.MotionLabOverlay
 import com.kyant.capsule.ContinuousCapsule
 import com.kyant.capsule.ContinuousRoundedRectangle
 import java.util.Locale
@@ -163,7 +162,6 @@ fun DebugPerfHudOverlay(modifier: Modifier = Modifier) {
     var snapshot by remember { mutableStateOf(PerfHudSnapshot()) }
     var expanded by remember { mutableStateOf(false) }
     var showLogViewer by remember { mutableStateOf(false) }
-    var showMotionLab by remember { mutableStateOf(false) }
 
     DisposableEffect(window, lifecycleOwner) {
         val jankStats = window?.let { activeWindow ->
@@ -347,10 +345,6 @@ fun DebugPerfHudOverlay(modifier: Modifier = Modifier) {
                     maxScrollBodyHeight = maxScrollBodyHeight,
                     onCollapse = { expanded = false },
                     onDragHeader = onDragBy,
-                    onOpenMotionLab = {
-                        expanded = false
-                        showMotionLab = true
-                    },
                     onOpenLogs = { showLogViewer = true },
                     onReset = {
                         accumulator.resetAll()
@@ -370,11 +364,6 @@ fun DebugPerfHudOverlay(modifier: Modifier = Modifier) {
     if (showLogViewer) {
         DebugLogViewerDialog(onDismiss = { showLogViewer = false })
     }
-
-    MotionLabOverlay(
-        visible = showMotionLab,
-        onDismiss = { showMotionLab = false },
-    )
 }
 
 @Composable
@@ -413,7 +402,6 @@ private fun ExpandedHudContent(
     maxScrollBodyHeight: Dp,
     onCollapse: () -> Unit,
     onDragHeader: (Float, Float) -> Unit,
-    onOpenMotionLab: () -> Unit,
     onOpenLogs: () -> Unit,
     onReset: () -> Unit,
 ) {
@@ -444,17 +432,6 @@ private fun ExpandedHudContent(
                 style = HudMonoStyle.copy(fontWeight = FontWeight.SemiBold),
                 color = Color(0xFFFB5C74),
                 modifier = Modifier.weight(1f),
-            )
-            HudText(
-                text = "LAB",
-                style = HudMonoStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                color = Color.White,
-                modifier = Modifier
-                    .testTag("debug_hud_lab_button")
-                    .clip(ContinuousCapsule)
-                    .background(Color(0x99FA233B), ContinuousCapsule)
-                    .clickable(onClick = onOpenMotionLab)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
             )
             HudText(
                 text = if (hasCrash) "CRASH" else "LOGS",
