@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -49,6 +50,7 @@ import com.amplayer.navidrome.ui.libraryGenreAlbumsGridItems
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BindBrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.BrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomParentRoute
@@ -73,6 +75,8 @@ internal fun LibraryGenreAlbumsScreen(
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     scrollStates: LibrarySubPageScrollStates = rememberLibrarySubPageScrollStates(),
+    gridStateOverride: LazyGridState? = null,
+    scrollAnchorOverride: BrowseScrollAnchor? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
@@ -80,8 +84,8 @@ internal fun LibraryGenreAlbumsScreen(
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
-    val gridState = scrollStates.gridStateForGenre(selectedGenreName)
-    val scrollAnchor = scrollStates.genreAlbumsScrollAnchor
+    val gridState = gridStateOverride ?: scrollStates.gridStateForGenre(selectedGenreName)
+    val scrollAnchor = scrollAnchorOverride ?: scrollStates.genreAlbumsScrollAnchor
     val pageTitle = selectedGenreName ?: stringResource(R.string.bm_library_genre_albums_fallback)
 
     BindDockScrollMinimization(

@@ -80,6 +80,7 @@ internal fun BoxScope.SettingsSubPageFloatingHeader(
     scrimAlphaProvider: () -> Float = { 1f },
     canSampleBackdrop: () -> Boolean = { true },
     titleAlphaProvider: (() -> Float)? = null,
+    inlineTitleModifier: Modifier = Modifier,
     trailingAction: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
@@ -134,6 +135,7 @@ internal fun BoxScope.SettingsSubPageFloatingHeader(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .padding(horizontal = SettingsSubPageMetrics.InlineTitleHorizontalClearance)
+                            .then(inlineTitleModifier)
                             .then(
                                 if (titleAlphaProvider != null) {
                                     Modifier.graphicsLayer { alpha = titleAlphaProvider().coerceIn(0f, 1f) }

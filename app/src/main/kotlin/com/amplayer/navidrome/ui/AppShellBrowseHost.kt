@@ -460,6 +460,10 @@ private fun SignedInBrowseHost(
             activeEntryIds = activeBackStackIds,
             protectedEntryId = previousEntryIdRef.value,
         )
+        librarySubScrollStates.retainEntries(
+            activeEntryIds = activeBackStackIds,
+            protectedEntryId = previousEntryIdRef.value,
+        )
         libraryTitleZoomRegistry?.pruneRetainedOutsideRoutes(activeBackStackRoutes)
         previousEntryIdRef.value = currentEntryId
     }
@@ -939,6 +943,7 @@ private fun SignedInBrowseHost(
                             is BrowseRoute.LibrarySub -> {
                                 LibrarySubRouteHost(
                                     subPage = route.page,
+                                    entryId = entry.id,
                                     activeServer = signedInServer,
                                     pagedAlbums = pagedAlbums,
                                     scrollStates = librarySubScrollStates,

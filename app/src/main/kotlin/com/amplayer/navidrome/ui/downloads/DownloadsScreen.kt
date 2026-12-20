@@ -632,8 +632,9 @@ fun DownloadsScreen(
             }
 
             val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
+            val downloadsHeaderTitle = stringResource(R.string.downloads_title)
             SettingsSubPageFloatingHeader(
-                title = stringResource(R.string.downloads_title),
+                title = downloadsHeaderTitle,
                 onBack = onBack,
                 backTestTag = "downloads_back",
                 topBarBackdrop = topBarBackdrop,
@@ -646,6 +647,17 @@ fun DownloadsScreen(
                     { 1f }
                 },
                 canSampleBackdrop = { topBarBackdropEnabled && !isNavTransitioning },
+                inlineTitleModifier = if (!isEmbeddedTab) {
+                    Modifier.libraryTitleZoomTargetTitle(
+                        label = downloadsHeaderTitle,
+                        textStyle = AmTheme.typography.navInlineTitle,
+                        textColor = colors.labelPrimary,
+                        isInline = true,
+                        explicitKey = LibraryTitleZoomKey.Downloads,
+                    )
+                } else {
+                    Modifier
+                },
                 titleAlphaProvider = {
                     if (!isEmbeddedTab && titleZoomRegistry?.shouldHideTargetTitle(LibraryTitleZoomKey.Downloads, isInline = true) == true) {
                         0f

@@ -61,6 +61,7 @@ internal fun LibrarySubRouteHost(
     navState: AppShellNavigationState,
     navigator: BrowseNavigator,
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
+    entryId: Long? = null,
     onBackOverride: (() -> Unit)? = null,
 ) {
     val handleBack = onBackOverride ?: navigator::popRoute
@@ -161,7 +162,7 @@ internal fun LibrarySubRouteHost(
                 onFindSongIndexForInitial = libraryBrowseViewModel::findSongIndexOffsetForInitial,
                 onScrollMinimizedChanged = navState::updateDockMinimized,
                 handleSystemBack = false,
-                listState = scrollStates.songsListState,
+                listState = entryId?.let(scrollStates::listStateForEntry) ?: scrollStates.songsListState,
                 pluginSongs = if (activeServer.isPlugin) {
                     scopedPluginLibrary?.likedSongs ?: persistentListOf()
                 } else {
@@ -243,6 +244,8 @@ internal fun LibrarySubRouteHost(
                 onScrollMinimizedChanged = navState::updateDockMinimized,
                 handleSystemBack = false,
                 scrollStates = scrollStates,
+                gridStateOverride = entryId?.let(scrollStates::gridStateForEntry),
+                scrollAnchorOverride = entryId?.let(scrollStates::scrollAnchorForEntry),
                 pluginLibrary = scopedPluginLibrary,
                 onOpenPluginAuth = openPluginAuth,
                 onOpenPluginAuthWithTab = if (activeServer.isPlugin) {
@@ -275,6 +278,8 @@ internal fun LibrarySubRouteHost(
                 onScrollMinimizedChanged = navState::updateDockMinimized,
                 handleSystemBack = false,
                 scrollStates = scrollStates,
+                gridStateOverride = entryId?.let(scrollStates::gridStateForEntry),
+                scrollAnchorOverride = entryId?.let(scrollStates::scrollAnchorForEntry),
             )
         }
 
@@ -294,6 +299,8 @@ internal fun LibrarySubRouteHost(
                 onScrollMinimizedChanged = navState::updateDockMinimized,
                 handleSystemBack = false,
                 scrollStates = scrollStates,
+                gridStateOverride = entryId?.let(scrollStates::gridStateForEntry),
+                scrollAnchorOverride = entryId?.let(scrollStates::scrollAnchorForEntry),
             )
         }
 
@@ -317,7 +324,7 @@ internal fun LibrarySubRouteHost(
                     onOpenArtist = navigator::openArtist,
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
-                    listState = scrollStates.artistsListState,
+                    listState = entryId?.let(scrollStates::listStateForEntry) ?: scrollStates.artistsListState,
                     isPluginSource = true,
                     showPluginSignInPrompt = scopedPluginLibrary?.showSignInPrompt == true,
                     isLoadingPluginArtists = scopedPluginLibrary?.isLoadingArtists == true,
@@ -348,7 +355,7 @@ internal fun LibrarySubRouteHost(
                     onOpenArtist = navigator::openArtist,
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
-                    listState = scrollStates.artistsListState,
+                    listState = entryId?.let(scrollStates::listStateForEntry) ?: scrollStates.artistsListState,
                 )
             }
         }
@@ -376,7 +383,7 @@ internal fun LibrarySubRouteHost(
                     onPlayPlaylistLater = libraryBrowseViewModel::playPlaylistLaterByFetch,
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
-                    listState = scrollStates.playlistsListState,
+                    listState = entryId?.let(scrollStates::listStateForEntry) ?: scrollStates.playlistsListState,
                     pluginLibrary = scopedPluginLibrary,
                     onOpenPluginAuth = openPluginAuth,
                     onOpenPluginAuthWithTab = { tab ->
@@ -405,7 +412,7 @@ internal fun LibrarySubRouteHost(
                     onPlayPlaylistLater = libraryBrowseViewModel::playPlaylistLaterByFetch,
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
-                    listState = scrollStates.playlistsListState,
+                    listState = entryId?.let(scrollStates::listStateForEntry) ?: scrollStates.playlistsListState,
                 )
             }
         }
@@ -419,7 +426,7 @@ internal fun LibrarySubRouteHost(
                 onOpenGenre = navigator::openGenre,
                 onScrollMinimizedChanged = navState::updateDockMinimized,
                 handleSystemBack = false,
-                listState = scrollStates.genresListState,
+                listState = entryId?.let(scrollStates::listStateForEntry) ?: scrollStates.genresListState,
             )
         }
 
@@ -480,7 +487,7 @@ internal fun LibrarySubRouteHost(
                     },
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
-                    gridState = scrollStates.starredGridState,
+                    gridState = entryId?.let(scrollStates::gridStateForEntry) ?: scrollStates.starredGridState,
                     showPluginSignInPrompt = scopedPluginLibrary?.showSignInPrompt == true,
                     onOpenPluginAuth = openPluginAuth,
                     isPluginSource = true,
@@ -570,7 +577,7 @@ internal fun LibrarySubRouteHost(
                     onEnsureFresh = { libraryBrowseViewModel.ensureStarredFresh(force = false) },
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
-                    gridState = scrollStates.starredGridState,
+                    gridState = entryId?.let(scrollStates::gridStateForEntry) ?: scrollStates.starredGridState,
                 )
             }
         }
@@ -635,7 +642,8 @@ internal fun LibrarySubRouteHost(
                     onOpenLocalSourceManagement = { navState.openServersFrom(AppShellModalOverlay.NONE) },
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
-                    listState = scrollStates.listStateForLocalFolder(rootId = null, relativePath = ""),
+                    listState = entryId?.let(scrollStates::listStateForEntry)
+                        ?: scrollStates.listStateForLocalFolder(rootId = null, relativePath = ""),
                 )
             } else {
                 val musicFolders by libraryBrowseViewModel.libraryMusicFolders.collectAsStateWithLifecycle()
@@ -647,7 +655,7 @@ internal fun LibrarySubRouteHost(
                     onSelectMusicFolder = serverSessionViewModel::selectMusicFolder,
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
-                    listState = scrollStates.foldersListState,
+                    listState = entryId?.let(scrollStates::listStateForEntry) ?: scrollStates.foldersListState,
                 )
             }
         }
@@ -722,10 +730,11 @@ internal fun LibrarySubRouteHost(
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
                     pageTitle = subPage.displayTitle,
-                    listState = scrollStates.listStateForLocalFolder(
-                        rootId = subPage.rootId,
-                        relativePath = subPage.relativePath,
-                    ),
+                    listState = entryId?.let(scrollStates::listStateForEntry)
+                        ?: scrollStates.listStateForLocalFolder(
+                            rootId = subPage.rootId,
+                            relativePath = subPage.relativePath,
+                        ),
                 )
             }
         }
@@ -795,7 +804,7 @@ internal fun LibrarySubRouteHost(
                 onBack = navigator::popRoute,
                 onScrollMinimizedChanged = navState::updateDockMinimized,
                 handleSystemBack = false,
-                gridState = scrollStates.podcastsGridState,
+                gridState = entryId?.let(scrollStates::gridStateForEntry) ?: scrollStates.podcastsGridState,
             )
         }
 
@@ -859,7 +868,8 @@ internal fun LibrarySubRouteHost(
                     onBack = navigator::popRoute,
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
-                    gridState = scrollStates.gridStateForCustomSection(sectionSpec.id),
+                    gridState = entryId?.let(scrollStates::gridStateForEntry)
+                        ?: scrollStates.gridStateForCustomSection(sectionSpec.id),
                 )
             }
         }

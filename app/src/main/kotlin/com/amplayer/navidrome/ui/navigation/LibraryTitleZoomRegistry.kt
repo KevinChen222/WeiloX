@@ -107,9 +107,6 @@ class LibraryTitleZoomRegistry {
     var isActiveFlightClosing: Boolean by mutableStateOf(false)
         private set
 
-    var activeFlightHidesInlineTarget: Boolean by mutableStateOf(false)
-        private set
-
     var liveSourceGeometry: LibraryTitleZoomSourceHostGeometry? by mutableStateOf(null)
         private set
 
@@ -397,10 +394,8 @@ class LibraryTitleZoomRegistry {
         return LibraryTitleZoomMath.sourceRowAccessoryAlpha(readExpand())
     }
 
-    fun shouldHideTargetTitle(key: LibraryTitleZoomKey, isInline: Boolean): Boolean {
-        if (activeFlightKey != key) return false
-        return activeFlightHidesInlineTarget == isInline
-    }
+    fun shouldHideTargetTitle(key: LibraryTitleZoomKey, isInline: Boolean): Boolean =
+        activeFlightKey == key
 
     fun observeFlightExpandFraction(): Float = activeExpandFractionProvider?.invoke() ?: 0f
 
@@ -426,7 +421,6 @@ class LibraryTitleZoomRegistry {
         activeFlightParentRoute = parentRoute
         activeFlightSourceId = sourceId
         isActiveFlightClosing = isClosing
-        activeFlightHidesInlineTarget = isClosing && target?.isInlineTopBarTitle == true
         activeExpandFractionProvider = readExpandFraction
         initialFlightSourceGeometry = source
         liveSourceGeometry = source
@@ -458,7 +452,6 @@ class LibraryTitleZoomRegistry {
         activeFlightParentRoute = null
         activeFlightSourceId = null
         isActiveFlightClosing = false
-        activeFlightHidesInlineTarget = false
         activeExpandFractionProvider = null
         initialFlightSourceGeometry = null
         liveSourceGeometry = null

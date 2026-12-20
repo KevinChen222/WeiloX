@@ -201,14 +201,18 @@ object LibraryTitleZoomMath {
     const val DIFF_TEXT_TARGET_FADE_START: Float = 0.18f
     const val DIFF_TEXT_TARGET_FADE_END: Float = 0.62f
 
-    const val OPEN_CANVAS_FADE_END: Float = 0.46f
-    const val CLOSE_CANVAS_FADE_START: Float = 0.04f
-    const val CLOSE_CANVAS_FADE_END: Float = 0.58f
+    const val OPEN_CANVAS_FADE_MIN_END: Float = 0.08f
+    const val OPEN_CANVAS_FADE_MAX_END: Float = 0.24f
+    const val CLOSE_CANVAS_FADE_START: Float = 0.0f
+    const val CLOSE_CANVAS_FADE_MIN_END: Float = 0.065f
+    const val CLOSE_CANVAS_FADE_MAX_END: Float = 0.24f
 
-    const val OPEN_CONTENT_FADE_START: Float = 0.14f
-    const val OPEN_CONTENT_FADE_END: Float = 0.62f
-    const val CLOSE_CONTENT_FADE_START: Float = 0.24f
-    const val CLOSE_CONTENT_FADE_END: Float = 0.80f
+    const val OPEN_CONTENT_FADE_MIN_START: Float = 0.55f
+    const val OPEN_CONTENT_FADE_MAX_START: Float = 0.84f
+    const val OPEN_CONTENT_FADE_END: Float = 0.98f
+    const val CLOSE_CONTENT_FADE_MIN_START: Float = 0.64f
+    const val CLOSE_CONTENT_FADE_MAX_START: Float = 0.86f
+    const val CLOSE_CONTENT_FADE_END: Float = 0.98f
 
     const val TOP_CLIP_UNCLIP_END: Float = 0.25f
 
@@ -411,23 +415,38 @@ object LibraryTitleZoomMath {
         val parentScale = lerp(1f, PARENT_UNDERLAY_MIN_SCALE, underlayFactor)
         val parentBlurDp = PARENT_UNDERLAY_MAX_BLUR_DP * underlayFactor
 
+        val verticalTravelPx = kotlin.math.abs(dstCenterY - srcCenterY).coerceAtLeast(1f)
+        val sourceHeightPx = finiteOrZero(sourceTitleRect.height).coerceAtLeast(0f)
+        val targetHeightPx = finiteOrZero(targetTitleRect.height).coerceAtLeast(0f)
+        val sourceClearancePx = maxOf(sourceHeightPx * 0.9f, 44f)
+        val targetClearancePx = maxOf(targetHeightPx * 0.9f, 64f)
+
+        val openCanvasEnd = (sourceClearancePx / verticalTravelPx)
+            .coerceIn(OPEN_CANVAS_FADE_MIN_END, OPEN_CANVAS_FADE_MAX_END)
+        val closeCanvasEnd = (sourceClearancePx / verticalTravelPx)
+            .coerceIn(CLOSE_CANVAS_FADE_MIN_END, CLOSE_CANVAS_FADE_MAX_END)
+        val openContentStart = (1f - targetClearancePx / verticalTravelPx)
+            .coerceIn(OPEN_CONTENT_FADE_MIN_START, OPEN_CONTENT_FADE_MAX_START)
+        val closeContentStart = (1f - targetClearancePx / verticalTravelPx)
+            .coerceIn(CLOSE_CONTENT_FADE_MIN_START, CLOSE_CONTENT_FADE_MAX_START)
+
         val canvasAlpha = if (!isClosing) {
-            smoothStep((f / OPEN_CANVAS_FADE_END).coerceIn(0f, 1f)) * d
+            smoothStep((f / openCanvasEnd).coerceIn(0f, 1f)) * d
         } else {
             smoothStep(
-                ((f - CLOSE_CANVAS_FADE_START) / (CLOSE_CANVAS_FADE_END - CLOSE_CANVAS_FADE_START))
+                ((f - CLOSE_CANVAS_FADE_START) / (closeCanvasEnd - CLOSE_CANVAS_FADE_START))
                     .coerceIn(0f, 1f),
             ) * d
         }
 
         val contentAlpha = if (!isClosing) {
             smoothStep(
-                ((f - OPEN_CONTENT_FADE_START) / (OPEN_CONTENT_FADE_END - OPEN_CONTENT_FADE_START))
+                ((f - openContentStart) / (OPEN_CONTENT_FADE_END - openContentStart))
                     .coerceIn(0f, 1f),
             ) * d
         } else {
             smoothStep(
-                ((f - CLOSE_CONTENT_FADE_START) / (CLOSE_CONTENT_FADE_END - CLOSE_CONTENT_FADE_START))
+                ((f - closeContentStart) / (CLOSE_CONTENT_FADE_END - closeContentStart))
                     .coerceIn(0f, 1f),
             ) * d
         }

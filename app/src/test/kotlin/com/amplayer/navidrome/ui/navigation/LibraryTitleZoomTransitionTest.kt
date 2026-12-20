@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.ui.navigation
 
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -14,11 +16,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.LibrarySubPage
+import com.amplayer.navidrome.ui.LibrarySubPageScrollStates
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -565,7 +570,7 @@ class LibraryTitleZoomTransitionTest {
     }
 
     @Test
-    fun scrolledDestinationTargetResolvesCollapsedInlineTopBarTitleAndHidesOnlyActiveTitle() {
+    fun scrolledDestinationTargetResolvesCollapsedInlineTopBarTitleAndHidesBothTitlesDuringFlight() {
         val registry = LibraryTitleZoomRegistry()
         val key = LibraryTitleZoomKey.Category(LibrarySubPage.ALL_SONGS)
         val coordRoot = LibraryTitleZoomCoordinateRootRef().apply {
@@ -606,10 +611,19 @@ class LibraryTitleZoomTransitionTest {
         assertTrue(resolvedScrolled!!.isInlineTopBarTitle)
         assertEquals(480f, resolvedScrolled.titleRectInHost.left, 1e-3f)
 
-        // Starting closing flight with inline target hides ONLY the inline title (not large title)
+        // During any active flight (open or close, top or scrolled/partial), BOTH large & inline
+        // destination titles stay hidden so the flying overlay is always the sole title focus.
         registry.beginFlight(sampleSource(key = key), resolvedScrolled, isClosing = true) { 0.8f }
         assertTrue(registry.shouldHideTargetTitle(key, isInline = true))
+        assertTrue(registry.shouldHideTargetTitle(key, isInline = false))
+        registry.clearFlight()
+        assertFalse(registry.shouldHideTargetTitle(key, isInline = true))
         assertFalse(registry.shouldHideTargetTitle(key, isInline = false))
+
+        // Open flight also hides both titles (preventing any duplicate inline title leak)
+        registry.beginFlight(sampleSource(key = key), target = null, isClosing = false) { 0.4f }
+        assertTrue(registry.shouldHideTargetTitle(key, isInline = true))
+        assertTrue(registry.shouldHideTargetTitle(key, isInline = false))
         registry.clearFlight()
 
         // When scrolled back to top (largeTitleAlpha = 1f), resolves large title instead
@@ -635,6 +649,134 @@ class LibraryTitleZoomTransitionTest {
         assertNotNull(resolvedTop)
         assertFalse(resolvedTop!!.isInlineTopBarTitle)
         assertEquals(240f, resolvedTop.titleRectInHost.top, 1e-3f)
+    }
+
+    @Test
+    fun closeCurtainShieldsCrossingPhaseFromAdjacentRowsAndRevealsCleanlyOnLanding() {
+        // Bottom-of-card row (e.g., Music Folders at y = 1304..1362 -> top title at y = 294..399)
+        val longTravelSrc = Rect(201f, 1304f, 906f, 1362f)
+        val longTravelIcon = Rect(95f, 1298f, 179f, 1368f)
+        val topLargeRect = Rect(53f, 294f, 607f, 399f)
+        val inlineTopBarRect = Rect(450f, 184f, 630f, 236f)
+
+        // While the closing title is crossing upper rows (f >= 0.08f -> >79px above source row),
+        // destinationCanvasAlpha MUST stay 1f opaque so adjacent rows ("Favorites"/"Genres")
+        // never bleed through behind the flying title.
+        for (f in listOf(0.85f, 0.50f, 0.20f, 0.10f)) {
+            val frame = LibraryTitleZoomMath.computeFrame(
+                expandFraction = f,
+                isClosing = true,
+                sourceTitleRect = longTravelSrc,
+                sourceIconRect = longTravelIcon,
+                targetTitleRect = inlineTopBarRect,
+                sourceFontSizeSp = 19f,
+                targetFontSizeSp = 17f,
+                hostHeightPx = 2400f,
+            )
+            assertEquals("Canvas curtain must stay opaque at f=$f", 1f, frame.destinationCanvasAlpha, 1e-4f)
+        }
+
+        // Outgoing content clears swiftly before the closing title descends onto upper list rows.
+        val earlyClose = LibraryTitleZoomMath.computeFrame(
+            expandFraction = 0.70f,
+            isClosing = true,
+            sourceTitleRect = longTravelSrc,
+            sourceIconRect = longTravelIcon,
+            targetTitleRect = topLargeRect,
+            sourceFontSizeSp = 19f,
+            targetFontSizeSp = 34f,
+            hostHeightPx = 2400f,
+        )
+        assertEquals(0f, earlyClose.destinationContentAlpha, 1e-4f)
+
+        // During OPEN, incoming content waits until the rising title clears lower rows.
+        val midOpen = LibraryTitleZoomMath.computeFrame(
+            expandFraction = 0.60f,
+            isClosing = false,
+            sourceTitleRect = longTravelSrc,
+            sourceIconRect = longTravelIcon,
+            targetTitleRect = topLargeRect,
+            sourceFontSizeSp = 19f,
+            targetFontSizeSp = 34f,
+            hostHeightPx = 2400f,
+        )
+        assertEquals(1f, midOpen.destinationCanvasAlpha, 1e-4f)
+        assertEquals(0f, midOpen.destinationContentAlpha, 1e-4f)
+
+        // Once the title enters its target row slot (f = 0.035f -> ~39px from row center),
+        // canvas curtain dissolves smoothly alongside icon & accessory restoration.
+        val landingMid = LibraryTitleZoomMath.computeFrame(
+            expandFraction = 0.035f,
+            isClosing = true,
+            sourceTitleRect = longTravelSrc,
+            sourceIconRect = longTravelIcon,
+            targetTitleRect = inlineTopBarRect,
+            sourceFontSizeSp = 19f,
+            targetFontSizeSp = 17f,
+            hostHeightPx = 2400f,
+        )
+        assertTrue(landingMid.destinationCanvasAlpha in 0.2f..0.85f)
+        assertEquals(0f, landingMid.destinationContentAlpha, 1e-4f)
+
+        val landed = LibraryTitleZoomMath.computeFrame(
+            expandFraction = 0f,
+            isClosing = true,
+            sourceTitleRect = longTravelSrc,
+            sourceIconRect = longTravelIcon,
+            targetTitleRect = inlineTopBarRect,
+            sourceFontSizeSp = 19f,
+            targetFontSizeSp = 17f,
+            hostHeightPx = 2400f,
+        )
+        assertEquals(0f, landed.destinationCanvasAlpha, 1e-4f)
+        assertEquals(1f, landed.sourceRowAccessoryAlpha, 1e-4f)
+        assertEquals(1f, landed.iconAlpha, 1e-4f)
+    }
+
+    @Test
+    fun entryScopedLibrarySubScrollStatesStartFreshOnReentryAndPreserveParentOnChildBack() {
+        val scrollStates = LibrarySubPageScrollStates(
+            albumsGridState = LazyGridState(),
+            genreAlbumsGridState = LazyGridState(),
+            songsListState = LazyListState(),
+            artistsListState = LazyListState(),
+            playlistsListState = LazyListState(),
+            genresListState = LazyListState(),
+            starredListState = LazyListState(),
+            starredGridState = LazyGridState(),
+            foldersListState = LazyListState(),
+            podcastsGridState = LazyGridState(),
+        )
+
+        // Open Playlists (entry 2), then push PlaylistDetail (entry 3): entry 2 stays alive
+        val playlistsFirstOpen = scrollStates.listStateForEntry(2L)
+        assertEquals(0, playlistsFirstOpen.firstVisibleItemIndex)
+        assertEquals(0, playlistsFirstOpen.firstVisibleItemScrollOffset)
+        scrollStates.retainEntries(activeEntryIds = setOf(1L, 2L, 3L), protectedEntryId = 2L)
+        assertSame(playlistsFirstOpen, scrollStates.listStateForEntry(2L))
+
+        // Pop Playlists back to Library Home (entry 1): entry 2 stays protected during close flight
+        scrollStates.retainEntries(activeEntryIds = setOf(1L), protectedEntryId = 2L)
+        assertSame(playlistsFirstOpen, scrollStates.listStateForEntry(2L))
+
+        // Re-open Playlists from Library Home (fresh entry 4): brand new state at (0, 0), old entry 2 pruned
+        scrollStates.retainEntries(activeEntryIds = setOf(1L, 4L), protectedEntryId = 1L)
+        val playlistsReopen = scrollStates.listStateForEntry(4L)
+        assertNotSame(playlistsFirstOpen, playlistsReopen)
+        assertEquals(0, playlistsReopen.firstVisibleItemIndex)
+        assertEquals(0, playlistsReopen.firstVisibleItemScrollOffset)
+        assertEquals(1, scrollStates.trackedEntryListStateCount)
+
+        // Same guarantee for Level-2 GenreDetail grids (entry 5 popped -> re-entered as entry 6)
+        val genreFirstOpen = scrollStates.gridStateForEntry(5L)
+        val genreFirstAnchor = scrollStates.scrollAnchorForEntry(5L)
+        scrollStates.retainEntries(activeEntryIds = setOf(1L, 4L, 6L), protectedEntryId = 4L)
+        val genreReopen = scrollStates.gridStateForEntry(6L)
+        val genreReopenAnchor = scrollStates.scrollAnchorForEntry(6L)
+        assertNotSame(genreFirstOpen, genreReopen)
+        assertNotSame(genreFirstAnchor, genreReopenAnchor)
+        assertEquals(0, genreReopen.firstVisibleItemIndex)
+        assertEquals(1, scrollStates.trackedEntryGridStateCount)
     }
 
     @Test

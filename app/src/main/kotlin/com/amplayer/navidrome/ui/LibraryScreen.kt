@@ -167,6 +167,45 @@ class LibrarySubPageScrollStates(
     private val customSectionGridStates = LinkedHashMap<String, LazyGridState>()
     private val localFolderListStates = LinkedHashMap<String, LazyListState>(16, 0.75f, true)
     private val genreAlbumsGridStates = LinkedHashMap<String, LazyGridState>(16, 0.75f, true)
+    private val entryListStates = LinkedHashMap<Long, LazyListState>(MAX_NESTED_SCROLL_STATES, 0.75f, true)
+    private val entryGridStates = LinkedHashMap<Long, LazyGridState>(MAX_NESTED_SCROLL_STATES, 0.75f, true)
+    private val entryScrollAnchors = LinkedHashMap<Long, BrowseScrollAnchor>(MAX_NESTED_SCROLL_STATES, 0.75f, true)
+
+    fun listStateForEntry(entryId: Long): LazyListState =
+        entryListStates.getOrPut(entryId) { LazyListState() }.also {
+            trimEntryMap(entryListStates, keepKey = entryId)
+        }
+
+    fun gridStateForEntry(entryId: Long): LazyGridState =
+        entryGridStates.getOrPut(entryId) { LazyGridState() }.also {
+            trimEntryMap(entryGridStates, keepKey = entryId)
+        }
+
+    fun scrollAnchorForEntry(entryId: Long): BrowseScrollAnchor =
+        entryScrollAnchors.getOrPut(entryId) { BrowseScrollAnchor() }.also {
+            trimEntryMap(entryScrollAnchors, keepKey = entryId)
+        }
+
+    /**
+     * Retains only pushed Library sub-page scroll states still on the active back-stack (plus
+     * [protectedEntryId] while its closing animation plays), so popping a sub-list or nested child
+     * list and re-opening it always initializes cleanly at index 0 on Frame 0 while returning from
+     * a deeper child preserves the parent's scroll offset.
+     */
+    fun retainEntries(
+        activeEntryIds: Set<Long>,
+        protectedEntryId: Long? = null,
+    ) {
+        pruneEntryMap(entryListStates, activeEntryIds, protectedEntryId)
+        pruneEntryMap(entryGridStates, activeEntryIds, protectedEntryId)
+        pruneEntryMap(entryScrollAnchors, activeEntryIds, protectedEntryId)
+    }
+
+    internal val trackedEntryListStateCount: Int
+        get() = entryListStates.size
+
+    internal val trackedEntryGridStateCount: Int
+        get() = entryGridStates.size
 
     fun gridStateForCustomSection(sectionId: String): LazyGridState =
         customSectionGridStates.getOrPut(sectionId) { LazyGridState() }
@@ -189,6 +228,27 @@ class LibrarySubPageScrollStates(
             genreAlbumsGridStates.keys.firstOrNull()?.let { genreAlbumsGridStates.remove(it) }
         }
         return LazyGridState().also { genreAlbumsGridStates[trimmed] = it }
+    }
+
+    private fun <V> trimEntryMap(map: LinkedHashMap<Long, V>, keepKey: Long) {
+        while (map.size > MAX_NESTED_SCROLL_STATES) {
+            val eldest = map.keys.firstOrNull { it != keepKey } ?: break
+            map.remove(eldest)
+        }
+    }
+
+    private fun <V> pruneEntryMap(
+        map: LinkedHashMap<Long, V>,
+        activeEntryIds: Set<Long>,
+        protectedEntryId: Long?,
+    ) {
+        val iter = map.entries.iterator()
+        while (iter.hasNext()) {
+            val id = iter.next().key
+            if (id !in activeEntryIds && id != protectedEntryId) {
+                iter.remove()
+            }
+        }
     }
 
     private companion object {

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.runtime.Composable
@@ -63,6 +64,7 @@ import com.amplayer.navidrome.ui.libraryAllAlbumsGridItems
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BindBrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.BrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -107,6 +109,8 @@ internal fun LibraryAlbumsScreen(
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     scrollStates: LibrarySubPageScrollStates = rememberLibrarySubPageScrollStates(),
+    gridStateOverride: LazyGridState? = null,
+    scrollAnchorOverride: BrowseScrollAnchor? = null,
     pluginLibrary: PluginLibraryState? = null,
     onOpenPluginAuth: (() -> Unit)? = null,
     onOpenPluginAuthWithTab: ((PluginAuthTab?) -> Unit)? = onOpenPluginAuth?.let { fn -> { _ -> fn() } },
@@ -129,8 +133,8 @@ internal fun LibraryAlbumsScreen(
         null
     }
 
-    val gridState = scrollStates.albumsGridState
-    val scrollAnchor = scrollStates.albumsScrollAnchor
+    val gridState = gridStateOverride ?: scrollStates.albumsGridState
+    val scrollAnchor = scrollAnchorOverride ?: scrollStates.albumsScrollAnchor
     BindDockScrollMinimization(
         gridState = gridState,
         onScrollMinimizedChanged = onScrollMinimizedChanged,

@@ -83,10 +83,10 @@ internal fun LibraryTitleZoomFlyingOverlay(
     }
 
     val sourceMaxWidthDp = with(density) {
-        (initialSource.titleRectInHost.width + 2f).coerceAtLeast(1f).toDp()
+        (initialSource.titleRectInHost.width + 4f).coerceAtLeast(1f).toDp()
     }
     val targetMaxWidthDp = with(density) {
-        (targetSnapshot.titleRectInHost.width + 2f).coerceAtLeast(1f).toDp()
+        (targetSnapshot.titleRectInHost.width + 4f).coerceAtLeast(1f).toDp()
     }
 
     Box(
