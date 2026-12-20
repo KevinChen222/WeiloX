@@ -183,4 +183,224 @@ class PluginDiagnosticFailureContractsTest {
             assertTrue("Line appears truncated mid-record: $line", line.contains("| end_marker_"))
         }
     }
+
+    @Test
+    fun `default timeline budget exports full 1500-entry realistic verbose session without premature truncation`() {
+        val baseTs = 1_700_000_000_000L
+        val entries = ArrayList<PluginDiagnosticLogEntry>(1_500)
+        // 650 pre-incident realistic browsing/stream/JS entries
+        for (i in 0 until 650) {
+            entries.add(
+                PluginDiagnosticLogEntry(
+                    timestampEpochMs = baseTs + i * 500L,
+                    level = PluginLogLevel.INFO,
+                    category = if (i % 3 == 0) PluginLogCategory.STREAM else PluginLogCategory.HTTP,
+                    pluginId = "am_plugin",
+                    event = if (i % 3 == 0) "stream_resolved" else "http_response",
+                    message = "GET https://amp-api.music.example.com/v1/catalog/us/playlists/pl-$i/tracks?limit=100 -> 200 (145ms)",
+                    detail = "contentType=application/json bytes=48210 redirects=0 headerKeys=[accept-language,origin,user-agent]",
+                ),
+            )
+        }
+        // Complete trigger -> error -> retry -> final outcome sequence in the middle of the session
+        val incidentTs = baseTs + 650 * 500L
+        entries.add(
+            PluginDiagnosticLogEntry(
+                timestampEpochMs = incidentTs + 100L,
+                level = PluginLogLevel.INFO,
+                category = PluginLogCategory.JS_CONSOLE,
+                pluginId = "am_plugin",
+                event = "console(getMediaSource)",
+                message = "trigger_resolve_start song=track-42 quality=hires",
+            ),
+        )
+        entries.add(
+            PluginDiagnosticLogEntry(
+                timestampEpochMs = incidentTs + 200L,
+                level = PluginLogLevel.WARN,
+                category = PluginLogCategory.HTTP,
+                pluginId = "am_plugin",
+                event = "http_rate_limited",
+                message = "error_http_429_rate_limited retryAfter=2s",
+            ),
+        )
+        entries.add(
+            PluginDiagnosticLogEntry(
+                timestampEpochMs = incidentTs + 300L,
+                level = PluginLogLevel.ERROR,
+                category = PluginLogCategory.SANDBOX,
+                pluginId = "am_plugin",
+                event = "method_failed",
+                message = "error_js_method_failed getMediaSource failed: HTTP 403",
+                detail = "code=NETWORK_ERROR stack=[stack] Error: HTTP 403 at index.js:412",
+            ),
+        )
+        entries.add(
+            PluginDiagnosticLogEntry(
+                timestampEpochMs = incidentTs + 400L,
+                level = PluginLogLevel.WARN,
+                category = PluginLogCategory.PLAYBACK,
+                pluginId = "am_plugin",
+                event = "stream_reresolve_retry",
+                message = "retry_stream_reresolve attempt=1 song=track-42",
+            ),
+        )
+        entries.add(
+            PluginDiagnosticLogEntry(
+                timestampEpochMs = incidentTs + 500L,
+                level = PluginLogLevel.INFO,
+                category = PluginLogCategory.PLAYBACK,
+                pluginId = "am_plugin",
+                event = "media_source_attach",
+                message = "final_outcome_recovered song=track-42 format=hls quality=lossless",
+            ),
+        )
+        // 845 post-incident entries to fill the full 1,500-entry ring buffer
+        for (i in 0 until 845) {
+            entries.add(
+                PluginDiagnosticLogEntry(
+                    timestampEpochMs = incidentTs + 1_000L + i * 500L,
+                    level = PluginLogLevel.INFO,
+                    category = PluginLogCategory.HTTP,
+                    pluginId = "am_plugin",
+                    event = "http_post_$i",
+                    message = "GET https://amp-api.music.example.com/v1/catalog/us/songs/$i -> 200 (112ms)",
+                    detail = "contentType=application/json bytes=12400 redirects=0",
+                ),
+            )
+        }
+
+        val report = PluginDiagnosticReportFormatter.formatReport(
+            deviceInfo = deviceInfo,
+            plugins = emptyList(),
+            entries = entries,
+            targetPluginId = "am_plugin",
+            exportedAtEpochMs = incidentTs + 500_000L,
+            zoneId = ZoneOffset.UTC,
+            totalRecordedEntries = entries.size,
+        )
+
+        assertTrue(
+            "Default 768 KiB timeline budget must export all 1,500 realistic entries without truncation",
+            report.contains("TimelineCoverage: showing 1500 of 1500 entries (truncated=false)"),
+        )
+        assertFalse("Should not emit truncation markers for 1,500 realistic entries", report.contains("[TRUNCATED:"))
+        assertTrue(report.contains("trigger_resolve_start"))
+        assertTrue(report.contains("error_http_429_rate_limited"))
+        assertTrue(report.contains("error_js_method_failed"))
+        assertTrue(report.contains("retry_stream_reresolve"))
+        assertTrue(report.contains("final_outcome_recovered"))
+    }
+
+    @Test
+    fun `constrained timeline anchors on non-DRM network or JS errors and ignores evicted stale failure timestamp`() {
+        val baseTs = 1_700_000_000_000L
+        val entries = ArrayList<PluginDiagnosticLogEntry>(260)
+        for (i in 0 until 100) {
+            entries.add(
+                PluginDiagnosticLogEntry(
+                    timestampEpochMs = baseTs + i * 1_000L,
+                    level = PluginLogLevel.INFO,
+                    category = PluginLogCategory.HTTP,
+                    pluginId = "am_plugin",
+                    event = "browse_before_$i",
+                    message = "Browsing #$i " + "a".repeat(90),
+                    detail = "marker_before_$i",
+                ),
+            )
+        }
+        val jsFailTs = baseTs + 105_000L
+        entries.add(
+            PluginDiagnosticLogEntry(
+                timestampEpochMs = jsFailTs - 500L,
+                level = PluginLogLevel.INFO,
+                category = PluginLogCategory.JS_CONSOLE,
+                pluginId = "am_plugin",
+                event = "console(getMediaSource)",
+                message = "js_trigger_request song=777",
+                detail = "marker_js_trigger",
+            ),
+        )
+        entries.add(
+            PluginDiagnosticLogEntry(
+                timestampEpochMs = jsFailTs,
+                level = PluginLogLevel.ERROR,
+                category = PluginLogCategory.SANDBOX,
+                pluginId = "am_plugin",
+                event = "method_failed",
+                message = "js_sandbox_failure ReferenceError in getMediaSource",
+                detail = "marker_js_error",
+            ),
+        )
+        entries.add(
+            PluginDiagnosticLogEntry(
+                timestampEpochMs = jsFailTs + 500L,
+                level = PluginLogLevel.INFO,
+                category = PluginLogCategory.STREAM,
+                pluginId = "am_plugin",
+                event = "stream_resolved",
+                message = "js_retry_recovered song=777",
+                detail = "marker_js_recovery",
+            ),
+        )
+        for (i in 0 until 120) {
+            entries.add(
+                PluginDiagnosticLogEntry(
+                    timestampEpochMs = jsFailTs + (i + 2) * 1_000L,
+                    level = PluginLogLevel.INFO,
+                    category = PluginLogCategory.HTTP,
+                    pluginId = "am_plugin",
+                    event = "browse_after_$i",
+                    message = "Post browse #$i " + "b".repeat(90),
+                    detail = "marker_after_$i",
+                ),
+            )
+        }
+
+        // Case 1: No latestFailure summary — must anchor on the SANDBOX ERROR, not entries.lastIndex!
+        val noSummaryReport = PluginDiagnosticReportFormatter.formatReport(
+            deviceInfo = deviceInfo,
+            plugins = emptyList(),
+            entries = entries,
+            targetPluginId = "am_plugin",
+            exportedAtEpochMs = jsFailTs + 200_000L,
+            zoneId = ZoneOffset.UTC,
+            latestFailure = null,
+            maxTimelineBytes = 3_072,
+        )
+        assertTrue(noSummaryReport.contains("marker_js_trigger"))
+        assertTrue(noSummaryReport.contains("marker_js_error"))
+        assertTrue(noSummaryReport.contains("marker_js_recovery"))
+        assertTrue(noSummaryReport.contains("marker_after_119"))
+
+        // Case 2: Evicted stale DRM failure (1 hour earlier) — failure summary stays intact, while
+        // timeline anchoring falls through to the retained SANDBOX ERROR instead of pinning to entries[0].
+        val evictedDrmFailure = PluginDiagnosticFailureSummary(
+            timestampEpochMs = baseTs - 3_600_000L,
+            pluginId = "am_plugin",
+            correlationId = "drm-evicted-01",
+            phase = "DRM",
+            failureKind = "DRM_SESSION_FAILED",
+            summaryMessage = "Older evicted Widevine failure",
+        )
+        val staleSummaryReport = PluginDiagnosticReportFormatter.formatReport(
+            deviceInfo = deviceInfo,
+            plugins = emptyList(),
+            entries = entries,
+            targetPluginId = "am_plugin",
+            exportedAtEpochMs = jsFailTs + 200_000L,
+            zoneId = ZoneOffset.UTC,
+            latestFailure = evictedDrmFailure,
+            maxTimelineBytes = 3_072,
+        )
+        assertTrue(staleSummaryReport.contains("[Latest DRM & Playback Failure]"))
+        assertTrue(staleSummaryReport.contains("drm-evicted-01"))
+        assertTrue(staleSummaryReport.contains("marker_js_trigger"))
+        assertTrue(staleSummaryReport.contains("marker_js_error"))
+        assertTrue(staleSummaryReport.contains("marker_js_recovery"))
+        assertFalse(
+            "Timeline must not pin 80% of budget onto unrelated entries[0] when latestFailure was evicted",
+            staleSummaryReport.contains("marker_before_0"),
+        )
+    }
 }

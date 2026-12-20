@@ -244,6 +244,9 @@ class PluginDiagnosticLogStore(
             }
             if (diskEntries.isEmpty()) return
             val inMemory = entries.toList()
+            // If disk was compacted by maxFileBytes before first read, diskEntries may already be
+            // a strict suffix of inMemory; keep inMemory as-is to avoid duplicate/reordered lines.
+            if (isSuffixOf(candidateSuffix = diskEntries, full = inMemory)) return
             entries.clear()
             // Keep historical disk entries first, then any entries logged before lazy hydration,
             // deduplicating overlapping tail entries written before the first read.
@@ -260,6 +263,18 @@ class PluginDiagnosticLogStore(
                 entries.addLast(combined[i])
             }
         }
+    }
+
+    private fun isSuffixOf(
+        candidateSuffix: List<PluginDiagnosticLogEntry>,
+        full: List<PluginDiagnosticLogEntry>,
+    ): Boolean {
+        if (candidateSuffix.isEmpty() || candidateSuffix.size > full.size) return false
+        val offset = full.size - candidateSuffix.size
+        for (i in candidateSuffix.indices) {
+            if (full[offset + i] != candidateSuffix[i]) return false
+        }
+        return true
     }
 
     private fun findTailOverlapCount(
@@ -313,13 +328,26 @@ class PluginDiagnosticLogStore(
                 out.write(serializedLine.toByteArray(Charsets.UTF_8))
             }
             if (file.length() > maxFileBytes) {
-                val snapshot = synchronized(lock) { entries.toList() }
-                rewriteDiskSnapshot(snapshot)
+                // Before lazy hydration, in-memory entries only hold post-restart logs; read from
+                // disk so compaction preserves pre-restart history while trimming oldest-first.
+                val snapshot = if (synchronized(lock) { loadedFromDisk }) {
+                    synchronized(lock) { entries.toList() }
+                } else {
+                    readEntriesFromDisk(file)
+                }
+                rewriteDiskSnapshot(snapshot, targetMaxBytes = compactionTargetBytes())
             }
         }
     }
 
-    private fun rewriteDiskSnapshot(snapshot: List<PluginDiagnosticLogEntry>) {
+    private fun compactionTargetBytes(): Long =
+        ((maxFileBytes * COMPACTION_TARGET_NUMERATOR) / COMPACTION_TARGET_DENOMINATOR)
+            .coerceIn(1L, maxFileBytes)
+
+    private fun rewriteDiskSnapshot(
+        snapshot: List<PluginDiagnosticLogEntry>,
+        targetMaxBytes: Long = maxFileBytes,
+    ) {
         val file = storageFile ?: return
         runCatching {
             if (snapshot.isEmpty()) {
@@ -334,12 +362,13 @@ class PluginDiagnosticLogStore(
             val encodedLines = snapshot.map { entry ->
                 json.encodeToString(PluginDiagnosticLogEntry.serializer(), entry) + "\n"
             }
-            // Trim oldest entries if serialized snapshot still exceeds maxFileBytes.
+            // Trim oldest entries if serialized snapshot still exceeds targetMaxBytes.
+            val effectiveTargetBytes = targetMaxBytes.coerceIn(1L, maxFileBytes)
             var totalBytes = 0L
             var keepFromIndex = encodedLines.size
             for (i in encodedLines.lastIndex downTo 0) {
                 val lineBytes = encodedLines[i].toByteArray(Charsets.UTF_8).size.toLong()
-                if (totalBytes + lineBytes > maxFileBytes && keepFromIndex < encodedLines.size) {
+                if (totalBytes + lineBytes > effectiveTargetBytes && keepFromIndex < encodedLines.size) {
                     break
                 }
                 totalBytes += lineBytes
@@ -438,6 +467,8 @@ class PluginDiagnosticLogStore(
         const val FAILURE_SUMMARY_FILE_NAME: String = "latest_failures.json"
         const val DEFAULT_MAX_ENTRIES: Int = 1_500
         const val DEFAULT_MAX_FILE_BYTES: Long = 1024L * 1024L // 1 MiB
+        private const val COMPACTION_TARGET_NUMERATOR: Long = 7L
+        private const val COMPACTION_TARGET_DENOMINATOR: Long = 8L // Compact to 87.5% (~896 KiB) to avoid per-entry rewrite thrashing
         private const val GLOBAL_FAILURE_SCOPE_KEY: String = "__global__"
         private const val MAX_FAILURE_SCOPES: Int = 16
         private const val MAX_EVENT_CHARS: Int = 96

@@ -392,4 +392,163 @@ class PluginDiagnosticLogStoreAndInstrumentationTest {
         assertNull(coldStartStore.latestFailureSummary(null))
         assertFalse(failureFile.exists())
     }
+
+    @Test
+    fun `heavy flood strictly bounds memory and disk oldest-first while preserving failure summary across rotation`() {
+        val logFile = File(tempDir, "plugin_diagnostics/plugin_runtime.jsonl")
+        val clock = AtomicLong(1_700_000_000_000L)
+        val store = PluginDiagnosticLogStore(
+            storageFile = logFile,
+            maxEntries = PluginDiagnosticLogStore.DEFAULT_MAX_ENTRIES,
+            maxFileBytes = PluginDiagnosticLogStore.DEFAULT_MAX_FILE_BYTES,
+            clockMs = { clock.getAndAdd(100L) },
+            asyncPersistence = false,
+        )
+
+        val failure = PluginDiagnosticFailureSummary(
+            timestampEpochMs = 1_700_000_005_000L,
+            pluginId = "mf_flood",
+            correlationId = "drm-flood-99",
+            phase = "DRM",
+            failureKind = "DRM_SESSION_FAILED",
+            failureStage = "getKeyRequest",
+            stageSequence = listOf("openSession(ok)", "getKeyRequest(FAILED)"),
+            summaryMessage = "Widevine license failure before heavy flood",
+        )
+        store.recordFailureSummary(failure)
+
+        // Flood 3,000 verbose entries (~600B JSONL each => ~1.8 MiB total), exceeding both
+        // DEFAULT_MAX_ENTRIES (1,500) and DEFAULT_MAX_FILE_BYTES (1 MiB) multiple times.
+        val padding = "payload_segment_".repeat(24) // 384 chars
+        for (i in 0 until 3_000) {
+            store.log(
+                level = if (i % 25 == 0) PluginLogLevel.WARN else PluginLogLevel.INFO,
+                category = PluginLogCategory.HTTP,
+                pluginId = "mf_flood",
+                event = "flood_evt_$i",
+                message = "GET https://api.example.com/v1/catalog/tracks/$i -> 200 (110ms)",
+                detail = "seq=$i $padding",
+            )
+        }
+
+        // 1) Memory strictly bounded at 1,500 with oldest-first eviction
+        assertEquals(PluginDiagnosticLogStore.DEFAULT_MAX_ENTRIES, store.entryCount())
+        val memEntries = store.snapshot(limit = PluginDiagnosticLogStore.DEFAULT_MAX_ENTRIES)
+        assertEquals(PluginDiagnosticLogStore.DEFAULT_MAX_ENTRIES, memEntries.size)
+        assertEquals("flood_evt_1500", memEntries.first().event)
+        assertEquals("flood_evt_2999", memEntries.last().event)
+        for (i in 1 until memEntries.size) {
+            assertTrue(
+                "In-memory entries must remain strictly chronological",
+                memEntries[i].timestampEpochMs > memEntries[i - 1].timestampEpochMs,
+            )
+        }
+
+        // 2) Disk JSONL strictly bounded <= 1 MiB and oldest-first compacted
+        assertTrue(logFile.isFile)
+        assertTrue(
+            "Disk JSONL (${logFile.length()}B) must stay <= DEFAULT_MAX_FILE_BYTES",
+            logFile.length() <= PluginDiagnosticLogStore.DEFAULT_MAX_FILE_BYTES,
+        )
+
+        // 3) Reload into a fresh store: disk entries are chronological, newest tail intact, and
+        // failure summary survived both memory eviction and disk compaction.
+        val reloaded = PluginDiagnosticLogStore(
+            storageFile = logFile,
+            maxEntries = PluginDiagnosticLogStore.DEFAULT_MAX_ENTRIES,
+            maxFileBytes = PluginDiagnosticLogStore.DEFAULT_MAX_FILE_BYTES,
+            asyncPersistence = false,
+        )
+        val diskEntries = reloaded.snapshot(limit = PluginDiagnosticLogStore.DEFAULT_MAX_ENTRIES)
+        assertTrue("Reloaded disk entries should retain substantial tail", diskEntries.size >= 1_200)
+        assertEquals("flood_evt_2999", diskEntries.last().event)
+        for (i in 1 until diskEntries.size) {
+            assertTrue(
+                "Reloaded entries must be strictly chronological with zero duplicates",
+                diskEntries[i].timestampEpochMs > diskEntries[i - 1].timestampEpochMs,
+            )
+        }
+        val persistedFailure = reloaded.latestFailureSummary("mf_flood")
+        assertNotNull("Failure summary must survive heavy ring & disk rotation", persistedFailure)
+        assertEquals("drm-flood-99", persistedFailure?.correlationId)
+        assertEquals("getKeyRequest", persistedFailure?.failureStage)
+    }
+
+    @Test
+    fun `cold start compaction preserves pre-restart history and lazy hydration after byte compaction never duplicates`() {
+        val logFile = File(tempDir, "plugin_diagnostics/plugin_runtime.jsonl")
+        val clock = AtomicLong(1_700_000_000_000L)
+
+        // Session 1: write 20 entries (~6 KiB) including an important pre-restart failure marker
+        val session1 = PluginDiagnosticLogStore(
+            storageFile = logFile,
+            maxEntries = 100,
+            maxFileBytes = 8 * 1024L,
+            clockMs = { clock.getAndAdd(1_000L) },
+            asyncPersistence = false,
+        )
+        for (i in 0 until 20) {
+            session1.log(
+                level = if (i == 15) PluginLogLevel.ERROR else PluginLogLevel.INFO,
+                category = PluginLogCategory.STREAM,
+                pluginId = "p1",
+                event = if (i == 15) "pre_restart_error" else "s1_evt_$i",
+                message = "Session1 entry #$i " + "x".repeat(120),
+            )
+        }
+
+        // Session 2 (cold start, loadedFromDisk == false): append 15 entries crossing 8 KiB BEFORE snapshot()
+        val session2 = PluginDiagnosticLogStore(
+            storageFile = logFile,
+            maxEntries = 100,
+            maxFileBytes = 8 * 1024L,
+            clockMs = { clock.getAndAdd(1_000L) },
+            asyncPersistence = false,
+        )
+        for (i in 0 until 15) {
+            session2.log(
+                level = PluginLogLevel.INFO,
+                category = PluginLogCategory.HTTP,
+                pluginId = "p1",
+                event = "s2_evt_$i",
+                message = "Session2 entry #$i " + "y".repeat(120),
+            )
+        }
+        assertTrue(logFile.length() <= 8 * 1024L)
+        val afterColdCompaction = session2.snapshot(limit = 100)
+        assertTrue(
+            "Cold-start compaction must preserve pre-restart error event on disk",
+            afterColdCompaction.any { it.event == "pre_restart_error" },
+        )
+        assertEquals("s2_evt_14", afterColdCompaction.last().event)
+        for (i in 1 until afterColdCompaction.size) {
+            assertTrue(
+                "Entries after cold-start compaction + hydration must be strictly ordered without duplicates",
+                afterColdCompaction[i].timestampEpochMs > afterColdCompaction[i - 1].timestampEpochMs,
+            )
+        }
+
+        // Fresh store where disk compacts by maxFileBytes while inMemory still holds fewer than maxEntries
+        val compactFile = File(tempDir, "plugin_diagnostics/compact_before_read.jsonl")
+        val freshStore = PluginDiagnosticLogStore(
+            storageFile = compactFile,
+            maxEntries = 100,
+            maxFileBytes = 4 * 1024L,
+            clockMs = { clock.getAndAdd(1_000L) },
+            asyncPersistence = false,
+        )
+        for (i in 0 until 30) {
+            freshStore.log(
+                level = PluginLogLevel.INFO,
+                category = PluginLogCategory.JS_CONSOLE,
+                pluginId = "p1",
+                event = "fresh_$i",
+                message = "Verbose payload #$i " + "z".repeat(200),
+            )
+        }
+        assertTrue(compactFile.length() <= 4 * 1024L)
+        val hydrated = freshStore.snapshot(limit = 100)
+        assertEquals(30, hydrated.size)
+        assertEquals((0 until 30).map { "fresh_$it" }, hydrated.map { it.event })
+    }
 }

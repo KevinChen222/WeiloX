@@ -97,7 +97,7 @@ data class PluginDiagnosticFailureSummary(
  */
 internal object PluginDiagnosticFailureFormatter {
 
-    const val DEFAULT_MAX_TIMELINE_BYTES: Int = 192 * 1024 // 192 KiB
+    const val DEFAULT_MAX_TIMELINE_BYTES: Int = 768 * 1024 // 768 KiB (~1,500 realistic entries, aligned with 1 MiB JSONL cap)
     private const val FAILURE_WINDOW_BUDGET_NUMERATOR: Int = 4
     private const val FAILURE_WINDOW_BUDGET_DENOMINATOR: Int = 5
     private const val ANCHOR_PRIORITY_WINDOW_MS: Long = 30_000L
@@ -205,14 +205,13 @@ internal object PluginDiagnosticFailureFormatter {
             return
         }
 
-        val anchorIdx = resolveAnchorIndex(filteredEntries, latestFailure?.timestampEpochMs)
-        val anchorTimestampMs = latestFailure?.timestampEpochMs ?: filteredEntries[anchorIdx].timestampEpochMs
+        val anchor = resolveAnchor(filteredEntries, latestFailure?.timestampEpochMs)
         val selection = selectRecordAtomicWindow(
             lines = formattedLines,
-            anchorIdx = anchorIdx,
+            anchorIdx = anchor.index,
             maxBytes = effectiveBudget,
         )
-        val anchorUtc = formatUtc(anchorTimestampMs)
+        val anchorUtc = formatUtc(anchor.timestampEpochMs)
         val shownCount = selection.selectedIndices.size
         out.appendLine(
             "TimelineCoverage: showing $shownCount of $effectiveTotal entries " +
@@ -262,17 +261,26 @@ internal object PluginDiagnosticFailureFormatter {
         val selectedIndices: List<Int>,
     )
 
-    private fun resolveAnchorIndex(
+    private data class TimelineAnchor(
+        val index: Int,
+        val timestampEpochMs: Long,
+    )
+
+    private fun resolveAnchor(
         entries: List<PluginDiagnosticLogEntry>,
         failureTimestampMs: Long?,
-    ): Int {
+    ): TimelineAnchor {
         if (failureTimestampMs != null) {
             var bestPriorityIdx = -1
             var bestPriorityDelta = Long.MAX_VALUE
             var bestAnyIdx = entries.lastIndex
             var bestAnyDelta = Long.MAX_VALUE
+            var minEntryTs = Long.MAX_VALUE
+            var maxEntryTs = Long.MIN_VALUE
             for (i in entries.indices) {
                 val e = entries[i]
+                if (e.timestampEpochMs < minEntryTs) minEntryTs = e.timestampEpochMs
+                if (e.timestampEpochMs > maxEntryTs) maxEntryTs = e.timestampEpochMs
                 val delta = abs(e.timestampEpochMs - failureTimestampMs)
                 if (delta <= bestAnyDelta) {
                     bestAnyDelta = delta
@@ -285,18 +293,29 @@ internal object PluginDiagnosticFailureFormatter {
                     bestPriorityIdx = i
                 }
             }
-            return if (bestPriorityIdx >= 0) bestPriorityIdx else bestAnyIdx
+            if (bestPriorityIdx >= 0) {
+                return TimelineAnchor(index = bestPriorityIdx, timestampEpochMs = failureTimestampMs)
+            }
+            // Only anchor on latestFailure when its timestamp still falls within (or near) the
+            // retained timeline span; if the failure was already evicted from the ring buffer,
+            // its details stay in [Latest DRM & Playback Failure] and timeline anchoring falls
+            // through to the most recent retained ERROR instead of pinning to entries[0].
+            val withinRetainedSpan = failureTimestampMs >= minEntryTs - ANCHOR_PRIORITY_WINDOW_MS &&
+                failureTimestampMs <= maxEntryTs + ANCHOR_PRIORITY_WINDOW_MS
+            if (withinRetainedSpan) {
+                return TimelineAnchor(index = bestAnyIdx, timestampEpochMs = failureTimestampMs)
+            }
         }
 
         for (i in entries.lastIndex downTo 0) {
-            val e = entries[i]
-            if ((e.category == PluginLogCategory.DRM || e.category == PluginLogCategory.PLAYBACK) &&
-                e.level == PluginLogLevel.ERROR
-            ) {
-                return i
+            if (entries[i].level == PluginLogLevel.ERROR) {
+                return TimelineAnchor(index = i, timestampEpochMs = entries[i].timestampEpochMs)
             }
         }
-        return entries.lastIndex
+        return TimelineAnchor(
+            index = entries.lastIndex,
+            timestampEpochMs = entries.last().timestampEpochMs,
+        )
     }
 
     private fun selectRecordAtomicWindow(

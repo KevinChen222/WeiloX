@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.plugin
 
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.pluginruntime.diagnostics.PluginDiagnosticLogStore
 import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAuthSpec
@@ -16,7 +17,10 @@ import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
+import java.io.File
+import java.nio.file.Files
 import java.time.ZoneOffset
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -310,5 +314,212 @@ class PluginDiagnosticLogExporterTest {
             zoneId = ZoneOffset.UTC,
         )
         assertFalse(otherPluginReport.contains("[Latest DRM & Playback Failure]"))
+    }
+
+    @Test
+    fun `end to end store disk reload and default exporter align across realistic 1450-entry troubleshooting flow`() = runBlocking {
+        val tempDir = Files.createTempDirectory("weilox-diag-e2e").toFile()
+        try {
+            val logFile = File(tempDir, "plugin_diagnostics/${PluginDiagnosticLogStore.LOG_FILE_NAME}")
+            val clock = AtomicLong(1_700_000_000_000L)
+            val store = PluginDiagnosticLogStore(
+                storageFile = logFile,
+                clockMs = { clock.getAndAdd(250L) },
+                asyncPersistence = false,
+            )
+
+            // 1) High-volume normal browsing & stream resolution before incident (700 entries)
+            for (i in 0 until 700) {
+                store.log(
+                    level = PluginLogLevel.INFO,
+                    category = if (i % 4 == 0) PluginLogCategory.STREAM else PluginLogCategory.HTTP,
+                    pluginId = "mf_apple",
+                    event = if (i % 4 == 0) "stream_resolved" else "http_response",
+                    message = "GET https://amp-api.music.example.com/v1/catalog/us/playlists/pl-$i/tracks?limit=100 -> 200 (135ms)",
+                    detail = "contentType=application/json bytes=32768 redirects=0 headerKeys=[accept-language,origin,user-agent]",
+                )
+            }
+
+            // 2) Realistic multi-step network -> JS -> DRM -> playback failure -> retry -> recovery flow
+            store.log(
+                PluginLogLevel.INFO,
+                PluginLogCategory.JS_CONSOLE,
+                "mf_apple",
+                "console(getMediaSource)",
+                "repro_trigger_play song=1748293012 tier=hires",
+            )
+            store.log(
+                PluginLogLevel.WARN,
+                PluginLogCategory.HTTP,
+                "mf_apple",
+                "http_rate_limited",
+                "repro_network_429 host=amp-api.music.example.com cooldownMs=2000",
+            )
+            store.log(
+                PluginLogLevel.ERROR,
+                PluginLogCategory.SANDBOX,
+                "mf_apple",
+                "method_failed",
+                "repro_js_error getMediaSource failed: HTTP 403 token expired",
+                detail = "code=NETWORK_ERROR stack=[stack] Error: HTTP 403 at index.js:412",
+            )
+            store.log(
+                PluginLogLevel.WARN,
+                PluginLogCategory.PLAYBACK,
+                "mf_apple",
+                "stream_reresolve_retry",
+                "repro_retry_reresolve song=1748293012 attempt=1",
+            )
+            val drmFailTs = clock.get()
+            store.log(
+                PluginLogLevel.ERROR,
+                PluginLogCategory.DRM,
+                "mf_apple",
+                "drm_stage_failed",
+                "repro_drm_error cid=drm-e2e-01 stage=getKeyRequest error=MediaDrmStateException",
+                detail = "scheme=widevine secLevel=L1 seq=openSession(ok) -> getKeyRequest(FAILED)",
+            )
+            store.recordFailureSummary(
+                PluginDiagnosticFailureSummary(
+                    timestampEpochMs = drmFailTs,
+                    pluginId = "mf_apple",
+                    correlationId = "drm-e2e-01",
+                    phase = "LICENSE",
+                    failureKind = "DRM_SESSION_FAILED",
+                    media3ErrorCode = 6004,
+                    drmScheme = "widevine",
+                    sessionSecurityLevel = "L1",
+                    failureStage = "getKeyRequest",
+                    stageSequence = listOf("openSession(ok)", "getKeyRequest(FAILED)"),
+                    summaryMessage = "Key request failed prior to fallback retry",
+                ),
+            )
+            store.log(
+                PluginLogLevel.WARN,
+                PluginLogCategory.PLAYBACK,
+                "mf_apple",
+                "codec_fallback_step",
+                "repro_fallback_retry step=1 excludeCodecs=[audio/eac3-joc]",
+            )
+            store.log(
+                PluginLogLevel.INFO,
+                PluginLogCategory.PLAYBACK,
+                "mf_apple",
+                "media_source_attach",
+                "repro_final_outcome_recovered song=1748293012 format=hls quality=lossless",
+            )
+
+            // 3) Post-incident browsing before user opens settings to export (743 entries => 1,450 total)
+            for (i in 0 until 743) {
+                store.log(
+                    level = PluginLogLevel.INFO,
+                    category = PluginLogCategory.HTTP,
+                    pluginId = "mf_apple",
+                    event = "http_after_$i",
+                    message = "GET https://amp-api.music.example.com/v1/catalog/us/songs/$i -> 200 (95ms)",
+                    detail = "contentType=application/json bytes=8192 redirects=0",
+                )
+            }
+
+            assertEquals(1_450, store.entryCount("mf_apple"))
+            assertTrue("Disk JSONL must remain <= 1 MiB", logFile.length() <= PluginDiagnosticLogStore.DEFAULT_MAX_FILE_BYTES)
+
+            // Simulate process restart reload from disk before exporting with default exporter limits
+            val reloadedStore = PluginDiagnosticLogStore(
+                storageFile = logFile,
+                asyncPersistence = false,
+            )
+            assertEquals(1_450, reloadedStore.entryCount("mf_apple"))
+
+            val report = PluginDiagnosticLogExporter.buildReportText(
+                pluginManager = null,
+                diagnosticLogger = reloadedStore,
+                targetPluginId = "mf_apple",
+                appVersion = "2.0.62",
+                exportedAtEpochMs = clock.get(),
+                zoneId = ZoneOffset.UTC,
+            )
+
+            // Zero premature truncation at memory, disk, OR export stage
+            assertTrue(report.contains("[Latest DRM & Playback Failure]"))
+            assertTrue(report.contains("CorrelationId: drm-e2e-01"))
+            assertTrue(report.contains("TimelineCoverage: showing 1450 of 1450 entries (truncated=false)"))
+            assertFalse(report.contains("[TRUNCATED:"))
+            assertTrue(report.contains("repro_trigger_play"))
+            assertTrue(report.contains("repro_network_429"))
+            assertTrue(report.contains("repro_js_error"))
+            assertTrue(report.contains("repro_retry_reresolve"))
+            assertTrue(report.contains("repro_drm_error"))
+            assertTrue(report.contains("repro_fallback_retry"))
+            assertTrue(report.contains("repro_final_outcome_recovered"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `end to end extreme flood rotation keeps disk and export bounded while retaining failure summary and window`() = runBlocking {
+        val tempDir = Files.createTempDirectory("weilox-diag-flood-e2e").toFile()
+        try {
+            val logFile = File(tempDir, "plugin_diagnostics/${PluginDiagnosticLogStore.LOG_FILE_NAME}")
+            val clock = AtomicLong(1_700_000_000_000L)
+            val store = PluginDiagnosticLogStore(
+                storageFile = logFile,
+                clockMs = { clock.getAndAdd(100L) },
+                asyncPersistence = false,
+            )
+
+            // Huge ~1.3 KiB entries (worst-case verbose JS/detail flood) so 1,500 entries exceed both 1 MiB disk and 768 KiB export budget
+            val bigMsg = "M".repeat(600)
+            val bigDetail = "D".repeat(600)
+            for (i in 0 until 1_200) {
+                store.log(PluginLogLevel.INFO, PluginLogCategory.JS_CONSOLE, "mf_heavy", "pre_$i", "pre_$i $bigMsg", "end_pre_$i $bigDetail")
+            }
+
+            // Record failure + retry + outcome inside the retained disk/memory tail
+            store.log(PluginLogLevel.INFO, PluginLogCategory.STREAM, "mf_heavy", "stream_trigger", "flood_trigger_stream", "end_trigger")
+            val failTs = clock.get()
+            store.log(PluginLogLevel.ERROR, PluginLogCategory.PLAYBACK, "mf_heavy", "player_error", "flood_player_error code=6002", "end_error")
+            store.recordFailureSummary(
+                PluginDiagnosticFailureSummary(
+                    timestampEpochMs = failTs,
+                    pluginId = "mf_heavy",
+                    correlationId = "play-flood-01",
+                    phase = "PLAYBACK",
+                    failureKind = "DRM_PROVISION_REQUEST_FAILED",
+                    media3ErrorCode = 6002,
+                    summaryMessage = "Playback failed during heavy flood",
+                ),
+            )
+            store.log(PluginLogLevel.WARN, PluginLogCategory.PLAYBACK, "mf_heavy", "adaptive_url_refresh_retry", "flood_retry_refresh", "end_retry")
+            store.log(PluginLogLevel.INFO, PluginLogCategory.PLAYBACK, "mf_heavy", "media_source_attach", "flood_final_outcome", "end_outcome")
+
+            for (i in 0 until 450) {
+                store.log(PluginLogLevel.INFO, PluginLogCategory.JS_CONSOLE, "mf_heavy", "post_$i", "post_$i $bigMsg", "end_post_$i $bigDetail")
+            }
+
+            assertEquals(PluginDiagnosticLogStore.DEFAULT_MAX_ENTRIES, store.entryCount("mf_heavy"))
+            assertTrue("Disk JSONL must stay <= 1 MiB", logFile.length() <= PluginDiagnosticLogStore.DEFAULT_MAX_FILE_BYTES)
+
+            val report = PluginDiagnosticLogExporter.buildReportText(
+                pluginManager = null,
+                diagnosticLogger = store,
+                targetPluginId = "mf_heavy",
+                appVersion = "2.0.62",
+                exportedAtEpochMs = clock.get(),
+                zoneId = ZoneOffset.UTC,
+            )
+
+            assertTrue(report.contains("[Latest DRM & Playback Failure]"))
+            assertTrue(report.contains("CorrelationId: play-flood-01"))
+            assertTrue(report.contains("flood_trigger_stream"))
+            assertTrue(report.contains("flood_player_error"))
+            assertTrue(report.contains("flood_retry_refresh"))
+            assertTrue(report.contains("flood_final_outcome"))
+            assertTrue("Extreme ~1.8 MiB formatted flood must engage explicit truncation markers", report.contains("[TRUNCATED:"))
+            assertTrue("Total exported report should remain well under 1 MiB", report.toByteArray(Charsets.UTF_8).size < 1024 * 1024)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }
