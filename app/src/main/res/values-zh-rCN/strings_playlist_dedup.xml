@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playlist_dedup_in_playlist_badge">已在列表中</string>
+    <string name="playlist_dedup_subtitle_in_playlist">%1$s · 已在列表中</string>
+    <string name="playlist_dedup_confirm_no_changes">未做更改</string>
+    <string name="playlist_dedup_confirm_remove_single">从 1 个播放列表移除</string>
+    <string name="playlist_dedup_confirm_remove_multiple">从 %1$d 个播放列表移除</string>
+    <string name="playlist_dedup_confirm_save_diff">保存更改（+%1$d / -%2$d）</string>
+    <string name="playlist_dedup_no_changes_toast">播放列表无更改</string>
+    <string name="playlist_dedup_removed_multiple">已从 %1$d 个播放列表移除</string>
+    <string name="playlist_dedup_updated_add_and_remove">已添加到 %1$d 个播放列表，并从 %2$d 个移除</string>
+    <string name="playlist_dedup_batch_sync_partial_failed">已更新 %1$d 个播放列表，%2$d 个失败，请再次点击重试。</string>
+</resources>

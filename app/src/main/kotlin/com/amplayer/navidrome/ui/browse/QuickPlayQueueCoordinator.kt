@@ -42,6 +42,7 @@ import com.amplayer.navidrome.ui.plugin.PLUGIN_PLAYBACK_MAX_PAGES
 import com.amplayer.navidrome.ui.plugin.PLUGIN_PLAYBACK_MAX_TRACKS
 import com.amplayer.navidrome.ui.plugin.PluginTrackListPaginationState
 import com.amplayer.navidrome.ui.plugin.collectBoundedPluginSongs
+import com.amplayer.navidrome.ui.plugin.resolveSyncedPluginPlaylistSongCount
 import com.amplayer.navidrome.ui.resolveAlbumQuickPlay
 import com.amplayer.navidrome.util.runCatchingCancellable
 import kotlinx.collections.immutable.ImmutableList
@@ -406,6 +407,9 @@ internal class QuickPlayQueueCoordinator(
         val registry = sourceRegistry
             ?: return initialSongs?.let { PlaylistWithSongs(playlist = playlist, songs = it.toImmutableList()) }
         val key = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
+        val expectedAuthRevision = pluginCoordinator.pluginLibraryState.value
+            .takeIf { it.serverId == playlist.serverId }
+            ?.authRevision
         detailCoordinator.cancelPlaylistSongsLoadMore(key)
 
         val cachedDetail = detailCoordinator.playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).detail
@@ -431,18 +435,53 @@ internal class QuickPlayQueueCoordinator(
                 registry.getPlaylistDetail(playlist.serverId, playlist, page = 1).getOrThrow()
             }.getOrNull() ?: return null
             if (!isSessionCurrent()) return null
-            resolvedPlaylist = firstPage.playlist
             startSongs = firstPage.songs
             startPagination = PluginTrackListPaginationState.fromInitialPlaylistDetail(firstPage)
+            val isFirstPageComplete = startPagination.songsIsEnd &&
+                (firstPage.songsIsEnd || firstPage.songs.isNotEmpty() || firstPage.playlist.songCount == 0)
+            val libraryKnownCount = pluginCoordinator.pluginLibraryState.value
+                .knownPlaylistSongCount(playlist.serverId, playlist.id) ?: 0
+            val syncedCount = resolveSyncedPluginPlaylistSongCount(
+                existingCount = maxOf(playlist.songCount, libraryKnownCount),
+                reportedCount = firstPage.playlist.songCount,
+                loadedCount = firstPage.songs.size,
+                isPaginationComplete = isFirstPageComplete,
+            )
+            resolvedPlaylist = firstPage.playlist.copy(songCount = syncedCount)
             detailCoordinator.playlistDetailCache.putDetail(
                 key = key,
-                detail = firstPage.toPlaylistWithSongs(),
+                detail = PlaylistWithSongs(playlist = resolvedPlaylist, songs = startSongs),
                 extractSummary = PlaylistWithSongs::playlist,
             )
             detailCoordinator.updatePlaylistPaginationState(key) { startPagination }
+            pluginCoordinator.syncPlaylistSongCount(
+                serverId = playlist.serverId,
+                playlistId = playlist.id,
+                songCount = syncedCount,
+                isComplete = isFirstPageComplete,
+                expectedAuthRevision = expectedAuthRevision,
+            )
         }
 
         if (!startPagination.hasMoreSongs || startSongs.size >= PLUGIN_PLAYBACK_MAX_TRACKS) {
+            if (startPagination.songsIsEnd && startSongs.isNotEmpty()) {
+                val syncedCount = resolveSyncedPluginPlaylistSongCount(
+                    existingCount = resolvedPlaylist.songCount,
+                    reportedCount = resolvedPlaylist.songCount,
+                    loadedCount = startSongs.size,
+                    isPaginationComplete = true,
+                )
+                if (resolvedPlaylist.songCount != syncedCount) {
+                    resolvedPlaylist = resolvedPlaylist.copy(songCount = syncedCount)
+                }
+                pluginCoordinator.syncPlaylistSongCount(
+                    serverId = playlist.serverId,
+                    playlistId = playlist.id,
+                    songCount = syncedCount,
+                    isComplete = true,
+                    expectedAuthRevision = expectedAuthRevision,
+                )
+            }
             return PlaylistWithSongs(playlist = resolvedPlaylist, songs = startSongs)
         }
 
@@ -465,16 +504,26 @@ internal class QuickPlayQueueCoordinator(
                 },
                 onPageMerged = { merged, nextPagination ->
                     if (!isSessionCurrent()) return@collectBoundedPluginSongs
-                    val updatedCount = if (nextPagination.songsIsEnd) {
-                        merged.size
-                    } else {
-                        maxOf(resolvedPlaylist.songCount, merged.size)
-                    }
+                    val libraryKnownCount = pluginCoordinator.pluginLibraryState.value
+                        .knownPlaylistSongCount(playlist.serverId, playlist.id) ?: 0
+                    val updatedCount = resolveSyncedPluginPlaylistSongCount(
+                        existingCount = maxOf(resolvedPlaylist.songCount, libraryKnownCount),
+                        reportedCount = resolvedPlaylist.songCount,
+                        loadedCount = merged.size,
+                        isPaginationComplete = nextPagination.songsIsEnd,
+                    )
                     resolvedPlaylist = resolvedPlaylist.copy(songCount = updatedCount)
                     detailCoordinator.playlistDetailCache.putDetail(
                         key = key,
                         detail = PlaylistWithSongs(playlist = resolvedPlaylist, songs = merged),
                         extractSummary = PlaylistWithSongs::playlist,
+                    )
+                    pluginCoordinator.syncPlaylistSongCount(
+                        serverId = playlist.serverId,
+                        playlistId = playlist.id,
+                        songCount = updatedCount,
+                        isComplete = nextPagination.songsIsEnd,
+                        expectedAuthRevision = expectedAuthRevision,
                     )
                     val keepSpinning = nextPagination.hasMoreSongs &&
                         nextPagination.songsPage < PLUGIN_PLAYBACK_MAX_PAGES &&

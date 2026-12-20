@@ -135,6 +135,34 @@ class DevicePlaylistPersistenceTest {
         }
     }
 
+    @Test
+    fun `removeSongsFromDevice and membership queries stay persistent and deduplicated`() = runTest {
+        val db = temporaryFolder.newFile("device-playlist-dedup-remove.db")
+        val playlistId = db.openPlaylistDatabase().use { connection ->
+            connection.installPlaylistSchemaV6()
+            connection.playlistTransaction {
+                val created = details.createDevice(local, "Workout", listOf(a, b, c))
+                val id = created.playlist.id
+                val rows = getPlaylistSongMembership(local.value, listOf("a", "b"))
+                assertEquals(setOf("a", "b"), rows.filter { it.playlistId == id }.map { it.songId }.toSet())
+                assertEquals(3, getCachedSongCountsByPlaylistIds(local.value, listOf(id)).single().cachedCount)
+
+                val removed = details.removeSongsFromDevice(local, id, listOf("a", " c "))
+                assertEquals(2, removed)
+                id
+            }
+        }
+
+        db.openPlaylistDatabase().use { connection ->
+            val dao = JdbcDevicePlaylistDao(connection)
+            val detail = checkNotNull(dao.details.readDetail(local, playlistId))
+            assertEquals(listOf("b"), detail.songs.map { it.id })
+            assertEquals(1, detail.playlist.songCount)
+            assertEquals(1, detail.playlist.durationSec)
+            assertEquals(emptyList<Any>(), dao.getPlaylistSongMembership(local.value, listOf("a", "c")))
+        }
+    }
+
     private fun song(id: String, durationMs: Long) = Song(
         id = id, serverId = local, title = id, displayArtist = "Artist",
         durationMs = durationMs, coverArtId = "$id-cover",

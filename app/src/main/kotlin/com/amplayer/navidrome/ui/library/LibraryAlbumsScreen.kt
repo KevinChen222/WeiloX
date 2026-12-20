@@ -61,6 +61,7 @@ import com.amplayer.navidrome.ui.common.pillLabelRes
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.libraryAllAlbumsGridItems
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.BindBrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
@@ -129,12 +130,47 @@ internal fun LibraryAlbumsScreen(
     }
 
     val gridState = scrollStates.albumsGridState
+    val scrollAnchor = scrollStates.albumsScrollAnchor
     BindDockScrollMinimization(
         gridState = gridState,
         onScrollMinimizedChanged = onScrollMinimizedChanged,
         allowUpwardExpand = true,
     )
     RequestDockBackdropResampleOnChange(selectedAlbumSortOrder, albumViewMode, localTechFilter)
+    val albumItemCountHint = if (isPluginSource) {
+        scopedPluginLibrary?.savedAlbums?.size ?: 0
+    } else {
+        pagedAlbums?.itemCount ?: 0
+    }
+    BindBrowseScrollAnchor(
+        gridState = gridState,
+        anchor = scrollAnchor,
+        itemCountHint = albumItemCountHint,
+    )
+    val openAlbumPreservingScroll: (Album) -> Unit = remember(onOpenAlbum, gridState, scrollAnchor) {
+        { album ->
+            scrollAnchor.captureBeforeNavigation(
+                firstVisibleItemIndex = gridState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = gridState.firstVisibleItemScrollOffset,
+            )
+            onOpenAlbum(album)
+        }
+    }
+    val openAlbumWithAnchorPreservingScroll: ((Album, AlbumZoomAnchor) -> Unit)? = remember(
+        onOpenAlbumWithAnchor,
+        gridState,
+        scrollAnchor,
+    ) {
+        onOpenAlbumWithAnchor?.let { delegate ->
+            { album, anchor ->
+                scrollAnchor.captureBeforeNavigation(
+                    firstVisibleItemIndex = gridState.firstVisibleItemIndex,
+                    firstVisibleItemScrollOffset = gridState.firstVisibleItemScrollOffset,
+                )
+                delegate(album, anchor)
+            }
+        }
+    }
     val collapseState = rememberLargeTitleCollapseState(gridState)
 
     LaunchedEffect(
@@ -163,10 +199,11 @@ internal fun LibraryAlbumsScreen(
     LaunchedEffect(selectedAlbumSortOrder) {
         val previous = scrollStates.lastAlbumSortOrder
         scrollStates.lastAlbumSortOrder = selectedAlbumSortOrder
-        if (previous != null && previous != selectedAlbumSortOrder &&
-            (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0)
-        ) {
-            gridState.scrollToItem(0)
+        if (previous != null && previous != selectedAlbumSortOrder) {
+            scrollAnchor.clear()
+            if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
+                gridState.scrollToItem(0)
+            }
         }
     }
 
@@ -232,6 +269,7 @@ internal fun LibraryAlbumsScreen(
         onSelectAzLetter = { letter ->
             val targetIdx = resolveClosestIndex(albumLetterIndexMap, letter)
             if (targetIdx != null) {
+                scrollAnchor.clear()
                 scope.launch { gridState.scrollToItem(targetIdx) }
             }
         },
@@ -360,8 +398,8 @@ internal fun LibraryAlbumsScreen(
                             LibraryGridAlbumCard(
                                 album = album,
                                 sourceKey = "library_plugin_albums_${album.id}",
-                                onOpenAlbum = onOpenAlbum,
-                                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                onOpenAlbum = openAlbumPreservingScroll,
+                                onOpenAlbumWithAnchor = openAlbumWithAnchorPreservingScroll,
                                 deferColdLoad = isNavTransitioning,
                                 onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
                                     contextMenu?.showAlbumMenu(
@@ -425,8 +463,8 @@ internal fun LibraryAlbumsScreen(
                     playlistActions = playlistActions,
                     onSelectAlbumListType = { onSelectAlbumSortOrder(it.toLibraryAlbumSortOrder()) },
                     onSelectAlbumSortOrder = onSelectAlbumSortOrder,
-                    onOpenAlbum = onOpenAlbum,
-                    onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                    onOpenAlbum = openAlbumPreservingScroll,
+                    onOpenAlbumWithAnchor = openAlbumWithAnchorPreservingScroll,
                     onPlayAlbumQuick = onPlayAlbumQuick,
                     onGoToArtists = songActions::goToArtists,
                     onToggleFavoriteAlbum = songActions::toggleStarAlbum,

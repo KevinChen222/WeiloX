@@ -7,15 +7,26 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.MusicSource
+import com.amplayer.navidrome.core.source.PluginCatalogPage
+import com.amplayer.navidrome.core.source.PluginPlaylistDetail
+import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.PrivatePlaylistCreationUnsupportedException
 import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import java.lang.reflect.Proxy
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -345,6 +356,192 @@ class PlaylistEditorTest {
         assertEquals("Added to \"Commute\"", trackedEditor.messages.first())
     }
 
+    @Test fun canonicalKeyDeduplicatesSongsAcrossQualityAndPayloadDifferences() {
+        val flac = song(" track-42 ").copy(bitRateKbps = 1411, suffix = "flac", sourcePayloadJson = """{"q":"lossless"}""")
+        val mp3 = song("track-42").copy(bitRateKbps = 320, suffix = "mp3", sourcePayloadJson = """{"q":"high"}""")
+        val other = song("track-99")
+
+        val deduped = deduplicatePlaylistSongs(listOf(flac, mp3, other))
+        assertEquals(listOf(" track-42 ", "track-99"), deduped.map { it.id })
+
+        val missing = filterMissingPlaylistSongs(
+            requested = listOf(flac, mp3, other),
+            existingSongIds = setOf("track-42"),
+        )
+        assertEquals(listOf("track-99"), missing.map { it.id })
+    }
+
+    @Test fun singleSelectTogglesRemoveWhenPlaylistAlreadyContainsSong() = runBlocking {
+        val track = song("s-1", online)
+        val p1 = target("pl-1", online).copy(name = "Favorites Mix", songCount = 2)
+        val p2 = target("device-playlist:local-1", online).copy(name = "Device Mix", songCount = 1)
+        library.containedPlaylistIds = setOf("pl-1", "device-playlist:local-1")
+
+        editor.setServer(online)
+        editor.add(listOf(track))
+        editor.resolveMembershipFor(listOf(p1, p2))
+        assertEquals(setOf("pl-1", "device-playlist:local-1"), editor.draft.value!!.containingPlaylistIds)
+
+        // Tapping an already-containing online playlist removes the track with clear feedback
+        editor.select(p1)
+        assertNull(editor.draft.value)
+        assertEquals(listOf("removeRemoteBatch"), library.calls.map { it.action })
+        assertEquals("pl-1", library.calls.single().target)
+        assertEquals("Removed from \"Favorites Mix\"", editor.messages.first())
+
+        // Tapping an already-containing device playlist removes from device storage
+        editor.add(listOf(track))
+        editor.resolveMembershipFor(listOf(p1, p2))
+        editor.select(p2)
+        assertNull(editor.draft.value)
+        assertEquals("removeDeviceBatch", library.calls.last().action)
+        assertEquals("device-playlist:local-1", library.calls.last().target)
+        assertEquals("Removed from \"Device Mix\"", editor.messages.first())
+    }
+
+    @Test fun multiSelectPreCheckMergesAsyncDiscoveryAndAppliesAddRemoveDiff() = runBlocking {
+        // Pure diff & async merge guards: preserve manual user uncheck while merging newly discovered playlists
+        val merged = mergeDiscoveredMultiSelectSelection(
+            selectedIds = setOf("pl-1"),
+            discoveredContainedIds = setOf("pl-1", "pl-2", "pl-3"),
+            userToggledIds = setOf("pl-2"),
+        )
+        assertEquals(setOf("pl-1", "pl-3"), merged)
+
+        val diff = computePlaylistMultiSelectDiff(
+            initialContainedIds = setOf("pl-1", "pl-2"),
+            selectedIds = setOf("pl-2", "pl-3"),
+        )
+        assertEquals(setOf("pl-3"), diff.toAddIds)
+        assertEquals(setOf("pl-1"), diff.toRemoveIds)
+        assertTrue(diff.hasChanges)
+
+        // End-to-end diff apply on PlaylistEditor: pl-1 unchecked -> remove, pl-2 kept -> no-op, pl-3 newly checked -> add
+        val track = song("s-1", online)
+        val p1 = target("pl-1", online).copy(name = "Gym", songCount = 1)
+        val p2 = target("pl-2", online).copy(name = "Chill", songCount = 1)
+        val p3 = target("pl-3", online).copy(name = "Focus", songCount = 0)
+        library.containedPlaylistIds = setOf("pl-1", "pl-2")
+
+        editor.setServer(online)
+        editor.add(listOf(track))
+        editor.resolveMembershipFor(listOf(p1, p2, p3))
+        assertEquals(setOf("pl-1", "pl-2"), editor.draft.value!!.containingPlaylistIds)
+
+        editor.applyMultiSelectChanges(
+            allPlaylists = listOf(p1, p2, p3),
+            selectedPlaylistIds = setOf("pl-2", "pl-3"),
+        )
+        assertNull(editor.draft.value)
+        assertEquals(listOf("appendRemote", "removeRemoteBatch"), library.calls.map { it.action })
+        assertEquals(listOf("pl-3", "pl-1"), library.calls.map { it.target })
+        assertEquals("Added to 1 playlist(s), removed from 1", editor.messages.first())
+
+        // No-change multi-select confirm produces clean info feedback and issues zero writes
+        library.calls.clear()
+        editor.add(listOf(track))
+        editor.resolveMembershipFor(listOf(p1, p2, p3))
+        editor.applyMultiSelectChanges(
+            allPlaylists = listOf(p1, p2, p3),
+            selectedPlaylistIds = setOf("pl-1", "pl-2"),
+        )
+        assertTrue(library.calls.isEmpty())
+        assertEquals("No playlist changes to save", editor.messages.first())
+    }
+
+    @Test fun pluginPlaylistDedupPreventsDuplicateAddsAndSupportsToggleRemove() = runBlocking {
+        val pluginServer = ServerId.forPlugin("editable-plugin")
+        val s1High = song("p-1", pluginServer).copy(bitRateKbps = 900, sourcePayloadJson = """{"q":"flac"}""")
+        val s1Low = song("p-1", pluginServer).copy(bitRateKbps = 128, sourcePayloadJson = """{"q":"mp3"}""")
+        val s2 = song("p-2", pluginServer)
+        val pl = Playlist("pl-plugin-1", pluginServer, "Cloud Playlist", songCount = 1, isReadOnly = false)
+
+        val remoteTracks = mutableListOf(s1Low)
+        val addCalls = mutableListOf<List<String>>()
+        val removeCalls = mutableListOf<List<String>>()
+        val mutationCallbacks = mutableListOf<Pair<String, Set<String>>>()
+
+        val fakeSource = object : MusicSource {
+            override val serverId: ServerId = pluginServer
+            override val displayName: String = "Editable Plugin"
+            override val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsUserPlaylists = true,
+                supportsPlaylistEditTracks = true,
+            )
+
+            override suspend fun getPlaylistDetail(playlist: Playlist, page: Int): Result<PluginPlaylistDetail> =
+                Result.success(
+                    PluginPlaylistDetail(
+                        playlist = playlist.copy(songCount = remoteTracks.size),
+                        page = PluginCatalogPage(items = remoteTracks.toImmutableList(), page = 1, isEnd = true),
+                        songsIsEnd = true,
+                    ),
+                )
+
+            override suspend fun addSongsToPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> {
+                addCalls += songs.map { it.id }
+                remoteTracks += songs
+                return Result.success(Unit)
+            }
+
+            override suspend fun removeSongsFromPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> {
+                removeCalls += songs.map { it.id }
+                val ids = songs.mapTo(HashSet()) { it.id.trim() }
+                remoteTracks.removeAll { it.id.trim() in ids }
+                return Result.success(Unit)
+            }
+
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia? = null
+        }
+
+        val fakeRegistry = object : SourceRegistry {
+            override val sources: StateFlow<ImmutableList<MusicSource>> =
+                MutableStateFlow(persistentListOf(fakeSource))
+            override fun getSource(serverId: ServerId): MusicSource? =
+                if (serverId == pluginServer) fakeSource else null
+            override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
+        }
+
+        val pluginEditor = PlaylistEditor(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            library = library,
+            sourceRegistry = fakeRegistry,
+            isPluginLoggedIn = { true },
+        ).apply {
+            onPluginTracksRemovedCallback = { _, plId, removedIds ->
+                mutationCallbacks += plId to removedIds
+            }
+        }
+        pluginEditor.setServer(pluginServer)
+
+        // 1. Adding [s1High, s2] when s1Low is already in playlist -> ONLY s2 is sent to plugin (no duplicate s1!)
+        pluginEditor.add(listOf(s1High, s2))
+        pluginEditor.select(pl)
+        assertEquals(listOf(listOf("p-2")), addCalls)
+        assertEquals(listOf("p-1", "p-2"), remoteTracks.map { it.id })
+        assertEquals("Added 1 track(s) to \"Cloud Playlist\" (1 duplicate(s) skipped)", pluginEditor.messages.first())
+
+        // 2. Re-adding s1High directly without resolving membership first -> dedup guard blocks duplicate add!
+        pluginEditor.add(listOf(s1High))
+        pluginEditor.select(pl)
+        assertEquals(1, addCalls.size)
+        assertEquals("Tracks are already in \"Cloud Playlist\"", pluginEditor.messages.first())
+
+        // 3. With membership resolved, tapping pl toggles removal of s1High cleanly and syncs cache
+        pluginEditor.add(listOf(s1High))
+        pluginEditor.resolveMembershipFor(listOf(pl))
+        assertEquals(setOf("pl-plugin-1"), pluginEditor.draft.value!!.containingPlaylistIds)
+        pluginEditor.select(pl)
+        assertEquals(listOf(listOf("p-1")), removeCalls)
+        assertEquals(listOf("p-2"), remoteTracks.map { it.id })
+        assertEquals(listOf("pl-plugin-1" to setOf("p-1")), mutationCallbacks)
+        assertEquals("Removed from \"Cloud Playlist\"", pluginEditor.messages.first())
+    }
+
     private data class Call(val action: String, val server: ServerId, val target: String, val songs: List<Song>)
 
     private class RecordingLibrary : LibraryRepository by unusedMethods() {
@@ -362,6 +559,7 @@ class PlaylistEditorTest {
         var playlistRefreshes = 0
         var playlistRefreshError: Exception? = null
         var playlistRefreshBarrier: CompletableDeferred<Unit>? = null
+        var containedPlaylistIds: Set<String> = emptySet()
 
         override fun observeAlbumDetail(serverId: ServerId, albumId: String) = flowOf(cached)
         override suspend fun refreshAlbumDetail(serverId: ServerId, albumId: String): Result<AlbumWithSongs> {
@@ -373,6 +571,10 @@ class PlaylistEditorTest {
             playlistRefreshBarrier?.await()
             return playlistRefreshError?.let { Result.failure(it) } ?: Result.success(Unit)
         }
+        override suspend fun getPlaylistIdsContainingAllSongs(serverId: ServerId, songIds: List<String>): Set<String> =
+            containedPlaylistIds
+        override suspend fun getCachedPlaylistSongCounts(serverId: ServerId, playlistIds: List<String>): Map<String, Int> =
+            playlistIds.associateWith { 10 }
 
         override suspend fun createOnlinePlaylist(serverId: ServerId, name: String, songs: List<Song>) = create("createRemote", serverId, name, songs, remoteError)
         override suspend fun createDevicePlaylist(serverId: ServerId, name: String, songs: List<Song>) = create("createDevice", serverId, name, songs, deviceError)
@@ -382,9 +584,19 @@ class PlaylistEditorTest {
             calls += Call("removeRemote", serverId, "$playlistId:$songIndex", listOf(Song(songId, serverId, songId, displayArtist = "Artist")))
             return remoteError?.let { Result.failure(it) } ?: Result.success(true)
         }
+        override suspend fun removeSongsFromOnlinePlaylist(serverId: ServerId, playlistId: String, songIds: List<String>): Result<Int> {
+            calls += Call("removeRemoteBatch", serverId, playlistId, songIds.map { Song(it, serverId, it, displayArtist = "Artist") })
+            val err = perPlaylistErrors[playlistId] ?: remoteError
+            return err?.let { Result.failure(it) } ?: Result.success(songIds.size)
+        }
         override suspend fun removeSongFromDevicePlaylist(serverId: ServerId, playlistId: String, songId: String, songIndex: Int): Result<Boolean> {
             calls += Call("removeDevice", serverId, "$playlistId:$songIndex", listOf(Song(songId, serverId, songId, displayArtist = "Artist")))
             return deviceError?.let { Result.failure(it) } ?: Result.success(true)
+        }
+        override suspend fun removeSongsFromDevicePlaylist(serverId: ServerId, playlistId: String, songIds: List<String>): Result<Int> {
+            calls += Call("removeDeviceBatch", serverId, playlistId, songIds.map { Song(it, serverId, it, displayArtist = "Artist") })
+            val err = perPlaylistErrors[playlistId] ?: deviceError
+            return err?.let { Result.failure(it) } ?: Result.success(songIds.size)
         }
 
         private fun create(action: String, server: ServerId, name: String, songs: List<Song>, failure: Exception?): Result<PlaylistWithSongs> {

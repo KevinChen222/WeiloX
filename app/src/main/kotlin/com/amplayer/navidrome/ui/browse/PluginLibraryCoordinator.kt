@@ -235,6 +235,51 @@ internal class PluginLibraryCoordinator(
         _pluginLibraryState.update(transform)
     }
 
+    /**
+     * Synchronizes a resolved plugin playlist [songCount] back into in-memory [PluginLibraryState]
+     * slices (strictly scoped to [serverId] and optional [expectedAuthRevision]) and writes through
+     * to the SWR playlists snapshot when the in-memory count actually changed.
+     */
+    fun syncPlaylistSongCount(
+        serverId: ServerId,
+        playlistId: String,
+        songCount: Int,
+        isComplete: Boolean,
+        expectedAuthRevision: Long? = null,
+    ) {
+        if (!serverId.isPluginId || playlistId.isBlank() || songCount < 0) return
+        var changed = false
+        var shouldPersist = false
+        _pluginLibraryState.update { state ->
+            val updated = state.withPlaylistSongCountSynced(
+                targetServerId = serverId,
+                playlistId = playlistId,
+                resolvedSongCount = songCount,
+                isComplete = isComplete,
+                expectedAuthRevision = expectedAuthRevision,
+            )
+            if (updated !== state) {
+                changed = true
+                shouldPersist = updated.playlistsPage > 0
+            }
+            updated
+        }
+        if (changed && shouldPersist && snapshotStorage != null) {
+            persistPlaylistsMutation(serverId) { existing ->
+                fun sync(pl: Playlist): Playlist {
+                    if (pl.id != playlistId || pl.serverId != serverId) return pl
+                    val nextCount = if (isComplete) songCount else maxOf(pl.songCount, songCount)
+                    return if (nextCount == pl.songCount) pl else pl.copy(songCount = nextCount)
+                }
+                existing.copy(
+                    likedPlaylist = existing.likedPlaylist?.let(::sync),
+                    created = existing.created.map(::sync).toImmutableList(),
+                    subscribed = existing.subscribed.map(::sync).toImmutableList(),
+                )
+            }
+        }
+    }
+
     fun cancelLikedSongsJob() {
         likedSongsRequestToken.incrementAndGet()
         pluginLikedSongsJob?.cancel()
@@ -963,7 +1008,7 @@ internal class PluginLibraryCoordinator(
         val state = _pluginLibraryState.value
         if (state.serverId != server.id || !state.isLoggedIn || !state.capabilities.supportsUserSavedAlbums) return
         val favTtlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)
-        if (!force && (state.isSavedAlbumsFresh(clockMs(), favTtlMs) || state.isLoadingAlbums)) return
+        if (!force && (state.isSavedAlbumsFresh(clockMs(), favTtlMs) || state.isLoadingAlbums || state.albumsPage > 1)) return
         loadPluginSavedAlbumsPage(server.id, page = 1, registry = registry, force = force)
     }
 

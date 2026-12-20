@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -393,8 +395,13 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+            } else if (albumViewMode == LibraryAlbumViewMode.LIST) {
+                LibraryListAlbumRowPlaceholder(
+                    showDivider = index < albumCount - 1,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             } else {
-                Spacer(modifier = Modifier.fillMaxWidth())
+                LibraryGridAlbumCardPlaceholder(modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -486,8 +493,57 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
-                Spacer(modifier = Modifier.fillMaxWidth())
+                LibraryGridAlbumCardPlaceholder(modifier = Modifier.fillMaxWidth())
             }
+        }
+    }
+}
+
+@Composable
+internal fun LibraryGridAlbumCardPlaceholder(
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(AmArtworkRadii.GridCardShape)
+                .background(colors.surfaceElevated),
+        )
+        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(14.dp))
+    }
+}
+
+@Composable
+internal fun LibraryListAlbumRowPlaceholder(
+    showDivider: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(60.dp)
+                    .clip(AmArtworkRadii.ListThumbShape)
+                    .background(colors.surfaceElevated),
+            )
+            Spacer(modifier = Modifier.weight(1f))
+        }
+        if (showDivider) {
+            AmHairlineDivider(startIndent = 72.dp)
         }
     }
 }

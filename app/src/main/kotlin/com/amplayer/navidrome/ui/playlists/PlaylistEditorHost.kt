@@ -124,10 +124,16 @@ internal fun PlaylistEditorHost(
         )
         if (libraryBrowseViewModel != null) {
             editor.onPluginCreatedCallback = libraryBrowseViewModel::onPluginPlaylistCreated
-            editor.onPluginTracksMutatedCallback = libraryBrowseViewModel::onPluginPlaylistTracksMutated
+            editor.onPluginTracksMutatedCallback = { srv, plId, removedSongId ->
+                libraryBrowseViewModel.onPluginPlaylistTracksMutated(srv, plId, removedSongId = removedSongId)
+            }
+            editor.onPluginTracksRemovedCallback = { srv, plId, removedIds ->
+                libraryBrowseViewModel.onPluginPlaylistTracksMutated(srv, plId, removedSongIds = removedIds)
+            }
             editor.onEnsurePluginPlaylistsLoadedCallback = { _, force ->
                 libraryBrowseViewModel.ensurePluginPlaylistsLoaded(force = force)
             }
+            editor.cachedPluginPlaylistSongsProvider = libraryBrowseViewModel::cachedPluginPlaylistSongsSnapshot
         }
     }
     val toastController = LocalWeiloToastController.current
@@ -175,6 +181,11 @@ internal fun PlaylistEditorHost(
                 (created + deviceOnly).distinctBy { it.id }
             }
         }
+        LaunchedEffect(visible, current.serverId, current.creating, current.songs, playlists) {
+            if (visible && !current.creating && current.songs.isNotEmpty()) {
+                editor.resolveMembershipFor(playlists)
+            }
+        }
         val isLoadingPlaylists = isRefreshingSubsonicPlaylists ||
             (isPlugin && pluginLibrary?.serverId == current.serverId && pluginLibrary.isLoadingPlaylists)
         val playlistsLoadError = if (isPlugin) {
@@ -189,6 +200,7 @@ internal fun PlaylistEditorHost(
             hasSongs = current.songs.isNotEmpty(),
             hasCreatedRemotePlaylist = current.createdPluginPlaylist != null,
             playlists = playlists,
+            containingPlaylistIds = current.containingPlaylistIds,
             isLoadingPlaylists = isLoadingPlaylists,
             playlistsLoadError = playlistsLoadError,
             onRetryLoadPlaylists = { editor.ensurePlaylistsLoaded(current.serverId, force = true) },
@@ -203,7 +215,11 @@ internal fun PlaylistEditorHost(
             onCreate = editor::createNamed,
             onSelect = editor::select,
             onSelectMultiple = editor::selectMultiple,
+            onApplyMultiSelect = { selectedIds ->
+                editor.applyMultiSelectChanges(playlists, selectedIds)
+            },
             failedBatchPlaylistIds = current.failedBatchPlaylistIds,
+            failedBatchSelectedIds = current.failedBatchSelectedIds,
             onDismiss = editor::dismiss,
         )
     }

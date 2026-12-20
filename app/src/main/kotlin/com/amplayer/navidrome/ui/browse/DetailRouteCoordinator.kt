@@ -30,6 +30,7 @@ import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.plugin.PluginArtistPaginationState
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.plugin.PluginTrackListPaginationState
+import com.amplayer.navidrome.ui.plugin.resolveSyncedPluginPlaylistSongCount
 import com.amplayer.navidrome.util.runCatchingCancellable
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -57,6 +58,23 @@ internal class DetailRouteCoordinator(
     private val getString: (Int, Array<out Any>) -> String,
     private val currentPluginLibraryState: () -> PluginLibraryState,
     private val updatePluginLibraryState: ((PluginLibraryState) -> PluginLibraryState) -> Unit,
+    private val onPluginPlaylistSongCountSynced: (
+        serverId: ServerId,
+        playlistId: String,
+        songCount: Int,
+        isComplete: Boolean,
+        expectedAuthRevision: Long?,
+    ) -> Unit = { serverId, playlistId, songCount, isComplete, expectedAuthRevision ->
+        updatePluginLibraryState { state ->
+            state.withPlaylistSongCountSynced(
+                targetServerId = serverId,
+                playlistId = playlistId,
+                resolvedSongCount = songCount,
+                isComplete = isComplete,
+                expectedAuthRevision = expectedAuthRevision,
+            )
+        }
+    },
 ) {
     val albumDetailCache = RouteDetailStateCache<Album, AlbumWithSongs>(maxEntries = BROWSE_DETAIL_CACHE_LIMIT)
     val artistDetailCache = RouteDetailStateCache<Artist, ArtistWithAlbums>(maxEntries = BROWSE_DETAIL_CACHE_LIMIT)
@@ -331,6 +349,9 @@ internal class DetailRouteCoordinator(
         val nextPage = current.nextSongsPageToLoad ?: return
         val epoch = sessionCoordinator.currentEpoch()
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        val expectedAuthRevision = currentPluginLibraryState()
+            .takeIf { it.serverId == serverId }
+            ?.authRevision
         val snapshot = playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist)
         val playlistSeed = snapshot.detail?.playlist
             ?: snapshot.summary
@@ -354,11 +375,14 @@ internal class DetailRouteCoordinator(
                     pageResult = pageResult,
                 )
                 val basePlaylist = existingDetail?.playlist ?: playlistSeed
-                val updatedSongCount = if (nextPagination.songsIsEnd) {
-                    mergedSongs.size
-                } else {
-                    maxOf(basePlaylist.songCount, mergedSongs.size)
-                }
+                val libraryKnownCount = currentPluginLibraryState()
+                    .knownPlaylistSongCount(serverId, playlistId) ?: 0
+                val updatedSongCount = resolveSyncedPluginPlaylistSongCount(
+                    existingCount = maxOf(basePlaylist.songCount, libraryKnownCount),
+                    reportedCount = basePlaylist.songCount,
+                    loadedCount = mergedSongs.size,
+                    isPaginationComplete = nextPagination.songsIsEnd,
+                )
                 playlistDetailCache.putDetail(
                     key = key,
                     detail = PlaylistWithSongs(
@@ -368,6 +392,13 @@ internal class DetailRouteCoordinator(
                     extractSummary = PlaylistWithSongs::playlist,
                 )
                 updatePlaylistPaginationState(key) { nextPagination }
+                onPluginPlaylistSongCountSynced(
+                    serverId,
+                    playlistId,
+                    updatedSongCount,
+                    nextPagination.songsIsEnd,
+                    expectedAuthRevision,
+                )
             }.onFailure { err ->
                 updatePlaylistPaginationState(key) {
                     it.copy(
@@ -911,13 +942,38 @@ internal class DetailRouteCoordinator(
         },
         refresh = { serverId, playlistId ->
             if (isRemotePluginPlaylist(serverId, playlistId)) {
+                val expectedAuthRevision = currentPluginLibraryState()
+                    .takeIf { it.serverId == serverId }
+                    ?.authRevision
                 val seed = playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).summary
                     ?: Playlist(id = playlistId, serverId = serverId, name = playlistId)
                 sourceRegistry?.getPlaylistDetail(serverId, seed)?.map { raw ->
                     playlistSongsLoadMoreJobs.remove(key)?.cancel()
                     val initialPagination = PluginTrackListPaginationState.fromInitialPlaylistDetail(raw)
                     updatePlaylistPaginationState(key) { initialPagination }
-                    raw.toPlaylistWithSongs()
+                    val isPaginationComplete = initialPagination.songsIsEnd &&
+                        (raw.songsIsEnd || raw.songs.isNotEmpty() || raw.playlist.songCount == 0)
+                    val libraryKnownCount = currentPluginLibraryState()
+                        .knownPlaylistSongCount(serverId, playlistId) ?: 0
+                    val syncedCount = resolveSyncedPluginPlaylistSongCount(
+                        existingCount = maxOf(seed.songCount, libraryKnownCount),
+                        reportedCount = raw.playlist.songCount,
+                        loadedCount = raw.songs.size,
+                        isPaginationComplete = isPaginationComplete,
+                    )
+                    onPluginPlaylistSongCountSynced(
+                        serverId,
+                        playlistId,
+                        syncedCount,
+                        isPaginationComplete,
+                        expectedAuthRevision,
+                    )
+                    val detail = raw.toPlaylistWithSongs()
+                    if (detail.playlist.songCount == syncedCount) {
+                        detail
+                    } else {
+                        detail.copy(playlist = detail.playlist.copy(songCount = syncedCount))
+                    }
                 } ?: Result.failure(IllegalStateException("Plugin runtime unavailable"))
             } else {
                 libraryRepository.refreshPlaylistDetail(serverId, playlistId)

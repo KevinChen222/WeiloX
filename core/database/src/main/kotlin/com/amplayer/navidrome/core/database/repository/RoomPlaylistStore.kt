@@ -62,6 +62,51 @@ internal class RoomPlaylistStore(private val database: AmPlayerDatabase) {
         songId: String,
         songIndex: Int,
     ): Boolean = database.withTransaction { details.removeFromDevice(serverId, playlistId, songId, songIndex) }
+
+    suspend fun removeSongsFromDevice(
+        serverId: ServerId,
+        playlistId: String,
+        songIds: List<String>,
+    ): Int = database.withTransaction { details.removeSongsFromDevice(serverId, playlistId, songIds) }
+
+    suspend fun getPlaylistIdsContainingAllSongs(
+        serverId: ServerId,
+        songIds: List<String>,
+    ): Set<String> {
+        val uniqueIds = songIds.asSequence()
+            .map(::canonicalPlaylistSongId)
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
+        if (uniqueIds.isEmpty()) return emptySet()
+        val matchedByPlaylist = HashMap<String, MutableSet<String>>()
+        uniqueIds.chunked(SQLITE_SAFE_IN_CLAUSE_LIMIT).forEach { chunk ->
+            playlistDao.getPlaylistSongMembership(serverId.value, chunk).forEach { row ->
+                matchedByPlaylist.getOrPut(row.playlistId) { HashSet() }
+                    .add(canonicalPlaylistSongId(row.songId))
+            }
+        }
+        return matchedByPlaylist.entries
+            .asSequence()
+            .filter { (_, found) -> found.size >= uniqueIds.size }
+            .map { it.key }
+            .toSet()
+    }
+
+    suspend fun getCachedPlaylistSongCounts(
+        serverId: ServerId,
+        playlistIds: List<String>,
+    ): Map<String, Int> {
+        val uniqueIds = playlistIds.filter { it.isNotBlank() }.distinct()
+        if (uniqueIds.isEmpty()) return emptyMap()
+        val counts = HashMap<String, Int>(uniqueIds.size)
+        uniqueIds.chunked(SQLITE_SAFE_IN_CLAUSE_LIMIT).forEach { chunk ->
+            playlistDao.getCachedSongCountsByPlaylistIds(serverId.value, chunk).forEach { row ->
+                counts[row.playlistId] = row.cachedCount
+            }
+        }
+        return counts
+    }
 }
 
 

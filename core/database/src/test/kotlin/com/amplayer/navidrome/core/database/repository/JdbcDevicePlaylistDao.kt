@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.core.database.repository
 
+import com.amplayer.navidrome.core.database.dao.PlaylistCachedSongCountRow
 import com.amplayer.navidrome.core.database.dao.PlaylistDao
+import com.amplayer.navidrome.core.database.dao.PlaylistSongMembershipRow
 import com.amplayer.navidrome.core.database.entity.PlaylistEntity
 import com.amplayer.navidrome.core.database.entity.PlaylistSongCrossRef
 import com.amplayer.navidrome.core.model.ServerId
@@ -112,6 +114,26 @@ internal class JdbcDevicePlaylistDao(private val connection: Connection) : Playl
     override suspend fun deleteRemoteByIds(serverId: String, ids: List<String>) = error("Unused")
     override suspend fun deleteScannedPlaylists(serverId: String) = error("Unused")
     override fun observeCountByServer(serverId: String) = error("Unused")
+    override suspend fun getPlaylistSongMembership(
+        serverId: String,
+        songIds: List<String>,
+    ): List<PlaylistSongMembershipRow> {
+        if (songIds.isEmpty()) return emptyList()
+        return connection.rows(
+            "SELECT DISTINCT playlistId, songId FROM playlist_song_cross_ref WHERE serverId = ? AND songId IN (${songIds.joinToString(",") { "?" }})",
+            listOf(serverId) + songIds,
+        ) { rows -> PlaylistSongMembershipRow(rows.getString(1), rows.getString(2)) }
+    }
+    override suspend fun getCachedSongCountsByPlaylistIds(
+        serverId: String,
+        playlistIds: List<String>,
+    ): List<PlaylistCachedSongCountRow> {
+        if (playlistIds.isEmpty()) return emptyList()
+        return connection.rows(
+            "SELECT playlistId, COUNT(*) FROM playlist_song_cross_ref WHERE serverId = ? AND playlistId IN (${playlistIds.joinToString(",") { "?" }}) GROUP BY playlistId",
+            listOf(serverId) + playlistIds,
+        ) { rows -> PlaylistCachedSongCountRow(rows.getString(1), rows.getInt(2)) }
+    }
     override suspend fun deleteByServer(serverId: String) = error("Unused")
 }
 

@@ -82,13 +82,16 @@ import com.amplayer.navidrome.ui.library.resolveLibraryDisplayedCategoriesMatrix
 import com.amplayer.navidrome.ui.library.shouldCollectFullLibraryOverviewMatrix
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
+import com.amplayer.navidrome.ui.navigation.BindBrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.BrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.RootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
+import com.amplayer.navidrome.ui.navigation.rememberBrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.resolveRootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -144,6 +147,8 @@ class LibrarySubPageScrollStates(
     internal var lastAlbumSortOrder: LibraryAlbumSortOrder? = null
     internal var localReleaseYearSort: LibraryAlbumSortOrder? by mutableStateOf(null)
     internal var lastGenreName: String? = null
+    internal val albumsScrollAnchor: BrowseScrollAnchor = BrowseScrollAnchor()
+    internal val genreAlbumsScrollAnchor: BrowseScrollAnchor = BrowseScrollAnchor()
     private val customSectionGridStates = LinkedHashMap<String, LazyGridState>()
 
     fun gridStateForCustomSection(sectionId: String): LazyGridState =
@@ -227,6 +232,7 @@ fun LibraryRootScreen(
     canToggleSubscribePodcast: (Podcast) -> Boolean = { false },
     isPodcastSubscribed: (Podcast) -> Boolean = { it.subscribed },
     onToggleSubscribePodcast: ((Podcast) -> Unit)? = null,
+    scrollAnchor: BrowseScrollAnchor = rememberBrowseScrollAnchor(),
 ) {
     val colors = AmTheme.colors
     val density = LocalDensity.current
@@ -280,6 +286,7 @@ fun LibraryRootScreen(
                 )
             ) {
                 RootTabReselectOutcome.SCROLL_TO_TOP -> {
+                    scrollAnchor.clear()
                     scrollToTopActiveRef[0] = true
                     latestOnScrollMinimizedChanged(false)
                     scrollToTopJob?.cancel()
@@ -304,6 +311,40 @@ fun LibraryRootScreen(
         pluginLibrary
     } else {
         null
+    }
+    val libraryAlbumRowCountHint = if (isPluginSource) {
+        ((scopedPluginLibrary?.savedAlbums?.size ?: 0) + 1) / 2
+    } else {
+        ((pagedAlbums?.itemCount ?: 0) + 1) / 2
+    }
+    BindBrowseScrollAnchor(
+        listState = listState,
+        anchor = scrollAnchor,
+        itemCountHint = libraryAlbumRowCountHint,
+    )
+    val openAlbumPreservingScroll: (Album) -> Unit = remember(onOpenAlbum, listState, scrollAnchor) {
+        { album ->
+            scrollAnchor.captureBeforeNavigation(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+            )
+            onOpenAlbum(album)
+        }
+    }
+    val openAlbumWithAnchorPreservingScroll: ((Album, AlbumZoomAnchor) -> Unit)? = remember(
+        onOpenAlbumWithAnchor,
+        listState,
+        scrollAnchor,
+    ) {
+        onOpenAlbumWithAnchor?.let { delegate ->
+            { album, anchor ->
+                scrollAnchor.captureBeforeNavigation(
+                    firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                    firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                )
+                delegate(album, anchor)
+            }
+        }
     }
     val supportsPodcasts = scopedPluginLibrary?.let {
         it.supportsPodcastFeature || it.subscribedPodcasts.isNotEmpty()
@@ -567,8 +608,8 @@ fun LibraryRootScreen(
                                 playlistActions = playlistActions,
                                 songActions = songActions,
                                 onOpenCategory = onOpenCategory,
-                                onOpenAlbum = onOpenAlbum,
-                                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                onOpenAlbum = openAlbumPreservingScroll,
+                                onOpenAlbumWithAnchor = openAlbumWithAnchorPreservingScroll,
                                 onPlayAlbumQuick = onPlayAlbumQuick,
                                 onGoToArtists = onGoToArtists,
                                 onOpenPodcast = onOpenPodcast,
@@ -585,8 +626,8 @@ fun LibraryRootScreen(
                                 playlistActions = playlistActions,
                                 songActions = songActions,
                                 onOpenCategory = onOpenCategory,
-                                onOpenAlbum = onOpenAlbum,
-                                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                onOpenAlbum = openAlbumPreservingScroll,
+                                onOpenAlbumWithAnchor = openAlbumWithAnchorPreservingScroll,
                                 onPlayAlbumQuick = onPlayAlbumQuick,
                                 onGoToArtists = onGoToArtists,
                             )

@@ -34,6 +34,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
 import com.amplayer.navidrome.ui.LibraryGridAlbumCard
+import com.amplayer.navidrome.ui.LibraryGridAlbumCardPlaceholder
 import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -396,7 +397,7 @@ internal fun LazyListScope.libraryRootCatalogRecentlyAddedGridItems(
                     modifier = Modifier.weight(1f),
                 )
             } else {
-                Spacer(modifier = Modifier.weight(1f))
+                LibraryGridAlbumCardPlaceholder(modifier = Modifier.weight(1f))
             }
             if (right != null) {
                 LibraryGridAlbumCard(
@@ -427,6 +428,8 @@ internal fun LazyListScope.libraryRootCatalogRecentlyAddedGridItems(
                     },
                     modifier = Modifier.weight(1f),
                 )
+            } else if (rowIndex * 2 + 1 < albumCount) {
+                LibraryGridAlbumCardPlaceholder(modifier = Modifier.weight(1f))
             } else {
                 Spacer(modifier = Modifier.weight(1f))
             }

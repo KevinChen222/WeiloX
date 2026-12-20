@@ -21,6 +21,11 @@ internal class OnlinePlaylistSync(
     private val removePlaylistSongIndex: suspend (ServerId, String, Int) -> Unit = { _, _, _ ->
         throw UnsupportedOperationException("Online playlist song removal unavailable")
     },
+    private val removePlaylistSongIndexes: suspend (ServerId, String, List<Int>) -> Unit = { serverId, playlistId, indexes ->
+        indexes.sortedDescending().forEach { index ->
+            removePlaylistSongIndex(serverId, playlistId, index)
+        }
+    },
     private val replaceList: suspend (ServerId, List<Playlist>) -> Unit,
     private val replaceDetail: suspend (PlaylistWithSongs) -> Unit,
     private val currentGeneration: () -> Long = { 0L },
@@ -120,6 +125,36 @@ internal class OnlinePlaylistSync(
         }
     }
 
+    suspend fun removeSongs(
+        serverId: ServerId,
+        playlistId: String,
+        songIds: List<String>,
+    ): Int {
+        require(serverId.isSubsonicServerId) { "Expected an online server" }
+        val targetKeys = songIds.asSequence()
+            .map(::canonicalPlaylistSongId)
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (targetKeys.isEmpty()) return 0
+        return withServerLock(serverId) {
+            requireOnlinePlaylistId(playlistId)
+            val current = readDetail(serverId, playlistId)
+            val matchingIndexes = current.songs.mapIndexedNotNull { index, song ->
+                index.takeIf { canonicalPlaylistSongId(song.id) in targetKeys }
+            }.sortedDescending()
+            if (matchingIndexes.isEmpty()) {
+                replaceDetail(current)
+                return@withServerLock 0
+            }
+            removePlaylistSongIndexes(serverId, playlistId, matchingIndexes)
+            syncAfterWrite(playlistId) {
+                val detail = readDetail(serverId, playlistId)
+                replaceDetail(detail)
+            }
+            matchingIndexes.size
+        }
+    }
+
     private suspend fun readDetail(serverId: ServerId, playlistId: String): PlaylistWithSongs {
         requireOnlinePlaylistId(playlistId)
         val raw = loadPlaylist(serverId, playlistId)
@@ -165,22 +200,27 @@ private fun requireOnlinePlaylistId(playlistId: String) {
 private fun PlaylistWithSongs.containsSongs(ids: List<String>): Boolean =
     ids.isEmpty() || songs.mapTo(HashSet()) { it.id }.containsAll(ids)
 
+internal fun canonicalPlaylistSongId(songId: String): String = songId.trim()
+
 internal fun validatedPlaylistSongs(serverId: ServerId, songs: List<Song>): List<Song> {
     require(songs.all { it.serverId == serverId }) { "All songs must belong to the playlist's server" }
-    return songs.distinctBy { it.id }
+    return songs.distinctBy { canonicalPlaylistSongId(it.id) }
 }
 
 internal fun missingPlaylistSongs(requested: List<Song>, existing: List<Song>): List<Song> {
-    val existingIds = existing.mapTo(HashSet()) { it.id }
-    return requested.filter { existingIds.add(it.id) }
+    val existingIds = existing.mapTo(HashSet(existing.size)) { canonicalPlaylistSongId(it.id) }
+    return requested.filter { existingIds.add(canonicalPlaylistSongId(it.id)) }
 }
 
 internal fun resolvePlaylistRemovalIndex(
     songs: List<Song>,
     songId: String,
     preferredIndex: Int,
-): Int = if (preferredIndex in songs.indices && songs[preferredIndex].id == songId) {
-    preferredIndex
-} else {
-    songs.indexOfFirst { it.id == songId }
+): Int {
+    val canonicalTarget = canonicalPlaylistSongId(songId)
+    return if (preferredIndex in songs.indices && canonicalPlaylistSongId(songs[preferredIndex].id) == canonicalTarget) {
+        preferredIndex
+    } else {
+        songs.indexOfFirst { canonicalPlaylistSongId(it.id) == canonicalTarget }
+    }
 }

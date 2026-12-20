@@ -308,12 +308,7 @@ internal class RemoteCatalogSyncDelegate(
             musicFolderId = normalizedFolder,
         )
         return Pager(
-            config = PagingConfig(
-                pageSize = AlbumRemoteMediator.DEFAULT_PAGE_SIZE,
-                initialLoadSize = AlbumRemoteMediator.DEFAULT_PAGE_SIZE,
-                prefetchDistance = REPOSITORY_PREFETCH_DISTANCE,
-                enablePlaceholders = false,
-            ),
+            config = albumCatalogPagingConfig(),
             remoteMediator = if (!isSubsonic) {
                 null
             } else if (type == AlbumListType.NEWEST && genre == null) {
@@ -363,12 +358,7 @@ internal class RemoteCatalogSyncDelegate(
         val isSubsonic = serverId.isSubsonicServerId
         val effectiveFolderId = if (!isSubsonic) null else musicFolderId?.takeIf { it.isNotBlank() }
         return Pager(
-            config = PagingConfig(
-                pageSize = AlbumRemoteMediator.DEFAULT_PAGE_SIZE,
-                initialLoadSize = AlbumRemoteMediator.DEFAULT_PAGE_SIZE,
-                prefetchDistance = REPOSITORY_PREFETCH_DISTANCE,
-                enablePlaceholders = false,
-            ),
+            config = albumCatalogPagingConfig(),
             remoteMediator = if (!isSubsonic) {
                 null
             } else {
@@ -790,5 +780,21 @@ internal class RemoteCatalogSyncDelegate(
         const val DIRECTORY_GENRES_RESOURCE_ID = "directory:GENRES"
         const val DIRECTORY_PLAYLISTS_RESOURCE_ID = "directory:PLAYLISTS"
         const val DIRECTORY_ARTISTS_RESOURCE_ID = "directory:ARTISTS"
+
+        /**
+         * Shared Paging 3 config for Room-backed album lists. Keeps `enablePlaceholders = true` so
+         * Room invalidations (e.g. `refreshAlbumDetail` upserting album metadata when opening an
+         * album) preserve exact item counts and list indices instead of collapsing `itemsBefore`
+         * and clamping/jumping the scroll position.
+         */
+        internal fun albumCatalogPagingConfig(
+            pageSize: Int = AlbumRemoteMediator.DEFAULT_PAGE_SIZE,
+            prefetchDistance: Int = REPOSITORY_PREFETCH_DISTANCE,
+        ): PagingConfig = PagingConfig(
+            pageSize = pageSize,
+            initialLoadSize = pageSize,
+            prefetchDistance = prefetchDistance,
+            enablePlaceholders = true,
+        )
     }
 }

@@ -242,6 +242,21 @@ class OnlinePlaylistSyncTest {
         assertEquals(listOf(1, 1), f.removedIndexes)
     }
 
+    @Test
+    fun `batch removeSongs removes all matching occurrences in descending index order and syncs Room`() = runTest {
+        val f = Fixture()
+        f.remote[serverId to "p"] = detail(playlist("p"), "a", "b", "a", "c")
+
+        val removedCount = f.sync.removeSongs(serverId, "p", listOf(" a ", "c"))
+        assertEquals(3, removedCount)
+        assertEquals(listOf(3, 2, 0), f.removedIndexes)
+        assertEquals(listOf("b"), f.cached.getValue(serverId to "p").songs.map { it.id })
+
+        // Removing again is a clean idempotent no-op
+        assertEquals(0, f.sync.removeSongs(serverId, "p", listOf("a")))
+        assertEquals(listOf(3, 2, 0), f.removedIndexes)
+    }
+
     private suspend fun assertDenied(block: suspend () -> Unit) {
         val failure = runCatching { block() }.exceptionOrNull() as? SubsonicApiException
         assertEquals(SubsonicApiException.ERROR_NOT_AUTHORIZED, failure?.code)

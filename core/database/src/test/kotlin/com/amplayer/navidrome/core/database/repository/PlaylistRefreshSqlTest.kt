@@ -1,7 +1,9 @@
 package com.amplayer.navidrome.core.database.repository
 
 import com.amplayer.navidrome.core.database.dao.DELETE_REMOTE_PLAYLISTS_SQL
+import com.amplayer.navidrome.core.database.dao.PlaylistCachedSongCountRow
 import com.amplayer.navidrome.core.database.dao.PlaylistDao
+import com.amplayer.navidrome.core.database.dao.PlaylistSongMembershipRow
 import com.amplayer.navidrome.core.database.dao.SELECT_REMOTE_PLAYLIST_IDS_SQL
 import com.amplayer.navidrome.core.database.entity.PlaylistEntity
 import com.amplayer.navidrome.core.database.entity.PlaylistSongCrossRef
@@ -118,6 +120,14 @@ class PlaylistRefreshSqlTest {
         override suspend fun upsertPlaylistSongs(refs: List<PlaylistSongCrossRef>) = error("Unused")
         override suspend fun deleteScannedPlaylists(serverId: String) = error("Unused")
         override fun observeCountByServer(serverId: String) = error("Unused")
+        override suspend fun getPlaylistSongMembership(
+            serverId: String,
+            songIds: List<String>,
+        ): List<PlaylistSongMembershipRow> = error("Unused")
+        override suspend fun getCachedSongCountsByPlaylistIds(
+            serverId: String,
+            playlistIds: List<String>,
+        ): List<PlaylistCachedSongCountRow> = error("Unused")
         override suspend fun deleteByServer(serverId: String) = error("Unused")
     }
 }

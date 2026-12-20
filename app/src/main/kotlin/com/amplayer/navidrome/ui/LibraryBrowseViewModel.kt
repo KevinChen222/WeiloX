@@ -485,6 +485,7 @@ class LibraryBrowseViewModel internal constructor(
         getString = getString,
         currentPluginLibraryState = { pluginLibraryState.value },
         updatePluginLibraryState = pluginCoordinator::updateState,
+        onPluginPlaylistSongCountSynced = pluginCoordinator::syncPlaylistSongCount,
     )
 
     private val mutationCoordinator = CatalogMutationCoordinator(
@@ -1008,8 +1009,24 @@ class LibraryBrowseViewModel internal constructor(
     fun reorderPluginPlaylistTrack(playlist: Playlist, fromIndex: Int, toIndex: Int) =
         mutationCoordinator.reorderPluginPlaylistTrack(playlist, fromIndex, toIndex)
     internal fun onPluginPlaylistCreated(playlist: Playlist) = mutationCoordinator.onPluginPlaylistCreated(playlist)
-    internal fun onPluginPlaylistTracksMutated(serverId: ServerId, playlistId: String, removedSongId: String? = null) =
-        mutationCoordinator.onPluginPlaylistTracksMutated(serverId, playlistId, removedSongId)
+    internal fun onPluginPlaylistTracksMutated(
+        serverId: ServerId,
+        playlistId: String,
+        removedSongId: String? = null,
+        removedSongIds: Set<String> = emptySet(),
+    ) = mutationCoordinator.onPluginPlaylistTracksMutated(
+        serverId = serverId,
+        playlistId = playlistId,
+        removedSongId = removedSongId,
+        removedSongIds = removedSongIds,
+    )
+    internal fun cachedPluginPlaylistSongsSnapshot(serverId: ServerId, playlistId: String): Pair<List<Song>, Boolean>? {
+        val key = DetailRouteKey(serverId = serverId, entityId = playlistId)
+        val detail = detailCoordinator.playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).detail ?: return null
+        val pagination = detailCoordinator.playlistPaginationSnapshot(key)
+        val isComplete = pagination?.songsIsEnd ?: (detail.songs.size >= detail.playlist.songCount)
+        return detail.songs to isComplete
+    }
     fun checkPluginPlaylistSaved(serverId: ServerId, playlistId: String) =
         mutationCoordinator.checkPluginPlaylistSaved(serverId, playlistId)
     fun checkPluginPodcastSubscribed(podcast: Podcast) = mutationCoordinator.checkPluginPodcastSubscribed(podcast)

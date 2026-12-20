@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +46,7 @@ import com.amplayer.navidrome.ui.LibrarySubPageScrollStates
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.libraryGenreAlbumsGridItems
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.BindBrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
@@ -72,6 +74,7 @@ internal fun LibraryGenreAlbumsScreen(
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
     val gridState = scrollStates.genreAlbumsGridState
+    val scrollAnchor = scrollStates.genreAlbumsScrollAnchor
     val pageTitle = selectedGenreName ?: stringResource(R.string.bm_library_genre_albums_fallback)
 
     BindDockScrollMinimization(
@@ -80,15 +83,45 @@ internal fun LibraryGenreAlbumsScreen(
         allowUpwardExpand = true,
     )
     RequestDockBackdropResampleOnChange(selectedGenreName)
+    BindBrowseScrollAnchor(
+        gridState = gridState,
+        anchor = scrollAnchor,
+        itemCountHint = pagedGenreAlbums?.itemCount ?: 0,
+    )
+    val openAlbumPreservingScroll: (Album) -> Unit = remember(onOpenAlbum, gridState, scrollAnchor) {
+        { album ->
+            scrollAnchor.captureBeforeNavigation(
+                firstVisibleItemIndex = gridState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = gridState.firstVisibleItemScrollOffset,
+            )
+            onOpenAlbum(album)
+        }
+    }
+    val openAlbumWithAnchorPreservingScroll: ((Album, AlbumZoomAnchor) -> Unit)? = remember(
+        onOpenAlbumWithAnchor,
+        gridState,
+        scrollAnchor,
+    ) {
+        onOpenAlbumWithAnchor?.let { delegate ->
+            { album, anchor ->
+                scrollAnchor.captureBeforeNavigation(
+                    firstVisibleItemIndex = gridState.firstVisibleItemIndex,
+                    firstVisibleItemScrollOffset = gridState.firstVisibleItemScrollOffset,
+                )
+                delegate(album, anchor)
+            }
+        }
+    }
     val collapseState = rememberLargeTitleCollapseState(gridState)
 
     LaunchedEffect(selectedGenreName) {
         val previous = scrollStates.lastGenreName
         scrollStates.lastGenreName = selectedGenreName
-        if (previous != null && previous != selectedGenreName &&
-            (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0)
-        ) {
-            gridState.scrollToItem(0)
+        if (previous != null && previous != selectedGenreName) {
+            scrollAnchor.clear()
+            if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
+                gridState.scrollToItem(0)
+            }
         }
     }
 
@@ -125,8 +158,8 @@ internal fun LibraryGenreAlbumsScreen(
                 isNavTransitioning = isNavTransitioning,
                 contextMenu = contextMenu,
                 playlistActions = playlistActions,
-                onOpenAlbum = onOpenAlbum,
-                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                onOpenAlbum = openAlbumPreservingScroll,
+                onOpenAlbumWithAnchor = openAlbumWithAnchorPreservingScroll,
                 onPlayAlbumQuick = onPlayAlbumQuick,
                 onGoToArtists = songActions::goToArtists,
                 onToggleFavoriteAlbum = songActions::toggleStarAlbum,

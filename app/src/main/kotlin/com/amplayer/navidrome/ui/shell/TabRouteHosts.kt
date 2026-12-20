@@ -46,6 +46,8 @@ import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseNavigator
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
+import com.amplayer.navidrome.ui.navigation.BrowseScrollAnchor
+import com.amplayer.navidrome.ui.navigation.rememberBrowseScrollAnchor
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
@@ -430,6 +432,7 @@ internal fun LibraryTabHost(
     activeServer: ServerConfig,
     pagedAlbums: LazyPagingItems<Album>?,
     listState: LazyListState,
+    scrollAnchor: BrowseScrollAnchor = rememberBrowseScrollAnchor(),
     serverSessionViewModel: ServerSessionViewModel,
     libraryBrowseViewModel: LibraryBrowseViewModel,
     uiSettingsViewModel: UiSettingsViewModel,
@@ -544,6 +547,7 @@ internal fun LibraryTabHost(
         } else {
             null
         },
+        scrollAnchor = scrollAnchor,
     )
 }
 

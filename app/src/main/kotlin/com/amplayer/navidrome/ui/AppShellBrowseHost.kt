@@ -74,6 +74,7 @@ import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayScale
 import com.amplayer.navidrome.ui.navigation.shouldFreezeBrowseBackdropDuringCloseTail
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
+import com.amplayer.navidrome.ui.navigation.rememberBrowseScrollAnchor
 import com.amplayer.navidrome.ui.plugin.PluginActiveAuthSheetHost
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.shell.AlbumDetailRouteHost
@@ -392,6 +393,7 @@ private fun SignedInBrowseHost(
     // scroll offsets and cached Paging 3 items without resetting lists to index 0.
     val homeScrollStates = rememberListenNowScrollStates()
     val libraryListState = rememberLazyListState()
+    val libraryRootScrollAnchor = rememberBrowseScrollAnchor()
     val librarySubScrollStates = rememberLibrarySubPageScrollStates()
     val searchListState = rememberLazyListState()
     val detailScrollStates = rememberBrowseDetailScrollStates()
@@ -796,6 +798,7 @@ private fun SignedInBrowseHost(
                                             activeServer = signedInServer,
                                             pagedAlbums = pagedRecentlyAddedAlbums,
                                             listState = libraryListState,
+                                            scrollAnchor = libraryRootScrollAnchor,
                                             serverSessionViewModel = serverSessionViewModel,
                                             libraryBrowseViewModel = libraryBrowseViewModel,
                                             uiSettingsViewModel = uiSettingsViewModel,

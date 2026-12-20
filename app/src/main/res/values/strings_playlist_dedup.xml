@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playlist_dedup_in_playlist_badge">In playlist</string>
+    <string name="playlist_dedup_subtitle_in_playlist">%1$s · In playlist</string>
+    <string name="playlist_dedup_confirm_no_changes">No Changes</string>
+    <string name="playlist_dedup_confirm_remove_single">Remove from 1 Playlist</string>
+    <string name="playlist_dedup_confirm_remove_multiple">Remove from %1$d Playlists</string>
+    <string name="playlist_dedup_confirm_save_diff">Save Changes (+%1$d / -%2$d)</string>
+    <string name="playlist_dedup_no_changes_toast">No playlist changes to save</string>
+    <string name="playlist_dedup_removed_multiple">Removed from %1$d playlists</string>
+    <string name="playlist_dedup_updated_add_and_remove">Added to %1$d playlist(s), removed from %2$d</string>
+    <string name="playlist_dedup_batch_sync_partial_failed">Updated %1$d playlist(s); %2$d failed. Tap again to retry.</string>
+</resources>

@@ -25,14 +25,18 @@ import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
+import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginCatalogPage
+import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
@@ -646,8 +650,352 @@ class PluginMultiPagePlaylistPaginationTest {
     }
 
     // -------------------------------------------------------------------------
+    // 3. Issue #14: Plugin Playlist SongCount Sync & Shuffle Completeness
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun syncPlaylistSongCountIsStrictlyScopedPreservesFieldsAndNeverShrinksPartialTotals() {
+        val otherServerId = ServerId.forPlugin("other-plugin")
+        val created = Playlist(
+            id = "pl-123",
+            serverId = pluginServerId,
+            name = "Night Drive",
+            comment = "Curated mix",
+            owner = "alice",
+            isPublic = true,
+            songCount = 100,
+            durationSec = 18_000,
+            coverArtId = "cover-123",
+            isReadOnly = false,
+            sourcePayloadJson = """{"cursor":"abc"}""",
+        )
+        val otherPlaylist = Playlist(
+            id = "pl-other",
+            serverId = pluginServerId,
+            name = "Other",
+            songCount = 50,
+        )
+        val initial = PluginLibraryState(
+            serverId = pluginServerId,
+            authRevision = 7L,
+            isLoggedIn = true,
+            createdPlaylists = persistentListOf(created, otherPlaylist),
+            recentlyPlayedItems = persistentListOf(HomeShelfItem.Playlist(created)),
+        )
+
+        // Wrong serverId must not mutate state
+        val wrongServer = initial.withPlaylistSongCountSynced(
+            targetServerId = otherServerId,
+            playlistId = "pl-123",
+            resolvedSongCount = 123,
+            isComplete = true,
+        )
+        assertEquals(100, wrongServer.createdPlaylists.first().songCount)
+
+        // Wrong authRevision (account switched) must not mutate state
+        val wrongAccount = initial.withPlaylistSongCountSynced(
+            targetServerId = pluginServerId,
+            playlistId = "pl-123",
+            resolvedSongCount = 123,
+            isComplete = true,
+            expectedAuthRevision = 6L,
+        )
+        assertEquals(100, wrongAccount.createdPlaylists.first().songCount)
+
+        // Partial pagination with fewer loaded tracks than known total must NEVER shrink count
+        val withHigherKnown = initial.withPlaylistSongCountSynced(
+            targetServerId = pluginServerId,
+            playlistId = "pl-123",
+            resolvedSongCount = 123,
+            isComplete = false,
+            expectedAuthRevision = 7L,
+        )
+        assertEquals(123, withHigherKnown.createdPlaylists.first().songCount)
+        val partialAttempt = withHigherKnown.withPlaylistSongCountSynced(
+            targetServerId = pluginServerId,
+            playlistId = "pl-123",
+            resolvedSongCount = 100,
+            isComplete = false,
+            expectedAuthRevision = 7L,
+        )
+        assertEquals(123, partialAttempt.createdPlaylists.first().songCount)
+
+        // Complete pagination syncs exact count and preserves all other fields
+        val synced = initial.withPlaylistSongCountSynced(
+            targetServerId = pluginServerId,
+            playlistId = "pl-123",
+            resolvedSongCount = 123,
+            isComplete = true,
+            expectedAuthRevision = 7L,
+        )
+        val updatedCreated = synced.createdPlaylists.first { it.id == "pl-123" }
+        assertEquals(created.copy(songCount = 123), updatedCreated)
+        assertEquals(50, synced.createdPlaylists.first { it.id == "pl-other" }.songCount)
+        assertEquals(123, (synced.recentlyPlayedItems.single() as HomeShelfItem.Playlist).playlist.songCount)
+    }
+
+    @Test
+    fun playlistDetailPagination100Plus23SyncsTotal123IntoPluginLibraryStateAndShufflesAll123() =
+        runTest(testDispatcher) {
+            val librarySummaryPlaylist = Playlist(
+                id = "pl-123",
+                serverId = pluginServerId,
+                name = "Cloud Mix",
+                owner = "tester",
+                coverArtId = "cov-123",
+                songCount = 100,
+                isReadOnly = false,
+                sourcePayloadJson = """{"tag":"cloud"}""",
+            )
+            val source = PagedFakeMusicSource(
+                serverId = pluginServerId,
+                onUserPlaylists = { page ->
+                    Result.success(
+                        PluginUserPlaylistsPage(
+                            created = if (page == 1) persistentListOf(librarySummaryPlaylist) else persistentListOf(),
+                            page = page,
+                            isEnd = true,
+                        ),
+                    )
+                },
+                onPlaylistDetail = { pl, _ ->
+                    // Detail page 1 returns first 100 tracks with songsIsEnd = false and stale count 100
+                    Result.success(
+                        PluginPlaylistDetail(
+                            playlist = pl.copy(songCount = 100),
+                            page = PluginCatalogPage(items = makeSongs(1..100), page = 1, isEnd = false),
+                            songsIsEnd = false,
+                            songsNextPage = 2,
+                        ),
+                    )
+                },
+                onPlaylistSongs = { _, page ->
+                    if (page == 2) {
+                        Result.success(PluginCatalogPage(items = makeSongs(101..123), page = 2, isEnd = true))
+                    } else {
+                        Result.success(PluginCatalogPage(items = persistentListOf(), page = page, isEnd = true))
+                    }
+                },
+            )
+            val vmScope = CoroutineScope(SupervisorJob() + testDispatcher)
+            try {
+                val playback = RecordingPlaybackController()
+                val vm = createViewModel(
+                    source = source,
+                    playback = playback,
+                    scope = vmScope,
+                    pluginManager = loggedInPluginManager(pluginServerId),
+                )
+                advanceUntilIdle()
+                vm.ensurePluginPlaylistsLoaded(force = true)
+                advanceUntilIdle()
+                assertEquals(100, vm.pluginLibraryState.value.createdPlaylists.single().songCount)
+
+                val routeState = vm.observePlaylistRouteState(pluginServerId, librarySummaryPlaylist.id)
+                vmScope.launch { routeState.collect {} }
+                advanceUntilIdle()
+
+                // Open detail -> page 1 (100 tracks, hasMore = true)
+                vm.openPlaylist(librarySummaryPlaylist)
+                advanceUntilIdle()
+                assertEquals(100, routeState.value.detail?.songs?.size)
+                assertEquals(100, vm.pluginLibraryState.value.createdPlaylists.single().songCount)
+
+                // Load page 2 (+23 tracks -> 123 total, isEnd = true) -> Library state immediately syncs to 123
+                vm.loadMorePluginPlaylistSongs(librarySummaryPlaylist)
+                advanceUntilIdle()
+                assertEquals(123, routeState.value.detail?.songs?.size)
+                assertEquals(123, routeState.value.detail?.playlist?.songCount)
+                val syncedLibraryPlaylist = vm.pluginLibraryState.value.createdPlaylists.single()
+                assertEquals(123, syncedLibraryPlaylist.songCount)
+                assertEquals("Cloud Mix", syncedLibraryPlaylist.name)
+                assertEquals("cov-123", syncedLibraryPlaylist.coverArtId)
+                assertEquals("""{"tag":"cloud"}""", syncedLibraryPlaylist.sourcePayloadJson)
+
+                // Shuffle from detail page includes all 123 tracks
+                vm.playPlaylist(
+                    playlist = routeState.value.detail!!.playlist,
+                    songs = routeState.value.detail!!.songs,
+                    startIndex = 0,
+                    shuffle = true,
+                )
+                advanceUntilIdle()
+                assertEquals(1, playback.playSongsCalls.size)
+                assertEquals(123, playback.playSongsCalls.single().songs.size)
+                assertTrue(playback.playSongsCalls.single().shuffle)
+            } finally {
+                vmScope.cancel()
+            }
+        }
+
+    @Test
+    fun quickPlayShuffleFromLibraryMenuSyncs123CountAndEnqueuesAll123Tracks() = runTest(testDispatcher) {
+        val librarySummaryPlaylist = Playlist(
+            id = "pl-quick-123",
+            serverId = pluginServerId,
+            name = "Quick Shuffle Mix",
+            songCount = 100,
+        )
+        val source = PagedFakeMusicSource(
+            serverId = pluginServerId,
+            onUserPlaylists = { page ->
+                Result.success(
+                    PluginUserPlaylistsPage(
+                        subscribed = if (page == 1) persistentListOf(librarySummaryPlaylist) else persistentListOf(),
+                        page = page,
+                        isEnd = true,
+                    ),
+                )
+            },
+            onPlaylistDetail = { pl, _ ->
+                Result.success(
+                    PluginPlaylistDetail(
+                        playlist = pl.copy(songCount = 100),
+                        page = PluginCatalogPage(items = makeSongs(1..100), page = 1, isEnd = false),
+                        songsIsEnd = false,
+                        songsNextPage = 2,
+                    ),
+                )
+            },
+            onPlaylistSongs = { _, page ->
+                if (page == 2) {
+                    Result.success(PluginCatalogPage(items = makeSongs(101..123), page = 2, isEnd = true))
+                } else {
+                    Result.success(PluginCatalogPage(items = persistentListOf(), page = page, isEnd = true))
+                }
+            },
+        )
+        val vmScope = CoroutineScope(SupervisorJob() + testDispatcher)
+        try {
+            val playback = RecordingPlaybackController()
+            val vm = createViewModel(
+                source = source,
+                playback = playback,
+                scope = vmScope,
+                pluginManager = loggedInPluginManager(pluginServerId),
+            )
+            advanceUntilIdle()
+            vm.ensurePluginPlaylistsLoaded(force = true)
+            advanceUntilIdle()
+            assertEquals(100, vm.pluginLibraryState.value.subscribedPlaylists.single().songCount)
+
+            // Shuffle directly from Library playlist context menu (without opening detail first)
+            vm.playPlaylistByFetch(librarySummaryPlaylist, PlaylistQuickPlayMode.SHUFFLE)
+            advanceUntilIdle()
+
+            assertEquals(1, playback.playSongsCalls.size)
+            assertEquals(123, playback.playSongsCalls.single().songs.size)
+            assertTrue(playback.playSongsCalls.single().shuffle)
+            assertEquals(123, vm.pluginLibraryState.value.subscribedPlaylists.single().songCount)
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
+    @Test
+    fun failedSubsequentPagePreservesKnownTotalInBothDetailAndPluginLibraryState() = runTest(testDispatcher) {
+        val librarySummaryPlaylist = Playlist(
+            id = "pl-fail-p2",
+            serverId = pluginServerId,
+            name = "Flaky Mix",
+            songCount = 123,
+        )
+        val source = PagedFakeMusicSource(
+            serverId = pluginServerId,
+            onUserPlaylists = { page ->
+                Result.success(
+                    PluginUserPlaylistsPage(
+                        created = if (page == 1) persistentListOf(librarySummaryPlaylist) else persistentListOf(),
+                        page = page,
+                        isEnd = true,
+                    ),
+                )
+            },
+            onPlaylistDetail = { pl, _ ->
+                // Detail page 1 reports 100 (partial page size) while songsIsEnd = false
+                Result.success(
+                    PluginPlaylistDetail(
+                        playlist = pl.copy(songCount = 100),
+                        page = PluginCatalogPage(items = makeSongs(1..100), page = 1, isEnd = false),
+                        songsIsEnd = false,
+                        songsNextPage = 2,
+                    ),
+                )
+            },
+            onPlaylistSongs = { _, _ ->
+                Result.failure(IOException("network down"))
+            },
+        )
+        val vmScope = CoroutineScope(SupervisorJob() + testDispatcher)
+        try {
+            val playback = RecordingPlaybackController()
+            val vm = createViewModel(
+                source = source,
+                playback = playback,
+                scope = vmScope,
+                pluginManager = loggedInPluginManager(pluginServerId),
+            )
+            advanceUntilIdle()
+            vm.ensurePluginPlaylistsLoaded(force = true)
+            advanceUntilIdle()
+            assertEquals(123, vm.pluginLibraryState.value.createdPlaylists.single().songCount)
+
+            val routeState = vm.observePlaylistRouteState(pluginServerId, librarySummaryPlaylist.id)
+            vmScope.launch { routeState.collect {} }
+            advanceUntilIdle()
+
+            vm.openPlaylist(librarySummaryPlaylist)
+            advanceUntilIdle()
+            assertEquals(100, routeState.value.detail?.songs?.size)
+            assertEquals(123, routeState.value.detail?.playlist?.songCount)
+            assertEquals(123, vm.pluginLibraryState.value.createdPlaylists.single().songCount)
+
+            // Page 2 fails -> must keep 123 everywhere (never overwrite with 100)
+            vm.loadMorePluginPlaylistSongs(librarySummaryPlaylist)
+            advanceUntilIdle()
+            assertEquals(100, routeState.value.detail?.songs?.size)
+            assertEquals(123, routeState.value.detail?.playlist?.songCount)
+            assertEquals(123, vm.pluginLibraryState.value.createdPlaylists.single().songCount)
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Test Harness Helpers
     // -------------------------------------------------------------------------
+
+    private fun loggedInPluginManager(
+        serverId: ServerId,
+        authRevisionFlow: MutableStateFlow<Long> = MutableStateFlow(1L),
+    ): PluginManager {
+        val installedFlow = MutableStateFlow(
+            persistentListOf(
+                InstalledPlugin(
+                    pluginId = serverId.value.removePrefix("plugin:"),
+                    serverId = serverId,
+                    name = "Demo Paged Plugin",
+                    version = "1.0.0",
+                    enabled = true,
+                    capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                        supportsUserLikedSongs = true,
+                        supportsUserPlaylists = true,
+                    ),
+                    authState = PluginAuthState(loggedIn = true),
+                ),
+            ),
+        )
+        return Proxy.newProxyInstance(
+            PluginManager::class.java.classLoader,
+            arrayOf(PluginManager::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getInstalledPlugins" -> installedFlow
+                "getAuthRevision" -> authRevisionFlow
+                else -> throw AssertionError("Unexpected PluginManager.${method.name}")
+            }
+        } as PluginManager
+    }
 
     private fun newSessionCoordinator(initialServerId: ServerId): ServerSessionCoordinator =
         ServerSessionCoordinator(
@@ -665,6 +1013,7 @@ class PluginMultiPagePlaylistPaginationTest {
         scope: CoroutineScope,
         activeServerFlow: MutableStateFlow<ServerConfig?> = MutableStateFlow(pluginServer),
         sessionCoordinator: ServerSessionCoordinator = newSessionCoordinator(pluginServerId),
+        pluginManager: PluginManager? = null,
     ): LibraryBrowseViewModel {
         val serverRepo = object : ServerRepository {
             override val servers: Flow<ImmutableList<ServerConfig>> =
@@ -799,12 +1148,16 @@ class PluginMultiPagePlaylistPaginationTest {
             sessionCoordinator = sessionCoordinator,
             scopeOverride = scope,
             sourceRegistry = registry,
+            pluginManager = pluginManager,
             fullCatalogSyncStartupDelayMs = 0L,
         )
     }
 
     private class PagedFakeMusicSource(
         override val serverId: ServerId,
+        private val onUserPlaylists: suspend (Int) -> Result<PluginUserPlaylistsPage> = { page ->
+            Result.success(PluginUserPlaylistsPage(page = page, isEnd = true))
+        },
         private val onPlaylistDetail: suspend (Playlist, Int) -> Result<PluginPlaylistDetail> = { pl, page ->
             Result.success(PluginPlaylistDetail(playlist = pl, page = PluginCatalogPage(page = page, isEnd = true)))
         },
@@ -826,6 +1179,9 @@ class PluginMultiPagePlaylistPaginationTest {
             supportsUserLikedSongs = true,
             supportsUserPlaylists = true,
         )
+
+        override suspend fun getUserPlaylists(page: Int): Result<PluginUserPlaylistsPage> =
+            onUserPlaylists(page)
 
         override suspend fun getPlaylistDetail(playlist: Playlist, page: Int): Result<PluginPlaylistDetail> =
             onPlaylistDetail(playlist, page)

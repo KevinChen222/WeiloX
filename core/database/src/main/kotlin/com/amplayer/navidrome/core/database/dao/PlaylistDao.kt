@@ -14,6 +14,16 @@ internal const val SELECT_REMOTE_PLAYLIST_IDS_SQL =
 internal const val DELETE_REMOTE_PLAYLISTS_SQL =
     "DELETE FROM playlists WHERE serverId = :serverId AND id NOT GLOB '$DEVICE_PLAYLIST_PREFIX*' AND id IN (:ids)"
 
+data class PlaylistSongMembershipRow(
+    val playlistId: String,
+    val songId: String,
+)
+
+data class PlaylistCachedSongCountRow(
+    val playlistId: String,
+    val cachedCount: Int,
+)
+
 @Dao
 interface PlaylistDao {
 
@@ -66,6 +76,29 @@ interface PlaylistDao {
 
     @Query("SELECT COUNT(*) FROM playlists WHERE serverId = :serverId")
     fun observeCountByServer(serverId: String): Flow<Int>
+
+    @Query(
+        """
+        SELECT DISTINCT playlistId, songId FROM playlist_song_cross_ref
+        WHERE serverId = :serverId AND songId IN (:songIds)
+        """,
+    )
+    suspend fun getPlaylistSongMembership(
+        serverId: String,
+        songIds: List<String>,
+    ): List<PlaylistSongMembershipRow>
+
+    @Query(
+        """
+        SELECT playlistId, COUNT(*) AS cachedCount FROM playlist_song_cross_ref
+        WHERE serverId = :serverId AND playlistId IN (:playlistIds)
+        GROUP BY playlistId
+        """,
+    )
+    suspend fun getCachedSongCountsByPlaylistIds(
+        serverId: String,
+        playlistIds: List<String>,
+    ): List<PlaylistCachedSongCountRow>
 
     @Query("DELETE FROM playlists WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: String)

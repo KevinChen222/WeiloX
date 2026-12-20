@@ -188,6 +188,21 @@ interface LibraryRepository {
         songIndex: Int,
     ): Result<Boolean> = Result.failure(UnsupportedOperationException("Online playlist writes unavailable"))
 
+    /** Removes all occurrences of [songIds] from a writable server playlist and syncs the updated detail. */
+    suspend fun removeSongsFromOnlinePlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        songIds: List<String>,
+    ): Result<Int> {
+        var removed = 0
+        for (songId in songIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) {
+            val res = removeSongFromOnlinePlaylist(serverId, playlistId, songId, -1)
+            if (res.isFailure) return Result.failure(res.exceptionOrNull()!!)
+            if (res.getOrDefault(false)) removed++
+        }
+        return Result.success(removed)
+    }
+
     /** Creates a Room-only playlist scoped to the specified local or online server. */
     suspend fun createDevicePlaylist(
         serverId: ServerId,
@@ -209,6 +224,39 @@ interface LibraryRepository {
         songId: String,
         songIndex: Int,
     ): Result<Boolean> = Result.failure(UnsupportedOperationException("Device playlist writes unavailable"))
+
+    /** Removes all occurrences of [songIds] from a Room-only playlist. */
+    suspend fun removeSongsFromDevicePlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        songIds: List<String>,
+    ): Result<Int> {
+        var removed = 0
+        for (songId in songIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) {
+            val res = removeSongFromDevicePlaylist(serverId, playlistId, songId, -1)
+            if (res.isFailure) return Result.failure(res.exceptionOrNull()!!)
+            if (res.getOrDefault(false)) removed++
+        }
+        return Result.success(removed)
+    }
+
+    /**
+     * Returns playlist IDs scoped to [serverId] whose cached entries contain every song ID in
+     * [songIds].
+     */
+    suspend fun getPlaylistIdsContainingAllSongs(
+        serverId: ServerId,
+        songIds: List<String>,
+    ): Set<String> = emptySet()
+
+    /**
+     * Returns the number of cached song cross-ref rows stored in Room per playlist ID in
+     * [playlistIds] for [serverId].
+     */
+    suspend fun getCachedPlaylistSongCounts(
+        serverId: ServerId,
+        playlistIds: List<String>,
+    ): Map<String, Int> = emptyMap()
 
     fun observeGenres(serverId: ServerId): Flow<ImmutableList<Genre>>
 

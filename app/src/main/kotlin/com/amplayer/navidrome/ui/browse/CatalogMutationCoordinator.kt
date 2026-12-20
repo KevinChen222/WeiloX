@@ -636,16 +636,31 @@ internal class CatalogMutationCoordinator(
         serverId: ServerId,
         playlistId: String,
         removedSongId: String? = null,
+        removedSongIds: Set<String> = emptySet(),
     ) {
         val key = DetailRouteKey(serverId = serverId, entityId = playlistId)
-        if (removedSongId != null) {
+        val effectiveRemoved = buildSet {
+            removedSongId?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            removedSongIds.forEach { id -> id.trim().takeIf { it.isNotEmpty() }?.let(::add) }
+        }
+        if (effectiveRemoved.isNotEmpty()) {
+            var optimisticCount: Int? = null
             detailCoordinator.playlistDetailCache.updateDetailIfPresent(key) { current ->
-                val filtered = current.songs.filterNot { it.id == removedSongId }.toImmutableList()
+                val filtered = current.songs.filterNot { it.id.trim() in effectiveRemoved }.toImmutableList()
+                val removedHere = (current.songs.size - filtered.size).coerceAtLeast(1)
+                val nextCount = (current.playlist.songCount - removedHere).coerceAtLeast(filtered.size)
+                optimisticCount = nextCount
                 current.copy(
-                    playlist = current.playlist.copy(
-                        songCount = (current.playlist.songCount - 1).coerceAtLeast(filtered.size),
-                    ),
+                    playlist = current.playlist.copy(songCount = nextCount),
                     songs = filtered,
+                )
+            }
+            optimisticCount?.let { nextCount ->
+                pluginCoordinator.syncPlaylistSongCount(
+                    serverId = serverId,
+                    playlistId = playlistId,
+                    songCount = nextCount,
+                    isComplete = true,
                 )
             }
         }

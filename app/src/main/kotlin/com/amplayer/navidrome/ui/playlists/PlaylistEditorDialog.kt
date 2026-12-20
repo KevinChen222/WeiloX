@@ -85,7 +85,10 @@ internal fun PlaylistEditorDialog(
     playlistsLoadError: String? = null,
     onRetryLoadPlaylists: () -> Unit = {},
     onSelectMultiple: (List<Playlist>) -> Unit = { selected -> selected.firstOrNull()?.let(onSelect) },
+    onApplyMultiSelect: ((Set<String>) -> Unit)? = null,
+    containingPlaylistIds: Set<String> = emptySet(),
     failedBatchPlaylistIds: Set<String> = emptySet(),
+    failedBatchSelectedIds: Set<String>? = null,
 ) {
     val colors = AmTheme.colors
     val detents = remember { listOf(MochiSheetDetent.Medium, MochiSheetDetent.Large) }
@@ -95,11 +98,13 @@ internal fun PlaylistEditorDialog(
     )
     var multiSelectMode by remember { mutableStateOf(false) }
     var selectedPlaylistIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var userToggledPlaylistIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     LaunchedEffect(visible, creating) {
         if (!visible || creating) {
             multiSelectMode = false
             selectedPlaylistIds = emptySet()
+            userToggledPlaylistIds = emptySet()
         }
     }
     LaunchedEffect(playlists) {
@@ -111,10 +116,25 @@ internal fun PlaylistEditorDialog(
             }
         }
     }
-    LaunchedEffect(failedBatchPlaylistIds) {
+    LaunchedEffect(multiSelectMode, containingPlaylistIds, playlists) {
+        if (multiSelectMode) {
+            val validIds = playlists.mapTo(HashSet(playlists.size)) { it.id }
+            val validContained = containingPlaylistIds.filterTo(LinkedHashSet()) { it in validIds }
+            val merged = mergeDiscoveredMultiSelectSelection(
+                selectedIds = selectedPlaylistIds,
+                discoveredContainedIds = validContained,
+                userToggledIds = userToggledPlaylistIds,
+            )
+            if (merged != selectedPlaylistIds) {
+                selectedPlaylistIds = merged
+            }
+        }
+    }
+    LaunchedEffect(failedBatchPlaylistIds, failedBatchSelectedIds) {
         if (failedBatchPlaylistIds.isNotEmpty()) {
             multiSelectMode = true
-            selectedPlaylistIds = failedBatchPlaylistIds
+            selectedPlaylistIds = failedBatchSelectedIds ?: failedBatchPlaylistIds
+            userToggledPlaylistIds = playlists.mapTo(HashSet(playlists.size)) { it.id }
         }
     }
     LaunchedEffect(visible, sheetState) {
@@ -144,9 +164,15 @@ internal fun PlaylistEditorDialog(
             {
                 WeiloMochiButton(
                     onClick = {
-                        multiSelectMode = !multiSelectMode
-                        if (!multiSelectMode) {
+                        val enteringMultiSelect = !multiSelectMode
+                        multiSelectMode = enteringMultiSelect
+                        if (enteringMultiSelect) {
+                            val validIds = playlists.mapTo(HashSet(playlists.size)) { it.id }
+                            selectedPlaylistIds = containingPlaylistIds.filterTo(LinkedHashSet()) { it in validIds }
+                            userToggledPlaylistIds = emptySet()
+                        } else {
                             selectedPlaylistIds = emptySet()
+                            userToggledPlaylistIds = emptySet()
                         }
                     },
                     enabled = !busy,
@@ -207,12 +233,14 @@ internal fun PlaylistEditorDialog(
                 PlaylistEditorPicker(
                     hasSongs = hasSongs,
                     playlists = playlists,
+                    containingPlaylistIds = containingPlaylistIds,
                     isLoadingPlaylists = isLoadingPlaylists,
                     playlistsLoadError = playlistsLoadError,
                     onRetryLoadPlaylists = onRetryLoadPlaylists,
                     multiSelectMode = multiSelectMode,
                     selectedPlaylistIds = selectedPlaylistIds,
                     onToggleSelection = { playlist ->
+                        userToggledPlaylistIds = userToggledPlaylistIds + playlist.id
                         selectedPlaylistIds = if (playlist.id in selectedPlaylistIds) {
                             selectedPlaylistIds - playlist.id
                         } else {
@@ -220,9 +248,13 @@ internal fun PlaylistEditorDialog(
                         }
                     },
                     onConfirmMultiSelect = {
-                        val targets = playlists.filter { it.id in selectedPlaylistIds }
-                        if (targets.isNotEmpty()) {
-                            onSelectMultiple(targets)
+                        if (onApplyMultiSelect != null) {
+                            onApplyMultiSelect(selectedPlaylistIds)
+                        } else {
+                            val targets = playlists.filter { it.id in selectedPlaylistIds }
+                            if (targets.isNotEmpty()) {
+                                onSelectMultiple(targets)
+                            }
                         }
                     },
                     busy = busy,
@@ -241,6 +273,7 @@ internal fun PlaylistEditorDialog(
 private fun PlaylistEditorPicker(
     hasSongs: Boolean,
     playlists: List<Playlist>,
+    containingPlaylistIds: Set<String>,
     isLoadingPlaylists: Boolean,
     playlistsLoadError: String?,
     onRetryLoadPlaylists: () -> Unit,
@@ -257,8 +290,19 @@ private fun PlaylistEditorPicker(
 ) {
     val colors = AmTheme.colors
     if (multiSelectMode) {
-        val selectedCount = playlists.count { it.id in selectedPlaylistIds }
-        val confirmEnabled = hasSongs && !busy && selectedCount > 0
+        val validIds = remember(playlists) { playlists.mapTo(HashSet(playlists.size)) { it.id } }
+        val scopedInitial = remember(containingPlaylistIds, validIds) {
+            containingPlaylistIds.filterTo(LinkedHashSet()) { it in validIds }
+        }
+        val scopedSelected = remember(selectedPlaylistIds, validIds) {
+            selectedPlaylistIds.filterTo(LinkedHashSet()) { it in validIds }
+        }
+        val diff = remember(scopedInitial, scopedSelected) {
+            computePlaylistMultiSelectDiff(scopedInitial, scopedSelected)
+        }
+        val addCount = diff.toAddIds.size
+        val removeCount = diff.toRemoveIds.size
+        val confirmEnabled = hasSongs && !busy && diff.hasChanges
         WeiloMochiButton(
             onClick = onConfirmMultiSelect,
             enabled = confirmEnabled,
@@ -267,10 +311,21 @@ private fun PlaylistEditorPicker(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                text = when (selectedCount) {
-                    0 -> stringResource(R.string.playlist_dialog_select_playlists_prompt)
-                    1 -> stringResource(R.string.playlist_dialog_confirm_add_single)
-                    else -> stringResource(R.string.playlist_dialog_confirm_add_multiple, selectedCount)
+                text = when {
+                    addCount > 0 && removeCount > 0 ->
+                        stringResource(R.string.playlist_dedup_confirm_save_diff, addCount, removeCount)
+                    addCount == 1 && removeCount == 0 ->
+                        stringResource(R.string.playlist_dialog_confirm_add_single)
+                    addCount > 1 && removeCount == 0 ->
+                        stringResource(R.string.playlist_dialog_confirm_add_multiple, addCount)
+                    removeCount == 1 && addCount == 0 ->
+                        stringResource(R.string.playlist_dedup_confirm_remove_single)
+                    removeCount > 1 && addCount == 0 ->
+                        stringResource(R.string.playlist_dedup_confirm_remove_multiple, removeCount)
+                    scopedInitial.isNotEmpty() ->
+                        stringResource(R.string.playlist_dedup_confirm_no_changes)
+                    else ->
+                        stringResource(R.string.playlist_dialog_select_playlists_prompt)
                 },
                 style = AmTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.onBrandPrimary,
@@ -356,6 +411,7 @@ private fun PlaylistEditorPicker(
                     enabled = hasSongs && !busy,
                     multiSelectMode = multiSelectMode,
                     selected = playlist.id in selectedPlaylistIds,
+                    alreadyContained = playlist.id in containingPlaylistIds,
                     onClick = {
                         if (multiSelectMode) {
                             onToggleSelection(playlist)
@@ -537,19 +593,25 @@ private fun PlaylistEditorRow(
     enabled: Boolean,
     multiSelectMode: Boolean,
     selected: Boolean,
+    alreadyContained: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = AmTheme.colors
     val trackCount = stringResource(R.string.playlist_track_count, playlist.songCount)
-    val subtitle = if (playlist.isDevicePlaylist) {
+    val baseSubtitle = if (playlist.isDevicePlaylist) {
         stringResource(R.string.playlist_track_count_device, trackCount)
     } else {
         trackCount
     }
+    val subtitle = if (alreadyContained) {
+        stringResource(R.string.playlist_dedup_subtitle_in_playlist, baseSubtitle)
+    } else {
+        baseSubtitle
+    }
     WeiloMochiListRow(
         title = playlist.name,
         subtitle = subtitle,
-        chevron = !multiSelectMode,
+        chevron = !multiSelectMode && !alreadyContained,
         enabled = enabled,
         leadingStyle = MochiListLeadingStyle.Symbol,
         leading = {
@@ -562,29 +624,40 @@ private fun PlaylistEditorRow(
                 placeholderContent = { PlaylistEditorIcon(AmIcons.MusicNote) },
             )
         },
-        trailing = if (multiSelectMode) {
-            {
-                if (selected) {
+        trailing = when {
+            multiSelectMode -> {
+                {
+                    if (selected) {
+                        WeiloMochiIcon(
+                            spec = WeiloMochiIcons.CheckmarkCircle,
+                            selected = true,
+                            tint = colors.brandPrimary,
+                            size = 22.dp,
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .border(
+                                    width = 1.5.dp,
+                                    color = colors.labelTertiary.copy(alpha = 0.55f),
+                                    shape = CircleShape,
+                                ),
+                        )
+                    }
+                }
+            }
+            alreadyContained -> {
+                {
                     WeiloMochiIcon(
                         spec = WeiloMochiIcons.CheckmarkCircle,
                         selected = true,
                         tint = colors.brandPrimary,
-                        size = 22.dp,
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .border(
-                                width = 1.5.dp,
-                                color = colors.labelTertiary.copy(alpha = 0.55f),
-                                shape = CircleShape,
-                            ),
+                        size = 20.dp,
                     )
                 }
             }
-        } else {
-            null
+            else -> null
         },
         onClick = onClick,
     )

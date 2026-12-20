@@ -777,8 +777,181 @@ data class PluginLibraryState(
         )
     }
 
+    /**
+     * Looks up the currently cached `songCount` for [playlistId] within [targetServerId] across all
+     * in-memory plugin playlist slices, or `null` when absent or scoped to another server.
+     */
+    fun knownPlaylistSongCount(targetServerId: ServerId, playlistId: String): Int? {
+        if (serverId != targetServerId || playlistId.isBlank()) return null
+        likedPlaylist?.takeIf { it.id == playlistId && it.serverId == targetServerId }?.let { return it.songCount }
+        createdPlaylists.firstOrNull { it.id == playlistId && it.serverId == targetServerId }?.let { return it.songCount }
+        subscribedPlaylists.firstOrNull { it.id == playlistId && it.serverId == targetServerId }?.let { return it.songCount }
+        customSections.values.forEach { section ->
+            section.playlists.firstOrNull { it.id == playlistId && it.serverId == targetServerId }?.let { return it.songCount }
+        }
+        recentlyPlayedItems.forEach { item ->
+            if (item is HomeShelfItem.Playlist &&
+                item.playlist.id == playlistId &&
+                item.playlist.serverId == targetServerId
+            ) {
+                return item.playlist.songCount
+            }
+        }
+        return null
+    }
+
+    /**
+     * Synchronizes a playlist's resolved [songCount] back into in-memory library slices strictly
+     * scoped to [targetServerId] (and optional [expectedAuthRevision]) while preserving all other
+     * playlist fields.
+     *
+     * When [isComplete] is `true`, [resolvedSongCount] is treated as the authoritative total.
+     * When [isComplete] is `false`, existing known totals are preserved monotonically so partial
+     * or failed pagination never shrinks a known total down to the partially loaded count.
+     */
+    fun withPlaylistSongCountSynced(
+        targetServerId: ServerId,
+        playlistId: String,
+        resolvedSongCount: Int,
+        isComplete: Boolean,
+        expectedAuthRevision: Long? = null,
+    ): PluginLibraryState {
+        if (serverId != targetServerId || playlistId.isBlank() || resolvedSongCount < 0) return this
+        if (expectedAuthRevision != null && authRevision != expectedAuthRevision) return this
+
+        fun syncPlaylist(playlist: Playlist): Playlist {
+            if (playlist.id != playlistId || playlist.serverId != targetServerId) return playlist
+            val nextCount = if (isComplete) {
+                resolvedSongCount
+            } else {
+                maxOf(playlist.songCount, resolvedSongCount)
+            }
+            return if (nextCount == playlist.songCount) playlist else playlist.copy(songCount = nextCount)
+        }
+
+        var changed = false
+        val nextLiked = likedPlaylist?.let { existing ->
+            val updated = syncPlaylist(existing)
+            if (updated !== existing) changed = true
+            updated
+        }
+
+        var createdChanged = false
+        val nextCreated = if (createdPlaylists.any { it.id == playlistId && it.serverId == targetServerId }) {
+            createdPlaylists.map { pl ->
+                val updated = syncPlaylist(pl)
+                if (updated !== pl) createdChanged = true
+                updated
+            }.toImmutableList()
+        } else {
+            createdPlaylists
+        }
+        if (createdChanged) changed = true
+
+        var subscribedChanged = false
+        val nextSubscribed = if (subscribedPlaylists.any { it.id == playlistId && it.serverId == targetServerId }) {
+            subscribedPlaylists.map { pl ->
+                val updated = syncPlaylist(pl)
+                if (updated !== pl) subscribedChanged = true
+                updated
+            }.toImmutableList()
+        } else {
+            subscribedPlaylists
+        }
+        if (subscribedChanged) changed = true
+
+        var recentChanged = false
+        val nextRecent = if (
+            recentlyPlayedItems.any {
+                it is HomeShelfItem.Playlist && it.playlist.id == playlistId && it.playlist.serverId == targetServerId
+            }
+        ) {
+            recentlyPlayedItems.map { item ->
+                if (item is HomeShelfItem.Playlist &&
+                    item.playlist.id == playlistId &&
+                    item.playlist.serverId == targetServerId
+                ) {
+                    val updatedPlaylist = syncPlaylist(item.playlist)
+                    if (updatedPlaylist !== item.playlist) {
+                        recentChanged = true
+                        item.copy(playlist = updatedPlaylist)
+                    } else {
+                        item
+                    }
+                } else {
+                    item
+                }
+            }.toImmutableList()
+        } else {
+            recentlyPlayedItems
+        }
+        if (recentChanged) changed = true
+
+        var customChanged = false
+        val nextCustomSections = if (
+            customSections.values.any { section ->
+                section.playlists.any { it.id == playlistId && it.serverId == targetServerId }
+            }
+        ) {
+            customSections.mapValues { (_, section) ->
+                var sectionPlaylistsChanged = false
+                val updatedPlaylists = section.playlists.map { pl ->
+                    val updated = syncPlaylist(pl)
+                    if (updated !== pl) sectionPlaylistsChanged = true
+                    updated
+                }.toImmutableList()
+                if (sectionPlaylistsChanged) {
+                    customChanged = true
+                    section.copy(playlists = updatedPlaylists)
+                } else {
+                    section
+                }
+            }.toImmutableMap()
+        } else {
+            customSections
+        }
+        if (customChanged) changed = true
+
+        if (!changed) return this
+        return copy(
+            likedPlaylist = nextLiked,
+            createdPlaylists = if (createdChanged) nextCreated else createdPlaylists,
+            subscribedPlaylists = if (subscribedChanged) nextSubscribed else subscribedPlaylists,
+            recentlyPlayedItems = if (recentChanged) nextRecent else recentlyPlayedItems,
+            customSections = if (customChanged) nextCustomSections else customSections,
+        )
+    }
+
     companion object {
         const val MAX_RECENTLY_PLAYED_ITEMS: Int = 24
+    }
+}
+
+/**
+ * Resolves the effective `songCount` for a plugin playlist from detail/pagination metadata.
+ *
+ * - When [isPaginationComplete] is `true`, the full merged [loadedCount] is authoritative (unless
+ *   an empty page arrived unexpectedly while [reportedCount] indicates tracks exist).
+ * - When [isPaginationComplete] is `false`, preserves the highest known total across
+ *   [existingCount], [reportedCount], and [loadedCount] so partial pagination never shrinks it.
+ */
+internal fun resolveSyncedPluginPlaylistSongCount(
+    existingCount: Int,
+    reportedCount: Int,
+    loadedCount: Int,
+    isPaginationComplete: Boolean,
+): Int {
+    val safeExisting = existingCount.coerceAtLeast(0)
+    val safeReported = reportedCount.coerceAtLeast(0)
+    val safeLoaded = loadedCount.coerceAtLeast(0)
+    return if (isPaginationComplete) {
+        if (safeLoaded > 0 || safeReported == 0) {
+            safeLoaded
+        } else {
+            maxOf(safeExisting, safeReported)
+        }
+    } else {
+        maxOf(safeExisting, safeReported, safeLoaded)
     }
 }
 

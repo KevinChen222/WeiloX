@@ -181,6 +181,13 @@ class OfflineFirstLibraryRepository internal constructor(
                 songIndexesToRemove = listOf(songIndex),
             )
         },
+        removePlaylistSongIndexes = { serverId, playlistId, songIndexes ->
+            apiClient.updatePlaylist(
+                serverId = serverId,
+                playlistId = playlistId,
+                songIndexesToRemove = songIndexes,
+            )
+        },
         replaceList = { serverId, playlists ->
             commitRemotePlaylistList(serverId, playlists, expectedGeneration = null, expectedCatalogGeneration = null)
         },
@@ -458,6 +465,14 @@ class OfflineFirstLibraryRepository internal constructor(
         onlinePlaylistSync.remove(serverId, playlistId, songId, songIndex)
     }
 
+    override suspend fun removeSongsFromOnlinePlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        songIds: List<String>,
+    ): Result<Int> = runSuspendCatching {
+        onlinePlaylistSync.removeSongs(serverId, playlistId, songIds)
+    }
+
     override suspend fun createDevicePlaylist(
         serverId: ServerId,
         name: String,
@@ -478,6 +493,24 @@ class OfflineFirstLibraryRepository internal constructor(
     ): Result<Boolean> = runSuspendCatching {
         playlistStore.removeFromDevice(serverId, playlistId, songId, songIndex)
     }
+
+    override suspend fun removeSongsFromDevicePlaylist(
+        serverId: ServerId,
+        playlistId: String,
+        songIds: List<String>,
+    ): Result<Int> = runSuspendCatching {
+        playlistStore.removeSongsFromDevice(serverId, playlistId, songIds)
+    }
+
+    override suspend fun getPlaylistIdsContainingAllSongs(
+        serverId: ServerId,
+        songIds: List<String>,
+    ): Set<String> = playlistStore.getPlaylistIdsContainingAllSongs(serverId, songIds)
+
+    override suspend fun getCachedPlaylistSongCounts(
+        serverId: ServerId,
+        playlistIds: List<String>,
+    ): Map<String, Int> = playlistStore.getCachedPlaylistSongCounts(serverId, playlistIds)
 
     override fun observeGenres(serverId: ServerId): Flow<ImmutableList<Genre>> =
         remoteCatalogSync.observeGenres(serverId)
