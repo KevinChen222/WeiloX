@@ -131,6 +131,7 @@ import com.amplayer.navidrome.ui.settings.SettingsPopoverBackdropTracker
 import com.amplayer.navidrome.ui.settings.SettingsStorageRefreshEffect
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
+import com.amplayer.navidrome.ui.settings.rememberSettingsStorageActions
 import com.amplayer.navidrome.ui.settings.rememberSettingsStorageClearFeedbackState
 import com.amplayer.navidrome.ui.settings.rememberSettingsStorageDisplayState
 import com.amplayer.navidrome.update.AppUpdateViewModel
@@ -287,10 +288,19 @@ fun SettingsCenterScreen(
     }
     val perSourceStats = perSourceStorageViewModel?.perSourceStorageStats?.collectAsStateWithLifecycle()?.value
         ?: PerSourceStorageUiState()
-    val storageClearFeedbackState = rememberSettingsStorageClearFeedbackState(activeServer?.id)
-    LaunchedEffect(perSourceStorageViewModel) { perSourceStorageViewModel?.clearScopedStorageFeedback() }
+    var showRebuildIndexConfirm by remember { mutableStateOf(false) }
+    val storageActions = rememberSettingsStorageActions(
+        perSourceStorageViewModel, onSetOfflineMode, onUpdateStreamCacheQuotaMb, onUpdateOtherCacheQuotaMb,
+        onSelectCacheRefreshPreset, onClearStreamCache, onClearOtherCache, onRefreshStorageStats, onOpenDownloads,
+        onRequestRebuildIndex = { showRebuildIndexConfirm = true },
+    )
+    val storageClearFeedbackState = rememberSettingsStorageClearFeedbackState(
+        activeServerId = activeServer?.id,
+        onSourceSwitched = storageActions.clearScopedStorageFeedback,
+    )
+    LaunchedEffect(perSourceStorageViewModel) { storageActions.clearScopedStorageFeedback() }
     SettingsStorageRefreshEffect(perSourceStorageViewModel, storageStats.statsGeneration, activeServer?.id) {
-        perSourceStorageViewModel?.refreshPerSourceStorageStats()
+        storageActions.refreshPerSourceStorageStats()
     }
     val vmSwipeRightAction = perSourceStorageViewModel?.swipeRightAction?.collectAsStateWithLifecycle()?.value
     val vmSwipeLeftAction = perSourceStorageViewModel?.swipeLeftAction?.collectAsStateWithLifecycle()?.value
@@ -358,7 +368,6 @@ fun SettingsCenterScreen(
     var subPageNavForward by remember { mutableStateOf(true) }
     val hifiDspListState = rememberLazyListState()
     val personalizationListState = rememberLazyListState()
-    var showRebuildIndexConfirm by remember { mutableStateOf(false) }
     val settingsContextMenuState = rememberAmContextMenuState()
     val settingsMenuBackdrop = rememberLiquidBackdrop()
     val rootTopBarBackdrop = rememberLiquidBackdrop()
@@ -681,17 +690,8 @@ fun SettingsCenterScreen(
                                                         activeServer, serverCount, playbackSettings, storageStats,
                                                         perSourceStats, storageClearFeedbackState, otherCacheLimitMb, cacheRefreshPreset,
                                                     ),
-                                                    perSourceStorageViewModel = perSourceStorageViewModel,
                                                     clearFeedbackState = storageClearFeedbackState,
-                                                    onSetOfflineMode = onSetOfflineMode,
-                                                    onUpdateStreamCacheQuotaMb = onUpdateStreamCacheQuotaMb,
-                                                    onClearStreamCache = onClearStreamCache,
-                                                    onUpdateOtherCacheQuotaMb = onUpdateOtherCacheQuotaMb,
-                                                    onClearOtherCache = onClearOtherCache,
-                                                    onSelectCacheRefreshPreset = onSelectCacheRefreshPreset,
-                                                    onRefreshStorageStats = onRefreshStorageStats,
-                                                    onOpenDownloads = onOpenDownloads,
-                                                    onRequestRebuildIndex = { showRebuildIndexConfirm = true },
+                                                    actions = storageActions,
                                                 )
                                             }
 

@@ -44,7 +44,6 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
-import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.EndpointProbeStatus
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -65,6 +64,7 @@ import com.amplayer.navidrome.ui.settings.SettingsCacheRefreshPolicyBlock
 import com.amplayer.navidrome.ui.settings.SettingsLiquidOptionMenuRow
 import com.amplayer.navidrome.ui.settings.SettingsLyricsActions
 import com.amplayer.navidrome.ui.settings.SettingsSlider
+import com.amplayer.navidrome.ui.settings.SettingsStorageActions
 import com.amplayer.navidrome.ui.settings.SettingsStorageClearFeedbackState
 import com.amplayer.navidrome.ui.settings.SettingsStorageDisplayState
 import com.amplayer.navidrome.ui.settings.ThemeModeMiniatureSelector
@@ -363,17 +363,8 @@ internal fun SettingsLyricsSection(
 @Composable
 internal fun SettingsStorageAndCacheSection(
     displayState: SettingsStorageDisplayState,
-    perSourceStorageViewModel: UiSettingsViewModel?,
     clearFeedbackState: SettingsStorageClearFeedbackState,
-    onSetOfflineMode: (Boolean) -> Unit,
-    onUpdateStreamCacheQuotaMb: (Int) -> Unit,
-    onClearStreamCache: () -> Unit,
-    onUpdateOtherCacheQuotaMb: (Int) -> Unit,
-    onClearOtherCache: () -> Unit,
-    onSelectCacheRefreshPreset: (CacheRefreshPreset) -> Unit,
-    onRefreshStorageStats: () -> Unit,
-    onOpenDownloads: () -> Unit,
-    onRequestRebuildIndex: () -> Unit,
+    actions: SettingsStorageActions,
 ) {
     val colors = AmTheme.colors
     val activeSourceId = displayState.activeSourceId
@@ -396,7 +387,7 @@ internal fun SettingsStorageAndCacheSection(
             testTag = "settings_offline_mode_switch",
             onCheckedChange = {
                 DebugEventRecorder.log("SETTINGS", "OfflineMode -> $it")
-                onSetOfflineMode(it)
+                actions.setOfflineMode(it)
             },
         )
         SettingsCacheQuotaBlock(
@@ -416,17 +407,13 @@ internal fun SettingsStorageAndCacheSection(
             sourcesWithCacheCount = displayState.streamSourcesWithCacheCount,
             onSelectQuotaMb = { quotaMb ->
                 DebugEventRecorder.log("SETTINGS", "AudioCacheQuotaMb -> $quotaMb")
-                onUpdateStreamCacheQuotaMb(quotaMb)
+                actions.setCacheSizeLimitMb(quotaMb)
             },
-            onClearCurrentSource = if (activeSourceId != null && perSourceStorageViewModel != null) {
+            onClearCurrentSource = if (activeSourceId != null && actions.canClearScopedStreamCache) {
                 {
                     DebugEventRecorder.log("SETTINGS", "ClearAudioCacheForServer(${activeSourceId.value})")
                     clearFeedbackState.recordScopedStreamClear(activeSourceId)
-                    perSourceStorageViewModel.clearStreamCacheForServer(
-                        serverId = activeSourceId,
-                        displayName = activeSourceName,
-                        onCompleted = onRefreshStorageStats,
-                    )
+                    actions.clearStreamCacheForServer(activeSourceId, activeSourceName)
                 }
             } else {
                 null
@@ -434,7 +421,7 @@ internal fun SettingsStorageAndCacheSection(
             onClear = {
                 DebugEventRecorder.log("SETTINGS", "ClearAudioCache")
                 clearFeedbackState.recordGlobalStreamClear()
-                onClearStreamCache()
+                actions.clearGlobalStreamCache()
             },
         )
         AudioCacheBreakdownExpandable(
@@ -458,17 +445,13 @@ internal fun SettingsStorageAndCacheSection(
             sourcesWithCacheCount = displayState.otherSourcesWithCacheCount,
             onSelectQuotaMb = { quotaMb ->
                 DebugEventRecorder.log("SETTINGS", "OtherCacheQuotaMb -> $quotaMb")
-                onUpdateOtherCacheQuotaMb(quotaMb)
+                actions.setOtherCacheLimitMb(quotaMb)
             },
-            onClearCurrentSource = if (activeSourceId != null && perSourceStorageViewModel != null) {
+            onClearCurrentSource = if (activeSourceId != null && actions.canClearScopedOtherCache) {
                 {
                     DebugEventRecorder.log("SETTINGS", "ClearOtherCacheForServer(${activeSourceId.value})")
                     clearFeedbackState.recordScopedOtherClear(activeSourceId)
-                    perSourceStorageViewModel.clearOtherCacheForServer(
-                        serverId = activeSourceId,
-                        displayName = activeSourceName,
-                        onCompleted = onRefreshStorageStats,
-                    )
+                    actions.clearOtherCacheForServer(activeSourceId, activeSourceName)
                 }
             } else {
                 null
@@ -476,8 +459,8 @@ internal fun SettingsStorageAndCacheSection(
             onClear = {
                 DebugEventRecorder.log("SETTINGS", "ClearOtherCache")
                 clearFeedbackState.recordGlobalOtherClear(displayState.pluginSnapshotBytes)
-                perSourceStorageViewModel?.clearAllPluginSnapshotCache()
-                onClearOtherCache()
+                actions.clearAllPluginSnapshotCache()
+                actions.clearGlobalOtherCache()
             },
         )
         OtherCacheBreakdownExpandable(
@@ -490,7 +473,7 @@ internal fun SettingsStorageAndCacheSection(
             selectedPreset = displayState.cacheRefreshPreset,
             onSelectPreset = { preset ->
                 DebugEventRecorder.log("SETTINGS", "CacheRefreshPreset -> ${preset.name}")
-                onSelectCacheRefreshPreset(preset)
+                actions.setCacheRefreshPreset(preset)
             },
         )
         SettingsNavigationRow(
@@ -501,14 +484,14 @@ internal fun SettingsStorageAndCacheSection(
                 cacheUsageLabel(displayState.offlineDownloadsBytes),
             ),
             testTag = "settings_open_downloads",
-            onClick = onOpenDownloads,
+            onClick = actions.openDownloads,
         )
         if (displayState.isActiveSourceSubsonic) {
             SettingsNavigationRow(
                 title = stringResource(R.string.settings_storage_rebuild_index_title),
                 titleColor = colors.labelPrimary,
                 testTag = "settings_rebuild_catalog_index",
-                onClick = onRequestRebuildIndex,
+                onClick = actions.requestRebuildIndex,
             )
         }
     }

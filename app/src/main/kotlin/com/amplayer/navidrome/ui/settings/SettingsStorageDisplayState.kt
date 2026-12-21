@@ -74,12 +74,12 @@ internal class SettingsStorageClearFeedbackState {
         lastGlobalOtherSnapshotFreedBytes = pluginSnapshotBytes
     }
 
-    fun onActiveSourceChanged(nextSourceId: ServerId?) {
+    fun onActiveSourceChanged(nextSourceId: ServerId?): Boolean {
         val previousSourceId = lastObservedSourceId
         val hadPrevious = hasObservedSource
         lastObservedSourceId = nextSourceId
         hasObservedSource = true
-        if (!hadPrevious || previousSourceId == nextSourceId) return
+        if (!hadPrevious || previousSourceId == nextSourceId) return false
 
         if (streamClearScope == SettingsStorageClearScope.SCOPED && scopedStreamSourceId != nextSourceId) {
             streamClearScope = SettingsStorageClearScope.NONE
@@ -89,6 +89,7 @@ internal class SettingsStorageClearFeedbackState {
             otherClearScope = SettingsStorageClearScope.NONE
             scopedOtherSourceId = null
         }
+        return true
     }
 
     fun snapshot(): SettingsStorageClearFeedbackSnapshot = SettingsStorageClearFeedbackSnapshot(
@@ -276,10 +277,13 @@ private fun resolveActiveSourceDisplayName(
 @Composable
 internal fun rememberSettingsStorageClearFeedbackState(
     activeServerId: ServerId?,
+    onSourceSwitched: () -> Unit = {},
 ): SettingsStorageClearFeedbackState {
     val state = remember { SettingsStorageClearFeedbackState() }
     LaunchedEffect(activeServerId) {
-        state.onActiveSourceChanged(activeServerId)
+        if (state.onActiveSourceChanged(activeServerId)) {
+            onSourceSwitched()
+        }
     }
     return state
 }
