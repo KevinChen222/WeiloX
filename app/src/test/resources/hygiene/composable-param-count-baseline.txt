@@ -33,7 +33,6 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/library/LibraryCategoryReorderShee
 app/src/main/kotlin/com/amplayer/navidrome/ui/library/LibraryCategoryReorderSheet.kt::LibraryCategoryRow=20
 app/src/main/kotlin/com/amplayer/navidrome/ui/library/LibraryFoldersScreen.kt::LibraryMusicFoldersScreen=22
 app/src/main/kotlin/com/amplayer/navidrome/ui/library/LibraryPlaylistsScreen.kt::LibraryPlaylistsScreen=19
-app/src/main/kotlin/com/amplayer/navidrome/ui/library/LibraryStarredScreen.kt::LibraryStarredScreen=65
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingControlsView.kt::NowPlayingControlsView=39
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingControlsView.kt::NowPlayingPlaybackConsole=19
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingFullScreen.kt::NowPlayingFullScreen=29

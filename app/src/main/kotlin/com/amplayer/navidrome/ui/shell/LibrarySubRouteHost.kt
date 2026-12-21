@@ -31,6 +31,13 @@ import com.amplayer.navidrome.ui.library.LibraryGenresScreen
 import com.amplayer.navidrome.ui.library.LibraryMusicFoldersScreen
 import com.amplayer.navidrome.ui.library.LibraryPlaylistsScreen
 import com.amplayer.navidrome.ui.library.LibraryStarredScreen
+import com.amplayer.navidrome.ui.library.bindNonPluginStarredActions
+import com.amplayer.navidrome.ui.library.bindPluginStarredLibraryActions
+import com.amplayer.navidrome.ui.library.bindStarredPluginActions
+import com.amplayer.navidrome.ui.library.overlayPluginCustomSectionsWithLikedIds
+import com.amplayer.navidrome.ui.library.projectNonPluginStarredContent
+import com.amplayer.navidrome.ui.library.projectPluginStarredContent
+import com.amplayer.navidrome.ui.library.projectStarredPluginState
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
@@ -41,13 +48,11 @@ import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomActiveDestinati
 import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomParentRoute
 import com.amplayer.navidrome.ui.navigation.libraryTitleZoomKeyForBrowseRoute
 import com.amplayer.navidrome.ui.plugin.LibraryPodcastsScreen
-import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginCustomLibrarySectionScreen
 import com.amplayer.navidrome.ui.plugin.PluginCustomLibrarySectionState
 import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
-import kotlinx.collections.immutable.toImmutableMap
 
 @Composable
 internal fun LibrarySubRouteHost(
@@ -433,6 +438,7 @@ internal fun LibrarySubRouteHost(
         LibrarySubPage.STARRED -> {
             val selectedCategory by libraryBrowseViewModel.selectedFavoritesCategory.collectAsStateWithLifecycle()
             val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+            val starredGridState = entryId?.let(scrollStates::gridStateForEntry) ?: scrollStates.starredGridState
 
             if (activeServer.isPlugin) {
                 LaunchedEffect(
@@ -450,134 +456,92 @@ internal fun LibrarySubRouteHost(
                     scopedPluginLibrary?.customSections,
                     scopedPluginLibrary?.likedSongIds,
                 ) {
-                    val map = scopedPluginLibrary?.customSections ?: return@remember persistentMapOf()
-                    val likedIds = scopedPluginLibrary.likedSongIds
-                    if (map.isEmpty()) {
-                        map
-                    } else {
-                        map.mapValues { (_, state) -> state.withPluginLikedOverlay(likedIds) }.toImmutableMap()
-                    }
+                    overlayPluginCustomSectionsWithLikedIds(scopedPluginLibrary)
+                }
+                val pluginStarredContent = projectPluginStarredContent(
+                    scopedPluginLibrary = scopedPluginLibrary,
+                    selectedCategory = selectedCategory,
+                    currentPlayingSongId = trackIndicator.songId,
+                    isPlaying = trackIndicator.isPlaying,
+                )
+                val pluginStarredState = remember(scopedPluginLibrary, overlaidCustomSectionStates) {
+                    projectStarredPluginState(
+                        scopedPluginLibrary = scopedPluginLibrary,
+                        overlaidCustomSectionStates = overlaidCustomSectionStates,
+                    )
+                }
+                val pluginStarredLibraryActions = remember(
+                    libraryBrowseViewModel,
+                    navigator,
+                    onOpenAlbumWithZoom,
+                ) {
+                    bindPluginStarredLibraryActions(
+                        libraryBrowseViewModel = libraryBrowseViewModel,
+                        navigator = navigator,
+                        onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+                    )
+                }
+                val pluginStarredActions = remember(
+                    activeServer.id,
+                    scopedPluginLibrary,
+                    libraryBrowseViewModel,
+                    navigator,
+                    openPluginAuth,
+                    pluginAuthLauncher,
+                ) {
+                    bindStarredPluginActions(
+                        serverId = activeServer.id,
+                        scopedPluginLibrary = scopedPluginLibrary,
+                        libraryBrowseViewModel = libraryBrowseViewModel,
+                        navigator = navigator,
+                        onOpenPluginAuth = openPluginAuth,
+                        openPluginAuthSheet = pluginAuthLauncher?.let { launcher ->
+                            { tab, serverId, onAuthChanged ->
+                                launcher.open(
+                                    initialTab = tab,
+                                    serverId = serverId,
+                                    onAuthChanged = onAuthChanged,
+                                )
+                            }
+                        },
+                    )
                 }
 
                 LibraryStarredScreen(
-                    starredSongs = scopedPluginLibrary?.likedSongs ?: persistentListOf(),
-                    starredAlbums = scopedPluginLibrary?.savedAlbums ?: persistentListOf(),
-                    starredArtists = scopedPluginLibrary?.followedArtists ?: persistentListOf(),
-                    selectedCategory = selectedCategory,
-                    onSelectCategory = libraryBrowseViewModel::selectFavoritesCategory,
-                    currentPlayingSongId = trackIndicator.songId,
-                    isPlaying = trackIndicator.isPlaying,
-                    onBack = navigator::popRoute,
-                    onPlaySongsAtIndex = { songs, startIndex, shuffle ->
-                        libraryBrowseViewModel.playPluginLikedSongs(
-                            songs = songs,
-                            startIndex = startIndex,
-                            shuffle = shuffle,
-                        )
-                    },
-                    onOpenAlbum = navigator::openAlbum,
-                    onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
-                    onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
-                    onOpenArtist = navigator::openArtist,
-                    onToggleFavoriteAlbum = libraryBrowseViewModel::toggleFavoriteAlbum,
-                    onToggleFavoriteArtist = libraryBrowseViewModel::toggleFavoriteArtist,
-                    onEnsureFresh = {
-                        libraryBrowseViewModel.ensurePluginLibraryRootLoaded()
-                        libraryBrowseViewModel.ensurePluginLikedSongsLoaded()
-                    },
+                    content = pluginStarredContent,
+                    actions = pluginStarredLibraryActions,
+                    pluginState = pluginStarredState,
+                    pluginActions = pluginStarredActions,
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
-                    gridState = entryId?.let(scrollStates::gridStateForEntry) ?: scrollStates.starredGridState,
-                    showPluginSignInPrompt = scopedPluginLibrary?.showSignInPrompt == true,
-                    onOpenPluginAuth = openPluginAuth,
-                    isPluginSource = true,
-                    starredSongsTotalCount = scopedPluginLibrary?.effectiveLikedSongCount ?: 0,
-                    hasMorePluginSongs = scopedPluginLibrary?.let { it.isLoggedIn && !it.likedSongsEnd } == true,
-                    isLoadingPluginSongs = scopedPluginLibrary?.isLoadingLikedSongs == true,
-                    pluginSongsError = scopedPluginLibrary?.likedSongsError,
-                    pluginSongsRemediation = scopedPluginLibrary?.likedSongsRemediation,
-                    onRetryPluginSongs = { libraryBrowseViewModel.ensurePluginLikedSongsLoaded(force = true) },
-                    onLoadMorePluginSongs = libraryBrowseViewModel::loadMorePluginLikedSongs,
-                    hasMorePluginAlbums = scopedPluginLibrary?.let { it.isLoggedIn && !it.albumsEnd } == true,
-                    isLoadingPluginAlbums = scopedPluginLibrary?.isLoadingAlbums == true,
-                    pluginAlbumsError = scopedPluginLibrary?.savedAlbumsError,
-                    pluginAlbumsRemediation = scopedPluginLibrary?.savedAlbumsRemediation,
-                    onRetryPluginAlbums = { libraryBrowseViewModel.ensurePluginSavedAlbumsLoaded(force = true) },
-                    onLoadMorePluginAlbums = libraryBrowseViewModel::loadMorePluginSavedAlbums,
-                    hasMorePluginArtists = scopedPluginLibrary?.let { it.isLoggedIn && !it.artistsEnd } == true,
-                    isLoadingPluginArtists = scopedPluginLibrary?.isLoadingArtists == true,
-                    pluginArtistsError = scopedPluginLibrary?.followedArtistsError,
-                    pluginArtistsRemediation = scopedPluginLibrary?.followedArtistsRemediation,
-                    onRetryPluginArtists = { libraryBrowseViewModel.ensurePluginFollowedArtistsLoaded(force = true) },
-                    onLoadMorePluginArtists = libraryBrowseViewModel::loadMorePluginFollowedArtists,
-                    subscribedPodcasts = scopedPluginLibrary?.subscribedPodcasts ?: persistentListOf(),
-                    supportsPodcasts = scopedPluginLibrary?.supportsPodcastFeature == true,
-                    hasMorePluginPodcasts = scopedPluginLibrary?.let { it.isLoggedIn && !it.subscribedPodcastsEnd } == true,
-                    isLoadingPluginPodcasts = scopedPluginLibrary?.isLoadingSubscribedPodcasts == true,
-                    pluginPodcastsError = scopedPluginLibrary?.subscribedPodcastsError,
-                    pluginPodcastsRemediation = scopedPluginLibrary?.subscribedPodcastsRemediation,
-                    onRetryPluginPodcasts = { libraryBrowseViewModel.ensurePluginSubscribedPodcastsLoaded(force = true) },
-                    onLoadMorePluginPodcasts = libraryBrowseViewModel::loadMorePluginSubscribedPodcasts,
-                    onOpenPodcast = navigator::openPodcast,
-                    onPlayPodcastLatest = libraryBrowseViewModel::playPodcastLatestByFetch,
-                    canToggleSubscribePodcast = { _ ->
-                        scopedPluginLibrary?.isLoggedIn == true &&
-                            scopedPluginLibrary.capabilities.supportsCollectionSaveMutation
-                    },
-                    isPodcastSubscribed = { podcast ->
-                        scopedPluginLibrary?.isPodcastSubscribed(podcast) ?: podcast.subscribed
-                    },
-                    onToggleSubscribePodcast = libraryBrowseViewModel::toggleSubscribePluginPodcast,
-                    favoriteCustomSections = scopedPluginLibrary?.favoriteCustomSections ?: persistentListOf(),
-                    customSectionStates = overlaidCustomSectionStates,
-                    onEnsureCustomSectionLoaded = { section, force ->
-                        libraryBrowseViewModel.ensurePluginCustomSectionLoaded(section, force = force)
-                    },
-                    onLoadMoreCustomSection = libraryBrowseViewModel::loadMorePluginCustomSection,
-                    onPlayPodcastEpisode = libraryBrowseViewModel::playPodcastEpisode,
-                    onOpenPlaylist = navigator::openPlaylist,
-                    onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
-                    onPlayPlaylistNext = libraryBrowseViewModel::playPlaylistNextByFetch,
-                    onPlayPlaylistLater = libraryBrowseViewModel::playPlaylistLaterByFetch,
-                    onOpenPluginAuthWithTab = { tab: PluginAuthTab? ->
-                        pluginAuthLauncher?.open(
-                            initialTab = tab,
-                            serverId = activeServer.id,
-                            onAuthChanged = {
-                                libraryBrowseViewModel.ensurePluginLibraryRootLoaded(force = true)
-                                libraryBrowseViewModel.ensurePluginLikedSongsLoaded(force = true)
-                                scopedPluginLibrary?.favoriteCustomSections?.forEach { section ->
-                                    libraryBrowseViewModel.ensurePluginCustomSectionLoaded(section, force = true)
-                                }
-                            },
-                        )
-                    },
+                    gridState = starredGridState,
                 )
             } else {
                 val starred by libraryBrowseViewModel.starredItems.collectAsStateWithLifecycle()
-
-                LibraryStarredScreen(
-                    starredSongs = starred.songs,
-                    starredAlbums = starred.albums,
-                    starredArtists = starred.artists,
+                val nonPluginContent = projectNonPluginStarredContent(
+                    starred = starred,
                     selectedCategory = selectedCategory,
-                    onSelectCategory = libraryBrowseViewModel::selectFavoritesCategory,
                     currentPlayingSongId = trackIndicator.songId,
                     isPlaying = trackIndicator.isPlaying,
-                    onBack = navigator::popRoute,
-                    onPlaySongsAtIndex = { songs, startIndex, shuffle ->
-                        libraryBrowseViewModel.playSongs(songs, startIndex = startIndex, shuffle = shuffle)
-                    },
-                    onOpenAlbum = navigator::openAlbum,
-                    onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
-                    onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
-                    onOpenArtist = navigator::openArtist,
-                    onToggleFavoriteAlbum = libraryBrowseViewModel::toggleFavoriteAlbum,
-                    onToggleFavoriteArtist = libraryBrowseViewModel::toggleFavoriteArtist,
-                    onEnsureFresh = { libraryBrowseViewModel.ensureStarredFresh(force = false) },
+                )
+                val nonPluginActions = remember(
+                    libraryBrowseViewModel,
+                    navigator,
+                    onOpenAlbumWithZoom,
+                ) {
+                    bindNonPluginStarredActions(
+                        libraryBrowseViewModel = libraryBrowseViewModel,
+                        navigator = navigator,
+                        onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+                    )
+                }
+
+                LibraryStarredScreen(
+                    content = nonPluginContent,
+                    actions = nonPluginActions,
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
-                    gridState = entryId?.let(scrollStates::gridStateForEntry) ?: scrollStates.starredGridState,
+                    gridState = starredGridState,
                 )
             }
         }
