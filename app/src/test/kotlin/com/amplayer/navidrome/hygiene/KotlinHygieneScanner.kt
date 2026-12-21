@@ -105,22 +105,20 @@ internal object KotlinHygieneScanner {
         }.sortedBy { it.relativeTo(repoRoot).invariantSeparatorsPath }
     }
 
-    fun loadIntBaseline(file: File): Map<String, Int> {
+    fun loadIntBaseline(file: File, kind: BaselineKind? = null): Map<String, Int> {
         require(file.isFile) { "Missing hygiene baseline file: ${file.absolutePath}" }
-        val map = linkedMapOf<String, Int>()
-        file.readLines().forEachIndexed { idx, raw ->
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEachIndexed
-            val eqIdx = trimmed.lastIndexOf('=')
-            require(eqIdx > 0 && eqIdx < trimmed.lastIndex) {
-                "Malformed baseline line ${file.name}:${idx + 1}: '$trimmed' (expected key=int)"
-            }
-            val key = trimmed.substring(0, eqIdx).trim()
-            val value = trimmed.substring(eqIdx + 1).trim().toIntOrNull()
-                ?: error("Invalid integer in baseline ${file.name}:${idx + 1}: '$trimmed'")
-            map[key] = value
+        val parsed = HygieneBaselineParser.parseIntBaseline(
+            text = file.readText(),
+            sourceName = file.name,
+            kind = kind,
+        )
+        require(parsed.isValid) {
+            "Invalid hygiene baseline ${file.name} (${parsed.formatErrors.size} error(s)):\n" +
+                parsed.formatErrors.joinToString("\n") { err ->
+                    "${err.sourceName}:${err.lineNumber} — ${err.reason}: '${err.rawLine}'"
+                }
         }
-        return map
+        return parsed.entries
     }
 
     /**

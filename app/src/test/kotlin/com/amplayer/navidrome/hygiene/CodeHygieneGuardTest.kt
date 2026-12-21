@@ -15,100 +15,36 @@ import org.junit.Test
 class CodeHygieneGuardTest {
 
     private companion object {
-        const val MAX_NEW_FILE_LINES = 500
-        const val MAX_NEW_COMPOSABLE_PARAMS = 15
-
-        val DEAD_CODE_SUPPRESS_TOKENS = listOf(
-            "UNUSED_VARIABLE",
-            "UNUSED_PARAMETER",
-            "UNUSED_EXPRESSION",
-            "UNREACHABLE_CODE",
-        )
-
-        val SUPPRESS_ANNOTATION_REGEX = Regex("@(?:file:)?Suppress\\s*\\(([^)]*)\\)")
         val TODO_CALL_REGEX = Regex("\\bTODO\\s*\\(")
         val NOT_IMPLEMENTED_REGEX = Regex("\\bNotImplementedError\\b")
         val COMMENT_PLACEHOLDER_REGEX = Regex("\\b(TODO|FIXME|HACK|WORKAROUND)\\b")
-        val URL_REGEX = Regex("https?://\\S+")
-        val MARKDOWN_REF_REGEX = Regex("(?<![A-Za-z0-9_./-])([A-Za-z0-9_./-]+\\.md)\\b")
         val INCLUDE_MODULE_REGEX = Regex("include\\s*\\(([^)]+)\\)")
         val QUOTED_MODULE_REGEX = Regex("\"(:[^\"]+)\"")
     }
 
-    private fun baselineFile(repoRoot: File, name: String): File =
-        File(repoRoot, "app/src/test/resources/hygiene/$name")
+    private fun assertStrictRatchetClean(kind: BaselineKind) {
+        val repoRoot = KotlinHygieneScanner.resolveRepoRoot()
+        val (_, report) = HygieneMetricCollector.evaluate(repoRoot = repoRoot, kind = kind)
+        assertTrue(report.formatSummary(), !report.hasBlockingIssues)
+    }
 
     /**
      * Guard 1: Production `.kt` file line-count ratchet (`:app` and `:core:*` `src/main`).
-     * New files must be <= 500 lines; legacy >500-line files are locked to actual <= baseline.
+     * New files must be <= 500 lines; legacy >500-line files must match their tightened baseline.
      */
     @Test
     fun productionKotlinFileLineCountRatchet() {
-        val repoRoot = KotlinHygieneScanner.resolveRepoRoot()
-        val baseline = KotlinHygieneScanner.loadIntBaseline(
-            baselineFile(repoRoot, "file-line-count-baseline.txt"),
-        )
-        val violations = mutableListOf<String>()
-
-        for (file in KotlinHygieneScanner.productionKotlinFiles(repoRoot)) {
-            val relPath = file.relativeTo(repoRoot).invariantSeparatorsPath
-            val lineCount = file.readLines().size
-            val limit = baseline[relPath] ?: MAX_NEW_FILE_LINES
-            if (lineCount > limit) {
-                val kind = if (relPath in baseline) "exceeded baseline $limit" else "exceeded hard limit $MAX_NEW_FILE_LINES"
-                violations += "$relPath:1 — $lineCount lines ($kind). Split cohesive delegates/components; do not raise the baseline."
-            }
-        }
-
-        assertTrue(
-            "Production Kotlin file line-count ratchet violations (${violations.size}):\n" +
-                violations.joinToString("\n"),
-            violations.isEmpty(),
-        )
+        assertStrictRatchetClean(BaselineKind.FILE_LINE_COUNT)
     }
 
     /**
      * Guard 2: `@Composable` parameter explosion ratchet.
      * New `@Composable` functions must have <= 15 parameters (group into immutable State/Actions);
-     * legacy >15-parameter functions are locked to actual <= baseline.
+     * legacy >15-parameter functions must match their tightened baseline with conservative overload checks.
      */
     @Test
     fun composableParameterCountRatchet() {
-        val repoRoot = KotlinHygieneScanner.resolveRepoRoot()
-        val baseline = KotlinHygieneScanner.loadIntBaseline(
-            baselineFile(repoRoot, "composable-param-count-baseline.txt"),
-        )
-        val violations = mutableListOf<String>()
-
-        for (file in KotlinHygieneScanner.productionKotlinFiles(repoRoot)) {
-            val relPath = file.relativeTo(repoRoot).invariantSeparatorsPath
-            val stripped = KotlinHygieneScanner.stripCommentsAndStrings(file.readText())
-            val overLimit = KotlinHygieneScanner.parseComposableFunctions(relPath, stripped)
-                .filter { it.paramCount > MAX_NEW_COMPOSABLE_PARAMS }
-            if (overLimit.isEmpty()) continue
-
-            val seenNames = mutableMapOf<String, Int>()
-            for (info in overLimit) {
-                val occ = (seenNames[info.functionName] ?: 0) + 1
-                seenNames[info.functionName] = occ
-                val key = if (occ == 1) {
-                    "${info.relativePath}::${info.functionName}"
-                } else {
-                    "${info.relativePath}::${info.functionName}#$occ"
-                }
-                val limit = baseline[key] ?: MAX_NEW_COMPOSABLE_PARAMS
-                if (info.paramCount > limit) {
-                    violations += "${info.relativePath}:${info.lineNumber} — @Composable ${info.functionName} " +
-                        "has ${info.paramCount} params (limit: $limit). Group related inputs into @Immutable State/Actions objects."
-                }
-            }
-        }
-
-        assertTrue(
-            "@Composable parameter explosion ratchet violations (${violations.size}):\n" +
-                violations.joinToString("\n"),
-            violations.isEmpty(),
-        )
+        assertStrictRatchetClean(BaselineKind.COMPOSABLE_PARAM_COUNT)
     }
 
     /**
@@ -118,84 +54,17 @@ class CodeHygieneGuardTest {
      */
     @Test
     fun coroutineCancellationSwallowingRatchet() {
-        val repoRoot = KotlinHygieneScanner.resolveRepoRoot()
-        val baseline = KotlinHygieneScanner.loadIntBaseline(
-            baselineFile(repoRoot, "coroutine-cancellation-baseline.txt"),
-        )
-        val violations = mutableListOf<String>()
-
-        for (file in KotlinHygieneScanner.productionKotlinFiles(repoRoot)) {
-            val relPath = file.relativeTo(repoRoot).invariantSeparatorsPath
-            val raw = file.readText()
-            val stripped = KotlinHygieneScanner.stripCommentsAndStrings(raw)
-            val findings = KotlinHygieneScanner.scanCoroutineCancellationFindings(relPath, raw, stripped)
-            if (findings.isEmpty()) continue
-
-            for (kind in CoroutineFindingKind.entries) {
-                val kindFindings = findings.filter { it.kind == kind }
-                if (kindFindings.isEmpty()) continue
-                val key = "$relPath|${kind.key}"
-                val limit = baseline[key] ?: 0
-                if (kindFindings.size > limit) {
-                    val guidance = when (kind) {
-                        CoroutineFindingKind.RUN_CATCHING ->
-                            "Replace `runCatching {` with `com.amplayer.navidrome.core.common.coroutines.runSuspendCatching {`."
-                        CoroutineFindingKind.BROAD_CATCH ->
-                            "Rethrow `CancellationException` before catching broad `Exception`/`Throwable`."
-                    }
-                    val coords = kindFindings.joinToString(", ") { "${it.relativePath}:${it.lineNumber}" }
-                    violations += "$key — found ${kindFindings.size} (limit: $limit) at [$coords]. $guidance"
-                }
-            }
-        }
-
-        assertTrue(
-            "Coroutine CancellationException swallowing ratchet violations (${violations.size}):\n" +
-                violations.joinToString("\n"),
-            violations.isEmpty(),
-        )
+        assertStrictRatchetClean(BaselineKind.COROUTINE_CANCELLATION)
     }
 
     /**
      * Guard 4: Dead-code `@Suppress` ratchet (`:app` and `:core:*` `src/main`).
      * Locks `UNUSED_VARIABLE`, `UNUSED_PARAMETER`, `UNUSED_EXPRESSION`, `UNREACHABLE_CODE`
-     * suppressions to actual <= baseline (33 legacy items).
+     * suppressions to their tightened baseline.
      */
     @Test
     fun deadCodeSuppressRatchet() {
-        val repoRoot = KotlinHygieneScanner.resolveRepoRoot()
-        val baseline = KotlinHygieneScanner.loadIntBaseline(
-            baselineFile(repoRoot, "dead-code-suppress-baseline.txt"),
-        )
-        val violations = mutableListOf<String>()
-
-        for (file in KotlinHygieneScanner.productionKotlinFiles(repoRoot)) {
-            val relPath = file.relativeTo(repoRoot).invariantSeparatorsPath
-            val noComments = KotlinHygieneScanner.stripCommentsOnly(file.readText())
-            val findings = mutableListOf<SuppressFinding>()
-            for (match in SUPPRESS_ANNOTATION_REGEX.findAll(noComments)) {
-                val inner = match.groupValues[1]
-                val lineNo = KotlinHygieneScanner.lineNumberAt(noComments, match.range.first)
-                for (token in DEAD_CODE_SUPPRESS_TOKENS) {
-                    if ("\"$token\"" in inner) {
-                        findings += SuppressFinding(relPath, lineNo, token)
-                    }
-                }
-            }
-            if (findings.isEmpty()) continue
-            val limit = baseline[relPath] ?: 0
-            if (findings.size > limit) {
-                val details = findings.joinToString(", ") { "${it.relativePath}:${it.lineNumber}(${it.token})" }
-                violations += "$relPath — ${findings.size} dead-code @Suppress items (limit: $limit): [$details]. " +
-                    "Delete unused code instead of suppressing compiler warnings."
-            }
-        }
-
-        assertTrue(
-            "Dead-code @Suppress ratchet violations (${violations.size}):\n" +
-                violations.joinToString("\n"),
-            violations.isEmpty(),
-        )
+        assertStrictRatchetClean(BaselineKind.DEAD_CODE_SUPPRESS)
     }
 
     /**
@@ -293,58 +162,11 @@ class CodeHygieneGuardTest {
     /**
      * Guard 7: Ghost Markdown document reference ratchet in production code comments.
      * Any `*.md` referenced in `src/main` comments (excluding `http(s)://` URLs) must exist in the repo
-     * or be locked in `ghost-doc-refs-baseline.txt` (monotonic decrease only).
+     * or match its tightened baseline in `ghost-doc-refs-baseline.txt`.
      */
     @Test
     fun ghostDocCommentReferencesRatchet() {
-        val repoRoot = KotlinHygieneScanner.resolveRepoRoot()
-        val baseline = KotlinHygieneScanner.loadIntBaseline(
-            baselineFile(repoRoot, "ghost-doc-refs-baseline.txt"),
-        )
-        val ignoredDirs = setOf(".git", ".gradle", ".idea", ".kotlin", "build", "dist", "release", "third-party")
-        val existingMdBasenames = repoRoot.walkTopDown()
-            .onEnter { dir -> dir == repoRoot || dir.name !in ignoredDirs }
-            .filter { it.isFile && it.extension.equals("md", ignoreCase = true) }
-            .map { it.name }
-            .toSet()
-
-        val violations = mutableListOf<String>()
-
-        for (file in KotlinHygieneScanner.productionKotlinFiles(repoRoot)) {
-            val relPath = file.relativeTo(repoRoot).invariantSeparatorsPath
-            val ghostHitsByRef = linkedMapOf<String, MutableList<Int>>()
-
-            for (comment in KotlinHygieneScanner.extractCommentLines(file.readText())) {
-                val withoutUrls = URL_REGEX.replace(comment.text, " ")
-                for (match in MARKDOWN_REF_REGEX.findAll(withoutUrls)) {
-                    val rawRef = match.groupValues[1].removePrefix("./")
-                    val exists = if ('/' in rawRef) {
-                        File(repoRoot, rawRef).isFile
-                    } else {
-                        File(repoRoot, rawRef).isFile || rawRef in existingMdBasenames
-                    }
-                    if (!exists) {
-                        ghostHitsByRef.getOrPut(rawRef) { mutableListOf() } += comment.lineNumber
-                    }
-                }
-            }
-
-            for ((ref, lines) in ghostHitsByRef) {
-                val key = "$relPath::$ref"
-                val limit = baseline[key] ?: 0
-                if (lines.size > limit) {
-                    val coords = lines.joinToString(", ") { "$relPath:$it" }
-                    violations += "$key — ${lines.size} ghost doc reference(s) (limit: $limit) at [$coords]. " +
-                        "Point comments to an existing doc or remove the stale `.md` citation."
-                }
-            }
-        }
-
-        assertTrue(
-            "Ghost Markdown reference violations in production comments (${violations.size}):\n" +
-                violations.joinToString("\n"),
-            violations.isEmpty(),
-        )
+        assertStrictRatchetClean(BaselineKind.GHOST_DOC_REFS)
     }
 
     /**
