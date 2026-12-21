@@ -57,7 +57,6 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/server/ServerEndpointsEditor.kt::S
 app/src/main/kotlin/com/amplayer/navidrome/ui/server/ServerOverviewCard.kt::ServerManagementOverviewPane=34
 app/src/main/kotlin/com/amplayer/navidrome/ui/settings/PersonalizationSettingsPage.kt::PersonalizationSettingsPage=23
 app/src/main/kotlin/com/amplayer/navidrome/ui/settings/SettingsCacheQuotaBlock.kt::SettingsCacheQuotaBlock=19
-app/src/main/kotlin/com/amplayer/navidrome/ui/settings/SettingsRowPrimitives.kt::SettingsStorageAndCacheSection=18
 app/src/main/kotlin/com/amplayer/navidrome/ui/settings/SettingsSubPageChrome.kt::SettingsSubPageFloatingHeader=16
 core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/components/AmBottomChrome.kt::AmSplitGlassBottomDock=17
 core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/components/AmBottomTabCapsule.kt::AmLiquidGlassPrimaryTabCapsule=18

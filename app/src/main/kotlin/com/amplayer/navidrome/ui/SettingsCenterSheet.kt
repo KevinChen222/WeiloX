@@ -128,8 +128,11 @@ import com.amplayer.navidrome.ui.settings.PersonalizationSettingsPage
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
 import com.amplayer.navidrome.ui.settings.SettingsLyricsActions
 import com.amplayer.navidrome.ui.settings.SettingsPopoverBackdropTracker
+import com.amplayer.navidrome.ui.settings.SettingsStorageRefreshEffect
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
+import com.amplayer.navidrome.ui.settings.rememberSettingsStorageClearFeedbackState
+import com.amplayer.navidrome.ui.settings.rememberSettingsStorageDisplayState
 import com.amplayer.navidrome.update.AppUpdateViewModel
 import com.amplayer.navidrome.update.UpdateCheckStatus
 import dagger.hilt.internal.GeneratedComponentManagerHolder
@@ -284,11 +287,9 @@ fun SettingsCenterScreen(
     }
     val perSourceStats = perSourceStorageViewModel?.perSourceStorageStats?.collectAsStateWithLifecycle()?.value
         ?: PerSourceStorageUiState()
-    val storageClearFeedbackState = remember { SettingsStorageClearFeedbackState() }
-    LaunchedEffect(perSourceStorageViewModel) {
-        perSourceStorageViewModel?.clearScopedStorageFeedback()
-    }
-    LaunchedEffect(perSourceStorageViewModel, storageStats.statsGeneration, activeServer?.id) {
+    val storageClearFeedbackState = rememberSettingsStorageClearFeedbackState(activeServer?.id)
+    LaunchedEffect(perSourceStorageViewModel) { perSourceStorageViewModel?.clearScopedStorageFeedback() }
+    SettingsStorageRefreshEffect(perSourceStorageViewModel, storageStats.statsGeneration, activeServer?.id) {
         perSourceStorageViewModel?.refreshPerSourceStorageStats()
     }
     val vmSwipeRightAction = perSourceStorageViewModel?.swipeRightAction?.collectAsStateWithLifecycle()?.value
@@ -676,15 +677,12 @@ fun SettingsCenterScreen(
                                             // Storage & Cache (animateHeight = false avoids competing with nested WeiloMochiListDisclosure)
                                             item(key = "settings_offline") {
                                                 SettingsStorageAndCacheSection(
-                                                    activeServer = activeServer,
-                                                    serverCount = serverCount,
-                                                    playbackSettings = playbackSettings,
-                                                    storageStats = storageStats,
-                                                    perSourceStats = perSourceStats,
+                                                    displayState = rememberSettingsStorageDisplayState(
+                                                        activeServer, serverCount, playbackSettings, storageStats,
+                                                        perSourceStats, storageClearFeedbackState, otherCacheLimitMb, cacheRefreshPreset,
+                                                    ),
                                                     perSourceStorageViewModel = perSourceStorageViewModel,
                                                     clearFeedbackState = storageClearFeedbackState,
-                                                    otherCacheLimitMb = otherCacheLimitMb,
-                                                    cacheRefreshPreset = cacheRefreshPreset,
                                                     onSetOfflineMode = onSetOfflineMode,
                                                     onUpdateStreamCacheQuotaMb = onUpdateStreamCacheQuotaMb,
                                                     onClearStreamCache = onClearStreamCache,
