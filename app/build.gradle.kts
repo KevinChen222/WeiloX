@@ -1,5 +1,8 @@
 import java.io.File
 import java.util.Properties
+import org.gradle.api.tasks.JavaExec
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.testing.Test
 
 plugins {
     id("amplayer.android.application")
@@ -191,4 +194,72 @@ dependencies {
     androidTestImplementation(libs.okhttp.mockwebserver)
     androidTestImplementation(libs.media3.exoplayer)
     androidTestImplementation(libs.media3.database)
+}
+
+// Opt-in historical baseline anti-inflation check (not wired into verifyJvm so unit tests stay Git-independent).
+tasks.register<JavaExec>("verifyHygieneBaselineHistory") {
+    group = "verification"
+    description = "Compares hygiene baselines against a trusted Git base to block quota inflation."
+    mainClass.set("com.amplayer.navidrome.hygiene.HygieneBaselineHistoryGuard")
+    classpath(tasks.named<Test>("testDebugUnitTest").get().classpath)
+
+    val cliArgs = mutableListOf("--repo-root", rootProject.projectDir.absolutePath)
+    project.findProperty("baselineBaseRef")?.toString()?.takeIf { it.isNotBlank() }?.let {
+        cliArgs += listOf("--base", it)
+    }
+    project.findProperty("baselineTargetBranch")?.toString()?.takeIf { it.isNotBlank() }?.let {
+        cliArgs += listOf("--target-branch", it)
+    }
+    project.findProperty("baselineBeforeSha")?.toString()?.takeIf { it.isNotBlank() }?.let {
+        cliArgs += listOf("--before-sha", it)
+    }
+    project.findProperty("baselineMode")?.toString()?.takeIf { it.isNotBlank() }?.let {
+        cliArgs += listOf("--mode", it)
+    }
+    args(cliArgs)
+}
+
+// Track external repository files read directly by DocIntegrityTest, CodeHygieneGuardTest,
+// and BilingualLocalizationPurityTest so incremental test caching invalidates accurately.
+tasks.withType<Test>().matching { it.name == "testDebugUnitTest" }.configureEach {
+
+    inputs.files(
+        rootProject.files(
+            "DEVELOPER_GUIDE.md",
+            "README.md",
+            "LICENSE",
+            "NOTICE.md",
+            "compose_stability_config.conf",
+            "settings.gradle.kts",
+            "build.gradle.kts",
+            "gradle/libs.versions.toml",
+            "app/build.gradle.kts",
+            "core/playback/third_party/ffmpeg/README.md",
+            "third-party/mochi-compose/THIRD_PARTY_NOTICES.md",
+        ),
+    ).withPropertyName("hygieneRootFiles")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+
+    inputs.files(
+        rootProject.fileTree("docs") { exclude("**/*.local.md") },
+        rootProject.fileTree("scripts"),
+        rootProject.fileTree("build-logic/convention/src/main/kotlin") { include("**/*.kt") },
+        rootProject.fileTree("core") {
+            include("*/build.gradle.kts")
+            exclude("**/build/**")
+        },
+        rootProject.fileTree("core/database/schemas"),
+        rootProject.fileTree("app/src/main/res") { include("values*/strings*.xml") },
+        rootProject.fileTree("core") {
+            include("*/src/main/res/values*/strings*.xml")
+            exclude("**/build/**")
+        },
+        rootProject.fileTree("app/src/main") { include("**/*.kt") },
+        rootProject.fileTree("core") {
+            include("*/src/main/**/*.kt")
+            exclude("**/build/**")
+        },
+        rootProject.fileTree("app/src/test/resources/hygiene") { include("*.txt") },
+    ).withPropertyName("hygieneSourceAndDocTrees")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
