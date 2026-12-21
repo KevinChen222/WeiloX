@@ -41,8 +41,11 @@ import com.amplayer.navidrome.ui.dailyRecommendationsRoute
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.forScope
 import com.amplayer.navidrome.ui.home.HomeSectionEditorSheet
+import com.amplayer.navidrome.ui.home.ListenNowContentState
+import com.amplayer.navidrome.ui.home.ListenNowPluginState
 import com.amplayer.navidrome.ui.home.PluginHomeSectionEditorSheet
 import com.amplayer.navidrome.ui.home.PluginHomeSectionItem
+import com.amplayer.navidrome.ui.home.bindListenNowActions
 import com.amplayer.navidrome.ui.isFor
 import com.amplayer.navidrome.ui.resolveEffectiveRecentShelfItems
 import com.amplayer.navidrome.ui.resolveListenNowDisplaySections
@@ -169,8 +172,6 @@ internal fun ListenNowTabHost(
         }
     }
 
-    val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
-    val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
     val pluginAuthLauncher = LocalPluginAuthLauncher.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val dailyScope = activeServer.dailyRecommendationsRoute()
@@ -253,70 +254,84 @@ internal fun ListenNowTabHost(
         }
     }
 
-    ListenNowScreen(
-        activeServer = activeServer,
-        listenNow = effectiveListenNow,
-        pagedAlbums = pagedAlbums,
-        recentHistory = effectiveRecentHistory,
-        onScrollMinimizedChanged = navState::updateDockMinimized,
-        onOpenSettings = {
-            navState.openModal(
-                target = AppShellModalOverlay.SETTINGS,
-                forward = true,
-                onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
-            )
-        },
-        onOpenAlbum = navigator::openAlbum,
-        onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
-        onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
-        onOpenPlaylist = navigator::openPlaylist,
-        onPlayPlaylistQuick = { playlist -> libraryBrowseViewModel.playPlaylistByFetch(playlist, shuffle = false) },
-        onShufflePlaylistQuick = { playlist -> libraryBrowseViewModel.playPlaylistByFetch(playlist, shuffle = true) },
-        onPlayPlaylistNext = libraryBrowseViewModel::playPlaylistNextByFetch,
-        onPlayPlaylistLater = libraryBrowseViewModel::playPlaylistLaterByFetch,
-        canToggleSubscribePlaylist = { playlist ->
-            activeServer.isPlugin &&
-                scopedPluginLibrary != null &&
-                scopedPluginLibrary.isLoggedIn &&
-                scopedPluginLibrary.capabilities.supportsCollectionSaveMutation &&
-                !scopedPluginLibrary.isPlaylistOwned(playlist.id)
-        },
-        isPlaylistSubscribed = { playlist ->
-            scopedPluginLibrary?.isPlaylistSubscribed(playlist.id) == true
-        },
-        onToggleSubscribePlaylist = if (activeServer.isPlugin) {
-            libraryBrowseViewModel::toggleSubscribePluginPlaylist
-        } else {
-            null
-        },
-        onOpenPodcast = navigator::openPodcast,
-        onPlayPodcastLatest = libraryBrowseViewModel::playPodcastLatestByFetch,
-        canToggleSubscribePodcast = { _ ->
-            activeServer.isPlugin &&
-                scopedPluginLibrary != null &&
-                scopedPluginLibrary.isLoggedIn &&
-                scopedPluginLibrary.capabilities.supportsCollectionSaveMutation
-        },
-        isPodcastSubscribed = { podcast ->
-            scopedPluginLibrary?.isPodcastSubscribed(podcast) ?: podcast.subscribed
-        },
-        onToggleSubscribePodcast = if (activeServer.isPlugin) {
-            libraryBrowseViewModel::toggleSubscribePluginPodcast
-        } else {
-            null
-        },
-        onPlayPodcastEpisode = libraryBrowseViewModel::playPodcastEpisode,
-        onOpenArtist = navigator::openArtist,
-        recentAccountPlaylists = recentAccountPlaylists,
-        recentRecordedItems = recentRecordedItems,
-        onPlaySong = { song -> libraryBrowseViewModel.playSongs(listOf(song)) },
-        offlineMode = offlineMode,
-        onOpenDownloads = {
+    val openDownloads = remember(navState, downloadsViewModel) {
+        {
             navState.openDownloadsFrom(
                 returnTarget = AppShellModalOverlay.NONE,
                 onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
             )
-        },
+        }
+    }
+    val openPluginAuth: ((PluginAuthTab?) -> Unit)? = remember(
+        activeServer.id,
+        activeServer.isPlugin,
+        pluginAuthLauncher,
+        libraryBrowseViewModel,
+    ) {
+        if (activeServer.isPlugin) {
+            { tab ->
+                pluginAuthLauncher?.open(
+                    initialTab = tab,
+                    serverId = activeServer.id,
+                    onAuthChanged = libraryBrowseViewModel::refreshActiveLibrary,
+                )
+            }
+        } else {
+            null
+        }
+    }
+    val listenNowActions = remember(
+        activeServer.isPlugin,
+        scopedPluginLibrary,
+        libraryBrowseViewModel,
+        navigator,
+        onOpenAlbumWithZoom,
+        openDownloads,
+        openPluginAuth,
+    ) {
+        bindListenNowActions(
+            activeServer = activeServer,
+            scopedPluginLibrary = scopedPluginLibrary,
+            libraryBrowseViewModel = libraryBrowseViewModel,
+            navigator = navigator,
+            onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+            onOpenDownloads = openDownloads,
+            onOpenCustomizeHome = { showHomeSectionEditor = true },
+            onOpenPluginAuth = openPluginAuth,
+        )
+    }
+    val listenNowContent = ListenNowContentState(
+        sections = effectiveListenNow,
+        recentHistory = effectiveRecentHistory,
+        recentAccountPlaylists = recentAccountPlaylists,
+        recentRecordedItems = recentRecordedItems,
+        offlineMode = offlineMode,
+        dailyRecommendationsLeadAlbumId = dailyHeroLeadSong?.albumId,
+        dailyRecommendationsLeadCoverArtId = dailyHeroLeadSong?.coverArtId,
+        recommendedHeroAlbums = heroRecommendedAlbums,
+        homeSectionOrder = homeSectionOrder,
+        hiddenHomeSections = hiddenHomeSections,
+        homePlaylists = homePlaylists,
+        homeGenres = homeGenres,
+        genreCoverArtIds = genreCoverArtIds,
+        homeStarredSongs = homeStarredSongs,
+    )
+    val listenNowPluginState = if (activeServer.isPlugin) {
+        ListenNowPluginState(
+            homeError = pluginHomeError,
+            sectionOrder = activePluginHomeSectionOrder,
+        )
+    } else {
+        ListenNowPluginState()
+    }
+
+    ListenNowScreen(
+        activeServer = activeServer,
+        content = listenNowContent,
+        actions = listenNowActions,
+        pagedAlbums = pagedAlbums,
+        onScrollMinimizedChanged = navState::updateDockMinimized,
+        pluginState = listenNowPluginState,
         isRefreshing = isRefreshing,
         onRefresh = {
             libraryBrowseViewModel.refreshActiveLibrary()
@@ -327,6 +342,8 @@ internal fun ListenNowTabHost(
                 dailyRecommendationsViewModel.ensureToday()
             }
         },
+        scrollStates = scrollStates,
+        reselectEvents = navState.tabReselectEvents,
         dailyRecommendationsHeroCard = when {
             activeServer.isPlugin && showPluginDailyHero && scopedPluginLibrary != null -> {
                 { bottomBlurEffect, placeholderIcon ->
@@ -397,38 +414,6 @@ internal fun ListenNowTabHost(
                 }
             }
         },
-        dailyRecommendationsLeadAlbumId = dailyHeroLeadSong?.albumId,
-        dailyRecommendationsLeadCoverArtId = dailyHeroLeadSong?.coverArtId,
-        recommendedHeroAlbums = heroRecommendedAlbums,
-        scrollStates = scrollStates,
-        servers = servers,
-        routeRuntimeStates = routeRuntimeStates,
-        onSelectServer = serverSessionViewModel::selectServer,
-        onAddLocalFolder = { folderUri -> serverSessionViewModel.addOrUpdateLocalFolder(folderUri = folderUri) },
-        onOpenServerManager = { navState.openServersFrom(AppShellModalOverlay.NONE) },
-        reselectEvents = navState.tabReselectEvents,
-        pluginHomeError = if (activeServer.isPlugin) pluginHomeError else null,
-        onOpenPluginAuth = if (activeServer.isPlugin) {
-            { tab ->
-                pluginAuthLauncher?.open(
-                    initialTab = tab,
-                    serverId = activeServer.id,
-                    onAuthChanged = libraryBrowseViewModel::refreshActiveLibrary,
-                )
-            }
-        } else {
-            null
-        },
-        homeSectionOrder = homeSectionOrder,
-        hiddenHomeSections = hiddenHomeSections,
-        pluginHomeSectionOrder = activePluginHomeSectionOrder,
-        homePlaylists = homePlaylists,
-        homeGenres = homeGenres,
-        genreCoverArtIds = genreCoverArtIds,
-        homeStarredSongs = homeStarredSongs,
-        onOpenGenre = navigator::openGenre,
-        onPlayArtistRadio = { artist -> libraryBrowseViewModel.playArtistRadio(artist) },
-        onOpenCustomizeHome = { showHomeSectionEditor = true },
     )
 
     if (!activeServer.isPlugin) {

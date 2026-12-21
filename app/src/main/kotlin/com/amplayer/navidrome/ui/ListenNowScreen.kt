@@ -7,7 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,7 +34,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RenderEffect
@@ -65,7 +63,6 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHitForCandidates
 import com.amplayer.navidrome.R
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
@@ -75,31 +72,19 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
-import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
-import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
-import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
-import com.amplayer.navidrome.core.model.Artist
-import com.amplayer.navidrome.core.model.Genre
-import com.amplayer.navidrome.core.model.Playlist
-import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
-import com.amplayer.navidrome.data.HomeSectionKey
-import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
-import com.amplayer.navidrome.ui.common.fromPodcast
-import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.home.HOME_HERO_CARD_ASPECT_RATIO
 import com.amplayer.navidrome.ui.home.HomeCustomizeFooterButton
 import com.amplayer.navidrome.ui.home.HomeDailyRecommendationsHeroCard
@@ -107,9 +92,12 @@ import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardBottomBlurBackdrop
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardEditorialOverlay
 import com.amplayer.navidrome.ui.home.HomeOfflineModeBanner
 import com.amplayer.navidrome.ui.home.HomeShelfHorizontalCarousel
+import com.amplayer.navidrome.ui.home.ListenNowActions
+import com.amplayer.navidrome.ui.home.ListenNowContentState
 import com.amplayer.navidrome.ui.home.ListenNowHeroCarouselSection
+import com.amplayer.navidrome.ui.home.ListenNowPluginState
 import com.amplayer.navidrome.ui.home.PluginHomeEmptyOrErrorState
-import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.home.rememberListenNowContextMenuHandlers
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
@@ -123,15 +111,9 @@ import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.navigation.resolveRootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
-import com.amplayer.navidrome.ui.plugin.PluginAuthTab
-import com.amplayer.navidrome.ui.plugin.PluginUiError
 import java.io.File
 import kotlin.math.ceil
-import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.ImmutableMap
-import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -143,7 +125,6 @@ import ui.feice.mochi.basic.MochiRefreshIndicator
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.basic.mochiRefreshHold
 import ui.feice.mochi.basic.rememberMochiRefreshState
-import ui.feice.mochi.effect.elastic.MochiPressDefaults
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 
 internal fun shouldAutoScrollHeroToDailySlot(
@@ -212,266 +193,31 @@ fun rememberListenNowScrollStates(): ListenNowScrollStates {
 @Composable
 fun ListenNowScreen(
     activeServer: ServerConfig,
-    listenNow: ListenNowSectionsState,
+    content: ListenNowContentState,
+    actions: ListenNowActions,
     pagedAlbums: LazyPagingItems<Album>?,
-    recentHistory: ImmutableList<Song>,
     onScrollMinimizedChanged: (Boolean) -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenAlbum: (Album) -> Unit,
-    onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)? = null,
-    onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
-    onPlaySong: (Song) -> Unit,
-    onOpenPlaylist: (Playlist) -> Unit = {},
-    onPlayPlaylistQuick: (Playlist) -> Unit = {},
-    onShufflePlaylistQuick: (Playlist) -> Unit = onPlayPlaylistQuick,
-    onPlayPlaylistNext: ((Playlist) -> Unit)? = null,
-    onPlayPlaylistLater: ((Playlist) -> Unit)? = null,
-    canToggleSubscribePlaylist: (Playlist) -> Boolean = { false },
-    isPlaylistSubscribed: (Playlist) -> Boolean = { false },
-    onToggleSubscribePlaylist: ((Playlist) -> Unit)? = null,
-    onOpenPodcast: (Podcast) -> Unit = {},
-    onPlayPodcastLatest: (Podcast) -> Unit = {},
-    canToggleSubscribePodcast: (Podcast) -> Boolean = { false },
-    isPodcastSubscribed: (Podcast) -> Boolean = { it.subscribed },
-    onToggleSubscribePodcast: ((Podcast) -> Unit)? = null,
-    onPlayPodcastEpisode: (Song) -> Unit = onPlaySong,
-    onOpenArtist: (Artist) -> Unit = {},
-    recentAccountPlaylists: ImmutableList<Playlist> = persistentListOf(),
-    recentRecordedItems: ImmutableList<HomeShelfItem> = persistentListOf(),
-    offlineMode: Boolean = false,
-    onOpenDownloads: (() -> Unit)? = null,
+    pluginState: ListenNowPluginState = ListenNowPluginState(),
     isRefreshing: Boolean = false,
     onRefresh: () -> Unit = {},
     scrollStates: ListenNowScrollStates = rememberListenNowScrollStates(),
     listState: LazyListState = scrollStates.vertical,
-    modifier: Modifier = Modifier,
-    servers: ImmutableList<ServerConfig> = persistentListOf(),
-    routeRuntimeStates: Map<ServerId, ServerRouteRuntimeState> = emptyMap(),
-    onSelectServer: (ServerId) -> Unit = {},
-    onAddLocalFolder: (String) -> Unit = {},
-    onOpenServerManager: () -> Unit = {},
     reselectEvents: Flow<AmTabDestination>? = null,
     dailyRecommendationsHeroCard: (@Composable (bottomBlurEffect: RenderEffect?, placeholderIcon: ImageVector) -> Unit)? = null,
-    dailyRecommendationsLeadAlbumId: String? = null,
-    dailyRecommendationsLeadCoverArtId: String? = null,
-    recommendedHeroAlbums: ImmutableList<Album> = persistentListOf(),
-    pluginHomeError: PluginUiError? = null,
-    onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
-    homeSectionOrder: ImmutableList<HomeSectionKey> = HomeSectionKey.DefaultOrder,
-    hiddenHomeSections: ImmutableSet<HomeSectionKey> = HomeSectionKey.DefaultHidden,
-    pluginHomeSectionOrder: ImmutableList<String> = persistentListOf(),
-    homePlaylists: ImmutableList<Playlist> = persistentListOf(),
-    homeGenres: ImmutableList<Genre> = persistentListOf(),
-    genreCoverArtIds: ImmutableMap<String, String> = persistentMapOf(),
-    homeStarredSongs: ImmutableList<Song> = persistentListOf(),
-    onOpenGenre: (String) -> Unit = {},
-    onPlayArtistRadio: (Artist) -> Unit = {},
-    onOpenCustomizeHome: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
-    val openAlbumMenu: (Album, Float, Rect, Rect, CoverArtTier, Float, (Rect) -> Boolean) -> Unit = remember(
-        contextMenu,
-        onPlayAlbumQuick,
-        onOpenAlbum,
-        playlistActions,
-        songActions,
-    ) {
-        { album, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp, onPreviewClick ->
-            contextMenu?.showAlbumMenu(
-                album = album,
-                anchorYFraction = anchorY,
-                anchorBoundsInRoot = anchorBounds,
-                previewCard = AmContextMenuAlbumPreview(
-                    title = album.title,
-                    subtitle = album.displayArtist,
-                    coverRequest = SubsonicCoverRequest.from(album, coverArtTier),
-                    sourceArtworkBoundsInRoot = artworkBounds,
-                    sourceCornerRadiusDp = sourceCornerRadiusDp,
-                    onPreviewClick = onPreviewClick,
-                ),
-                onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
-                onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
-                onOpenDetail = onOpenAlbum,
-                onToggleFavorite = songActions::toggleStarAlbum,
-                onShare = songActions::shareAlbum,
-                onAddToPlaylist = playlistActions::addAlbum,
-                onGoToArtists = songActions::goToArtists,
-            )
-        }
-    }
-    val openCarouselAlbumMenu: (Album, Float, Rect, Rect, (Rect) -> Boolean) -> Unit = remember(openAlbumMenu) {
-        { album, anchorY, anchorBounds, artworkBounds, onPreviewClick ->
-            openAlbumMenu(
-                album,
-                anchorY,
-                anchorBounds,
-                artworkBounds,
-                CoverArtTier.GRID_400,
-                AmArtworkRadii.GridCardDp,
-                onPreviewClick,
-            )
-        }
-    }
-    val customArtworkState = LocalCustomArtworkState.current
-    val subscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_subscribe)
-    val unsubscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_unsubscribe)
-    val openPlaylistMenu: (
-        Playlist,
-        String,
-        String,
-        Float,
-        Rect,
-        Rect,
-        CoverArtTier,
-        Float,
-        (@Composable BoxScope.(Painter?, () -> Float, () -> Float) -> Unit)?,
-    ) -> Unit = remember(
-        contextMenu,
-        colors.isDark,
-        colors.brandPrimary,
-        customArtworkState,
-        subscribePlaylistLabel,
-        unsubscribePlaylistLabel,
-        onPlayPlaylistQuick,
-        onShufflePlaylistQuick,
-        onPlayPlaylistNext,
-        onPlayPlaylistLater,
-        onOpenPlaylist,
-        canToggleSubscribePlaylist,
-        isPlaylistSubscribed,
-        onToggleSubscribePlaylist,
-        songActions,
-    ) {
-        { playlist, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp, heroOverlay ->
-            val supportsSubscribe = canToggleSubscribePlaylist(playlist) && onToggleSubscribePlaylist != null
-            contextMenu?.showPlaylistMenu(
-                playlist = playlist,
-                anchorYFraction = anchorY,
-                anchorBoundsInRoot = anchorBounds,
-                anchorId = sourceKey,
-                isDarkSurface = colors.isDark,
-                accentColor = colors.brandPrimary,
-                previewCard = AmContextMenuAlbumPreview(
-                    title = playlist.name,
-                    subtitle = previewSubtitle,
-                    coverRequest = SubsonicCoverRequest.from(playlist, coverArtTier),
-                    customCoverFilePath = customArtworkState.playlistCoverPath(playlist.serverId, playlist.id),
-                    sourceArtworkBoundsInRoot = artworkBounds,
-                    sourceCornerRadiusDp = sourceCornerRadiusDp,
-                    openStartPressScale = if (heroOverlay != null) MochiPressDefaults.Scale else 1f,
-                    heroOverlayContent = heroOverlay,
-                    onPreviewClick = { _ ->
-                        onOpenPlaylist(playlist)
-                        false
-                    },
-                ),
-                onPlayNow = onPlayPlaylistQuick,
-                onShuffle = onShufflePlaylistQuick,
-                onPlayNext = onPlayPlaylistNext,
-                onPlayLater = onPlayPlaylistLater,
-                onOpenDetail = onOpenPlaylist,
-                onShare = songActions::sharePlaylist,
-                canToggleSubscribe = supportsSubscribe,
-                isSubscribed = if (supportsSubscribe) isPlaylistSubscribed(playlist) else false,
-                subscribeLabel = subscribePlaylistLabel,
-                unsubscribeLabel = unsubscribePlaylistLabel,
-                onToggleSubscribe = onToggleSubscribePlaylist,
-            )
-        }
-    }
-    val openCarouselPlaylistMenu: (Playlist, String, String, Float, Rect, Rect) -> Unit = remember(openPlaylistMenu) {
-        { playlist, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds ->
-            openPlaylistMenu(
-                playlist,
-                sourceKey,
-                previewSubtitle,
-                anchorY,
-                anchorBounds,
-                artworkBounds,
-                CoverArtTier.GRID_400,
-                AmArtworkRadii.GridCardDp,
-                null,
-            )
-        }
-    }
-    val openPodcastMenu: (
-        Podcast,
-        String,
-        String,
-        Float,
-        Rect,
-        Rect,
-        CoverArtTier,
-        Float,
-        (Podcast) -> Unit,
-        (Rect) -> Boolean,
-        (@Composable BoxScope.(Painter?, () -> Float, () -> Float) -> Unit)?,
-    ) -> Unit = remember(
-        contextMenu,
-        colors.isDark,
-        colors.brandPrimary,
-        onPlayPodcastLatest,
-        canToggleSubscribePodcast,
-        isPodcastSubscribed,
-        onToggleSubscribePodcast,
-    ) {
-        { podcast, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp, onOpenDetail, onPreviewClick, heroOverlay ->
-            val supportsSubscribe = canToggleSubscribePodcast(podcast) && onToggleSubscribePodcast != null
-            contextMenu?.showPodcastMenu(
-                podcast = podcast,
-                anchorYFraction = anchorY,
-                anchorBoundsInRoot = anchorBounds,
-                anchorId = sourceKey,
-                isDarkSurface = colors.isDark,
-                accentColor = colors.brandPrimary,
-                previewCard = AmContextMenuAlbumPreview(
-                    title = podcast.title,
-                    subtitle = previewSubtitle,
-                    coverRequest = SubsonicCoverRequest.fromPodcast(podcast, coverArtTier),
-                    sourceArtworkBoundsInRoot = artworkBounds,
-                    sourceCornerRadiusDp = sourceCornerRadiusDp,
-                    openStartPressScale = if (heroOverlay != null) MochiPressDefaults.Scale else 1f,
-                    heroOverlayContent = heroOverlay,
-                    onPreviewClick = onPreviewClick,
-                ),
-                onPlayLatest = onPlayPodcastLatest,
-                onOpenDetail = onOpenDetail,
-                canToggleSubscribe = supportsSubscribe,
-                isSubscribed = if (supportsSubscribe) isPodcastSubscribed(podcast) else false,
-                onToggleSubscribe = onToggleSubscribePodcast,
-            )
-        }
-    }
-    val openCarouselPodcastMenu: (
-        Podcast,
-        String,
-        String,
-        Float,
-        Rect,
-        Rect,
-        (Podcast) -> Unit,
-        (Rect) -> Boolean,
-    ) -> Unit = remember(openPodcastMenu) {
-        { podcast, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds, onOpenDetail, onPreviewClick ->
-            openPodcastMenu(
-                podcast,
-                sourceKey,
-                previewSubtitle,
-                anchorY,
-                anchorBounds,
-                artworkBounds,
-                CoverArtTier.GRID_400,
-                AmArtworkRadii.GridCardDp,
-                onOpenDetail,
-                onPreviewClick,
-                null,
-            )
-        }
-    }
+    val listenNow = content.sections
+    val menuHandlers = rememberListenNowContextMenuHandlers(
+        actions = actions,
+        contextMenu = contextMenu,
+        playlistActions = playlistActions,
+        songActions = songActions,
+    )
     val collapseState = rememberLargeTitleCollapseState(listState)
     val scrollToTopActiveRef = remember { BooleanArray(1) }
     val latestIsRefreshing by rememberUpdatedState(isRefreshing)
@@ -551,20 +297,20 @@ fun ListenNowScreen(
             ?: persistentListOf()
     }
     val hasDailyHeroCard = dailyRecommendationsHeroCard != null
-    val excludedLeadAlbumId = if (hasDailyHeroCard) dailyRecommendationsLeadAlbumId else null
-    val excludedLeadCoverArtId = if (hasDailyHeroCard) dailyRecommendationsLeadCoverArtId else null
+    val excludedLeadAlbumId = if (hasDailyHeroCard) content.dailyRecommendationsLeadAlbumId else null
+    val excludedLeadCoverArtId = if (hasDailyHeroCard) content.dailyRecommendationsLeadCoverArtId else null
     val effectiveNewest = if (listenNow.newestAlbums.isNotEmpty()) listenNow.newestAlbums else pagedSnapshot
     val displayedHeroItems = remember(
         listenNow,
         effectiveNewest,
-        recommendedHeroAlbums,
+        content.recommendedHeroAlbums,
         excludedLeadAlbumId,
         excludedLeadCoverArtId,
     ) {
         resolveListenNowHeroItems(
             listenNow = listenNow,
             effectiveNewest = effectiveNewest,
-            recommendedHeroAlbums = recommendedHeroAlbums,
+            recommendedHeroAlbums = content.recommendedHeroAlbums,
             excludedLeadAlbumId = excludedLeadAlbumId,
             excludedLeadCoverArtId = excludedLeadCoverArtId,
         )
@@ -597,18 +343,18 @@ fun ListenNowScreen(
 
     val favoritesTitle = stringResource(R.string.favorites_title)
     val effectiveRecentShelfItems = remember(
-        recentRecordedItems,
+        content.recentRecordedItems,
         listenNow.recentItems,
         listenNow.recentAlbums,
-        recentHistory,
-        recentAccountPlaylists,
+        content.recentHistory,
+        content.recentAccountPlaylists,
     ) {
         resolveEffectiveRecentShelfItems(
-            recentRecordedItems = recentRecordedItems,
+            recentRecordedItems = content.recentRecordedItems,
             listenNowRecentItems = listenNow.recentItems,
             listenNowRecentAlbums = listenNow.recentAlbums,
-            recentHistory = recentHistory,
-            recentAccountPlaylists = recentAccountPlaylists,
+            recentHistory = content.recentHistory,
+            recentAccountPlaylists = content.recentAccountPlaylists,
         )
     }
     val recentHeadKey = effectiveRecentShelfItems.firstOrNull()?.stableKey
@@ -657,13 +403,13 @@ fun ListenNowScreen(
         newestTitle,
         frequentTitle,
         randomTitle,
-        homeSectionOrder,
-        hiddenHomeSections,
-        pluginHomeSectionOrder,
-        homePlaylists,
-        homeGenres,
-        genreCoverArtIds,
-        homeStarredSongs,
+        content.homeSectionOrder,
+        content.hiddenHomeSections,
+        pluginState.sectionOrder,
+        content.homePlaylists,
+        content.homeGenres,
+        content.genreCoverArtIds,
+        content.homeStarredSongs,
         randomSongsTitle,
         randomArtistsTitle,
         artistRadioTitle,
@@ -680,14 +426,14 @@ fun ListenNowScreen(
             newestTitle = newestTitle,
             frequentTitle = frequentTitle,
             randomTitle = randomTitle,
-            sectionOrder = homeSectionOrder,
-            hiddenSections = hiddenHomeSections,
+            sectionOrder = content.homeSectionOrder,
+            hiddenSections = content.hiddenHomeSections,
             applySectionCustomization = !activeServer.isPlugin,
-            pluginSectionOrder = if (activeServer.isPlugin) pluginHomeSectionOrder else emptyList(),
-            playlists = homePlaylists,
-            genres = homeGenres,
-            genreCoverArtIds = genreCoverArtIds,
-            starredSongs = homeStarredSongs,
+            pluginSectionOrder = if (activeServer.isPlugin) pluginState.sectionOrder else emptyList(),
+            playlists = content.homePlaylists,
+            genres = content.homeGenres,
+            genreCoverArtIds = content.genreCoverArtIds,
+            starredSongs = content.homeStarredSongs,
             activeServerId = activeServer.id,
             randomSongsTitle = randomSongsTitle,
             randomArtistsTitle = randomArtistsTitle,
@@ -775,11 +521,11 @@ fun ListenNowScreen(
                     )
                 }
 
-                if (offlineMode) {
+                if (content.offlineMode) {
                     item(key = "home_offline_banner", contentType = "offline_banner") {
                         HomeOfflineModeBanner(
                             hoistedChevronForward = hoistedChevronForward,
-                            onOpenDownloads = onOpenDownloads,
+                            onOpenDownloads = actions.onOpenDownloads,
                         )
                     }
                 }
@@ -794,20 +540,9 @@ fun ListenNowScreen(
                             contextMenu = contextMenu,
                             playlistActions = playlistActions,
                             songActions = songActions,
-                            onOpenAlbum = onOpenAlbum,
-                            onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                            onPlayAlbumQuick = onPlayAlbumQuick,
-                            onOpenPlaylist = onOpenPlaylist,
-                            onPlayPlaylistQuick = onPlayPlaylistQuick,
-                            openPlaylistMenu = openPlaylistMenu,
-                            onOpenPodcast = onOpenPodcast,
-                            onPlayPodcastLatest = onPlayPodcastLatest,
-                            openPodcastMenu = openPodcastMenu,
-                            onPlaySong = onPlaySong,
-                            onPlayPodcastEpisode = onPlayPodcastEpisode,
-                            onOpenArtist = onOpenArtist,
-                            onOpenGenre = onOpenGenre,
-                            onPlayArtistRadio = onPlayArtistRadio,
+                            actions = actions,
+                            openPlaylistMenu = menuHandlers.openPlaylistMenu,
+                            openPodcastMenu = menuHandlers.openPodcastMenu,
                         )
                     }
                 }
@@ -820,43 +555,27 @@ fun ListenNowScreen(
                                 HomeShelfHorizontalCarousel(
                                     section = spec,
                                     rowState = scrollStates.sectionState(spec.id),
-                                    onOpenAlbum = onOpenAlbum,
-                                    onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                    onAlbumLongPress = openCarouselAlbumMenu,
-                                    onOpenPlaylist = onOpenPlaylist,
-                                    onPlaylistLongPress = openCarouselPlaylistMenu,
-                                    onOpenPodcast = onOpenPodcast,
-                                    onPodcastLongPress = openCarouselPodcastMenu,
+                                    onOpenAlbum = actions.onOpenAlbum,
+                                    onOpenAlbumWithAnchor = actions.onOpenAlbumWithAnchor,
+                                    onAlbumLongPress = menuHandlers.openCarouselAlbumMenu,
+                                    onOpenPlaylist = actions.onOpenPlaylist,
+                                    onPlaylistLongPress = menuHandlers.openCarouselPlaylistMenu,
+                                    onOpenPodcast = actions.onOpenPodcast,
+                                    onPodcastLongPress = menuHandlers.openCarouselPodcastMenu,
                                     onPlaySong = { song ->
-                                        if (song.isPodcastEpisode) onPlayPodcastEpisode(song) else onPlaySong(song)
+                                        if (song.isPodcastEpisode) actions.onPlayPodcastEpisode(song) else actions.onPlaySong(song)
                                     },
-                                    onSongLongPress = { song, anchorY, anchorBounds ->
-                                        contextMenu?.showSongMenu(
-                                            song = song,
-                                            anchorYFraction = anchorY,
-                                            anchorBoundsInRoot = anchorBounds,
-                                            onPlayNext = songActions::playNext,
-                                            onPlayLater = songActions::playLater,
-                                            showQueueActions = true,
-                                            onToggleStar = songActions::toggleStar,
-                                            onShare = songActions::shareSong,
-                                            onAddToPlaylist = { playlistActions.add(listOf(it)) },
-                                            onGoToAlbum = songActions::goToAlbum,
-                                            onGoToPodcast = songActions::goToPodcast,
-                                            onGoToArtists = songActions::goToArtists,
-                                            onShowMediaInfo = songActions::showMediaInfo,
-                                            onRateSong = songActions.rateSongCallbackFor(song),
-                                        )
-                                    },
-                                    onOpenArtist = onOpenArtist,
-                                    onOpenGenre = onOpenGenre,
-                                    onPlayArtistRadio = onPlayArtistRadio,
+                                    onSongLongPress = menuHandlers.openSongMenu,
+                                    onOpenArtist = actions.onOpenArtist,
+                                    onOpenGenre = actions.onOpenGenre,
+                                    onPlayArtistRadio = actions.onPlayArtistRadio,
                                 )
                             }
                         }
                     }
                 }
 
+                val onOpenCustomizeHome = actions.onOpenCustomizeHome
                 if (onOpenCustomizeHome != null && (!activeServer.isPlugin || displaySections.isNotEmpty())) {
                     item(key = "home_customize_footer", contentType = "home_customize_footer") {
                         HomeCustomizeFooterButton(onClick = onOpenCustomizeHome)
@@ -866,9 +585,9 @@ fun ListenNowScreen(
                 if (activeServer.isPlugin && dailyRecommendationsHeroCard == null && displayedHeroItems.isEmpty() && displaySections.isEmpty() && !isRefreshing) {
                     item(key = "plugin_home_empty", contentType = "plugin_home_empty") {
                         PluginHomeEmptyOrErrorState(
-                            homeError = pluginHomeError,
+                            homeError = pluginState.homeError,
                             onRefresh = onRefresh,
-                            onOpenPluginAuth = onOpenPluginAuth,
+                            onOpenPluginAuth = actions.onOpenPluginAuth,
                         )
                     }
                 }
