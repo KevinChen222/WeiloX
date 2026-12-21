@@ -73,6 +73,7 @@ import ui.feice.mochi.anim.mochiReduceMotion
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.settings.CustomAvatarSettingsSection
 import com.amplayer.navidrome.ui.settings.CustomFontSettingsSection
+import com.amplayer.navidrome.ui.settings.bindSettingsLyricsActions
 import com.amplayer.navidrome.ui.settings.rememberBackupImportTrigger
 import kotlinx.collections.immutable.persistentListOf
 
@@ -650,6 +651,9 @@ private fun SettingsModalHost(
     val playbackSettings by uiSettingsViewModel.playbackSettings.collectAsStateWithLifecycle()
     val lyricsPreferences by lyricsViewModel.preferences.collectAsStateWithLifecycle()
     val storageStats by downloadsViewModel.storageStats.collectAsStateWithLifecycle()
+    val lyricsActions = remember(lyricsViewModel, downloadsViewModel) {
+        bindSettingsLyricsActions(lyricsViewModel, downloadsViewModel)
+    }
 
     LaunchedEffect(downloadsViewModel) {
         downloadsViewModel.clearStorageFeedback()
@@ -684,15 +688,8 @@ private fun SettingsModalHost(
         onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
         onUpdateCrossfadeMode = uiSettingsViewModel::updateCrossfadeMode,
         onDirectBypass = uiSettingsViewModel::setDirectBypass,
-        onSetLyricsShowTranslation = lyricsViewModel::setShowTranslation,
-        onSetLyricsShowRomanization = lyricsViewModel::setShowRomanization,
-        onSetLyricsInactiveLineBlurEnabled = lyricsViewModel::setInactiveLineBlurEnabled,
-        onSetLyricsKeepScreenOn = lyricsViewModel::setKeepScreenOn,
-        onSetLyricsEnableLrcLib = lyricsViewModel::setEnableLrcLib,
-        onSetLyricsEnableAmllTtmlDb = lyricsViewModel::setEnableAmllTtmlDb,
+        lyricsActions = lyricsActions,
         onSetOfflineMode = downloadsViewModel::setOfflineMode,
-        onSetStatusBarLyricsEnabled = downloadsViewModel::setStatusBarLyricsEnabled,
-        onSetLockscreenLyricsEnabled = downloadsViewModel::setLockscreenLyricsEnabled,
         onUpdateStreamCacheQuotaMb = downloadsViewModel::updateStreamCacheQuotaMb,
         onClearStreamCache = downloadsViewModel::clearStreamCache,
         onUpdateOtherCacheQuotaMb = downloadsViewModel::updateOtherCacheQuotaMb,

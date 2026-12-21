@@ -67,6 +67,7 @@ import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
 import com.amplayer.navidrome.ui.settings.SettingsCacheQuotaBlock
 import com.amplayer.navidrome.ui.settings.SettingsCacheRefreshPolicyBlock
 import com.amplayer.navidrome.ui.settings.SettingsLiquidOptionMenuRow
+import com.amplayer.navidrome.ui.settings.SettingsLyricsActions
 import com.amplayer.navidrome.ui.settings.SettingsSlider
 import com.amplayer.navidrome.ui.settings.ThemeModeMiniatureSelector
 import com.amplayer.navidrome.ui.settings.audioCachePresets
@@ -303,41 +304,34 @@ internal fun SettingsLyricsSection(
     lyricsPreferences: LyricsPreferences,
     statusBarLyricsEnabled: Boolean,
     lockscreenLyricsEnabled: Boolean,
-    onSetLyricsShowTranslation: (Boolean) -> Unit,
-    onSetLyricsShowRomanization: (Boolean) -> Unit,
-    onSetLyricsInactiveLineBlurEnabled: (Boolean) -> Unit,
-    onSetLyricsKeepScreenOn: (Boolean) -> Unit,
-    onSetStatusBarLyricsEnabled: (Boolean) -> Unit,
-    onSetLockscreenLyricsEnabled: (Boolean) -> Unit,
-    onSetLyricsEnableLrcLib: (Boolean) -> Unit,
-    onSetLyricsEnableAmllTtmlDb: (Boolean) -> Unit,
+    actions: SettingsLyricsActions,
 ) {
     WeiloMochiListSection(header = stringResource(R.string.settings_section_lyrics)) {
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_translation),
             checked = lyricsPreferences.showTranslation,
             testTag = "settings_lyrics_show_translation",
-            onCheckedChange = onSetLyricsShowTranslation,
+            onCheckedChange = actions.setShowTranslation,
         )
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_romanization),
             checked = lyricsPreferences.showRomanization,
             testTag = "settings_lyrics_show_romanization",
-            onCheckedChange = onSetLyricsShowRomanization,
+            onCheckedChange = actions.setShowRomanization,
         )
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_inactive_blur_title),
             subtitle = stringResource(R.string.settings_lyrics_inactive_blur_subtitle),
             checked = lyricsPreferences.inactiveLineBlurEnabled,
             testTag = "settings_lyrics_inactive_blur",
-            onCheckedChange = onSetLyricsInactiveLineBlurEnabled,
+            onCheckedChange = actions.setInactiveLineBlurEnabled,
         )
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_keep_screen_on_title),
             subtitle = stringResource(R.string.settings_lyrics_keep_screen_on_subtitle),
             checked = lyricsPreferences.keepScreenOn,
             testTag = "settings_lyrics_keep_screen_on",
-            onCheckedChange = onSetLyricsKeepScreenOn,
+            onCheckedChange = actions.setKeepScreenOn,
         )
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_statusbar_title),
@@ -346,7 +340,7 @@ internal fun SettingsLyricsSection(
             testTag = "settings_statusbar_lyrics_switch",
             onCheckedChange = {
                 DebugEventRecorder.log("SETTINGS", "StatusBarLyrics -> $it")
-                onSetStatusBarLyricsEnabled(it)
+                actions.setStatusBarLyricsEnabled(it)
             },
         )
         SettingsToggleRow(
@@ -356,20 +350,20 @@ internal fun SettingsLyricsSection(
             testTag = "settings_lockscreen_lyrics_switch",
             onCheckedChange = {
                 DebugEventRecorder.log("SETTINGS", "LockscreenLyrics -> $it")
-                onSetLockscreenLyricsEnabled(it)
+                actions.setLockscreenLyricsEnabled(it)
             },
         )
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_lrclib),
             checked = lyricsPreferences.enableLrcLib,
             testTag = "settings_lyrics_enable_lrclib",
-            onCheckedChange = onSetLyricsEnableLrcLib,
+            onCheckedChange = actions.setEnableLrcLib,
         )
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_amll),
             checked = lyricsPreferences.enableAmllTtmlDb,
             testTag = "settings_lyrics_enable_amll",
-            onCheckedChange = onSetLyricsEnableAmllTtmlDb,
+            onCheckedChange = actions.setEnableAmllTtmlDb,
         )
     }
 }

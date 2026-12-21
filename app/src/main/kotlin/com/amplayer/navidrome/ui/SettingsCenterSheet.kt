@@ -126,6 +126,7 @@ import com.amplayer.navidrome.ui.settings.NetworkQualitySection
 import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
 import com.amplayer.navidrome.ui.settings.PersonalizationSettingsPage
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
+import com.amplayer.navidrome.ui.settings.SettingsLyricsActions
 import com.amplayer.navidrome.ui.settings.SettingsPopoverBackdropTracker
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
@@ -178,15 +179,8 @@ fun SettingsCenterScreen(
             CrossfadeMode.AUTOMIX -> Unit
         }
     },
-    onSetLyricsShowTranslation: (Boolean) -> Unit = {},
-    onSetLyricsShowRomanization: (Boolean) -> Unit = {},
-    onSetLyricsInactiveLineBlurEnabled: (Boolean) -> Unit = {},
-    onSetLyricsKeepScreenOn: (Boolean) -> Unit = {},
-    onSetLyricsEnableLrcLib: (Boolean) -> Unit = {},
-    onSetLyricsEnableAmllTtmlDb: (Boolean) -> Unit = {},
+    lyricsActions: SettingsLyricsActions = SettingsLyricsActions(),
     onSetOfflineMode: (Boolean) -> Unit = {},
-    onSetStatusBarLyricsEnabled: (Boolean) -> Unit = {},
-    onSetLockscreenLyricsEnabled: (Boolean) -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     storageStats: StorageStatsSnapshot = StorageStatsSnapshot(),
     otherCacheLimitMb: Int = AppUiPrefsSnapshot.DEFAULT_OTHER_CACHE_LIMIT_MB,
@@ -675,14 +669,7 @@ fun SettingsCenterScreen(
                                                     lyricsPreferences = lyricsPreferences,
                                                     statusBarLyricsEnabled = playbackSettings.statusBarLyricsEnabled,
                                                     lockscreenLyricsEnabled = playbackSettings.lockscreenLyricsEnabled,
-                                                    onSetLyricsShowTranslation = onSetLyricsShowTranslation,
-                                                    onSetLyricsShowRomanization = onSetLyricsShowRomanization,
-                                                    onSetLyricsInactiveLineBlurEnabled = onSetLyricsInactiveLineBlurEnabled,
-                                                    onSetLyricsKeepScreenOn = onSetLyricsKeepScreenOn,
-                                                    onSetStatusBarLyricsEnabled = onSetStatusBarLyricsEnabled,
-                                                    onSetLockscreenLyricsEnabled = onSetLockscreenLyricsEnabled,
-                                                    onSetLyricsEnableLrcLib = onSetLyricsEnableLrcLib,
-                                                    onSetLyricsEnableAmllTtmlDb = onSetLyricsEnableAmllTtmlDb,
+                                                    actions = lyricsActions,
                                                 )
                                             }
 
