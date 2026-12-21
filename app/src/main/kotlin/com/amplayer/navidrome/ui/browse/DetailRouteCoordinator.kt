@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.browse
 
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.model.Album
@@ -33,7 +34,6 @@ import com.amplayer.navidrome.ui.plugin.PluginArtistPaginationState
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.plugin.PluginTrackListPaginationState
 import com.amplayer.navidrome.ui.plugin.resolveSyncedPluginPlaylistSongCount
-import com.amplayer.navidrome.util.runCatchingCancellable
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
@@ -265,7 +265,7 @@ internal class DetailRouteCoordinator(
             it.copy(isLoadingMoreAlbums = true, albumsLoadMoreError = null)
         }
         artistAlbumsLoadMoreJobs[key] = scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 registry.getArtistAlbums(serverId = serverId, artist = artistSeed, page = nextPage).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -313,7 +313,7 @@ internal class DetailRouteCoordinator(
             it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
         }
         artistSongsLoadMoreJobs[key] = scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 registry.getArtistSongs(serverId = serverId, artist = artistSeed, page = nextPage).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -372,7 +372,7 @@ internal class DetailRouteCoordinator(
             it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
         }
         playlistSongsLoadMoreJobs[key] = scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 registry.getPlaylistSongs(serverId = serverId, playlist = playlistSeed, page = nextPage).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -457,7 +457,7 @@ internal class DetailRouteCoordinator(
             it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
         }
         albumSongsLoadMoreJobs[key] = scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 registry.getAlbumSongs(serverId = serverId, album = albumSeed, page = nextPage).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -850,7 +850,7 @@ internal class DetailRouteCoordinator(
 
         updatePodcastPaginationState(key) { it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null) }
         podcastEpisodesLoadMoreJobs[key] = scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 registry.getPodcastEpisodes(
                     serverId = serverId,
                     podcast = seed,
@@ -931,7 +931,7 @@ internal class DetailRouteCoordinator(
                             key = savedKey,
                             ttlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS),
                         ) {
-                            runCatchingCancellable {
+                            runSuspendCatching {
                                 sourceRegistry.checkCollectionSaved(serverId, PluginCollectionType.ALBUM, albumId).getOrNull()
                             }.getOrNull()
                         }
@@ -1016,7 +1016,7 @@ internal class DetailRouteCoordinator(
                             key = savedKey,
                             ttlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS),
                         ) {
-                            runCatchingCancellable {
+                            runSuspendCatching {
                                 sourceRegistry.checkCollectionSaved(serverId, PluginCollectionType.ARTIST, artistId).getOrNull()
                             }.getOrNull()
                         }
@@ -1203,7 +1203,7 @@ internal class DetailRouteCoordinator(
                             key = savedKey,
                             ttlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS),
                         ) {
-                            runCatchingCancellable {
+                            runSuspendCatching {
                                 sourceRegistry.checkPodcastSubscribed(serverId, normalizedPodcast).getOrNull()
                             }.getOrNull()
                         }

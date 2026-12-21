@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.browse
 
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
 import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
@@ -44,7 +45,6 @@ import com.amplayer.navidrome.ui.plugin.PluginTrackListPaginationState
 import com.amplayer.navidrome.ui.plugin.collectBoundedPluginSongs
 import com.amplayer.navidrome.ui.plugin.resolveSyncedPluginPlaylistSongCount
 import com.amplayer.navidrome.ui.resolveAlbumQuickPlay
-import com.amplayer.navidrome.util.runCatchingCancellable
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -431,7 +431,7 @@ internal class QuickPlayQueueCoordinator(
             startSongs = cachedDetail.songs
             startPagination = cachedPagination
         } else {
-            val firstPage = runCatchingCancellable {
+            val firstPage = runSuspendCatching {
                 registry.getPlaylistDetail(playlist.serverId, playlist, page = 1).getOrThrow()
             }.getOrNull() ?: return null
             if (!isSessionCurrent()) return null
@@ -573,7 +573,7 @@ internal class QuickPlayQueueCoordinator(
             startSongs = cachedDetail.songs
             startPagination = cachedPagination
         } else {
-            val firstPage = runCatchingCancellable {
+            val firstPage = runSuspendCatching {
                 registry.getAlbumDetail(album.serverId, album, page = 1).getOrThrow()
             }.getOrNull() ?: return null
             if (!isSessionCurrent()) return null
@@ -659,7 +659,7 @@ internal class QuickPlayQueueCoordinator(
                 songsNextPage = if (currentState.likedSongsEnd) null else currentState.likedSongsPage + 1,
             )
         } else {
-            val firstPage = runCatchingCancellable {
+            val firstPage = runSuspendCatching {
                 registry.getUserLikedSongs(serverId, page = 1).getOrThrow()
             }.getOrNull() ?: return persistentListOf()
             if (!isSessionCurrent()) return persistentListOf()
@@ -668,7 +668,7 @@ internal class QuickPlayQueueCoordinator(
                 if (cur.serverId == serverId) cur.mergeLikedSongsPage(firstPage, savedAtEpochMs = savedAt) else cur
             }
             snapshotStorage?.let { storage ->
-                runCatchingCancellable { storage.saveUserLikedSongsSnapshot(serverId, firstPage) }
+                runSuspendCatching { storage.saveUserLikedSongsSnapshot(serverId, firstPage) }
             }
             val updated = pluginCoordinator.pluginLibraryState.value
             startSongs = if (updated.serverId == serverId && updated.likedSongs.isNotEmpty()) {
@@ -775,7 +775,7 @@ internal class QuickPlayQueueCoordinator(
                     !isOfflineMode()
                 var resolved: List<Song> = emptyList()
                 if (canCallSubsonic) {
-                    resolved = runCatchingCancellable {
+                    resolved = runSuspendCatching {
                         client.getSimilarSongs2(
                             serverId = serverId,
                             songId = artist.id,
@@ -783,7 +783,7 @@ internal class QuickPlayQueueCoordinator(
                         )
                     }.getOrDefault(persistentListOf())
                     if (resolved.isEmpty() && isSessionCurrent() && artist.name.isNotBlank()) {
-                        resolved = runCatchingCancellable {
+                        resolved = runSuspendCatching {
                             client.getTopSongs(
                                 serverId = serverId,
                                 artistName = artist.name,
@@ -793,18 +793,18 @@ internal class QuickPlayQueueCoordinator(
                     }
                 }
                 if (resolved.isEmpty() && isSessionCurrent()) {
-                    resolved = runCatchingCancellable {
+                    resolved = runSuspendCatching {
                         libraryRepository.getCachedSongsByArtist(serverId, artist.id)
                     }.getOrDefault(persistentListOf())
                         .shuffled()
                         .take(ARTIST_RADIO_TRACK_COUNT)
                 }
                 if (resolved.isEmpty() && isSessionCurrent()) {
-                    val artistAlbums = runCatchingCancellable {
+                    val artistAlbums = runSuspendCatching {
                         libraryRepository.getArtistDetail(serverId, artist.id)?.albums.orEmpty()
                     }.getOrDefault(emptyList())
                     if (artistAlbums.isNotEmpty()) {
-                        resolved = runCatchingCancellable {
+                        resolved = runSuspendCatching {
                             libraryRepository.getCachedSongsByAlbumIds(serverId, artistAlbums.map { it.id })
                                 .values
                                 .flatten()
@@ -965,7 +965,7 @@ internal class QuickPlayQueueCoordinator(
             }
             val storage = snapshotStorage ?: return
             scope.launch {
-                runCatchingCancellable {
+                runSuspendCatching {
                     storage.recordRecentlyPlayedItem(album.serverId, PluginShelfItem.AlbumItem(album = album))
                 }
             }
@@ -982,7 +982,7 @@ internal class QuickPlayQueueCoordinator(
             }
             val storage = snapshotStorage ?: return
             scope.launch {
-                runCatchingCancellable {
+                runSuspendCatching {
                     storage.recordRecentlyPlayedItem(
                         playlist.serverId,
                         PluginShelfItem.PlaylistItem(playlist = playlist),
@@ -1004,7 +1004,7 @@ internal class QuickPlayQueueCoordinator(
             }
             val storage = snapshotStorage ?: return
             scope.launch {
-                runCatchingCancellable {
+                runSuspendCatching {
                     storage.recordRecentlyPlayedPodcast(serverId, normalized)
                 }
             }
@@ -1222,7 +1222,7 @@ internal class QuickPlayQueueCoordinator(
                     val aggregated = LinkedHashMap<String, Song>()
                     for (album in uniqueAlbums.take(ARTIST_SHUFFLE_PLUGIN_MAX_ALBUMS)) {
                         if (!isSessionCurrent() || aggregated.size >= PLUGIN_PLAYBACK_MAX_TRACKS) break
-                        val expanded = runCatchingCancellable {
+                        val expanded = runSuspendCatching {
                             expandPluginAlbumForPlayback(
                                 album = album,
                                 initialSongs = null,
@@ -1327,7 +1327,7 @@ internal suspend fun collectArtistSongsAcrossAlbums(
     val uniqueAlbums = albums.distinctBy { it.id }
     val albumIds = uniqueAlbums.map { it.id }
     val cachedByAlbum = if (albumIds.isNotEmpty()) {
-        runCatchingCancellable {
+        runSuspendCatching {
             libraryRepository.getCachedSongsByAlbumIds(serverId, albumIds)
         }.getOrDefault(emptyMap())
     } else {
@@ -1356,7 +1356,7 @@ internal suspend fun collectArtistSongsAcrossAlbums(
                 async {
                     semaphore.withPermit {
                         if (!isSessionCurrent()) return@withPermit album.id to emptyList<Song>()
-                        val fetched = runCatchingCancellable {
+                        val fetched = runSuspendCatching {
                             libraryRepository.refreshAlbumDetail(serverId, album.id).getOrNull()?.songs.orEmpty()
                         }.getOrDefault(emptyList())
                         album.id to fetched
@@ -1380,7 +1380,7 @@ internal suspend fun collectArtistSongsAcrossAlbums(
     }
 
     if (aggregated.isEmpty()) {
-        val artistFallback = runCatchingCancellable {
+        val artistFallback = runSuspendCatching {
             libraryRepository.getCachedSongsByArtist(serverId, artistId)
         }.getOrDefault(persistentListOf())
         artistFallback.forEach { song ->

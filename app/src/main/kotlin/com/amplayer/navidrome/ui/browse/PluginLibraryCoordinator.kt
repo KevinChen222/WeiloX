@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.browse
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.CacheResourceKind
@@ -32,7 +33,6 @@ import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.plugin.PluginUiError
 import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.toHomeShelfItem
-import com.amplayer.navidrome.util.runCatchingCancellable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.collections.immutable.persistentListOf
@@ -520,7 +520,7 @@ internal class PluginLibraryCoordinator(
         val storage = snapshotStorage ?: return
         if (!serverId.isPluginId) return
         scope.launch {
-            val resumeMap = runCatchingCancellable {
+            val resumeMap = runSuspendCatching {
                 storage.loadEpisodeResumeMap(serverId)
             }.getOrNull().orEmpty()
             if (resumeMap.isNotEmpty()) {
@@ -580,31 +580,31 @@ internal class PluginLibraryCoordinator(
         pluginSnapshotHydrationJob = scope.launch {
             val storage = snapshotStorage
             if (storage != null && !force) {
-                val recentSnap = runCatchingCancellable {
+                val recentSnap = runSuspendCatching {
                     storage.loadRecentlyPlayedItems(serverId)
                 }.getOrNull()
-                val resumeMap = runCatchingCancellable {
+                val resumeMap = runSuspendCatching {
                     storage.loadEpisodeResumeMap(serverId)
                 }.getOrNull().orEmpty()
                 val accountSnaps = if (isLoggedIn) {
                     coroutineScope {
                         val dailyDeferred = async {
-                            runCatchingCancellable { storage.loadDailyRecommendSongsSnapshot(serverId) }.getOrNull()
+                            runSuspendCatching { storage.loadDailyRecommendSongsSnapshot(serverId) }.getOrNull()
                         }
                         val playlistsDeferred = async {
-                            runCatchingCancellable { storage.loadUserPlaylistsSnapshot(serverId) }.getOrNull()
+                            runSuspendCatching { storage.loadUserPlaylistsSnapshot(serverId) }.getOrNull()
                         }
                         val albumsDeferred = async {
-                            runCatchingCancellable { storage.loadUserSavedAlbumsSnapshot(serverId) }.getOrNull()
+                            runSuspendCatching { storage.loadUserSavedAlbumsSnapshot(serverId) }.getOrNull()
                         }
                         val artistsDeferred = async {
-                            runCatchingCancellable { storage.loadUserFollowedArtistsSnapshot(serverId) }.getOrNull()
+                            runSuspendCatching { storage.loadUserFollowedArtistsSnapshot(serverId) }.getOrNull()
                         }
                         val likedSongsDeferred = async {
-                            runCatchingCancellable { storage.loadUserLikedSongsSnapshot(serverId) }.getOrNull()
+                            runSuspendCatching { storage.loadUserLikedSongsSnapshot(serverId) }.getOrNull()
                         }
                         val subscribedPodcastsDeferred = async {
-                            runCatchingCancellable { storage.loadUserSubscribedPodcastsSnapshot(serverId) }.getOrNull()
+                            runSuspendCatching { storage.loadUserSubscribedPodcastsSnapshot(serverId) }.getOrNull()
                         }
                         PluginHydratedAccountSnapshots(
                             daily = dailyDeferred.await(),
@@ -681,7 +681,7 @@ internal class PluginLibraryCoordinator(
                     next
                 }
             } else if (storage != null && force) {
-                val resumeMap = runCatchingCancellable {
+                val resumeMap = runSuspendCatching {
                     storage.loadEpisodeResumeMap(serverId)
                 }.getOrNull().orEmpty()
                 if (resumeMap.isNotEmpty() && sessionCoordinator.isSessionCurrent(epoch, serverId)) {
@@ -740,7 +740,7 @@ internal class PluginLibraryCoordinator(
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
             if (needLikedIds) {
-                runCatchingCancellable {
+                runSuspendCatching {
                     registry.getUserLikedSongIds(serverId).getOrThrow()
                 }.onSuccess { ids ->
                     if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@onSuccess
@@ -763,7 +763,7 @@ internal class PluginLibraryCoordinator(
                     _pluginLibraryState.update {
                         if (it.serverId == serverId) it.copy(isLoadingRecent = true) else it
                     }
-                    val res = runCatchingCancellable {
+                    val res = runSuspendCatching {
                         registry.getUserRecentSongs(serverId, limit = 30).getOrThrow()
                     }
                     if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -838,7 +838,7 @@ internal class PluginLibraryCoordinator(
                     state
                 }
             }
-            val res = runCatchingCancellable {
+            val res = runSuspendCatching {
                 registry.getDailyRecommendSongs(serverId).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
@@ -860,7 +860,7 @@ internal class PluginLibraryCoordinator(
                     }
                 }
                 snapshotStorage?.let { storage ->
-                    runCatchingCancellable { storage.saveDailyRecommendSongsSnapshot(serverId, daily) }
+                    runSuspendCatching { storage.saveDailyRecommendSongsSnapshot(serverId, daily) }
                 }
             }.onFailure { err ->
                 _pluginLibraryState.update { state ->
@@ -895,7 +895,7 @@ internal class PluginLibraryCoordinator(
         if (state.capabilities.supportsUserLikedSongs && (force || !state.hasLoadedLikedSongIds)) {
             val epoch = sessionCoordinator.currentEpoch()
             scope.launch {
-                val res = runCatchingCancellable {
+                val res = runSuspendCatching {
                     sourceRegistry?.getUserLikedSongIds(server.id)?.getOrThrow()
                 }
                 if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
@@ -960,7 +960,7 @@ internal class PluginLibraryCoordinator(
         }
         val job = scope.launch {
             try {
-                val res = runCatchingCancellable {
+                val res = runSuspendCatching {
                     registry.getUserPlaylists(serverId, page = page).getOrThrow()
                 }
                 if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -976,7 +976,7 @@ internal class PluginLibraryCoordinator(
                     }
                     if (page == 1) {
                         snapshotStorage?.let { storage ->
-                            runCatchingCancellable { storage.saveUserPlaylistsSnapshot(serverId, pageResult) }
+                            runSuspendCatching { storage.saveUserPlaylistsSnapshot(serverId, pageResult) }
                         }
                     }
                 }.onFailure { err ->
@@ -1045,7 +1045,7 @@ internal class PluginLibraryCoordinator(
         }
         val job = scope.launch {
             try {
-                val res = runCatchingCancellable {
+                val res = runSuspendCatching {
                     registry.getUserSavedAlbums(serverId, page = page).getOrThrow()
                 }
                 if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -1061,7 +1061,7 @@ internal class PluginLibraryCoordinator(
                     }
                     if (page == 1) {
                         snapshotStorage?.let { storage ->
-                            runCatchingCancellable { storage.saveUserSavedAlbumsSnapshot(serverId, pageResult) }
+                            runSuspendCatching { storage.saveUserSavedAlbumsSnapshot(serverId, pageResult) }
                         }
                     }
                 }.onFailure { err ->
@@ -1130,7 +1130,7 @@ internal class PluginLibraryCoordinator(
         }
         val job = scope.launch {
             try {
-                val res = runCatchingCancellable {
+                val res = runSuspendCatching {
                     registry.getUserFollowedArtists(serverId, page = page).getOrThrow()
                 }
                 if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -1146,7 +1146,7 @@ internal class PluginLibraryCoordinator(
                     }
                     if (page == 1) {
                         snapshotStorage?.let { storage ->
-                            runCatchingCancellable { storage.saveUserFollowedArtistsSnapshot(serverId, pageResult) }
+                            runSuspendCatching { storage.saveUserFollowedArtistsSnapshot(serverId, pageResult) }
                         }
                     }
                 }.onFailure { err ->
@@ -1215,7 +1215,7 @@ internal class PluginLibraryCoordinator(
         }
         val job = scope.launch {
             try {
-                val res = runCatchingCancellable {
+                val res = runSuspendCatching {
                     registry.getUserLikedSongs(serverId, page = page).getOrThrow()
                 }
                 if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -1231,7 +1231,7 @@ internal class PluginLibraryCoordinator(
                     }
                     if (page == 1) {
                         snapshotStorage?.let { storage ->
-                            runCatchingCancellable { storage.saveUserLikedSongsSnapshot(serverId, pageResult) }
+                            runSuspendCatching { storage.saveUserLikedSongsSnapshot(serverId, pageResult) }
                         }
                     }
                 }.onFailure { err ->
@@ -1304,7 +1304,7 @@ internal class PluginLibraryCoordinator(
         }
         val job = scope.launch {
             try {
-                val res = runCatchingCancellable {
+                val res = runSuspendCatching {
                     registry.getUserSubscribedPodcasts(serverId, page = page).getOrThrow()
                 }
                 if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -1320,7 +1320,7 @@ internal class PluginLibraryCoordinator(
                     }
                     if (page == 1) {
                         snapshotStorage?.let { storage ->
-                            runCatchingCancellable { storage.saveUserSubscribedPodcastsSnapshot(serverId, pageResult) }
+                            runSuspendCatching { storage.saveUserSubscribedPodcastsSnapshot(serverId, pageResult) }
                         }
                     }
                 }.onFailure { err ->
@@ -1387,7 +1387,7 @@ internal class PluginLibraryCoordinator(
         }
         val job = scope.launch {
             try {
-                val res = runCatchingCancellable {
+                val res = runSuspendCatching {
                     registry.getRecommendPodcasts(serverId, page = page).getOrThrow()
                 }
                 if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -1429,7 +1429,7 @@ internal class PluginLibraryCoordinator(
         if (!source.capabilities.supportsCustomLibrarySections) return
         pluginLibrarySectionsJob?.cancel()
         pluginLibrarySectionsJob = scope.launch {
-            val res = runCatchingCancellable {
+            val res = runSuspendCatching {
                 registry.getLibrarySections(serverId).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -1489,7 +1489,7 @@ internal class PluginLibraryCoordinator(
         }
         val job = scope.launch {
             try {
-                val res = runCatchingCancellable {
+                val res = runSuspendCatching {
                     registry.getLibrarySectionItems(serverId, section, page = page).getOrThrow()
                 }
                 if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
@@ -1544,7 +1544,7 @@ internal class PluginLibraryCoordinator(
             }
         }
         scope.launch {
-            runCatchingCancellable {
+            runSuspendCatching {
                 val pageToSave = inMemorySnapshot ?: run {
                     val existing = storage.loadUserLikedSongsSnapshot(serverId)?.data
                     val starredSong = song.copy(isStarred = true)
@@ -1585,7 +1585,7 @@ internal class PluginLibraryCoordinator(
             }
         }
         scope.launch {
-            runCatchingCancellable {
+            runSuspendCatching {
                 val pageToSave = inMemorySnapshot ?: run {
                     val existing = storage.loadUserSavedAlbumsSnapshot(serverId)?.data
                     val starredAlbum = album.copy(isStarred = true)
@@ -1626,7 +1626,7 @@ internal class PluginLibraryCoordinator(
             }
         }
         scope.launch {
-            runCatchingCancellable {
+            runSuspendCatching {
                 val pageToSave = inMemorySnapshot ?: run {
                     val existing = storage.loadUserFollowedArtistsSnapshot(serverId)?.data
                     val starredArtist = artist.copy(isStarred = true)
@@ -1672,7 +1672,7 @@ internal class PluginLibraryCoordinator(
             }
         }
         scope.launch {
-            runCatchingCancellable {
+            runSuspendCatching {
                 val pageToSave = inMemorySnapshot ?: run {
                     val existing = storage.loadUserPlaylistsSnapshot(serverId)?.data
                         ?: PluginUserPlaylistsPage(page = 1, isEnd = false)
@@ -1701,7 +1701,7 @@ internal class PluginLibraryCoordinator(
             }
         }
         scope.launch {
-            runCatchingCancellable {
+            runSuspendCatching {
                 val pageToSave = inMemorySnapshot ?: run {
                     val existing = storage.loadUserSubscribedPodcastsSnapshot(serverId)?.data
                     if (existing != null) {

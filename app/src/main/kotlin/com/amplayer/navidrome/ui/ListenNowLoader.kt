@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryDirectorySection
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.Album
@@ -14,7 +15,6 @@ import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.ui.plugin.toListenNowSectionsState
-import com.amplayer.navidrome.util.runCatchingCancellable
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -58,7 +58,7 @@ internal class ListenNowLoader(
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
         var hasCachedHome = hasVisibleSections()
         if (!force && snapshotStorage != null) {
-            val snapshot = runCatchingCancellable {
+            val snapshot = runSuspendCatching {
                 snapshotStorage.loadHomeFeedSnapshot(serverId)
             }.getOrNull()
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
@@ -83,7 +83,7 @@ internal class ListenNowLoader(
             onRefreshingChanged(true)
         }
         try {
-            val feedResult = runCatchingCancellable {
+            val feedResult = runSuspendCatching {
                 registry.loadHomeFeed(serverId).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
@@ -103,7 +103,7 @@ internal class ListenNowLoader(
                     }
                 }
                 if (!preservedExistingOnEmptyForce && snapshotStorage != null && hasNetworkContent) {
-                    runCatchingCancellable {
+                    runSuspendCatching {
                         snapshotStorage.saveHomeFeedSnapshot(serverId, feed)
                     }
                 }
@@ -219,7 +219,7 @@ internal class ListenNowLoader(
             val cachedByType = coroutineScope {
                 enabledAlbumTypes.associateWith { type ->
                     async {
-                        runCatchingCancellable {
+                        runSuspendCatching {
                             libraryRepository.loadCachedHomeAlbums(
                                 serverId = serverId,
                                 type = type,
@@ -343,7 +343,7 @@ internal class ListenNowLoader(
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
             coroutineScope {
                 launch {
-                    runCatchingCancellable {
+                    runSuspendCatching {
                         if (force) {
                             libraryRepository.refreshMusicFolders(serverId)
                         } else {
@@ -356,7 +356,7 @@ internal class ListenNowLoader(
                     }
                 }
                 launch {
-                    runCatchingCancellable {
+                    runSuspendCatching {
                         if (force) {
                             libraryRepository.refreshGenres(serverId)
                         } else {
@@ -371,7 +371,7 @@ internal class ListenNowLoader(
             }
 
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            runCatchingCancellable {
+            runSuspendCatching {
                 if (force) {
                     libraryRepository.refreshPlaylists(serverId)
                 } else {
@@ -384,12 +384,12 @@ internal class ListenNowLoader(
             }
 
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            runCatchingCancellable {
+            runSuspendCatching {
                 libraryRepository.reconcileStarred(serverId, musicFolderId, afterQueueDrain = force)
             }
 
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            runCatchingCancellable {
+            runSuspendCatching {
                 if (force) {
                     libraryRepository.refreshArtists(serverId, musicFolderId)
                 } else {
@@ -545,7 +545,7 @@ internal class ListenNowLoader(
         fallback: ImmutableList<Song>,
     ): ImmutableList<Song> {
         if (!isOfflineMode) {
-            val remote = runCatchingCancellable {
+            val remote = runSuspendCatching {
                 subsonicApiClient.getRandomSongs(
                     serverId = serverId,
                     size = HOME_RANDOM_SONGS_SIZE,
@@ -559,20 +559,20 @@ internal class ListenNowLoader(
     }
 
     private suspend fun loadLocalRandomSongs(serverId: ServerId): ImmutableList<Song> =
-        runCatchingCancellable {
+        runSuspendCatching {
             libraryRepository.getRandomSongs(serverId, limit = HOME_RANDOM_SONGS_SIZE)
         }.getOrDefault(persistentListOf())
 
     private suspend fun loadRoomRandomArtists(serverId: ServerId): ImmutableList<Artist> =
-        runCatchingCancellable {
+        runSuspendCatching {
             libraryRepository.getRandomArtists(serverId, limit = HOME_RANDOM_ARTISTS_SIZE)
         }.getOrDefault(persistentListOf())
 
     private suspend fun loadRoomArtistRadioSeeds(serverId: ServerId): ImmutableList<Artist> {
-        val starred = runCatchingCancellable {
+        val starred = runSuspendCatching {
             libraryRepository.observeStarredArtists(serverId).firstOrNull().orEmpty()
         }.getOrDefault(emptyList())
-        val random = runCatchingCancellable {
+        val random = runSuspendCatching {
             libraryRepository.getRandomArtists(serverId, limit = HOME_ARTIST_RADIO_POOL_SIZE)
         }.getOrDefault(persistentListOf())
         return buildArtistRadioSeeds(
@@ -608,7 +608,7 @@ internal class ListenNowLoader(
         musicFolderId: String?,
         force: Boolean,
         fallback: ImmutableList<Album>,
-    ): ImmutableList<Album> = runCatchingCancellable {
+    ): ImmutableList<Album> = runSuspendCatching {
         val result = libraryRepository.loadHomeAlbumsIfStale(
             serverId = serverId,
             type = type,
@@ -624,7 +624,7 @@ internal class ListenNowLoader(
                     limit = HOME_SECTION_PAGE_SIZE,
                 )
                 if (sharedHead.exceptionOrNull() !is UnsupportedOperationException) {
-                    return@runCatchingCancellable sharedHead.getOrThrow()
+                    return@runSuspendCatching sharedHead.getOrThrow()
                 }
             }
             subsonicApiClient.getAlbumList2(

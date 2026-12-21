@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.SingletonImageLoader
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
@@ -60,7 +61,6 @@ import com.amplayer.navidrome.ui.browse.mapBrowseState
 import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
 import com.amplayer.navidrome.ui.settings.SourceCacheUsageItem
-import com.amplayer.navidrome.util.runCatchingCancellable
 import com.amplayer.navidrome.widget.GlanceWidgetSync
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -290,7 +290,7 @@ class UiSettingsViewModel internal constructor(
             }
             optionalPluginManager.ifPresent { manager ->
                 scope.launch(ioDispatcher) {
-                    runCatchingCancellable { manager.refreshLocalizedMetadata() }
+                    runSuspendCatching { manager.refreshLocalizedMetadata() }
                 }
             }
         }
@@ -646,10 +646,10 @@ class UiSettingsViewModel internal constructor(
                 )
             }
             try {
-                val beforeForServer = runCatchingCancellable {
+                val beforeForServer = runSuspendCatching {
                     dataSource.getStreamCacheUsageByServer()[serverId] ?: 0L
                 }.getOrDefault(0L)
-                val reportedFreed = runCatchingCancellable {
+                val reportedFreed = runSuspendCatching {
                     dataSource.clearStreamCacheForServer(serverId)
                 }.getOrDefault(0L).coerceAtLeast(0L)
                 val after = measurePerSourceStorage(dataSource)
@@ -707,14 +707,14 @@ class UiSettingsViewModel internal constructor(
                     .firstOrNull { it.serverId == serverId }
                     ?.bytes
                     ?: 0L
-                val coverFreed = runCatchingCancellable {
+                val coverFreed = runSuspendCatching {
                     dataSource.clearCoverCacheForServer(serverId)
                 }.getOrDefault(0L).coerceAtLeast(0L)
-                runCatchingCancellable { dataSource.clearImageMemoryCache() }
-                val dbFreed = runCatchingCancellable {
+                runSuspendCatching { dataSource.clearImageMemoryCache() }
+                val dbFreed = runSuspendCatching {
                     dataSource.clearDatabaseOtherCache(serverId)
                 }.getOrDefault(0L).coerceAtLeast(0L)
-                val snapshotFreed = runCatchingCancellable {
+                val snapshotFreed = runSuspendCatching {
                     dataSource.clearSnapshotCache(serverId)
                 }.getOrDefault(0L).coerceAtLeast(0L)
 
@@ -756,7 +756,7 @@ class UiSettingsViewModel internal constructor(
     fun clearAllPluginSnapshotCache(onCompleted: () -> Unit = {}) {
         val dataSource = storageDataSource ?: return
         scope.launch(ioDispatcher) {
-            runCatchingCancellable { dataSource.clearSnapshotCache(serverId = null) }
+            runSuspendCatching { dataSource.clearSnapshotCache(serverId = null) }
             val after = measurePerSourceStorage(dataSource)
             _perSourceStorageStats.update { current ->
                 current.copy(
@@ -775,16 +775,16 @@ class UiSettingsViewModel internal constructor(
     }
 
     private suspend fun measurePerSourceStorage(dataSource: PerSourceStorageDataSource): PerSourceStorageUiState {
-        val servers = runCatchingCancellable { dataSource.listServers() }.getOrDefault(emptyList())
-        val activeServer = runCatchingCancellable { dataSource.activeServer() }.getOrNull()
-        val plugins = runCatchingCancellable { dataSource.installedPlugins() }.getOrDefault(emptyList())
-        val streamByServer = runCatchingCancellable { dataSource.getStreamCacheUsageByServer() }.getOrDefault(emptyMap())
-        val totalStreamBytes = runCatchingCancellable { dataSource.getTotalStreamCacheBytes() }
+        val servers = runSuspendCatching { dataSource.listServers() }.getOrDefault(emptyList())
+        val activeServer = runSuspendCatching { dataSource.activeServer() }.getOrNull()
+        val plugins = runSuspendCatching { dataSource.installedPlugins() }.getOrDefault(emptyList())
+        val streamByServer = runSuspendCatching { dataSource.getStreamCacheUsageByServer() }.getOrDefault(emptyMap())
+        val totalStreamBytes = runSuspendCatching { dataSource.getTotalStreamCacheBytes() }
             .getOrElse { streamByServer.values.sum() }
             .coerceAtLeast(0L)
-        val coverByServer = runCatchingCancellable { dataSource.getCoverCacheUsageByServer() }.getOrDefault(emptyMap())
-        val dbOtherByServer = runCatchingCancellable { dataSource.getDatabaseOtherCacheUsageByServer() }.getOrDefault(emptyMap())
-        val snapshotByServer = runCatchingCancellable { dataSource.getSnapshotCacheUsageByServer() }.getOrDefault(emptyMap())
+        val coverByServer = runSuspendCatching { dataSource.getCoverCacheUsageByServer() }.getOrDefault(emptyMap())
+        val dbOtherByServer = runSuspendCatching { dataSource.getDatabaseOtherCacheUsageByServer() }.getOrDefault(emptyMap())
+        val snapshotByServer = runSuspendCatching { dataSource.getSnapshotCacheUsageByServer() }.getOrDefault(emptyMap())
 
         val mergedOtherByServer = mergeOtherCacheUsageByServer(
             coverByServer = coverByServer,

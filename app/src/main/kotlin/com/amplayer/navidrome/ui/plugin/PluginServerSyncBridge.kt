@@ -1,11 +1,11 @@
 package com.amplayer.navidrome.ui.plugin
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
-import com.amplayer.navidrome.util.runCatchingCancellable
 import java.util.Optional
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -58,7 +58,7 @@ class PluginServerSyncBridge internal constructor(
     }
 
     internal suspend fun reconcile(plugins: List<InstalledPlugin>) {
-        val currentServers = runCatchingCancellable { serverRepository.servers.first() }
+        val currentServers = runSuspendCatching { serverRepository.servers.first() }
             .getOrElse { return }
         val existingById = currentServers.associateBy { it.id }
         val validPrimaryIds = HashSet<ServerId>()
@@ -68,7 +68,7 @@ class PluginServerSyncBridge internal constructor(
             validPrimaryIds += plugin.serverId
             val existing = existingById[plugin.serverId]
             if (existing == null || existing.name != plugin.name) {
-                runCatchingCancellable {
+                runSuspendCatching {
                     serverRepository.savePluginServer(
                         serverId = plugin.serverId,
                         name = plugin.name,
@@ -84,10 +84,10 @@ class PluginServerSyncBridge internal constructor(
         if (orphanPluginServers.isEmpty()) return
 
         for (orphan in orphanPluginServers) {
-            val latestServers = runCatchingCancellable { serverRepository.servers.first() }
+            val latestServers = runSuspendCatching { serverRepository.servers.first() }
                 .getOrDefault(currentServers)
             if (latestServers.none { it.id == orphan.id }) continue
-            val activeId = runCatchingCancellable { serverRepository.activeServer.first()?.id }
+            val activeId = runSuspendCatching { serverRepository.activeServer.first()?.id }
                 .getOrNull()
             if (activeId == orphan.id) {
                 val fallback = latestServers.firstOrNull { candidate ->
@@ -95,7 +95,7 @@ class PluginServerSyncBridge internal constructor(
                 }?.id
                 sessionCoordinator.prepareSwitch(fallback)
             }
-            runCatchingCancellable { serverRepository.deleteServer(orphan.id) }
+            runSuspendCatching { serverRepository.deleteServer(orphan.id) }
         }
     }
 }

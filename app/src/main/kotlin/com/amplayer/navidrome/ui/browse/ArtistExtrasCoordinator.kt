@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.browse
 
 import androidx.compose.runtime.Immutable
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
@@ -12,7 +13,6 @@ import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.ui.DetailRouteKey
 import com.amplayer.navidrome.ui.RouteDetailStateCache
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
-import com.amplayer.navidrome.util.runCatchingCancellable
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -196,7 +196,7 @@ internal class ArtistExtrasCoordinator(
         epoch: Long,
     ) {
         updateState(key) { it.copy(isLoadingTopSongs = true, isLoadingInfo = false) }
-        val localTopSongs = runCatchingCancellable {
+        val localTopSongs = runSuspendCatching {
             libraryRepository.getTopSongsByArtist(serverId, artistId, limit = TOP_SONGS_LIMIT)
         }.getOrDefault(persistentListOf())
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
@@ -238,7 +238,7 @@ internal class ArtistExtrasCoordinator(
         }
 
         updateState(key) { it.copy(isLoadingInfo = true) }
-        val info = runCatchingCancellable {
+        val info = runSuspendCatching {
             registry.getArtistInfo(serverId, artistSeed).getOrNull()
         }.getOrNull()
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
@@ -279,7 +279,7 @@ internal class ArtistExtrasCoordinator(
     ) {
         if (offlineNow) {
             updateState(key) { it.copy(isLoadingTopSongs = true, isLoadingInfo = false) }
-            val fallbackSongs = runCatchingCancellable {
+            val fallbackSongs = runSuspendCatching {
                 libraryRepository.getTopSongsByArtist(serverId, artistId, limit = TOP_SONGS_LIMIT)
             }.getOrDefault(persistentListOf())
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
@@ -302,7 +302,7 @@ internal class ArtistExtrasCoordinator(
         val (resolvedTopSongs, resolvedBio, resolvedSimilar) = coroutineScope {
             val topSongsDeferred = async {
                 val remoteSongs = if (artistName.isNotEmpty()) {
-                    runCatchingCancellable {
+                    runSuspendCatching {
                         subsonicApiClient.getTopSongs(
                             serverId = serverId,
                             artistName = artistName,
@@ -315,7 +315,7 @@ internal class ArtistExtrasCoordinator(
                 if (remoteSongs.isNotEmpty()) {
                     remoteSongs.distinctBy { it.id }.toImmutableList()
                 } else {
-                    runCatchingCancellable {
+                    runSuspendCatching {
                         libraryRepository.getTopSongsByArtist(
                             serverId = serverId,
                             artistId = artistId,
@@ -328,7 +328,7 @@ internal class ArtistExtrasCoordinator(
             }
 
             val artistInfoDeferred = async {
-                runCatchingCancellable {
+                runSuspendCatching {
                     subsonicApiClient.getArtistInfo2(
                         serverId = serverId,
                         artistId = artistId,
