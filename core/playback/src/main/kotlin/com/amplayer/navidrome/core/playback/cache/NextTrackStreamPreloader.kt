@@ -11,6 +11,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.ContentMetadata
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
 import com.amplayer.navidrome.core.model.RepeatMode
@@ -411,9 +412,7 @@ internal class NextTrackStreamPreloader internal constructor(
 
             val registerCancelHandle: (() -> Unit) -> Unit = { cancelAction ->
                 cancelRef.set(cancelAction)
-                if (canceledFlag.get()) {
-                    runCatching { cancelAction() }
-                }
+                if (canceledFlag.get()) runSuspendCatching { cancelAction() }
             }
 
             if (!nextSong.serverId.isPluginId) {

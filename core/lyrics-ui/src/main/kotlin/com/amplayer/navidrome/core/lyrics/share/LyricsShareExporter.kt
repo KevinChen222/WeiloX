@@ -64,7 +64,7 @@ object LyricsShareExporter {
         fileProviderAuthority: String = "${context.packageName}.fileprovider",
         chooserTitle: String = context.getString(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_action_share_card),
     ): Result<Intent> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val dir = File(context.cacheDir, "lyrics_share").apply { mkdirs() }
             val pngFile = File(dir, "lyrics_card_${System.currentTimeMillis()}.png")
             FileOutputStream(pngFile).use { out ->
@@ -76,7 +76,11 @@ object LyricsShareExporter {
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            Intent.createChooser(sendIntent, chooserTitle)
+            Result.success(Intent.createChooser(sendIntent, chooserTitle))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 }

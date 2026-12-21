@@ -30,7 +30,7 @@ import com.amplayer.navidrome.local.LocalFolderStats
 import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.server.ServerRemovalImpact
 import com.amplayer.navidrome.util.findCause
-import com.amplayer.navidrome.util.runCatchingCancellable
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.atomic.AtomicLong
@@ -166,7 +166,7 @@ class ServerSessionViewModel internal constructor(
             scope.launch {
                 serverRepository.activeServer.collectLatest { server ->
                     if (server != null && server.isLocalFolder == server.id.isLocalFolderId) {
-                        runCatchingCancellable { store.activate(server.id) }
+                        runSuspendCatching { store.activate(server.id) }
                     }
                 }
             }
@@ -224,7 +224,7 @@ class ServerSessionViewModel internal constructor(
         scope.launch {
             sourceEditLock.withLock {
                 try {
-                    runCatchingCancellable { edit() }.onFailure { failure ->
+                    runSuspendCatching { edit() }.onFailure { failure ->
                         _formState.update { it.copy(errorMessage = ErrorMessages.formatConnectionError(failure, getString)) }
                     }
                 } finally {
@@ -237,7 +237,7 @@ class ServerSessionViewModel internal constructor(
     private suspend fun finishDailyTransition(transition: DailySourceTransitions.Pending) {
         if (dailyTransitions.pending !== transition) return
         withContext(NonCancellable) {
-            val actual = runCatching { serverRepository.activeServer.first() }.getOrElse { activeServer.value }
+            val actual = runSuspendCatching { serverRepository.activeServer.first() }.getOrElse { activeServer.value }
             if (dailyTransitions.pending !== transition) return@withContext
             if (sessionCoordinator.currentServerId() != actual?.id) sessionCoordinator.prepareSwitch(actual?.id)
             dailyTransitions.finish(transition, actual)
@@ -536,7 +536,7 @@ class ServerSessionViewModel internal constructor(
         scope.launch {
             sourceEditLock.withLock {
                 try {
-                    runCatchingCancellable { serverRepository.setActiveServer(serverId) }.onFailure { failure ->
+                    runSuspendCatching { serverRepository.setActiveServer(serverId) }.onFailure { failure ->
                         _formState.update { it.copy(errorMessage = ErrorMessages.formatConnectionError(failure, getString)) }
                     }
                 } finally {
@@ -563,14 +563,14 @@ class ServerSessionViewModel internal constructor(
      * that would be affected by removing [serverId].
      */
     suspend fun computeServerRemovalImpact(serverId: ServerId): ServerRemovalImpact {
-        val offlineCount = runCatchingCancellable {
+        val offlineCount = runSuspendCatching {
             offlineDownloadStore?.observeAll(serverId)?.first()
                 ?.count { it.status != DownloadStatus.DELETING } ?: 0
         }.getOrDefault(0)
-        val devicePlaylistCount = runCatchingCancellable {
+        val devicePlaylistCount = runSuspendCatching {
             libraryRepository.observePlaylists(serverId).first().count { it.isDevicePlaylist }
         }.getOrDefault(0)
-        val pendingSyncCount = runCatchingCancellable {
+        val pendingSyncCount = runSuspendCatching {
             syncMutationRepository?.countPendingSyncMutations(serverId) ?: 0
         }.getOrDefault(0)
         return ServerRemovalImpact(
@@ -615,7 +615,7 @@ class ServerSessionViewModel internal constructor(
         scope.launch {
             sourceEditLock.withLock {
                 try {
-                    runCatchingCancellable {
+                    runSuspendCatching {
                         dailyRecommendationStore?.revoke(serverId)
                         serverRepository.deleteServer(serverId)
                         if (deletedConfig?.isLocalFolder == true) {
@@ -685,7 +685,7 @@ class ServerSessionViewModel internal constructor(
         val client = subsonicApiClient ?: return
         loadMusicFoldersJob?.cancel()
         loadMusicFoldersJob = scope.launch {
-            val folders = runCatchingCancellable { client.getMusicFolders(serverId) }.getOrNull()
+            val folders = runSuspendCatching { client.getMusicFolders(serverId) }.getOrNull()
             _formState.update { it.copy(musicFolders = folders) }
         }
     }
@@ -756,11 +756,11 @@ class ServerSessionViewModel internal constructor(
         }
         scope.launch {
             var saveOutcome: ServerSaveOutcome? = null
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 if (testOnly) {
                     serverRepository.testServerConnection(draft).getOrThrow()
                     existing?.takeUnless { draft.changesCredentialsOrIdentityFrom(it) }?.let { saved ->
-                        subsonicApiClient?.let { client -> runCatchingCancellable { client.getMusicFolders(saved.id) }.getOrNull() }
+                        subsonicApiClient?.let { client -> runSuspendCatching { client.getMusicFolders(saved.id) }.getOrNull() }
                     }
                 } else {
                     val credentialsOrIdentityChanged =

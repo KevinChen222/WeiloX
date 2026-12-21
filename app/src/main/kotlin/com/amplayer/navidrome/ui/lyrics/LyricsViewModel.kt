@@ -42,7 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Dedicated Hilt ViewModel for M5 Live Lyrics state, per-song timing offset persistence, and
+ * Dedicated Hilt ViewModel for Live Lyrics state, per-song timing offset persistence, and
  * optional external provider preferences — cleanly isolated from [com.amplayer.navidrome.ui.LibraryBrowseViewModel],
  * [com.amplayer.navidrome.ui.ServerSessionViewModel], and [com.amplayer.navidrome.ui.UiSettingsViewModel].
  */
@@ -154,7 +154,7 @@ class LyricsViewModel internal constructor(
     }
 
     init {
-        // M6.12: Forward active lyric line to StatusBarLyricsBridge ONLY when explicitly enabled
+        // Forward active lyric line to StatusBarLyricsBridge ONLY when explicitly enabled
         scope.launch {
             playbackController.playbackState
                 .map { it.statusBarLyricsEnabled }

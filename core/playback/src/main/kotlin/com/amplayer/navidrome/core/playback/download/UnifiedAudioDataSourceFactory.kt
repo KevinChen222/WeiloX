@@ -23,7 +23,7 @@ import java.net.URI
 
 /**
  * Thrown immediately (with zero network probing) when `PlaybackSettings.offlineMode == true`
- * and the requested track is neither permanently downloaded nor present in `SimpleCache` (M6.2).
+ * and the requested track is neither permanently downloaded nor present in `SimpleCache`.
  */
 class OfflineModeUnavailableException(
     val songId: String? = null,
@@ -59,7 +59,7 @@ data class AudioRoutePlan(
 )
 
 /**
- * Strict 3-tier audio routing [DataSource.Factory] (M6.2 & M6.3):
+ * Strict 3-tier audio routing [DataSource.Factory]:
  *
  * 1. **Local content URI (`ContentDataSource`) / local permanent offline file (`FileDataSource`)** —
  *    instant local playback (`< 100ms`), checked first regardless of online/offline mode.

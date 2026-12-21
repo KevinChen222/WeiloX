@@ -21,7 +21,7 @@ internal fun shouldSkipDynamicShortcutsPublish(
 ): Boolean = !hasExplicitStringContext && previousKey == candidateKey
 
 /**
- * Static + dynamic App Shortcuts contract (`M6.10`):
+ * Static + dynamic App Shortcuts contract:
  * - Resume last playback
  * - Shuffle favorites
  * - Jump directly to Search tab

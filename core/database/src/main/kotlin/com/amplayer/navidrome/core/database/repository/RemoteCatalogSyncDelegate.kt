@@ -6,6 +6,7 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.map
 import androidx.room.withTransaction
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
 import com.amplayer.navidrome.core.database.LibraryDirectorySection
 import com.amplayer.navidrome.core.database.OtherCacheRepository

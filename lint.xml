@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- High-signal correctness, security, and memory/resource leak checks promoted to error. -->
+
+    <!-- Correctness -->
+    <issue id="CheckResult" severity="error" />
+    <issue id="CommitTransaction" severity="error" />
+    <issue id="DuplicateIds" severity="error" />
+    <issue id="MissingSuperCall" severity="error" />
+    <issue id="NewApi" severity="error" />
+    <issue id="StopShip" severity="error" />
+    <issue id="SuspiciousImport" severity="error" />
+    <issue id="WrongThread" severity="error" />
+
+    <!-- Security -->
+    <issue id="AllowAllHostnameVerifier" severity="error" />
+    <issue id="BadHostnameVerifier" severity="error" />
+    <issue id="ExportedContentProvider" severity="error" />
+    <issue id="ExportedReceiver" severity="error" />
+    <issue id="ExportedService" severity="error" />
+    <issue id="HardcodedDebugMode" severity="error" />
+    <issue id="JavascriptInterface" severity="error" />
+    <issue id="ProtectedPermissions" severity="error" />
+    <issue id="SSLCertificateSocketFactoryGetInsecure" severity="error" />
+    <issue id="TrustAllX509TrustManager" severity="error" />
+    <issue id="UnsafeProtectedBroadcastReceiver" severity="error" />
+    <issue id="UnspecifiedImmutableFlag" severity="error" />
+    <issue id="UseCheckPermission" severity="error" />
+    <issue id="WorldWriteableFiles" severity="error" />
+
+    <!-- Performance & resource leaks -->
+    <issue id="HandlerLeak" severity="error" />
+    <issue id="Recycle" severity="error" />
+    <issue id="StaticFieldLeak" severity="error" />
+</lint>

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.manager
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Podcast
@@ -155,9 +156,7 @@ class DefaultPluginManager(
         get() = registryStore.installedPlugins
 
     init {
-        if (initialUninstallCleanupListeners.isNotEmpty()) {
-            uninstallCleanupListeners.addAll(initialUninstallCleanupListeners)
-        }
+        if (initialUninstallCleanupListeners.isNotEmpty()) uninstallCleanupListeners.addAll(initialUninstallCleanupListeners)
         registryStore.loadFromDisk()
     }
 
@@ -201,7 +200,7 @@ class DefaultPluginManager(
     // ==================== PluginManager ====================
 
     override suspend fun previewPluginFromSource(sourceCode: String, srcUrl: String?): Result<PluginPreviewInfo> =
-        runCatching {
+        runSuspendCatching {
             val existingIds = registryStore.withLock { registryStore.recordsById.keys.toSet() }
             musicFreeAdapter.inspectScript(sourceCode, srcUrl, existingIds)
         }.onFailure { err ->
@@ -219,7 +218,7 @@ class DefaultPluginManager(
         bytes: ByteArray,
         fileName: String?,
         srcUrl: String?,
-    ): Result<PluginPreviewInfo> = runCatching {
+    ): Result<PluginPreviewInfo> = runSuspendCatching {
         require(bytes.isNotEmpty()) { "Plugin file is empty" }
         val lowerName = fileName?.trim()?.lowercase(Locale.ROOT).orEmpty()
         val treatAsZip = PluginZipExtractor.isZipBytes(bytes) ||
@@ -257,7 +256,7 @@ class DefaultPluginManager(
             )
         }
 
-    override suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult> = runCatching {
+    override suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult> = runSuspendCatching {
         registryStore.installConfirmed(preview) { serverId ->
             streamCoordinator.invalidateStreamsForServer(serverId)
             streamCoordinator.cancelFlightsForServer(serverId)
@@ -318,7 +317,7 @@ class DefaultPluginManager(
     override suspend fun checkPluginUpdates(force: Boolean): List<PluginUpdateAvailability> =
         remoteUpdater.checkPluginUpdates(force)
 
-    override suspend fun setPluginEnabled(pluginId: String, enabled: Boolean): Result<Unit> = runCatching {
+    override suspend fun setPluginEnabled(pluginId: String, enabled: Boolean): Result<Unit> = runSuspendCatching {
         registryStore.setEnabled(pluginId, enabled) { serverId ->
             jsEngine.cancelPluginTasks(pluginId)
             streamCoordinator.invalidateStreamsForServer(serverId)
@@ -334,7 +333,7 @@ class DefaultPluginManager(
         )
     }
 
-    override suspend fun uninstallPlugin(pluginId: String): Result<Unit> = runCatching {
+    override suspend fun uninstallPlugin(pluginId: String): Result<Unit> = runSuspendCatching {
         val removedServerId = registryStore.removePlugin(pluginId) { removed ->
             jsEngine.cancelPluginTasks(pluginId)
             httpProxy.removePluginPolicy(pluginId)
@@ -348,7 +347,7 @@ class DefaultPluginManager(
         }
         if (removedServerId != null) {
             for (listener in uninstallCleanupListeners) {
-                runCatching { listener.onPluginUninstalled(pluginId, removedServerId) }
+                runSuspendCatching { listener.onPluginUninstalled(pluginId, removedServerId) }
             }
         }
     }.onSuccess {
@@ -361,7 +360,7 @@ class DefaultPluginManager(
         )
     }
 
-    override suspend fun attachEnhancer(primaryPluginId: String, enhancerPluginId: String?): Result<Unit> = runCatching {
+    override suspend fun attachEnhancer(primaryPluginId: String, enhancerPluginId: String?): Result<Unit> = runSuspendCatching {
         registryStore.attachEnhancer(primaryPluginId, enhancerPluginId, streamCoordinator::invalidateStreamsForServer)
     }.onSuccess {
         diagnosticLogger.log(
@@ -377,7 +376,7 @@ class DefaultPluginManager(
         authCoordinator.getUserVariables(pluginId)
 
     override suspend fun saveUserVariables(pluginId: String, values: Map<String, String>): Result<PluginAuthState> =
-        runCatching {
+        runSuspendCatching {
             val (plugin, bundle) = requirePluginAndBundle(pluginId)
             val previousVars = authCoordinator.getUserVariables(pluginId)
             val previousScope = PluginSnapshotCacheStore.accountScopeKey(plugin.authState)
@@ -393,13 +392,13 @@ class DefaultPluginManager(
             state
         }
 
-    override suspend fun startQrLogin(pluginId: String): Result<PluginQrSession> = runCatching {
+    override suspend fun startQrLogin(pluginId: String): Result<PluginQrSession> = runSuspendCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
         require(plugin.authSpec.hasQrAuth) { "Plugin '${plugin.name}' does not support QR login" }
         authCoordinator.startQrLogin(pluginId, bundle.entryCode, codeBundle = bundle)
     }
 
-    override suspend fun pollQrLogin(pluginId: String, key: String): Result<PluginQrPollResult> = runCatching {
+    override suspend fun pollQrLogin(pluginId: String, key: String): Result<PluginQrPollResult> = runSuspendCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
         val (pollResult, updatedState) = authCoordinator.pollQrLogin(pluginId, bundle.entryCode, plugin.authSpec, key, bundle)
         if (updatedState != null) {
@@ -426,7 +425,7 @@ class DefaultPluginManager(
         cookiesByDomain: Map<String, Map<String, String>>,
         rawCookieHeader: String?,
         sessionMetadata: PluginWebAuthSessionMetadata?,
-    ): Result<PluginAuthState> = runCatching {
+    ): Result<PluginAuthState> = runSuspendCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
         val previousScope = PluginSnapshotCacheStore.accountScopeKey(plugin.authState)
         val effectiveUa = sessionMetadata?.userAgent?.trim()?.takeIf { it.isNotEmpty() }
@@ -455,7 +454,7 @@ class DefaultPluginManager(
         state
     }
 
-    override suspend fun refreshAuthStatus(pluginId: String): Result<PluginAuthState> = runCatching {
+    override suspend fun refreshAuthStatus(pluginId: String): Result<PluginAuthState> = runSuspendCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
         val previousAuthState = plugin.authState
         val state = authCoordinator.refreshAuthStatus(pluginId, bundle.entryCode, plugin.authSpec, bundle)
@@ -467,7 +466,7 @@ class DefaultPluginManager(
         state
     }
 
-    override suspend fun logoutPlugin(pluginId: String): Result<PluginAuthState> = runCatching {
+    override suspend fun logoutPlugin(pluginId: String): Result<PluginAuthState> = runSuspendCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
         val state = authCoordinator.logoutPlugin(pluginId, bundle.entryCode, plugin.authSpec, bundle)
         httpProxy.updatePluginSessionIdentity(
@@ -485,7 +484,7 @@ class DefaultPluginManager(
     override suspend fun exportBackupManifest(includeLocalScripts: Boolean): List<PluginBackupEntry> =
         registryStore.exportBackupEntries(includeLocalScripts)
 
-    override suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>): Result<Int> = runCatching {
+    override suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>): Result<Int> = runSuspendCatching {
         var restored = 0
         for (entry in entries.sortedBy { if (it.kind == PluginKind.LX_ENHANCER) 0 else 1 }) {
             val existing = registryStore.withLock { registryStore.recordsById[entry.pluginId] }
@@ -494,7 +493,7 @@ class DefaultPluginManager(
                 val imported = entry.srcUrl?.takeIf { it.isNotBlank() }?.let { url ->
                     previewPluginFromUrl(url).mapCatching { confirmInstallPlugin(it).getOrThrow() }.getOrNull()
                 } ?: entry.localPackageBase64?.takeIf { it.isNotBlank() }?.let { rawB64 ->
-                    runCatching {
+                    runSuspendCatching {
                         val decodedZip = Base64.getDecoder().decode(rawB64.trim())
                         require(decodedZip.size <= PluginZipExtractor.MAX_BACKUP_ZIP_BYTES) {
                             "Backup localPackageBase64 exceeds 2 MiB limit"
@@ -514,7 +513,7 @@ class DefaultPluginManager(
                 }
             }
             if (!entry.attachedEnhancerId.isNullOrBlank() && entry.kind == PluginKind.PRIMARY) {
-                runCatching { attachEnhancer(effectivePluginId, entry.attachedEnhancerId) }
+                runSuspendCatching { attachEnhancer(effectivePluginId, entry.attachedEnhancerId) }
             }
         }
         restored

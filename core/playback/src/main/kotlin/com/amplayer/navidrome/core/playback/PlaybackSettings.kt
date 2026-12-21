@@ -15,7 +15,7 @@ import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Offline download audio quality mode (M6.1).
+ * Offline download audio quality mode.
  */
 enum class OfflineDownloadQuality {
     /** Downloads the untouched source file via Subsonic `/rest/download`. */

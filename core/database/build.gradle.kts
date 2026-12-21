@@ -19,6 +19,7 @@ dependencies {
     api(projects.core.subsonic)
     api(libs.paging.runtime)
 
+    implementation(projects.core.common)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.collections.immutable)
     implementation(libs.kotlinx.serialization.json)

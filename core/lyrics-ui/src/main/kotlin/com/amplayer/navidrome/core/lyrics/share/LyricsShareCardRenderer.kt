@@ -121,7 +121,7 @@ internal fun resolveLyricsShareCardTypefaces(
 }
 
 /**
- * Offscreen high-resolution PNG poster renderer for Apple Music style lyric share cards (M5.7).
+ * Offscreen high-resolution PNG poster renderer for Apple Music style lyric share cards.
  */
 object LyricsShareCardRenderer {
 

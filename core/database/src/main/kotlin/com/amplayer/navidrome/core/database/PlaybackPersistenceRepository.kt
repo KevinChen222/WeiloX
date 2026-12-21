@@ -7,8 +7,8 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Room-backed persistence contract for playback queue recovery (M2.8), local listening history,
- * and optimistic local favorite state updates (M2.12).
+ * Room-backed persistence contract for playback queue recovery, local listening history,
+ * and optimistic local favorite state updates.
  */
 interface PlaybackPersistenceRepository {
 

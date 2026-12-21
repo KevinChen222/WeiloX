@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.adapter
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.http.PluginTrafficPriority
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginBundleDigest
@@ -101,7 +102,7 @@ class LxEnhancerAdapter(
             ),
         )
         val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
-        runCatching { encryptedStorage?.applyPatchJson(enhancerInfo.pluginId, eval.storagePatchJson) }
+        runSuspendCatching { encryptedStorage?.applyPatchJson(enhancerInfo.pluginId, eval.storagePatchJson) }
         if (!eval.ok || eval.resultJson.isNullOrBlank()) {
             diagnosticLogger.log(
                 level = if (eval.ok) PluginLogLevel.WARN else PluginLogLevel.ERROR,
@@ -122,7 +123,7 @@ class LxEnhancerAdapter(
             detail = "source=$sourceKey tier=${effectiveTier.wireKey}",
         )
 
-        val parsed = runCatching { json.parseToJsonElement(eval.resultJson) }.getOrNull() ?: return null
+        val parsed = runSuspendCatching { json.parseToJsonElement(eval.resultJson) }.getOrNull() ?: return null
         return when (parsed) {
             is JsonPrimitive -> {
                 val url = MusicFreePluginAdapter.normalizeHttpUrl(parsed.contentOrNull) ?: return null
@@ -227,7 +228,7 @@ class LxEnhancerAdapter(
             ),
         )
         val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
-        runCatching { encryptedStorage?.applyPatchJson(enhancerInfo.pluginId, eval.storagePatchJson) }
+        runSuspendCatching { encryptedStorage?.applyPatchJson(enhancerInfo.pluginId, eval.storagePatchJson) }
         if (!eval.ok || eval.resultJson.isNullOrBlank()) {
             if (!eval.ok) {
                 diagnosticLogger.log(
@@ -241,7 +242,7 @@ class LxEnhancerAdapter(
             }
             return null
         }
-        val obj = runCatching { json.parseToJsonElement(eval.resultJson) }.getOrNull() as? JsonObject
+        val obj = runSuspendCatching { json.parseToJsonElement(eval.resultJson) }.getOrNull() as? JsonObject
             ?: return null
         val lyrics = PluginRawLyrics(
             rawLrc = obj.str("lyric") ?: obj.str("rawLrc"),

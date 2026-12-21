@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontStyle as ComposeFontStyle
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileInputStream
@@ -208,7 +209,7 @@ class CustomFontManager @Inject constructor(@ApplicationContext context: Context
                         cleanupOtherFontFiles(keepFile = file)
                     }
                 } finally {
-                    if (!committed) runCatching { file.delete() }
+                    if (!committed) runSuspendCatching { file.delete() }
                 }
             }
             result
@@ -220,9 +221,7 @@ class CustomFontManager @Inject constructor(@ApplicationContext context: Context
         val rawDisplayName = metadata.displayName ?: uri.lastPathSegment
 
         if (CustomFontValidation.hasUnsupportedExplicitExtension(rawDisplayName)) {
-            return CustomFontImportResult.Failure(
-                appContext.getString(R.string.settings_font_error_unsupported_ext),
-            )
+            return CustomFontImportResult.Failure(appContext.getString(R.string.settings_font_error_unsupported_ext))
         }
         if (metadata.sizeBytes != null && metadata.sizeBytes > CustomFontValidation.MAX_FONT_FILE_BYTES) {
             return CustomFontImportResult.Failure(
@@ -262,7 +261,7 @@ class CustomFontManager @Inject constructor(@ApplicationContext context: Context
                 tempFile.copyTo(importedFile)
             }
 
-            val typeface = runCatching { buildCustomFallbackTypeface(importedFile) }.getOrElse {
+            val typeface = runSuspendCatching { buildCustomFallbackTypeface(importedFile) }.getOrElse {
                 return CustomFontImportResult.Failure(
                     appContext.getString(R.string.settings_font_error_parse_failed),
                 )
@@ -286,8 +285,8 @@ class CustomFontManager @Inject constructor(@ApplicationContext context: Context
                 appContext.getString(R.string.settings_font_error_read_failed, e.localizedMessage ?: ioFallback),
             )
         } finally {
-            runCatching { tempFile.delete() }
-            if (!prepared) runCatching { finalFile?.delete() }
+            runSuspendCatching { tempFile.delete() }
+            if (!prepared) runSuspendCatching { finalFile?.delete() }
         }
     }
 

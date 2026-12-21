@@ -8,6 +8,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.ContentMetadata
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +18,7 @@ import java.io.FileOutputStream
 
 /**
  * Manages the ephemeral stream-while-listening `SimpleCache` (`cacheDir/audio_stream_cache/`),
- * strictly isolated from permanent offline downloads (`filesDir/offline_downloads/`) (M6.3).
+ * strictly isolated from permanent offline downloads (`filesDir/offline_downloads/`).
  */
 @UnstableApi
 class StreamCacheController @JvmOverloads constructor(
@@ -66,9 +67,9 @@ class StreamCacheController @JvmOverloads constructor(
      * Guaranteed never to touch `filesDir/offline_downloads/`.
      */
     suspend fun clearStreamCache() = withContext(Dispatchers.IO) {
-        val keys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
+        val keys = runSuspendCatching { cache.keys.toList() }.getOrDefault(emptyList())
         keys.forEach { key ->
-            runCatching { cache.removeResource(key) }
+            runSuspendCatching { cache.removeResource(key) }
         }
     }
 
@@ -78,12 +79,12 @@ class StreamCacheController @JvmOverloads constructor(
      */
     suspend fun clearStreamCacheForServer(serverId: ServerId): Long = withContext(Dispatchers.IO) {
         val prefix = AudioCacheKeyFactory.keyPrefixForServer(serverId)
-        val keys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
+        val keys = runSuspendCatching { cache.keys.toList() }.getOrDefault(emptyList())
         var freedBytes = 0L
         for (key in keys) {
             if (!key.startsWith(prefix)) continue
             val beforeBytes = cachedBytesForKey(key)
-            val removed = runCatching {
+            val removed = runSuspendCatching {
                 cache.removeResource(key)
                 true
             }.getOrDefault(false)
@@ -174,7 +175,7 @@ class StreamCacheController @JvmOverloads constructor(
             .build()
 
         var copied = 0L
-        val success = runCatching {
+        val success = runSuspendCatching {
             cacheOnlySource.open(spec)
             try {
                 FileOutputStream(partFile).use { out ->
@@ -188,7 +189,7 @@ class StreamCacheController @JvmOverloads constructor(
                     out.fd.sync()
                 }
             } finally {
-                runCatching { cacheOnlySource.close() }
+                runSuspendCatching { cacheOnlySource.close() }
             }
             copied == contentLength && atomicRename(partFile, targetFile)
         }.getOrDefault(false)

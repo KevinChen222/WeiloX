@@ -1,11 +1,11 @@
-# WeiloX 音源插件开发指南（精简完整规范 · v2.0.51）
+# WeiloX 音源插件开发指南（现行宿主契约完整规范）
 
 > **Language / 语言**：简体中文（当前） · [English Guide (`PLUGIN_DEVELOPMENT_GUIDE.en.md`)](./PLUGIN_DEVELOPMENT_GUIDE.en.md)
 
 > [!IMPORTANT]
 > **净室声明与配套 SDK**
 > - **纯开源播放器宿主**：WeiloX 仅提供开源播放器宿主与隔离脚本运行时，不内置、不托管任何第三方平台脚本或音源接口；所有插件均由开发者或用户自主编写导入。文档中 `*.example.com` 均为虚构占位域名。
-> - **100% 独立自包含规范（v2.0.51）**：涵盖模块化 `.zip`/`.wlxplugin` 包、`plugin.json`、`locales/*.json` 零重装双语、**47 项运行时钩子**、播客与灵活扩展、HLS/DASH/**SABR v1 点播音频**与 MediaDrm、分段 `Range` 读取、原生级登录态请求一致性（`env.userAgent`/`env.acceptLanguage`/`env.cookies`）、运行诊断日志导出与自动脱敏、三态认证、LX 增强器、沙箱垫片及本地 CLI 校验。
+> - **100% 独立自包含规范（当前宿主版本以 [`app/build.gradle.kts`](../app/build.gradle.kts) / `DEFAULT_HOST_VERSION` 为准）**：涵盖模块化 `.zip`/`.wlxplugin` 包、`plugin.json`、`locales/*.json` 零重装双语、**47 项运行时钩子**、播客与灵活扩展、HLS/DASH/**SABR v1 点播音频**与 MediaDrm、分段 `Range` 读取、原生级登录态请求一致性（`env.userAgent`/`env.acceptLanguage`/`env.cookies`）、运行诊断日志导出与自动脱敏、三态认证、LX 增强器、沙箱垫片及本地 CLI 校验。
 > - **官方净室配套**：Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · 类型 [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · 模块化示例 [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · 单文件示例 [`demo-plugin.js`](./plugin-sdk/demo-plugin.js)。
 
 ---
@@ -243,8 +243,8 @@ node -e 'JSON.parse(require("fs").readFileSync("my-plugin-pkg/plugin.json","utf8
 # 2. 纯命令行打包（plugin.json 位于 ZIP 根目录）
 (cd my-plugin-pkg && zip -r -X ../my-plugin.zip plugin.json icon.png locales src -x "*.DS_Store" "*__MACOSX*" "*Thumbs.db")
 
-# 3. WeiloX 真实 JVM QuickJS 沙箱离线校验（支持目录、.zip/.wlxplugin、.js）
-./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -PhostVersion=2.0.51 -Plang=zh-CN --no-daemon
+# 3. WeiloX 真实 JVM QuickJS 沙箱离线校验（支持目录、.zip/.wlxplugin、.js；默认读取 app/build.gradle.kts 宿主版本，可用 -PhostVersion=<semver> 覆盖）
+./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -Plang=zh-CN --no-daemon
 
 # 4. 校验并确定性打包 .zip（有错误自动拒绝打包）
 ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon

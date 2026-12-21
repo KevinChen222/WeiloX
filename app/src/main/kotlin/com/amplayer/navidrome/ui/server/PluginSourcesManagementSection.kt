@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -236,17 +237,15 @@ internal fun ServerPluginDetailRouteHost(
     ) { targetUri ->
         if (targetUri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val writeResult = runCatching {
+            val writeResult = runSuspendCatching {
                 val reportText = pluginViewModel.buildDiagnosticReport(targetPlugin.pluginId)
                 withContext(Dispatchers.IO) {
                     PluginDiagnosticLogExporter.writeReportToUri(context, targetUri, reportText).getOrThrow()
                 }
             }
-            writeResult.onSuccess {
-                toastController.showSuccess(exportSuccessMsg)
-            }.onFailure {
-                toastController.showError(exportFailedMsg)
-            }
+            writeResult
+                .onSuccess { toastController.showSuccess(exportSuccessMsg) }
+                .onFailure { toastController.showError(exportFailedMsg) }
         }
     }
 
@@ -324,7 +323,7 @@ internal fun ServerPluginDetailRouteHost(
         diagnosticLogCount = diagnosticLogCount,
         onShareDiagnosticLog = {
             scope.launch {
-                val shareResult = runCatching {
+                val shareResult = runSuspendCatching {
                     val fileName = pluginViewModel.suggestedDiagnosticFileName(targetPlugin.pluginId)
                     val reportText = pluginViewModel.buildDiagnosticReport(targetPlugin.pluginId)
                     withContext(Dispatchers.IO) {
@@ -337,7 +336,7 @@ internal fun ServerPluginDetailRouteHost(
                     }
                 }
                 shareResult.onSuccess { intent ->
-                    runCatching { context.startActivity(intent) }
+                    runSuspendCatching { context.startActivity(intent) }
                         .onFailure { toastController.showError(shareFailedMsg) }
                 }.onFailure {
                     toastController.showError(shareFailedMsg)

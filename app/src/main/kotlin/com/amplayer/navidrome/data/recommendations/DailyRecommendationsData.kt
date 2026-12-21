@@ -42,7 +42,7 @@ import com.amplayer.navidrome.core.subsonic.SubsonicRouteResult
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
 import com.amplayer.navidrome.core.subsonic.unsupportedSubsonicRouteId
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
-import com.amplayer.navidrome.util.runCatchingCancellable
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.text.Normalizer
 import java.time.ZoneId
@@ -240,7 +240,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { trySend(hasNetwork()) }
         }
         val manager = network
-        val registered = runCatching { manager?.registerDefaultNetworkCallback(watcher); manager != null }.getOrDefault(false)
+        val registered = runSuspendCatching { manager?.registerDefaultNetworkCallback(watcher); manager != null }.getOrDefault(false)
         trySend(hasNetwork())
         awaitClose { if (registered) manager?.unregisterNetworkCallback(watcher) }
     }.distinctUntilChanged()
@@ -286,7 +286,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         )
         if (updated && !scope.local && scope.serverId.isSubsonicServerId) {
             cloudAsyncScope.launch {
-                runCatchingCancellable {
+                runSuspendCatching {
                     val config = servers.activeServer.first()?.takeIf { DailyScope.from(it) == scope }
                         ?: return@launch
                     if (offline.first() || !hasNetwork()) {
@@ -313,7 +313,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
     override suspend fun flushPendingCloudSync(scope: DailyScope, day: Long, clock: DailyClock) {
         if (scope.local || !scope.serverId.isSubsonicServerId || offline.first() || !hasNetwork()) return
         val config = servers.activeServer.first()?.takeIf { DailyScope.from(it) == scope } ?: return
-        runCatchingCancellable {
+        runSuspendCatching {
             cloudSync.flushPendingOfflineSync(
                 server = config,
                 scope = scope,
@@ -825,7 +825,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
                         val (seedArtistId, seedArtistName) = resolveSeedArtist(songs, artistAffinity)
                         val artistNames = LinkedHashSet<String>()
                         if (seedArtistId != null) {
-                            val artistInfo = runCatchingCancellable {
+                            val artistInfo = runSuspendCatching {
                                 api.getArtistInfo2(scope.serverId, seedArtistId, count = MAX_SIMILAR_ARTISTS)
                             }.getOrNull()
                             artistInfo?.similarArtists
@@ -840,7 +840,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
                         }
                         for (artistName in artistNames) {
                             if (collected.size >= SUPPLEMENT_MAX_SONGS || !current() || offline.first()) break
-                            val topSongs = runCatchingCancellable {
+                            val topSongs = runSuspendCatching {
                                 api.getTopSongs(scope.serverId, artistName, count = TOP_SONGS_PER_ARTIST)
                             }.getOrNull().orEmpty()
                             filterScoped(topSongs).forEach { song ->

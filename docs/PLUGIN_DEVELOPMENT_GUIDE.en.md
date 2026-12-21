@@ -1,11 +1,11 @@
-# WeiloX Audio Source Plugin Development Guide (v2.0.51)
+# WeiloX Audio Source Plugin Development Guide (Current Host Contract)
 
 > **Language / 语言**: English (Current) · [简体中文完整规范 (`PLUGIN_DEVELOPMENT_GUIDE.md`)](./PLUGIN_DEVELOPMENT_GUIDE.md)
 
 > [!IMPORTANT]
 > **Scope & Clean-Room Notice**
 > - **Open-Source Host Only**: WeiloX is an open-source audio player host and isolated QuickJS sandbox runtime. It does **not** bundle, host, or ship any third-party platform scripts or streaming endpoints; all plugins are authored and imported independently by developers or users. All `*.example.com` hosts in this guide are fictional placeholders.
-> - **Self-Contained Specification (v2.0.51)**: Covers modular `.zip` / `.wlxplugin` packages, `plugin.json` (`schemaVersion = 1`), live zero-reinstall bilingual i18n (`zh-CN` / `en`), all **47 runtime hooks**, first-class Podcasts & Episodes, declarative Library/Search/Home extensions, HLS/DASH/**SABR v1 VoD audio**, bounded chunked Range streaming, Android MediaDrm + `acquireDrmLicense`, native-grade authenticated HTTP/WebView/CookieJar parity (`env.userAgent`, `env.acceptLanguage`, `env.cookies`), redacted runtime diagnostic log export, 3-mode native authentication, LX Music v2.0+ enhancers, sandbox security policies, shims, and CLI verification.
+> - **Self-Contained Specification (Host version SSOT: [`app/build.gradle.kts`](../app/build.gradle.kts) / `DEFAULT_HOST_VERSION`)**: Covers modular `.zip` / `.wlxplugin` packages, `plugin.json` (`schemaVersion = 1`), live zero-reinstall bilingual i18n (`zh-CN` / `en`), all **47 runtime hooks**, first-class Podcasts & Episodes, declarative Library/Search/Home extensions, HLS/DASH/**SABR v1 VoD audio**, bounded chunked Range streaming, Android MediaDrm + `acquireDrmLicense`, native-grade authenticated HTTP/WebView/CookieJar parity (`env.userAgent`, `env.acceptLanguage`, `env.cookies`), redacted runtime diagnostic log export, 3-mode native authentication, LX Music v2.0+ enhancers, sandbox security policies, shims, and CLI verification.
 > - **Official Clean-Room SDK Artifacts**: Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · Types [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · Modular Starter [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · Single-File Starter [`demo-plugin.js`](./plugin-sdk/demo-plugin.js).
 
 ---
@@ -163,7 +163,8 @@ Throw `Error` with `err.code` (plus optional `err.httpStatus` / `err.retryAfterM
 - **Forbidden / Absent**: `fs`, `path`, `os`, `child_process`, `cluster`, `vm`, `worker_threads`, `stream`, `events`, `zlib` (`require('zlib')` unavailable; use `lx.utils.zlib` or pure JS), `net`, `tls`, `http`, `https`, `dns`, `dgram`, Node `crypto`, `XMLHttpRequest`, `WebSocket`, `ReadableStream`, `window`, `document`, `localStorage`, `sessionStorage`, `navigator`, `crypto.subtle`, `setInterval`.
 - **CLI Verification & Packing**:
   ```bash
-  ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -PhostVersion=2.0.51 -Plang=en --no-daemon
+  # Host version defaults to app/build.gradle.kts (override with -PhostVersion=<semver>)
+  ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -Plang=en --no-daemon
   ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
   ```
 

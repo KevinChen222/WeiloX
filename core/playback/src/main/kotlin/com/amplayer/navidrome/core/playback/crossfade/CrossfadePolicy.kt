@@ -9,7 +9,7 @@ import kotlin.math.pow
 
 /**
  * Apple Music-style crossfade decision policy with automatic sequential album exemption
- * and logarithmic volume ramp curves (M2.6).
+ * and logarithmic volume ramp curves.
  */
 object CrossfadePolicy {
     private const val MIN_GAIN_DB: Double = -48.0

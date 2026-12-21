@@ -147,7 +147,7 @@ internal fun sampleBouncyBarHeight(barIndex: Int, phaseSeconds: Float): Float {
 }
 
 /**
- * Apple Music "Now Playing" animated equalizer icon (`APPLE_MUSIC_UI_SPEC.md` §2.7 & §4.3).
+ * Apple Music "Now Playing" animated equalizer icon.
  *
  * Defaults to the five-bar iOS 26 `BouncyBars.caar.json` animation; pass [barCount] `3` for the
  * compact legacy three-bar meter. Other values are coerced to the nearest supported count.

@@ -262,7 +262,7 @@ internal fun computeSteadyStateBoundsInRoot(
 
 /**
  * Primary MeiloX-calibrated Now Playing artwork + fading-edge marquee metadata + elastic
- * flat-clipped progress & volume sliders + morphing transport controls (`M4.2`–`M4.6`).
+ * flat-clipped progress & volume sliders + morphing transport controls.
  */
 @Composable
 internal fun NowPlayingControlsView(

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.sandbox
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.pluginruntime.bridge.PluginCheerioBridge
 import com.amplayer.navidrome.core.pluginruntime.bridge.PluginCryptoBridge
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
@@ -14,6 +15,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -93,7 +95,7 @@ class QuickJsScriptExecutor(
                 if (finished.get()) return@scheduleAtFixedRate
                 if (isCancelled() && finished.compareAndSet(false, true)) {
                     synchronized(activeRequestIds) {
-                        activeRequestIds.forEach { reqId -> runCatching { httpBridge.cancelHttp(reqId) } }
+                        activeRequestIds.forEach { reqId -> runSuspendCatching { httpBridge.cancelHttp(reqId) } }
                     }
                     completion.complete(
                         PluginJsEvalResult(
@@ -119,12 +121,12 @@ class QuickJsScriptExecutor(
                         "Plugin JS total execution watchdog exceeded (${limits.totalTimeoutMs}ms)"
                     }
                     synchronized(activeRequestIds) {
-                        activeRequestIds.forEach { reqId -> runCatching { httpBridge.cancelHttp(reqId) } }
+                        activeRequestIds.forEach { reqId -> runSuspendCatching { httpBridge.cancelHttp(reqId) } }
                     }
                     completion.completeExceptionally(
                         PluginWatchdogTimeoutException(reason, isSingleCallLimit = isSingle),
                     )
-                    runCatching { onWatchdogTimeout(isSingle, reason) }
+                    runSuspendCatching { onWatchdogTimeout(isSingle, reason) }
                 }
             },
             WATCHDOG_POLL_MS,
@@ -222,6 +224,11 @@ class QuickJsScriptExecutor(
                 if (finished.compareAndSet(false, true)) {
                     completion.complete(outcome)
                 }
+            } catch (ce: CancellationException) {
+                if (finished.compareAndSet(false, true)) {
+                    completion.cancel(ce)
+                }
+                throw ce
             } catch (t: Throwable) {
                 if (finished.compareAndSet(false, true)) {
                     val fallbackLogs = drainLogsAfterCrash(quickJs, timedOut.get(), t)
@@ -237,7 +244,7 @@ class QuickJsScriptExecutor(
             } finally {
                 cheerioBridge.clear()
                 if (!timedOut.get()) {
-                    runCatching { quickJs?.close() }
+                    runSuspendCatching { quickJs?.close() }
                 }
             }
         }

@@ -9,7 +9,7 @@ import com.amplayer.navidrome.core.model.Song
 /**
  * Extension hook for reading embedded USLT/SYLT/LYRICS tags from offline downloaded audio files.
  *
- * M6 offline storage can replace the default no-op reader without changing the provider chain.
+ * Offline storage can replace the default no-op reader without changing the provider chain.
  */
 fun interface EmbeddedLyricsReader {
     suspend fun readEmbeddedLyrics(song: Song): String?

@@ -68,7 +68,7 @@
 - **多服务器与可靠同步**：支持多服务器数据隔离、歌单读写与权限校验（远端只读或 403/50 时自动降级为设备本地歌单兜底）、星标同步，以及持久化优先的 Scrobble / Now Playing 断网补发队列。
 
 ### 2. 离线优先曲库与可定制资料库
-- **Room v14 单一可信源（SSOT）**：结合 **Paging 3 (`RemoteMediator`)** 分页加载与 **FTS4** 本地全文检索，曲库浏览与搜索即时响应。
+- **Room v15 单一可信源（SSOT）**：结合 **Paging 3 (`RemoteMediator`)** 分页加载与 **FTS4** 本地全文检索，曲库浏览与搜索即时响应。
 - **可编辑分类与多视图浏览**：支持资料库分类自由排序与显隐（含「已下载与缓存」入口）、专辑网格/列表视图切换、常驻贴边字母快速索引条与本地文件夹目录树直览。
 - **双层缓存隔离与按音源精细管控**：严格区分「边听边存 `SimpleCache`」与「永久离线下载文件」，支持跨音源完整曲目字节缓存复用、按音源查看缓存占用明细及「仅清理当前音源 / 清理全部音源」按需清理，清理或限容时 100% 保护离线曲目、设备本地歌单与歌词偏移。
 
@@ -113,7 +113,7 @@
 - **[WeiloX 音源插件开发指南（`docs/PLUGIN_DEVELOPMENT_GUIDE.md`）](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)**（100% 独立自包含规范，单文件即可指导开发者或 AI 从零编写合规插件）
   - **模块化 `.zip` / `.wlxplugin` 插件包（推荐）**：`plugin.json` 清单规范、自定义 `icon.png`、`locales/*.json` 外置多语言、零构建原生相对 `require('./...')`（`.js`/`.cjs`/`.json` 与循环引用）、`4 MiB / 64 文件 / 禁二进制` 安全红线，以及单文件 `.js` 同名无损原地升级保留登录态。
   - **沙箱边界与网络安全**：`:source_sandbox` 隔离进程、按模块 QuickJS 字节码缓存与双看门狗、强制 `networkPolicy` 逐跳重定向/SSRF 校验、更新增权确认、Keystore AES-256-GCM 凭据与 `env.storage` 加密 KV 隔离。
-  - **MusicFree 一级音源契约（41 项钩子）**：`minHostVersion` 版本门控、声明式 `requestHeaders` 与 `{size}` 封面模板、多页 `getArtistWorks` / 歌单 / 专辑分页、`getMediaSource` 第 3 参数 `options.qualityTier`（区分 `hires` 与 `lossless` 及音频遥测）、`audioByteCachePolicy` 与短时效 URL `cacheControl` 解耦、HTTP 403/410 自动刷新、结构化逐字歌词 JSON `lines` / YRC 与 `±600 ms` 翻译对齐、无损 `sourcePayloadJson` 透传。
+  - **MusicFree 一级音源契约（47 项钩子）**：`minHostVersion` 版本门控、声明式 `requestHeaders` 与 `{size}` 封面模板、多页 `getArtistWorks` / 歌单 / 专辑分页、`getMediaSource` 第 3 参数 `options.qualityTier`（区分 `hires` 与 `lossless` 及音频遥测）、`audioByteCachePolicy` 与短时效 URL `cacheControl` 解耦、HTTP 403/410 自动刷新、结构化逐字歌词 JSON `lines` / YRC 与 `±600 ms` 翻译对齐、无损 `sourcePayloadJson` 透传。
   - **一级播客契约与灵活声明式扩展（v2.0.36+）**：`podcast` / `podcast_episode` 检索与 `ep_` ID 命名空间、`getPodcastInfo` / `getPodcastEpisodes` 排序分页、`getUserSubscribedPodcasts` / `getRecommendPodcasts` 与双向订阅、自动绕过 LX 增强器与付费锁集占位语音拦截、Show Notes 兜底；以及 `librarySections`（17 枚安全 Mochi 图标 / 最多 12 栏）、`hiddenLibraryCategories`、`customSearchTypes`（最多 6 栏）与声明式 `getHomeSections()`（含 `replaceDefault`）。
   - **账号资料库、官方日推与三态认证**：账号资料库/日推/双向写入钩子、类型化 `userVariables`（`text`/`password`/`boolean`/`select` + HTTPS `helpUrl`）、`webAuth`（隔离 WebView）、`qrAuth`（端侧本地二维码与相册保存、匿名防风控轮询）与 10 项标准错误码 `PluginErrorCode`（含 `SETUP_REQUIRED`）。
   - **LX Music v2.0+ 增强器契约（`globalThis.lx`）、并发防风控与完整沙箱 Shims 清单**：覆盖 `fetch`/`AbortController`/`axios`/`crypto-js`/`cheerio`/`qs`/`he`/`dayjs`/`big-integer`/`Buffer`/`URL`/`env.storage`、可运行内联模板与交付前自检清单。
@@ -145,7 +145,7 @@
 | `:core:recommendations` | 纯 Kotlin JVM 每日推荐排序器与离线评估器（0 Android 依赖） |
 | `:core:media-container` | 纯 Kotlin JVM 媒体容器解析（0 Android 依赖），包含 ISO BMFF、WAV 内嵌封面、FLAC `CUESHEET`/`PICTURE` 与 DSD 头部读取 |
 | `:core:subsonic` | OpenSubsonic REST 客户端、动态鉴权、Keystore 凭据加密、TOFU TLS、双地址容灾、共享 OkHttp 池与独立插件媒体池 |
-| `:core:database` | Room v14 本地数据库（SSOT，含 `sourcePayloadJson`）、Paging 3 `RemoteMediator`、FTS4 全文检索、迁移脚本与本地歌单兜底 |
+| `:core:database` | Room v15 本地数据库（SSOT，含 `sourcePayloadJson`）、Paging 3 `RemoteMediator`、FTS4 全文检索、迁移脚本与本地歌单兜底 |
 | `:core:playback` | 0-Compose 的 Media3 `MediaLibraryService`、Subsonic/插件复合流解析、AAudio/Bit-Perfect、低功耗后台播放、DSP、DSD/WavPack/APE 与 FFmpeg 解码 |
 | `:core:local-scanner` | 0-Compose 本地多文件夹扫描、4 路并行元数据解析、Poweramp 风格分隔/编码规则与 `.cue`/`.m3u`/`.dsf`/`.dff` 解析 |
 | `:core:lyrics` | 0-Compose 歌词解析器（TTML/ELRC/YRC/QRC/LRC）、多源提供者链路（OpenSubsonic/插件/内嵌/AMLL/LRCLIB）与 Room 缓存 |

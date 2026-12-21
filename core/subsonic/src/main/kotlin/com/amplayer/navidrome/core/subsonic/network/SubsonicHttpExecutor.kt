@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.subsonic.network
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.EndpointHealthSnapshot
 import com.amplayer.navidrome.core.model.EndpointProbeStatus
@@ -102,9 +103,7 @@ internal class SubsonicHttpExecutor(
             singleAttempt = false,
         )
 
-    /**
-     * Unauthenticated `GET /rest/getOpenSubsonicExtensions` using legacy URL arguments.
-     */
+    /** Unauthenticated `GET /rest/getOpenSubsonicExtensions` using legacy URL arguments. */
     suspend fun probeOpenSubsonicExtensions(
         baseUrl: String,
         fallbackUrls: List<String> = emptyList(),
@@ -136,7 +135,7 @@ internal class SubsonicHttpExecutor(
                     routeServerId = serverId,
                 )
             } finally {
-                runCatching { isolatedClient.connectionPool.evictAll() }
+                runSuspendCatching { isolatedClient.connectionPool.evictAll() }
             }
         } else {
             probeOpenSubsonicExtensions(
@@ -169,17 +168,9 @@ internal class SubsonicHttpExecutor(
             )
             SubsonicMappers.toCapabilities(response.value)
         } catch (e: SubsonicHttpStatusException) {
-            if (gracefulOnLegacyServer && e.statusCode == 404) {
-                OpenSubsonicCapabilities()
-            } else {
-                throw e
-            }
+            if (gracefulOnLegacyServer && e.statusCode == 404) OpenSubsonicCapabilities() else throw e
         } catch (e: SubsonicApiException) {
-            if (gracefulOnLegacyServer) {
-                OpenSubsonicCapabilities()
-            } else {
-                throw e
-            }
+            if (gracefulOnLegacyServer) OpenSubsonicCapabilities() else throw e
         }
     }
 
@@ -205,7 +196,7 @@ internal class SubsonicHttpExecutor(
                 )
                 SubsonicMappers.toPingResult(response)
             } finally {
-                runCatching { isolatedClient.connectionPool.evictAll() }
+                runSuspendCatching { isolatedClient.connectionPool.evictAll() }
             }
         }
         val response = executeAuthenticated(
@@ -312,7 +303,7 @@ internal class SubsonicHttpExecutor(
                 networkTypeLabel = networkLabel,
             )
         } finally {
-            runCatching { probeClient.connectionPool.evictAll() }
+            runSuspendCatching { probeClient.connectionPool.evictAll() }
         }
     }
 
@@ -604,6 +595,8 @@ internal class SubsonicHttpExecutor(
                         }
                     },
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 complete(Result.failure(e))
             }

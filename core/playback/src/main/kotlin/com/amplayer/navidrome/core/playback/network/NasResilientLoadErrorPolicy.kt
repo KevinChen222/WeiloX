@@ -24,7 +24,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
 /**
- * NAS HDD spin-up & weak-network resilient [LoadErrorHandlingPolicy] (M7.5).
+ * NAS HDD spin-up & weak-network resilient [LoadErrorHandlingPolicy].
  *
  * Home NAS drives often take 6–12 seconds to spin up from standby, returning initial timeouts
  * or transient HTTP 502/503/504 responses from reverse proxies (Caddy / Nginx / Cloudflare Tunnel).

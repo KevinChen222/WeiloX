@@ -64,6 +64,7 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
 import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
@@ -378,17 +379,15 @@ fun SettingsCenterScreen(
         val vm = pluginSourceViewModel ?: return@rememberLauncherForActivityResult
         if (targetUri == null) return@rememberLauncherForActivityResult
         dragScope.launch {
-            val writeResult = runCatching {
+            val writeResult = runSuspendCatching {
                 val reportText = vm.buildDiagnosticReport(pluginId = null)
                 withContext(Dispatchers.IO) {
                     PluginDiagnosticLogExporter.writeReportToUri(context, targetUri, reportText).getOrThrow()
                 }
             }
-            writeResult.onSuccess {
-                toastController.showSuccess(diagExportSuccessMsg)
-            }.onFailure {
-                toastController.showError(diagExportFailedMsg)
-            }
+            writeResult
+                .onSuccess { toastController.showSuccess(diagExportSuccessMsg) }
+                .onFailure { toastController.showError(diagExportFailedMsg) }
         }
     }
     val dismissThresholdPx = with(density) { 110.dp.toPx() }
@@ -922,7 +921,7 @@ fun SettingsCenterScreen(
                                 onClick = {
                                     showPluginDiagnosticsDialog = false
                                     dragScope.launch {
-                                        val shareResult = runCatching {
+                                        val shareResult = runSuspendCatching {
                                             val fileName = pluginSourceViewModel.suggestedDiagnosticFileName(pluginId = null)
                                             val reportText = pluginSourceViewModel.buildDiagnosticReport(pluginId = null)
                                             withContext(Dispatchers.IO) {
@@ -935,7 +934,7 @@ fun SettingsCenterScreen(
                                             }
                                         }
                                         shareResult.onSuccess { intent ->
-                                            runCatching { context.startActivity(intent) }
+                                            runSuspendCatching { context.startActivity(intent) }
                                                 .onFailure { toastController.showError(diagShareFailedMsg) }
                                         }.onFailure {
                                             toastController.showError(diagShareFailedMsg)

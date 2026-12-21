@@ -34,7 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Default [PlaybackController] implementation managing a lifecycle-safe Media3 [MediaController]
- * connection to [PlaybackService] using only `applicationContext` (M2.1 & M6).
+ * connection to [PlaybackService] using only `applicationContext`.
  *
  * Never retains any Activity, Window, or View reference.
  */

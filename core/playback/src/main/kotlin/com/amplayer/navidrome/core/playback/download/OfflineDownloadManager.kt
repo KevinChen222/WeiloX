@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.playback.download
 import android.content.Context
 import androidx.annotation.StringRes
 import androidx.media3.common.util.UnstableApi
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
@@ -48,7 +49,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Singleton
 
 /**
- * Offline download queue & persistence manager (M6.1).
+ * Offline download queue & persistence manager.
  *
  * Supports single song / album / playlist downloads, original lossless (`/rest/download`) or
  * 128 kbps Opus transcoding, zero-traffic copy from `SimpleCache`, HTTP `Range` resumable `.part`
@@ -253,18 +254,16 @@ class OfflineDownloadManager internal constructor(
         val jobsToCancel = activeJobs.entries.filter { (key, _) -> key.serverId == serverId }
         for ((key, job) in jobsToCancel) {
             activeJobs.remove(key, job)
-            runCatching { job.cancelAndJoin() }
+            runSuspendCatching { job.cancelAndJoin() }
         }
         val pendingCommands = synchronized(commandTails) {
             commandTails.entries.filter { (key, _) -> key.serverId == serverId }.map { it.value }
         }
-        for (cmd in pendingCommands) {
-            runCatching { cmd.cancelAndJoin() }
-        }
+        for (cmd in pendingCommands) runSuspendCatching { cmd.cancelAndJoin() }
         wifiPausedJobs.keys.removeIf { it.serverId == serverId }
         pendingSongsByKey.keys.removeIf { it.serverId == serverId }
         completedIndex.removeForServer(serverId)
-        runCatching { downloadStore.deleteAll(serverId) }
+        runSuspendCatching { downloadStore.deleteAll(serverId) }
         completedIndex.deleteServerDirectory(serverId)
     }
 

@@ -8,7 +8,7 @@ import android.os.Bundle
 
 /**
  * Forward-compatibility helper for Android 16 (API 36) Promoted Ongoing / Live Updates
- * notifications and OPPO ColorOS lockscreen / AOD media capsule hints (M6.14).
+ * notifications and OPPO ColorOS lockscreen / AOD media capsule hints.
  *
  * Gracefully degrades to no-ops on Android 10–15 without requiring privileged permissions.
  */

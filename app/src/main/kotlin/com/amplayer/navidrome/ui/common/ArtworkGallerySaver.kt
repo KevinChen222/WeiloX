@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.Environment
 import android.provider.MediaStore
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -160,10 +161,10 @@ internal suspend fun saveArtworkToGallery(
         resolver.update(insertedUri, publishValues, null, null)
         true
     } catch (ce: CancellationException) {
-        runCatching { resolver.delete(insertedUri, null, null) }
+        runSuspendCatching { resolver.delete(insertedUri, null, null) }
         throw ce
     } catch (_: Throwable) {
-        runCatching { resolver.delete(insertedUri, null, null) }
+        runSuspendCatching { resolver.delete(insertedUri, null, null) }
         false
     }
 }

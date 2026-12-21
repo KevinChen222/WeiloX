@@ -177,7 +177,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         updateAdaptiveRefreshRateHint(isActiveMotion = false)
         playbackController.disconnect()
-        // M7.3: Proactively release non-essential decoded cover bitmaps when entering background
+        // Proactively release non-essential decoded cover bitmaps when entering background
         runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
         super.onStop()
     }

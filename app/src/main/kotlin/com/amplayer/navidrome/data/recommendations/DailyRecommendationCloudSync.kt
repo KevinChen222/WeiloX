@@ -11,7 +11,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.PlaylistPrivacyException
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
-import com.amplayer.navidrome.util.runCatchingCancellable
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.LocalDate
 import java.time.ZoneId
@@ -341,7 +341,7 @@ internal class DailyRecommendationCloudSync internal constructor(
     suspend fun fetchAccountPlaylists(server: ServerConfig): List<Playlist>? {
         if (!server.supportsSubsonicCloudSync() || server.username.isBlank()) return null
         return withTimeoutOrNull(PLAYLIST_LIST_TIMEOUT_MS) {
-            runCatchingCancellable { api.getPlaylists(server.id, server.username) }.getOrNull()
+            runSuspendCatching { api.getPlaylists(server.id, server.username) }.getOrNull()
         }
     }
 
@@ -440,12 +440,12 @@ internal class DailyRecommendationCloudSync internal constructor(
     ) {
         if (!server.supportsSubsonicCloudSync() || server.username.isBlank()) return
         withTimeoutOrNull(SIGNAL_SYNC_TIMEOUT_MS) {
-            runCatchingCancellable {
+            runSuspendCatching {
                 signalRefresher.refresh(server.id, forceSignalRefresh)
             }
         }
         withTimeoutOrNull(DISLIKE_SYNC_TIMEOUT_MS) {
-            runCatchingCancellable {
+            runSuspendCatching {
                 val pendingDislikes = pendingStore.getPendingDislikes(server.id)
                 val playlists = preloadedPlaylists ?: api.getPlaylists(server.id, server.username)
 
@@ -480,7 +480,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                 )
                 if (dislikePlaylist != null) {
                     val detail = api.getPlaylist(server.id, dislikePlaylist.id)
-                    if (detail.playlist.isPublic) return@runCatchingCancellable
+                    if (detail.playlist.isPublic) return@runSuspendCatching
                     val remoteIds = detail.songs
                         .asSequence()
                         .filter { it.serverId == server.id && it.id.isNotBlank() }
@@ -513,7 +513,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                             name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
                             songIds = localIds,
                         )
-                        if (created.playlist.isPublic) return@runCatchingCancellable
+                        if (created.playlist.isPublic) return@runSuspendCatching
                     }
                 }
                 if (pendingDislikes.isNotEmpty()) {
@@ -541,7 +541,7 @@ internal class DailyRecommendationCloudSync internal constructor(
     ): RemoteAdoptOutcome {
         if (!server.supportsSubsonicCloudSync() || scope.local || server.username.isBlank()) return RemoteAdoptOutcome()
         return withTimeoutOrNull(ADOPT_TIMEOUT_MS) {
-            runCatchingCancellable {
+            runSuspendCatching {
                 val playlists = preloadedPlaylists ?: api.getPlaylists(server.id, server.username)
                 val recoPlaylist = findOwnedSystemPlaylist(
                     playlists = playlists,
@@ -554,7 +554,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                 val todayYyyyMmDd = epochDayToYyyyMmDd(day)
                 val (remoteMeta, scopedSongs) = if (recoPlaylist != null) {
                     val detail = api.getPlaylist(server.id, recoPlaylist.id)
-                    if (detail.playlist.isPublic) return@runCatchingCancellable RemoteAdoptOutcome()
+                    if (detail.playlist.isPublic) return@runSuspendCatching RemoteAdoptOutcome()
                     val parsedMeta = parseComment(detail.playlist.comment)
                     val filteredSongs = detail.songs.filter { song ->
                         song.serverId == server.id &&
@@ -587,7 +587,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                             nowMs = nowMs,
                         )
                         pendingStore.clearPendingPublish(server.id, day)
-                        return@runCatchingCancellable RemoteAdoptOutcome(
+                        return@runSuspendCatching RemoteAdoptOutcome(
                             adoptedSnapshot = adopted,
                             existingPlaylistId = recoPlaylist?.id,
                             remoteComment = remoteMeta,
@@ -597,14 +597,14 @@ internal class DailyRecommendationCloudSync internal constructor(
                     val pendingSongIds = pending.songIds.filterNot { it in dislikedIds }
                     if (pendingSongIds.isEmpty()) {
                         pendingStore.clearPendingPublish(server.id, day)
-                        return@runCatchingCancellable RemoteAdoptOutcome(
+                        return@runSuspendCatching RemoteAdoptOutcome(
                             adoptedSnapshot = null,
                             existingPlaylistId = recoPlaylist?.id,
                             remoteComment = remoteMeta,
                         )
                     }
-                    val pendingZone = runCatching { ZoneId.of(pending.zoneId) }.getOrDefault(ZoneOffset.UTC)
-                    return@runCatchingCancellable when (
+                    val pendingZone = runSuspendCatching { ZoneId.of(pending.zoneId) }.getOrDefault(ZoneOffset.UTC)
+                    return@runSuspendCatching when (
                         val outcome = publishSongIdsAndVerify(
                             server = server,
                             scope = scope,
@@ -642,7 +642,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                     }
                 }
 
-                if (recoPlaylist == null) return@runCatchingCancellable RemoteAdoptOutcome()
+                if (recoPlaylist == null) return@runSuspendCatching RemoteAdoptOutcome()
                 if (remoteMeta != null &&
                     remoteMeta.day == todayYyyyMmDd &&
                     remoteMeta.alg >= minAlgorithmVersion &&
@@ -728,7 +728,7 @@ internal class DailyRecommendationCloudSync internal constructor(
     ): PublishVerifyOutcome {
         var privacyRefused = false
         val outcome = withTimeoutOrNull(PUBLISH_TIMEOUT_MS) {
-            val attempt = runCatchingCancellable {
+            val attempt = runSuspendCatching {
                 val localDeviceTag = deviceTagProvider().trim().ifEmpty { DEFAULT_DEVICE_TAG }
                 val localMeta = DailyRecommendationCloudComment(
                     day = epochDayToYyyyMmDd(day),
@@ -760,7 +760,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                     )
                     if (created.playlist.isPublic) {
                         privacyRefused = true
-                        return@runCatchingCancellable PublishVerifyOutcome.Skipped
+                        return@runSuspendCatching PublishVerifyOutcome.Skipped
                     }
                     api.updatePlaylist(
                         serverId = server.id,
@@ -775,7 +775,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                 val readBack = api.getPlaylist(server.id, targetPlaylistId)
                 if (readBack.playlist.isPublic) {
                     privacyRefused = true
-                    return@runCatchingCancellable PublishVerifyOutcome.Skipped
+                    return@runSuspendCatching PublishVerifyOutcome.Skipped
                 }
                 val remoteMeta = parseComment(readBack.playlist.comment)
                 val readBackSongs = readBack.songs.filter { it.serverId == server.id && it.id.isNotBlank() }
@@ -838,7 +838,7 @@ internal class DailyRecommendationCloudSync internal constructor(
         if (!server.supportsSubsonicCloudSync() || server.username.isBlank() || songId.isBlank()) return
         var privacyRefused = false
         val synced = withTimeoutOrNull(DISLIKE_SYNC_TIMEOUT_MS) {
-            val attempt = runCatchingCancellable {
+            val attempt = runSuspendCatching {
                 val playlists = api.getPlaylists(server.id, server.username)
                 val recoPlaylist = findOwnedSystemPlaylist(
                     playlists = playlists,
@@ -846,9 +846,9 @@ internal class DailyRecommendationCloudSync internal constructor(
                     name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
                 )
                 if (recoPlaylist != null) {
-                    val recoAttempt = runCatchingCancellable {
+                    val recoAttempt = runSuspendCatching {
                         val detail = api.getPlaylist(server.id, recoPlaylist.id)
-                        if (detail.playlist.isPublic) return@runCatchingCancellable
+                        if (detail.playlist.isPublic) return@runSuspendCatching
                         val indexesToRemove = detail.songs.mapIndexedNotNull { index, song ->
                             index.takeIf { song.id == songId }
                         }
@@ -875,7 +875,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                     val detail = api.getPlaylist(server.id, dislikePlaylist.id)
                     if (detail.playlist.isPublic) {
                         privacyRefused = true
-                        return@runCatchingCancellable false
+                        return@runSuspendCatching false
                     }
                     if (detail.songs.none { it.id == songId }) {
                         api.updatePlaylist(
@@ -893,7 +893,7 @@ internal class DailyRecommendationCloudSync internal constructor(
                     )
                     if (created.playlist.isPublic) {
                         privacyRefused = true
-                        return@runCatchingCancellable false
+                        return@runSuspendCatching false
                     }
                 }
                 true
@@ -917,7 +917,7 @@ internal class DailyRecommendationCloudSync internal constructor(
         songIds: List<String>,
         comment: String,
     ): String {
-        val replacedByCreate = runCatchingCancellable {
+        val replacedByCreate = runSuspendCatching {
             val replaced = api.createPlaylist(
                 serverId = serverId,
                 name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,

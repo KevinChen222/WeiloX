@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.subsonic.network
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.AuthMode
@@ -396,7 +397,7 @@ internal class DefaultSubsonicApiClient(
             val resolvedId = resultDto.id?.contentOrNull?.takeIf { it.isNotBlank() } ?: playlistId
             if (resultDto.public == true) {
                 val relock = withContext(NonCancellable) {
-                    runCatching {
+                    runSuspendCatching {
                         httpExecutor.executeAuthenticated(
                             server = server,
                             secret = secret,
@@ -428,7 +429,7 @@ internal class DefaultSubsonicApiClient(
         val expectedServer = response.type == null || response.type.equals("navidrome", ignoreCase = true)
         if (dto.public == true || (dto.public == null && !expectedServer)) {
             val cleanup = withContext(NonCancellable) {
-                runCatching {
+                runSuspendCatching {
                     httpExecutor.executeAuthenticated(
                         server = server,
                         secret = secret,
@@ -1018,9 +1019,7 @@ internal class DefaultSubsonicApiClient(
             serverVersion = probed.serverVersion ?: existing.serverVersion,
             apiVersion = probed.apiVersion.ifBlank { existing.apiVersion },
         )
-        if (merged != existing) {
-            runCatching { serverRepository.updateCapabilities(server.id, merged) }
-        }
+        if (merged != existing) runSuspendCatching { serverRepository.updateCapabilities(server.id, merged) }
         return server.copy(capabilities = merged)
     }
 

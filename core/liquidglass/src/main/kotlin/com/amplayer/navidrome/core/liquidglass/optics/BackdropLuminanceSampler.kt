@@ -51,6 +51,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -671,7 +672,7 @@ private suspend fun captureSettledBackdropSample(
             ) {
                 val layerSize = activeBackdrop.raw.graphicsLayer.size
                 if (layerSize.width > 0 && layerSize.height > 0) {
-                    val sample = runCatching {
+                    val sample = try {
                         val sampleWidth = rootRect.width.coerceAtLeast(8f)
                         val sampleHeight = rootRect.height.coerceAtLeast(8f)
                         probeLayer.record(
@@ -689,47 +690,46 @@ private suspend fun captureSettledBackdropSample(
                                 }
                             }
                         }
-                        if (isScrollingProvider()) return@runCatching null
-                        val hwOrSw = probeLayer.toImageBitmap().asAndroidBitmap()
-                        withContext(Dispatchers.Default) {
-                            val readable = if (
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                                hwOrSw.config == Bitmap.Config.HARDWARE
-                            ) {
-                                val copied = hwOrSw.copy(Bitmap.Config.ARGB_8888, false)
-                                hwOrSw.recycle()
-                                copied
-                            } else {
-                                hwOrSw
-                            }
-                            if (readable == null) return@withContext null
-                            try {
-                                if (readable.width == LAYER_PROBE_WIDTH && readable.height == LAYER_PROBE_HEIGHT) {
-                                    readable.getPixels(
-                                        layerProbeBuffer,
-                                        0,
-                                        LAYER_PROBE_WIDTH,
-                                        0,
-                                        0,
-                                        LAYER_PROBE_WIDTH,
-                                        LAYER_PROBE_HEIGHT,
-                                    )
-                                    analyzeBackdropPixels(
-                                        argbPixels = layerProbeBuffer,
-                                        width = LAYER_PROBE_WIDTH,
-                                        height = LAYER_PROBE_HEIGHT,
-                                        sampleRegions = sampleRegions,
-                                        surfaceVeil = surfaceVeil,
-                                        config = config,
-                                    )
+                        if (isScrollingProvider()) {
+                            null
+                        } else {
+                            val hwOrSw = probeLayer.toImageBitmap().asAndroidBitmap()
+                            withContext(Dispatchers.Default) {
+                                val readable = if (
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                    hwOrSw.config == Bitmap.Config.HARDWARE
+                                ) {
+                                    val copied = hwOrSw.copy(Bitmap.Config.ARGB_8888, false)
+                                    hwOrSw.recycle()
+                                    copied
                                 } else {
-                                    null
+                                    hwOrSw
                                 }
-                            } finally {
-                                readable.recycle()
+                                if (readable == null) return@withContext null
+                                try {
+                                    if (readable.width == LAYER_PROBE_WIDTH && readable.height == LAYER_PROBE_HEIGHT) {
+                                        readable.getPixels(layerProbeBuffer, 0, LAYER_PROBE_WIDTH, 0, 0, LAYER_PROBE_WIDTH, LAYER_PROBE_HEIGHT)
+                                        analyzeBackdropPixels(
+                                            argbPixels = layerProbeBuffer,
+                                            width = LAYER_PROBE_WIDTH,
+                                            height = LAYER_PROBE_HEIGHT,
+                                            sampleRegions = sampleRegions,
+                                            surfaceVeil = surfaceVeil,
+                                            config = config,
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                } finally {
+                                    readable.recycle()
+                                }
                             }
                         }
-                    }.getOrNull()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
                     if (sample != null) return sample
                 }
             }

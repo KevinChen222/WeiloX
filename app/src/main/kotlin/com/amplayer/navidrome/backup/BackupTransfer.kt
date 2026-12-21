@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.backup
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
@@ -143,7 +144,7 @@ internal class BackupTransfer internal constructor(
         val audio = if (selection.appearanceAndPrefs || selection.audioAndHiFi) playback.settings.first() else null
         val lyricsPrefs = if (selection.appearanceAndPrefs) lyrics.currentPreferences() else null
         val themeMode = ui?.let {
-            runCatching { decodeBackupThemeMode(it.themeModeName) }.getOrDefault(AmThemeMode.SYSTEM)
+            runSuspendCatching { decodeBackupThemeMode(it.themeModeName) }.getOrDefault(AmThemeMode.SYSTEM)
         }
 
         val serverEntries: List<ServerBackupEntry> = when {

@@ -375,6 +375,68 @@ jobs:
 
           echo "should_skip=false" >> "${GITHUB_OUTPUT}"
 
+      - name: Privacy, secrets & accidental-commit hygiene check
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import fnmatch, pathlib, re, subprocess, sys
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+
+          forbidden_globs = [
+              "*.local.md",
+              "keystore.properties",
+              "signing.properties",
+              "*.jks",
+              "*.keystore",
+              "*.p12",
+              "*.pfx",
+          ]
+          violations = []
+          for rel in tracked:
+              name = pathlib.Path(rel).name
+              for pat in forbidden_globs:
+                  if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat):
+                      violations.append(f"Forbidden tracked file: {rel} (matched {pat})")
+
+          # Construct patterns dynamically to avoid self-matching this workflow definition.
+          content_patterns = [
+              ("unix home path", re.compile("/" + "home/")),
+              ("shared mount path", re.compile("/" + "mnt/" + "shared/")),
+              ("local dev port", re.compile("127\\.0\\.0\\." + "1:30141")),
+              ("local server hostname", re.compile("pi-" + "web")),
+              ("local keystore filename", re.compile("weilox-" + "release\\.jks")),
+          ]
+          scan_exts = {".kt", ".java", ".xml", ".md", ".kts", ".gradle", ".properties", ".json", ".js", ".ts", ".sh", ".yml", ".yaml", ".conf", ".pro"}
+          excluded_paths = {
+              ".github/workflows/android-build.yml",
+              "app/src/test/kotlin/com/amplayer/navidrome/hygiene/DocIntegrityTest.kt",
+          }
+
+          for rel in tracked:
+              if rel in excluded_paths or rel.startswith("third-party/"):
+                  continue
+              p = pathlib.Path(rel)
+              if not p.is_file() or p.suffix.lower() not in scan_exts:
+                  continue
+              try:
+                  text = p.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+              for idx, line in enumerate(text.splitlines(), 1):
+                  for label, regex in content_patterns:
+                      if regex.search(line):
+                          violations.append(f"{rel}:{idx} — forbidden {label}: {line.strip()[:120]}")
+
+          if violations:
+              print("ERROR: Privacy/secret hygiene check failed:", file=sys.stderr)
+              for v in violations[:40]:
+                  print(f"  - {v}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Privacy/secret hygiene check passed across {len(tracked)} tracked files.")
+          PY
+
       - name: Set up JDK 17 (Temurin)
         if: ${{ steps.preflight.outputs.should_skip != 'true' }}
         uses: actions/setup-java@v4
@@ -401,9 +463,31 @@ jobs:
         if: ${{ steps.preflight.outputs.should_skip != 'true' && (github.event_name == 'push' || inputs.run_unit_tests) }}
         run: ./gradlew verifyJvm --no-daemon --stacktrace
 
+      - name: Verify demo plugin SDK package
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
+        run: ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg --no-daemon --stacktrace
+
       - name: Build Release APKs
         if: ${{ steps.preflight.outputs.should_skip != 'true' }}
         run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify arm64-v8a Release APK size (< 30 MB)
+        if: ${{ steps.preflight.outputs.should_skip != 'true' }}
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-arm64-v8a-release.apk"
+          MAX_BYTES=31457280
+          if [ ! -f "${APK}" ]; then
+            echo "ERROR: Expected arm64-v8a Release APK missing: ${APK}" >&2
+            exit 1
+          fi
+          ACTUAL_BYTES="$(wc -c < "${APK}" | tr -d '[:space:]')"
+          ACTUAL_MB="$(awk "BEGIN { printf \"%.2f\", ${ACTUAL_BYTES} / 1048576 }")"
+          echo "arm64-v8a Release APK size: ${ACTUAL_BYTES} bytes (${ACTUAL_MB} MB / limit 30.00 MB)"
+          if [ "${ACTUAL_BYTES}" -ge "${MAX_BYTES}" ]; then
+            echo "ERROR: arm64-v8a Release APK (${ACTUAL_BYTES} bytes) reached or exceeded 30 MB (${MAX_BYTES} bytes) limit." >&2
+            exit 1
+          fi
 
       - name: Run lintVitalRelease
         if: ${{ steps.preflight.outputs.should_skip != 'true' }}

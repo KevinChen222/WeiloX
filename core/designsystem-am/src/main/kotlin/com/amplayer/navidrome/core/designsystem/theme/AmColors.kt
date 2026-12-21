@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.Color
 
 /**
  * Semantic Apple Music color tokens covering Light, standard iOS Dark, and pure OLED Black tiers,
- * plus full-screen Now Playing on-artwork vibrancy tokens (`APPLE_MUSIC_UI_SPEC.md` §1.1).
+ * plus full-screen Now Playing on-artwork vibrancy tokens.
  */
 @Immutable
 data class AmColors(

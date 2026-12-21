@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.model.AppBrand
@@ -19,7 +20,7 @@ import kotlinx.coroutines.flow.flowOf
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Android Auto / WearOS MediaLibraryService browse & search tree (M6.11).
+ * Android Auto / WearOS MediaLibraryService browse & search tree.
  *
  * Hierarchy: `amplayer_root` -> `continue_listening` / `recent_albums` / `playlists` / `albums` / `starred`.
  */
@@ -87,7 +88,7 @@ class AndroidAutoMediaTree(
             }
 
             parentId == RECENT_ALBUMS_ID -> {
-                val albums = runCatching {
+                val albums = runSuspendCatching {
                     subsonicApiClient.getAlbumList2(serverId, AlbumListType.RECENT, safeSize, safePage * safeSize)
                 }.getOrDefault(emptyList())
                 albums.map { itemBuilder.toBrowsableAlbumItem(serverId, it) }
@@ -99,7 +100,7 @@ class AndroidAutoMediaTree(
             }
 
             parentId == ALBUMS_ID -> {
-                val albums = runCatching {
+                val albums = runSuspendCatching {
                     subsonicApiClient.getAlbumList2(
                         serverId, AlbumListType.ALPHABETICAL_BY_NAME, safeSize, safePage * safeSize,
                     )
@@ -116,7 +117,7 @@ class AndroidAutoMediaTree(
                 val albumId = parentId.removePrefix(ALBUM_PREFIX)
                 val local = libraryRepository.observeAlbumDetail(serverId, albumId).firstOrNull()
                 val songs = local?.songs?.takeIf { it.isNotEmpty() }
-                    ?: runCatching { libraryRepository.refreshAlbumDetail(serverId, albumId).getOrNull()?.songs }
+                    ?: runSuspendCatching { libraryRepository.refreshAlbumDetail(serverId, albumId).getOrNull()?.songs }
                         .getOrNull().orEmpty()
                 paginate(songs, safePage, safeSize).map { cacheAndBuildSong(serverId, it) }
             }
@@ -125,7 +126,7 @@ class AndroidAutoMediaTree(
                 val playlistId = parentId.removePrefix(PLAYLIST_PREFIX)
                 val local = libraryRepository.observePlaylistDetail(serverId, playlistId).firstOrNull()
                 val songs = local?.songs?.takeIf { it.isNotEmpty() }
-                    ?: runCatching { libraryRepository.refreshPlaylistDetail(serverId, playlistId).getOrNull()?.songs }
+                    ?: runSuspendCatching { libraryRepository.refreshPlaylistDetail(serverId, playlistId).getOrNull()?.songs }
                         .getOrNull().orEmpty()
                 paginate(songs, safePage, safeSize).map { cacheAndBuildSong(serverId, it) }
             }
@@ -154,14 +155,14 @@ class AndroidAutoMediaTree(
             mediaId.startsWith(ALBUM_PREFIX) -> {
                 val albumId = mediaId.removePrefix(ALBUM_PREFIX)
                 val detail = libraryRepository.observeAlbumDetail(serverId, albumId).firstOrNull()
-                    ?: runCatching { libraryRepository.refreshAlbumDetail(serverId, albumId).getOrNull() }.getOrNull()
+                    ?: runSuspendCatching { libraryRepository.refreshAlbumDetail(serverId, albumId).getOrNull() }.getOrNull()
                 detail?.album?.let { itemBuilder.toBrowsableAlbumItem(serverId, it) }
             }
 
             mediaId.startsWith(PLAYLIST_PREFIX) -> {
                 val playlistId = mediaId.removePrefix(PLAYLIST_PREFIX)
                 val detail = libraryRepository.observePlaylistDetail(serverId, playlistId).firstOrNull()
-                    ?: runCatching { libraryRepository.refreshPlaylistDetail(serverId, playlistId).getOrNull() }.getOrNull()
+                    ?: runSuspendCatching { libraryRepository.refreshPlaylistDetail(serverId, playlistId).getOrNull() }.getOrNull()
                 detail?.playlist?.let { itemBuilder.toBrowsablePlaylistItem(serverId, it) }
             }
 
@@ -174,7 +175,7 @@ class AndroidAutoMediaTree(
         if (trimmed.isEmpty()) return 0
         val serverId = activeServerId() ?: return 0
 
-        val remote = runCatching {
+        val remote = runSuspendCatching {
             subsonicApiClient.search3(serverId, trimmed, artistCount = 0, albumCount = 10, songCount = 30)
         }.getOrNull()
 

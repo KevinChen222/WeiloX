@@ -8,6 +8,7 @@ import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.pluginruntime.diagnostics.PluginDiagnosticConsoleForwarder
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
@@ -150,13 +151,13 @@ internal object AidlPipeSandboxRpcTransport : SandboxRpcTransport {
             )
         } catch (t: Throwable) {
             readerDeferred.cancel()
-            runCatching { respWriteFd.close() }
-            runCatching { respReadFd.close() }
+            runSuspendCatching { respWriteFd.close() }
+            runSuspendCatching { respReadFd.close() }
             throw t
         } finally {
-            runCatching { reqReadFd.close() }
-            runCatching { respWriteFd.close() }
-            runCatching { respReadFd.close() }
+            runSuspendCatching { reqReadFd.close() }
+            runSuspendCatching { respWriteFd.close() }
+            runSuspendCatching { respReadFd.close() }
         }
     }
 }
@@ -251,9 +252,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
         synchronized(stateLock) {
             if (isPluginPlaybackActive == active) return
             isPluginPlaybackActive = active
-            if (closed || activeEvalCount > 0 || currentSession == null) {
-                return
-            }
+            if (closed || activeEvalCount > 0 || currentSession == null) return
             scheduleGen = currentSession?.generation
             timeoutMs = currentIdleUnbindTimeoutMsLocked()
         }

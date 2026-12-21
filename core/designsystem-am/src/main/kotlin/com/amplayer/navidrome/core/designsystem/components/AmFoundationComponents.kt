@@ -128,7 +128,7 @@ fun AmPillButton(
 
 /**
  * Tinted 12% (Light) / 16% (Dark/OLED) brand-red pill button backed by [WeiloMochiButton]
- * (`APPLE_MUSIC_UI_SPEC.md` §1.1 `brandContainer`).
+ * using the semantic `brandContainer` token.
  */
 @Composable
 fun AmTintedPillButton(

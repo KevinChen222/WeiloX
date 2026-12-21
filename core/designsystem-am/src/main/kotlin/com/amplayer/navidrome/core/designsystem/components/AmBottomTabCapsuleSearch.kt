@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.designsystem.R
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -156,13 +157,10 @@ internal fun AmLiquidGlassSearchCapsule(
             lastHandledFocusToken = focusRequestToken
             // Ensure BasicTextField node is attached before requesting focus & showing IME.
             withFrameNanos { }
-            val focused = runCatching {
-                focusRequester.requestFocus()
-                true
-            }.getOrElse { false }
+            val focused = runSuspendCatching { focusRequester.requestFocus() }.isSuccess
             if (!focused) {
                 withFrameNanos { }
-                runCatching { focusRequester.requestFocus() }
+                runSuspendCatching { focusRequester.requestFocus() }
             }
             keyboardController?.show()
         } else if (!isSearchActive) {

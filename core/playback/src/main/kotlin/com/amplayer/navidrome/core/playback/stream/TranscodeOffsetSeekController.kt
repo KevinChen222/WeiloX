@@ -6,7 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Planned strategy for executing a user seek request (M2.4).
+ * Planned strategy for executing a user seek request.
  */
 sealed interface TranscodeSeekPlan {
     /** Seek directly within the current ExoPlayer media source (original file or buffered range). */
@@ -28,7 +28,7 @@ sealed interface TranscodeSeekPlan {
 }
 
 /**
- * Pure state machine tracking `seekBaseOffsetMs` for server-side transcoded streams (M2.4).
+ * Pure state machine tracking `seekBaseOffsetMs` for server-side transcoded streams.
  *
  * When Navidrome transcodes audio on the fly, the HTTP response has no byte-range support.
  * Seeking beyond the buffered region issues a new `/rest/stream?timeOffset=<sec>` request and

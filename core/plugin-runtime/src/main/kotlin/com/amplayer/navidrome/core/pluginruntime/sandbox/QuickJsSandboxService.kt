@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpResponse
 import java.util.UUID
@@ -231,12 +232,13 @@ class QuickJsSandboxService : Service() {
                                     respBytes.toString(Charsets.UTF_8),
                                 )
                             } catch (t: Throwable) {
+                                if (t is CancellationException) throw t
                                 PluginHttpResponse(
                                     status = 0,
                                     error = t.message ?: "Host HTTP bridge error",
                                 )
                             } finally {
-                                runCatching { reqFd.close() }
+                                runSuspendCatching { reqFd.close() }
                             }
                         }
 

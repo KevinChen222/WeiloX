@@ -15,6 +15,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -174,8 +175,8 @@ internal class AndroidMediaCodecAutomixDecoder(
         trackBaseOffsetMs: Long,
     ): AutomixCueAnalysis? {
         currentCoroutineContext().ensureActive()
-        val prevPriority = runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()
-        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+        val prevPriority = runSuspendCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()
+        runSuspendCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
 
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
@@ -315,12 +316,12 @@ internal class AndroidMediaCodecAutomixDecoder(
             // Never fail playback on unsupported container/truncated prefix; fall back gracefully.
             return null
         } finally {
-            runCatching { codec?.stop() }
-            runCatching { codec?.release() }
-            runCatching { extractor.release() }
-            runCatching { dataSourceToClose?.close() }
+            runSuspendCatching { codec?.stop() }
+            runSuspendCatching { codec?.release() }
+            runSuspendCatching { extractor.release() }
+            runSuspendCatching { dataSourceToClose?.close() }
             if (prevPriority != null) {
-                runCatching { Process.setThreadPriority(prevPriority) }
+                runSuspendCatching { Process.setThreadPriority(prevPriority) }
             }
         }
     }

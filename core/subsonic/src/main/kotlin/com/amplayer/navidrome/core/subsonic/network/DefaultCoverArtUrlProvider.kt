@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.subsonic.network
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
@@ -197,7 +198,7 @@ internal class DefaultCoverArtUrlProvider(
         if (candidates.isEmpty()) return emptyList()
 
         return candidates.mapNotNull { resolved ->
-            runCatching {
+            runSuspendCatching {
                 val urlBuilder = SubsonicUrlNormalizer.buildEndpointUrl(
                     baseUrl = resolved.baseUrl,
                     endpoint = endpoint,

@@ -84,7 +84,7 @@ internal val NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE: LiquidGlassFaceRecipe =
     LiquidGlassFaceRecipe.Disabled
 
 /**
- * Compact `58dp` MeiloX-style top header shared by Queue (`M4.8`) and Live Lyrics (`M5`) views
+ * Compact `58dp` MeiloX-style top header shared by Queue and Live Lyrics views
  * inside the full-screen Now Playing sheet. Reports its artwork bounds for single-cover morphing.
  */
 @Composable

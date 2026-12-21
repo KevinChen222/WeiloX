@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.EndpointHealthSnapshot
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
@@ -78,9 +79,7 @@ internal class DataStoreServerRepository(
                 applyPersistedServers(prefs[SERVERS_KEY])
             }
         } finally {
-            if (!initialSyncDone.isCompleted) {
-                initialSyncDone.complete(Unit)
-            }
+            if (!initialSyncDone.isCompleted) initialSyncDone.complete(Unit)
         }
     }
 
@@ -140,9 +139,7 @@ internal class DataStoreServerRepository(
             lastSyncedRawJson = rawJson
             lastSyncedConfigs = configs
             hasSyncedSnapshot = true
-            if (!initialSyncDone.isCompleted) {
-                initialSyncDone.complete(Unit)
-            }
+            if (!initialSyncDone.isCompleted) initialSyncDone.complete(Unit)
         }
     }
 
@@ -291,7 +288,7 @@ internal class DataStoreServerRepository(
         if (targets.isEmpty()) return@withContext emptyMap()
 
         val secret = prefs[credentialKey(serverId)]?.let { encrypted ->
-            runCatching { credentialCipher.decrypt(encrypted) }.getOrNull()
+            runSuspendCatching { credentialCipher.decrypt(encrypted) }.getOrNull()
         }
         probeHelper.probeServerEndpoints(
             server = server,
@@ -316,7 +313,7 @@ internal class DataStoreServerRepository(
         val resolvedSecret = draft.secret.takeIf { it.isNotBlank() }
             ?: if (existingServer != null && existingServer.authMode == draft.authMode) {
                 prefs?.get(credentialKey(existingServer.id))?.let { encrypted ->
-                    runCatching { credentialCipher.decrypt(encrypted) }.getOrNull()
+                    runSuspendCatching { credentialCipher.decrypt(encrypted) }.getOrNull()
                 }
             } else {
                 null
@@ -611,7 +608,7 @@ internal class DataStoreServerRepository(
 
     override suspend fun getDecryptedSecret(serverId: ServerId): String? {
         val encrypted = dataStore.data.first()[credentialKey(serverId)] ?: return null
-        return runCatching { credentialCipher.decrypt(encrypted) }.getOrNull()
+        return runSuspendCatching { credentialCipher.decrypt(encrypted) }.getOrNull()
     }
 
     override suspend fun exportBackupServers(): List<ServerBackupEntry> = withContext(Dispatchers.IO) {

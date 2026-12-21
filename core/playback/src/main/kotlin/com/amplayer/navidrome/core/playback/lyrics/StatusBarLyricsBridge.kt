@@ -7,7 +7,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Coordinates status bar lyrics / OPPO ColorOS Fluid Cloud broadcasts across registered
- * [StatusBarLyricsSink] implementations (M6.12).
+ * [StatusBarLyricsSink] implementations.
  *
  * Strict zero-overhead guarantee:
  * - Disabled by default (`isEnabled == false`).

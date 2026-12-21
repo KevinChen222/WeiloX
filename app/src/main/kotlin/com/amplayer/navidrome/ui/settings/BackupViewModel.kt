@@ -152,6 +152,8 @@ internal class BackupViewModel @Inject constructor(
                     mutableState.value = BackupState.PickingFile
                     try {
                         launchCreateFile("WeiloX_backup_v2.json")
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (_: Exception) {
                         preparedExportPayload = null
                         mutableState.value = BackupState.Notice(

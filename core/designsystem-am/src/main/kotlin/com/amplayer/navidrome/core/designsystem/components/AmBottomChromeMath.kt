@@ -27,7 +27,7 @@ import kotlinx.collections.immutable.toImmutableList
 /**
  * Propagates the exact bottom safe-clearance height occupied by the floating TabBar + optional
  * floating MiniPlayer + system navigation bar insets so inner scrolling lists pad their last item
- * cleanly above the frosted glass bottom chrome (`APPLE_MUSIC_UI_SPEC.md` §1.4).
+ * cleanly above the frosted glass bottom chrome.
  */
 val LocalAmBottomChromePadding: ProvidableCompositionLocal<Dp> = compositionLocalOf { 0.dp }
 

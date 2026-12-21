@@ -13,6 +13,7 @@ import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.memory.MemoryCache
 import coil3.request.Options
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
@@ -112,7 +113,7 @@ class SubsonicCoverFetcher(
             val snapshot = withContext(Dispatchers.IO) { diskCache.openSnapshot(cacheKey) }
             if (snapshot != null) {
                 val cachedBytes = withContext(Dispatchers.IO) {
-                    runCatching { diskCache.fileSystem.metadataOrNull(snapshot.data)?.size ?: 0L }
+                    runSuspendCatching { diskCache.fileSystem.metadataOrNull(snapshot.data)?.size ?: 0L }
                         .getOrDefault(0L)
                 }
                 if (cachedBytes > 0L) {
@@ -128,8 +129,8 @@ class SubsonicCoverFetcher(
                     )
                 } else {
                     // Self-heal any truncated or 0-byte disk cache entry instead of serving a blank decode error
-                    runCatching { snapshot.close() }
-                    withContext(Dispatchers.IO) { runCatching { diskCache.remove(cacheKey) } }
+                    runSuspendCatching { snapshot.close() }
+                    withContext(Dispatchers.IO) { runSuspendCatching { diskCache.remove(cacheKey) } }
                 }
             }
         }
@@ -171,7 +172,7 @@ class SubsonicCoverFetcher(
                 incomingBytes = encodedBytes.size.toLong(),
             )
             val snapshot = if (canWrite) {
-                runCatching {
+                runSuspendCatching {
                     writeBytesToDiskCache(diskCache, cacheKey, encodedBytes)
                 }.getOrNull()
             } else {

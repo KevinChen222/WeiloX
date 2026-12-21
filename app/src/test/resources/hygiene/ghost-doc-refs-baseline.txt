@@ -1,0 +1,3 @@
+# Ratchet baseline: legacy ghost *.md references in production comments (monotonic decrease only).
+# Format: <repo-relative-path>::<doc-ref>=<max-allowed-count>
+# All legacy entries cleared (0 remaining). Any new ghost .md reference fails verifyJvm immediately.

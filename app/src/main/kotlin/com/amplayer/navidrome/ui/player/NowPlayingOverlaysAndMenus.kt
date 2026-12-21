@@ -535,7 +535,7 @@ internal fun NowPlayingModalOverlays(
         onMountedChanged = onHifiDspOverlayMountedChanged,
     )
 
-    // M5.7 Full-screen Lyrics Share Card editor overlay with unified Jelly bloom/retract motion
+    // Full-screen Lyrics Share Card editor overlay with unified Jelly bloom/retract motion
     val shareTrack = lyricsState.track
     val activeSharePayload = if (showShareSheet && shareTrack != null && !shareTrack.isEmpty && currentSong != null) {
         ShareSheetOverlayPayload(

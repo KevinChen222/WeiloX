@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.subsonic.storage
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.EndpointHealthSnapshot
 import com.amplayer.navidrome.core.model.EndpointNetworkScope
 import com.amplayer.navidrome.core.model.EndpointProbeStatus
@@ -125,7 +126,7 @@ internal class ServerEndpointProbeHelper(
         }
 
         val allUrls = rawEndpoints.mapNotNull { ep ->
-            runCatching { SubsonicUrlNormalizer.normalizeBaseUrl(ep.url, ep.allowInsecureHttp) }.getOrNull()
+            runSuspendCatching { SubsonicUrlNormalizer.normalizeBaseUrl(ep.url, ep.allowInsecureHttp) }.getOrNull()
         }
         sharedOkHttpClient?.shareSubsonicRouteBudget(allUrls)
         val capabilities = existingServer?.capabilities ?: OpenSubsonicCapabilities()
@@ -174,7 +175,7 @@ internal class ServerEndpointProbeHelper(
             )
             SubsonicMappers.mergeCapabilitiesWithPing(probedExtensions, pingResult)
         } finally {
-            runCatching { isolatedClient.connectionPool.evictAll() }
+            runSuspendCatching { isolatedClient.connectionPool.evictAll() }
         }
     }
 

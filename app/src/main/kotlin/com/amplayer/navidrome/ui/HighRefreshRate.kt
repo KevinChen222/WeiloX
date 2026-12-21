@@ -30,7 +30,7 @@ internal data class DisplayModeCandidate(
 )
 
 /**
- * Adaptive high refresh rate (90/120/144Hz / LTPO VRR) helper (`M7.6`):
+ * Adaptive high refresh rate (90/120/144Hz / LTPO VRR) helper:
  * - Selects the highest matching-resolution display mode within the active display ceiling
  *   (defaulting to `<= 120Hz` unless the display is already running above `120Hz`), avoiding
  *   `144Hz` mode mismatches on devices whose system peak refresh setting is capped at `120Hz`.

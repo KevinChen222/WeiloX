@@ -133,7 +133,7 @@ private sealed interface QueueDisplayEntry {
 }
 
 /**
- * Embedded Up Next & History queue panel (`M4.8`):
+ * Embedded Up Next & History queue panel:
  * - 3 equal-width icon-only translucent pill toggles (`Shuffle / Repeat / ∞ Autoplay`).
  * - Borderless `48dp` artwork track rows with iOS full-bleed press highlight, Apple-style
  *   swipe-left reveal with minimalist outline trash removal, silky 120Hz finger-locked

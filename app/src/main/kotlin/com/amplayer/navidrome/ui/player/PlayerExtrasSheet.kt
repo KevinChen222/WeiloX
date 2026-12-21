@@ -124,7 +124,7 @@ internal fun resolveSelectedCrossfadeTransition(
 }
 
 /**
- * M6.6 ~ M6.8 Player Extras Toolbox Sheet (Sleep Timer, Crossfade, Speed & Pitch, 5-Band Equalizer
+ * Player Extras Toolbox Sheet (Sleep Timer, Crossfade, Speed & Pitch, 5-Band Equalizer
  * & System/Wavelet AudioEffect launcher).
  */
 @Composable
@@ -214,7 +214,7 @@ internal fun PlayerExtrasSheet(
                 .padding(top = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-                // --- 1. Sleep Timer (M6.6) ---
+                // --- 1. Sleep Timer ---
                 WeiloMochiListSection(
                     header = stringResource(R.string.player_extras_sleep_header),
                     onDarkGlass = true,
@@ -596,7 +596,7 @@ internal fun PlayerExtrasSheet(
                     }
                 }
 
-                // --- 3. Playback Speed & Pitch (M6.7) ---
+                // --- 3. Playback Speed & Pitch ---
                 WeiloMochiListSection(
                     header = stringResource(R.string.player_extras_speed_header),
                     onDarkGlass = true,
@@ -714,7 +714,7 @@ internal fun PlayerExtrasSheet(
                     }
                 }
 
-                // --- 4. 5-Band Equalizer & System/Wavelet EQ (M6.8) ---
+                // --- 4. 5-Band Equalizer & System/Wavelet EQ ---
                 WeiloMochiListSection(
                     header = stringResource(R.string.player_extras_eq_header),
                     onDarkGlass = true,

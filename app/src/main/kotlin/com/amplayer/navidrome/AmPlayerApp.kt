@@ -6,6 +6,7 @@ import android.os.Process
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
 import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkProcessor
 import com.amplayer.navidrome.core.playback.cache.InMemoryAdaptivePrefetchCache
@@ -74,7 +75,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         deps.offlineSyncScheduler().startRecovery()
         deps.glanceWidgetSync().start()
         appIoScope.launch {
-            runCatching { MochiIonicons.preload(this@AmPlayerApp) }
+            runSuspendCatching { MochiIonicons.preload(this@AmPlayerApp) }
         }
     }
 

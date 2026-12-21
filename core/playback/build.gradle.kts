@@ -17,6 +17,7 @@ dependencies {
     // Strictly UI-free playback engine (no Compose dependency)
     api(projects.core.model)
     api(projects.core.source)
+    implementation(projects.core.common)
     implementation(projects.core.subsonic)
     api(projects.core.database)
     implementation(project(":core:media-container"))

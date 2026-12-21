@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.manager
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
@@ -114,7 +115,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun loadHomeFeed(): Result<PluginHomeShelfFeed> {
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.loadHomeFeed(
                 pluginId = pluginSnapshot.pluginId,
@@ -136,7 +137,7 @@ internal class ManagedPluginMusicSource(
         query: String,
         type: PluginSearchType,
         page: Int,
-    ): Result<PluginSearchResult> = runCatching {
+    ): Result<PluginSearchResult> = runSuspendCatching {
         val bundle = bundleProvider()
         musicFreeAdapter.search(
             pluginId = pluginSnapshot.pluginId,
@@ -150,7 +151,7 @@ internal class ManagedPluginMusicSource(
         )
     }
 
-    override suspend fun getAlbumDetail(album: Album, page: Int): Result<PluginAlbumDetail> = runCatching {
+    override suspend fun getAlbumDetail(album: Album, page: Int): Result<PluginAlbumDetail> = runSuspendCatching {
         val bundle = bundleProvider()
         musicFreeAdapter.getAlbumInfo(
             pluginId = pluginSnapshot.pluginId,
@@ -163,7 +164,7 @@ internal class ManagedPluginMusicSource(
         )
     }
 
-    override suspend fun getAlbumSongs(album: Album, page: Int): Result<PluginCatalogPage<Song>> = runCatching {
+    override suspend fun getAlbumSongs(album: Album, page: Int): Result<PluginCatalogPage<Song>> = runSuspendCatching {
         val bundle = bundleProvider()
         musicFreeAdapter.getAlbumSongs(
             pluginId = pluginSnapshot.pluginId,
@@ -191,7 +192,7 @@ internal class ManagedPluginMusicSource(
                 )
             }
         } else {
-            runCatching {
+            runSuspendCatching {
                 val bundle = bundleProvider()
                 musicFreeAdapter.getMusicSheetInfo(
                     pluginId = pluginSnapshot.pluginId,
@@ -214,7 +215,7 @@ internal class ManagedPluginMusicSource(
             )
         }
 
-    override suspend fun getArtistDetail(artist: Artist, page: Int): Result<PluginArtistDetail> = runCatching {
+    override suspend fun getArtistDetail(artist: Artist, page: Int): Result<PluginArtistDetail> = runSuspendCatching {
         val bundle = bundleProvider()
         musicFreeAdapter.getArtistDetail(
             pluginId = pluginSnapshot.pluginId,
@@ -252,7 +253,7 @@ internal class ManagedPluginMusicSource(
         artist: Artist,
         type: PluginSearchType,
         page: Int,
-    ): Result<PluginSearchResult> = runCatching {
+    ): Result<PluginSearchResult> = runSuspendCatching {
         val bundle = bundleProvider()
         musicFreeAdapter.getArtistWorks(
             pluginId = pluginSnapshot.pluginId,
@@ -269,7 +270,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun getArtistAlbums(
         artist: Artist,
         page: Int,
-    ): Result<PluginCatalogPage<Album>> = runCatching {
+    ): Result<PluginCatalogPage<Album>> = runSuspendCatching {
         val bundle = bundleProvider()
         musicFreeAdapter.getArtistAlbums(
             pluginId = pluginSnapshot.pluginId,
@@ -285,7 +286,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun getArtistSongs(
         artist: Artist,
         page: Int,
-    ): Result<PluginCatalogPage<Song>> = runCatching {
+    ): Result<PluginCatalogPage<Song>> = runSuspendCatching {
         val bundle = bundleProvider()
         musicFreeAdapter.getArtistSongs(
             pluginId = pluginSnapshot.pluginId,
@@ -300,7 +301,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun getSearchSuggestions(query: String): Result<ImmutableList<String>> {
         if (!capabilities.supportsSearchSuggestions) return super.getSearchSuggestions(query)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getSearchSuggestions(
                 pluginId = pluginSnapshot.pluginId,
@@ -314,7 +315,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun getRecommendSheetTags(): Result<PluginRecommendTagGroups> {
         if (!capabilities.supportsRecommendSheets) return super.getRecommendSheetTags()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getRecommendSheetTags(
                 pluginId = pluginSnapshot.pluginId,
@@ -330,7 +331,7 @@ internal class ManagedPluginMusicSource(
         page: Int,
     ): Result<PluginCatalogPage<Playlist>> {
         if (!capabilities.supportsRecommendSheets) return super.getRecommendSheetsByTag(tag, page)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getRecommendSheetsByTag(
                 pluginId = pluginSnapshot.pluginId,
@@ -346,7 +347,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun getTopLists(): Result<ImmutableList<PluginTopListGroup>> {
         if (!capabilities.supportsTopLists) return super.getTopLists()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getTopLists(
                 pluginId = pluginSnapshot.pluginId,
@@ -360,7 +361,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun getTopListDetail(topList: Playlist, page: Int): Result<PluginPlaylistDetail> {
         if (!capabilities.supportsTopLists) return super.getTopListDetail(topList, page)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getTopListDetail(
                 pluginId = pluginSnapshot.pluginId,
@@ -376,7 +377,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun importMusicSheet(urlLike: String): Result<PlaylistWithSongs> {
         if (!capabilities.supportsImportLink) return super.importMusicSheet(urlLike)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.importMusicSheet(
                 pluginId = pluginSnapshot.pluginId,
@@ -391,7 +392,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun importMusicItem(urlLike: String): Result<Song> {
         if (!capabilities.supportsImportLink) return super.importMusicItem(urlLike)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.importMusicItem(
                 pluginId = pluginSnapshot.pluginId,
@@ -410,7 +411,7 @@ internal class ManagedPluginMusicSource(
         targetPayloadJson: String?,
     ): Result<PluginShareLinkResult?> {
         if (capabilities.supportsShareLink) {
-            return runCatching {
+            return runSuspendCatching {
                 val bundle = bundleProvider()
                 musicFreeAdapter.getShareLink(
                     pluginId = pluginSnapshot.pluginId,
@@ -562,7 +563,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics? {
         if (capabilities.supportsLyrics) {
-            val primary = runCatching {
+            val primary = runSuspendCatching {
                 val bundle = bundleProvider()
                 musicFreeAdapter.getLyric(
                     pluginId = pluginSnapshot.pluginId,
@@ -577,7 +578,7 @@ internal class ManagedPluginMusicSource(
         }
         if (!song.isPodcastEpisode) {
             resolveAttachedEnhancer(pluginSnapshot.pluginId)?.let { (enhancerInfo, enhancerBundle, _, _) ->
-                return runCatching {
+                return runSuspendCatching {
                     lxEnhancerAdapter.fetchLyrics(
                         enhancerInfo = enhancerInfo,
                         scriptCode = enhancerBundle.entryCode,
@@ -594,7 +595,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun getUserPlaylists(page: Int): Result<PluginUserPlaylistsPage> {
         if (!capabilities.supportsUserPlaylists) return super.getUserPlaylists(page)
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getUserPlaylists(
                 pluginId = pluginSnapshot.pluginId,
@@ -615,7 +616,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun getUserLikedSongs(page: Int): Result<PluginCatalogPage<Song>> {
         if (!capabilities.supportsUserLikedSongs) return super.getUserLikedSongs(page)
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getUserLikedSongs(
                 pluginId = pluginSnapshot.pluginId,
@@ -635,7 +636,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun getUserLikedSongIds(): Result<ImmutableSet<String>> {
         if (!capabilities.supportsUserLikedSongs) return super.getUserLikedSongIds()
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getUserLikedSongIds(
                 pluginId = pluginSnapshot.pluginId,
@@ -653,7 +654,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun getUserSavedAlbums(page: Int): Result<PluginCatalogPage<Album>> {
         if (!capabilities.supportsUserSavedAlbums) return super.getUserSavedAlbums(page)
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getUserSavedAlbums(
                 pluginId = pluginSnapshot.pluginId,
@@ -673,7 +674,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun getUserFollowedArtists(page: Int): Result<PluginCatalogPage<Artist>> {
         if (!capabilities.supportsUserFollowedArtists) return super.getUserFollowedArtists(page)
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getUserFollowedArtists(
                 pluginId = pluginSnapshot.pluginId,
@@ -692,7 +693,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun getUserRecentSongs(limit: Int): Result<ImmutableList<Song>> {
         if (!capabilities.supportsUserRecentSongs) return super.getUserRecentSongs(limit)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getUserRecentSongs(
                 pluginId = pluginSnapshot.pluginId,
@@ -708,7 +709,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun getDailyRecommendSongs(): Result<PluginDailyRecommendSongs> {
         if (!capabilities.supportsDailyRecommendSongs) return super.getDailyRecommendSongs()
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getDailyRecommendSongs(
                 pluginId = pluginSnapshot.pluginId,
@@ -726,7 +727,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun getDailyRecommendPlaylists(): Result<ImmutableList<Playlist>> {
         if (!capabilities.supportsDailyRecommendPlaylists) return super.getDailyRecommendPlaylists()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getDailyRecommendPlaylists(
                 pluginId = pluginSnapshot.pluginId,
@@ -740,7 +741,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun getPersonalFm(): Result<ImmutableList<Song>> {
         if (!capabilities.supportsPersonalFm) return super.getPersonalFm()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getPersonalFm(
                 pluginId = pluginSnapshot.pluginId,
@@ -755,7 +756,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun setSongLiked(song: Song, liked: Boolean): Result<Boolean> {
         if (!capabilities.supportsSongLikeMutation) return super.setSongLiked(song, liked)
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.setSongLiked(
                 pluginId = pluginSnapshot.pluginId,
@@ -774,7 +775,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun setSongRating(song: Song, rating: Int): Result<Boolean> {
         if (!capabilities.supportsSongRating) return super.setSongRating(song, rating)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.setSongRating(
                 pluginId = pluginSnapshot.pluginId,
@@ -789,7 +790,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun getPlayQueue(): Result<PluginRemotePlayQueue?> {
         if (!capabilities.supportsRemotePlayQueue) return super.getPlayQueue()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getPlayQueue(
                 pluginId = pluginSnapshot.pluginId,
@@ -803,7 +804,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun savePlayQueue(request: PluginSavePlayQueueRequest): Result<Boolean> {
         if (!capabilities.supportsRemotePlayQueue) return super.savePlayQueue(request)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.savePlayQueue(
                 pluginId = pluginSnapshot.pluginId,
@@ -824,7 +825,7 @@ internal class ManagedPluginMusicSource(
         targetPayloadJson: String?,
     ): Result<Boolean> {
         if (!capabilities.supportsCollectionSaveMutation) return super.checkCollectionSaved(type, targetId)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.checkCollectionSaved(
                 pluginId = pluginSnapshot.pluginId,
@@ -857,7 +858,7 @@ internal class ManagedPluginMusicSource(
     ): Result<Boolean> {
         if (!capabilities.supportsCollectionSaveMutation) return super.setCollectionSaved(type, targetId, saved)
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.setCollectionSaved(
                 pluginId = pluginSnapshot.pluginId,
@@ -891,7 +892,7 @@ internal class ManagedPluginMusicSource(
         sortOrder: PodcastEpisodeSortOrder,
     ): Result<PluginPodcastDetail> {
         if (!capabilities.supportsPodcasts) return super.getPodcastDetail(podcast, page, sortOrder)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getPodcastInfo(
                 pluginId = pluginSnapshot.pluginId,
@@ -912,7 +913,7 @@ internal class ManagedPluginMusicSource(
         sortOrder: PodcastEpisodeSortOrder,
     ): Result<PluginCatalogPage<Song>> {
         if (!capabilities.supportsPodcasts) return super.getPodcastEpisodes(podcast, page, sortOrder)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getPodcastEpisodes(
                 pluginId = pluginSnapshot.pluginId,
@@ -930,7 +931,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun getUserSubscribedPodcasts(page: Int): Result<PluginCatalogPage<Podcast>> {
         if (!capabilities.supportsUserSubscribedPodcasts) return super.getUserSubscribedPodcasts(page)
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getUserSubscribedPodcasts(
                 pluginId = pluginSnapshot.pluginId,
@@ -949,7 +950,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun getRecommendPodcasts(page: Int): Result<PluginCatalogPage<Podcast>> {
         if (!capabilities.supportsRecommendPodcasts) return super.getRecommendPodcasts(page)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getRecommendPodcasts(
                 pluginId = pluginSnapshot.pluginId,
@@ -964,7 +965,7 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun getLibrarySections(): Result<ImmutableList<PluginLibrarySectionSpec>> {
         if (!capabilities.supportsCustomLibrarySections) return Result.success(librarySections)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getLibrarySections(
                 pluginId = pluginSnapshot.pluginId,
@@ -980,10 +981,8 @@ internal class ManagedPluginMusicSource(
         section: PluginLibrarySectionSpec,
         page: Int,
     ): Result<PluginCustomSectionPage> {
-        if (!capabilities.supportsCustomLibrarySections) {
-            return super.getLibrarySectionItems(section, page)
-        }
-        return runCatching {
+        if (!capabilities.supportsCustomLibrarySections) return super.getLibrarySectionItems(section, page)
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.getLibrarySectionItems(
                 pluginId = pluginSnapshot.pluginId,
@@ -1003,7 +1002,7 @@ internal class ManagedPluginMusicSource(
         page: Int,
     ): Result<PluginSearchResult> {
         if (!capabilities.supportsSearch) return super.searchCustomTab(tab, query, page)
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.searchCustomTab(
                 pluginId = pluginSnapshot.pluginId,
@@ -1021,7 +1020,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun createPlaylist(request: PluginPlaylistCreateRequest): Result<Playlist> {
         if (!capabilities.supportsPlaylistCreate) return super.createPlaylist(request)
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.createPlaylist(
                 pluginId = pluginSnapshot.pluginId,
@@ -1042,7 +1041,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun deletePlaylist(playlist: Playlist): Result<Unit> {
         if (!capabilities.supportsPlaylistDelete) return super.deletePlaylist(playlist)
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.deletePlaylist(
                 pluginId = pluginSnapshot.pluginId,
@@ -1067,7 +1066,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun addSongsToPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> {
         if (!capabilities.supportsPlaylistEditTracks) return super.addSongsToPlaylist(playlist, songs)
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.addSongsToPlaylist(
                 pluginId = pluginSnapshot.pluginId,
@@ -1087,7 +1086,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun removeSongsFromPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> {
         if (!capabilities.supportsPlaylistEditTracks) return super.removeSongsFromPlaylist(playlist, songs)
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.removeSongsFromPlaylist(
                 pluginId = pluginSnapshot.pluginId,
@@ -1107,7 +1106,7 @@ internal class ManagedPluginMusicSource(
     override suspend fun renamePlaylist(playlist: Playlist, newTitle: String): Result<Playlist> {
         if (!capabilities.supportsPlaylistRename) return super.renamePlaylist(playlist, newTitle)
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.renamePlaylist(
                 pluginId = pluginSnapshot.pluginId,
@@ -1134,7 +1133,7 @@ internal class ManagedPluginMusicSource(
             return super.reorderPlaylistTracks(playlist, fromIndex, toIndex)
         }
         val scopeBefore = accountScope()
-        return runCatching {
+        return runSuspendCatching {
             val bundle = bundleProvider()
             musicFreeAdapter.reorderPlaylistTracks(
                 pluginId = pluginSnapshot.pluginId,
@@ -1152,7 +1151,7 @@ internal class ManagedPluginMusicSource(
         }
     }
 
-    override suspend fun getAvailableQualities(song: Song): Result<ImmutableList<AudioQualityTier>> = runCatching {
+    override suspend fun getAvailableQualities(song: Song): Result<ImmutableList<AudioQualityTier>> = runSuspendCatching {
         val bundle = bundleProvider()
         val primaryTiers = musicFreeAdapter.getAvailableQualities(
             pluginId = pluginSnapshot.pluginId,
@@ -1163,13 +1162,13 @@ internal class ManagedPluginMusicSource(
             codeBundle = bundle,
         )
         if (song.isPodcastEpisode) {
-            return@runCatching primaryTiers
+            return@runSuspendCatching primaryTiers
         }
         val enhancer = resolveAttachedEnhancer(pluginSnapshot.pluginId)
-            ?: return@runCatching primaryTiers
+            ?: return@runSuspendCatching primaryTiers
         val enhancerTiers = resolveEnhancerQualitiesForSong(enhancer.info, song, json)
         if (enhancerTiers.isEmpty()) {
-            return@runCatching primaryTiers
+            return@runSuspendCatching primaryTiers
         }
         val merged = (primaryTiers + enhancerTiers).toSet()
         AudioQualityTier.CEILING_ORDER.filter { it in merged }.toImmutableList()

@@ -81,7 +81,7 @@ data class DownloadItemUi(
 )
 
 /**
- * Dedicated Hilt ViewModel for M6 offline downloads, pure offline mode, storage quotas,
+ * Dedicated Hilt ViewModel for offline downloads, pure offline mode, storage quotas,
  * sleep timer / speed / EQ extras, and status bar lyrics toggle.
  * Strictly separated from [com.amplayer.navidrome.ui.LibraryBrowseViewModel],
  * [com.amplayer.navidrome.ui.ServerSessionViewModel], and [com.amplayer.navidrome.ui.UiSettingsViewModel].
@@ -237,7 +237,7 @@ class DownloadsViewModel internal constructor(
         }
     }
 
-    // --- Offline Mode & Downloads (M6.1 ~ M6.3) ---
+    // --- Offline Mode & Downloads ---
 
     fun setOfflineMode(enabled: Boolean) {
         playbackController.setOfflineMode(enabled)
@@ -411,7 +411,7 @@ class DownloadsViewModel internal constructor(
         refreshStorageStats()
     }
 
-    // --- Sleep Timer, Speed/Pitch, EQ (M6.6 ~ M6.8) ---
+    // --- Sleep Timer, Speed/Pitch, EQ ---
 
     fun startSleepTimer(minutes: Int) = playbackController.startSleepTimer(minutes)
 
@@ -438,7 +438,7 @@ class DownloadsViewModel internal constructor(
 
     fun createSystemEqualizerIntent() = playbackController.createSystemEqualizerIntent()
 
-    // --- Status Bar / ColorOS Fluid Cloud Lyrics (M6.12) ---
+    // --- Status Bar / ColorOS Fluid Cloud Lyrics ---
 
     fun setStatusBarLyricsEnabled(enabled: Boolean) {
         playbackController.setStatusBarLyricsEnabled(enabled)

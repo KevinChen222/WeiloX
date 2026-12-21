@@ -10,7 +10,7 @@ import com.amplayer.navidrome.core.source.AudioQualityTier
 import java.net.URI
 
 /**
- * Salt- and token-free [CacheKeyFactory] for Media3 `SimpleCache` (M2.3).
+ * Salt- and token-free [CacheKeyFactory] for Media3 `SimpleCache`.
  *
  * Produces deterministic keys of the form:
  * `"audio:${serverId}:${songId}:${profile.cacheKeySegment}"`

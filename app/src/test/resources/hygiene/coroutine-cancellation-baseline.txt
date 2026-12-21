@@ -1,0 +1,3 @@
+# Ratchet baseline: legacy suspend/coroutine bare runCatching & broad catch without CancellationException handling (monotonic decrease only).
+# Format: <repo-relative-path>|<runCatching|broadCatch>=<max-allowed-count>
+# All legacy entries cleared (0 remaining). Any new violation fails verifyJvm immediately.

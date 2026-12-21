@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.designsystem.theme.rememberPowerSaveModeState
 import com.amplayer.navidrome.core.designsystem.theme.rememberSystemAnimatorScaleState
@@ -261,12 +262,10 @@ fun FluidArtworkBackground(
                 isPowerSaveMode = isPowerSaveMode,
                 isPausedByModal = isPausedByModal,
             )
-        ) {
-            return@LaunchedEffect
-        }
+        ) return@LaunchedEffect
 
         val frameIntervalNanos = FluidArtworkProcessor.computeFrameIntervalNanos()
-        val displayRefreshRateHz = runCatching { view.display?.refreshRate ?: 60f }.getOrDefault(60f)
+        val displayRefreshRateHz = runSuspendCatching { view.display?.refreshRate ?: 60f }.getOrDefault(60f)
         val postStepSleepMs = FluidArtworkProcessor.computePostStepSleepMillis(displayRefreshRateHz)
         var lastStepNanos = 0L
         while (true) {

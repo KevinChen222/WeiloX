@@ -8,6 +8,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerEndpoint
@@ -136,7 +137,7 @@ class SubsonicResolvingDataSourceFactory internal constructor(
         val activeIds = remoteServers.mapTo(HashSet(remoteServers.size)) { it.id }
         serverAuthCache.keys.removeIf { it !in activeIds }
         for (server in remoteServers) {
-            val secret = runCatching { repo.getDecryptedSecret(server.id) }.getOrNull()
+            val secret = runSuspendCatching { repo.getDecryptedSecret(server.id) }.getOrNull()
             if (!secret.isNullOrBlank()) {
                 serverAuthCache[server.id] = CachedServerAuth(server = server, secret = secret)
             } else {
@@ -150,14 +151,14 @@ class SubsonicResolvingDataSourceFactory internal constructor(
         if (!serverId.isSubsonicServerId) return
         if (refreshJobs[serverId]?.isActive == true) return
         val job = scope.launch {
-            val server = runCatching {
+            val server = runSuspendCatching {
                 repo.servers.first().firstOrNull { it.id == serverId && it.isSubsonic }
             }.getOrNull()
             if (server == null) {
                 serverAuthCache.remove(serverId)
                 return@launch
             }
-            val secret = runCatching { repo.getDecryptedSecret(serverId) }.getOrNull()
+            val secret = runSuspendCatching { repo.getDecryptedSecret(serverId) }.getOrNull()
             if (!secret.isNullOrBlank()) {
                 serverAuthCache[serverId] = CachedServerAuth(server = server, secret = secret)
             } else {

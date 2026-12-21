@@ -40,19 +40,34 @@ class BilingualLocalizationPurityTest {
         error("Unable to locate repository root from ${System.getProperty("user.dir")}")
     }
 
+    private fun discoverStringResourceDirs(repoRoot: File): List<File> {
+        val ignoredDirs = setOf(".git", ".gradle", ".idea", ".kotlin", "build", "dist", "release", "third-party")
+        fun File.hasStringsXml(): Boolean =
+            isDirectory && listFiles { f -> f.isFile && f.name.startsWith("strings") && f.name.endsWith(".xml") }
+                ?.isNotEmpty() == true
+
+        return repoRoot.walkTopDown()
+            .onEnter { dir -> dir == repoRoot || dir.name !in ignoredDirs }
+            .filter { dir ->
+                dir.isDirectory &&
+                    dir.name == "res" &&
+                    dir.parentFile?.name == "main" &&
+                    dir.parentFile?.parentFile?.name == "src" &&
+                    (File(dir, "values").hasStringsXml() || File(dir, "values-zh-rCN").hasStringsXml())
+            }
+            .sortedBy { it.relativeTo(repoRoot).path }
+            .toList()
+    }
+
     @Test
     fun allStringResourcesHaveExactKeyParityAndZeroCjkInDefaultEnglish() {
         val repoRoot = resolveRepoRoot()
-        val moduleResDirs = listOf(
-            "app/src/main/res",
-            "core/designsystem-am/src/main/res",
-            "core/lyrics-ui/src/main/res",
-            "core/miniplayer/src/main/res",
-            "core/playback/src/main/res",
-            "core/subsonic/src/main/res",
-        ).map { File(repoRoot, it) }.filter { it.isDirectory }
+        val moduleResDirs = discoverStringResourceDirs(repoRoot)
 
-        assertTrue("Expected at least app + core resource directories", moduleResDirs.size >= 6)
+        assertTrue(
+            "Expected at least 6 localized resource directories, found ${moduleResDirs.size}",
+            moduleResDirs.size >= 6,
+        )
 
         val violations = mutableListOf<String>()
         val factory = DocumentBuilderFactory.newInstance()

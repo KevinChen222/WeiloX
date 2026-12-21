@@ -7,7 +7,7 @@ import androidx.media3.datasource.cache.CacheSpan
 import java.util.TreeSet
 
 /**
- * Dynamic-quota LRU [CacheEvictor] for Media3 `SimpleCache` (M6.3).
+ * Dynamic-quota LRU [CacheEvictor] for Media3 `SimpleCache`.
  *
  * Supports live quota updates (`0 / 512 / 2048 / 5120 / 10240 MB`) at runtime without
  * recreating the underlying `SimpleCache` instance.

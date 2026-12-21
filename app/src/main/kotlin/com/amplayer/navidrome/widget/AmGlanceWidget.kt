@@ -49,7 +49,7 @@ private val KEY_ARTIST = stringPreferencesKey("widget_artist")
 private val KEY_IS_PLAYING = booleanPreferencesKey("widget_is_playing")
 
 /**
- * Event-driven Apple Music style Jetpack Glance Widget (`M6.9`, 2×2 compact & 4×2 wide).
+ * Event-driven Apple Music style Jetpack Glance Widget (2×2 compact & 4×2 wide).
  * Zero background polling (`updatePeriodMillis = 0`); refreshed strictly on playback state changes.
  */
 class AmGlanceWidget(

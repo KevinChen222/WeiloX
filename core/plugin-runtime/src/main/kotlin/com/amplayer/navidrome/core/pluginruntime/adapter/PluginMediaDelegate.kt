@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.adapter
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
@@ -264,7 +265,7 @@ internal class PluginMediaDelegate(
             request.defaultUrl?.takeIf { it.isNotBlank() }?.let { put("defaultUrl", JsonPrimitive(it)) }
             put("requestType", JsonPrimitive(request.requestType))
             request.contextJson?.takeIf { it.isNotBlank() }?.let { rawCtx ->
-                val parsedCtx = runCatching { CONTEXT_JSON.parseToJsonElement(rawCtx) }.getOrNull()
+                val parsedCtx = runSuspendCatching { CONTEXT_JSON.parseToJsonElement(rawCtx) }.getOrNull()
                 put("context", parsedCtx ?: JsonPrimitive(rawCtx))
             }
             request.licenseUrl?.takeIf { it.isNotBlank() }?.let { put("licenseUrl", JsonPrimitive(it)) }
@@ -274,9 +275,7 @@ internal class PluginMediaDelegate(
             if (normalizedKeyIds.isNotEmpty()) {
                 put(
                     "keyIds",
-                    buildJsonArray {
-                        normalizedKeyIds.forEach { kid -> add(JsonPrimitive(kid)) }
-                    },
+                    buildJsonArray { normalizedKeyIds.forEach { kid -> add(JsonPrimitive(kid)) } },
                 )
             }
         }

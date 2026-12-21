@@ -14,7 +14,7 @@ import kotlin.math.roundToInt
 
 /**
  * Media3 [BaseAudioProcessor] implementing real-time ReplayGain loudness scaling for
- * `C.ENCODING_PCM_16BIT` and `C.ENCODING_PCM_FLOAT` streams (M2.7).
+ * `C.ENCODING_PCM_16BIT` and `C.ENCODING_PCM_FLOAT` streams.
  *
  * Supports both attenuation (`< 0 dB`) and positive boost (`> 0 dB`) with peak-aware calculation
  * via [ReplayGainInfo.computeLinearGain] and per-sample hard clipping protection to prevent

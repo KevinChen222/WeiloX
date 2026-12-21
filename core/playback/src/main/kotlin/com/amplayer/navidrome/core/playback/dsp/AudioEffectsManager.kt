@@ -44,7 +44,7 @@ data class EqBandState(
 )
 
 /**
- * Observable equalizer and external audio effect session state (M6.8).
+ * Observable equalizer and external audio effect session state.
  */
 data class EqualizerState(
     val isEnabled: Boolean = false,
@@ -127,7 +127,7 @@ internal class AndroidEqualizerHardwareBackend(
 
 /**
  * Manages ExoPlayer audio session effect broadcasts (Wavelet / Poweramp EQ) and the built-in
- * lightweight 5-band Equalizer with Apple Music presets (M6.8).
+ * lightweight 5-band Equalizer with Apple Music presets.
  */
 class AudioEffectsManager(
     private val sessionBroadcaster: AudioEffectSessionBroadcaster,

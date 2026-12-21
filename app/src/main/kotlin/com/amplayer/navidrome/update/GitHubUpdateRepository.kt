@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.update
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
 import java.io.File
 import java.io.FileOutputStream
@@ -71,7 +72,7 @@ class GitHubUpdateRepository(
                 val response = okHttpClient.newCall(request).awaitCancellable()
                 response.use { res ->
                     if (!res.isSuccessful) {
-                        val errorBody = runCatching { res.body.string() }.getOrNull().orEmpty()
+                        val errorBody = runSuspendCatching { res.body.string() }.getOrNull().orEmpty()
                         return@withContext UpdateCheckResult.Failed(
                             mapHttpError(
                                 code = res.code,
@@ -377,7 +378,7 @@ class GitHubUpdateRepository(
 
 private suspend fun Call.awaitCancellable(): Response = suspendCancellableCoroutine { cont ->
     cont.invokeOnCancellation {
-        runCatching { cancel() }
+        runSuspendCatching { cancel() }
     }
     enqueue(
         object : Callback {

@@ -5,6 +5,7 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.map
 import androidx.room.withTransaction
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
 import com.amplayer.navidrome.core.database.LibraryDirectorySection
 import com.amplayer.navidrome.core.database.LibraryRepository
@@ -48,7 +49,6 @@ import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -1182,14 +1182,6 @@ internal fun mergeCachedGenreCoverArtIds(
         }
     }
     return result
-}
-
-internal inline fun <T> runSuspendCatching(block: () -> T): Result<T> = try {
-    Result.success(block())
-} catch (ce: CancellationException) {
-    throw ce
-} catch (t: Throwable) {
-    Result.failure(t)
 }
 
 /**

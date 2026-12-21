@@ -125,7 +125,7 @@ internal fun computeDownloadsTopContentPadding(
 }
 
 /**
- * M6.1 ~ M6.3 Offline Downloads, Pure Offline Mode & Dual-Tier Cache Management Screen.
+ * Offline Downloads, Pure Offline Mode & Dual-Tier Cache Management Screen.
  */
 @Composable
 fun DownloadsScreen(

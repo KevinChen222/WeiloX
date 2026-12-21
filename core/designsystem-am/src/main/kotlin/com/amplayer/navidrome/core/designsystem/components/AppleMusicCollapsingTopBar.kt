@@ -77,7 +77,7 @@ import ui.feice.mochi.effect.mask.MochiSmoothGradient
 
 /**
  * Scroll-driven state for Apple Music's dual-layer zero-reflow Large Title (`34sp Bold`)
- * to Pinned Inline Title (`17sp SemiBold`) collapsing navigation bar (`APPLE_MUSIC_UI_SPEC.md` §1.3).
+ * to Pinned Inline Title (`17sp SemiBold`) collapsing navigation bar.
  *
  * Continuous scroll progress and pull-down overscroll are read strictly through lambdas inside
  * `Modifier.graphicsLayer`, guaranteeing zero layout reflow and zero recompositions while scrolling.
@@ -532,7 +532,7 @@ fun AmTopProgressiveScrim(
 /**
  * Fixed pinned top navigation bar (`statusBarsPadding` + `44.dp`) whose centered `17sp SemiBold`
  * inline title, live `4.dp` refraction-free frosted glass backdrop, and bottom `0.5dp` hairline
- * divider spring-fade in cleanly once [visible] becomes true (`APPLE_MUSIC_UI_SPEC.md` §1.3).
+ * divider spring-fade in cleanly once [visible] becomes true.
  *
  * When [useProgressiveScrim] is `true`, replaces the rectangular frosted bar and bottom hairline
  * with [AmTopProgressiveScrim] (progressive variable-radius blur + smooth vertical mist with a

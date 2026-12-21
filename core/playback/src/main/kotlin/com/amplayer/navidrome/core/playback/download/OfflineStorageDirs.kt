@@ -8,7 +8,7 @@ import java.security.MessageDigest
 /**
  * Enforces strict physical directory isolation between permanent offline downloads
  * (`filesDir/offline_downloads/`) and ephemeral stream-while-listening `SimpleCache`
- * (`cacheDir/audio_stream_cache/`) (M6.3).
+ * (`cacheDir/audio_stream_cache/`).
  */
 class OfflineStorageDirs(
     val offlineDownloadsDir: File,

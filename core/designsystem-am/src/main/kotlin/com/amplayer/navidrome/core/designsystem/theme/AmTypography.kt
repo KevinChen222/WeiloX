@@ -15,7 +15,7 @@ import ui.feice.mochi.theme.defaultTextStyles
 val DefaultAmFontFamily: FontFamily = FontFamily.Default
 
 /**
- * 11-step Apple Music typography ramp aligned with `APPLE_MUSIC_UI_SPEC.md` §1.3.
+ * 11-step Apple Music typography ramp.
  */
 @Immutable
 data class AmTypography(

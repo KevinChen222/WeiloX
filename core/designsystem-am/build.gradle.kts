@@ -9,6 +9,7 @@ android {
 }
 
 dependencies {
+    implementation(projects.core.common)
     api(projects.core.model)
     api(projects.core.liquidglass)
     implementation(projects.core.subsonic)

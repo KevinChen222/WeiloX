@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.playback.media
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
 import com.amplayer.navidrome.core.playback.media.probe.IsoAudioTracks
 import java.io.IOException
@@ -41,7 +42,7 @@ internal class HttpIsoAudioTrackProbe(sharedClient: OkHttpClient) {
                     // The parser is synchronous, so cancellation must close its current blocking call.
                     val reader = RangeReader(url, continuation.context)
                     continuation.invokeOnCancellation { reader.cancel() }
-                    continuation.resumeWith(runCatching { reader.tracks() })
+                    continuation.resumeWith(runSuspendCatching { reader.tracks() })
                 }
             }.orEmpty()
         } catch (_: IOException) {

@@ -8,7 +8,7 @@ import com.amplayer.navidrome.core.playback.PlaybackModuleContract
 
 /**
  * Creates Media3 [LoadControl] instances enforcing the configured [AudioBufferProfile]
- * ceiling (12 MB standard or 32 MB hi-res resilient) and radio-friendly buffering window (M2.2).
+ * ceiling (12 MB standard or 32 MB hi-res resilient) and radio-friendly buffering window.
  */
 @UnstableApi
 object AmLoadControlFactory {

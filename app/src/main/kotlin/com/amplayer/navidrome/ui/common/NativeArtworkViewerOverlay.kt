@@ -68,6 +68,7 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.RemoteOriginalArtworkLoader
@@ -393,7 +394,7 @@ private suspend fun decodeNativeArtwork(
     }
 
     // Fallback to Coil DETAIL_640 without polluting memory cache (handles WAV id3 / offline cache)
-    runCatching {
+    runSuspendCatching {
         val request = SubsonicCoverRequest(
             serverId = target.serverId,
             coverArtId = coverId,
@@ -403,7 +404,7 @@ private suspend fun decodeNativeArtwork(
             .memoryCachePolicy(CachePolicy.DISABLED)
             .allowHardware(false)
             .build()
-        val result = SingletonImageLoader.get(context).execute(request) as? SuccessResult ?: return@runCatching null
+        val result = SingletonImageLoader.get(context).execute(request) as? SuccessResult ?: return@runSuspendCatching null
         val bmp = result.image.toBitmap()
         DecodedNativeArtwork(bitmap = bmp, originalWidth = bmp.width, originalHeight = bmp.height)
     }.getOrNull()
@@ -473,18 +474,15 @@ private suspend fun decodeRemoteOriginalBitmap(
     serverId: ServerId,
     coverArtId: String,
 ): DecodedNativeArtwork? {
-    val entryPoint = runCatching {
+    val entryPoint = runSuspendCatching {
         EntryPointAccessors.fromApplication(context.applicationContext, NativeArtworkEntryPoint::class.java)
     }.getOrNull() ?: return null
 
     // Reuse cached original bytes from CoverArtworkCache (CoverArtTier.ORIGINAL) when available,
     // preserving exact source JPEG/PNG/WebP bytes for lossless gallery saving.
     val cachedOriginalBytes = try {
-        entryPoint.remoteOriginalArtworkLoader().loadOriginalBytes(
-            context = context,
-            serverId = serverId,
-            coverArtId = coverArtId,
-        )?.takeIf { it.size in 1..MAX_NATIVE_ARTWORK_BYTES }
+        entryPoint.remoteOriginalArtworkLoader().loadOriginalBytes(context, serverId, coverArtId)
+            ?.takeIf { it.size in 1..MAX_NATIVE_ARTWORK_BYTES }
     } catch (ce: CancellationException) {
         throw ce
     } catch (_: Throwable) {

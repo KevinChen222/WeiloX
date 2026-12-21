@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.flowOf
 
 /**
  * Observes Android [ConnectivityManager] meteredness to switch seamlessly between
- * Wi-Fi lossless streaming and cellular Opus transcoding profiles (M2.3).
+ * Wi-Fi lossless streaming and cellular Opus transcoding profiles.
  */
 interface NetworkStreamPolicy {
     val isMetered: StateFlow<Boolean>

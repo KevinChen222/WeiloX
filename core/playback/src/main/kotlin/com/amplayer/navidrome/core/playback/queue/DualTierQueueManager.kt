@@ -16,7 +16,7 @@ import java.util.UUID
 import kotlin.random.Random
 
 /**
- * Pure Kotlin Apple Music-style dual-tier queue state machine (M2.8).
+ * Pure Kotlin Apple Music-style dual-tier queue state machine.
  *
  * Strictly maintains the section order:
  * `HISTORY -> CURRENT -> UP_NEXT_PRIORITY -> CONTINUATION -> AUTOPLAY`.

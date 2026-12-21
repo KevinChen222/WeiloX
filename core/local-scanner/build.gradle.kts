@@ -10,6 +10,7 @@ android {
 
 dependencies {
     api(projects.core.model)
+    implementation(projects.core.common)
     implementation(projects.core.database)
     implementation(projects.core.lyrics)
     implementation(project(":core:media-container"))

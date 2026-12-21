@@ -127,7 +127,7 @@ internal fun resolveNowPlayingLiquidGlassEnvironment(
 }
 
 /**
- * Thin coordinator for the full-screen Apple Music Now Playing experience (`M4` + `M5`):
+ * Thin coordinator for the full-screen Apple Music Now Playing experience:
  * owns the shared [FluidArtworkBackground], portrait/wide adaptive routing, and sub-view
  * transitions between [NowPlayingControlsView], [NowPlayingQueueView], and [NowPlayingLyricsSlot].
  */

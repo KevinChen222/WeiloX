@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.playback.cache
 
 import android.util.Log
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
@@ -322,9 +323,7 @@ internal object HlsPrefetchPlanner {
     const val DEFAULT_MAX_SEGMENTS: Int = 3
 }
 
-/**
- * Result summary of a single memory-only adaptive pre-warm execution.
- */
+/** Result summary of a single memory-only adaptive pre-warm execution. */
 internal data class AdaptivePrewarmResult(
     val format: StreamMediaFormat,
     val cachedItemCount: Int,
@@ -559,7 +558,7 @@ internal class AdaptiveNextTrackPrewarmer(
             throw cancelled
         } finally {
             activeCall.getAndSet(null)?.let { call ->
-                if (canceled.get()) runCatching { call.cancel() }
+                if (canceled.get()) runSuspendCatching { call.cancel() }
             }
         }
     }

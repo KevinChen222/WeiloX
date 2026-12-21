@@ -21,7 +21,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 
 /**
- * Single action item inside an iOS 26 Liquid Glass context menu (`APPLE_MUSIC_UI_SPEC.md` §2.7).
+ * Single action item inside an iOS 26 Liquid Glass context menu.
  *
  * Supports optional secondary [subtitle] (e.g. `"1.0x"`, `"关闭"`, album or artist name), trailing
  * disclosure chevron ([showChevron]), logical section grouping via [groupId] (consecutive items

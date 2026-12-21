@@ -34,7 +34,7 @@ data class WeiloMochiIconSpec(
 
 /**
  * Central icon catalog wrapping `mochi-icons` ([MochiIonicons]) for generic navigation, chrome,
- * form, and utility glyphs across WeiloX (`rebuild_plan.md` §3 #15 Checklist A & B).
+ * form, and utility glyphs across WeiloX.
  *
  * Every `@Composable` accessor resolves an SF-optically-normalized [ImageVector] from `mochi-icons`
  * (with automatic Outline / Filled pairing where [selected] is supported) and degrades safely to a
@@ -275,7 +275,7 @@ object WeiloMochiIcons {
         resolveOrFallback(Radio, selected = selected, fallback = AmIcons.ArtistMic)
 
     /**
-     * All 35 Checklist A & B icon specs registered for Day 2 verification and Ionicons asset auditing.
+     * All 35 registered icon specs for Ionicons asset auditing and verification.
      */
     val ChecklistSpecs: Map<String, WeiloMochiIconSpec> = linkedMapOf(
         "chevronBack" to ChevronBack,

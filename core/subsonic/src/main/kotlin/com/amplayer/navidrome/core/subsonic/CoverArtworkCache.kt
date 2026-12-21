@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.subsonic
 
 import android.content.Context
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.EndpointRouteMode
@@ -458,9 +459,7 @@ class CoverArtworkCache internal constructor(
                     applied = true
                 }
                 synchronized(lock) { failures.remove(key) }
-                if (applied) {
-                    runCatching { onRevalidatedUpdated?.invoke() }
-                }
+                if (applied) runSuspendCatching { onRevalidatedUpdated?.invoke() }
             }
 
             is Download.Failure -> {

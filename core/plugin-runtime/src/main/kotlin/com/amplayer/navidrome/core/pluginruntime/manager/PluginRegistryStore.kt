@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.manager
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
@@ -219,9 +220,7 @@ internal class PluginRegistryStore(
 
     fun loadFromDisk() {
         val raw = fileStore.readPlainText(REGISTRY_RELATIVE_PATH) ?: return
-        val fileDto = runCatching {
-            json.decodeFromString(PluginRegistryFileDto.serializer(), raw)
-        }.getOrNull() ?: return
+        val fileDto = runCatching { json.decodeFromString(PluginRegistryFileDto.serializer(), raw) }.getOrNull() ?: return
 
         recordsById.clear()
         packageStorage.clearAll()
@@ -469,7 +468,7 @@ internal class PluginRegistryStore(
 
         val updates = LinkedHashMap<String, InstalledPlugin>()
         for (plugin in snapshot) {
-            val relocalized = runCatching {
+            val relocalized = runSuspendCatching {
                 when (plugin.packageFormat) {
                     PluginPackageFormat.ZIP_PACKAGE -> {
                         val manifestAndLocales = packageStorage.loadManifestAndLocales(plugin.pluginId)
@@ -478,7 +477,7 @@ internal class PluginRegistryStore(
                         }
                         fastRelocalized ?: run {
                             val zipBytes = packageStorage.repackPackageZipBytes(plugin.pluginId)
-                                ?: return@runCatching null
+                                ?: return@runSuspendCatching null
                             val extracted = PluginZipExtractor.extractFromZipBytes(zipBytes)
                             val preview = musicFreeAdapter.inspectPackage(
                                 pkg = extracted,
@@ -490,7 +489,7 @@ internal class PluginRegistryStore(
                     }
                     PluginPackageFormat.SINGLE_JS -> {
                         val scriptCode = packageStorage.readSingleJsFromDisk(plugin.pluginId)
-                            ?: return@runCatching null
+                            ?: return@runSuspendCatching null
                         val preview = musicFreeAdapter.inspectScript(
                             sourceCode = scriptCode,
                             srcUrl = plugin.srcUrl,
@@ -566,7 +565,7 @@ internal class PluginRegistryStore(
         var allSucceeded = true
         var anyUpdated = false
         for (candidate in candidates) {
-            val preview = runCatching {
+            val preview = runSuspendCatching {
                 when (candidate.packageFormat) {
                     PluginPackageFormat.SINGLE_JS -> {
                         val scriptCode = packageStorage.readSingleJsFromDisk(candidate.pluginId)

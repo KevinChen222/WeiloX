@@ -11,6 +11,7 @@ import android.os.Process
 import android.view.PixelCopy
 import android.view.Window
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -175,7 +176,7 @@ internal class PixelCopyProbeResources(
         val bgHandler = ensureHandler() ?: return null
         val lease = bitmapPool.acquire() ?: return null
         val copiedPixels = suspendCancellableCoroutine<IntArray?> { cont ->
-            val started = runCatching {
+            val started = try {
                 PixelCopy.request(
                     window,
                     srcRect,
@@ -200,8 +201,13 @@ internal class PixelCopyProbeResources(
                     },
                     bgHandler,
                 )
+                true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                false
             }
-            if (started.isFailure) {
+            if (!started) {
                 lease.complete()
                 if (cont.isActive) {
                     cont.resume(null)

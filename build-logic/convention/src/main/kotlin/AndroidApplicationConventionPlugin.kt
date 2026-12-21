@@ -15,6 +15,9 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                 configureKotlinAndroid(this)
                 defaultConfig.targetSdk = AndroidSdkConfig.TARGET_SDK
                 defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+                lint {
+                    lintConfig = rootProject.file("lint.xml")
+                }
             }
         }
     }

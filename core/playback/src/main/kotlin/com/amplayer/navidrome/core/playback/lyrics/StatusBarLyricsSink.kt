@@ -1,7 +1,7 @@
 package com.amplayer.navidrome.core.playback.lyrics
 
 /**
- * Snapshot of live lyric context pushed to registered status bar / live-capsule sinks (M6.12).
+ * Snapshot of live lyric context pushed to registered status bar / live-capsule sinks.
  */
 data class LiveLyricPayload(
     val lyricLine: String,

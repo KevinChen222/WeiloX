@@ -14,7 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Infinite radio (`∞`) autoplay controller (M2.10).
+ * Infinite radio (`∞`) autoplay controller.
  *
  * When autoplay is enabled, repeat mode is not [RepeatMode.ALL], and remaining tracks fall
  * to `<= 2`, fetches similar tracks via `getSimilarSongs2(count = 20)`. If the server returns

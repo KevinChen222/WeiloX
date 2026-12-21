@@ -5,7 +5,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
- * Persisted playback session metadata for a server, restored on cold start (M2.8).
+ * Persisted playback session metadata for a server, restored on cold start.
  */
 @Entity(tableName = "playback_queue_state")
 data class PlaybackQueueStateEntity(

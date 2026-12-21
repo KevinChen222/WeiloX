@@ -58,7 +58,7 @@ import javax.inject.Inject
 
 /**
  * Standalone foreground [MediaLibraryService] owning the singleton [ExoPlayer] and
- * [MediaLibrarySession] (M2.1, M2.11, M2.12, M6.11, M6.14).
+ * [MediaLibrarySession].
  *
  * Features:
  * - Strict 12 MB [AmLoadControlFactory] audio buffer cap & radio-friendly prefetching.

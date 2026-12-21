@@ -4,7 +4,7 @@ import androidx.media3.common.PlaybackParameters
 import kotlin.math.roundToInt
 
 /**
- * Playback speed & pitch configuration (M6.7).
+ * Playback speed & pitch configuration.
  *
  * Supports `0.5x..3.0x` in `0.05x` steps and toggling [lockPitch]:
  * - `lockPitch = true`: preserves original vocal/instrumental pitch (`pitch = 1.0f`).

@@ -13,7 +13,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.log10
 
 /**
- * Operating mode for the sleep timer (M6.6).
+ * Operating mode for the sleep timer.
  */
 enum class SleepTimerMode {
     OFF,
@@ -39,7 +39,7 @@ data class SleepTimerState(
 
 /**
  * Sleep timer controller supporting 15/30/45/60 minute presets, custom durations,
- * and "stop after current track" (M6.6).
+ * and "stop after current track".
  *
  * During the final [FADE_OUT_DURATION_MS] (10s) of a fixed timer, applies a logarithmic
  * fade-out curve strictly to ExoPlayer's internal volume (`1.0f -> 0.0f`), pauses playback

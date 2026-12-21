@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.manager
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
@@ -28,7 +29,7 @@ internal class PluginRemoteUpdater(
     private val previewFromBytes: suspend (bytes: ByteArray, fileName: String?, srcUrl: String?) -> Result<PluginPreviewInfo>,
     private val confirmInstall: suspend (PluginPreviewInfo) -> Result<PluginImportResult>,
 ) {
-    suspend fun previewPluginFromUrl(url: String): Result<PluginPreviewInfo> = runCatching {
+    suspend fun previewPluginFromUrl(url: String): Result<PluginPreviewInfo> = runSuspendCatching {
         val (preview, meta) = fetchRemotePreviewWithMeta(url)
         if (meta.etag != null || meta.lastModified != null) {
             registryStore.pendingUpdateMetaBySha[preview.sha256Digest] = meta
@@ -36,7 +37,7 @@ internal class PluginRemoteUpdater(
         preview
     }
 
-    suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult> = runCatching {
+    suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult> = runSuspendCatching {
         val current = registryStore.withLock { registryStore.recordsById[pluginId] }
             ?: error("Plugin '$pluginId' is not installed")
         val srcUrl = current.srcUrl?.takeIf { it.isNotBlank() }
@@ -45,7 +46,7 @@ internal class PluginRemoteUpdater(
         confirmInstall(preview).getOrThrow()
     }
 
-    suspend fun checkPluginUpdateFromUrl(pluginId: String): Result<PluginUpdateResult> = runCatching {
+    suspend fun checkPluginUpdateFromUrl(pluginId: String): Result<PluginUpdateResult> = runSuspendCatching {
         val (current, currentDigest) = registryStore.withLock {
             val rec = registryStore.recordsById[pluginId] ?: error("Plugin '$pluginId' is not installed")
             val digest = resolveCurrentDigest(pluginId)
@@ -69,7 +70,7 @@ internal class PluginRemoteUpdater(
                     registryStore.persistAndPublishLocked()
                 }
             }
-            return@runCatching PluginUpdateResult.UpToDate
+            return@runSuspendCatching PluginUpdateResult.UpToDate
         }
 
         val diff = PluginPermissionDiff.compute(current, preview)
@@ -270,7 +271,7 @@ internal class PluginRemoteUpdater(
                 }
                 availableVersion = null
             } else {
-                val inspected = runCatching {
+                val inspected = runSuspendCatching {
                     if (isZipRemote) {
                         val extracted = PluginZipExtractor.extractFromZipBytes(rawBytes)
                         musicFreeAdapter.inspectPackage(

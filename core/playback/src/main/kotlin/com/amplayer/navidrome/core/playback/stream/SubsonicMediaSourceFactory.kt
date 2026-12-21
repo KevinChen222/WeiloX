@@ -40,12 +40,12 @@ import okhttp3.OkHttpClient
 /**
  * Custom Media3 [MediaSource.Factory] coordinating:
  * 1. Three-tier routing via [unifiedDataSourceFactory]:
- *    `Local Offline File (FileDataSource)` > `SimpleCache` > `Remote (@StreamingOkHttpClient)` (M6.2/M6.3).
+ *    `Local Offline File (FileDataSource)` > `SimpleCache` > `Remote (@StreamingOkHttpClient)`.
  * 2. Lazy async plugin stream resolution via [PluginAdaptiveMediaSource] supporting native HLS,
  *    DASH, Progressive (including chunked fragmented MP4), and Android MediaDrm (Widevine / ClearKey).
- * 3. NAS HDD spin-up & weak-network resilient exponential backoff via [NasResilientLoadErrorPolicy] (M7.5).
+ * 3. NAS HDD spin-up & weak-network resilient exponential backoff via [NasResilientLoadErrorPolicy].
  * 4. [DurationInjectingMediaSource] wrapping so real-time transcoded streams without
- *    `Content-Length` still expose a catalog duration until the extractor reports one (M2.4).
+ *    `Content-Length` still expose a catalog duration until the extractor reports one.
  */
 @UnstableApi
 class SubsonicMediaSourceFactory(

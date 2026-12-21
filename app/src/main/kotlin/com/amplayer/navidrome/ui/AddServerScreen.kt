@@ -76,7 +76,7 @@ internal fun AddServerScreen(
     onTestDraft: (ServerDraft) -> Unit = {},
     onInputChanged: () -> Unit = {},
     onDelete: () -> Unit = {},
-    // Stage 2 multi-route & multi-server additions (all with safe defaults)
+    // Multi-route & multi-server callbacks (all with safe defaults)
     existingServerCount: Int = 0,
     runtimeState: ServerRouteRuntimeState? = null,
     isServerProbing: Boolean = false,

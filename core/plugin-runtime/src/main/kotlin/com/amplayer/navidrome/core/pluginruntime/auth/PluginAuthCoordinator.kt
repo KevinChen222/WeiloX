@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.auth
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.adapter.bool
 import com.amplayer.navidrome.core.pluginruntime.adapter.int
@@ -105,9 +106,7 @@ class PluginAuthCoordinator(
 
     private fun loadPersistedAuthStateDto(pluginId: String): PersistedAuthStateDto? {
         val raw = fileStore.readDecryptedText(pluginId, AUTH_STATE_FILE_NAME) ?: return null
-        return runCatching {
-            json.decodeFromString(PersistedAuthStateDto.serializer(), raw)
-        }.getOrNull()
+        return runCatching { json.decodeFromString(PersistedAuthStateDto.serializer(), raw) }.getOrNull()
     }
 
     fun loadPersistedAuthState(pluginId: String): PluginAuthState =
@@ -470,7 +469,7 @@ class PluginAuthCoordinator(
     ): PluginAuthState {
         if (authSpec.supportsLogout) {
             val vars = userVariablesStore.getVariables(pluginId)
-            runCatching {
+            runSuspendCatching {
                 adapter.callMethod(
                     pluginId = pluginId,
                     scriptCode = scriptCode,

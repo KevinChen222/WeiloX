@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.adapter
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.pluginruntime.http.PluginTrafficPriority
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginBundleDigest
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
@@ -152,7 +153,7 @@ internal class PluginMethodInvoker(
             detail = if (durationMs >= SLOW_METHOD_THRESHOLD_MS) "slow=true priority=${priority.name}" else null,
         )
         val rawText = eval.resultJson?.takeIf { it.isNotBlank() } ?: return JsonNull
-        return runCatching { json.parseToJsonElement(rawText) }.getOrDefault(JsonNull)
+        return runSuspendCatching { json.parseToJsonElement(rawText) }.getOrDefault(JsonNull)
     }
 
     fun extractArrayAndIsEnd(raw: JsonElement): Pair<JsonArray, Boolean> = when (raw) {

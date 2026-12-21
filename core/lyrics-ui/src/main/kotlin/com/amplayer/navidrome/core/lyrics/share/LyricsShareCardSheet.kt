@@ -52,6 +52,7 @@ import com.amplayer.navidrome.core.lyrics.ui.LyricsUiContract
 import com.amplayer.navidrome.core.model.LyricsTrack
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -88,8 +89,16 @@ fun interface CoverBitmapProvider {
     suspend fun loadCoverBitmap(): Bitmap?
 }
 
+private inline fun <R> runShareCatching(block: () -> R): Result<R> = try {
+    Result.success(block())
+} catch (ce: CancellationException) {
+    throw ce
+} catch (t: Throwable) {
+    Result.failure(t)
+}
+
 /**
- * Apple Music style lyric share card editor sheet (M5.7).
+ * Apple Music style lyric share card editor sheet.
  *
  * Allows selecting 1..6 contiguous lyric lines, switching light/dark fluid card palettes,
  * previewing the poster live, saving to gallery (`MediaStore`), or sharing PNG via `ACTION_SEND`.
@@ -433,13 +442,9 @@ fun LyricsShareCardSheet(
                     activeExportAction = ShareExportAction.SAVE_GALLERY
                     val activeTypefaces = shareTypefaces
                     scope.launch {
-                        val coverBmp = runCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
+                        val coverBmp = runShareCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
                         val cardBmp = withContext(Dispatchers.Default) {
-                            LyricsShareCardRenderer.renderCardBitmap(
-                                model = cardModel,
-                                coverBitmap = coverBmp,
-                                typefaces = activeTypefaces,
-                            )
+                            LyricsShareCardRenderer.renderCardBitmap(model = cardModel, coverBitmap = coverBmp, typefaces = activeTypefaces)
                         }
                         val result = LyricsShareExporter.saveBitmapToGallery(context, cardBmp, songTitle)
                         cardBmp.recycle()
@@ -485,27 +490,19 @@ fun LyricsShareCardSheet(
                     activeExportAction = ShareExportAction.SYSTEM_SHARE
                     val activeTypefaces = shareTypefaces
                     scope.launch {
-                        val coverBmp = runCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
+                        val coverBmp = runShareCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
                         val cardBmp = withContext(Dispatchers.Default) {
-                            LyricsShareCardRenderer.renderCardBitmap(
-                                model = cardModel,
-                                coverBitmap = coverBmp,
-                                typefaces = activeTypefaces,
-                            )
+                            LyricsShareCardRenderer.renderCardBitmap(model = cardModel, coverBitmap = coverBmp, typefaces = activeTypefaces)
                         }
                         val intentResult = LyricsShareExporter.createShareIntent(context, cardBmp)
                         cardBmp.recycle()
                         intentResult.onSuccess { chooser ->
-                            runCatching { context.startActivity(chooser) }
+                            runShareCatching { context.startActivity(chooser) }
                                 .onFailure {
-                                    statusMessage = context.getString(
-                                        com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_open_chooser_failed,
-                                    )
+                                    statusMessage = context.getString(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_open_chooser_failed)
                                 }
                         }.onFailure {
-                            statusMessage = context.getString(
-                                com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_render_failed,
-                            )
+                            statusMessage = context.getString(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_render_failed)
                         }
                         activeExportAction = null
                     }

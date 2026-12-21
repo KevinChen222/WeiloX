@@ -38,7 +38,7 @@ import kotlin.math.max
 
 /**
  * Converts domain [Song] / [PlaybackQueueItem] entries to Media3 [MediaItem]s with rich
- * lockscreen / notification [MediaMetadata] and bounded `<= 512x512` artwork byte payloads (M2.12).
+ * lockscreen / notification [MediaMetadata] and bounded `<= 512x512` artwork byte payloads.
  */
 @UnstableApi
 internal class MediaMetadataMapper(

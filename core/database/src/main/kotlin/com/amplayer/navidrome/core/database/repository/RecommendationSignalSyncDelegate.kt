@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.database.repository
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
 import com.amplayer.navidrome.core.database.entity.DailyRecommendationFolderMembershipEntity
 import com.amplayer.navidrome.core.model.Album

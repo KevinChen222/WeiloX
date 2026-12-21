@@ -325,7 +325,7 @@ data class AmShapeTokens(
 val DefaultAmShapes: AmShapeTokens by lazy(LazyThreadSafetyMode.PUBLICATION) { AmShapeTokens() }
 
 /**
- * Standard Apple Music layout grid & row height tokens (`APPLE_MUSIC_UI_SPEC.md` §1.4).
+ * Standard Apple Music layout grid & row height tokens.
  */
 @Immutable
 data class AmSpacing(

@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.DailyRecommendationRollover
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -212,9 +213,7 @@ class DailyRecommendationsViewModel internal constructor(
                         val selected = target
                         if (selected != null && !selected.scope.local) {
                             launch {
-                                runCatching {
-                                    data.flushPendingCloudSync(selected.scope, selected.day, clock)
-                                }
+                                runSuspendCatching { data.flushPendingCloudSync(selected.scope, selected.day, clock) }
                             }
                         }
                     }

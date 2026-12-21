@@ -9,7 +9,7 @@ import android.provider.Settings
 
 /**
  * OPPO ColorOS / OnePlus OxygenOS / Realme UI background playback keep-alive & battery whitelist
- * launcher (`M6.14`), with graceful fallback to standard Android Battery Optimization settings.
+ * launcher, with graceful fallback to standard Android Battery Optimization settings.
  */
 object ColorOsKeepAliveHelper {
 

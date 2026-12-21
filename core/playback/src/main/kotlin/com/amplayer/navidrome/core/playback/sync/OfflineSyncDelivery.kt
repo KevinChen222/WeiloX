@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.playback.sync
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
@@ -136,7 +137,7 @@ internal class OfflineSyncDelivery @Inject constructor(
         withContext(NonCancellable) {
             repository.deleteScrobbles(ids)
             for (record in batch) {
-                runCatching {
+                runSuspendCatching {
                     repository.recordScrobblePlayLocal(
                         serverId = serverId,
                         songId = record.songId,

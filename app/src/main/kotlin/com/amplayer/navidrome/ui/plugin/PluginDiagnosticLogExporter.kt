@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.core.content.FileProvider
 import com.amplayer.navidrome.BuildConfig
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.PluginDiagnosticDeviceInfo
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
@@ -59,7 +60,7 @@ internal object PluginDiagnosticLogExporter {
         zoneId: ZoneId = ZoneId.systemDefault(),
         maxTimelineBytes: Int = PluginDiagnosticReportFormatter.DEFAULT_MAX_TIMELINE_BYTES,
     ): String {
-        val probedCaps = runCatching { pluginManager?.deviceAudioCapabilities() }
+        val probedCaps = runSuspendCatching { pluginManager?.deviceAudioCapabilities() }
             .getOrNull() ?: DeviceAudioCapabilities()
         val audioCaps = if (probedCaps.supportedSabrVersion == null) {
             probedCaps.copy(
@@ -81,7 +82,7 @@ internal object PluginDiagnosticLogExporter {
         )
         val installed = pluginManager?.installedPlugins?.value.orEmpty()
         val summaries = installed.map { plugin ->
-            val vars = runCatching { pluginManager?.getUserVariables(plugin.pluginId) }
+            val vars = runSuspendCatching { pluginManager?.getUserVariables(plugin.pluginId) }
                 .getOrNull()
                 .orEmpty()
             PluginDiagnosticPluginSummary.fromInstalledPlugin(

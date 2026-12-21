@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
@@ -312,7 +313,7 @@ internal fun PluginQrCodeCanvas(
                     key1 = classified,
                 ) {
                     value = withContext(Dispatchers.Default) {
-                        val bmp = runCatching {
+                        val bmp = runSuspendCatching {
                             BitmapFactory.decodeByteArray(classified.imageBytes, 0, classified.imageBytes.size)
                         }.getOrNull()
                         bmp?.asImageBitmap() to true

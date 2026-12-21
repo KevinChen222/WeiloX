@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import android.system.Os
 import android.provider.DocumentsContract
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -49,8 +50,8 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
     ): Boolean {
         val trimmed = folder.uri.trim()
         return if (trimmed.startsWith("content://")) {
-            val treeUri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
-            val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+            val treeUri = runSuspendCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
+            val rootDocId = runSuspendCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
                 ?: return false
             if (!safRootExists(treeUri, rootDocId)) return false
             val rootName = folder.displayName.ifBlank {

@@ -9,7 +9,7 @@ import androidx.media3.exoplayer.source.WrappingMediaSource
 
 /**
  * Wraps a child [MediaSource] and injects known track duration from the local Room catalog into
- * its [Timeline.Window] while the extractor has no duration (M2.4).
+ * its [Timeline.Window] while the extractor has no duration.
  * The extractor still owns the period length and native seekability. Server-offset seeks
  * are handled independently by [TranscodeOffsetSeekController].
  */

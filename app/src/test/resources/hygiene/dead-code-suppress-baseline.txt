@@ -1,0 +1,26 @@
+# Ratchet baseline: legacy dead-code @Suppress items in src/main (monotonic decrease only).
+# Format: <repo-relative-path>=<max-allowed-count>
+app/src/main/kotlin/com/amplayer/navidrome/ui/SettingsCenterSheet.kt=1
+app/src/main/kotlin/com/amplayer/navidrome/ui/common/TrackSwipeActionRow.kt=1
+app/src/main/kotlin/com/amplayer/navidrome/ui/downloads/DownloadsViewModel.kt=1
+app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomController.kt=1
+app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomModifiers.kt=3
+app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomTransitionHost.kt=1
+app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingGoToSheet.kt=1
+core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/components/AmBottomChrome.kt=2
+core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/components/AmImmersiveColorBackdrop.kt=2
+core/jelly/src/main/kotlin/com/amplayer/navidrome/core/jelly/JellyBloomTransition.kt=1
+core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/components/LiquidGlassButton.kt=1
+core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/components/LiquidGlassSurface.kt=3
+core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/BackdropLuminanceTransitionSession.kt=1
+core/liquidmenu/src/main/kotlin/com/amplayer/navidrome/core/liquidmenu/LiquidMenuPanelFlex.kt=1
+core/liquidmenu/src/main/kotlin/com/amplayer/navidrome/core/liquidmenu/LiquidMenuSurface.kt=1
+core/lyrics-ui/src/main/kotlin/com/amplayer/navidrome/core/lyrics/ui/InterludeDotsRow.kt=1
+core/lyrics-ui/src/main/kotlin/com/amplayer/navidrome/core/lyrics/ui/KaraokeWordText.kt=2
+core/lyrics-ui/src/main/kotlin/com/amplayer/navidrome/core/lyrics/ui/LyricsControlsSheet.kt=1
+core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/MiniPlayerModels.kt=3
+core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/MiniPlayerMorphEngine.kt=1
+core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/UnifiedMiniPlayerHost.kt=1
+core/model/src/main/kotlin/com/amplayer/navidrome/core/model/AudioQuality.kt=1
+core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/media/ape/PlatformApeMediaSource.kt=1
+core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/sandbox/IsolatedSandboxPluginJsEngine.kt=1

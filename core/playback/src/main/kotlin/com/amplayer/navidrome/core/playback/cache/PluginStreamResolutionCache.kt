@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.playback.cache
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.AudioQualityTier
@@ -72,7 +73,7 @@ internal class PluginStreamResolutionCache(
             knownSongs[SongKey(serverId, songId)]
         }?.let { return it }
 
-        val fromStore = runCatching { songLookup(serverId, songId) }.getOrNull()
+        val fromStore = runSuspendCatching { songLookup(serverId, songId) }.getOrNull()
         if (fromStore != null) {
             registerSong(fromStore)
             return fromStore

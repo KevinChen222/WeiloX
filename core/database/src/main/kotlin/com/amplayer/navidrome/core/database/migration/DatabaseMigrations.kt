@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 object DatabaseMigrations {
 
     /**
-     * Adds M2 playback queue snapshot and listening history tables while preserving all v1
+     * Adds playback queue snapshot and listening history tables while preserving all v1
      * library, FTS4, and lyrics cache data.
      */
     val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -101,7 +101,7 @@ object DatabaseMigrations {
     }
 
     /**
-     * Adds M6 offline download tracking and offline scrobble/star sync mutation queues while
+     * Adds offline download tracking and offline scrobble/star sync mutation queues while
      * preserving all v3 library, playback, and lyrics cache data.
      */
     val MIGRATION_3_4: Migration = object : Migration(3, 4) {

@@ -497,7 +497,7 @@ fun AppleMusicAppShell(
                             onSettledModalOcclusionChanged = { isSettledModalOccludingBrowse = it },
                         )
 
-                        // Layer 2: Persistent M4/M5 Full-Screen Fluid Now Playing Sheet Overlay
+                        // Layer 2: Persistent Full-Screen Fluid Now Playing Sheet Overlay
                         AppShellCloudQueuePlayerOverlayHost(
                             activeServerId = activeServerId,
                             libraryBrowseViewModel = libraryBrowseViewModel,

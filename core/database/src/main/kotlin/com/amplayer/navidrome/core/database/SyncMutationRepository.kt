@@ -129,7 +129,7 @@ interface SyncMutationRepository {
 
     /**
      * Observes all non-zero per-song lyrics timeline offsets (`songId -> userOffsetMs`)
-     * for backup export (M6.13).
+     * for backup export.
      */
     fun observeAllLyricsOffsets(serverId: ServerId): Flow<Map<String, Long>>
 
