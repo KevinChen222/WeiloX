@@ -74,7 +74,12 @@ import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.settings.CustomAvatarSettingsSection
 import com.amplayer.navidrome.ui.settings.CustomFontSettingsSection
 import com.amplayer.navidrome.ui.settings.bindSettingsLyricsActions
+import com.amplayer.navidrome.ui.settings.bindSettingsPersonalizationActions
+import com.amplayer.navidrome.ui.settings.bindSettingsPersonalizationState
+import com.amplayer.navidrome.ui.settings.bindSettingsPluginDiagnosticsActions
+import com.amplayer.navidrome.ui.settings.bindSettingsStorageActions
 import com.amplayer.navidrome.ui.settings.rememberBackupImportTrigger
+import com.amplayer.navidrome.update.AppUpdateViewModel
 import kotlinx.collections.immutable.persistentListOf
 
 internal fun shouldResetDownloadsScrollOnModalOpen(
@@ -651,16 +656,34 @@ private fun SettingsModalHost(
     val playbackSettings by uiSettingsViewModel.playbackSettings.collectAsStateWithLifecycle()
     val lyricsPreferences by lyricsViewModel.preferences.collectAsStateWithLifecycle()
     val storageStats by downloadsViewModel.storageStats.collectAsStateWithLifecycle()
+    val perSourceStorageStats by uiSettingsViewModel.perSourceStorageStats.collectAsStateWithLifecycle()
+    val pluginSourceViewModel: PluginSourceViewModel = viewModel()
+    val appUpdateViewModel: AppUpdateViewModel = viewModel()
+    val updateUiState by appUpdateViewModel.uiState.collectAsStateWithLifecycle()
     val lyricsActions = remember(lyricsViewModel, downloadsViewModel) {
         bindSettingsLyricsActions(lyricsViewModel, downloadsViewModel)
     }
+    val storageActions = remember(uiSettingsViewModel, downloadsViewModel, navState) {
+        bindSettingsStorageActions(
+            uiSettingsViewModel = uiSettingsViewModel,
+            downloadsViewModel = downloadsViewModel,
+            onOpenDownloads = {
+                navState.openDownloadsFrom(
+                    returnTarget = AppShellModalOverlay.SETTINGS,
+                    onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
+                )
+            },
+        )
+    }
+    val personalizationState = remember(uiPrefs) { bindSettingsPersonalizationState(uiPrefs) }
+    val personalizationActions = remember(uiSettingsViewModel) { bindSettingsPersonalizationActions(uiSettingsViewModel) }
+    val pluginDiagnostics = remember(pluginSourceViewModel) { bindSettingsPluginDiagnosticsActions(pluginSourceViewModel) }
 
     LaunchedEffect(downloadsViewModel) {
         downloadsViewModel.clearStorageFeedback()
         downloadsViewModel.refreshStorageStats()
     }
     SettingsCenterScreen(
-        onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
         activeServer = activeServer,
         serverCount = servers.size,
         themeMode = themeMode,
@@ -671,6 +694,7 @@ private fun SettingsModalHost(
         playbackSettings = playbackSettings,
         lyricsPreferences = lyricsPreferences,
         storageStats = storageStats,
+        perSourceStorageStats = perSourceStorageStats,
         otherCacheLimitMb = uiPrefs.otherCacheLimitMb,
         cacheRefreshPreset = uiPrefs.cacheRefreshPreset,
         onBack = {
@@ -689,18 +713,7 @@ private fun SettingsModalHost(
         onUpdateCrossfadeMode = uiSettingsViewModel::updateCrossfadeMode,
         onDirectBypass = uiSettingsViewModel::setDirectBypass,
         lyricsActions = lyricsActions,
-        onSetOfflineMode = downloadsViewModel::setOfflineMode,
-        onUpdateStreamCacheQuotaMb = downloadsViewModel::updateStreamCacheQuotaMb,
-        onClearStreamCache = downloadsViewModel::clearStreamCache,
-        onUpdateOtherCacheQuotaMb = downloadsViewModel::updateOtherCacheQuotaMb,
-        onClearOtherCache = downloadsViewModel::clearOtherCache,
-        onSelectCacheRefreshPreset = uiSettingsViewModel::setCacheRefreshPreset,
-        onOpenDownloads = {
-            navState.openDownloadsFrom(
-                returnTarget = AppShellModalOverlay.SETTINGS,
-                onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
-            )
-        },
+        storageActions = storageActions,
         localFolders = localFolders,
         isLocalScanning = isRefreshing,
         onAddLocalFolder = { folderUri -> serverSessionViewModel.appendLocalFolder(folderUri) },
@@ -723,27 +736,11 @@ private fun SettingsModalHost(
         onRebuildCatalogIndex = libraryBrowseViewModel::rebuildActiveServerCatalogIndex,
         showBackdropScrim = false,
         onDismissDragProgress = onDismissDragProgress,
-        swipeRightAction = uiPrefs.swipeRightAction,
-        swipeLeftAction = uiPrefs.swipeLeftAction,
-        onSelectSwipeRightAction = uiSettingsViewModel::setSwipeRightAction,
-        onSelectSwipeLeftAction = uiSettingsViewModel::setSwipeLeftAction,
-        homeSectionOrder = uiPrefs.orderedHomeSections,
-        hiddenHomeSections = uiPrefs.hiddenHomeSections,
-        onToggleHomeSection = uiSettingsViewModel::toggleHomeSection,
-        onSetHomeSectionOrder = uiSettingsViewModel::setHomeSectionOrder,
-        onResetHomeSectionsToDefault = uiSettingsViewModel::resetHomeSectionsToDefault,
-        cloudQueueSyncEnabled = uiPrefs.cloudQueueSyncEnabled,
-        cloudQueueAutoResumeEnabled = uiPrefs.cloudQueueAutoResumeEnabled,
-        onSetCloudQueueSyncEnabled = uiSettingsViewModel::setCloudQueueSyncEnabled,
-        onSetCloudQueueAutoResumeEnabled = uiSettingsViewModel::setCloudQueueAutoResumeEnabled,
-        predictiveBackEnabled = uiPrefs.predictiveBackEnabled,
-        onSetPredictiveBackEnabled = uiSettingsViewModel::setPredictiveBackEnabled,
-        pinnedBottomBarTabs = uiPrefs.pinnedBottomBarTabs,
-        onTogglePinnedBottomBarTab = uiSettingsViewModel::togglePinnedBottomBarTab,
-        onSetPinnedBottomBarTabs = uiSettingsViewModel::setPinnedBottomBarTabs,
-        onResetPinnedBottomBarTabs = uiSettingsViewModel::resetPinnedBottomBarTabs,
-        includePrereleaseUpdates = uiPrefs.includePrereleaseUpdates,
-        onSetIncludePrereleaseUpdates = uiSettingsViewModel::setIncludePrereleaseUpdates,
+        personalizationState = personalizationState,
+        personalizationActions = personalizationActions,
+        pluginDiagnostics = pluginDiagnostics,
+        updateCheckStatus = updateUiState.checkStatus,
+        onCheckForUpdatesManually = appUpdateViewModel::checkForUpdatesManually,
     )
 }
 

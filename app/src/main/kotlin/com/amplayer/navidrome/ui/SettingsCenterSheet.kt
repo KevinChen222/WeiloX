@@ -59,16 +59,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
 import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
-import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
@@ -103,11 +99,8 @@ import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.source.AudioQualityTier
-import com.amplayer.navidrome.data.AppLanguagePreference
 import com.amplayer.navidrome.data.AppLocaleController
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
-import com.amplayer.navidrome.data.HomeSectionKey
-import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
@@ -117,7 +110,6 @@ import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.plugin.PluginDiagnosticLogExporter
-import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.settings.ColorOsKeepAliveHelper
 import com.amplayer.navidrome.ui.settings.HifiDspSettingsPage
 import com.amplayer.navidrome.ui.settings.HifiOutputSection
@@ -127,18 +119,19 @@ import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
 import com.amplayer.navidrome.ui.settings.PersonalizationSettingsPage
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
 import com.amplayer.navidrome.ui.settings.SettingsLyricsActions
+import com.amplayer.navidrome.ui.settings.SettingsPersonalizationActions
+import com.amplayer.navidrome.ui.settings.SettingsPersonalizationState
+import com.amplayer.navidrome.ui.settings.SettingsPluginDiagnosticsActions
 import com.amplayer.navidrome.ui.settings.SettingsPopoverBackdropTracker
+import com.amplayer.navidrome.ui.settings.SettingsStorageActions
 import com.amplayer.navidrome.ui.settings.SettingsStorageRefreshEffect
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
-import com.amplayer.navidrome.ui.settings.rememberSettingsStorageActions
 import com.amplayer.navidrome.ui.settings.rememberSettingsStorageClearFeedbackState
 import com.amplayer.navidrome.ui.settings.rememberSettingsStorageDisplayState
-import com.amplayer.navidrome.update.AppUpdateViewModel
+import com.amplayer.navidrome.ui.settings.resolveAppLanguageSelectionHandler
 import com.amplayer.navidrome.update.UpdateCheckStatus
-import dagger.hilt.internal.GeneratedComponentManagerHolder
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -184,16 +177,11 @@ fun SettingsCenterScreen(
         }
     },
     lyricsActions: SettingsLyricsActions = SettingsLyricsActions(),
-    onSetOfflineMode: (Boolean) -> Unit = {},
-    onOpenDownloads: () -> Unit = {},
     storageStats: StorageStatsSnapshot = StorageStatsSnapshot(),
+    perSourceStorageStats: PerSourceStorageUiState = PerSourceStorageUiState(),
     otherCacheLimitMb: Int = AppUiPrefsSnapshot.DEFAULT_OTHER_CACHE_LIMIT_MB,
     cacheRefreshPreset: CacheRefreshPreset = CacheRefreshPreset.STANDARD,
-    onUpdateStreamCacheQuotaMb: (Int) -> Unit = {},
-    onClearStreamCache: () -> Unit = {},
-    onUpdateOtherCacheQuotaMb: (Int) -> Unit = {},
-    onClearOtherCache: () -> Unit = {},
-    onSelectCacheRefreshPreset: (CacheRefreshPreset) -> Unit = {},
+    storageActions: SettingsStorageActions = SettingsStorageActions(),
     localFolders: ImmutableList<LocalFolderStats> = persistentListOf(),
     isLocalScanning: Boolean = false,
     onAddLocalFolder: (folderUri: String) -> Unit = {},
@@ -205,7 +193,6 @@ fun SettingsCenterScreen(
     onSignOut: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
-    onRefreshStorageStats: () -> Unit = {},
     avatarSection: @Composable () -> Unit = {},
     confirmedLocalFolderRemoval: ConfirmedLocalFolderRemoval? = null,
     backupSection: (@Composable () -> Unit)? = null,
@@ -221,29 +208,11 @@ fun SettingsCenterScreen(
     onRebuildCatalogIndex: () -> Unit = {},
     showBackdropScrim: Boolean = true,
     onDismissDragProgress: ((Float) -> Unit)? = null,
-    appLanguage: AppLanguagePreference? = null,
-    onSelectAppLanguage: ((AppLanguagePreference) -> Unit)? = null,
-    swipeRightAction: TrackSwipeAction? = null,
-    swipeLeftAction: TrackSwipeAction? = null,
-    onSelectSwipeRightAction: ((TrackSwipeAction) -> Unit)? = null,
-    onSelectSwipeLeftAction: ((TrackSwipeAction) -> Unit)? = null,
-    homeSectionOrder: ImmutableList<HomeSectionKey>? = null,
-    hiddenHomeSections: ImmutableSet<HomeSectionKey>? = null,
-    onToggleHomeSection: ((HomeSectionKey) -> Unit)? = null,
-    onSetHomeSectionOrder: ((List<HomeSectionKey>) -> Unit)? = null,
-    onResetHomeSectionsToDefault: (() -> Unit)? = null,
-    cloudQueueSyncEnabled: Boolean? = null,
-    cloudQueueAutoResumeEnabled: Boolean? = null,
-    onSetCloudQueueSyncEnabled: ((Boolean) -> Unit)? = null,
-    onSetCloudQueueAutoResumeEnabled: ((Boolean) -> Unit)? = null,
-    predictiveBackEnabled: Boolean? = null,
-    onSetPredictiveBackEnabled: ((Boolean) -> Unit)? = null,
-    pinnedBottomBarTabs: ImmutableList<AmTabDestination>? = null,
-    onTogglePinnedBottomBarTab: ((AmTabDestination) -> Unit)? = null,
-    onSetPinnedBottomBarTabs: ((List<AmTabDestination>) -> Unit)? = null,
-    onResetPinnedBottomBarTabs: (() -> Unit)? = null,
-    includePrereleaseUpdates: Boolean? = null,
-    onSetIncludePrereleaseUpdates: ((Boolean) -> Unit)? = null,
+    personalizationState: SettingsPersonalizationState = SettingsPersonalizationState(),
+    personalizationActions: SettingsPersonalizationActions = SettingsPersonalizationActions(),
+    pluginDiagnostics: SettingsPluginDiagnosticsActions = SettingsPluginDiagnosticsActions(),
+    updateCheckStatus: UpdateCheckStatus = UpdateCheckStatus.Idle,
+    onCheckForUpdatesManually: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -251,17 +220,6 @@ fun SettingsCenterScreen(
     val toastController = LocalWeiloToastController.current
     // G2 continuous top-corner clip backed by MochiContinuity convex fast path.
     val sheetShape = AmHardwareShapes.SheetTop
-    val viewModelStoreOwner = LocalViewModelStoreOwner.current
-    val perSourceStorageViewModel: UiSettingsViewModel? = if (viewModelStoreOwner is GeneratedComponentManagerHolder) {
-        viewModel()
-    } else {
-        null
-    }
-    val pluginSourceViewModel: PluginSourceViewModel? = if (viewModelStoreOwner is GeneratedComponentManagerHolder) {
-        viewModel()
-    } else {
-        null
-    }
     var showPluginDiagnosticsDialog by remember { mutableStateOf(false) }
     var allPluginLogCount by remember { mutableIntStateOf(0) }
     val diagShareChooserTitle = stringResource(R.string.plugin_diag_share_chooser_title)
@@ -269,100 +227,37 @@ fun SettingsCenterScreen(
     val diagExportFailedMsg = stringResource(R.string.plugin_diag_export_failed)
     val diagShareFailedMsg = stringResource(R.string.plugin_diag_share_failed)
     val diagClearedToastMsg = stringResource(R.string.plugin_diag_cleared_toast)
-    LaunchedEffect(pluginSourceViewModel, showPluginDiagnosticsDialog) {
-        if (pluginSourceViewModel != null && pluginSourceViewModel.isPluginRuntimeAvailable) {
-            allPluginLogCount = pluginSourceViewModel.getDiagnosticLogCount(pluginId = null)
+    LaunchedEffect(pluginDiagnostics, showPluginDiagnosticsDialog) {
+        if (pluginDiagnostics.isAvailable) {
+            allPluginLogCount = pluginDiagnostics.getDiagnosticLogCount()
         }
     }
-    val vmAppLanguage = perSourceStorageViewModel?.appLanguage?.collectAsStateWithLifecycle()?.value
-    val resolvedAppLanguage = appLanguage
-        ?: vmAppLanguage
+    val resolvedAppLanguage = personalizationState.appLanguage
         ?: remember(context) { AppLocaleController.readCurrentLanguagePreference(context) }
-    val resolvedOnSelectAppLanguage: (AppLanguagePreference) -> Unit = onSelectAppLanguage ?: { next ->
-        DebugEventRecorder.log("SETTINGS", "AppLanguage -> ${next.wireKey}")
-        if (perSourceStorageViewModel != null) {
-            perSourceStorageViewModel.setAppLanguage(next)
-        } else {
-            AppLocaleController.applyLanguage(context, next)
-        }
+    val resolvedOnSelectAppLanguage = remember(context, personalizationActions.onSelectAppLanguage) {
+        resolveAppLanguageSelectionHandler(
+            explicitHandler = personalizationActions.onSelectAppLanguage,
+            vmHandler = null,
+            localFallback = { next -> AppLocaleController.applyLanguage(context, next) },
+        )
     }
-    val perSourceStats = perSourceStorageViewModel?.perSourceStorageStats?.collectAsStateWithLifecycle()?.value
-        ?: PerSourceStorageUiState()
     var showRebuildIndexConfirm by remember { mutableStateOf(false) }
-    val storageActions = rememberSettingsStorageActions(
-        perSourceStorageViewModel, onSetOfflineMode, onUpdateStreamCacheQuotaMb, onUpdateOtherCacheQuotaMb,
-        onSelectCacheRefreshPreset, onClearStreamCache, onClearOtherCache, onRefreshStorageStats, onOpenDownloads,
-        onRequestRebuildIndex = { showRebuildIndexConfirm = true },
-    )
+    val resolvedStorageActions = remember(storageActions) {
+        storageActions.copy(requestRebuildIndex = { showRebuildIndexConfirm = true })
+    }
     val storageClearFeedbackState = rememberSettingsStorageClearFeedbackState(
         activeServerId = activeServer?.id,
-        onSourceSwitched = storageActions.clearScopedStorageFeedback,
+        onSourceSwitched = resolvedStorageActions.clearScopedStorageFeedback,
     )
-    LaunchedEffect(perSourceStorageViewModel) { storageActions.clearScopedStorageFeedback() }
-    SettingsStorageRefreshEffect(perSourceStorageViewModel, storageStats.statsGeneration, activeServer?.id) {
-        storageActions.refreshPerSourceStorageStats()
+    val storageOwnerKey = resolvedStorageActions.refreshPerSourceStorageStats
+        .takeIf { resolvedStorageActions.hasPerSourceStorageOwner }
+    LaunchedEffect(storageOwnerKey, resolvedStorageActions.clearScopedStorageFeedback) {
+        if (storageOwnerKey != null) {
+            resolvedStorageActions.clearScopedStorageFeedback()
+        }
     }
-    val vmSwipeRightAction = perSourceStorageViewModel?.swipeRightAction?.collectAsStateWithLifecycle()?.value
-    val vmSwipeLeftAction = perSourceStorageViewModel?.swipeLeftAction?.collectAsStateWithLifecycle()?.value
-    val resolvedSwipeRightAction = swipeRightAction ?: vmSwipeRightAction ?: TrackSwipeAction.DefaultRight
-    val resolvedSwipeLeftAction = swipeLeftAction ?: vmSwipeLeftAction ?: TrackSwipeAction.DefaultLeft
-    val resolvedOnSelectSwipeRightAction: (TrackSwipeAction) -> Unit = onSelectSwipeRightAction ?: { next ->
-        perSourceStorageViewModel?.setSwipeRightAction(next)
-    }
-    val resolvedOnSelectSwipeLeftAction: (TrackSwipeAction) -> Unit = onSelectSwipeLeftAction ?: { next ->
-        perSourceStorageViewModel?.setSwipeLeftAction(next)
-    }
-    val vmHomeSectionOrder = perSourceStorageViewModel?.homeSectionOrder?.collectAsStateWithLifecycle()?.value
-    val vmHiddenHomeSections = perSourceStorageViewModel?.hiddenHomeSections?.collectAsStateWithLifecycle()?.value
-    val vmCloudQueueSyncEnabled = perSourceStorageViewModel?.cloudQueueSyncEnabled?.collectAsStateWithLifecycle()?.value
-    val vmCloudQueueAutoResumeEnabled = perSourceStorageViewModel?.cloudQueueAutoResumeEnabled?.collectAsStateWithLifecycle()?.value
-    val vmPredictiveBackEnabled = perSourceStorageViewModel?.predictiveBackEnabled?.collectAsStateWithLifecycle()?.value
-    val vmPinnedBottomBarTabs = perSourceStorageViewModel?.pinnedBottomBarTabs?.collectAsStateWithLifecycle()?.value
-    val vmIncludePrereleaseUpdates = perSourceStorageViewModel?.includePrereleaseUpdates?.collectAsStateWithLifecycle()?.value
-    val resolvedHomeSectionOrder = homeSectionOrder ?: vmHomeSectionOrder ?: HomeSectionKey.DefaultOrder
-    val resolvedHiddenHomeSections = hiddenHomeSections ?: vmHiddenHomeSections ?: HomeSectionKey.DefaultHidden
-    val resolvedOnToggleHomeSection: (HomeSectionKey) -> Unit = onToggleHomeSection ?: { key ->
-        perSourceStorageViewModel?.toggleHomeSection(key)
-    }
-    val resolvedOnSetHomeSectionOrder: (List<HomeSectionKey>) -> Unit = onSetHomeSectionOrder ?: { order ->
-        perSourceStorageViewModel?.setHomeSectionOrder(order)
-    }
-    val resolvedOnResetHomeSections: () -> Unit = onResetHomeSectionsToDefault ?: {
-        perSourceStorageViewModel?.resetHomeSectionsToDefault()
-    }
-    val resolvedCloudQueueSyncEnabled = cloudQueueSyncEnabled
-        ?: vmCloudQueueSyncEnabled
-        ?: AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_SYNC_ENABLED
-    val resolvedCloudQueueAutoResumeEnabled = cloudQueueAutoResumeEnabled
-        ?: vmCloudQueueAutoResumeEnabled
-        ?: AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED
-    val resolvedOnSetCloudQueueSyncEnabled: (Boolean) -> Unit = onSetCloudQueueSyncEnabled ?: { enabled ->
-        perSourceStorageViewModel?.setCloudQueueSyncEnabled(enabled)
-    }
-    val resolvedOnSetCloudQueueAutoResumeEnabled: (Boolean) -> Unit = onSetCloudQueueAutoResumeEnabled ?: { enabled ->
-        perSourceStorageViewModel?.setCloudQueueAutoResumeEnabled(enabled)
-    }
-    val resolvedPredictiveBackEnabled = predictiveBackEnabled
-        ?: vmPredictiveBackEnabled
-        ?: AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED
-    val resolvedOnSetPredictiveBackEnabled: (Boolean) -> Unit = onSetPredictiveBackEnabled ?: { enabled ->
-        perSourceStorageViewModel?.setPredictiveBackEnabled(enabled)
-    }
-    val resolvedPinnedBottomBarTabs = pinnedBottomBarTabs ?: vmPinnedBottomBarTabs ?: persistentListOf()
-    val resolvedOnTogglePinnedBottomBarTab: (AmTabDestination) -> Unit = onTogglePinnedBottomBarTab ?: { tab ->
-        perSourceStorageViewModel?.togglePinnedBottomBarTab(tab)
-    }
-    val resolvedOnSetPinnedBottomBarTabs: (List<AmTabDestination>) -> Unit = onSetPinnedBottomBarTabs ?: { tabs ->
-        perSourceStorageViewModel?.setPinnedBottomBarTabs(tabs)
-    }
-    val resolvedOnResetPinnedBottomBarTabs: () -> Unit = onResetPinnedBottomBarTabs ?: {
-        perSourceStorageViewModel?.resetPinnedBottomBarTabs()
-    }
-    val resolvedIncludePrereleaseUpdates = includePrereleaseUpdates
-        ?: vmIncludePrereleaseUpdates
-        ?: AppUiPrefsSnapshot.DEFAULT_INCLUDE_PRERELEASE_UPDATES
-    val resolvedOnSetIncludePrereleaseUpdates: (Boolean) -> Unit = onSetIncludePrereleaseUpdates ?: { enabled ->
-        perSourceStorageViewModel?.setIncludePrereleaseUpdates(enabled)
+    SettingsStorageRefreshEffect(storageOwnerKey, storageStats.statsGeneration, activeServer?.id) {
+        resolvedStorageActions.refreshPerSourceStorageStats()
     }
     var activeSubPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var subPageNavForward by remember { mutableStateOf(true) }
@@ -380,11 +275,10 @@ fun SettingsCenterScreen(
     val exportAllPluginLogsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(PluginDiagnosticLogExporter.FILE_MIME_TYPE),
     ) { targetUri ->
-        val vm = pluginSourceViewModel ?: return@rememberLauncherForActivityResult
-        if (targetUri == null) return@rememberLauncherForActivityResult
+        if (!pluginDiagnostics.isAvailable || targetUri == null) return@rememberLauncherForActivityResult
         dragScope.launch {
             val writeResult = runSuspendCatching {
-                val reportText = vm.buildDiagnosticReport(pluginId = null)
+                val reportText = pluginDiagnostics.buildDiagnosticReport()
                 withContext(Dispatchers.IO) {
                     PluginDiagnosticLogExporter.writeReportToUri(context, targetUri, reportText).getOrThrow()
                 }
@@ -688,10 +582,10 @@ fun SettingsCenterScreen(
                                                 SettingsStorageAndCacheSection(
                                                     displayState = rememberSettingsStorageDisplayState(
                                                         activeServer, serverCount, playbackSettings, storageStats,
-                                                        perSourceStats, storageClearFeedbackState, otherCacheLimitMb, cacheRefreshPreset,
+                                                        perSourceStorageStats, storageClearFeedbackState, otherCacheLimitMb, cacheRefreshPreset,
                                                     ),
                                                     clearFeedbackState = storageClearFeedbackState,
-                                                    actions = storageActions,
+                                                    actions = resolvedStorageActions,
                                                 )
                                             }
 
@@ -711,7 +605,7 @@ fun SettingsCenterScreen(
                                                             }
                                                         },
                                                     )
-                                                    if (pluginSourceViewModel?.isPluginRuntimeAvailable == true) {
+                                                    if (pluginDiagnostics.isAvailable) {
                                                         WeiloMochiListRow(
                                                             title = stringResource(R.string.plugin_diag_settings_row_title),
                                                             subtitle = stringResource(R.string.plugin_diag_settings_row_subtitle),
@@ -728,8 +622,10 @@ fun SettingsCenterScreen(
                                             item(key = "settings_about") {
                                                 WeiloMochiListSection(header = stringResource(R.string.settings_section_about)) {
                                                     SettingsAboutUpdateRows(
-                                                        includePrereleaseUpdates = resolvedIncludePrereleaseUpdates,
-                                                        onSetIncludePrereleaseUpdates = resolvedOnSetIncludePrereleaseUpdates,
+                                                        checkStatus = updateCheckStatus,
+                                                        onCheckForUpdatesManually = onCheckForUpdatesManually,
+                                                        includePrereleaseUpdates = personalizationState.includePrereleaseUpdates,
+                                                        onSetIncludePrereleaseUpdates = personalizationActions.onSetIncludePrereleaseUpdates,
                                                     )
                                                     SettingsNavigationRow(
                                                         title = stringResource(R.string.settings_about_licenses),
@@ -860,25 +756,25 @@ fun SettingsCenterScreen(
 
                                 SettingsSubPage.CUSTOMIZATION -> {
                                     PersonalizationSettingsPage(
-                                        swipeRightAction = resolvedSwipeRightAction,
-                                        swipeLeftAction = resolvedSwipeLeftAction,
-                                        onSelectSwipeRightAction = resolvedOnSelectSwipeRightAction,
-                                        onSelectSwipeLeftAction = resolvedOnSelectSwipeLeftAction,
-                                        homeSectionOrder = resolvedHomeSectionOrder,
-                                        hiddenHomeSections = resolvedHiddenHomeSections,
-                                        onToggleHomeSection = resolvedOnToggleHomeSection,
-                                        onSetHomeSectionOrder = resolvedOnSetHomeSectionOrder,
-                                        onResetHomeSectionsToDefault = resolvedOnResetHomeSections,
-                                        cloudQueueSyncEnabled = resolvedCloudQueueSyncEnabled,
-                                        cloudQueueAutoResumeEnabled = resolvedCloudQueueAutoResumeEnabled,
-                                        onSetCloudQueueSyncEnabled = resolvedOnSetCloudQueueSyncEnabled,
-                                        onSetCloudQueueAutoResumeEnabled = resolvedOnSetCloudQueueAutoResumeEnabled,
-                                        predictiveBackEnabled = resolvedPredictiveBackEnabled,
-                                        onSetPredictiveBackEnabled = resolvedOnSetPredictiveBackEnabled,
-                                        pinnedBottomBarTabs = resolvedPinnedBottomBarTabs,
-                                        onTogglePinnedBottomBarTab = resolvedOnTogglePinnedBottomBarTab,
-                                        onSetPinnedBottomBarTabs = resolvedOnSetPinnedBottomBarTabs,
-                                        onResetPinnedBottomBarTabs = resolvedOnResetPinnedBottomBarTabs,
+                                        swipeRightAction = personalizationState.swipeRightAction,
+                                        swipeLeftAction = personalizationState.swipeLeftAction,
+                                        onSelectSwipeRightAction = personalizationActions.onSelectSwipeRightAction,
+                                        onSelectSwipeLeftAction = personalizationActions.onSelectSwipeLeftAction,
+                                        homeSectionOrder = personalizationState.homeSectionOrder,
+                                        hiddenHomeSections = personalizationState.hiddenHomeSections,
+                                        onToggleHomeSection = personalizationActions.onToggleHomeSection,
+                                        onSetHomeSectionOrder = personalizationActions.onSetHomeSectionOrder,
+                                        onResetHomeSectionsToDefault = personalizationActions.onResetHomeSectionsToDefault,
+                                        cloudQueueSyncEnabled = personalizationState.cloudQueueSyncEnabled,
+                                        cloudQueueAutoResumeEnabled = personalizationState.cloudQueueAutoResumeEnabled,
+                                        onSetCloudQueueSyncEnabled = personalizationActions.onSetCloudQueueSyncEnabled,
+                                        onSetCloudQueueAutoResumeEnabled = personalizationActions.onSetCloudQueueAutoResumeEnabled,
+                                        predictiveBackEnabled = personalizationState.predictiveBackEnabled,
+                                        onSetPredictiveBackEnabled = personalizationActions.onSetPredictiveBackEnabled,
+                                        pinnedBottomBarTabs = personalizationState.pinnedBottomBarTabs,
+                                        onTogglePinnedBottomBarTab = personalizationActions.onTogglePinnedBottomBarTab,
+                                        onSetPinnedBottomBarTabs = personalizationActions.onSetPinnedBottomBarTabs,
+                                        onResetPinnedBottomBarTabs = personalizationActions.onResetPinnedBottomBarTabs,
                                         onBack = {
                                             subPageNavForward = false
                                             activeSubPage = SettingsSubPage.ROOT
@@ -897,7 +793,7 @@ fun SettingsCenterScreen(
                     onDismiss = { showRebuildIndexConfirm = false },
                     onRebuildCatalogIndex = onRebuildCatalogIndex,
                 )
-                if (pluginSourceViewModel?.isPluginRuntimeAvailable == true) {
+                if (pluginDiagnostics.isAvailable) {
                     val diagActions = buildList {
                         add(
                             weiloDialogAction(
@@ -907,8 +803,8 @@ fun SettingsCenterScreen(
                                     showPluginDiagnosticsDialog = false
                                     dragScope.launch {
                                         val shareResult = runSuspendCatching {
-                                            val fileName = pluginSourceViewModel.suggestedDiagnosticFileName(pluginId = null)
-                                            val reportText = pluginSourceViewModel.buildDiagnosticReport(pluginId = null)
+                                            val fileName = pluginDiagnostics.suggestedDiagnosticFileName()
+                                            val reportText = pluginDiagnostics.buildDiagnosticReport()
                                             withContext(Dispatchers.IO) {
                                                 PluginDiagnosticLogExporter.writeShareFileAndCreateIntent(
                                                     context = context,
@@ -936,7 +832,7 @@ fun SettingsCenterScreen(
                                     showPluginDiagnosticsDialog = false
                                     runCatching {
                                         exportAllPluginLogsLauncher.launch(
-                                            pluginSourceViewModel.suggestedDiagnosticFileName(pluginId = null),
+                                            pluginDiagnostics.suggestedDiagnosticFileName(),
                                         )
                                     }.onFailure {
                                         toastController.showError(diagExportFailedMsg)
@@ -952,7 +848,7 @@ fun SettingsCenterScreen(
                                     onClick = {
                                         showPluginDiagnosticsDialog = false
                                         dragScope.launch {
-                                            pluginSourceViewModel.clearDiagnosticLogs(pluginId = null)
+                                            pluginDiagnostics.clearDiagnosticLogs()
                                             allPluginLogCount = 0
                                             toastController.showInfo(diagClearedToastMsg)
                                         }
@@ -983,18 +879,12 @@ fun SettingsCenterScreen(
 
 @Composable
 private fun SettingsAboutUpdateRows(
+    checkStatus: UpdateCheckStatus,
+    onCheckForUpdatesManually: () -> Unit,
     includePrereleaseUpdates: Boolean,
     onSetIncludePrereleaseUpdates: (Boolean) -> Unit,
 ) {
     val colors = AmTheme.colors
-    val viewModelStoreOwner = LocalViewModelStoreOwner.current
-    val appUpdateViewModel: AppUpdateViewModel? = if (viewModelStoreOwner is GeneratedComponentManagerHolder) {
-        viewModel()
-    } else {
-        null
-    }
-    val updateUiState = appUpdateViewModel?.uiState?.collectAsStateWithLifecycle()?.value
-    val checkStatus = updateUiState?.checkStatus ?: UpdateCheckStatus.Idle
     val isChecking = checkStatus is UpdateCheckStatus.Checking
 
     val valueText = when (checkStatus) {
@@ -1038,7 +928,7 @@ private fun SettingsAboutUpdateRows(
         enabled = !isChecking,
         onClick = {
             DebugEventRecorder.log("SETTINGS", "Manual check for updates")
-            appUpdateViewModel?.checkForUpdatesManually()
+            onCheckForUpdatesManually()
         },
         modifier = Modifier.testTag("settings_check_for_updates"),
     )

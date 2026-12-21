@@ -6,6 +6,7 @@ import androidx.compose.runtime.remember
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.UiSettingsViewModel
+import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 
 @Immutable
 data class SettingsStorageActions(
@@ -66,17 +67,39 @@ internal fun bindSettingsStorageActions(
                 onCompleted = onRefreshStorageStats,
             )
         },
-        refreshPerSourceStorageStats = {
-            perSourceStorageViewModel?.refreshPerSourceStorageStats()
+        refreshPerSourceStorageStats = if (perSourceStorageViewModel != null) {
+            perSourceStorageViewModel::refreshPerSourceStorageStats
+        } else {
+            {}
         },
-        clearScopedStorageFeedback = {
-            perSourceStorageViewModel?.clearScopedStorageFeedback()
+        clearScopedStorageFeedback = if (perSourceStorageViewModel != null) {
+            perSourceStorageViewModel::clearScopedStorageFeedback
+        } else {
+            {}
         },
         hasPerSourceStorageOwner = hasOwner,
         canClearScopedStreamCache = hasOwner,
         canClearScopedOtherCache = hasOwner,
     )
 }
+
+internal fun bindSettingsStorageActions(
+    uiSettingsViewModel: UiSettingsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    onOpenDownloads: () -> Unit,
+    onRequestRebuildIndex: () -> Unit = {},
+): SettingsStorageActions = bindSettingsStorageActions(
+    perSourceStorageViewModel = uiSettingsViewModel,
+    onSetOfflineMode = downloadsViewModel::setOfflineMode,
+    onSetCacheSizeLimitMb = downloadsViewModel::updateStreamCacheQuotaMb,
+    onSetOtherCacheLimitMb = downloadsViewModel::updateOtherCacheQuotaMb,
+    onSetCacheRefreshPreset = uiSettingsViewModel::setCacheRefreshPreset,
+    onClearGlobalStreamCache = downloadsViewModel::clearStreamCache,
+    onClearGlobalOtherCache = downloadsViewModel::clearOtherCache,
+    onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
+    onOpenDownloads = onOpenDownloads,
+    onRequestRebuildIndex = onRequestRebuildIndex,
+)
 
 @Composable
 internal fun rememberSettingsStorageActions(
