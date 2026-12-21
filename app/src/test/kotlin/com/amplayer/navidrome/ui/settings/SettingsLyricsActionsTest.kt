@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.settings
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.amplayer.navidrome.core.database.DatabaseOtherCacheBytes
 import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
@@ -257,7 +258,7 @@ class SettingsLyricsActionsTest {
             playbackController = playbackController,
             playbackSettingsRepository = playbackSettingsRepo,
             uiPreferencesRepository = uiPrefsRepo,
-            otherCacheRepository = unusedProxy<OtherCacheRepository>(),
+            otherCacheRepository = EmptyOtherCacheRepository(),
             songDao = unusedProxy<SongDao>(),
             remoteCoverCacheBytesProvider = { 0L },
             localPreviewCacheBytesProvider = { 0L },
@@ -352,6 +353,10 @@ class SettingsLyricsActionsTest {
         override val sleepTimerState: StateFlow<SleepTimerState> = MutableStateFlow(SleepTimerState())
         override val eqState: StateFlow<EqualizerState> = MutableStateFlow(EqualizerState())
 
+        override fun getStreamCacheUsedBytes(): Long = 0L
+
+        override fun getOfflineDownloadsUsedBytes(): Long = 0L
+
         override fun setStatusBarLyricsEnabled(enabled: Boolean) {
             record("playbackController:statusBarLyrics=$enabled")
         }
@@ -362,6 +367,11 @@ class SettingsLyricsActionsTest {
         }
 
         override fun updateLiveLyricLine(text: String?) = Unit
+    }
+
+    private class EmptyOtherCacheRepository : OtherCacheRepository by unusedProxy() {
+        override suspend fun estimateDatabaseOtherCacheBytes(serverId: ServerId?): DatabaseOtherCacheBytes =
+            DatabaseOtherCacheBytes()
     }
 
     private class EmptyServerRepository : ServerRepository by unusedProxy() {

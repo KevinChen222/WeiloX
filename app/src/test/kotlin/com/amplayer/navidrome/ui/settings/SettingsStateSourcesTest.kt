@@ -1,11 +1,13 @@
 package com.amplayer.navidrome.ui.settings
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.amplayer.navidrome.core.database.DatabaseOtherCacheBytes
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
@@ -296,7 +298,7 @@ class SettingsStateSourcesTest {
                 playbackController = MinimalPlaybackController(),
                 playbackSettingsRepository = FakePlaybackSettingsRepository(),
                 uiPreferencesRepository = uiPrefs1,
-                otherCacheRepository = unusedProxy<OtherCacheRepository>(),
+                otherCacheRepository = EmptyOtherCacheRepository(),
                 songDao = unusedProxy<SongDao>(),
                 remoteCoverCacheBytesProvider = { 0L },
                 localPreviewCacheBytesProvider = { 0L },
@@ -334,10 +336,17 @@ class SettingsStateSourcesTest {
             MutableStateFlow(persistentListOf())
     }
 
+    private class EmptyOtherCacheRepository : OtherCacheRepository by unusedProxy() {
+        override suspend fun estimateDatabaseOtherCacheBytes(serverId: ServerId?): DatabaseOtherCacheBytes =
+            DatabaseOtherCacheBytes()
+    }
+
     private class MinimalPlaybackController : PlaybackController by unusedProxy() {
         override val playbackState: StateFlow<PlaybackUiState> = MutableStateFlow(PlaybackUiState())
         override val sleepTimerState: StateFlow<SleepTimerState> = MutableStateFlow(SleepTimerState())
         override val eqState: StateFlow<EqualizerState> = MutableStateFlow(EqualizerState())
+        override fun getStreamCacheUsedBytes(): Long = 0L
+        override fun getOfflineDownloadsUsedBytes(): Long = 0L
     }
 
     companion object {

@@ -73,7 +73,13 @@ import ui.feice.mochi.anim.mochiReduceMotion
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.settings.CustomAvatarSettingsSection
 import com.amplayer.navidrome.ui.settings.CustomFontSettingsSection
+import com.amplayer.navidrome.ui.settings.SettingsAppearanceState
+import com.amplayer.navidrome.ui.settings.SettingsSourceState
+import com.amplayer.navidrome.ui.settings.SettingsStorageState
+import com.amplayer.navidrome.ui.settings.bindSettingsAppearanceActions
+import com.amplayer.navidrome.ui.settings.bindSettingsAudioActions
 import com.amplayer.navidrome.ui.settings.bindSettingsLyricsActions
+import com.amplayer.navidrome.ui.settings.bindSettingsNavigationActions
 import com.amplayer.navidrome.ui.settings.bindSettingsPersonalizationActions
 import com.amplayer.navidrome.ui.settings.bindSettingsPersonalizationState
 import com.amplayer.navidrome.ui.settings.bindSettingsPluginDiagnosticsActions
@@ -517,7 +523,6 @@ internal fun AppShellModalOverlayHost(
                                             downloadsViewModel = downloadsViewModel,
                                             navState = navState,
                                             listState = settingsListState,
-                                            confirmedLocalFolderRemoval = lastConfirmedFolderRemoval,
                                             onDismissDragProgress = { settingsDragProgress = it },
                                         )
                                     }
@@ -641,13 +646,11 @@ private fun SettingsModalHost(
     downloadsViewModel: DownloadsViewModel,
     navState: AppShellNavigationState,
     listState: LazyListState,
-    confirmedLocalFolderRemoval: ConfirmedLocalFolderRemoval?,
     onDismissDragProgress: (Float) -> Unit = {},
 ) {
     val activeServer by serverSessionViewModel.activeServer.collectAsStateWithLifecycle()
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
     val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
-    val localFolders by serverSessionViewModel.activeLocalFolders.collectAsStateWithLifecycle()
     val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
     val uiPrefs by uiSettingsViewModel.uiPrefs.collectAsStateWithLifecycle()
     val themeMode by uiSettingsViewModel.themeMode.collectAsStateWithLifecycle()
@@ -660,6 +663,8 @@ private fun SettingsModalHost(
     val pluginSourceViewModel: PluginSourceViewModel = viewModel()
     val appUpdateViewModel: AppUpdateViewModel = viewModel()
     val updateUiState by appUpdateViewModel.uiState.collectAsStateWithLifecycle()
+    val appearanceActions = remember(uiSettingsViewModel) { bindSettingsAppearanceActions(uiSettingsViewModel) }
+    val audioActions = remember(uiSettingsViewModel) { bindSettingsAudioActions(uiSettingsViewModel) }
     val lyricsActions = remember(lyricsViewModel, downloadsViewModel) {
         bindSettingsLyricsActions(lyricsViewModel, downloadsViewModel)
     }
@@ -675,6 +680,18 @@ private fun SettingsModalHost(
             },
         )
     }
+    val navigationActions = remember(serverSessionViewModel, libraryBrowseViewModel, navState) {
+        bindSettingsNavigationActions(
+            serverSessionViewModel = serverSessionViewModel,
+            libraryBrowseViewModel = libraryBrowseViewModel,
+            onBack = {
+                navState.closeModal()
+                libraryBrowseViewModel.ensureListenNowLoaded()
+            },
+            onOpenServerManager = { navState.openServersFrom(AppShellModalOverlay.SETTINGS) },
+            onOpenLicenses = { navState.openModal(AppShellModalOverlay.LICENSES, forward = true) },
+        )
+    }
     val personalizationState = remember(uiPrefs) { bindSettingsPersonalizationState(uiPrefs) }
     val personalizationActions = remember(uiSettingsViewModel) { bindSettingsPersonalizationActions(uiSettingsViewModel) }
     val pluginDiagnostics = remember(pluginSourceViewModel) { bindSettingsPluginDiagnosticsActions(pluginSourceViewModel) }
@@ -684,63 +701,40 @@ private fun SettingsModalHost(
         downloadsViewModel.refreshStorageStats()
     }
     SettingsCenterScreen(
-        activeServer = activeServer,
-        serverCount = servers.size,
-        themeMode = themeMode,
-        glassTier = glassTier,
-        glassBlurStrength = glassBlurStrength,
-        avatarSection = { CustomAvatarSettingsSection(viewModel = uiSettingsViewModel) },
-        fontSection = { CustomFontSettingsSection(viewModel = uiSettingsViewModel) },
+        sourceState = SettingsSourceState(
+            activeServer = activeServer,
+            serverCount = servers.size,
+            activeRouteRuntime = activeServer?.let { routeRuntimeStates[it.id] },
+            isLocalScanning = isRefreshing,
+        ),
+        appearanceState = SettingsAppearanceState(
+            themeMode = themeMode,
+            glassTier = glassTier,
+            glassBlurStrength = glassBlurStrength,
+        ),
+        appearanceActions = appearanceActions,
         playbackSettings = playbackSettings,
+        audioActions = audioActions,
         lyricsPreferences = lyricsPreferences,
-        storageStats = storageStats,
-        perSourceStorageStats = perSourceStorageStats,
-        otherCacheLimitMb = uiPrefs.otherCacheLimitMb,
-        cacheRefreshPreset = uiPrefs.cacheRefreshPreset,
-        onBack = {
-            navState.closeModal()
-            libraryBrowseViewModel.ensureListenNowLoaded()
-        },
-        onSelectThemeMode = uiSettingsViewModel::setThemeMode,
-        onSelectGlassTier = uiSettingsViewModel::setGlassTier,
-        onSetGlassBlurStrength = uiSettingsViewModel::setGlassBlurStrength,
-        onUpdateWifiProfile = uiSettingsViewModel::updateWifiProfile,
-        onUpdateCellularProfile = uiSettingsViewModel::updateCellularProfile,
-        onUpdateStreamingQualityCeiling = uiSettingsViewModel::updateStreamingQualityCeiling,
-        onUpdateReplayGainMode = uiSettingsViewModel::updateReplayGainMode,
-        onUpdateReplayGainPreAmpDb = uiSettingsViewModel::updateReplayGainPreAmpDb,
-        onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
-        onUpdateCrossfadeMode = uiSettingsViewModel::updateCrossfadeMode,
-        onDirectBypass = uiSettingsViewModel::setDirectBypass,
         lyricsActions = lyricsActions,
+        storageState = SettingsStorageState(
+            storageStats = storageStats,
+            perSourceStorageStats = perSourceStorageStats,
+            otherCacheLimitMb = uiPrefs.otherCacheLimitMb,
+            cacheRefreshPreset = uiPrefs.cacheRefreshPreset,
+        ),
         storageActions = storageActions,
-        localFolders = localFolders,
-        isLocalScanning = isRefreshing,
-        onAddLocalFolder = { folderUri -> serverSessionViewModel.appendLocalFolder(folderUri) },
-        onToggleLocalFolderEnabled = serverSessionViewModel::setLocalFolderEnabled,
-        onRemoveLocalFolder = serverSessionViewModel::removeLocalFolder,
-        onRescanActiveLocalFolder = libraryBrowseViewModel::rescanActiveLocalFolder,
-        onOpenServerManager = { navState.openServersFrom(AppShellModalOverlay.SETTINGS) },
-        onOpenLicenses = { navState.openModal(AppShellModalOverlay.LICENSES, forward = true) },
-        onSignOut = serverSessionViewModel::signOutActiveServer,
-        listState = listState,
-        confirmedLocalFolderRemoval = confirmedLocalFolderRemoval,
-        activeRouteRuntime = activeServer?.let { routeRuntimeStates[it.id] },
-        onUpdateOutputBackendPreference = uiSettingsViewModel::updateOutputBackendPreference,
-        onUpdateBufferProfile = uiSettingsViewModel::updateBufferProfile,
-        onUpdateDsdOutputMode = uiSettingsViewModel::updateDsdOutputMode,
-        onUpdateDspSettings = uiSettingsViewModel::updateDspSettings,
-        onSetPerDeviceProfilesEnabled = uiSettingsViewModel::setPerDeviceProfilesEnabled,
-        onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
-        onSetBackgroundCatalogSyncEnabled = serverSessionViewModel::setBackgroundCatalogSyncEnabled,
-        onRebuildCatalogIndex = libraryBrowseViewModel::rebuildActiveServerCatalogIndex,
-        showBackdropScrim = false,
-        onDismissDragProgress = onDismissDragProgress,
+        navigationActions = navigationActions,
         personalizationState = personalizationState,
         personalizationActions = personalizationActions,
         pluginDiagnostics = pluginDiagnostics,
         updateCheckStatus = updateUiState.checkStatus,
         onCheckForUpdatesManually = appUpdateViewModel::checkForUpdatesManually,
+        avatarSection = { CustomAvatarSettingsSection(viewModel = uiSettingsViewModel) },
+        fontSection = { CustomFontSettingsSection(viewModel = uiSettingsViewModel) },
+        listState = listState,
+        showBackdropScrim = false,
+        onDismissDragProgress = onDismissDragProgress,
     )
 }
 

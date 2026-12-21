@@ -79,33 +79,14 @@ import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
-import com.amplayer.navidrome.core.model.AudioBufferProfile
-import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
-import com.amplayer.navidrome.core.model.CacheRefreshPreset
-import com.amplayer.navidrome.core.model.CrossfadeMode
-import com.amplayer.navidrome.core.model.DsdOutputMode
-import com.amplayer.navidrome.core.model.DspSettings
-import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
-import com.amplayer.navidrome.core.model.ReplayGainMode
-import com.amplayer.navidrome.core.model.ServerConfig
-import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
-import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
-import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.data.AppLocaleController
-import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
-import com.amplayer.navidrome.local.LocalFolderStats
-import com.amplayer.navidrome.ui.downloads.StorageStatsSnapshot
-import com.amplayer.navidrome.ui.local.ConfirmedLocalFolderRemoval
 import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
@@ -115,24 +96,31 @@ import com.amplayer.navidrome.ui.settings.HifiDspSettingsPage
 import com.amplayer.navidrome.ui.settings.HifiOutputSection
 import com.amplayer.navidrome.ui.settings.LocalSettingsPopoverBackdropTracker
 import com.amplayer.navidrome.ui.settings.NetworkQualitySection
-import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
 import com.amplayer.navidrome.ui.settings.PersonalizationSettingsPage
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
+import com.amplayer.navidrome.ui.settings.SettingsAppearanceActions
+import com.amplayer.navidrome.ui.settings.SettingsAppearanceState
+import com.amplayer.navidrome.ui.settings.SettingsAudioActions
+import com.amplayer.navidrome.ui.settings.SettingsConfirmationDialogState
 import com.amplayer.navidrome.ui.settings.SettingsLyricsActions
+import com.amplayer.navidrome.ui.settings.SettingsNavigationActions
 import com.amplayer.navidrome.ui.settings.SettingsPersonalizationActions
 import com.amplayer.navidrome.ui.settings.SettingsPersonalizationState
 import com.amplayer.navidrome.ui.settings.SettingsPluginDiagnosticsActions
 import com.amplayer.navidrome.ui.settings.SettingsPopoverBackdropTracker
+import com.amplayer.navidrome.ui.settings.SettingsSourceState
 import com.amplayer.navidrome.ui.settings.SettingsStorageActions
 import com.amplayer.navidrome.ui.settings.SettingsStorageRefreshEffect
+import com.amplayer.navidrome.ui.settings.SettingsStorageState
+import com.amplayer.navidrome.ui.settings.SettingsSubPage
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
+import com.amplayer.navidrome.ui.settings.openSettingsSubPage
+import com.amplayer.navidrome.ui.settings.popSettingsSubPageToRoot
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
 import com.amplayer.navidrome.ui.settings.rememberSettingsStorageClearFeedbackState
 import com.amplayer.navidrome.ui.settings.rememberSettingsStorageDisplayState
 import com.amplayer.navidrome.ui.settings.resolveAppLanguageSelectionHandler
 import com.amplayer.navidrome.update.UpdateCheckStatus
-import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -142,78 +130,33 @@ import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import ui.feice.mochi.list.MochiListStatusChip
 
-private enum class SettingsSubPage {
-    ROOT,
-    HIFI_DSP,
-    CUSTOMIZATION,
-}
-
 @Composable
-@Suppress("UNUSED_PARAMETER")
 fun SettingsCenterScreen(
-    activeServer: ServerConfig?,
-    serverCount: Int,
-    themeMode: AmThemeMode,
-    glassTier: LiquidGlassTier = LiquidGlassTier.ULTRA_LIQUID_GLASS,
-    playbackSettings: PlaybackSettings,
+    sourceState: SettingsSourceState = SettingsSourceState(),
+    appearanceState: SettingsAppearanceState = SettingsAppearanceState(),
+    appearanceActions: SettingsAppearanceActions = SettingsAppearanceActions(),
+    playbackSettings: PlaybackSettings = PlaybackSettings(),
+    audioActions: SettingsAudioActions = SettingsAudioActions(),
     lyricsPreferences: LyricsPreferences = LyricsPreferences(),
-    onBack: () -> Unit,
-    onSelectThemeMode: (AmThemeMode) -> Unit,
-    onSelectGlassTier: (LiquidGlassTier) -> Unit = {},
-    glassBlurStrength: Float = AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH,
-    onSetGlassBlurStrength: (Float) -> Unit = {},
-    fontSection: @Composable () -> Unit,
-    onUpdateWifiProfile: (TranscodeProfile) -> Unit,
-    onUpdateCellularProfile: (TranscodeProfile) -> Unit,
-    onUpdateStreamingQualityCeiling: (AudioQualityTier) -> Unit = {},
-    onUpdateReplayGainMode: (ReplayGainMode) -> Unit,
-    onUpdateReplayGainPreAmpDb: (Double) -> Unit,
-    onUpdateCrossfadeDurationSec: (Int) -> Unit,
-    onUpdateCrossfadeMode: (CrossfadeMode, Int?) -> Unit = { mode, sec ->
-        when (mode) {
-            CrossfadeMode.OFF -> onUpdateCrossfadeDurationSec(0)
-            CrossfadeMode.FIXED -> onUpdateCrossfadeDurationSec((sec ?: 3).coerceAtLeast(1))
-            CrossfadeMode.AUTOMIX -> Unit
-        }
-    },
     lyricsActions: SettingsLyricsActions = SettingsLyricsActions(),
-    storageStats: StorageStatsSnapshot = StorageStatsSnapshot(),
-    perSourceStorageStats: PerSourceStorageUiState = PerSourceStorageUiState(),
-    otherCacheLimitMb: Int = AppUiPrefsSnapshot.DEFAULT_OTHER_CACHE_LIMIT_MB,
-    cacheRefreshPreset: CacheRefreshPreset = CacheRefreshPreset.STANDARD,
+    storageState: SettingsStorageState = SettingsStorageState(),
     storageActions: SettingsStorageActions = SettingsStorageActions(),
-    localFolders: ImmutableList<LocalFolderStats> = persistentListOf(),
-    isLocalScanning: Boolean = false,
-    onAddLocalFolder: (folderUri: String) -> Unit = {},
-    onToggleLocalFolderEnabled: (folderUri: String, enabled: Boolean) -> Unit = { _, _ -> },
-    onRemoveLocalFolder: (folderUri: String) -> Unit = {},
-    onRescanActiveLocalFolder: () -> Unit = {},
-    onOpenServerManager: () -> Unit,
-    onOpenLicenses: () -> Unit,
-    onSignOut: () -> Unit = {},
-    listState: LazyListState = rememberLazyListState(),
-    modifier: Modifier = Modifier,
-    avatarSection: @Composable () -> Unit = {},
-    confirmedLocalFolderRemoval: ConfirmedLocalFolderRemoval? = null,
-    backupSection: (@Composable () -> Unit)? = null,
-    activeRouteRuntime: ServerRouteRuntimeState? = null,
-    onDirectBypass: (Boolean) -> Unit = {},
-    onUpdateOutputBackendPreference: (AudioOutputBackendPreference) -> Unit = {},
-    onUpdateBufferProfile: (AudioBufferProfile) -> Unit = {},
-    onUpdateDsdOutputMode: (DsdOutputMode) -> Unit = {},
-    onUpdateDspSettings: (DspSettings) -> Unit = {},
-    onSetPerDeviceProfilesEnabled: (Boolean) -> Unit = {},
-    onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
-    onSetBackgroundCatalogSyncEnabled: (ServerId, Boolean) -> Unit = { _, _ -> },
-    onRebuildCatalogIndex: () -> Unit = {},
-    showBackdropScrim: Boolean = true,
-    onDismissDragProgress: ((Float) -> Unit)? = null,
+    navigationActions: SettingsNavigationActions = SettingsNavigationActions(),
     personalizationState: SettingsPersonalizationState = SettingsPersonalizationState(),
     personalizationActions: SettingsPersonalizationActions = SettingsPersonalizationActions(),
     pluginDiagnostics: SettingsPluginDiagnosticsActions = SettingsPluginDiagnosticsActions(),
     updateCheckStatus: UpdateCheckStatus = UpdateCheckStatus.Idle,
     onCheckForUpdatesManually: () -> Unit = {},
+    avatarSection: @Composable () -> Unit = {},
+    fontSection: @Composable () -> Unit = {},
+    backupSection: (@Composable () -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState(),
+    modifier: Modifier = Modifier,
+    showBackdropScrim: Boolean = true,
+    onDismissDragProgress: ((Float) -> Unit)? = null,
 ) {
+    val activeServer = sourceState.activeServer
+    val onBack = navigationActions.onBack
     val context = LocalContext.current
     val density = LocalDensity.current
     val colors = AmTheme.colors
@@ -241,9 +184,9 @@ fun SettingsCenterScreen(
             localFallback = { next -> AppLocaleController.applyLanguage(context, next) },
         )
     }
-    var showRebuildIndexConfirm by remember { mutableStateOf(false) }
-    val resolvedStorageActions = remember(storageActions) {
-        storageActions.copy(requestRebuildIndex = { showRebuildIndexConfirm = true })
+    val rebuildIndexConfirmation = remember { SettingsConfirmationDialogState() }
+    val resolvedStorageActions = remember(storageActions, rebuildIndexConfirmation) {
+        storageActions.copy(requestRebuildIndex = rebuildIndexConfirmation::open)
     }
     val storageClearFeedbackState = rememberSettingsStorageClearFeedbackState(
         activeServerId = activeServer?.id,
@@ -256,7 +199,7 @@ fun SettingsCenterScreen(
             resolvedStorageActions.clearScopedStorageFeedback()
         }
     }
-    SettingsStorageRefreshEffect(storageOwnerKey, storageStats.statsGeneration, activeServer?.id) {
+    SettingsStorageRefreshEffect(storageOwnerKey, storageState.storageStats.statsGeneration, activeServer?.id) {
         resolvedStorageActions.refreshPerSourceStorageStats()
     }
     var activeSubPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
@@ -351,8 +294,9 @@ fun SettingsCenterScreen(
         when {
             settingsContextMenuState.isVisible -> settingsContextMenuState.dismiss()
             activeSubPage != SettingsSubPage.ROOT -> {
-                subPageNavForward = false
-                activeSubPage = SettingsSubPage.ROOT
+                val transition = popSettingsSubPageToRoot()
+                subPageNavForward = transition.isForward
+                activeSubPage = transition.activeSubPage
             }
             else -> onBack()
         }
@@ -487,10 +431,10 @@ fun SettingsCenterScreen(
                                             item(key = "settings_account") {
                                                 SettingsMusicSources(
                                                     activeServer = activeServer,
-                                                    activeRouteRuntime = activeRouteRuntime,
-                                                    serverCount = serverCount,
-                                                    onOpenServerManager = onOpenServerManager,
-                                                    onSetBackgroundCatalogSyncEnabled = onSetBackgroundCatalogSyncEnabled,
+                                                    activeRouteRuntime = sourceState.activeRouteRuntime,
+                                                    serverCount = sourceState.serverCount,
+                                                    onOpenServerManager = navigationActions.onOpenServerManager,
+                                                    onSetBackgroundCatalogSyncEnabled = navigationActions.onSetBackgroundCatalogSyncEnabled,
                                                 )
                                             }
                                             item(key = "settings_backup") { backup() }
@@ -501,8 +445,8 @@ fun SettingsCenterScreen(
                                                         LocalFolderManifestCodec.enabledFolders(activeServer.primaryUrl).isNotEmpty()
                                                     }
                                                     LocalScannerSettingsSection(
-                                                        canRescan = hasEnabledFolders && !isLocalScanning,
-                                                        onRescan = onRescanActiveLocalFolder,
+                                                        canRescan = hasEnabledFolders && !sourceState.isLocalScanning,
+                                                        onRescan = navigationActions.onRescanActiveLocalFolder,
                                                     )
                                                 }
                                             }
@@ -510,18 +454,19 @@ fun SettingsCenterScreen(
                                             // Appearance: Theme Mode, App Launcher Icon & Language
                                             item(key = "settings_appearance") {
                                                 SettingsAppearanceSection(
-                                                    themeMode = themeMode,
-                                                    onSelectThemeMode = onSelectThemeMode,
+                                                    themeMode = appearanceState.themeMode,
+                                                    onSelectThemeMode = appearanceActions.onSelectThemeMode,
                                                     resolvedAppLanguage = resolvedAppLanguage,
                                                     onSelectAppLanguage = resolvedOnSelectAppLanguage,
-                                                    glassTier = glassTier,
-                                                    onSelectGlassTier = onSelectGlassTier,
-                                                    glassBlurStrength = glassBlurStrength,
-                                                    onSetGlassBlurStrength = onSetGlassBlurStrength,
+                                                    glassTier = appearanceState.glassTier,
+                                                    onSelectGlassTier = appearanceActions.onSelectGlassTier,
+                                                    glassBlurStrength = appearanceState.glassBlurStrength,
+                                                    onSetGlassBlurStrength = appearanceActions.onSetGlassBlurStrength,
                                                     onOpenPersonalization = {
                                                         dragScope.launch { dragOffsetPx.snapTo(0f) }
-                                                        subPageNavForward = true
-                                                        activeSubPage = SettingsSubPage.CUSTOMIZATION
+                                                        val transition = openSettingsSubPage(SettingsSubPage.CUSTOMIZATION)
+                                                        subPageNavForward = transition.isForward
+                                                        activeSubPage = transition.activeSubPage
                                                     },
                                                 )
                                             }
@@ -538,31 +483,32 @@ fun SettingsCenterScreen(
                                             item(key = "settings_network_quality") {
                                                 NetworkQualitySection(
                                                     settings = playbackSettings,
-                                                    onWifi = onUpdateWifiProfile,
-                                                    onCellular = onUpdateCellularProfile,
-                                                    onStreamingQualityCeiling = onUpdateStreamingQualityCeiling,
+                                                    onWifi = audioActions.onUpdateWifiProfile,
+                                                    onCellular = audioActions.onUpdateCellularProfile,
+                                                    onStreamingQualityCeiling = audioActions.onUpdateStreamingQualityCeiling,
                                                 )
                                             }
                                             item(key = "settings_hifi_output") {
                                                 HifiOutputSection(
                                                     settings = playbackSettings,
-                                                    onOutputBackend = onUpdateOutputBackendPreference,
-                                                    onBufferProfile = onUpdateBufferProfile,
-                                                    onDsdOutputMode = onUpdateDsdOutputMode,
+                                                    onOutputBackend = audioActions.onUpdateOutputBackendPreference,
+                                                    onBufferProfile = audioActions.onUpdateBufferProfile,
+                                                    onDsdOutputMode = audioActions.onUpdateDsdOutputMode,
                                                 )
                                             }
                                             item(key = "settings_audio_engine") {
                                                 PlaybackSettingsSection(
                                                     settings = playbackSettings,
-                                                    onMode = onUpdateReplayGainMode,
-                                                    onGain = onUpdateReplayGainPreAmpDb,
-                                                    onCrossfade = onUpdateCrossfadeDurationSec,
-                                                    onCrossfadeMode = onUpdateCrossfadeMode,
-                                                    onDirectBypass = onDirectBypass,
+                                                    onMode = audioActions.onUpdateReplayGainMode,
+                                                    onGain = audioActions.onUpdateReplayGainPreAmpDb,
+                                                    onCrossfade = audioActions.onUpdateCrossfadeDurationSec,
+                                                    onCrossfadeMode = audioActions.onUpdateCrossfadeMode,
+                                                    onDirectBypass = audioActions.onDirectBypass,
                                                     onOpenHifiDsp = {
                                                         dragScope.launch { dragOffsetPx.snapTo(0f) }
-                                                        subPageNavForward = true
-                                                        activeSubPage = SettingsSubPage.HIFI_DSP
+                                                        val transition = openSettingsSubPage(SettingsSubPage.HIFI_DSP)
+                                                        subPageNavForward = transition.isForward
+                                                        activeSubPage = transition.activeSubPage
                                                     },
                                                 )
                                             }
@@ -581,8 +527,10 @@ fun SettingsCenterScreen(
                                             item(key = "settings_offline") {
                                                 SettingsStorageAndCacheSection(
                                                     displayState = rememberSettingsStorageDisplayState(
-                                                        activeServer, serverCount, playbackSettings, storageStats,
-                                                        perSourceStorageStats, storageClearFeedbackState, otherCacheLimitMb, cacheRefreshPreset,
+                                                        activeServer, sourceState.serverCount, playbackSettings,
+                                                        storageState.storageStats, storageState.perSourceStorageStats,
+                                                        storageClearFeedbackState, storageState.otherCacheLimitMb,
+                                                        storageState.cacheRefreshPreset,
                                                     ),
                                                     clearFeedbackState = storageClearFeedbackState,
                                                     actions = resolvedStorageActions,
@@ -631,7 +579,7 @@ fun SettingsCenterScreen(
                                                         title = stringResource(R.string.settings_about_licenses),
                                                         titleColor = colors.labelPrimary,
                                                         testTag = "settings_open_licenses",
-                                                        onClick = onOpenLicenses,
+                                                        onClick = navigationActions.onOpenLicenses,
                                                     )
                                                     WeiloMochiListRow(
                                                         title = stringResource(R.string.settings_about_version),
@@ -661,7 +609,7 @@ fun SettingsCenterScreen(
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .pointerInput(Unit) {
+                                                    .pointerInput(dismissThresholdPx, onBack) {
                                                         detectVerticalDragGestures(
                                                             onDragEnd = {
                                                                 if (dragOffsetPx.value >= dismissThresholdPx) {
@@ -741,13 +689,14 @@ fun SettingsCenterScreen(
                                         directBypass = playbackSettings.directBypass,
                                         perDeviceProfilesEnabled = playbackSettings.perDeviceProfilesEnabled,
                                         perDeviceProfiles = playbackSettings.perDeviceProfiles,
-                                        onDirectBypassChange = onDirectBypass,
-                                        onUpdateDspSettings = onUpdateDspSettings,
-                                        onSetPerDeviceProfilesEnabled = onSetPerDeviceProfilesEnabled,
-                                        onUpdatePerDeviceProfile = onUpdatePerDeviceProfile,
+                                        onDirectBypassChange = audioActions.onDirectBypass,
+                                        onUpdateDspSettings = audioActions.onUpdateDspSettings,
+                                        onSetPerDeviceProfilesEnabled = audioActions.onSetPerDeviceProfilesEnabled,
+                                        onUpdatePerDeviceProfile = audioActions.onUpdatePerDeviceProfile,
                                         onBack = {
-                                            subPageNavForward = false
-                                            activeSubPage = SettingsSubPage.ROOT
+                                            val transition = popSettingsSubPageToRoot()
+                                            subPageNavForward = transition.isForward
+                                            activeSubPage = transition.activeSubPage
                                         },
                                         onCloseSettings = onBack,
                                         listState = hifiDspListState,
@@ -776,8 +725,9 @@ fun SettingsCenterScreen(
                                         onSetPinnedBottomBarTabs = personalizationActions.onSetPinnedBottomBarTabs,
                                         onResetPinnedBottomBarTabs = personalizationActions.onResetPinnedBottomBarTabs,
                                         onBack = {
-                                            subPageNavForward = false
-                                            activeSubPage = SettingsSubPage.ROOT
+                                            val transition = popSettingsSubPageToRoot()
+                                            subPageNavForward = transition.isForward
+                                            activeSubPage = transition.activeSubPage
                                         },
                                         onCloseSettings = onBack,
                                         listState = personalizationListState,
@@ -788,10 +738,12 @@ fun SettingsCenterScreen(
                     }
                 }
                 SettingsRebuildCatalogIndexDialog(
-                    showRebuildIndexConfirm = showRebuildIndexConfirm,
+                    showRebuildIndexConfirm = rebuildIndexConfirmation.isVisible,
                     activeServer = activeServer,
-                    onDismiss = { showRebuildIndexConfirm = false },
-                    onRebuildCatalogIndex = onRebuildCatalogIndex,
+                    onDismiss = rebuildIndexConfirmation::dismiss,
+                    onRebuildCatalogIndex = {
+                        rebuildIndexConfirmation.confirm(navigationActions.onRebuildCatalogIndex)
+                    },
                 )
                 if (pluginDiagnostics.isAvailable) {
                     val diagActions = buildList {
