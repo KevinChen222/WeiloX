@@ -37,6 +37,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -74,6 +75,9 @@ internal class QuickPlayQueueCoordinator(
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
     private val subsonicApiClient: SubsonicApiClient? = null,
     private val isOfflineMode: () -> Boolean = { false },
+    private val intentDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val recordPlayNextIntents: (suspend (ServerId, List<String>, String) -> Unit)? =
+        dailyRecommendationStore?.let { s -> { sid, ids, out -> s.recordIntents(sid, ids, out) } },
 ) {
     val playIntentCoordinator = LibraryPlayIntentCoordinator(scope)
     private val pluginPlaylistPlaybackExpander = PluginPlaylistPlaybackExpander(
@@ -252,7 +256,7 @@ internal class QuickPlayQueueCoordinator(
                     if (resolution.songs.isNotEmpty()) {
                         when (mode) {
                             AlbumQuickPlayMode.PLAY_NEXT -> playAlbumNext(resolution.songs)
-                            AlbumQuickPlayMode.PLAY_LATER -> playbackController.playLater(resolution.songs)
+                            AlbumQuickPlayMode.PLAY_LATER -> playAlbumLater(resolution.songs)
                             AlbumQuickPlayMode.PLAY_NOW,
                             AlbumQuickPlayMode.SHUFFLE,
                             -> Unit
@@ -378,7 +382,7 @@ internal class QuickPlayQueueCoordinator(
                     if (songs.isNotEmpty()) {
                         when (mode) {
                             PlaylistQuickPlayMode.PLAY_NEXT -> playAlbumNext(songs)
-                            PlaylistQuickPlayMode.PLAY_LATER -> playbackController.playLater(songs)
+                            PlaylistQuickPlayMode.PLAY_LATER -> playAlbumLater(songs)
                             PlaylistQuickPlayMode.PLAY_NOW,
                             PlaylistQuickPlayMode.SHUFFLE,
                             -> Unit
@@ -852,7 +856,7 @@ internal class QuickPlayQueueCoordinator(
     }
 
     private fun recordPlayNextIntent(songs: List<Song>) {
-        val store = dailyRecommendationStore ?: return
+        val recorder = recordPlayNextIntents ?: return
         val musicSongs = songs.filterNot { it.isPodcastEpisode }
         if (musicSongs.isEmpty()) return
         val targetsByServer = musicSongs.asSequence()
@@ -860,18 +864,10 @@ internal class QuickPlayQueueCoordinator(
             .take(12)
             .groupBy({ it.serverId }, { it.id })
         if (targetsByServer.isEmpty()) return
-        scope.launch(Dispatchers.IO) {
+        scope.launch(intentDispatcher) {
             for ((serverId, songIds) in targetsByServer) {
-                try {
-                    store.recordIntents(
-                        serverId = serverId,
-                        songIds = songIds,
-                        outcome = DailyRecommendationListenEventEntity.PLAY_NEXT,
-                    )
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // Best-effort intent capture; ignore revoked tokens or transient store failures.
+                runSuspendCatching {
+                    recorder(serverId, songIds, DailyRecommendationListenEventEntity.PLAY_NEXT)
                 }
             }
         }
