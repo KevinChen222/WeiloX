@@ -56,7 +56,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/local/LocalFolderManagerSection.kt
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomController.kt=1772
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomMath.kt=862
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomTransitionHost.kt=1717
-app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AnchorCardTransition.kt=1996
+app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AnchorCardTransition.kt=1838
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AppShellNavigationState.kt=702
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/DockScrollMinimization.kt=742
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/IosParallaxNavTransition.kt=2276
