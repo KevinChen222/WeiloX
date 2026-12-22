@@ -33,7 +33,6 @@ import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.plugin.PluginUiError
 import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.toHomeShelfItem
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
@@ -107,12 +106,10 @@ internal class PluginLibraryCoordinator(
     private var pluginSnapshotHydrationJob: Job? = null
     private var pluginHomeAccountJob: Job? = null
     private var pluginLibrarySectionsJob: Job? = null
-    private val pluginCustomSectionJobs = mutableMapOf<String, Job>()
     private var pluginDailySongsJob: Job? = null
 
     private val dailySongsRequestToken = AtomicLong(0L)
     private val recentSongsRequestToken = AtomicLong(0L)
-    private val customSectionRequestTokens = ConcurrentHashMap<String, AtomicLong>()
 
     private val playlistsLoader = PluginPlaylistsLoader(
         scope = scope,
@@ -190,11 +187,16 @@ internal class PluginLibraryCoordinator(
         currentAuthRevision = { pluginManager?.authRevision?.value },
     )
 
-    private fun nextCustomSectionToken(sectionId: String): Long =
-        customSectionRequestTokens.computeIfAbsent(sectionId) { AtomicLong(0L) }.incrementAndGet()
-
-    private fun isCurrentCustomSectionToken(sectionId: String, token: Long): Boolean =
-        customSectionRequestTokens[sectionId]?.get() == token
+    private val customSectionsLoader = PluginCustomSectionsLoader(
+        scope = scope,
+        activeServer = activeServer,
+        sessionCoordinator = sessionCoordinator,
+        sourceRegistry = sourceRegistry,
+        readState = { _pluginLibraryState.value },
+        updateState = _pluginLibraryState::update,
+        getString = getString,
+        currentAuthRevision = { pluginManager?.authRevision?.value },
+    )
 
     private fun clearDailySongsLoadingIfCurrent(serverId: ServerId, token: Long) {
         if (dailySongsRequestToken.get() != token) return
@@ -212,17 +214,6 @@ internal class PluginLibraryCoordinator(
         _pluginLibraryState.update { state ->
             if (state.serverId == serverId && state.isLoadingRecent) {
                 state.copy(isLoadingRecent = false)
-            } else {
-                state
-            }
-        }
-    }
-
-    private fun clearCustomSectionLoadingIfCurrent(serverId: ServerId, sectionId: String, token: Long) {
-        if (!isCurrentCustomSectionToken(sectionId, token)) return
-        _pluginLibraryState.update { state ->
-            if (state.serverId == serverId && state.customSections[sectionId]?.isLoading == true) {
-                state.withCustomSectionLoading(sectionId, false)
             } else {
                 state
             }
@@ -957,84 +948,10 @@ internal class PluginLibraryCoordinator(
     fun ensurePluginCustomSectionLoaded(
         section: PluginLibrarySectionSpec,
         force: Boolean = false,
-    ) {
-        val server = activeServer.value?.takeIf { it.isPlugin } ?: return
-        val registry = sourceRegistry ?: return
-        val state = _pluginLibraryState.value
-        if (state.serverId != server.id) return
-        if (section.requiresAuth && state.supportsUserAuth && !state.isLoggedIn) return
-        val existing = state.customSectionState(section.id)
-        if (!force && (existing.page > 0 || existing.isLoading)) return
-        loadPluginCustomSectionPage(server.id, section, page = 1, registry = registry, force = force)
-    }
+    ) = customSectionsLoader.ensureLoaded(section = section, force = force)
 
-    fun loadMorePluginCustomSection(section: PluginLibrarySectionSpec) {
-        val server = activeServer.value?.takeIf { it.isPlugin } ?: return
-        val registry = sourceRegistry ?: return
-        val state = _pluginLibraryState.value
-        if (state.serverId != server.id) return
-        if (section.requiresAuth && state.supportsUserAuth && !state.isLoggedIn) return
-        val existing = state.customSectionState(section.id)
-        if (existing.isLoading || existing.isEnd || existing.page <= 0) return
-        loadPluginCustomSectionPage(server.id, section, page = existing.page + 1, registry = registry, force = false)
-    }
-
-    private fun loadPluginCustomSectionPage(
-        serverId: ServerId,
-        section: PluginLibrarySectionSpec,
-        page: Int,
-        registry: SourceRegistry,
-        force: Boolean,
-    ) {
-        val epoch = sessionCoordinator.currentEpoch()
-        val existingJob = pluginCustomSectionJobs[section.id]
-        if (!force && existingJob?.isActive == true) return
-        val token = nextCustomSectionToken(section.id)
-        if (force) existingJob?.cancel()
-        _pluginLibraryState.update { cur ->
-            if (cur.serverId == serverId && isCurrentCustomSectionToken(section.id, token)) {
-                cur.withCustomSectionLoading(section.id, true)
-            } else {
-                cur
-            }
-        }
-        val job = scope.launch {
-            try {
-                val res = runSuspendCatching {
-                    registry.getLibrarySectionItems(serverId, section, page = page).getOrThrow()
-                }
-                if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-                if (!isCurrentCustomSectionToken(section.id, token)) return@launch
-                res.onSuccess { pageResult ->
-                    _pluginLibraryState.update { cur ->
-                        if (cur.serverId == serverId && isCurrentCustomSectionToken(section.id, token)) {
-                            cur.mergeCustomSectionPage(section, pageResult)
-                        } else {
-                            cur
-                        }
-                    }
-                }.onFailure { err ->
-                    _pluginLibraryState.update { cur ->
-                        if (cur.serverId == serverId && isCurrentCustomSectionToken(section.id, token)) {
-                            cur.withCustomSectionError(
-                                sectionId = section.id,
-                                message = ErrorMessages.formatDetailLoadError(err, getString),
-                                remediation = resolvePluginErrorRemediation(err),
-                            )
-                        } else {
-                            cur
-                        }
-                    }
-                }
-            } finally {
-                clearCustomSectionLoadingIfCurrent(serverId, section.id, token)
-            }
-        }
-        job.invokeOnCompletion {
-            clearCustomSectionLoadingIfCurrent(serverId, section.id, token)
-        }
-        pluginCustomSectionJobs[section.id] = job
-    }
+    fun loadMorePluginCustomSection(section: PluginLibrarySectionSpec) =
+        customSectionsLoader.loadMore(section = section)
 
     // --- Write-through SWR snapshot persistence on confirmed mutations ---
 
@@ -1261,7 +1178,7 @@ internal class PluginLibraryCoordinator(
         likedSongsLoader.cancelAll()
         subscribedPodcastsLoader.cancelAll()
         recommendPodcastsLoader.cancel()
-        customSectionRequestTokens.values.forEach { it.incrementAndGet() }
+        customSectionsLoader.cancelAll()
 
         pluginSnapshotHydrationJob?.cancel()
         pluginSnapshotHydrationJob = null
@@ -1269,8 +1186,6 @@ internal class PluginLibraryCoordinator(
         pluginHomeAccountJob = null
         pluginLibrarySectionsJob?.cancel()
         pluginLibrarySectionsJob = null
-        pluginCustomSectionJobs.values.forEach { it.cancel() }
-        pluginCustomSectionJobs.clear()
         pluginDailySongsJob?.cancel()
         pluginDailySongsJob = null
 
