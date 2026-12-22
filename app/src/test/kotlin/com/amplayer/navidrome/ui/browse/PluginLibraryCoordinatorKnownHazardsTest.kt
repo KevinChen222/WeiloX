@@ -1,12 +1,10 @@
 package com.amplayer.navidrome.ui.browse
 
-import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.SourceCapabilities
-import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.album
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.fullCapabilities
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.homeFeed
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.installedPlugin
@@ -105,81 +103,6 @@ class PluginLibraryCoordinatorKnownHazardsTest {
                 assertNull(
                     "Stale Account 1 playlist must not be written into Account 2 snapshot scope",
                     storage.playlistsFor(serverAId, "acc-2"),
-                )
-            } finally {
-                h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
-            }
-        }
-
-    @Ignore("Missing post-update token/session/authRevision guard before saveUserSavedAlbumsSnapshot allows cross-account snapshot write")
-    @Test
-    fun `account switch between state update and snapshot write must not leak account 1 saved albums into account 2 scope`() =
-        runTest(StandardTestDispatcher()) {
-            val acc1AlbumsStarted = CompletableDeferred<Unit>()
-            val acc1AlbumsGate = CompletableDeferred<Result<PluginCatalogPage<Album>>>()
-            val pmHolder = FakePluginManagerHolder(
-                initialPlugins = listOf(installedPlugin(serverAId, loggedIn = true, accountId = "acc-1")),
-                initialAuthRevision = 1L,
-            )
-            val storage = AccountScopedFakeSnapshotStorage(
-                resolveAccountScope = { sid -> pmHolder.accountScopeFor(sid) },
-            )
-            val source = object : FakePluginMusicSource(serverAId, fullCapabilities) {
-                override suspend fun getUserSavedAlbums(page: Int): Result<PluginCatalogPage<Album>> {
-                    acc1AlbumsStarted.complete(Unit)
-                    return acc1AlbumsGate.await()
-                }
-            }
-            var triggerAccountSwitchOnClock = false
-            lateinit var h: PluginCoordinatorTestHarness
-            h = createPluginCoordinatorHarness(
-                sources = listOf(source),
-                initialServer = serverA,
-                pluginManagerHolder = pmHolder,
-                snapshotStorage = storage,
-                clockMs = {
-                    if (triggerAccountSwitchOnClock) {
-                        triggerAccountSwitchOnClock = false
-                        pmHolder.updateAccount(serverAId, loggedIn = true, accountId = "acc-2", bumpRevision = true)
-                        h.coordinator.cancelPluginLibraryJobs()
-                        h.coordinator.updateState {
-                            PluginLibraryState(
-                                serverId = serverAId,
-                                authRevision = 2L,
-                                isLoggedIn = true,
-                                supportsUserAuth = true,
-                                capabilities = fullCapabilities,
-                            )
-                        }
-                    }
-                    20_000L
-                },
-                startObservers = false,
-            )
-            try {
-                h.coordinator.ensurePluginSavedAlbumsLoaded(force = true)
-                runCurrent()
-                acc1AlbumsStarted.await()
-
-                triggerAccountSwitchOnClock = true
-                acc1AlbumsGate.complete(
-                    Result.success(
-                        PluginCatalogPage(
-                            items = persistentListOf(album("acc1-private-al", serverAId)),
-                            page = 1,
-                            isEnd = true,
-                        ),
-                    ),
-                )
-                advanceUntilIdle()
-
-                assertTrue(
-                    "Account 2 in-memory state must not contain Account 1 saved albums",
-                    h.coordinator.pluginLibraryState.value.savedAlbums.isEmpty(),
-                )
-                assertNull(
-                    "Stale Account 1 saved album must not be written into Account 2 snapshot scope",
-                    storage.savedAlbumsFor(serverAId, "acc-2"),
                 )
             } finally {
                 h.coordinatorScope.coroutineContext[Job]?.cancelChildren()

@@ -107,7 +107,6 @@ internal class PluginLibraryCoordinator(
     private var pluginSnapshotHydrationJob: Job? = null
     private var pluginHomeAccountJob: Job? = null
     private var pluginPlaylistsJob: Job? = null
-    private var pluginAlbumsJob: Job? = null
     private var pluginArtistsJob: Job? = null
     private var pluginLikedSongsJob: Job? = null
     private var pluginSubscribedPodcastsJob: Job? = null
@@ -119,12 +118,24 @@ internal class PluginLibraryCoordinator(
     private val dailySongsRequestToken = AtomicLong(0L)
     private val recentSongsRequestToken = AtomicLong(0L)
     private val playlistsRequestToken = AtomicLong(0L)
-    private val albumsRequestToken = AtomicLong(0L)
     private val artistsRequestToken = AtomicLong(0L)
     private val likedSongsRequestToken = AtomicLong(0L)
     private val subscribedPodcastsRequestToken = AtomicLong(0L)
     private val recommendPodcastsRequestToken = AtomicLong(0L)
     private val customSectionRequestTokens = ConcurrentHashMap<String, AtomicLong>()
+
+    private val savedAlbumsLoader = PluginSavedAlbumsLoader(
+        scope = scope,
+        activeServer = activeServer,
+        sessionCoordinator = sessionCoordinator,
+        sourceRegistry = sourceRegistry,
+        snapshotStorage = snapshotStorage,
+        readState = { _pluginLibraryState.value },
+        updateState = _pluginLibraryState::update,
+        getString = getString,
+        clockMs = clockMs,
+        currentAuthRevision = { pluginManager?.authRevision?.value },
+    )
 
     private fun nextCustomSectionToken(sectionId: String): Long =
         customSectionRequestTokens.computeIfAbsent(sectionId) { AtomicLong(0L) }.incrementAndGet()
@@ -159,17 +170,6 @@ internal class PluginLibraryCoordinator(
         _pluginLibraryState.update { state ->
             if (state.serverId == serverId && state.isLoadingPlaylists) {
                 state.copy(isLoadingPlaylists = false)
-            } else {
-                state
-            }
-        }
-    }
-
-    private fun clearAlbumsLoadingIfCurrent(serverId: ServerId, token: Long) {
-        if (albumsRequestToken.get() != token) return
-        _pluginLibraryState.update { state ->
-            if (state.serverId == serverId && state.isLoadingAlbums) {
-                state.copy(isLoadingAlbums = false)
             } else {
                 state
             }
@@ -1003,88 +1003,11 @@ internal class PluginLibraryCoordinator(
     }
 
     fun ensurePluginSavedAlbumsLoaded(force: Boolean = false) {
-        val server = activeServer.value?.takeIf { it.isPlugin } ?: return
-        val registry = sourceRegistry ?: return
-        val state = _pluginLibraryState.value
-        if (state.serverId != server.id || !state.isLoggedIn || !state.capabilities.supportsUserSavedAlbums) return
-        val favTtlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)
-        if (!force && (state.isSavedAlbumsFresh(clockMs(), favTtlMs) || state.isLoadingAlbums || state.albumsPage > 1)) return
-        loadPluginSavedAlbumsPage(server.id, page = 1, registry = registry, force = force)
+        savedAlbumsLoader.ensureLoaded(force = force)
     }
 
     fun loadMorePluginSavedAlbums() {
-        val server = activeServer.value?.takeIf { it.isPlugin } ?: return
-        val registry = sourceRegistry ?: return
-        val state = _pluginLibraryState.value
-        if (state.serverId != server.id || !state.isLoggedIn || !state.capabilities.supportsUserSavedAlbums) return
-        if (state.isLoadingAlbums || state.albumsEnd || state.albumsPage <= 0) return
-        loadPluginSavedAlbumsPage(server.id, page = state.albumsPage + 1, registry = registry, force = false)
-    }
-
-    private fun loadPluginSavedAlbumsPage(
-        serverId: ServerId,
-        page: Int,
-        registry: SourceRegistry,
-        force: Boolean,
-    ) {
-        val epoch = sessionCoordinator.currentEpoch()
-        if (!force && pluginAlbumsJob?.isActive == true) return
-        val token = albumsRequestToken.incrementAndGet()
-        if (force) pluginAlbumsJob?.cancel()
-        val hasHydrated = page == 1 && _pluginLibraryState.value.let { it.serverId == serverId && it.savedAlbums.isNotEmpty() }
-        _pluginLibraryState.update { cur ->
-            if (cur.serverId == serverId && albumsRequestToken.get() == token) {
-                cur.copy(
-                    isLoadingAlbums = !hasHydrated || cur.isLoadingAlbums,
-                    savedAlbumsError = null,
-                    savedAlbumsRemediation = null,
-                )
-            } else {
-                cur
-            }
-        }
-        val job = scope.launch {
-            try {
-                val res = runSuspendCatching {
-                    registry.getUserSavedAlbums(serverId, page = page).getOrThrow()
-                }
-                if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-                if (albumsRequestToken.get() != token) return@launch
-                res.onSuccess { pageResult ->
-                    val savedAt = if (page == 1) clockMs() else null
-                    _pluginLibraryState.update { cur ->
-                        if (cur.serverId == serverId && albumsRequestToken.get() == token) {
-                            cur.mergeSavedAlbumsPage(pageResult, savedAtEpochMs = savedAt)
-                        } else {
-                            cur
-                        }
-                    }
-                    if (page == 1) {
-                        snapshotStorage?.let { storage ->
-                            runSuspendCatching { storage.saveUserSavedAlbumsSnapshot(serverId, pageResult) }
-                        }
-                    }
-                }.onFailure { err ->
-                    _pluginLibraryState.update { cur ->
-                        if (cur.serverId == serverId && albumsRequestToken.get() == token) {
-                            cur.copy(
-                                isLoadingAlbums = false,
-                                savedAlbumsError = ErrorMessages.formatDetailLoadError(err, getString),
-                                savedAlbumsRemediation = resolvePluginErrorRemediation(err),
-                            )
-                        } else {
-                            cur
-                        }
-                    }
-                }
-            } finally {
-                clearAlbumsLoadingIfCurrent(serverId, token)
-            }
-        }
-        job.invokeOnCompletion {
-            clearAlbumsLoadingIfCurrent(serverId, token)
-        }
-        pluginAlbumsJob = job
+        savedAlbumsLoader.loadMore()
     }
 
     fun ensurePluginFollowedArtistsLoaded(force: Boolean = false) {
@@ -1745,7 +1668,7 @@ internal class PluginLibraryCoordinator(
         dailySongsRequestToken.incrementAndGet()
         recentSongsRequestToken.incrementAndGet()
         playlistsRequestToken.incrementAndGet()
-        albumsRequestToken.incrementAndGet()
+        savedAlbumsLoader.cancel()
         artistsRequestToken.incrementAndGet()
         likedSongsRequestToken.incrementAndGet()
         subscribedPodcastsRequestToken.incrementAndGet()
@@ -1758,8 +1681,6 @@ internal class PluginLibraryCoordinator(
         pluginHomeAccountJob = null
         pluginPlaylistsJob?.cancel()
         pluginPlaylistsJob = null
-        pluginAlbumsJob?.cancel()
-        pluginAlbumsJob = null
         pluginArtistsJob?.cancel()
         pluginArtistsJob = null
         pluginLikedSongsJob?.cancel()
