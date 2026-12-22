@@ -36,7 +36,6 @@ import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
-import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.SongDownloadActionOutcome
 import com.amplayer.navidrome.ui.common.LocalSongActions
@@ -348,16 +347,13 @@ internal fun NowPlayingModalOverlays(
     sleepTimerState: SleepTimerState,
     sleepTimerSource: SleepTimerSource?,
     eqState: EqualizerState,
-    nowPlayingBadgeMode: NowPlayingBadgeMode,
     nowPlayingMenuBackdrop: LiquidBackdrop,
     audioActions: NowPlayingAudioActions,
     navigationActions: NowPlayingNavigationActions,
     goToState: NowPlayingGoToOverlayState,
     goToActions: NowPlayingGoToOverlayActions,
-    showQualityDialog: Boolean,
-    qualityBadgeAnchorRect: Rect?,
-    onDismissQualityDialog: () -> Unit,
-    onQualityOverlayMountedChanged: (Boolean) -> Unit,
+    qualityState: NowPlayingQualityOverlayState,
+    qualityActions: NowPlayingQualityOverlayActions,
     showExtrasSheet: Boolean,
     extrasAnchorRect: Rect?,
     onOpenHifiDsp: () -> Unit,
@@ -425,18 +421,22 @@ internal fun NowPlayingModalOverlays(
     NowPlayingMediaInfoDialog(
         mediaInfo = mediaInfo,
         playbackState = playbackState,
-        onDismiss = onDismissQualityDialog,
-        badgeMode = nowPlayingBadgeMode,
+        onDismiss = qualityActions.onDismiss,
+        badgeMode = qualityState.badgeMode,
         onSelectBadgeMode = audioActions.onSetNowPlayingBadgeMode,
         playbackSettings = playbackSettings,
         onUpdateStreamingQualityCeiling = audioActions.onUpdateStreamingQualityCeiling,
         onUpdateWifiProfile = audioActions.onUpdateWifiProfile,
         onUpdateCellularProfile = audioActions.onUpdateCellularProfile,
-        visible = isExpanded && showQualityDialog && currentSong != null,
-        anchorBoundsInRoot = qualityBadgeAnchorRect,
+        visible = resolveNowPlayingQualityDialogVisible(
+            isExpanded = isExpanded,
+            showDialog = qualityState.showDialog,
+            hasCurrentSong = currentSong != null,
+        ),
+        anchorBoundsInRoot = qualityState.anchorRect,
         backdrop = nowPlayingMenuBackdrop,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = onQualityOverlayMountedChanged,
+        onMountedChanged = qualityActions.onMountedChanged,
     )
 
     NowPlayingRatingPopover(

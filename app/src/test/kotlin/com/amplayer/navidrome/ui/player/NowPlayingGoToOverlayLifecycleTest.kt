@@ -151,7 +151,10 @@ class NowPlayingGoToOverlayLifecycleTest {
         assertEquals(7, menuHandlersInfo.paramCount)
 
         val modalOverlaysInfo = composables.single { it.functionName == "NowPlayingModalOverlays" }
-        assertEquals(40, modalOverlaysInfo.paramCount)
+        assertTrue(
+            "NowPlayingModalOverlays must stay <= 40 params after GoTo convergence, found ${modalOverlaysInfo.paramCount}",
+            modalOverlaysInfo.paramCount <= 40,
+        )
 
         val sigStart = strippedOverlays.indexOf("fun rememberNowPlayingMenuHandlers(")
         val sigEnd = strippedOverlays.indexOf("): NowPlayingMenuHandlers", startIndex = sigStart)

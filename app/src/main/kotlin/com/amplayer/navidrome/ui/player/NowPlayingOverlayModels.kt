@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.Rect
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.ui.AmbientArtworkState
 import kotlinx.collections.immutable.ImmutableSet
 
@@ -87,3 +88,33 @@ internal fun resolveNowPlayingGoToAnchorId(openedFromCompactHeader: Boolean): St
     } else {
         NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID
     }
+
+/**
+ * Visibility, badge mode, and trigger anchor state for the Quality / Signal Path dialog overlay.
+ */
+@Immutable
+internal data class NowPlayingQualityOverlayState(
+    val showDialog: Boolean,
+    val anchorRect: Rect?,
+    val badgeMode: NowPlayingBadgeMode,
+)
+
+/**
+ * Stable dismissal and mount-lifecycle callbacks for the Quality / Signal Path dialog overlay.
+ */
+@Stable
+internal data class NowPlayingQualityOverlayActions(
+    val onDismiss: () -> Unit,
+    val onMountedChanged: (Boolean) -> Unit,
+)
+
+/**
+ * Resolves whether the Quality / Signal Path dialog should be requested visible.
+ * Exit-animation unmounting remains governed by [NowPlayingGlassOverlayMath.shouldStayMounted]
+ * so closing springs finish before the backdrop capture is released.
+ */
+internal fun resolveNowPlayingQualityDialogVisible(
+    isExpanded: Boolean,
+    showDialog: Boolean,
+    hasCurrentSong: Boolean,
+): Boolean = isExpanded && showDialog && hasCurrentSong
