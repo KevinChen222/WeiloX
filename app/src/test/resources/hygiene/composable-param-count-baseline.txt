@@ -39,7 +39,6 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingFullScreen.kt::No
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingLandscapeLayout.kt::NowPlayingLandscapeLayout=34
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingOverlaysAndMenus.kt::rememberNowPlayingMenuHandlers=23
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingOverlaysAndMenus.kt::NowPlayingModalOverlays=44
-app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingPortraitStage.kt::NowPlayingPortraitStage=50
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingQueueView.kt::NowPlayingQueueView=18
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingQueueView.kt::QueueTrackRow=26
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/PlayerExtrasSheet.kt::PlayerExtrasSheet=29

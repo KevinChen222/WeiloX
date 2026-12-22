@@ -73,7 +73,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingGlassOverlayHost.
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingGoToSheet.kt=687
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingIcons.kt=932
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingOverlaysAndMenus.kt=593
-app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingPortraitStage.kt=629
+app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingPortraitStage.kt=581
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingQueueSwipe.kt=877
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingQueueView.kt=1286
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingScrubberSection.kt=591

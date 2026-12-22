@@ -1,0 +1,409 @@
+package com.amplayer.navidrome.ui.player
+
+import androidx.compose.ui.geometry.Rect
+import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
+import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
+import com.amplayer.navidrome.core.model.CrossfadeMode
+import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.LimiterSettings
+import com.amplayer.navidrome.core.model.ParametricEqSettings
+import com.amplayer.navidrome.core.model.PeqBand
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.playback.dsp.EqualizerState
+import com.amplayer.navidrome.hygiene.KotlinHygieneScanner
+import com.amplayer.navidrome.ui.AmbientArtworkState
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NowPlayingPortraitStageModelsTest {
+
+    @Test
+    fun `resolveNowPlayingHasActiveExtras returns false for idle defaults and respects directBypass`() {
+        val defaultSettings = PlaybackSettings()
+        val defaultEq = EqualizerState()
+
+        assertFalse(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = defaultSettings,
+                eqState = defaultEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+
+        // Direct bypass suppresses every DSP, EQ, speed, and crossfade indicator.
+        val allEffectsBypassed = defaultSettings.copy(
+            directBypass = true,
+            crossfadeMode = CrossfadeMode.AUTOMIX,
+            dspSettings = DspSettings(
+                parametricEq = ParametricEqSettings(enabled = true, bands = listOf(PeqBand(gainDb = 3.0))),
+                limiter = LimiterSettings(enabled = true),
+                balance = 0.5f,
+                mono = true,
+                crossfeed = 0.5f,
+                dither = DitherMode.TPDF,
+            ),
+        )
+        assertFalse(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = allEffectsBypassed,
+                eqState = EqualizerState(isEnabled = true),
+                playbackSpeed = 1.5f,
+            ),
+        )
+
+        // Sleep timer remains active even when direct bypass is enabled.
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = true,
+                playbackSettings = allEffectsBypassed,
+                eqState = defaultEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveNowPlayingHasActiveExtras activates for each non-bypassed audio effect and honors thresholds`() {
+        val baseSettings = PlaybackSettings()
+        val baseEq = EqualizerState()
+
+        // Graphic equalizer enabled
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings,
+                eqState = EqualizerState(isEnabled = true),
+                playbackSpeed = 1.0f,
+            ),
+        )
+
+        // Parametric EQ requires both enabled = true and non-empty bands
+        assertFalse(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.copy(
+                    dspSettings = DspSettings(parametricEq = ParametricEqSettings(enabled = true, bands = emptyList())),
+                ),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+        assertFalse(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.copy(
+                    dspSettings = DspSettings(
+                        parametricEq = ParametricEqSettings(enabled = false, bands = listOf(PeqBand(gainDb = 2.0))),
+                    ),
+                ),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.copy(
+                    dspSettings = DspSettings(
+                        parametricEq = ParametricEqSettings(enabled = true, bands = listOf(PeqBand(gainDb = 2.0))),
+                    ),
+                ),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+
+        // Crossfeed threshold (> 0.001f)
+        assertFalse(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.copy(dspSettings = DspSettings(crossfeed = 0.001f)),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.copy(dspSettings = DspSettings(crossfeed = 0.002f)),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+
+        // Balance threshold (abs > 0.001f) for both left and right channels
+        assertFalse(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.copy(dspSettings = DspSettings(balance = 0.001f)),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+        assertFalse(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.copy(dspSettings = DspSettings(balance = -0.001f)),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.copy(dspSettings = DspSettings(balance = 0.002f)),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.copy(dspSettings = DspSettings(balance = -0.002f)),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+
+        // Mono downmix, limiter, and TPDF dither
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.copy(dspSettings = DspSettings(mono = true)),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.copy(dspSettings = DspSettings(limiter = LimiterSettings(enabled = true))),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.copy(dspSettings = DspSettings(dither = DitherMode.TPDF)),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+
+        // Playback speed tolerance (abs(speed - 1.0f) > 0.02f)
+        assertFalse(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings,
+                eqState = baseEq,
+                playbackSpeed = 1.015f,
+            ),
+        )
+        assertFalse(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings,
+                eqState = baseEq,
+                playbackSpeed = 0.985f,
+            ),
+        )
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings,
+                eqState = baseEq,
+                playbackSpeed = 1.05f,
+            ),
+        )
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings,
+                eqState = baseEq,
+                playbackSpeed = 0.95f,
+            ),
+        )
+
+        // Crossfade fixed and Automix modes
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.withCrossfadeMode(CrossfadeMode.FIXED, fixedDurationSec = 4),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+        assertTrue(
+            resolveNowPlayingHasActiveExtras(
+                hasActiveSleepTimer = false,
+                playbackSettings = baseSettings.withCrossfadeMode(CrossfadeMode.AUTOMIX),
+                eqState = baseEq,
+                playbackSpeed = 1.0f,
+            ),
+        )
+    }
+
+    @Test
+    fun `portrait stage state and action holders preserve structural equality and copy semantics`() {
+        val song = Song(
+            id = "song-1",
+            serverId = ServerId("srv-1"),
+            title = "Track One",
+            displayArtist = "Artist",
+            albumTitle = "Album",
+            albumId = "alb-1",
+            durationMs = 240_000L,
+        )
+        val media1 = NowPlayingStageMediaState(
+            currentSong = song,
+            playbackState = PlaybackUiState(currentSong = song, isPlaying = true),
+            playbackSettings = PlaybackSettings(),
+            lyricsState = LyricsUiState(song = song),
+            mediaInfo = PlayerMediaInfo(badgeLabel = "Lossless", isAtmos = false),
+            ambient = AmbientArtworkState(palette = ArtworkPalette.DefaultStandard),
+        )
+        val media2 = media1.copy()
+        assertEquals(media1, media2)
+        assertEquals(media1.hashCode(), media2.hashCode())
+        assertNotEquals(media1, media1.copy(currentSong = null))
+
+        val chrome1 = NowPlayingPortraitChromeState(
+            isExpanded = true,
+            isMorphSettled = true,
+            isMenuBackdropActive = false,
+            volumeLevel = 0.65f,
+            eqState = EqualizerState(),
+            hasActiveSleepTimer = false,
+            showExtrasSheet = false,
+            showHifiDspSheet = false,
+            subView = NowPlayingSubView.CONTROLS,
+            activeDetailTargetPanel = NowPlayingDetailSwitchMath.Panel.QUEUE,
+            lyricsControlsShown = true,
+            compactHeaderArtRect = Rect(12f, 24f, 80f, 92f),
+        )
+        assertEquals(120f, chrome1.preferredHighRefreshRateHz, 1e-6f)
+        assertEquals(chrome1, chrome1.copy())
+        assertNotEquals(chrome1, chrome1.copy(subView = NowPlayingSubView.LYRICS))
+
+        val noopSubView: (NowPlayingSubView) -> Unit = {}
+        val noopRect: (Rect) -> Unit = {}
+        val noopFloat: (Float) -> Unit = {}
+        val noopUnit: () -> Unit = {}
+        val noopMore: (Rect, String) -> Unit = { _, _ -> }
+        val noopGoToMenu: (Rect?, Boolean, String) -> Unit = { _, _, _ -> }
+        val noopBool: (Boolean) -> Unit = {}
+        val noopInt: (Int) -> Unit = {}
+        val noopNullableInt: (Int?) -> Unit = {}
+
+        val actions1 = NowPlayingPortraitStageActions(
+            onSubViewChange = noopSubView,
+            onCompactHeaderArtRectChanged = noopRect,
+            onControlsGoToAnchorRectChanged = noopRect,
+            onCompactGoToAnchorRectChanged = noopRect,
+            onQualityBadgeAnchorRectChanged = noopRect,
+            onExtrasAnchorRectChanged = noopRect,
+            onVolumeChange = noopFloat,
+            onOpenQualityDialog = noopUnit,
+            onOpenExtrasSheet = noopUnit,
+            onOpenArtworkViewer = noopUnit,
+            onOpenMoreMenu = noopMore,
+            onOpenGoToMenu = noopGoToMenu,
+            onOpenGoToSheet = noopBool,
+            onLyricsControlsInteraction = noopUnit,
+            onActiveLyricsLineIndexChanged = noopInt,
+            onOpenShareSheet = noopNullableInt,
+        )
+        val actions2 = actions1.copy()
+        assertEquals(actions1, actions2)
+        assertEquals(actions1.hashCode(), actions2.hashCode())
+        assertNotEquals(actions1, actions1.copy(onHeroArtworkBoundsChanged = noopRect))
+    }
+
+    @Test
+    fun `NowPlayingPortraitStage stays within 15 parameters and keeps all high-frequency providers top-level`() {
+        val repoRoot = KotlinHygieneScanner.resolveRepoRoot()
+        val stageFile = File(
+            repoRoot,
+            "app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingPortraitStage.kt",
+        )
+        val modelsFile = File(
+            repoRoot,
+            "app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingPortraitStageModels.kt",
+        )
+        val stageSource = stageFile.readText()
+        val strippedStage = KotlinHygieneScanner.stripCommentsAndStrings(stageSource)
+        val composables = KotlinHygieneScanner.parseComposableFunctions(
+            relativePath = "app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingPortraitStage.kt",
+            stripped = strippedStage,
+        )
+        val stageInfo = composables.single { it.functionName == "NowPlayingPortraitStage" }
+        assertTrue(
+            "NowPlayingPortraitStage must have <= 15 source parameters, found ${stageInfo.paramCount}",
+            stageInfo.paramCount <= 15,
+        )
+        assertEquals(15, stageInfo.paramCount)
+
+        // Verify all 8 high-frequency / provider / state-machine parameters stay explicit top-level params.
+        val signatureStart = strippedStage.indexOf("fun NowPlayingPortraitStage(")
+        val signatureEnd = strippedStage.indexOf(") {", startIndex = signatureStart)
+        assertTrue("Expected NowPlayingPortraitStage parameter list", signatureStart >= 0 && signatureEnd > signatureStart)
+        val signatureBlock = strippedStage.substring(signatureStart, signatureEnd)
+
+        val requiredTopLevelParams = listOf(
+            "positionProvider",
+            "positionSource",
+            "expandProgress",
+            "detailProgress",
+            "detailPanelProgressProvider",
+            "controlsFadeShiftProvider",
+            "lyricsControlsState",
+            "rootCoordinatesProvider",
+        )
+        for (param in requiredTopLevelParams) {
+            assertTrue(
+                "High-frequency parameter `$param` must stay an explicit top-level parameter of NowPlayingPortraitStage",
+                Regex("\\b$param\\s*:").containsMatchIn(signatureBlock),
+            )
+        }
+
+        // Verify none of the 8 high-frequency providers are bundled inside any of the 3 holder classes.
+        val holderFields = listOf(
+            NowPlayingStageMediaState::class.java,
+            NowPlayingPortraitChromeState::class.java,
+            NowPlayingPortraitStageActions::class.java,
+        ).flatMap { clazz -> clazz.declaredFields.map { it.name } }.toSet()
+
+        for (param in requiredTopLevelParams) {
+            assertFalse(
+                "High-frequency parameter `$param` must NOT be bundled into any portrait stage holder class",
+                param in holderFields,
+            )
+        }
+
+        // Verify Compose stability annotations on all 3 holders in source.
+        val modelsSource = modelsFile.readText()
+        assertTrue(
+            "NowPlayingStageMediaState must be annotated @Immutable",
+            Regex("@Immutable\\s+internal\\s+data\\s+class\\s+NowPlayingStageMediaState\\b").containsMatchIn(modelsSource),
+        )
+        assertTrue(
+            "NowPlayingPortraitChromeState must be annotated @Immutable",
+            Regex("@Immutable\\s+internal\\s+data\\s+class\\s+NowPlayingPortraitChromeState\\b").containsMatchIn(modelsSource),
+        )
+        assertTrue(
+            "NowPlayingPortraitStageActions must be annotated @Stable",
+            Regex("@Stable\\s+internal\\s+data\\s+class\\s+NowPlayingPortraitStageActions\\b").containsMatchIn(modelsSource),
+        )
+    }
+}
