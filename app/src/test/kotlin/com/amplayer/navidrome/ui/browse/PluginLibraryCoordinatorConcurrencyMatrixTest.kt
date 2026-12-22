@@ -29,6 +29,7 @@ import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1036,6 +1037,291 @@ class PluginLibraryCoordinatorConcurrencyMatrixTest {
                 h.coordinator.loadMorePluginPlaylists()
                 advanceUntilIdle()
                 assertEquals(2, playlistCalls.get())
+            } finally {
+                h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
+            }
+        }
+
+    @Test
+    fun `same server account switch rejects delayed recent songs from account 1 and preserves account 2 loading and data`() =
+        runTest(StandardTestDispatcher()) {
+            val acc1RecentStarted = CompletableDeferred<Unit>()
+            val acc1RecentGate = CompletableDeferred<Result<ImmutableList<Song>>>()
+            val acc2RecentStarted = CompletableDeferred<Unit>()
+            val acc2RecentGate = CompletableDeferred<Result<ImmutableList<Song>>>()
+            val recentOnlyCaps = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsUserAuth = true,
+                supportsUserRecentSongs = true,
+            )
+
+            val pmHolder = FakePluginManagerHolder(
+                initialPlugins = listOf(installedPlugin(serverAId, loggedIn = true, accountId = "acc-1")),
+                initialAuthRevision = 1L,
+            )
+            val source = object : FakePluginMusicSource(serverAId, recentOnlyCaps) {
+                override suspend fun getUserRecentSongs(limit: Int): Result<ImmutableList<Song>> =
+                    if (pmHolder.accountScopeFor(serverAId) == "acc-1") {
+                        acc1RecentStarted.complete(Unit)
+                        withContext(NonCancellable) { acc1RecentGate.await() }
+                    } else {
+                        acc2RecentStarted.complete(Unit)
+                        acc2RecentGate.await()
+                    }
+            }
+            val h = createPluginCoordinatorHarness(
+                sources = listOf(source),
+                initialServer = serverA,
+                pluginManagerHolder = pmHolder,
+                startObservers = true,
+            )
+            try {
+                runCurrent()
+                acc1RecentStarted.await()
+                assertTrue(h.coordinator.pluginLibraryState.value.isLoadingRecent)
+
+                pmHolder.updateAccount(serverAId, loggedIn = false, accountId = null, bumpRevision = true)
+                runCurrent()
+                assertFalse(h.coordinator.pluginLibraryState.value.isLoggedIn)
+                assertEquals(2L, h.coordinator.pluginLibraryState.value.authRevision)
+
+                pmHolder.updateAccount(serverAId, loggedIn = true, accountId = "acc-2", bumpRevision = true)
+                runCurrent()
+                acc2RecentStarted.await()
+                assertTrue(h.coordinator.pluginLibraryState.value.isLoggedIn)
+                assertEquals(3L, h.coordinator.pluginLibraryState.value.authRevision)
+                assertTrue(h.coordinator.pluginLibraryState.value.isLoadingRecent)
+
+                acc1RecentGate.complete(Result.success(persistentListOf(song("acc1-secret-recent", serverAId))))
+                runCurrent()
+                with(h.coordinator.pluginLibraryState.value) {
+                    assertTrue("Delayed account 1 recent response must not clear account 2 loading", isLoadingRecent)
+                    assertTrue("Delayed account 1 recent songs must not leak into account 2", recentSongs.isEmpty())
+                    assertFalse(hasLoadedRecent)
+                }
+
+                acc2RecentGate.complete(Result.success(persistentListOf(song("acc2-recent", serverAId))))
+                advanceUntilIdle()
+                with(h.coordinator.pluginLibraryState.value) {
+                    assertFalse(isLoadingRecent)
+                    assertTrue(hasLoadedRecent)
+                    assertEquals(listOf("acc2-recent"), recentSongs.map { it.id })
+                }
+            } finally {
+                h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
+            }
+        }
+
+    @Test
+    fun `recent songs delayed response after logout cannot write to logged-out state and resets loading cleanly`() =
+        runTest(StandardTestDispatcher()) {
+            val recentOnlyCaps = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsUserAuth = true,
+                supportsUserRecentSongs = true,
+            )
+            val obsStarted = CompletableDeferred<Unit>()
+            val obsGate = CompletableDeferred<Result<ImmutableList<Song>>>()
+            val pmHolder = FakePluginManagerHolder(
+                initialPlugins = listOf(installedPlugin(serverAId, loggedIn = true, accountId = "acc-1")),
+                initialAuthRevision = 1L,
+            )
+            val obsSource = object : FakePluginMusicSource(serverAId, recentOnlyCaps) {
+                override suspend fun getUserRecentSongs(limit: Int): Result<ImmutableList<Song>> {
+                    obsStarted.complete(Unit)
+                    return withContext(NonCancellable) { obsGate.await() }
+                }
+            }
+            val obsHarness = createPluginCoordinatorHarness(
+                sources = listOf(obsSource),
+                initialServer = serverA,
+                pluginManagerHolder = pmHolder,
+                startObservers = true,
+            )
+            try {
+                runCurrent()
+                obsStarted.await()
+                assertTrue(obsHarness.coordinator.pluginLibraryState.value.isLoadingRecent)
+
+                pmHolder.updateAccount(serverAId, loggedIn = false, accountId = null, bumpRevision = true)
+                runCurrent()
+                assertFalse(obsHarness.coordinator.pluginLibraryState.value.isLoggedIn)
+
+                obsGate.complete(Result.success(persistentListOf(song("acc1-after-logout", serverAId))))
+                advanceUntilIdle()
+                with(obsHarness.coordinator.pluginLibraryState.value) {
+                    assertFalse(isLoggedIn)
+                    assertFalse(isLoadingRecent)
+                    assertFalse(hasLoadedRecent)
+                    assertTrue(recentSongs.isEmpty())
+                }
+            } finally {
+                obsHarness.coordinatorScope.coroutineContext[Job]?.cancelChildren()
+            }
+
+            val directStarted = CompletableDeferred<Unit>()
+            val directGate = CompletableDeferred<Result<ImmutableList<Song>>>()
+            val directSource = object : FakePluginMusicSource(serverAId, recentOnlyCaps) {
+                override suspend fun getUserRecentSongs(limit: Int): Result<ImmutableList<Song>> {
+                    directStarted.complete(Unit)
+                    return directGate.await()
+                }
+            }
+            val directHarness = createPluginCoordinatorHarness(listOf(directSource))
+            try {
+                directHarness.coordinator.launchPluginHomeAccountData(serverAId, directHarness.initialEpoch, force = false)
+                runCurrent()
+                directStarted.await()
+                assertTrue(directHarness.coordinator.pluginLibraryState.value.isLoadingRecent)
+
+                directHarness.coordinator.updateState { it.copy(isLoggedIn = false) }
+                directGate.complete(Result.success(persistentListOf(song("logged-out-leak", serverAId))))
+                advanceUntilIdle()
+                with(directHarness.coordinator.pluginLibraryState.value) {
+                    assertFalse(isLoggedIn)
+                    assertFalse("Logout mid-flight must still clear stale isLoadingRecent", isLoadingRecent)
+                    assertFalse(hasLoadedRecent)
+                    assertTrue(recentSongs.isEmpty())
+                }
+            } finally {
+                directHarness.coordinatorScope.coroutineContext[Job]?.cancelChildren()
+            }
+        }
+
+    @Test
+    fun `same server authRevision advance without token bump blocks stale recent write and preserves new account loading`() =
+        runTest(StandardTestDispatcher()) {
+            val recentOnlyCaps = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsUserAuth = true,
+                supportsUserRecentSongs = true,
+            )
+            val reqStarted = CompletableDeferred<Unit>()
+            val reqGate = CompletableDeferred<Result<ImmutableList<Song>>>()
+            val source = object : FakePluginMusicSource(serverAId, recentOnlyCaps) {
+                override suspend fun getUserRecentSongs(limit: Int): Result<ImmutableList<Song>> {
+                    reqStarted.complete(Unit)
+                    return reqGate.await()
+                }
+            }
+            val h = createPluginCoordinatorHarness(listOf(source))
+            try {
+                h.coordinator.launchPluginHomeAccountData(serverAId, h.initialEpoch, force = false)
+                runCurrent()
+                reqStarted.await()
+                assertTrue(h.coordinator.pluginLibraryState.value.isLoadingRecent)
+
+                h.coordinator.updateState {
+                    it.copy(authRevision = it.authRevision + 1L, isLoggedIn = true, isLoadingRecent = true)
+                }
+                reqGate.complete(Result.success(persistentListOf(song("stale-rev1-recent", serverAId))))
+                advanceUntilIdle()
+                with(h.coordinator.pluginLibraryState.value) {
+                    assertTrue("Stale authRevision finally must not clear newer account loading", isLoadingRecent)
+                    assertFalse(hasLoadedRecent)
+                    assertTrue(recentSongs.isEmpty())
+                }
+            } finally {
+                h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
+            }
+        }
+
+    @Test
+    fun `overlapping recent requests crossing completion preserve newer loading and clean up pre-recent cancellation`() =
+        runTest(StandardTestDispatcher()) {
+            val dailyCalls = AtomicInteger(0)
+            val recentCalls = AtomicInteger(0)
+            val req1RecentStarted = CompletableDeferred<Unit>()
+            val req1RecentGate = CompletableDeferred<Result<ImmutableList<Song>>>()
+            val req2DailyStarted = CompletableDeferred<Unit>()
+            val req2DailyGate = CompletableDeferred<Result<PluginDailyRecommendSongs>>()
+            val req2RecentStarted = CompletableDeferred<Unit>()
+            val req2RecentGate = CompletableDeferred<Result<ImmutableList<Song>>>()
+            val req3RecentStarted = CompletableDeferred<Unit>()
+            val req3RecentGate = CompletableDeferred<Result<ImmutableList<Song>>>()
+            val req4DailyStarted = CompletableDeferred<Unit>()
+            val req4DailyGate = CompletableDeferred<Result<PluginDailyRecommendSongs>>()
+
+            val dailyAndRecentCaps = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsUserAuth = true,
+                supportsDailyRecommendSongs = true,
+                supportsUserRecentSongs = true,
+            )
+            val source = object : FakePluginMusicSource(serverAId, dailyAndRecentCaps) {
+                override suspend fun getDailyRecommendSongs(): Result<PluginDailyRecommendSongs> =
+                    when (dailyCalls.incrementAndGet()) {
+                        1, 3 -> Result.success(PluginDailyRecommendSongs(songs = persistentListOf(song("daily-ok"))))
+                        2 -> {
+                            req2DailyStarted.complete(Unit)
+                            req2DailyGate.await()
+                        }
+                        else -> {
+                            req4DailyStarted.complete(Unit)
+                            req4DailyGate.await()
+                        }
+                    }
+
+                override suspend fun getUserRecentSongs(limit: Int): Result<ImmutableList<Song>> =
+                    when (recentCalls.incrementAndGet()) {
+                        1 -> {
+                            req1RecentStarted.complete(Unit)
+                            withContext(NonCancellable) { req1RecentGate.await() }
+                        }
+                        2 -> {
+                            req2RecentStarted.complete(Unit)
+                            req2RecentGate.await()
+                        }
+                        else -> {
+                            req3RecentStarted.complete(Unit)
+                            withContext(NonCancellable) { req3RecentGate.await() }
+                        }
+                    }
+            }
+            val h = createPluginCoordinatorHarness(listOf(source))
+            try {
+                h.coordinator.launchPluginHomeAccountData(serverAId, h.initialEpoch, force = false)
+                runCurrent()
+                req1RecentStarted.await()
+                assertTrue(h.coordinator.pluginLibraryState.value.isLoadingRecent)
+
+                h.coordinator.launchPluginHomeAccountData(serverAId, h.initialEpoch, force = true)
+                runCurrent()
+                req2DailyStarted.await()
+
+                req1RecentGate.complete(Result.failure(IOException("stale-recent-1-failed")))
+                runCurrent()
+                assertTrue(
+                    "Superseded req1 failure must not clear req2 loading while req2 is still in daily stage",
+                    h.coordinator.pluginLibraryState.value.isLoadingRecent,
+                )
+
+                req2DailyGate.complete(Result.success(PluginDailyRecommendSongs(songs = persistentListOf(song("daily-2")))))
+                runCurrent()
+                req2RecentStarted.await()
+                assertTrue(h.coordinator.pluginLibraryState.value.isLoadingRecent)
+
+                req2RecentGate.complete(Result.success(persistentListOf(song("recent-2", serverAId))))
+                advanceUntilIdle()
+                with(h.coordinator.pluginLibraryState.value) {
+                    assertFalse(isLoadingRecent)
+                    assertTrue(hasLoadedRecent)
+                    assertEquals(listOf("recent-2"), recentSongs.map { it.id })
+                }
+
+                h.coordinator.launchPluginHomeAccountData(serverAId, h.initialEpoch, force = true)
+                runCurrent()
+                req3RecentStarted.await()
+                assertTrue(h.coordinator.pluginLibraryState.value.isLoadingRecent)
+
+                h.coordinator.launchPluginHomeAccountData(serverAId, h.initialEpoch, force = true)
+                runCurrent()
+                req4DailyStarted.await()
+                assertTrue(h.coordinator.pluginLibraryState.value.isLoadingRecent)
+
+                h.coordinatorScope.coroutineContext[Job]!!.cancelChildren()
+                req3RecentGate.complete(Result.success(persistentListOf(song("stale-recent-3", serverAId))))
+                advanceUntilIdle()
+                with(h.coordinator.pluginLibraryState.value) {
+                    assertFalse("invokeOnCompletion must clear isLoadingRecent when superseded job cancels before recent stage", isLoadingRecent)
+                    assertEquals(listOf("recent-2"), recentSongs.map { it.id })
+                }
             } finally {
                 h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
             }

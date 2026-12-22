@@ -219,14 +219,13 @@ internal class PluginLibraryCoordinator(
         }
     }
 
-    private fun clearRecentLoadingIfCurrent(serverId: ServerId, token: Long) {
+    private fun clearRecentLoadingIfCurrent(serverId: ServerId, token: Long, expectedAuthRevision: Long? = null) {
         if (recentSongsRequestToken.get() != token) return
         _pluginLibraryState.update { state ->
-            if (state.serverId == serverId && state.isLoadingRecent) {
-                state.copy(isLoadingRecent = false)
-            } else {
-                state
-            }
+            if (state.serverId == serverId &&
+                (expectedAuthRevision == null || state.authRevision == expectedAuthRevision) &&
+                state.isLoadingRecent
+            ) state.copy(isLoadingRecent = false) else state
         }
     }
 
@@ -688,6 +687,7 @@ internal class PluginLibraryCoordinator(
             return
         }
         val dailyToken = if (needDaily) dailySongsRequestToken.incrementAndGet() else null
+        val recentToken = if (needRecent) recentSongsRequestToken.incrementAndGet() else null
         if (force) {
             pluginHomeAccountJob?.cancel()
             if (needDaily) {
@@ -728,46 +728,38 @@ internal class PluginLibraryCoordinator(
                 }
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-            if (needRecent) {
-                val recentToken = recentSongsRequestToken.incrementAndGet()
+            if (recentToken != null) {
+                fun isRecentAuthCurrent(state: PluginLibraryState = _pluginLibraryState.value): Boolean =
+                    state.serverId == serverId && state.authRevision == expectedAuthRevision && state.isLoggedIn &&
+                        (pluginManager?.authRevision?.value?.let { it == expectedAuthRevision } ?: true)
                 try {
-                    _pluginLibraryState.update {
-                        if (it.serverId == serverId) it.copy(isLoadingRecent = true) else it
+                    if (recentSongsRequestToken.get() != recentToken || !isRecentAuthCurrent()) return@launch
+                    var started = false
+                    _pluginLibraryState.update { state ->
+                        started = isRecentAuthCurrent(state) && recentSongsRequestToken.get() == recentToken
+                        if (started) state.copy(isLoadingRecent = true) else state
                     }
-                    val res = runSuspendCatching {
-                        registry.getUserRecentSongs(serverId, limit = 30).getOrThrow()
-                    }
-                    if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-                    if (recentSongsRequestToken.get() != recentToken) return@launch
+                    if (!started) return@launch
+                    val res = runSuspendCatching { registry.getUserRecentSongs(serverId, limit = 30).getOrThrow() }
+                    if (!sessionCoordinator.isSessionCurrent(epoch, serverId) ||
+                        recentSongsRequestToken.get() != recentToken || !isRecentAuthCurrent()
+                    ) return@launch
                     res.onSuccess { songs ->
                         _pluginLibraryState.update { state ->
-                            if (state.serverId == serverId && recentSongsRequestToken.get() == recentToken) {
-                                state.copy(
-                                    recentSongs = songs,
-                                    hasLoadedRecent = true,
-                                    isLoadingRecent = false,
-                                )
-                            } else {
-                                state
-                            }
-                        }
-                    }.onFailure {
-                        _pluginLibraryState.update { state ->
-                            if (state.serverId == serverId && recentSongsRequestToken.get() == recentToken) {
-                                state.copy(isLoadingRecent = false)
-                            } else {
-                                state
-                            }
+                            if (isRecentAuthCurrent(state) && recentSongsRequestToken.get() == recentToken) {
+                                state.copy(recentSongs = songs, hasLoadedRecent = true, isLoadingRecent = false)
+                            } else state
                         }
                     }
                 } finally {
-                    clearRecentLoadingIfCurrent(serverId, recentToken)
+                    clearRecentLoadingIfCurrent(serverId, recentToken, expectedAuthRevision)
                 }
             }
         }
-        if (dailyToken != null) {
+        if (dailyToken != null || recentToken != null) {
             job.invokeOnCompletion {
-                clearDailySongsLoadingIfCurrent(serverId, dailyToken)
+                if (dailyToken != null) clearDailySongsLoadingIfCurrent(serverId, dailyToken)
+                if (recentToken != null) clearRecentLoadingIfCurrent(serverId, recentToken, expectedAuthRevision)
             }
         }
         pluginHomeAccountJob = job
