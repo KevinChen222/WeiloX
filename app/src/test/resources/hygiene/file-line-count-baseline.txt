@@ -40,7 +40,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/browse/CatalogMutationCoordinator.
 app/src/main/kotlin/com/amplayer/navidrome/ui/browse/CatalogSyncAndLocalCoordinator.kt=674
 app/src/main/kotlin/com/amplayer/navidrome/ui/browse/DetailRouteCoordinator.kt=1298
 app/src/main/kotlin/com/amplayer/navidrome/ui/browse/PluginLibraryCoordinator.kt=1038
-app/src/main/kotlin/com/amplayer/navidrome/ui/browse/QuickPlayQueueCoordinator.kt=1067
+app/src/main/kotlin/com/amplayer/navidrome/ui/browse/QuickPlayQueueCoordinator.kt=965
 app/src/main/kotlin/com/amplayer/navidrome/ui/browse/SearchBrowseCoordinator.kt=579
 app/src/main/kotlin/com/amplayer/navidrome/ui/common/CustomArtworkComponents.kt=525
 app/src/main/kotlin/com/amplayer/navidrome/ui/common/NativeArtworkViewerOverlay.kt=545

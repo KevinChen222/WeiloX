@@ -10,16 +10,13 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Podcast
-import com.amplayer.navidrome.core.model.PodcastEpisodeSortOrder
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
-import com.amplayer.navidrome.core.model.podcastEpisodeMeta
 import com.amplayer.navidrome.core.playback.PlaybackController
-import com.amplayer.navidrome.core.source.PluginPodcastDetail
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
@@ -34,9 +31,7 @@ import com.amplayer.navidrome.ui.ListenNowSectionsState
 import com.amplayer.navidrome.ui.PlaylistQuickPlayMode
 import com.amplayer.navidrome.ui.PluginMutationNotice
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
-import com.amplayer.navidrome.ui.common.resolveEpisodeResumePositionMs
 import com.amplayer.navidrome.ui.plugin.PLUGIN_PLAYBACK_MAX_TRACKS
-import com.amplayer.navidrome.ui.plugin.PluginTrackListPaginationState
 import com.amplayer.navidrome.ui.resolveAlbumQuickPlay
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -107,6 +102,18 @@ internal class QuickPlayQueueCoordinator(
         listenNowSections = listenNowSections,
         pluginCoordinator = pluginCoordinator,
         snapshotStorage = snapshotStorage,
+    )
+    private val podcastPlaybackCoordinator = PodcastPlaybackCoordinator(
+        activeServer = activeServer,
+        playbackController = playbackController,
+        sessionCoordinator = sessionCoordinator,
+        playIntentCoordinator = playIntentCoordinator,
+        detailCoordinator = detailCoordinator,
+        pluginCoordinator = pluginCoordinator,
+        sourceRegistry = sourceRegistry,
+        recordRecentlyPlayedPodcast = recentlyPlayedRecorder::recordPodcast,
+        emitMutationNotice = emitMutationNotice,
+        getString = getString,
     )
 
     private val _albumPlaybackNotices = Channel<AlbumPlaybackNotice>(Channel.BUFFERED)
@@ -708,131 +715,22 @@ internal class QuickPlayQueueCoordinator(
         podcast: Podcast,
         episodes: List<Song>,
         startIndex: Int = 0,
-    ) {
-        if (episodes.isEmpty()) return
-        val clampedIndex = startIndex.coerceIn(0, episodes.lastIndex)
-        val targetEpisode = episodes[clampedIndex]
-        val resumeMs = resolveEpisodeResumePositionMs(
-            episode = targetEpisode,
-            resumeMap = pluginCoordinator.pluginLibraryState.value.episodeResumeMap,
-        )
-        val resolvedServer = podcast.serverId ?: targetEpisode.serverId
-        val normalizedPodcast = if (podcast.serverId == null) podcast.copy(serverId = resolvedServer) else podcast
-        playIntentCoordinator.commitDirectReplace {
-            recentlyPlayedRecorder.recordPodcast(normalizedPodcast)
-            playbackController.playPodcastEpisodes(
-                podcast = normalizedPodcast,
-                episodes = episodes,
-                startIndex = clampedIndex,
-                initialPositionMs = resumeMs,
-            )
-        }
-    }
+    ) = podcastPlaybackCoordinator.playPodcastEpisodes(
+        podcast = podcast,
+        episodes = episodes,
+        startIndex = startIndex,
+    )
 
     fun playPodcastEpisode(
         episode: Song,
         fallbackPodcast: Podcast? = null,
-    ) {
-        val resumeMs = resolveEpisodeResumePositionMs(
-            episode = episode,
-            resumeMap = pluginCoordinator.pluginLibraryState.value.episodeResumeMap,
-        )
-        val meta = episode.podcastEpisodeMeta
-        val derivedPodcast = fallbackPodcast ?: meta?.podcastId?.takeIf { it.isNotBlank() }?.let { pid ->
-            Podcast(
-                id = pid,
-                title = meta.podcastTitle.ifBlank { episode.albumTitle ?: episode.title },
-                host = episode.displayArtist,
-                coverArt = episode.coverArtId,
-                serverId = episode.serverId,
-            )
-        }
-        playIntentCoordinator.commitDirectReplace {
-            if (derivedPodcast != null) {
-                recentlyPlayedRecorder.recordPodcast(derivedPodcast)
-                playbackController.playPodcastEpisodes(
-                    podcast = derivedPodcast,
-                    episodes = listOf(episode),
-                    startIndex = 0,
-                    initialPositionMs = resumeMs,
-                )
-            } else {
-                playbackController.playSongsAtPosition(
-                    songs = listOf(episode),
-                    startIndex = 0,
-                    sourceContext = QueueSourceContext(
-                        title = episode.albumTitle?.takeIf { it.isNotBlank() } ?: episode.title,
-                        type = QueueSourceType.PODCAST,
-                        sourceId = episode.id,
-                    ),
-                    shuffle = false,
-                    initialPositionMs = resumeMs,
-                )
-            }
-        }
-    }
+    ) = podcastPlaybackCoordinator.playPodcastEpisode(
+        episode = episode,
+        fallbackPodcast = fallbackPodcast,
+    )
 
-    fun playPodcastLatestByFetch(podcast: Podcast) {
-        val serverId = podcast.serverId ?: activeServer.value?.id ?: return
-        val normalized = if (podcast.serverId == null) podcast.copy(serverId = serverId) else podcast
-        val key = DetailRouteKey(serverId = serverId, entityId = normalized.id)
-        val cached = detailCoordinator.podcastDetailCache.snapshot(key, PluginPodcastDetail::podcast).detail
-        val cachedSortOrder = detailCoordinator.podcastSortOrderSnapshot(key)
-        val cachedPagination = detailCoordinator.podcastPaginationSnapshot(key)
-        if (cached != null && cached.episodes.isNotEmpty()) {
-            if (cachedSortOrder == PodcastEpisodeSortOrder.NEWEST_FIRST) {
-                playPodcastEpisodes(cached.podcast, cached.episodes, startIndex = 0)
-                return
-            }
-            if (cachedPagination != null && !cachedPagination.hasMoreSongs) {
-                playPodcastEpisodes(
-                    cached.podcast,
-                    cached.episodes,
-                    startIndex = cached.episodes.lastIndex,
-                )
-                return
-            }
-        }
-        val registry = sourceRegistry ?: return
-        val epoch = sessionCoordinator.currentEpoch()
-        playIntentCoordinator.launchReplaceFetch(
-            isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, serverId) },
-            fetch = {
-                registry.getPodcastDetail(
-                    serverId = serverId,
-                    podcast = normalized,
-                    page = 1,
-                    sortOrder = PodcastEpisodeSortOrder.NEWEST_FIRST,
-                ).getOrNull()
-            },
-            onCommit = { detail ->
-                if (detail != null && detail.episodes.isNotEmpty()) {
-                    if (detailCoordinator.podcastSortOrderSnapshot(key) == PodcastEpisodeSortOrder.NEWEST_FIRST) {
-                        detailCoordinator.podcastDetailCache.putDetail(key, detail, PluginPodcastDetail::podcast)
-                        detailCoordinator.updatePodcastPaginationState(key) {
-                            PluginTrackListPaginationState.fromInitialPodcastDetail(detail)
-                        }
-                    }
-                    recentlyPlayedRecorder.recordPodcast(detail.podcast)
-                    val first = detail.episodes.first()
-                    val resumeMs = resolveEpisodeResumePositionMs(
-                        first,
-                        pluginCoordinator.pluginLibraryState.value.episodeResumeMap,
-                    )
-                    playbackController.playPodcastEpisodes(
-                        podcast = detail.podcast,
-                        episodes = detail.episodes,
-                        startIndex = 0,
-                        initialPositionMs = resumeMs,
-                    )
-                } else {
-                    emitMutationNotice(
-                        PluginMutationNotice(getString(R.string.bm_podcast_load_failed, emptyArray()), isError = true),
-                    )
-                }
-            },
-        )
-    }
+    fun playPodcastLatestByFetch(podcast: Podcast) =
+        podcastPlaybackCoordinator.playPodcastLatestByFetch(podcast = podcast)
 
     fun playSingleSongOnly(song: Song) {
         playIntentCoordinator.commitDirectReplace {
