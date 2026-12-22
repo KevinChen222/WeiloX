@@ -301,7 +301,7 @@ class DangerousConfirmationFlowUiTest {
                     activeServerId = remote.id,
                     formState = formState,
                     onBack = { backCount += 1 },
-                    onSubmitDraft = { _, _ -> },
+                    onSubmitDraft = { _, _, _, _ -> },
                     onConfirmTofuCert = {},
                     onDismissTofuCert = {},
                     onSelectServer = {},
