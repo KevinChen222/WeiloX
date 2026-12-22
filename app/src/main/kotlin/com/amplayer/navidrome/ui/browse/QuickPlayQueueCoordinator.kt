@@ -24,7 +24,6 @@ import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.AlbumPlaybackNotice
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
@@ -94,6 +93,12 @@ internal class QuickPlayQueueCoordinator(
         pluginCoordinator = pluginCoordinator,
         sourceRegistry = sourceRegistry,
     )
+    private val pluginAlbumPlaybackExpander = PluginAlbumPlaybackExpander(
+        sessionCoordinator = sessionCoordinator,
+        detailCoordinator = detailCoordinator,
+        pluginCoordinator = pluginCoordinator,
+        sourceRegistry = sourceRegistry,
+    )
     private val recentPlayedItemsByServer = HashMap<ServerId, ImmutableList<HomeShelfItem>>()
 
     private val _albumPlaybackNotices = Channel<AlbumPlaybackNotice>(Channel.BUFFERED)
@@ -135,15 +140,22 @@ internal class QuickPlayQueueCoordinator(
             return
         }
         val epoch = sessionCoordinator.currentEpoch()
-        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, album.serverId) }
+        val expectedAuthRevision = pluginCoordinator.pluginLibraryState.value
+            .takeIf { it.serverId == album.serverId }
+            ?.authRevision
+        val isSessionCurrent = {
+            sessionCoordinator.isSessionCurrent(epoch, album.serverId) &&
+                isPluginAuthCurrent(album.serverId, expectedAuthRevision)
+        }
         playIntentCoordinator.launchReplaceFetch(
             isSessionCurrent = isSessionCurrent,
             fetch = {
-                expandPluginAlbumForPlayback(
+                pluginAlbumPlaybackExpander.expandForPlayback(
                     album = album,
                     initialSongs = songs,
                     epoch = epoch,
                     isSessionCurrent = isSessionCurrent,
+                    expectedAuthRevision = expectedAuthRevision,
                 )
             },
             onCommit = { expanded ->
@@ -163,14 +175,25 @@ internal class QuickPlayQueueCoordinator(
         mode: AlbumQuickPlayMode = AlbumQuickPlayMode.PLAY_NOW,
     ) {
         val epoch = sessionCoordinator.currentEpoch()
-        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, album.serverId) }
+        val expectedAuthRevision = if (album.serverId.isPluginId) {
+            pluginCoordinator.pluginLibraryState.value
+                .takeIf { it.serverId == album.serverId }
+                ?.authRevision
+        } else {
+            null
+        }
+        val isSessionCurrent = {
+            sessionCoordinator.isSessionCurrent(epoch, album.serverId) &&
+                isPluginAuthCurrent(album.serverId, expectedAuthRevision)
+        }
         val fetchResolution: suspend () -> AlbumQuickPlayResolution = {
             if (album.serverId.isPluginId) {
-                val refreshed = expandPluginAlbumForPlayback(
+                val refreshed = pluginAlbumPlaybackExpander.expandForPlayback(
                     album = album,
                     initialSongs = null,
                     epoch = epoch,
                     isSessionCurrent = isSessionCurrent,
+                    expectedAuthRevision = expectedAuthRevision,
                 )
                 resolveAlbumQuickPlay(
                     summaryAlbum = album,
@@ -426,103 +449,6 @@ internal class QuickPlayQueueCoordinator(
         if (expectedAuthRevision == null) return true
         val state = pluginCoordinator.pluginLibraryState.value
         return state.serverId != serverId || state.authRevision == expectedAuthRevision
-    }
-
-    private suspend fun expandPluginAlbumForPlayback(
-        album: Album,
-        initialSongs: List<Song>?,
-        epoch: Long,
-        isSessionCurrent: () -> Boolean,
-    ): AlbumWithSongs? {
-        val registry = sourceRegistry
-            ?: return initialSongs?.let { AlbumWithSongs(album = album, songs = it.toImmutableList()) }
-        val key = DetailRouteKey(serverId = album.serverId, entityId = album.id)
-        detailCoordinator.cancelAlbumSongsLoadMore(key)
-
-        val cachedDetail = detailCoordinator.albumDetailCache.snapshot(key, AlbumWithSongs::album).detail
-        val cachedPagination = detailCoordinator.albumPaginationSnapshot(key)
-
-        var resolvedAlbum: Album
-        val startSongs: ImmutableList<Song>
-        val startPagination: PluginTrackListPaginationState
-        if (initialSongs != null) {
-            resolvedAlbum = cachedDetail?.album ?: album
-            startSongs = if (cachedDetail != null && cachedDetail.songs.size >= initialSongs.size) {
-                cachedDetail.songs
-            } else {
-                initialSongs.toImmutableList()
-            }
-            startPagination = cachedPagination ?: PluginTrackListPaginationState(songsPage = 1, songsIsEnd = true)
-        } else if (cachedDetail != null && cachedDetail.songs.isNotEmpty() && cachedPagination != null) {
-            resolvedAlbum = cachedDetail.album
-            startSongs = cachedDetail.songs
-            startPagination = cachedPagination
-        } else {
-            val firstPage = runSuspendCatching {
-                registry.getAlbumDetail(album.serverId, album, page = 1).getOrThrow()
-            }.getOrNull() ?: return null
-            if (!isSessionCurrent()) return null
-            resolvedAlbum = firstPage.album
-            startSongs = firstPage.songs
-            startPagination = PluginTrackListPaginationState.fromInitialAlbumDetail(firstPage)
-            detailCoordinator.albumDetailCache.putDetail(
-                key = key,
-                detail = firstPage.toAlbumWithSongs(),
-                extractSummary = AlbumWithSongs::album,
-            )
-            detailCoordinator.updateAlbumPaginationState(key) { startPagination }
-        }
-
-        if (!startPagination.hasMoreSongs || startSongs.size >= PLUGIN_PLAYBACK_MAX_TRACKS) {
-            return AlbumWithSongs(album = resolvedAlbum, songs = startSongs)
-        }
-
-        detailCoordinator.updateAlbumPaginationState(key) {
-            it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
-        }
-        try {
-            val expanded = collectBoundedPluginSongs(
-                initialSongs = startSongs,
-                initialPagination = startPagination,
-                maxPages = PLUGIN_PLAYBACK_MAX_PAGES,
-                maxTracks = PLUGIN_PLAYBACK_MAX_TRACKS,
-                isStillCurrent = isSessionCurrent,
-                fetchPage = { page ->
-                    registry.getAlbumSongs(
-                        serverId = album.serverId,
-                        album = resolvedAlbum,
-                        page = page,
-                    )
-                },
-                onPageMerged = { merged, nextPagination ->
-                    if (!isSessionCurrent()) return@collectBoundedPluginSongs
-                    val updatedCount = if (nextPagination.songsIsEnd) {
-                        merged.size
-                    } else {
-                        maxOf(resolvedAlbum.songCount, merged.size)
-                    }
-                    resolvedAlbum = resolvedAlbum.copy(songCount = updatedCount)
-                    detailCoordinator.albumDetailCache.putDetail(
-                        key = key,
-                        detail = AlbumWithSongs(album = resolvedAlbum, songs = merged),
-                        extractSummary = AlbumWithSongs::album,
-                    )
-                    val keepSpinning = nextPagination.hasMoreSongs &&
-                        nextPagination.songsPage < PLUGIN_PLAYBACK_MAX_PAGES &&
-                        merged.size < PLUGIN_PLAYBACK_MAX_TRACKS
-                    detailCoordinator.updateAlbumPaginationState(key) {
-                        nextPagination.copy(isLoadingMoreSongs = keepSpinning)
-                    }
-                },
-            )
-            return AlbumWithSongs(album = resolvedAlbum, songs = expanded.songs)
-        } finally {
-            if (sessionCoordinator.isSessionCurrent(epoch, album.serverId)) {
-                detailCoordinator.updateAlbumPaginationState(key) {
-                    if (it.isLoadingMoreSongs) it.copy(isLoadingMoreSongs = false) else it
-                }
-            }
-        }
     }
 
     private suspend fun expandPluginLikedSongsForPlayback(
@@ -1108,7 +1034,7 @@ internal class QuickPlayQueueCoordinator(
                     for (album in uniqueAlbums.take(ARTIST_SHUFFLE_PLUGIN_MAX_ALBUMS)) {
                         if (!isSessionCurrent() || aggregated.size >= PLUGIN_PLAYBACK_MAX_TRACKS) break
                         val expanded = runSuspendCatching {
-                            expandPluginAlbumForPlayback(
+                            pluginAlbumPlaybackExpander.expandForPlayback(
                                 album = album,
                                 initialSongs = null,
                                 epoch = epoch,
