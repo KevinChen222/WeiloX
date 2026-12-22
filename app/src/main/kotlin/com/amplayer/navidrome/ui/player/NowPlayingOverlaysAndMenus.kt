@@ -27,13 +27,8 @@ import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.lyrics.share.CoverBitmapProvider
 import com.amplayer.navidrome.core.lyrics.share.LyricsShareCardSheet
-import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
-import com.amplayer.navidrome.core.playback.PlaybackSettings
-import com.amplayer.navidrome.core.playback.PlaybackUiState
-import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.SongDownloadActionOutcome
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
@@ -322,44 +317,33 @@ internal fun rememberNowPlayingMenuHandlers(
  */
 @Composable
 internal fun NowPlayingModalOverlays(
-    currentSong: Song?,
-    playbackState: PlaybackUiState,
-    playbackSettings: PlaybackSettings,
-    lyricsState: LyricsUiState,
-    mediaInfo: PlayerMediaInfo,
-    ambient: AmbientArtworkState,
+    mediaState: NowPlayingStageMediaState,
     isExpanded: Boolean,
     sleepTimerSource: SleepTimerSource?,
     nowPlayingMenuBackdrop: LiquidBackdrop,
     audioActions: NowPlayingAudioActions,
     navigationActions: NowPlayingNavigationActions,
-    goToState: NowPlayingGoToOverlayState,
-    goToActions: NowPlayingGoToOverlayActions,
-    qualityState: NowPlayingQualityOverlayState,
-    qualityActions: NowPlayingQualityOverlayActions,
-    extrasState: NowPlayingExtrasOverlayState,
-    extrasActions: NowPlayingExtrasOverlayActions,
-    shareState: NowPlayingShareOverlayState,
-    shareActions: NowPlayingShareOverlayActions,
+    goTo: NowPlayingGoToOverlay,
+    quality: NowPlayingQualityOverlay,
+    extras: NowPlayingExtrasOverlay,
+    share: NowPlayingShareOverlay,
     artworkViewer: NowPlayingArtworkViewerOverlay,
-    showRatingPopover: Boolean = false,
-    ratingAnchorRect: Rect? = null,
-    onSelectSongRating: (Song, Int) -> Unit = { _, _ -> },
-    onDismissRatingPopover: () -> Unit = {},
-    onRatingOverlayMountedChanged: (Boolean) -> Unit = {},
+    rating: NowPlayingRatingOverlay = NowPlayingRatingOverlay(),
 ) {
     val contextMenu = LocalAmContextMenuState.current
     var shareSession by remember { mutableStateOf(ShareOverlaySessionState()) }
+    var ratingSession by remember { mutableStateOf(RatingOverlaySessionState()) }
+    val (currentSong, playbackState, playbackSettings, lyricsState, mediaInfo, ambient) = mediaState
 
-    if (goToState.showGoToSheet && currentSong != null) {
-        val activeGoToAnchor = resolveNowPlayingGoToAnchorRect(goToState)
-        val anchorId = resolveNowPlayingGoToAnchorId(goToState.openedFromCompactHeader)
+    if (goTo.state.showGoToSheet && currentSong != null) {
+        val activeGoToAnchor = resolveNowPlayingGoToAnchorRect(goTo.state)
+        val anchorId = resolveNowPlayingGoToAnchorId(goTo.state.openedFromCompactHeader)
         NowPlayingGoToSheet(
             song = currentSong,
             anchorBoundsInRoot = activeGoToAnchor,
             onGoToAlbum = { srv, albumId ->
                 val fallbackSummary = buildFallbackAlbumSummary(currentSong, srv, albumId)
-                goToActions.navigateAndCollapseGracefully(
+                goTo.actions.navigateAndCollapseGracefully(
                     srv,
                     { navigationActions.onPrepareGoToAlbum?.invoke(srv, albumId, fallbackSummary) },
                     { navigationActions.onGoToAlbum(srv, albumId) },
@@ -367,7 +351,7 @@ internal fun NowPlayingModalOverlays(
             },
             onGoToArtist = { srv, artistRef ->
                 val refs = persistentListOf(artistRef)
-                goToActions.navigateAndCollapseGracefully(
+                goTo.actions.navigateAndCollapseGracefully(
                     srv,
                     { navigationActions.onPrepareGoToArtists?.invoke(srv, refs) },
                     { navigationActions.onGoToArtists(srv, refs) },
@@ -376,14 +360,14 @@ internal fun NowPlayingModalOverlays(
             onGoToPodcast = navigationActions.onGoToPodcast?.let { goToPodcast ->
                 { srv, podcastId ->
                     val fallbackSummary = buildFallbackPodcastSummary(currentSong, srv, podcastId)
-                    goToActions.navigateAndCollapseGracefully(
+                    goTo.actions.navigateAndCollapseGracefully(
                         srv,
                         { navigationActions.onPrepareGoToPodcast?.invoke(srv, podcastId, fallbackSummary) },
                         { goToPodcast(srv, podcastId, fallbackSummary) },
                     )
                 }
             },
-            onDismiss = goToActions.onDismissGoToSheet,
+            onDismiss = goTo.actions.onDismissGoToSheet,
             backdrop = nowPlayingMenuBackdrop,
             ambientPalette = ambient.palette,
             anchorId = anchorId,
@@ -394,8 +378,8 @@ internal fun NowPlayingModalOverlays(
     NowPlayingMediaInfoDialog(
         mediaInfo = mediaInfo,
         playbackState = playbackState,
-        onDismiss = qualityActions.onDismiss,
-        badgeMode = qualityState.badgeMode,
+        onDismiss = quality.actions.onDismiss,
+        badgeMode = quality.state.badgeMode,
         onSelectBadgeMode = audioActions.onSetNowPlayingBadgeMode,
         playbackSettings = playbackSettings,
         onUpdateStreamingQualityCeiling = audioActions.onUpdateStreamingQualityCeiling,
@@ -403,39 +387,51 @@ internal fun NowPlayingModalOverlays(
         onUpdateCellularProfile = audioActions.onUpdateCellularProfile,
         visible = resolveNowPlayingQualityDialogVisible(
             isExpanded = isExpanded,
-            showDialog = qualityState.showDialog,
+            showDialog = quality.state.showDialog,
             hasCurrentSong = currentSong != null,
         ),
-        anchorBoundsInRoot = qualityState.anchorRect,
+        anchorBoundsInRoot = quality.state.anchorRect,
         backdrop = nowPlayingMenuBackdrop,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = qualityActions.onMountedChanged,
+        onMountedChanged = quality.actions.onMountedChanged,
     )
 
+    val ratingStep = resolveNowPlayingRatingOverlayStep(
+        session = ratingSession,
+        isExpanded = isExpanded,
+        showPopover = rating.state.showPopover,
+        isOverlayMounted = rating.state.isOverlayMounted,
+        currentSong = currentSong,
+    )
+    SideEffect { if (ratingSession != ratingStep.nextSession) ratingSession = ratingStep.nextSession }
     NowPlayingRatingPopover(
-        song = currentSong,
-        visible = isExpanded && showRatingPopover && currentSong != null,
-        anchorBoundsInRoot = ratingAnchorRect,
+        song = ratingStep.displaySong,
+        visible = ratingStep.visible,
+        anchorBoundsInRoot = rating.state.anchorRect,
         backdrop = nowPlayingMenuBackdrop,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onSelectRating = onSelectSongRating,
-        onDismiss = onDismissRatingPopover,
-        onMountedChanged = onRatingOverlayMountedChanged,
+        onSelectRating = { song, stars ->
+            if (ratingStep.canSubmitRating && song.serverId == currentSong?.serverId && song.id == currentSong.id) {
+                rating.actions.onSelectRating(song, stars)
+            }
+        },
+        onDismiss = rating.actions.onDismiss,
+        onMountedChanged = rating.actions.onMountedChanged,
     )
 
     PlayerExtrasSheet(
-        sleepTimerState = extrasState.sleepTimerState,
+        sleepTimerState = extras.state.sleepTimerState,
         sleepTimerSource = sleepTimerSource,
         playbackSpeed = playbackState.playbackSpeed,
         lockPitch = playbackState.lockPitch,
-        eqState = extrasState.eqState,
+        eqState = extras.state.eqState,
         isPodcastEpisode = currentSong?.isPodcastEpisode == true,
         isPodcastOnlySpeedEnabled = playbackState.isPodcastOnlySpeedEnabled,
         onSetPodcastOnlyPlaybackSpeedEnabled = audioActions.onSetPodcastOnlyPlaybackSpeedEnabled,
         crossfadeDurationSec = playbackSettings.crossfadeDurationSec,
         crossfadeMode = playbackSettings.effectiveCrossfadeMode,
         directBypass = playbackSettings.directBypass,
-        onOpenHifiDsp = extrasActions.onOpenHifiDsp,
+        onOpenHifiDsp = extras.actions.onOpenHifiDsp,
         onUpdateCrossfadeDurationSec = audioActions.onUpdateCrossfadeDurationSec,
         onUpdateCrossfadeMode = audioActions.onUpdateCrossfadeMode,
         onStartSleepTimer = audioActions.onStartSleepTimer,
@@ -447,15 +443,15 @@ internal fun NowPlayingModalOverlays(
         onSelectEqPreset = audioActions.onSelectEqPreset,
         onSetEqBandLevel = audioActions.onSetEqBandLevel,
         onCreateSystemEqIntent = audioActions.onCreateSystemEqIntent,
-        onDismiss = extrasActions.onDismissExtrasSheet,
+        onDismiss = extras.actions.onDismissExtrasSheet,
         visible = resolveNowPlayingSheetVisible(
             isExpanded = isExpanded,
-            showSheet = extrasState.showExtrasSheet,
+            showSheet = extras.state.showExtrasSheet,
         ),
-        anchorBoundsInRoot = extrasState.anchorRect,
+        anchorBoundsInRoot = extras.state.anchorRect,
         backdrop = nowPlayingMenuBackdrop,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = extrasActions.onExtrasOverlayMountedChanged,
+        onMountedChanged = extras.actions.onExtrasOverlayMountedChanged,
     )
 
     HifiDspSheet(
@@ -467,20 +463,20 @@ internal fun NowPlayingModalOverlays(
         onUpdateDspSettings = audioActions.onUpdateDspSettings,
         onSetPerDeviceProfilesEnabled = audioActions.onSetPerDeviceProfilesEnabled,
         onUpdatePerDeviceProfile = audioActions.onUpdatePerDeviceProfile,
-        onDismiss = extrasActions.onDismissHifiDspSheet,
+        onDismiss = extras.actions.onDismissHifiDspSheet,
         visible = resolveNowPlayingSheetVisible(
             isExpanded = isExpanded,
-            showSheet = extrasState.showHifiDspSheet,
+            showSheet = extras.state.showHifiDspSheet,
         ),
-        anchorBoundsInRoot = extrasState.anchorRect,
+        anchorBoundsInRoot = extras.state.anchorRect,
         backdrop = nowPlayingMenuBackdrop,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = extrasActions.onHifiDspOverlayMountedChanged,
+        onMountedChanged = extras.actions.onHifiDspOverlayMountedChanged,
     )
 
     // Full-screen Lyrics Share Card editor overlay with unified Jelly bloom/retract motion
     val shareTrack = lyricsState.track
-    val candidateSharePayload = if (shareState.showShareSheet && shareTrack != null && !shareTrack.isEmpty && currentSong != null) {
+    val candidateSharePayload = if (share.state.showShareSheet && shareTrack != null && !shareTrack.isEmpty && currentSong != null) {
         ShareSheetOverlayPayload(
             songServerId = currentSong.serverId,
             songId = currentSong.id,
@@ -490,7 +486,7 @@ internal fun NowPlayingModalOverlays(
             albumTitle = currentSong.albumTitle,
             palette = ambient.palette,
             coverRequest = SubsonicCoverRequest.from(currentSong, CoverArtTier.THUMBNAIL_240),
-            initialLineIndex = shareState.initialLineIndex,
+            initialLineIndex = share.state.initialLineIndex,
         )
     } else {
         null
@@ -498,20 +494,20 @@ internal fun NowPlayingModalOverlays(
     val shareStep = resolveNowPlayingShareOverlayStep(
         session = shareSession,
         isExpanded = isExpanded,
-        showShareSheet = shareState.showShareSheet,
-        isOverlayMounted = shareState.isOverlayMounted,
+        showShareSheet = share.state.showShareSheet,
+        isOverlayMounted = share.state.isOverlayMounted,
         currentSong = currentSong,
         candidatePayload = candidateSharePayload,
     )
     SideEffect { if (shareSession != shareStep.nextSession) shareSession = shareStep.nextSession }
-    val latestOnDismissShare by rememberUpdatedState(shareActions.onDismiss)
+    val latestOnDismissShare by rememberUpdatedState(share.actions.onDismiss)
     LaunchedEffect(shareStep.shouldDismiss) { if (shareStep.shouldDismiss) latestOnDismissShare() }
     val effectiveSharePayload = shareStep.nextSession.retainedPayload
     NowPlayingFullScreenAnimatedOverlay(
         visible = shareStep.visible,
-        onDismiss = shareActions.onDismiss,
+        onDismiss = share.actions.onDismiss,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = shareActions.onMountedChanged,
+        onMountedChanged = share.actions.onMountedChanged,
         modifier = Modifier.fillMaxSize(),
     ) {
         effectiveSharePayload?.let { payload ->
@@ -524,7 +520,7 @@ internal fun NowPlayingModalOverlays(
                 coverRequest = payload.coverRequest,
                 initialLineIndex = payload.initialLineIndex,
                 coverBitmapProvider = CoverBitmapProvider { ambient.bitmap?.bitmap },
-                onDismiss = shareActions.onDismiss,
+                onDismiss = share.actions.onDismiss,
                 modifier = Modifier.fillMaxSize(),
             )
         }

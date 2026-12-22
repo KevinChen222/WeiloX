@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -147,6 +148,7 @@ internal fun NowPlayingRatingPopover(
     onMountedChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val latestVisible by rememberUpdatedState(visible)
     NowPlayingAnchoredGlassOverlay(
         visible = visible && song != null,
         onDismiss = onDismiss,
@@ -193,6 +195,7 @@ internal fun NowPlayingRatingPopover(
                 currentRating = currentRating,
                 onDarkGlass = true,
                 onSelectStar = { star ->
+                    if (!latestVisible) return@SongRatingStarBar
                     val next = resolveNextSongRating(currentRating, star)
                     onSelectRating(activeSong, next)
                     onDismiss()
@@ -217,6 +220,7 @@ internal fun NowPlayingRatingPopover(
                 Spacer(modifier = Modifier.height(10.dp))
                 WeiloMochiButton(
                     onClick = {
+                        if (!latestVisible) return@WeiloMochiButton
                         onSelectRating(activeSong, 0)
                         onDismiss()
                     },

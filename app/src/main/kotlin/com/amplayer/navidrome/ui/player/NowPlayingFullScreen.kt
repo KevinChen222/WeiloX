@@ -577,6 +577,14 @@ fun NowPlayingFullScreen(
     val nowPlayingGlassEnv = remember(baseGlassEnv) {
         resolveNowPlayingLiquidGlassEnvironment(baseGlassEnv)
     }
+    val stageMediaState = NowPlayingStageMediaState(
+        currentSong = currentSong,
+        playbackState = playbackState,
+        playbackSettings = playbackSettings,
+        lyricsState = lyricsState,
+        mediaInfo = mediaInfo,
+        ambient = ambient,
+    )
     CompositionLocalProvider(
         LocalLiquidGlassEnvironment provides nowPlayingGlassEnv,
         LocalLiquidGlassPalette provides glassPalette,
@@ -756,15 +764,6 @@ fun NowPlayingFullScreen(
                                 )
                             }
 
-                            val stageMediaState = NowPlayingStageMediaState(
-                                currentSong = currentSong,
-                                playbackState = playbackState,
-                                playbackSettings = playbackSettings,
-                                lyricsState = lyricsState,
-                                mediaInfo = mediaInfo,
-                                ambient = ambient,
-                            )
-
                             if (isWideLayout) {
                                 NowPlayingLandscapeLayout(
                                     mediaState = stageMediaState,
@@ -901,47 +900,47 @@ fun NowPlayingFullScreen(
                 }
 
                 NowPlayingModalOverlays(
-                    currentSong = currentSong,
-                    playbackState = playbackState,
-                    playbackSettings = playbackSettings,
-                    lyricsState = lyricsState,
-                    mediaInfo = mediaInfo,
-                    ambient = ambient,
+                    mediaState = stageMediaState,
                     isExpanded = isExpanded,
                     sleepTimerSource = sleepTimerSource,
                     nowPlayingMenuBackdrop = nowPlayingMenuBackdrop,
                     audioActions = audioActions,
                     navigationActions = navigationActions,
-                    goToState = goToOverlayState,
-                    goToActions = NowPlayingGoToOverlayActions(
-                        navigateAndCollapseGracefully = menuHandlers.navigateAndCollapseGracefully,
-                        onDismissGoToSheet = { showGoToSheet = false },
+                    goTo = NowPlayingGoToOverlay(
+                        state = goToOverlayState,
+                        actions = NowPlayingGoToOverlayActions(
+                            navigateAndCollapseGracefully = menuHandlers.navigateAndCollapseGracefully,
+                            onDismissGoToSheet = { showGoToSheet = false },
+                        ),
                     ),
-                    qualityState = NowPlayingQualityOverlayState(showDialog = showQualityDialog, anchorRect = qualityBadgeAnchorRect, badgeMode = nowPlayingBadgeMode),
-                    qualityActions = NowPlayingQualityOverlayActions(
-                        onDismiss = { showQualityDialog = false },
-                        onMountedChanged = { isQualityOverlayMounted = it },
+                    quality = NowPlayingQualityOverlay(
+                        state = NowPlayingQualityOverlayState(showDialog = showQualityDialog, anchorRect = qualityBadgeAnchorRect, badgeMode = nowPlayingBadgeMode),
+                        actions = NowPlayingQualityOverlayActions(onDismiss = { showQualityDialog = false }, onMountedChanged = { isQualityOverlayMounted = it }),
                     ),
-                    extrasState = NowPlayingExtrasOverlayState(
-                        showExtrasSheet = showExtrasSheet, showHifiDspSheet = showHifiDspSheet,
-                        anchorRect = extrasAnchorRect, sleepTimerState = sleepTimerState, eqState = eqState,
+                    extras = NowPlayingExtrasOverlay(
+                        state = NowPlayingExtrasOverlayState(
+                            showExtrasSheet = showExtrasSheet, showHifiDspSheet = showHifiDspSheet,
+                            anchorRect = extrasAnchorRect, sleepTimerState = sleepTimerState, eqState = eqState,
+                        ),
+                        actions = NowPlayingExtrasOverlayActions(
+                            onOpenHifiDsp = { showHifiDspSheet = true },
+                            onDismissExtrasSheet = { showExtrasSheet = false }, onExtrasOverlayMountedChanged = { isExtrasOverlayMounted = it },
+                            onDismissHifiDspSheet = { showHifiDspSheet = false }, onHifiDspOverlayMountedChanged = { isHifiDspOverlayMounted = it },
+                        ),
                     ),
-                    extrasActions = NowPlayingExtrasOverlayActions(
-                        onOpenHifiDsp = { showHifiDspSheet = true },
-                        onDismissExtrasSheet = { showExtrasSheet = false }, onExtrasOverlayMountedChanged = { isExtrasOverlayMounted = it },
-                        onDismissHifiDspSheet = { showHifiDspSheet = false }, onHifiDspOverlayMountedChanged = { isHifiDspOverlayMounted = it },
-                    ),
-                    shareState = NowPlayingShareOverlayState(showShareSheet = showShareSheet, initialLineIndex = shareSheetInitialLine, isOverlayMounted = isShareOverlayMounted),
-                    shareActions = NowPlayingShareOverlayActions(
-                        onDismiss = { showShareSheet = false },
-                        onMountedChanged = { isShareOverlayMounted = it },
+                    share = NowPlayingShareOverlay(
+                        state = NowPlayingShareOverlayState(showShareSheet = showShareSheet, initialLineIndex = shareSheetInitialLine, isOverlayMounted = isShareOverlayMounted),
+                        actions = NowPlayingShareOverlayActions(onDismiss = { showShareSheet = false }, onMountedChanged = { isShareOverlayMounted = it }),
                     ),
                     artworkViewer = NowPlayingArtworkViewerOverlay(showViewer = showArtworkViewer, onDismiss = { showArtworkViewer = false }),
-                    showRatingPopover = showRatingPopover,
-                    ratingAnchorRect = ratingAnchorRect,
-                    onSelectSongRating = transportActions.onRateSong,
-                    onDismissRatingPopover = { showRatingPopover = false },
-                    onRatingOverlayMountedChanged = { isRatingOverlayMounted = it },
+                    rating = NowPlayingRatingOverlay(
+                        state = NowPlayingRatingOverlayState(showPopover = showRatingPopover, isOverlayMounted = isRatingOverlayMounted, anchorRect = ratingAnchorRect),
+                        actions = NowPlayingRatingOverlayActions(
+                            onSelectRating = transportActions.onRateSong,
+                            onDismiss = { showRatingPopover = false },
+                            onMountedChanged = { isRatingOverlayMounted = it },
+                        ),
+                    ),
                 )
             }
         }

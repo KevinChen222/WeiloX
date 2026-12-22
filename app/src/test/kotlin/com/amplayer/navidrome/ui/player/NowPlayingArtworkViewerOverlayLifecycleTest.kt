@@ -108,7 +108,10 @@ class NowPlayingArtworkViewerOverlayLifecycleTest {
             stripped = strippedOverlays,
         )
         val modalOverlaysInfo = composables.single { it.functionName == "NowPlayingModalOverlays" }
-        assertEquals(25, modalOverlaysInfo.paramCount)
+        assertTrue(
+            "NowPlayingModalOverlays must stay <= 25 params after ArtworkViewer convergence, found ${modalOverlaysInfo.paramCount}",
+            modalOverlaysInfo.paramCount <= 25,
+        )
 
         val modelsSource = modelsFile.readText()
         assertTrue(

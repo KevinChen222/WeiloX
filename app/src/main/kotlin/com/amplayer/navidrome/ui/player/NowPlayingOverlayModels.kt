@@ -340,3 +340,104 @@ internal fun resolveNowPlayingArtworkViewerTarget(
         subtitle = currentSong.displayArtist,
     )
 }
+
+/**
+ * Visibility, mount, and anchor state for the Now Playing star-rating popover overlay.
+ */
+@Immutable
+internal data class NowPlayingRatingOverlayState(
+    val showPopover: Boolean = false,
+    val isOverlayMounted: Boolean = false,
+    val anchorRect: Rect? = null,
+)
+
+/**
+ * Stable rating submission, dismissal, and mount-lifecycle callbacks for [NowPlayingRatingPopover].
+ */
+@Stable
+internal data class NowPlayingRatingOverlayActions(
+    val onSelectRating: (Song, Int) -> Unit = { _, _ -> },
+    val onDismiss: () -> Unit = {},
+    val onMountedChanged: (Boolean) -> Unit = {},
+)
+
+/**
+ * Session-owned song snapshot for [NowPlayingRatingPopover] so track changes during exit springs
+ * keep rendering the outgoing song smoothly while blocking stale rating submissions.
+ */
+@Immutable
+internal data class RatingOverlaySessionState(
+    val retainedSong: Song? = null,
+)
+
+/**
+ * Pure step output from [resolveNowPlayingRatingOverlayStep].
+ */
+@Immutable
+internal data class RatingOverlayStepResult(
+    val nextSession: RatingOverlaySessionState,
+    val displaySong: Song?,
+    val visible: Boolean,
+    val canSubmitRating: Boolean,
+)
+
+/**
+ * Pure idempotent session-ownership reducer for [NowPlayingRatingPopover].
+ *
+ * When open (`isExpanded && showPopover && currentSong != null`), binds display and submission to
+ * [currentSong]. When closing or after a track change resets `showPopover`, retains the outgoing
+ * song only while `isOverlayMounted` is true and sets `canSubmitRating = false`.
+ */
+internal fun resolveNowPlayingRatingOverlayStep(
+    session: RatingOverlaySessionState,
+    isExpanded: Boolean,
+    showPopover: Boolean,
+    isOverlayMounted: Boolean,
+    currentSong: Song?,
+): RatingOverlayStepResult {
+    if (isExpanded && showPopover && currentSong != null) {
+        return RatingOverlayStepResult(
+            nextSession = RatingOverlaySessionState(retainedSong = currentSong),
+            displaySong = currentSong,
+            visible = true,
+            canSubmitRating = true,
+        )
+    }
+    val retained = session.retainedSong.takeIf { isOverlayMounted }
+    return RatingOverlayStepResult(
+        nextSession = RatingOverlaySessionState(retainedSong = retained),
+        displaySong = retained,
+        visible = false,
+        canSubmitRating = false,
+    )
+}
+
+@Stable
+internal data class NowPlayingGoToOverlay(
+    val state: NowPlayingGoToOverlayState,
+    val actions: NowPlayingGoToOverlayActions,
+)
+
+@Stable
+internal data class NowPlayingQualityOverlay(
+    val state: NowPlayingQualityOverlayState,
+    val actions: NowPlayingQualityOverlayActions,
+)
+
+@Stable
+internal data class NowPlayingExtrasOverlay(
+    val state: NowPlayingExtrasOverlayState,
+    val actions: NowPlayingExtrasOverlayActions,
+)
+
+@Stable
+internal data class NowPlayingShareOverlay(
+    val state: NowPlayingShareOverlayState,
+    val actions: NowPlayingShareOverlayActions,
+)
+
+@Stable
+internal data class NowPlayingRatingOverlay(
+    val state: NowPlayingRatingOverlayState = NowPlayingRatingOverlayState(),
+    val actions: NowPlayingRatingOverlayActions = NowPlayingRatingOverlayActions(),
+)
