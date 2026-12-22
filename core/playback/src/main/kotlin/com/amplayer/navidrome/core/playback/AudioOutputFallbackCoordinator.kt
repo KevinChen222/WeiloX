@@ -1234,14 +1234,12 @@ internal class AudioOutputFallbackCoordinator(
             durationMs: Long,
         ): Long? {
             if (lostBufferedMs < MIN_STALL_REWIND_MS) return null
+            if (resumePositionMs != null && resumePositionMs < 0L) return null
             val safeCurrentMs = currentPositionMs.coerceAtLeast(0L)
-            val rawTargetMs = resumePositionMs ?: (safeCurrentMs - lostBufferedMs).coerceAtLeast(0L)
+            val rawTargetMs = resumePositionMs ?: if (safeCurrentMs > lostBufferedMs) safeCurrentMs - lostBufferedMs else 0L
+            val maxAllowedDeltaMs = if (lostBufferedMs > Long.MAX_VALUE - STALL_RECOVERY_DRIFT_TOLERANCE_MS) Long.MAX_VALUE else lostBufferedMs + STALL_RECOVERY_DRIFT_TOLERANCE_MS
             val deltaMs = safeCurrentMs - rawTargetMs
-            if (deltaMs < -STALL_RECOVERY_BACKWARD_TOLERANCE_MS ||
-                deltaMs > lostBufferedMs + STALL_RECOVERY_DRIFT_TOLERANCE_MS
-            ) {
-                return null
-            }
+            if (deltaMs < -STALL_RECOVERY_BACKWARD_TOLERANCE_MS || deltaMs > maxAllowedDeltaMs) return null
             val boundedMax = if (durationMs > 0L) minOf(safeCurrentMs, durationMs) else safeCurrentMs
             return rawTargetMs.coerceIn(0L, boundedMax)
         }

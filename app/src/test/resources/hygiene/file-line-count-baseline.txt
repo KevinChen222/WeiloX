@@ -182,7 +182,7 @@ core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/MiniPlaye
 core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/MiniPlayerMorphEngine.kt=801
 core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/UnifiedMiniPlayerHost.kt=1194
 core/model/src/main/kotlin/com/amplayer/navidrome/core/model/AudioQuality.kt=563
-core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/AudioOutputFallbackCoordinator.kt=1249
+core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/AudioOutputFallbackCoordinator.kt=1247
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/DataStorePlaybackSettingsRepository.kt=505
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/PlaybackEngine.kt=1641
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/PlaybackOutputRoutes.kt=708
