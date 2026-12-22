@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.ui.browse
 
-import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.fullCapabilities
@@ -9,7 +8,6 @@ import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.installedP
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.serverA
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.serverAId
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.song
-import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -122,74 +120,6 @@ class PluginLibraryCoordinatorKnownHazardsTest {
                 assertNull(
                     "Account 1 queued persistLikedSongsMutation must not write into Account 2 snapshot scope",
                     storage.likedSongsFor(serverAId, "acc-2"),
-                )
-            } finally {
-                h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
-            }
-        }
-
-    @Ignore("Untracked refreshEpisodeResumeMapFromStorage coroutine lacks cancellation and epoch/authRevision guard on account switch")
-    @Test
-    fun `refreshEpisodeResumeMapFromStorage in-flight during account switch must not leak account 1 checkpoints into account 2`() =
-        runTest(StandardTestDispatcher()) {
-            val acc1ResumeStarted = CompletableDeferred<Unit>()
-            val acc1ResumeGate = CompletableDeferred<Map<String, EpisodeResumeProgress>>()
-            val pmHolder = FakePluginManagerHolder(
-                initialPlugins = listOf(installedPlugin(serverAId, loggedIn = true, accountId = "acc-1")),
-                initialAuthRevision = 1L,
-            )
-            val storage = AccountScopedFakeSnapshotStorage(
-                resolveAccountScope = { sid -> pmHolder.accountScopeFor(sid) },
-            ).apply {
-                onLoadEpisodeResumeMap = {
-                    if (!acc1ResumeStarted.isCompleted) {
-                        acc1ResumeStarted.complete(Unit)
-                        acc1ResumeGate.await()
-                    } else {
-                        emptyMap()
-                    }
-                }
-            }
-            val h = createPluginCoordinatorHarness(
-                sources = listOf(FakePluginMusicSource(serverAId, fullCapabilities)),
-                initialServer = serverA,
-                pluginManagerHolder = pmHolder,
-                snapshotStorage = storage,
-                startObservers = false,
-            )
-            try {
-                h.coordinator.refreshEpisodeResumeMapFromStorage(serverAId)
-                runCurrent()
-                acc1ResumeStarted.await()
-
-                pmHolder.updateAccount(serverAId, loggedIn = true, accountId = "acc-2", bumpRevision = true)
-                h.coordinator.cancelPluginLibraryJobs()
-                h.coordinator.updateState {
-                    PluginLibraryState(
-                        serverId = serverAId,
-                        authRevision = 2L,
-                        isLoggedIn = true,
-                        supportsUserAuth = true,
-                        capabilities = fullCapabilities,
-                    )
-                }
-
-                acc1ResumeGate.complete(
-                    mapOf(
-                        "ep-acc1-private" to EpisodeResumeProgress(
-                            episodeId = "ep-acc1-private",
-                            podcastId = "pod-1",
-                            positionMs = 42_000L,
-                            durationMs = 120_000L,
-                            updatedAtMs = 9_999L,
-                        ),
-                    ),
-                )
-                advanceUntilIdle()
-
-                assertNull(
-                    "Account 1 episode resume checkpoint must not leak into Account 2 state",
-                    h.coordinator.pluginLibraryState.value.episodeResumeMap["ep-acc1-private"],
                 )
             } finally {
                 h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
