@@ -49,7 +49,6 @@ import com.amplayer.navidrome.ui.prewarmAmbientArtwork
 import com.amplayer.navidrome.ui.resolveSongDownloadActionOutcome
 import com.amplayer.navidrome.ui.showNotice
 import com.amplayer.navidrome.ui.showSongMenu
-import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -75,29 +74,13 @@ internal class NowPlayingMenuHandlers(
 
 @Composable
 internal fun rememberNowPlayingMenuHandlers(
-    currentSong: Song?,
-    lyricsState: LyricsUiState,
-    ambient: AmbientArtworkState,
-    downloadedSongIds: ImmutableSet<String>,
+    contextState: NowPlayingMenuContextState,
+    goToState: NowPlayingGoToOverlayState,
     expandProgress: () -> Float,
-    isLyricsMode: Boolean,
-    activeLyricsLineIndex: Int,
-    showGoToSheet: Boolean,
-    goToOpenedFromCompactHeader: Boolean,
-    controlsGoToAnchorRect: Rect?,
-    compactGoToAnchorRect: Rect?,
     nowPlayingMenuBackdrop: LiquidBackdrop,
-    onCollapse: () -> Unit,
     queueActions: NowPlayingQueueActions,
     navigationActions: NowPlayingNavigationActions,
-    onNavigatingGoToCollapseChanged: (Boolean) -> Unit,
-    onLyricsControlsInteraction: () -> Unit,
-    onOpenLyricsControlsSheet: () -> Unit,
-    onOpenShareSheet: (Int?) -> Unit,
-    onDismissGoToSheet: () -> Unit,
-    onShowGoToSheetFallback: (Rect?, Boolean) -> Unit,
-    canRateSong: (Song) -> Boolean = { false },
-    onOpenRatingPopover: ((Song) -> Unit)? = null,
+    callbacks: NowPlayingMenuCallbacks,
 ): NowPlayingMenuHandlers {
     val context = LocalContext.current
     val view = LocalView.current
@@ -111,7 +94,7 @@ internal fun rememberNowPlayingMenuHandlers(
     val navigationCollapseScope = rememberCoroutineScope()
     val goToTransitionGate = remember { GoToTransitionGate() }
     var pendingGoToJob by remember { mutableStateOf<Job?>(null) }
-    val latestSongServerId by rememberUpdatedState(currentSong?.serverId)
+    val latestSongServerId by rememberUpdatedState(contextState.currentSong?.serverId)
     DisposableEffect(Unit) {
         onDispose {
             pendingGoToJob?.cancel()
@@ -128,7 +111,7 @@ internal fun rememberNowPlayingMenuHandlers(
     val navigateAndCollapseGracefully: (ServerId, () -> Unit, () -> Unit) -> Unit =
         { targetServerId, prepareDestination, commitDestination ->
             contextMenu?.dismissImmediately()
-            onNavigatingGoToCollapseChanged(true)
+            callbacks.onNavigatingGoToCollapseChanged(true)
             pendingGoToJob?.cancel()
             pendingGoToJob = null
             val motionScale = navigationCollapseScope.coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
@@ -154,11 +137,11 @@ internal fun rememberNowPlayingMenuHandlers(
                     token = token,
                     activeServerId = targetServerId,
                 )
-                onCollapse()
+                callbacks.onCollapse()
             } else {
                 // Pre-warm destination ambient bitmap, HCT palette, and DETAIL_640 cover on
                 // background threads while the player sheet collapses cleanly without contention.
-                val prewarmCoverId = currentSong?.coverArtId
+                val prewarmCoverId = contextState.currentSong?.coverArtId
                 val isOled = colors.isOled
                 val isDark = colors.isDark
                 navigationCollapseScope.launch {
@@ -170,7 +153,7 @@ internal fun rememberNowPlayingMenuHandlers(
                         isDarkTheme = isDark,
                     )
                 }
-                onCollapse()
+                callbacks.onCollapse()
                 pendingGoToJob = navigationCollapseScope.launch {
                     // Normal path: DisposableEffect.onDispose fires at the exact frame
                     // UnifiedMiniPlayerHost completes finalizeCollapseHandoff() (after the cushion
@@ -190,9 +173,9 @@ internal fun rememberNowPlayingMenuHandlers(
         }
 
     val openCurrentSongMenu: (Rect, String) -> Unit = { anchorBounds, anchorId ->
-        currentSong?.let { song ->
-            val hasShareableLyrics = lyricsState.track?.let { !it.isEmpty } == true
-            val isSongDownloaded = song.id in downloadedSongIds
+        contextState.currentSong?.let { song ->
+            val hasShareableLyrics = contextState.lyricsState.track?.let { !it.isEmpty } == true
+            val isSongDownloaded = song.id in contextState.downloadedSongIds
             val rootHeight = view.height.coerceAtLeast(1).toFloat()
             val anchorY = (anchorBounds.center.y / rootHeight).coerceIn(0.05f, 0.95f)
             contextMenu?.showSongMenu(
@@ -201,7 +184,7 @@ internal fun rememberNowPlayingMenuHandlers(
                 anchorBoundsInRoot = anchorBounds,
                 anchorId = anchorId,
                 isDarkSurface = true,
-                ambientPalette = ambient.palette,
+                ambientPalette = contextState.ambient.palette,
                 backdrop = nowPlayingMenuBackdrop,
                 context = context,
                 toastController = toastController,
@@ -213,7 +196,7 @@ internal fun rememberNowPlayingMenuHandlers(
                 onDownload = { target ->
                     val outcome = resolveSongDownloadActionOutcome(
                         isLocalFolder = target.serverId.isLocalFolderId,
-                        isDownloaded = target.id in downloadedSongIds,
+                        isDownloaded = target.id in contextState.downloadedSongIds,
                         canDownload = navigationActions.onDownloadSong != null,
                     )
                     if (outcome == SongDownloadActionOutcome.START_DOWNLOAD) {
@@ -253,21 +236,21 @@ internal fun rememberNowPlayingMenuHandlers(
                 onShowMediaInfo = navigationActions.onShowMediaInfo,
                 mediaInfoLabel = context.getString(R.string.player_media_info_label),
                 saveOfflineLabel = context.getString(R.string.player_menu_cache_offline),
-                showLyricsControls = isLyricsMode,
-                lyricsControlsSubtitle = if (isLyricsMode) {
-                    formatLyricsControlsSubtitle(lyricsState)
+                showLyricsControls = contextState.isLyricsMode,
+                lyricsControlsSubtitle = if (contextState.isLyricsMode) {
+                    formatLyricsControlsSubtitle(contextState.lyricsState)
                 } else {
                     null
                 },
                 onOpenLyricsControls = {
-                    onLyricsControlsInteraction()
-                    onOpenLyricsControlsSheet()
+                    callbacks.onLyricsControlsInteraction()
+                    callbacks.onOpenLyricsControlsSheet()
                 },
-                onRateSong = if (canRateSong(song)) onOpenRatingPopover else null,
+                onRateSong = if (callbacks.canRateSong(song)) callbacks.onOpenRatingPopover else null,
                 onShareLyrics = {
                     if (hasShareableLyrics) {
-                        onLyricsControlsInteraction()
-                        onOpenShareSheet(activeLyricsLineIndex.takeIf { it >= 0 })
+                        callbacks.onLyricsControlsInteraction()
+                        callbacks.onOpenShareSheet(contextState.activeLyricsLineIndex.takeIf { it >= 0 })
                     } else {
                         toastController.showInfo(context.getString(R.string.player_lyrics_share_unavailable))
                     }
@@ -278,21 +261,19 @@ internal fun rememberNowPlayingMenuHandlers(
 
     val openGoToMenu: (Rect?, Boolean, String) -> Unit = { explicitBounds, fromCompactHeader, anchorId ->
         if (contextMenu?.currentRequest?.anchorId == anchorId) {
-            onLyricsControlsInteraction()
+            callbacks.onLyricsControlsInteraction()
             contextMenu.dismiss()
-        } else if (showGoToSheet && goToOpenedFromCompactHeader == fromCompactHeader) {
-            onLyricsControlsInteraction()
-            onDismissGoToSheet()
+        } else if (goToState.showGoToSheet && goToState.openedFromCompactHeader == fromCompactHeader) {
+            callbacks.onLyricsControlsInteraction()
+            callbacks.onDismissGoToSheet()
         } else {
-            val song = currentSong
+            val song = contextState.currentSong
             if (song != null && resolveGoToTargets(song).hasAnyTarget) {
-                onLyricsControlsInteraction()
-                val activeAnchor = explicitBounds?.takeIf { !it.isEmpty }
-                    ?: if (fromCompactHeader) {
-                        compactGoToAnchorRect ?: controlsGoToAnchorRect
-                    } else {
-                        controlsGoToAnchorRect
-                    }
+                callbacks.onLyricsControlsInteraction()
+                val activeAnchor = resolveNowPlayingGoToAnchorRect(
+                    state = goToState.copy(openedFromCompactHeader = fromCompactHeader),
+                    explicitBounds = explicitBounds,
+                )
                 val rootHeight = view.height.coerceAtLeast(1).toFloat()
                 val anchorY = activeAnchor?.let { (it.center.y / rootHeight).coerceIn(0.05f, 0.95f) }
                     ?: if (fromCompactHeader) 0.12f else 0.65f
@@ -301,7 +282,7 @@ internal fun rememberNowPlayingMenuHandlers(
                     anchorBoundsInRoot = activeAnchor,
                     anchorYFraction = anchorY,
                     anchorId = anchorId,
-                    ambientPalette = ambient.palette,
+                    ambientPalette = contextState.ambient.palette,
                     backdrop = nowPlayingMenuBackdrop,
                     context = context,
                     onGoToAlbum = { srv, albumId ->
@@ -332,19 +313,14 @@ internal fun rememberNowPlayingMenuHandlers(
                     },
                 ) ?: false
                 if (!shownInHost) {
-                    onShowGoToSheetFallback(activeAnchor, fromCompactHeader)
+                    callbacks.onShowGoToSheetFallback(activeAnchor, fromCompactHeader)
                 }
             }
         }
     }
 
     val openGoToSheet: (Boolean) -> Unit = { fromCompactHeader ->
-        val anchorId = if (fromCompactHeader) {
-            NOW_PLAYING_COMPACT_GOTO_ANCHOR_ID
-        } else {
-            NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID
-        }
-        openGoToMenu(null, fromCompactHeader, anchorId)
+        openGoToMenu(null, fromCompactHeader, resolveNowPlayingGoToAnchorId(fromCompactHeader))
     }
 
     return NowPlayingMenuHandlers(
@@ -376,12 +352,8 @@ internal fun NowPlayingModalOverlays(
     nowPlayingMenuBackdrop: LiquidBackdrop,
     audioActions: NowPlayingAudioActions,
     navigationActions: NowPlayingNavigationActions,
-    navigateAndCollapseGracefully: (ServerId, () -> Unit, () -> Unit) -> Unit,
-    showGoToSheet: Boolean,
-    goToOpenedFromCompactHeader: Boolean,
-    controlsGoToAnchorRect: Rect?,
-    compactGoToAnchorRect: Rect?,
-    onDismissGoToSheet: () -> Unit,
+    goToState: NowPlayingGoToOverlayState,
+    goToActions: NowPlayingGoToOverlayActions,
     showQualityDialog: Boolean,
     qualityBadgeAnchorRect: Rect?,
     onDismissQualityDialog: () -> Unit,
@@ -410,23 +382,15 @@ internal fun NowPlayingModalOverlays(
     val contextMenu = LocalAmContextMenuState.current
     var retainedSharePayload by remember { mutableStateOf<ShareSheetOverlayPayload?>(null) }
 
-    if (showGoToSheet && currentSong != null) {
-        val activeGoToAnchor = if (goToOpenedFromCompactHeader) {
-            compactGoToAnchorRect ?: controlsGoToAnchorRect
-        } else {
-            controlsGoToAnchorRect
-        }
-        val anchorId = if (goToOpenedFromCompactHeader) {
-            NOW_PLAYING_COMPACT_GOTO_ANCHOR_ID
-        } else {
-            NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID
-        }
+    if (goToState.showGoToSheet && currentSong != null) {
+        val activeGoToAnchor = resolveNowPlayingGoToAnchorRect(goToState)
+        val anchorId = resolveNowPlayingGoToAnchorId(goToState.openedFromCompactHeader)
         NowPlayingGoToSheet(
             song = currentSong,
             anchorBoundsInRoot = activeGoToAnchor,
             onGoToAlbum = { srv, albumId ->
                 val fallbackSummary = buildFallbackAlbumSummary(currentSong, srv, albumId)
-                navigateAndCollapseGracefully(
+                goToActions.navigateAndCollapseGracefully(
                     srv,
                     { navigationActions.onPrepareGoToAlbum?.invoke(srv, albumId, fallbackSummary) },
                     { navigationActions.onGoToAlbum(srv, albumId) },
@@ -434,7 +398,7 @@ internal fun NowPlayingModalOverlays(
             },
             onGoToArtist = { srv, artistRef ->
                 val refs = persistentListOf(artistRef)
-                navigateAndCollapseGracefully(
+                goToActions.navigateAndCollapseGracefully(
                     srv,
                     { navigationActions.onPrepareGoToArtists?.invoke(srv, refs) },
                     { navigationActions.onGoToArtists(srv, refs) },
@@ -443,14 +407,14 @@ internal fun NowPlayingModalOverlays(
             onGoToPodcast = navigationActions.onGoToPodcast?.let { goToPodcast ->
                 { srv, podcastId ->
                     val fallbackSummary = buildFallbackPodcastSummary(currentSong, srv, podcastId)
-                    navigateAndCollapseGracefully(
+                    goToActions.navigateAndCollapseGracefully(
                         srv,
                         { navigationActions.onPrepareGoToPodcast?.invoke(srv, podcastId, fallbackSummary) },
                         { goToPodcast(srv, podcastId, fallbackSummary) },
                     )
                 }
             },
-            onDismiss = onDismissGoToSheet,
+            onDismiss = goToActions.onDismissGoToSheet,
             backdrop = nowPlayingMenuBackdrop,
             ambientPalette = ambient.palette,
             anchorId = anchorId,

@@ -485,47 +485,47 @@ fun NowPlayingFullScreen(
         null
     }
 
-    val menuHandlers = rememberNowPlayingMenuHandlers(
-        currentSong = currentSong,
-        lyricsState = lyricsState,
-        ambient = ambient,
-        downloadedSongIds = downloadedSongIds,
-        expandProgress = expandProgress,
-        isLyricsMode = isLyricsMode,
-        activeLyricsLineIndex = activeLyricsLineIndex,
+    val goToOverlayState = NowPlayingGoToOverlayState(
         showGoToSheet = showGoToSheet,
-        goToOpenedFromCompactHeader = goToOpenedFromCompactHeader,
-        controlsGoToAnchorRect = controlsGoToAnchorRect,
-        compactGoToAnchorRect = compactGoToAnchorRect,
+        openedFromCompactHeader = goToOpenedFromCompactHeader,
+        controlsAnchorRect = controlsGoToAnchorRect,
+        compactAnchorRect = compactGoToAnchorRect,
+    )
+    val menuHandlers = rememberNowPlayingMenuHandlers(
+        contextState = NowPlayingMenuContextState(
+            currentSong = currentSong,
+            lyricsState = lyricsState,
+            ambient = ambient,
+            downloadedSongIds = downloadedSongIds,
+            isLyricsMode = isLyricsMode,
+            activeLyricsLineIndex = activeLyricsLineIndex,
+        ),
+        goToState = goToOverlayState,
+        expandProgress = expandProgress,
         nowPlayingMenuBackdrop = nowPlayingMenuBackdrop,
-        onCollapse = onCollapse,
         queueActions = queueActions,
         navigationActions = navigationActions,
-        onNavigatingGoToCollapseChanged = { isNavigatingGoToCollapse = it },
-        onLyricsControlsInteraction = { lyricsControlsInteractionEpoch += 1 },
-        onOpenLyricsControlsSheet = { showLyricsControlsSheet = true },
-        onOpenShareSheet = { lineIndex ->
-            shareSheetInitialLine = lineIndex
-            showShareSheet = true
-        },
-        onDismissGoToSheet = { showGoToSheet = false },
-        onShowGoToSheetFallback = { activeAnchor, fromCompactHeader ->
-            if (activeAnchor != null) {
-                if (fromCompactHeader) {
-                    compactGoToAnchorRect = activeAnchor
-                } else {
-                    controlsGoToAnchorRect = activeAnchor
+        callbacks = NowPlayingMenuCallbacks(
+            onCollapse = onCollapse,
+            onNavigatingGoToCollapseChanged = { isNavigatingGoToCollapse = it },
+            onLyricsControlsInteraction = { lyricsControlsInteractionEpoch += 1 },
+            onOpenLyricsControlsSheet = { showLyricsControlsSheet = true },
+            onOpenShareSheet = { shareSheetInitialLine = it; showShareSheet = true },
+            onDismissGoToSheet = { showGoToSheet = false },
+            onShowGoToSheetFallback = { activeAnchor, fromCompactHeader ->
+                if (activeAnchor != null) {
+                    if (fromCompactHeader) compactGoToAnchorRect = activeAnchor else controlsGoToAnchorRect = activeAnchor
                 }
-            }
-            goToOpenedFromCompactHeader = fromCompactHeader
-            showGoToSheet = true
-        },
-        canRateSong = transportActions.canRateSong,
-        onOpenRatingPopover = {
-            ratingAnchorRect = null
-            lyricsControlsInteractionEpoch += 1
-            showRatingPopover = true
-        },
+                goToOpenedFromCompactHeader = fromCompactHeader
+                showGoToSheet = true
+            },
+            canRateSong = transportActions.canRateSong,
+            onOpenRatingPopover = {
+                ratingAnchorRect = null
+                lyricsControlsInteractionEpoch += 1
+                showRatingPopover = true
+            },
+        ),
     )
 
     val glassPalette = remember(ambient.palette) { ambient.palette.toLiquidGlassPalette() }
@@ -915,12 +915,11 @@ fun NowPlayingFullScreen(
                     nowPlayingMenuBackdrop = nowPlayingMenuBackdrop,
                     audioActions = audioActions,
                     navigationActions = navigationActions,
-                    navigateAndCollapseGracefully = menuHandlers.navigateAndCollapseGracefully,
-                    showGoToSheet = showGoToSheet,
-                    goToOpenedFromCompactHeader = goToOpenedFromCompactHeader,
-                    controlsGoToAnchorRect = controlsGoToAnchorRect,
-                    compactGoToAnchorRect = compactGoToAnchorRect,
-                    onDismissGoToSheet = { showGoToSheet = false },
+                    goToState = goToOverlayState,
+                    goToActions = NowPlayingGoToOverlayActions(
+                        navigateAndCollapseGracefully = menuHandlers.navigateAndCollapseGracefully,
+                        onDismissGoToSheet = { showGoToSheet = false },
+                    ),
                     showQualityDialog = showQualityDialog,
                     qualityBadgeAnchorRect = qualityBadgeAnchorRect,
                     onDismissQualityDialog = { showQualityDialog = false },
