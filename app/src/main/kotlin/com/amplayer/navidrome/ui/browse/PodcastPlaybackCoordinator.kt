@@ -44,10 +44,7 @@ internal class PodcastPlaybackCoordinator(
         if (episodes.isEmpty()) return
         val clampedIndex = startIndex.coerceIn(0, episodes.lastIndex)
         val targetEpisode = episodes[clampedIndex]
-        val resumeMs = resolveEpisodeResumePositionMs(
-            episode = targetEpisode,
-            resumeMap = pluginCoordinator.pluginLibraryState.value.episodeResumeMap,
-        )
+        val resumeMs = resolveScopedEpisodeResumePositionMs(targetEpisode)
         val resolvedServer = podcast.serverId ?: targetEpisode.serverId
         val normalizedPodcast = if (podcast.serverId == null) podcast.copy(serverId = resolvedServer) else podcast
         playIntentCoordinator.commitDirectReplace {
@@ -65,10 +62,7 @@ internal class PodcastPlaybackCoordinator(
         episode: Song,
         fallbackPodcast: Podcast? = null,
     ) {
-        val resumeMs = resolveEpisodeResumePositionMs(
-            episode = episode,
-            resumeMap = pluginCoordinator.pluginLibraryState.value.episodeResumeMap,
-        )
+        val resumeMs = resolveScopedEpisodeResumePositionMs(episode)
         val meta = episode.podcastEpisodeMeta
         val derivedPodcast = fallbackPodcast ?: meta?.podcastId?.takeIf { it.isNotBlank() }?.let { pid ->
             Podcast(
@@ -157,10 +151,7 @@ internal class PodcastPlaybackCoordinator(
                     }
                     recordRecentlyPlayedPodcast(detail.podcast)
                     val first = detail.episodes.first()
-                    val resumeMs = resolveEpisodeResumePositionMs(
-                        first,
-                        pluginCoordinator.pluginLibraryState.value.episodeResumeMap,
-                    )
+                    val resumeMs = resolveScopedEpisodeResumePositionMs(first)
                     playbackController.playPodcastEpisodes(
                         podcast = detail.podcast,
                         episodes = detail.episodes,
@@ -174,6 +165,14 @@ internal class PodcastPlaybackCoordinator(
                 }
             },
         )
+    }
+
+    private fun resolveScopedEpisodeResumePositionMs(episode: Song): Long {
+        val resumeMap = pluginCoordinator.pluginLibraryState.value
+            .takeIf { it.serverId == episode.serverId }
+            ?.episodeResumeMap
+            ?: return 0L
+        return resolveEpisodeResumePositionMs(episode = episode, resumeMap = resumeMap)
     }
 
     private fun isPluginAuthCurrent(serverId: ServerId, expectedAuthRevision: Long?): Boolean {

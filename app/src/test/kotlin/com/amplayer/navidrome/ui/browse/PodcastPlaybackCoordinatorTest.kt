@@ -674,4 +674,208 @@ class PodcastPlaybackCoordinatorTest {
                 h.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
             }
         }
+
+    @Test
+    fun `cross-source same episodeId never leaks resume checkpoint across all three playback entry points`() =
+        runTest(StandardTestDispatcher()) {
+            val sharedEpId = "shared-ep-101"
+            val sharedRawMetaId = "raw-shared-meta-202"
+            val podA = podcast("pod-a", serverAId)
+            val epADirect = episodeSong(sharedEpId, serverId = serverAId, podcastId = podA.id, podcastTitle = "Show A")
+            val epAMeta = Song(
+                id = "wrapped-a-202",
+                serverId = serverAId,
+                title = "Episode Meta A",
+                displayArtist = "Host A",
+                albumTitle = "Show A",
+                durationMs = 300_000L,
+                sourcePayloadJson = """{"__weiloxMediaType":"$PODCAST_EPISODE_MEDIA_TYPE","podcastId":"${podA.id}","podcastTitle":"Show A","episodeId":"$sharedRawMetaId"}""",
+            )
+            val sourceA = object : FakePluginMusicSource(serverAId, fullCapabilities) {
+                override suspend fun getPodcastDetail(
+                    podcast: Podcast,
+                    page: Int,
+                    sortOrder: PodcastEpisodeSortOrder,
+                ): Result<PluginPodcastDetail> = Result.success(
+                    PluginPodcastDetail(
+                        podcast = podA,
+                        episodes = persistentListOf(epADirect),
+                        page = 1,
+                        isEnd = true,
+                    ),
+                )
+            }
+            val sourceB = FakePluginMusicSource(serverBId, fullCapabilities)
+            val h = createPodcastHarness(listOf(sourceA, sourceB))
+            try {
+                // PluginLibraryState currently holds serverB's resume checkpoints for identical episode IDs.
+                h.base.coordinator.updateState {
+                    PluginLibraryState(
+                        serverId = serverBId,
+                        authRevision = 1L,
+                        isLoggedIn = true,
+                        supportsUserAuth = true,
+                        capabilities = fullCapabilities,
+                    ).withEpisodeResumeMapMerged(
+                        mapOf(
+                            sharedEpId to EpisodeResumeProgress(
+                                episodeId = sharedEpId,
+                                podcastId = "pod-b",
+                                positionMs = 95_000L,
+                                durationMs = 300_000L,
+                                updatedAtMs = 2_000L,
+                                completed = false,
+                            ),
+                            sharedRawMetaId to EpisodeResumeProgress(
+                                episodeId = sharedRawMetaId,
+                                podcastId = "pod-b",
+                                positionMs = 120_000L,
+                                durationMs = 300_000L,
+                                updatedAtMs = 2_000L,
+                                completed = false,
+                            ),
+                        ),
+                    )
+                }
+
+                // 1. playPodcastEpisodes (both direct ID & meta ID, and even when podcast.serverId points to B while episode is on A)
+                h.quickPlay.playPodcastEpisodes(podA, listOf(epADirect), startIndex = 0)
+                h.quickPlay.playPodcastEpisodes(podcast("pod-b", serverBId), listOf(epAMeta), startIndex = 0)
+                // 2. playPodcastEpisode (direct ID & raw meta episodeId)
+                h.quickPlay.playPodcastEpisode(epADirect)
+                h.quickPlay.playPodcastEpisode(epAMeta)
+                // 3. playPodcastLatestByFetch (cache miss remote fetch while pluginLibraryState belongs to serverB)
+                h.quickPlay.playPodcastLatestByFetch(podA)
+                advanceUntilIdle()
+
+                assertEquals(5, h.playback.podcastCalls.size)
+                h.playback.podcastCalls.forEachIndexed { idx, call ->
+                    assertEquals(
+                        "Entry #$idx must not leak serverB checkpoint into serverA episode",
+                        0L,
+                        call.initialPositionMs,
+                    )
+                }
+            } finally {
+                h.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
+            }
+        }
+
+    @Test
+    fun `same-source resume matches direct and metadata episodeId and returns zero for missing completed or too-short checkpoints`() =
+        runTest(StandardTestDispatcher()) {
+            val podA = podcast("pod-a", serverAId)
+            val epDirect = episodeSong("ep-direct", serverId = serverAId, podcastId = podA.id, podcastTitle = "Show A")
+            val epMetaOnly = Song(
+                id = "wrapped-meta-99",
+                serverId = serverAId,
+                title = "Episode Wrapped",
+                displayArtist = "Host A",
+                albumTitle = "Show A",
+                durationMs = 300_000L,
+                sourcePayloadJson = """{"__weiloxMediaType":"$PODCAST_EPISODE_MEDIA_TYPE","podcastId":"${podA.id}","podcastTitle":"Show A","episodeId":"raw-ep-99"}""",
+            )
+            val epMissing = episodeSong("ep-no-checkpoint", serverId = serverAId, podcastId = podA.id)
+            val epCompleted = episodeSong("ep-completed", serverId = serverAId, podcastId = podA.id)
+            val epTooShort = episodeSong("ep-too-short", serverId = serverAId, podcastId = podA.id)
+
+            val sourceA = object : FakePluginMusicSource(serverAId, fullCapabilities) {
+                override suspend fun getPodcastDetail(
+                    podcast: Podcast,
+                    page: Int,
+                    sortOrder: PodcastEpisodeSortOrder,
+                ): Result<PluginPodcastDetail> = Result.success(
+                    PluginPodcastDetail(
+                        podcast = podA,
+                        episodes = persistentListOf(epMetaOnly),
+                        page = 1,
+                        isEnd = true,
+                    ),
+                )
+            }
+            val h = createPodcastHarness(listOf(sourceA))
+            try {
+                h.base.coordinator.updateState {
+                    it.withEpisodeResumeMapMerged(
+                        mapOf(
+                            "ep-direct" to EpisodeResumeProgress(
+                                episodeId = "ep-direct",
+                                podcastId = podA.id,
+                                positionMs = 42_000L,
+                                durationMs = 300_000L,
+                                updatedAtMs = 1_000L,
+                                completed = false,
+                            ),
+                            "raw-ep-99" to EpisodeResumeProgress(
+                                episodeId = "raw-ep-99",
+                                podcastId = podA.id,
+                                positionMs = 77_000L,
+                                durationMs = 300_000L,
+                                updatedAtMs = 1_000L,
+                                completed = false,
+                            ),
+                            "ep-completed" to EpisodeResumeProgress(
+                                episodeId = "ep-completed",
+                                podcastId = podA.id,
+                                positionMs = 250_000L,
+                                durationMs = 300_000L,
+                                updatedAtMs = 1_000L,
+                                completed = true,
+                            ),
+                            "ep-too-short" to EpisodeResumeProgress(
+                                episodeId = "ep-too-short",
+                                podcastId = podA.id,
+                                positionMs = 4_000L,
+                                durationMs = 300_000L,
+                                updatedAtMs = 1_000L,
+                                completed = false,
+                            ),
+                        ),
+                    )
+                }
+
+                // Same-source positive matches across all 3 entry points (direct + podcastEpisodeMeta.episodeId)
+                h.quickPlay.playPodcastEpisodes(podA, listOf(epDirect, epMetaOnly), startIndex = 0)
+                h.quickPlay.playPodcastEpisodes(podA, listOf(epDirect, epMetaOnly), startIndex = 1)
+                h.quickPlay.playPodcastEpisode(epMetaOnly)
+                h.quickPlay.playPodcastLatestByFetch(podA)
+                advanceUntilIdle()
+                // No-checkpoint, completed, and <= 5s checkpoints must resolve to 0L
+                h.quickPlay.playPodcastEpisode(epMissing)
+                h.quickPlay.playPodcastEpisode(epCompleted)
+                h.quickPlay.playPodcastEpisode(epTooShort)
+                advanceUntilIdle()
+
+                assertEquals(7, h.playback.podcastCalls.size)
+                assertEquals(42_000L, h.playback.podcastCalls[0].initialPositionMs)
+                assertEquals(77_000L, h.playback.podcastCalls[1].initialPositionMs)
+                assertEquals(77_000L, h.playback.podcastCalls[2].initialPositionMs)
+                assertEquals(77_000L, h.playback.podcastCalls[3].initialPositionMs)
+                assertEquals(0L, h.playback.podcastCalls[4].initialPositionMs)
+                assertEquals(0L, h.playback.podcastCalls[5].initialPositionMs)
+                assertEquals(0L, h.playback.podcastCalls[6].initialPositionMs)
+
+                // Null serverId on PluginLibraryState must never leak residual entries.
+                h.base.coordinator.updateState {
+                    PluginLibraryState(serverId = null).withEpisodeResumeMapMerged(
+                        mapOf(
+                            "ep-direct" to EpisodeResumeProgress(
+                                episodeId = "ep-direct",
+                                podcastId = podA.id,
+                                positionMs = 42_000L,
+                                durationMs = 300_000L,
+                                updatedAtMs = 1_000L,
+                                completed = false,
+                            ),
+                        ),
+                    )
+                }
+                h.quickPlay.playPodcastEpisode(epDirect)
+                advanceUntilIdle()
+                assertEquals(8, h.playback.podcastCalls.size)
+                assertEquals(0L, h.playback.podcastCalls[7].initialPositionMs)
+            } finally {
+                h.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
+            }
+        }
 }
