@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.ui.AmbientArtworkState
+import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
 import kotlinx.collections.immutable.ImmutableSet
 
 /**
@@ -310,4 +311,32 @@ internal fun resolveNowPlayingShareOverlayStep(
             shouldDismiss = true,
         )
     }
+}
+
+/**
+ * Visibility and dismissal callback holder for [NativeArtworkViewerOverlay].
+ */
+@Stable
+internal data class NowPlayingArtworkViewerOverlay(
+    val showViewer: Boolean,
+    val onDismiss: () -> Unit,
+)
+
+/**
+ * Resolves the active [NativeArtworkViewerTarget] when the Now Playing stage is expanded, the
+ * viewer is requested visible, and [currentSong] carries a non-blank `coverArtId`.
+ */
+internal fun resolveNowPlayingArtworkViewerTarget(
+    isExpanded: Boolean,
+    showViewer: Boolean,
+    currentSong: Song?,
+): NativeArtworkViewerTarget? {
+    if (!isExpanded || !showViewer || currentSong == null) return null
+    val coverArtId = currentSong.coverArtId?.takeIf { it.isNotBlank() } ?: return null
+    return NativeArtworkViewerTarget(
+        serverId = currentSong.serverId,
+        coverArtId = coverArtId,
+        title = currentSong.title,
+        subtitle = currentSong.displayArtist,
+    )
 }

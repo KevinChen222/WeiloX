@@ -262,7 +262,10 @@ class NowPlayingShareOverlayLifecycleTest {
             stripped = strippedOverlays,
         )
         val modalOverlaysInfo = composables.single { it.functionName == "NowPlayingModalOverlays" }
-        assertEquals(26, modalOverlaysInfo.paramCount)
+        assertTrue(
+            "NowPlayingModalOverlays must stay <= 26 params after Share convergence, found ${modalOverlaysInfo.paramCount}",
+            modalOverlaysInfo.paramCount <= 26,
+        )
 
         val modelsSource = modelsFile.readText()
         assertTrue(

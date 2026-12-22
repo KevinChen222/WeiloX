@@ -37,7 +37,6 @@ import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.SongDownloadActionOutcome
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
-import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
 import com.amplayer.navidrome.ui.common.NowPlayingRatingPopover
 import com.amplayer.navidrome.ui.formatLyricsControlsSubtitle
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -342,8 +341,7 @@ internal fun NowPlayingModalOverlays(
     extrasActions: NowPlayingExtrasOverlayActions,
     shareState: NowPlayingShareOverlayState,
     shareActions: NowPlayingShareOverlayActions,
-    showArtworkViewer: Boolean,
-    onDismissArtworkViewer: () -> Unit,
+    artworkViewer: NowPlayingArtworkViewerOverlay,
     showRatingPopover: Boolean = false,
     ratingAnchorRect: Rect? = null,
     onSelectSongRating: (Song, Int) -> Unit = { _, _ -> },
@@ -532,15 +530,14 @@ internal fun NowPlayingModalOverlays(
         }
     }
 
-    if (isExpanded && showArtworkViewer && currentSong?.coverArtId != null) {
+    resolveNowPlayingArtworkViewerTarget(
+        isExpanded = isExpanded,
+        showViewer = artworkViewer.showViewer,
+        currentSong = currentSong,
+    )?.let { target ->
         NativeArtworkViewerOverlay(
-            target = NativeArtworkViewerTarget(
-                serverId = currentSong.serverId,
-                coverArtId = currentSong.coverArtId!!,
-                title = currentSong.title,
-                subtitle = currentSong.displayArtist,
-            ),
-            onDismiss = onDismissArtworkViewer,
+            target = target,
+            onDismiss = artworkViewer.onDismiss,
         )
     }
 }
