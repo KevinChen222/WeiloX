@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
@@ -50,28 +51,29 @@ internal fun ArtistSimilarArtistsSection(
     secondaryCircleFill: Color,
     onOpenSimilarArtist: (Artist) -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = ARTIST_CONTENT_HORIZONTAL_PADDING,
 ) {
     if (similarArtists.isEmpty()) return
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 18.dp, bottom = 6.dp)
+            .padding(top = 38.dp, bottom = 6.dp)
             .testTag("artist_similar_artists_section"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(15.dp),
     ) {
         Text(
             text = stringResource(R.string.artist_similar_artists_section),
             style = AmTheme.typography.title2.copy(
-                fontSize = 21.sp,
-                lineHeight = 26.sp,
+                fontSize = 20.sp,
+                lineHeight = 24.sp,
                 fontWeight = FontWeight.Bold,
             ),
             color = primaryInk,
-            modifier = Modifier.padding(horizontal = ARTIST_CONTENT_HORIZONTAL_PADDING),
+            modifier = Modifier.padding(horizontal = horizontalPadding),
         )
         LazyRow(
-            contentPadding = PaddingValues(horizontal = ARTIST_CONTENT_HORIZONTAL_PADDING),
+            contentPadding = PaddingValues(horizontal = horizontalPadding),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
                 .fillMaxWidth()

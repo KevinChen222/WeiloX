@@ -4,7 +4,6 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/AddServerScreen.kt::AddServerScree
 app/src/main/kotlin/com/amplayer/navidrome/ui/AlbumDetailScreen.kt::AlbumDetailScreen=41
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellNowPlayingOverlayHost.kt::AppShellPlayerOverlayHost=20
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellNowPlayingOverlayHost.kt::NowPlayingFullScreenHost=20
-app/src/main/kotlin/com/amplayer/navidrome/ui/ArtistDetailScreen.kt::ArtistDetailScreen=38
 app/src/main/kotlin/com/amplayer/navidrome/ui/LibraryScreen.kt::LibraryRootScreen=37
 app/src/main/kotlin/com/amplayer/navidrome/ui/LibrarySongsScreen.kt::LibrarySongsScreen=25
 app/src/main/kotlin/com/amplayer/navidrome/ui/ListenNowScreen.kt::ListenNowScreen=56
@@ -20,10 +19,6 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/SettingsCenterSheet.kt::SettingsCe
 app/src/main/kotlin/com/amplayer/navidrome/ui/album/AlbumHeroSection.kt::AlbumHeroSection=35
 app/src/main/kotlin/com/amplayer/navidrome/ui/album/AlbumMetadataAndStatusBlocks.kt::AlbumDetailTopBar=27
 app/src/main/kotlin/com/amplayer/navidrome/ui/album/ImmersiveAlbumTrackRow.kt::AlbumTrackSwipeRowItem=29
-app/src/main/kotlin/com/amplayer/navidrome/ui/artist/ArtistContentSections.kt::ArtistLatestReleaseCard=17
-app/src/main/kotlin/com/amplayer/navidrome/ui/artist/ArtistContentSections.kt::ArtistSongRowItem=19
-app/src/main/kotlin/com/amplayer/navidrome/ui/artist/ArtistHeroAndActions.kt::ArtistHeroSection=21
-app/src/main/kotlin/com/amplayer/navidrome/ui/artist/ArtistHeroAndActions.kt::ArtistDetailTopChrome=30
 app/src/main/kotlin/com/amplayer/navidrome/ui/common/CustomArtworkComponents.kt::CustomOverrideArtwork=16
 app/src/main/kotlin/com/amplayer/navidrome/ui/common/TrackSwipeActionRow.kt::TrackSwipeActionRow=19
 app/src/main/kotlin/com/amplayer/navidrome/ui/common/TrackSwipeActionRow.kt::TrackSwipeActionTileRevealLayer=16

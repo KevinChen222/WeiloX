@@ -1,20 +1,27 @@
 package com.amplayer.navidrome.ui.artist
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.model.Album
@@ -81,6 +88,49 @@ internal fun artistReleaseCategoryTitleRes(category: ArtistReleaseCategory): Int
     ArtistReleaseCategory.MIXTAPE -> R.string.artist_category_mixtapes
     ArtistReleaseCategory.APPEARS_ON -> R.string.artist_category_appears_on
     ArtistReleaseCategory.OTHER -> R.string.artist_category_other
+}
+
+@StringRes
+internal fun artistUiSectionTitleRes(kind: ArtistUiSectionKind): Int = when (kind) {
+    ArtistUiSectionKind.ALBUMS -> R.string.artist_category_albums
+    ArtistUiSectionKind.SINGLES_AND_EPS -> R.string.artist_category_singles_and_eps
+    ArtistUiSectionKind.LIVE -> R.string.artist_category_live
+    ArtistUiSectionKind.COMPILATIONS -> R.string.artist_category_compilations
+    ArtistUiSectionKind.REMIXES -> R.string.artist_category_remixes
+    ArtistUiSectionKind.MIXTAPES -> R.string.artist_category_mixtapes
+    ArtistUiSectionKind.APPEARS_ON -> R.string.artist_category_appears_on
+    ArtistUiSectionKind.OTHER -> R.string.artist_category_other
+}
+
+@Composable
+internal fun ArtistSectionHeader(
+    title: String, showChevron: Boolean, onClick: (() -> Unit)?, metrics: ArtistLayoutMetrics,
+    primaryInk: Color, secondaryInk: Color,
+    modifier: Modifier = Modifier,
+) {
+    val canClick = showChevron && onClick != null
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = metrics.horizontalPadding, end = metrics.horizontalPadding, top = 18.dp, bottom = 14.dp)
+            .then(if (canClick) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .testTag("artist_section_header"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = AmTheme.typography.title2.copy(fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold),
+            color = primaryInk,
+        )
+        if (canClick) {
+            Image(
+                painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
+                contentDescription = null,
+                modifier = Modifier.padding(start = 4.dp).size(16.dp),
+                colorFilter = ColorFilter.tint(secondaryInk),
+            )
+        }
+    }
 }
 
 @Composable
