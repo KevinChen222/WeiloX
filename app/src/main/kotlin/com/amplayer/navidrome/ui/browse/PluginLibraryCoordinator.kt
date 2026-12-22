@@ -106,14 +106,12 @@ internal class PluginLibraryCoordinator(
 
     private var pluginSnapshotHydrationJob: Job? = null
     private var pluginHomeAccountJob: Job? = null
-    private var pluginRecommendPodcastsJob: Job? = null
     private var pluginLibrarySectionsJob: Job? = null
     private val pluginCustomSectionJobs = mutableMapOf<String, Job>()
     private var pluginDailySongsJob: Job? = null
 
     private val dailySongsRequestToken = AtomicLong(0L)
     private val recentSongsRequestToken = AtomicLong(0L)
-    private val recommendPodcastsRequestToken = AtomicLong(0L)
     private val customSectionRequestTokens = ConcurrentHashMap<String, AtomicLong>()
 
     private val playlistsLoader = PluginPlaylistsLoader(
@@ -181,6 +179,17 @@ internal class PluginLibraryCoordinator(
         currentAuthRevision = { pluginManager?.authRevision?.value },
     )
 
+    private val recommendPodcastsLoader = PluginRecommendPodcastsLoader(
+        scope = scope,
+        activeServer = activeServer,
+        sessionCoordinator = sessionCoordinator,
+        sourceRegistry = sourceRegistry,
+        readState = { _pluginLibraryState.value },
+        updateState = _pluginLibraryState::update,
+        getString = getString,
+        currentAuthRevision = { pluginManager?.authRevision?.value },
+    )
+
     private fun nextCustomSectionToken(sectionId: String): Long =
         customSectionRequestTokens.computeIfAbsent(sectionId) { AtomicLong(0L) }.incrementAndGet()
 
@@ -203,17 +212,6 @@ internal class PluginLibraryCoordinator(
         _pluginLibraryState.update { state ->
             if (state.serverId == serverId && state.isLoadingRecent) {
                 state.copy(isLoadingRecent = false)
-            } else {
-                state
-            }
-        }
-    }
-
-    private fun clearRecommendPodcastsLoadingIfCurrent(serverId: ServerId, token: Long) {
-        if (recommendPodcastsRequestToken.get() != token) return
-        _pluginLibraryState.update { state ->
-            if (state.serverId == serverId && state.isLoadingRecommendPodcasts) {
-                state.copy(isLoadingRecommendPodcasts = false)
             } else {
                 state
             }
@@ -929,80 +927,11 @@ internal class PluginLibraryCoordinator(
     }
 
     fun ensurePluginRecommendPodcastsLoaded(force: Boolean = false) {
-        val server = activeServer.value?.takeIf { it.isPlugin } ?: return
-        val registry = sourceRegistry ?: return
-        val state = _pluginLibraryState.value
-        if (state.serverId != server.id || !state.capabilities.supportsRecommendPodcasts) return
-        if (!force && (state.recommendPodcastsPage > 0 || state.isLoadingRecommendPodcasts)) return
-        loadPluginRecommendPodcastsPage(server.id, page = 1, registry = registry, force = force)
+        recommendPodcastsLoader.ensureLoaded(force = force)
     }
 
     fun loadMorePluginRecommendPodcasts() {
-        val server = activeServer.value?.takeIf { it.isPlugin } ?: return
-        val registry = sourceRegistry ?: return
-        val state = _pluginLibraryState.value
-        if (state.serverId != server.id || !state.capabilities.supportsRecommendPodcasts) return
-        if (state.isLoadingRecommendPodcasts || state.recommendPodcastsEnd || state.recommendPodcastsPage <= 0) return
-        loadPluginRecommendPodcastsPage(server.id, page = state.recommendPodcastsPage + 1, registry = registry, force = false)
-    }
-
-    private fun loadPluginRecommendPodcastsPage(
-        serverId: ServerId,
-        page: Int,
-        registry: SourceRegistry,
-        force: Boolean,
-    ) {
-        val epoch = sessionCoordinator.currentEpoch()
-        if (!force && pluginRecommendPodcastsJob?.isActive == true) return
-        val token = recommendPodcastsRequestToken.incrementAndGet()
-        if (force) pluginRecommendPodcastsJob?.cancel()
-        _pluginLibraryState.update { cur ->
-            if (cur.serverId == serverId && recommendPodcastsRequestToken.get() == token) {
-                cur.copy(
-                    isLoadingRecommendPodcasts = true,
-                    recommendPodcastsError = null,
-                    recommendPodcastsRemediation = null,
-                )
-            } else {
-                cur
-            }
-        }
-        val job = scope.launch {
-            try {
-                val res = runSuspendCatching {
-                    registry.getRecommendPodcasts(serverId, page = page).getOrThrow()
-                }
-                if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-                if (recommendPodcastsRequestToken.get() != token) return@launch
-                res.onSuccess { pageResult ->
-                    _pluginLibraryState.update { cur ->
-                        if (cur.serverId == serverId && recommendPodcastsRequestToken.get() == token) {
-                            cur.mergeRecommendPodcastsPage(pageResult)
-                        } else {
-                            cur
-                        }
-                    }
-                }.onFailure { err ->
-                    _pluginLibraryState.update { cur ->
-                        if (cur.serverId == serverId && recommendPodcastsRequestToken.get() == token) {
-                            cur.copy(
-                                isLoadingRecommendPodcasts = false,
-                                recommendPodcastsError = ErrorMessages.formatDetailLoadError(err, getString),
-                                recommendPodcastsRemediation = resolvePluginErrorRemediation(err),
-                            )
-                        } else {
-                            cur
-                        }
-                    }
-                }
-            } finally {
-                clearRecommendPodcastsLoadingIfCurrent(serverId, token)
-            }
-        }
-        job.invokeOnCompletion {
-            clearRecommendPodcastsLoadingIfCurrent(serverId, token)
-        }
-        pluginRecommendPodcastsJob = job
+        recommendPodcastsLoader.loadMore()
     }
 
     private fun launchPluginLibrarySectionsRefresh(serverId: ServerId, epoch: Long) {
@@ -1331,15 +1260,13 @@ internal class PluginLibraryCoordinator(
         followedArtistsLoader.cancel()
         likedSongsLoader.cancelAll()
         subscribedPodcastsLoader.cancelAll()
-        recommendPodcastsRequestToken.incrementAndGet()
+        recommendPodcastsLoader.cancel()
         customSectionRequestTokens.values.forEach { it.incrementAndGet() }
 
         pluginSnapshotHydrationJob?.cancel()
         pluginSnapshotHydrationJob = null
         pluginHomeAccountJob?.cancel()
         pluginHomeAccountJob = null
-        pluginRecommendPodcastsJob?.cancel()
-        pluginRecommendPodcastsJob = null
         pluginLibrarySectionsJob?.cancel()
         pluginLibrarySectionsJob = null
         pluginCustomSectionJobs.values.forEach { it.cancel() }
