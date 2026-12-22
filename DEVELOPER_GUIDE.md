@@ -17,11 +17,11 @@
 ### 1.2 反屎山与根因优先
 - **最小改动 = 彻底消除根因所需的最小范围**：严禁以“小 PR / 改动太大 / 不顺手重构”为借口，在症状处堆叠兜底分支、塞入新布尔开关或写注释交差。“不顺手重构”仅禁止改动与当前根因无关的邻近模块或代码风格。
 - **跨边界熔断**：若根因修复涉及跨模块契约重构且超出当前授权范围，立即停止打补丁，向用户汇报根因与改造方案待拍板。
-- **机械卫生护栏（`CodeHygieneGuardTest`，挂入 `verifyJvm`）**：
-  - 生产源码（`src/main`）新增 `.kt` 文件硬上限 `<= 500` 行，新增 `@Composable` 函数参数上限 `<= 15`（存量按棘轮基线只降不升）；
-  - 严禁出现 `TODO()`、`NotImplementedError` 及 `TODO`/`FIXME`/`HACK`/`WORKAROUND` 占位注释；
-  - 死代码 `@Suppress` 棘轮只降不升，`compose_stability_config.conf` 显式类名必须真实存在；
-  - 协程与 `suspend` 内统一复用 `:core:common` 的 `runSuspendCatching`，严禁裸 `runCatching` 或宽泛 `catch` 静默吞掉 `CancellationException`。
+- **机械卫生护栏（`CodeHygieneGuardTest`，挂入 `verifyJvm`）与历史防抬高门禁**：
+  - 生产源码（`src/main`）新增 `.kt` 文件硬上限 `<= 500` 行，新增 `@Composable` 函数参数上限 `<= 15`（存量 5 类棘轮基线锁于 `app/src/test/resources/hygiene/`，只降不升）；
+  - 严禁出现 `TODO()`、`NotImplementedError` 及 `TODO`/`FIXME`/`HACK`/`WORKAROUND` 占位注释；死代码 `@Suppress` 只降不升，`compose_stability_config.conf` 显式类名必须真实存在；
+  - 协程与 `suspend` 内统一复用 `:core:common` 的 `runSuspendCatching`，严禁裸 `runCatching` 或宽泛 `catch` 静默吞掉 `CancellationException`；
+  - 合并前必过 `:app:verifyHygieneBaselineHistory -PbaselineTargetBranch=main`，强校验 HEAD、暂存区与工作区无任何基线抬高或违规新增。
 
 ### 1.3 WeiloX 注释三选一准入制
 仅允许写入以下三类注释，其余一律不写：
@@ -34,7 +34,7 @@
 ### 1.4 防幻觉验证纪律
 1. **先读后引**：严禁凭记忆猜类名、API、文件路径或 Gradle task；修改或引用前必须用工具读取真实声明。
 2. **末改后实跑**：任何“已通过/已修复”声明必须在**最后一次编辑后**实跑命令，并附真实输出或 `scripts/verify-delivery.sh` 机器回执；严禁复用旧输出或删弱断言。
-3. **独立复核**：跨模块、播放/DB、UI 动效变更或 `/swarm` 多代理任务，须由独立核验视角对照真实 `git diff` 与原始命令输出复核。
+3. **独立复核与测试分层**：跨模块、播放/DB、UI 动效变更或 `/swarm` 多代理任务，须由独立核验视角对照真实 `git diff` 与原始命令输出复核；区分纯 JVM 状态测试与真实 Compose/仪器化交互测试，禁止仅凭状态机单测宣称触摸或无障碍路径已验证，且须如实报告所有跳过或既有失败项。
 4. **运行时以实测为准**：UI、动效、帧率与功耗必须凭真实截帧、`dumpsys gfxinfo`/`top -H`/`logcat`/`meminfo` 验证，禁止凭读代码臆断。
 
 ### 1.5 视觉/动效与净室安全
@@ -53,7 +53,7 @@
 | **L0 纯 JVM 底座** | `:core:model`, `:core:source`, `:core:media-container`, `:core:recommendations` | 领域模型、音源与插件契约、容器/二进制解析、每日推荐纯函数排序器 | **纯 JVM（0 Android/Compose/OkHttp/Room/Media3）**；`:core:model` 同步登记 `compose_stability_config.conf` |
 | **L1 0-Compose 引擎层** | `:core:common`, `:core:plugin-runtime`, `:core:subsonic`, `:core:database`, `:core:playback`, `:core:lyrics`, `:core:local-scanner` | 协程限定符与 `runSuspendCatching`、`isolatedProcess` QuickJS 沙箱、OpenSubsonic 客户端、Room SSOT/Paging/FTS4、Media3 播放/DSP/离线、歌词解析与 `@IntoSet` 源、本地扫描 | **全部 0 Compose**；`:core:plugin-runtime` 与 `:core:subsonic` 禁 Room/Media3；在线服与本地库按 `serverId` 严格隔离 |
 | **L2 光学与 UI 组件层** | `:core:jelly`, `:core:liquidglass`, `:core:liquidmenu`, `:core:designsystem-am`, `:core:miniplayer`, `:core:contextmenu`, `:core:lyrics-ui` | Layer-0 纯物理、液态玻璃光学与模糊池、独立液态菜单、Mochi iOS 26 主题/底栏/流体/封面、迷你播放器形变、上下文菜单适配、120Hz 动态歌词 UI | **仅 `:core:liquidglass` 允许直接依赖 `io.github.kyant0:backdrop`**；除 `:core:designsystem-am` 外全部 0 Hilt；全部 0 Room/Media3 |
-| **L3 应用壳与基准层** | `:app`, `:benchmark` | 薄壳组装、导航与容器转场、ViewModel、插件/设置 UI、Glance、备份 v5、Debug 工具（Release 空桩）；Macrobenchmark 与 Baseline Profile | 新状态域拆独立 State Holder/VM；`:benchmark` 不打入正式 APK |
+| **L3 应用壳与基准层** | `:app`, `:benchmark` | 薄壳组装、导航转场状态机、协调器化 ViewModel、插件/设置/播放页 UI、Glance、备份 v5、Debug 工具（Release 空桩）；Macrobenchmark 与 Baseline Profile | `ui/browse`+`ui/plugin`（浏览/插件/播客）、`ui/settings`（设置/存储）、`ui/player`（播放/弹层）、`ui/navigation`（转场状态机）；`:benchmark` 不打入正式 APK |
 
 ### 工具链与升级约束
 - 统一使用 **JDK 17**；版本号以 [app/build.gradle.kts](app/build.gradle.kts) 为准（`GeneratePluginHostVersionTask` 自动同步插件宿主版本），依赖锁定以 [gradle/libs.versions.toml](gradle/libs.versions.toml) 为准。
@@ -69,7 +69,10 @@
 3. **并发、隐私与隔离锁**：
    - OpenSubsonic 单服跨通道并发 `<= 4`（`SubsonicRequestBudget`）；
    - 每日推荐隐藏云歌单 **`WeiloX·每日推荐`** 与 **`WeiloX·不推荐`** 强制 `!isPublic`，检出公开即在 `NonCancellable` 锁回私有并抛 `PlaylistPrivacyException`；
-   - 插件源（`plugin:*`）严禁写入 Room 曲库目录表；插件 Cookie、`userVariables`、`env.storage` 与 SABR 会话数据严禁入 Backup v5 或明文日志。
+   - 插件源（`plugin:*`）禁写 Room 曲库表；Cookie/`userVariables`/`env.storage`/SABR 会话禁入 Backup v5 或明文日志；
+   - 插件异步拉取、分页与 SWR 快照须校验 `(epoch, serverId, requestToken, authRevision, isLoggedIn)` 并以 `finally` + `invokeOnCompletion` 清 loading；播客 `episodeResumeMap` 按单集 `episode.serverId` 隔离；
+   - 歌词分享退出期由 `NowPlayingFullScreenAnimatedOverlay` 同步屏蔽指针（`blockPointersWhenOutgoing`）与无障碍（`clearAndSetSemantics`），`LyricsShareCardSheet` 经 `actionsEnabled` 阻断新导出且不打断已启动导出；导出封面校验 `<serverId>:<coverArtId>` 归属后冻结（冷未命中/跨源/无封面回退空占位）；
+   - 转场状态机（`IosNavTransitionState`/`AlbumZoomSourceRegistry`/`AlbumZoomFrameResolver`/`AnchorPredictiveBackState`）与存储清理（`StorageManagementCoordinator`）保持所有权清晰与纯函数可测。
 4. **体积与双语纯度**：Release `arm64-v8a` APK 严格 `< 30 MB`（CI 与 `scripts/verify-delivery.sh` 硬校验）；全局中英双语由 `BilingualLocalizationPurityTest` 自动发现全仓含 `strings*.xml` 模块并校验 key 对齐、英文零 CJK 与源码零硬编码中文。
 5. **120Hz 与低发热 5 条核心铁律**（7 条端到端数据流、液态玻璃金字塔、容器转场与 ColorOS 机制见 [docs/ARCHITECTURE_INVARIANTS.md](docs/ARCHITECTURE_INVARIANTS.md)）：
    - 零高频顶层重组与滚动期坐标遍历：进度/弹簧/亮度/IME 经稳定 lambda 延迟至绘制/层阶段，源锚点统一零 `composed` `Modifier.Node`；
@@ -84,6 +87,11 @@
 - **新增 OpenSubsonic 接口**：`SubsonicDtos`（全字段默认值）→ `SubsonicMappers` → `SubsonicApiClient` → `DefaultSubsonicApiClient`（经 `httpExecutor.execute` 走 4 并发预算）→ `MockWebServer` 单测。
 - **新增 `@IntoSet` 歌词源或状态栏歌词 Sink**：歌词源注册于 `core/lyrics/src/main/kotlin/com/amplayer/navidrome/core/lyrics/provider`（外部源加开关门控）；状态栏 Sink 注册于 `core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/lyrics/StatusBarLyricsSinks.kt`，IPC 必容错包裹且默认关闭。
 
+### 3.3 高风险改动与实机验收规范
+高风险范围：**插件认证/会话隔离/并发分页、跨音源与播客断点隔离、播放队列/Media3/DSP/Direct Bypass、歌词时钟与 NowPlaying/分享弹层手势、AlbumZoom/AnchorCard/IosParallaxNavTransition/预测性返回、液态玻璃与 120Hz 渲染、缓存清理与永久下载保护、Room 迁移与 Backup v5、跨模块公开 API 与 Gradle 依赖**（`:core:playback`/`:core:database` 下载模型与 `:core:designsystem-am`/`:core:subsonic` 封面契约保持共享边界，改动跨模块公开 API 须先评估全部调用方与 ABI）。
+
+执行闭环：**可独立撤销基准 → 单步最小修改 → 定向 JVM 与真实 Compose/仪器化测试 → 核查 `git diff` → 构建同签名候选 APK 并完成真机实测与截帧/`gfxinfo`/`logcat` 核验 → 确认无回归后再推进**。严禁叠加未验证高风险改动，严禁用 `git reset --hard` / 卸载应用 / 清库掩盖回归。
+
 ---
 
 ## 4. 标准构建、校验、验收与发布命令
@@ -91,8 +99,8 @@
 > 统一使用 JDK 17（Linux 典型路径 `JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64`）。多设备环境**严禁裸 `adb`**，一律显式带 `-s <serial>`。
 
 ```bash
-# 1. 模块边界 + 卫生护栏 + 文档完整性 + 全模块 JVM 单测
-JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew verifyJvm --no-daemon
+# 1. 模块边界 + 卫生护栏 + 历史基线防抬高 + 文档完整性 + 全模块 JVM 单测 + androidTest 编译
+JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew verifyModuleBoundaries verifyJvm :app:verifyHygieneBaselineHistory -PbaselineTargetBranch=main :app:assembleDebugAndroidTest --no-daemon
 
 # 2. 交付一键校验与机器回执（verifyJvm + lintVitalRelease；加 --with-apk 编 arm64-v8a Release 并校验 < 30 MB）
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash scripts/verify-delivery.sh --with-apk
