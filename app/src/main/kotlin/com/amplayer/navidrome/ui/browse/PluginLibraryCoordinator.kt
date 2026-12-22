@@ -107,7 +107,6 @@ internal class PluginLibraryCoordinator(
     private var pluginSnapshotHydrationJob: Job? = null
     private var pluginHomeAccountJob: Job? = null
     private var pluginPlaylistsJob: Job? = null
-    private var pluginArtistsJob: Job? = null
     private var pluginLikedSongsJob: Job? = null
     private var pluginSubscribedPodcastsJob: Job? = null
     private var pluginRecommendPodcastsJob: Job? = null
@@ -118,13 +117,25 @@ internal class PluginLibraryCoordinator(
     private val dailySongsRequestToken = AtomicLong(0L)
     private val recentSongsRequestToken = AtomicLong(0L)
     private val playlistsRequestToken = AtomicLong(0L)
-    private val artistsRequestToken = AtomicLong(0L)
     private val likedSongsRequestToken = AtomicLong(0L)
     private val subscribedPodcastsRequestToken = AtomicLong(0L)
     private val recommendPodcastsRequestToken = AtomicLong(0L)
     private val customSectionRequestTokens = ConcurrentHashMap<String, AtomicLong>()
 
     private val savedAlbumsLoader = PluginSavedAlbumsLoader(
+        scope = scope,
+        activeServer = activeServer,
+        sessionCoordinator = sessionCoordinator,
+        sourceRegistry = sourceRegistry,
+        snapshotStorage = snapshotStorage,
+        readState = { _pluginLibraryState.value },
+        updateState = _pluginLibraryState::update,
+        getString = getString,
+        clockMs = clockMs,
+        currentAuthRevision = { pluginManager?.authRevision?.value },
+    )
+
+    private val followedArtistsLoader = PluginFollowedArtistsLoader(
         scope = scope,
         activeServer = activeServer,
         sessionCoordinator = sessionCoordinator,
@@ -170,17 +181,6 @@ internal class PluginLibraryCoordinator(
         _pluginLibraryState.update { state ->
             if (state.serverId == serverId && state.isLoadingPlaylists) {
                 state.copy(isLoadingPlaylists = false)
-            } else {
-                state
-            }
-        }
-    }
-
-    private fun clearArtistsLoadingIfCurrent(serverId: ServerId, token: Long) {
-        if (artistsRequestToken.get() != token) return
-        _pluginLibraryState.update { state ->
-            if (state.serverId == serverId && state.isLoadingArtists) {
-                state.copy(isLoadingArtists = false)
             } else {
                 state
             }
@@ -1011,88 +1011,11 @@ internal class PluginLibraryCoordinator(
     }
 
     fun ensurePluginFollowedArtistsLoaded(force: Boolean = false) {
-        val server = activeServer.value?.takeIf { it.isPlugin } ?: return
-        val registry = sourceRegistry ?: return
-        val state = _pluginLibraryState.value
-        if (state.serverId != server.id || !state.isLoggedIn || !state.capabilities.supportsUserFollowedArtists) return
-        val favTtlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)
-        if (!force && (state.isFollowedArtistsFresh(clockMs(), favTtlMs) || state.isLoadingArtists)) return
-        loadPluginFollowedArtistsPage(server.id, page = 1, registry = registry, force = force)
+        followedArtistsLoader.ensureLoaded(force = force)
     }
 
     fun loadMorePluginFollowedArtists() {
-        val server = activeServer.value?.takeIf { it.isPlugin } ?: return
-        val registry = sourceRegistry ?: return
-        val state = _pluginLibraryState.value
-        if (state.serverId != server.id || !state.isLoggedIn || !state.capabilities.supportsUserFollowedArtists) return
-        if (state.isLoadingArtists || state.artistsEnd || state.artistsPage <= 0) return
-        loadPluginFollowedArtistsPage(server.id, page = state.artistsPage + 1, registry = registry, force = false)
-    }
-
-    private fun loadPluginFollowedArtistsPage(
-        serverId: ServerId,
-        page: Int,
-        registry: SourceRegistry,
-        force: Boolean,
-    ) {
-        val epoch = sessionCoordinator.currentEpoch()
-        if (!force && pluginArtistsJob?.isActive == true) return
-        val token = artistsRequestToken.incrementAndGet()
-        if (force) pluginArtistsJob?.cancel()
-        val hasHydrated = page == 1 && _pluginLibraryState.value.let { it.serverId == serverId && it.followedArtists.isNotEmpty() }
-        _pluginLibraryState.update { cur ->
-            if (cur.serverId == serverId && artistsRequestToken.get() == token) {
-                cur.copy(
-                    isLoadingArtists = !hasHydrated || cur.isLoadingArtists,
-                    followedArtistsError = null,
-                    followedArtistsRemediation = null,
-                )
-            } else {
-                cur
-            }
-        }
-        val job = scope.launch {
-            try {
-                val res = runSuspendCatching {
-                    registry.getUserFollowedArtists(serverId, page = page).getOrThrow()
-                }
-                if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-                if (artistsRequestToken.get() != token) return@launch
-                res.onSuccess { pageResult ->
-                    val savedAt = if (page == 1) clockMs() else null
-                    _pluginLibraryState.update { cur ->
-                        if (cur.serverId == serverId && artistsRequestToken.get() == token) {
-                            cur.mergeFollowedArtistsPage(pageResult, savedAtEpochMs = savedAt)
-                        } else {
-                            cur
-                        }
-                    }
-                    if (page == 1) {
-                        snapshotStorage?.let { storage ->
-                            runSuspendCatching { storage.saveUserFollowedArtistsSnapshot(serverId, pageResult) }
-                        }
-                    }
-                }.onFailure { err ->
-                    _pluginLibraryState.update { cur ->
-                        if (cur.serverId == serverId && artistsRequestToken.get() == token) {
-                            cur.copy(
-                                isLoadingArtists = false,
-                                followedArtistsError = ErrorMessages.formatDetailLoadError(err, getString),
-                                followedArtistsRemediation = resolvePluginErrorRemediation(err),
-                            )
-                        } else {
-                            cur
-                        }
-                    }
-                }
-            } finally {
-                clearArtistsLoadingIfCurrent(serverId, token)
-            }
-        }
-        job.invokeOnCompletion {
-            clearArtistsLoadingIfCurrent(serverId, token)
-        }
-        pluginArtistsJob = job
+        followedArtistsLoader.loadMore()
     }
 
     fun ensurePluginLikedSongsLoaded(force: Boolean = false) {
@@ -1669,7 +1592,7 @@ internal class PluginLibraryCoordinator(
         recentSongsRequestToken.incrementAndGet()
         playlistsRequestToken.incrementAndGet()
         savedAlbumsLoader.cancel()
-        artistsRequestToken.incrementAndGet()
+        followedArtistsLoader.cancel()
         likedSongsRequestToken.incrementAndGet()
         subscribedPodcastsRequestToken.incrementAndGet()
         recommendPodcastsRequestToken.incrementAndGet()
@@ -1681,8 +1604,6 @@ internal class PluginLibraryCoordinator(
         pluginHomeAccountJob = null
         pluginPlaylistsJob?.cancel()
         pluginPlaylistsJob = null
-        pluginArtistsJob?.cancel()
-        pluginArtistsJob = null
         pluginLikedSongsJob?.cancel()
         pluginLikedSongsJob = null
         pluginSubscribedPodcastsJob?.cancel()
