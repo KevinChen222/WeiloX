@@ -43,7 +43,6 @@ import com.amplayer.navidrome.ui.plugin.PLUGIN_PLAYBACK_MAX_PAGES
 import com.amplayer.navidrome.ui.plugin.PLUGIN_PLAYBACK_MAX_TRACKS
 import com.amplayer.navidrome.ui.plugin.PluginTrackListPaginationState
 import com.amplayer.navidrome.ui.plugin.collectBoundedPluginSongs
-import com.amplayer.navidrome.ui.plugin.resolveSyncedPluginPlaylistSongCount
 import com.amplayer.navidrome.ui.resolveAlbumQuickPlay
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -89,6 +88,12 @@ internal class QuickPlayQueueCoordinator(
     private val isOfflineMode: () -> Boolean = { false },
 ) {
     val playIntentCoordinator = LibraryPlayIntentCoordinator(scope)
+    private val pluginPlaylistPlaybackExpander = PluginPlaylistPlaybackExpander(
+        sessionCoordinator = sessionCoordinator,
+        detailCoordinator = detailCoordinator,
+        pluginCoordinator = pluginCoordinator,
+        sourceRegistry = sourceRegistry,
+    )
     private val recentPlayedItemsByServer = HashMap<ServerId, ImmutableList<HomeShelfItem>>()
 
     private val _albumPlaybackNotices = Channel<AlbumPlaybackNotice>(Channel.BUFFERED)
@@ -246,15 +251,22 @@ internal class QuickPlayQueueCoordinator(
             return
         }
         val epoch = sessionCoordinator.currentEpoch()
-        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, playlist.serverId) }
+        val expectedAuthRevision = pluginCoordinator.pluginLibraryState.value
+            .takeIf { it.serverId == playlist.serverId }
+            ?.authRevision
+        val isSessionCurrent = {
+            sessionCoordinator.isSessionCurrent(epoch, playlist.serverId) &&
+                isPluginAuthCurrent(playlist.serverId, expectedAuthRevision)
+        }
         playIntentCoordinator.launchReplaceFetch(
             isSessionCurrent = isSessionCurrent,
             fetch = {
-                expandPluginPlaylistForPlayback(
+                pluginPlaylistPlaybackExpander.expandForPlayback(
                     playlist = playlist,
                     initialSongs = songs,
                     epoch = epoch,
                     isSessionCurrent = isSessionCurrent,
+                    expectedAuthRevision = expectedAuthRevision,
                 )
             },
             onCommit = { expanded ->
@@ -274,14 +286,26 @@ internal class QuickPlayQueueCoordinator(
         mode: PlaylistQuickPlayMode,
     ) {
         val epoch = sessionCoordinator.currentEpoch()
-        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, playlist.serverId) }
+        val isRemotePlugin = isRemotePluginPlaylist(playlist.serverId, playlist.id)
+        val expectedAuthRevision = if (isRemotePlugin) {
+            pluginCoordinator.pluginLibraryState.value
+                .takeIf { it.serverId == playlist.serverId }
+                ?.authRevision
+        } else {
+            null
+        }
+        val isSessionCurrent = {
+            sessionCoordinator.isSessionCurrent(epoch, playlist.serverId) &&
+                isPluginAuthCurrent(playlist.serverId, expectedAuthRevision)
+        }
         val fetchDetail: suspend () -> PlaylistWithSongs? = {
-            if (isRemotePluginPlaylist(playlist.serverId, playlist.id)) {
-                expandPluginPlaylistForPlayback(
+            if (isRemotePlugin) {
+                pluginPlaylistPlaybackExpander.expandForPlayback(
                     playlist = playlist,
                     initialSongs = null,
                     epoch = epoch,
                     isSessionCurrent = isSessionCurrent,
+                    expectedAuthRevision = expectedAuthRevision,
                 )
             } else {
                 libraryRepository.refreshPlaylistDetail(playlist.serverId, playlist.id).getOrNull()
@@ -398,149 +422,10 @@ internal class QuickPlayQueueCoordinator(
         )
     }
 
-    private suspend fun expandPluginPlaylistForPlayback(
-        playlist: Playlist,
-        initialSongs: List<Song>?,
-        epoch: Long,
-        isSessionCurrent: () -> Boolean,
-    ): PlaylistWithSongs? {
-        val registry = sourceRegistry
-            ?: return initialSongs?.let { PlaylistWithSongs(playlist = playlist, songs = it.toImmutableList()) }
-        val key = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
-        val expectedAuthRevision = pluginCoordinator.pluginLibraryState.value
-            .takeIf { it.serverId == playlist.serverId }
-            ?.authRevision
-        detailCoordinator.cancelPlaylistSongsLoadMore(key)
-
-        val cachedDetail = detailCoordinator.playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).detail
-        val cachedPagination = detailCoordinator.playlistPaginationSnapshot(key)
-
-        var resolvedPlaylist: Playlist
-        val startSongs: ImmutableList<Song>
-        val startPagination: PluginTrackListPaginationState
-        if (initialSongs != null) {
-            resolvedPlaylist = cachedDetail?.playlist ?: playlist
-            startSongs = if (cachedDetail != null && cachedDetail.songs.size >= initialSongs.size) {
-                cachedDetail.songs
-            } else {
-                initialSongs.toImmutableList()
-            }
-            startPagination = cachedPagination ?: PluginTrackListPaginationState(songsPage = 1, songsIsEnd = true)
-        } else if (cachedDetail != null && cachedDetail.songs.isNotEmpty() && cachedPagination != null) {
-            resolvedPlaylist = cachedDetail.playlist
-            startSongs = cachedDetail.songs
-            startPagination = cachedPagination
-        } else {
-            val firstPage = runSuspendCatching {
-                registry.getPlaylistDetail(playlist.serverId, playlist, page = 1).getOrThrow()
-            }.getOrNull() ?: return null
-            if (!isSessionCurrent()) return null
-            startSongs = firstPage.songs
-            startPagination = PluginTrackListPaginationState.fromInitialPlaylistDetail(firstPage)
-            val isFirstPageComplete = startPagination.songsIsEnd &&
-                (firstPage.songsIsEnd || firstPage.songs.isNotEmpty() || firstPage.playlist.songCount == 0)
-            val libraryKnownCount = pluginCoordinator.pluginLibraryState.value
-                .knownPlaylistSongCount(playlist.serverId, playlist.id) ?: 0
-            val syncedCount = resolveSyncedPluginPlaylistSongCount(
-                existingCount = maxOf(playlist.songCount, libraryKnownCount),
-                reportedCount = firstPage.playlist.songCount,
-                loadedCount = firstPage.songs.size,
-                isPaginationComplete = isFirstPageComplete,
-            )
-            resolvedPlaylist = firstPage.playlist.copy(songCount = syncedCount)
-            detailCoordinator.playlistDetailCache.putDetail(
-                key = key,
-                detail = PlaylistWithSongs(playlist = resolvedPlaylist, songs = startSongs),
-                extractSummary = PlaylistWithSongs::playlist,
-            )
-            detailCoordinator.updatePlaylistPaginationState(key) { startPagination }
-            pluginCoordinator.syncPlaylistSongCount(
-                serverId = playlist.serverId,
-                playlistId = playlist.id,
-                songCount = syncedCount,
-                isComplete = isFirstPageComplete,
-                expectedAuthRevision = expectedAuthRevision,
-            )
-        }
-
-        if (!startPagination.hasMoreSongs || startSongs.size >= PLUGIN_PLAYBACK_MAX_TRACKS) {
-            if (startPagination.songsIsEnd && startSongs.isNotEmpty()) {
-                val syncedCount = resolveSyncedPluginPlaylistSongCount(
-                    existingCount = resolvedPlaylist.songCount,
-                    reportedCount = resolvedPlaylist.songCount,
-                    loadedCount = startSongs.size,
-                    isPaginationComplete = true,
-                )
-                if (resolvedPlaylist.songCount != syncedCount) {
-                    resolvedPlaylist = resolvedPlaylist.copy(songCount = syncedCount)
-                }
-                pluginCoordinator.syncPlaylistSongCount(
-                    serverId = playlist.serverId,
-                    playlistId = playlist.id,
-                    songCount = syncedCount,
-                    isComplete = true,
-                    expectedAuthRevision = expectedAuthRevision,
-                )
-            }
-            return PlaylistWithSongs(playlist = resolvedPlaylist, songs = startSongs)
-        }
-
-        detailCoordinator.updatePlaylistPaginationState(key) {
-            it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
-        }
-        try {
-            val expanded = collectBoundedPluginSongs(
-                initialSongs = startSongs,
-                initialPagination = startPagination,
-                maxPages = PLUGIN_PLAYBACK_MAX_PAGES,
-                maxTracks = PLUGIN_PLAYBACK_MAX_TRACKS,
-                isStillCurrent = isSessionCurrent,
-                fetchPage = { page ->
-                    registry.getPlaylistSongs(
-                        serverId = playlist.serverId,
-                        playlist = resolvedPlaylist,
-                        page = page,
-                    )
-                },
-                onPageMerged = { merged, nextPagination ->
-                    if (!isSessionCurrent()) return@collectBoundedPluginSongs
-                    val libraryKnownCount = pluginCoordinator.pluginLibraryState.value
-                        .knownPlaylistSongCount(playlist.serverId, playlist.id) ?: 0
-                    val updatedCount = resolveSyncedPluginPlaylistSongCount(
-                        existingCount = maxOf(resolvedPlaylist.songCount, libraryKnownCount),
-                        reportedCount = resolvedPlaylist.songCount,
-                        loadedCount = merged.size,
-                        isPaginationComplete = nextPagination.songsIsEnd,
-                    )
-                    resolvedPlaylist = resolvedPlaylist.copy(songCount = updatedCount)
-                    detailCoordinator.playlistDetailCache.putDetail(
-                        key = key,
-                        detail = PlaylistWithSongs(playlist = resolvedPlaylist, songs = merged),
-                        extractSummary = PlaylistWithSongs::playlist,
-                    )
-                    pluginCoordinator.syncPlaylistSongCount(
-                        serverId = playlist.serverId,
-                        playlistId = playlist.id,
-                        songCount = updatedCount,
-                        isComplete = nextPagination.songsIsEnd,
-                        expectedAuthRevision = expectedAuthRevision,
-                    )
-                    val keepSpinning = nextPagination.hasMoreSongs &&
-                        nextPagination.songsPage < PLUGIN_PLAYBACK_MAX_PAGES &&
-                        merged.size < PLUGIN_PLAYBACK_MAX_TRACKS
-                    detailCoordinator.updatePlaylistPaginationState(key) {
-                        nextPagination.copy(isLoadingMoreSongs = keepSpinning)
-                    }
-                },
-            )
-            return PlaylistWithSongs(playlist = resolvedPlaylist, songs = expanded.songs)
-        } finally {
-            if (sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) {
-                detailCoordinator.updatePlaylistPaginationState(key) {
-                    if (it.isLoadingMoreSongs) it.copy(isLoadingMoreSongs = false) else it
-                }
-            }
-        }
+    private fun isPluginAuthCurrent(serverId: ServerId, expectedAuthRevision: Long?): Boolean {
+        if (expectedAuthRevision == null) return true
+        val state = pluginCoordinator.pluginLibraryState.value
+        return state.serverId != serverId || state.authRevision == expectedAuthRevision
     }
 
     private suspend fun expandPluginAlbumForPlayback(
