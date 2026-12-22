@@ -3,7 +3,6 @@ package com.amplayer.navidrome.ui.browse
 import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
-import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.fullCapabilities
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.homeFeed
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.installedPlugin
@@ -11,9 +10,7 @@ import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.serverA
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.serverAId
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.song
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
-import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -22,10 +19,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Ignore
 import org.junit.Test
 
@@ -128,60 +122,6 @@ class PluginLibraryCoordinatorKnownHazardsTest {
                 assertNull(
                     "Account 1 queued persistLikedSongsMutation must not write into Account 2 snapshot scope",
                     storage.likedSongsFor(serverAId, "acc-2"),
-                )
-            } finally {
-                h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
-            }
-        }
-
-    @Ignore("Untracked getUserLikedSongIds coroutine in ensurePluginLibraryRootLoaded lacks cancellation and authRevision guard on same-server account switch")
-    @Test
-    fun `ensurePluginLibraryRootLoaded likedSongIds fetch must not leak account 1 ids into account 2 after account switch`() =
-        runTest(StandardTestDispatcher()) {
-            val acc1IdsStarted = CompletableDeferred<Unit>()
-            val acc1IdsGate = CompletableDeferred<Result<ImmutableSet<String>>>()
-            val pmHolder = FakePluginManagerHolder(
-                initialPlugins = listOf(installedPlugin(serverAId, loggedIn = true, accountId = "acc-1")),
-                initialAuthRevision = 1L,
-            )
-            val likedIdsOnlyCaps = SourceCapabilities.PLUGIN_DEFAULT.copy(
-                supportsUserAuth = true,
-                supportsUserLikedSongs = true,
-            )
-            val source = object : FakePluginMusicSource(serverAId, likedIdsOnlyCaps) {
-                override suspend fun getUserLikedSongIds(): Result<ImmutableSet<String>> =
-                    if (pmHolder.accountScopeFor(serverAId) == "acc-1") {
-                        acc1IdsStarted.complete(Unit)
-                        acc1IdsGate.await()
-                    } else {
-                        Result.success(persistentSetOf())
-                    }
-            }
-            val h = createPluginCoordinatorHarness(
-                sources = listOf(source),
-                initialServer = serverA,
-                pluginManagerHolder = pmHolder,
-                startObservers = true,
-            )
-            try {
-                runCurrent()
-                h.coordinator.ensurePluginLibraryRootLoaded(force = true)
-                runCurrent()
-                acc1IdsStarted.await()
-
-                pmHolder.updateAccount(serverAId, loggedIn = false, accountId = null, bumpRevision = true)
-                runCurrent()
-                pmHolder.updateAccount(serverAId, loggedIn = true, accountId = "acc-2", bumpRevision = true)
-                runCurrent()
-                assertEquals(3L, h.coordinator.pluginLibraryState.value.authRevision)
-                assertTrue(h.coordinator.pluginLibraryState.value.likedSongIds.isEmpty())
-
-                acc1IdsGate.complete(Result.success(persistentSetOf("acc1-secret-liked-id")))
-                advanceUntilIdle()
-
-                assertFalse(
-                    "Account 1 likedSongIds must not leak into Account 2 state",
-                    "acc1-secret-liked-id" in h.coordinator.pluginLibraryState.value.likedSongIds,
                 )
             } finally {
                 h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
