@@ -269,53 +269,24 @@ internal fun NowPlayingControlsView(
     currentSong: Song?,
     playbackState: PlaybackUiState,
     mediaInfo: PlayerMediaInfo,
-    shadowColor: Color,
-    ambientColor: Color = shadowColor,
     expandProgress: () -> Float,
     positionSource: PlaybackPositionSource?,
     volumeLevel: Float,
-    onSeekTo: (Long) -> Unit,
-    onScrubInteraction: () -> Unit = {},
-    onVolumeChange: (Float) -> Unit,
-    onQualityBadgeClick: () -> Unit,
-    onTogglePlayPause: () -> Unit,
-    onSkipPrevious: () -> Unit,
-    onSkipNext: () -> Unit,
-    onSeekBy: (Long) -> Unit = {},
-    onToggleFavoriteCurrent: () -> Unit,
-    onOpenMoreMenu: (Rect, String) -> Unit,
-    onArtistClick: () -> Unit,
-    compactSpacing: Boolean,
-    onLongPressFavorite: ((Rect?) -> Unit)? = null,
-    showEmbeddedPlaybackConsole: Boolean = true,
-    consoleMetrics: NowPlayingConsoleMetrics = if (compactSpacing) {
-        NowPlayingConsoleMetrics.Wide
-    } else {
-        NowPlayingConsoleMetrics.Standard
-    },
-    moreMenuAnchorId: String = "now_playing_more_portrait",
-    onOpenGoToMenu: ((Rect, String) -> Unit)? = null,
-    goToMenuAnchorId: String = NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID,
-    onHeroArtworkBoundsChanged: ((Rect) -> Unit)? = null,
+    config: NowPlayingControlsConfig,
+    consoleActions: NowPlayingConsoleActions,
+    chromeActions: NowPlayingControlsChromeActions,
     rootCoordinatesProvider: (() -> LayoutCoordinates?)? = null,
-    onGoToAnchorBoundsChanged: ((Rect) -> Unit)? = null,
     hideArtworkForSubViewMorph: Boolean = false,
     hideArtworkForSubViewMorphProvider: (() -> Boolean)? = null,
-    marqueeEnabled: Boolean = true,
-    artworkHorizontalPadding: Dp = 0.dp,
-    controlsHorizontalPadding: Dp = 0.dp,
-    onArtworkClick: (() -> Unit)? = null,
-    onQualityBadgeBoundsChanged: ((Rect) -> Unit)? = null,
     artworkShadowStrengthProvider: () -> Float = { 1f },
-    loadOriginalArtwork: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
     val heroArtworkVisibleProvider = LocalMiniPlayerHeroArtworkVisibleProvider.current
-    val vibrantColors = remember(ambientColor, shadowColor) {
+    val vibrantColors = remember(config.ambientColor, config.shadowColor) {
         resolveNowPlayingVibrantColors(
-            ambientColor = ambientColor,
-            backdropShadowLuminance = shadowColor.luminance(),
+            ambientColor = config.ambientColor,
+            backdropShadowLuminance = config.shadowColor.luminance(),
         )
     }
 
@@ -323,16 +294,16 @@ internal fun NowPlayingControlsView(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(modifier = Modifier.height(if (compactSpacing) 4.dp else 16.dp))
+        Spacer(modifier = Modifier.height(if (config.compactSpacing) 4.dp else 16.dp))
 
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = artworkHorizontalPadding),
-            contentAlignment = if (compactSpacing) Alignment.Center else Alignment.TopCenter,
+                .padding(horizontal = config.artworkHorizontalPadding),
+            contentAlignment = if (config.compactSpacing) Alignment.Center else Alignment.TopCenter,
         ) {
-            val widthCap = if (compactSpacing) {
+            val widthCap = if (config.compactSpacing) {
                 minOf(maxWidth * 0.78f, 340.dp)
             } else {
                 minOf(maxWidth, 440.dp)
@@ -341,20 +312,20 @@ internal fun NowPlayingControlsView(
             val verticalSlack = (maxHeight - artworkSide).coerceAtLeast(0.dp)
             // Keep portrait artwork anchored cleanly below the top handle while extending visually
             // into the upper half of the screen and leaving balanced breathing room above title/artist.
-            val topOffset = if (compactSpacing) {
+            val topOffset = if (config.compactSpacing) {
                 0.dp
             } else {
                 (verticalSlack * 0.34f).coerceAtMost(26.dp)
             }
 
-            val latestOnArtworkClick by rememberUpdatedState(onArtworkClick)
+            val latestOnArtworkClick by rememberUpdatedState(chromeActions.onArtworkClick)
             val latestArtworkCoverId by rememberUpdatedState(currentSong?.coverArtId)
             AmNowPlayingArtwork(
                 coverRequest = currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.ORIGINAL) },
-                loadPrimaryArtwork = loadOriginalArtwork,
+                loadPrimaryArtwork = config.loadOriginalArtwork,
                 contentDescription = currentSong?.title,
                 isPlaying = playbackState.isPlaying,
-                shadowColor = shadowColor,
+                shadowColor = config.shadowColor,
                 expandProgress = expandProgress,
                 shadowStrengthProvider = artworkShadowStrengthProvider,
                 artworkFrameAlpha = {
@@ -378,14 +349,14 @@ internal fun NowPlayingControlsView(
                         expandProgress = expandProgress(),
                     )
                     if (steadyRect != null) {
-                        onHeroArtworkBoundsChanged?.invoke(steadyRect)
+                        chromeActions.onHeroArtworkBoundsChanged?.invoke(steadyRect)
                     }
                 },
                 modifier = Modifier
                     .padding(top = topOffset)
                     .size(artworkSide)
                     .then(
-                        if (onArtworkClick != null && !currentSong?.coverArtId.isNullOrBlank()) {
+                        if (chromeActions.onArtworkClick != null && !currentSong?.coverArtId.isNullOrBlank()) {
                             Modifier.pointerInput(currentSong.serverId, currentSong.id, currentSong.coverArtId) {
                                 detectTapGestures(
                                     onDoubleTap = {
@@ -403,28 +374,28 @@ internal fun NowPlayingControlsView(
             )
         }
 
-        Spacer(modifier = Modifier.height(if (compactSpacing) 10.dp else 12.dp))
+        Spacer(modifier = Modifier.height(if (config.compactSpacing) 10.dp else 12.dp))
 
-        if (showEmbeddedPlaybackConsole) {
+        if (config.showEmbeddedPlaybackConsole) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = controlsHorizontalPadding),
-                verticalArrangement = Arrangement.spacedBy(consoleMetrics.trackInfoBottomGap),
+                    .padding(horizontal = config.controlsHorizontalPadding),
+                verticalArrangement = Arrangement.spacedBy(config.consoleMetrics.trackInfoBottomGap),
             ) {
                 NowPlayingTrackInfoRow(
                     currentSong = currentSong,
                     isStarred = playbackState.isCurrentSongStarred,
-                    onToggleFavoriteCurrent = onToggleFavoriteCurrent,
-                    onLongPressFavorite = onLongPressFavorite,
-                    onOpenMoreMenu = onOpenMoreMenu,
-                    moreMenuAnchorId = moreMenuAnchorId,
-                    onOpenGoToMenu = onOpenGoToMenu,
-                    goToMenuAnchorId = goToMenuAnchorId,
-                    onArtistClick = onArtistClick,
-                    onGoToAnchorBoundsChanged = onGoToAnchorBoundsChanged,
+                    onToggleFavoriteCurrent = chromeActions.onToggleFavoriteCurrent,
+                    onLongPressFavorite = chromeActions.onLongPressFavorite,
+                    onOpenMoreMenu = chromeActions.onOpenMoreMenu,
+                    moreMenuAnchorId = config.moreMenuAnchorId,
+                    onOpenGoToMenu = chromeActions.onOpenGoToMenu,
+                    goToMenuAnchorId = config.goToMenuAnchorId,
+                    onArtistClick = chromeActions.onArtistClick,
+                    onGoToAnchorBoundsChanged = chromeActions.onGoToAnchorBoundsChanged,
                     artistColor = vibrantColors.artist,
-                    marqueeEnabled = marqueeEnabled,
+                    marqueeEnabled = config.marqueeEnabled,
                     modifier = Modifier.graphicsLayer {
                         val t1 = computeRevealStage1(revealProvider())
                         alpha = PlayerSheetMotionMath.smoothstep(t1)
@@ -438,19 +409,13 @@ internal fun NowPlayingControlsView(
                     mediaInfo = mediaInfo,
                     positionSource = positionSource,
                     volumeLevel = volumeLevel,
-                    onSeekTo = onSeekTo,
-                    onScrubInteraction = onScrubInteraction,
-                    onVolumeChange = onVolumeChange,
-                    onQualityBadgeClick = onQualityBadgeClick,
-                    onQualityBadgeBoundsChanged = onQualityBadgeBoundsChanged,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipPrevious = onSkipPrevious,
-                    onSkipNext = onSkipNext,
-                    onSeekBy = onSeekBy,
-                    ambientColor = ambientColor,
-                    backdropShadowLuminance = shadowColor.luminance(),
-                    metrics = consoleMetrics,
-                    testTagPrefix = "now_playing",
+                    appearance = NowPlayingConsoleAppearance(
+                        ambientColor = config.ambientColor,
+                        backdropShadowLuminance = config.shadowColor.luminance(),
+                        metrics = config.consoleMetrics,
+                        testTagPrefix = "now_playing",
+                    ),
+                    actions = consoleActions,
                     modifier = Modifier.graphicsLayer {
                         val t2 = computeRevealStage2(revealProvider())
                         alpha = PlayerSheetMotionMath.smoothstep(t2)
@@ -462,19 +427,19 @@ internal fun NowPlayingControlsView(
             NowPlayingTrackInfoRow(
                 currentSong = currentSong,
                 isStarred = playbackState.isCurrentSongStarred,
-                onToggleFavoriteCurrent = onToggleFavoriteCurrent,
-                onLongPressFavorite = onLongPressFavorite,
-                onOpenMoreMenu = onOpenMoreMenu,
-                moreMenuAnchorId = moreMenuAnchorId,
-                onOpenGoToMenu = onOpenGoToMenu,
-                goToMenuAnchorId = goToMenuAnchorId,
-                onArtistClick = onArtistClick,
-                onGoToAnchorBoundsChanged = onGoToAnchorBoundsChanged,
+                onToggleFavoriteCurrent = chromeActions.onToggleFavoriteCurrent,
+                onLongPressFavorite = chromeActions.onLongPressFavorite,
+                onOpenMoreMenu = chromeActions.onOpenMoreMenu,
+                moreMenuAnchorId = config.moreMenuAnchorId,
+                onOpenGoToMenu = chromeActions.onOpenGoToMenu,
+                goToMenuAnchorId = config.goToMenuAnchorId,
+                onArtistClick = chromeActions.onArtistClick,
+                onGoToAnchorBoundsChanged = chromeActions.onGoToAnchorBoundsChanged,
                 artistColor = vibrantColors.artist,
-                marqueeEnabled = marqueeEnabled,
+                marqueeEnabled = config.marqueeEnabled,
                 modifier = Modifier
-                    .padding(horizontal = controlsHorizontalPadding)
-                    .padding(bottom = consoleMetrics.trackInfoBottomGap)
+                    .padding(horizontal = config.controlsHorizontalPadding)
+                    .padding(bottom = config.consoleMetrics.trackInfoBottomGap)
                     .graphicsLayer {
                         val t1 = computeRevealStage1(revealProvider())
                         alpha = PlayerSheetMotionMath.smoothstep(t1)
@@ -651,25 +616,14 @@ internal fun NowPlayingPlaybackConsole(
     mediaInfo: PlayerMediaInfo,
     positionSource: PlaybackPositionSource?,
     volumeLevel: Float,
-    onSeekTo: (Long) -> Unit,
-    onScrubInteraction: () -> Unit = {},
-    onVolumeChange: (Float) -> Unit,
-    onQualityBadgeClick: () -> Unit,
-    onTogglePlayPause: () -> Unit,
-    onSkipPrevious: () -> Unit,
-    onSkipNext: () -> Unit,
+    appearance: NowPlayingConsoleAppearance = NowPlayingConsoleAppearance(),
+    actions: NowPlayingConsoleActions,
     modifier: Modifier = Modifier,
-    onSeekBy: (Long) -> Unit = {},
-    ambientColor: Color = Color(0xFF1D1E22),
-    backdropShadowLuminance: Float = ambientColor.luminance(),
-    metrics: NowPlayingConsoleMetrics = NowPlayingConsoleMetrics.Standard,
-    testTagPrefix: String = "now_playing",
-    onQualityBadgeBoundsChanged: ((Rect) -> Unit)? = null,
 ) {
-    val vibrantColors = remember(ambientColor, backdropShadowLuminance) {
+    val vibrantColors = remember(appearance.ambientColor, appearance.backdropShadowLuminance) {
         resolveNowPlayingVibrantColors(
-            ambientColor = ambientColor,
-            backdropShadowLuminance = backdropShadowLuminance,
+            ambientColor = appearance.ambientColor,
+            backdropShadowLuminance = appearance.backdropShadowLuminance,
         )
     }
     Column(
@@ -680,33 +634,33 @@ internal fun NowPlayingPlaybackConsole(
             playbackState = playbackState,
             mediaInfo = mediaInfo,
             positionSource = positionSource,
-            onSeekTo = onSeekTo,
-            onScrubInteraction = onScrubInteraction,
-            onQualityBadgeClick = onQualityBadgeClick,
-            onQualityBadgeBoundsChanged = onQualityBadgeBoundsChanged,
+            onSeekTo = actions.onSeekTo,
+            onScrubInteraction = actions.onScrubInteraction,
+            onQualityBadgeClick = actions.onQualityBadgeClick,
+            onQualityBadgeBoundsChanged = actions.onQualityBadgeBoundsChanged,
             vibrantColors = vibrantColors,
-            testTagPrefix = testTagPrefix,
+            testTagPrefix = appearance.testTagPrefix,
         )
 
-        Spacer(modifier = Modifier.height(metrics.progressToTransportGap))
+        Spacer(modifier = Modifier.height(appearance.metrics.progressToTransportGap))
 
         NowPlayingTransportRow(
             isPlaying = playbackState.isPlaying,
             isPodcastEpisode = currentSong?.isPodcastEpisode == true,
-            onSkipPrevious = onSkipPrevious,
-            onTogglePlayPause = onTogglePlayPause,
-            onSkipNext = onSkipNext,
-            onSeekBy = onSeekBy,
-            testTagPrefix = testTagPrefix,
+            onSkipPrevious = actions.onSkipPrevious,
+            onTogglePlayPause = actions.onTogglePlayPause,
+            onSkipNext = actions.onSkipNext,
+            onSeekBy = actions.onSeekBy,
+            testTagPrefix = appearance.testTagPrefix,
         )
 
-        Spacer(modifier = Modifier.height(metrics.transportToVolumeGap))
+        Spacer(modifier = Modifier.height(appearance.metrics.transportToVolumeGap))
 
         NowPlayingVolumeRow(
             volumeLevel = volumeLevel,
-            onVolumeChange = onVolumeChange,
+            onVolumeChange = actions.onVolumeChange,
             vibrantColors = vibrantColors,
-            testTag = "${testTagPrefix}_volume_slider",
+            testTag = "${appearance.testTagPrefix}_volume_slider",
         )
     }
 }

@@ -41,8 +41,8 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.amplayer.navidrome.MainActivity
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
-import com.amplayer.navidrome.util.runCatchingCancellable
 
 private val KEY_TITLE = stringPreferencesKey("widget_title")
 private val KEY_ARTIST = stringPreferencesKey("widget_artist")
@@ -82,11 +82,11 @@ class AmGlanceWidget(
             isPlaying: Boolean,
             stringContext: Context = context,
         ) {
-            runCatchingCancellable {
+            runSuspendCatching {
                 val manager = GlanceAppWidgetManager(context)
                 val compactIds = manager.getGlanceIds(AmCompactGlanceWidget::class.java)
                 val wideIds = manager.getGlanceIds(AmWideGlanceWidget::class.java)
-                if (compactIds.isEmpty() && wideIds.isEmpty()) return@runCatchingCancellable
+                if (compactIds.isEmpty() && wideIds.isEmpty()) return@runSuspendCatching
                 val resolvedTitle = title?.ifBlank { null } ?: stringContext.getString(R.string.app_name)
                 val resolvedArtist = artist?.ifBlank { null } ?: stringContext.getString(R.string.widget_not_playing)
                 (compactIds + wideIds).forEach { glanceId ->

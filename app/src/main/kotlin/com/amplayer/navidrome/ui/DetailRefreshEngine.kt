@@ -1,9 +1,9 @@
 package com.amplayer.navidrome.ui
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
-import com.amplayer.navidrome.util.runCatchingCancellable
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -113,7 +113,7 @@ internal class DetailRefreshEngine(
                         // On explicit forced retry, skip Room read completely so a busy
                         // SQLite executor can never delay or block the interactive network fetch.
                         if (!force && cachedDetail == null) {
-                            val observed = runCatchingCancellable {
+                            val observed = runSuspendCatching {
                                 readCached(key.serverId, key.entityId)
                             }.getOrNull()
                             currentCoroutineContext().ensureActive()
@@ -163,7 +163,7 @@ internal class DetailRefreshEngine(
                                 }
                                 return
                             }
-                            val freshInLedger = runCatchingCancellable {
+                            val freshInLedger = runSuspendCatching {
                                 isFreshInLedger(key.serverId, key.entityId)
                             }.getOrDefault(false)
                             currentCoroutineContext().ensureActive()

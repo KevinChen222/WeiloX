@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.browse
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.SearchSource
 import com.amplayer.navidrome.core.database.SearchUiResult
@@ -11,7 +12,6 @@ import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
 import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
-import com.amplayer.navidrome.util.runCatchingCancellable
 import java.util.Collections
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableMap
@@ -202,7 +202,7 @@ internal class SearchBrowseCoordinator(
                     )
                 }
                 val epoch = sessionCoordinator.currentEpoch()
-                val result = runCatchingCancellable {
+                val result = runSuspendCatching {
                     if (activeCustomTab != null) {
                         sourceRegistry?.searchCustomTab(
                             serverId = pluginServerId,
@@ -285,7 +285,7 @@ internal class SearchBrowseCoordinator(
                 }
                 delay(PLUGIN_SEARCH_SUGGESTIONS_DEBOUNCE_MS)
                 val epoch = sessionCoordinator.currentEpoch()
-                val suggestions = runCatchingCancellable {
+                val suggestions = runSuspendCatching {
                     sourceRegistry?.getSearchSuggestions(pluginServerId, trimmed)?.getOrNull()
                 }.getOrNull() ?: persistentListOf()
                 if (!sessionCoordinator.isSessionCurrent(epoch, pluginServerId) ||
@@ -428,7 +428,7 @@ internal class SearchBrowseCoordinator(
         }
         val epoch = sessionCoordinator.currentEpoch()
         genreCoverSeedJob = scope.launch(parent) {
-            val cached = runCatchingCancellable {
+            val cached = runSuspendCatching {
                 withContext(Dispatchers.IO) {
                     libraryRepository.getCachedGenreCoverArtIds(
                         serverId = targetScope.serverId,
@@ -484,7 +484,7 @@ internal class SearchBrowseCoordinator(
         pluginSearchJob?.cancel()
         _pluginSearchState.update { it.copy(isLoadingMore = true, errorMessage = null, errorRemediation = null) }
         pluginSearchJob = scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 if (activeCustomTab != null) {
                     registry.searchCustomTab(
                         serverId = server.id,

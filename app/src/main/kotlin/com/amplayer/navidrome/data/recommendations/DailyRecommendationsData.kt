@@ -763,7 +763,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
                 }
                 suspend fun defer(delayMs: Long) {
                     val cooldown = delayMs.coerceAtLeast(REMOTE_COOLDOWN_MS)
-                    val notBefore = runCatching { Math.addExact(clock.nowMs(), cooldown) }.getOrDefault(Long.MAX_VALUE)
+                    val notBefore = runSuspendCatching { Math.addExact(clock.nowMs(), cooldown) }.getOrDefault(Long.MAX_VALUE)
                     if (current()) store.deferRemote(scope.serverId, token, notBefore)
                 }
                 suspend fun call(method: Method, fetch: suspend () -> SubsonicRouteResult<List<Song>>) = try {

@@ -376,6 +376,168 @@ class PlaybackStallJumpFixTest {
     }
 
     @Test
+    fun resolveStallRecoveryTargetMsHandlesUnknownAndShortDurations() {
+        // Unknown durations (0, -1, C.TIME_UNSET) fall back to bounding by safeCurrentMs.
+        for (unknownDuration in listOf(0L, -1L, C.TIME_UNSET)) {
+            assertEquals(
+                "Unknown duration $unknownDuration should preserve valid rewind target",
+                12_000L,
+                PlaybackEngine.resolveStallRecoveryTargetMs(
+                    currentPositionMs = 13_000L,
+                    lostBufferedMs = 1_000L,
+                    resumePositionMs = 12_000L,
+                    durationMs = unknownDuration,
+                ),
+            )
+        }
+
+        // Positive duration shorter than currentPositionMs clamps the resolved target to durationMs.
+        assertEquals(
+            10_000L,
+            PlaybackEngine.resolveStallRecoveryTargetMs(
+                currentPositionMs = 12_500L,
+                lostBufferedMs = 1_000L,
+                resumePositionMs = 11_500L,
+                durationMs = 10_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun resolveStallRecoveryTargetMsRejectsCorruptedNegativeInputs() {
+        // Negative currentPositionMs coerces to 0L.
+        assertEquals(
+            0L,
+            PlaybackEngine.resolveStallRecoveryTargetMs(
+                currentPositionMs = -500L,
+                lostBufferedMs = 500L,
+                resumePositionMs = 0L,
+                durationMs = 180_000L,
+            ),
+        )
+
+        // Negative resumePositionMs (including Long.MIN_VALUE and C.TIME_UNSET) must be rejected without overflow.
+        for (corruptedResume in listOf(-1L, Long.MIN_VALUE, C.TIME_UNSET)) {
+            assertNull(
+                "Corrupted negative resumePositionMs=$corruptedResume must return null",
+                PlaybackEngine.resolveStallRecoveryTargetMs(
+                    currentPositionMs = 10_000L,
+                    lostBufferedMs = 1_000L,
+                    resumePositionMs = corruptedResume,
+                    durationMs = 180_000L,
+                ),
+            )
+        }
+
+        // Negative lostBufferedMs is rejected.
+        assertNull(
+            PlaybackEngine.resolveStallRecoveryTargetMs(
+                currentPositionMs = 10_000L,
+                lostBufferedMs = -500L,
+                resumePositionMs = 9_500L,
+                durationMs = 180_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun resolveStallRecoveryTargetMsEnforcesExactThresholdBoundaries() {
+        // Minimum lostBufferedMs threshold: 99ms rejected, 100ms accepted.
+        assertNull(
+            PlaybackEngine.resolveStallRecoveryTargetMs(
+                currentPositionMs = 10_000L,
+                lostBufferedMs = 99L,
+                resumePositionMs = 9_901L,
+                durationMs = 180_000L,
+            ),
+        )
+        assertEquals(
+            9_900L,
+            PlaybackEngine.resolveStallRecoveryTargetMs(
+                currentPositionMs = 10_000L,
+                lostBufferedMs = 100L,
+                resumePositionMs = 9_900L,
+                durationMs = 180_000L,
+            ),
+        )
+
+        // Backward tolerance boundary: deltaMs = -100L accepted and clamped to boundedMax; -101L rejected.
+        assertEquals(
+            10_000L,
+            PlaybackEngine.resolveStallRecoveryTargetMs(
+                currentPositionMs = 10_000L,
+                lostBufferedMs = 500L,
+                resumePositionMs = 10_100L,
+                durationMs = 180_000L,
+            ),
+        )
+        assertNull(
+            PlaybackEngine.resolveStallRecoveryTargetMs(
+                currentPositionMs = 10_000L,
+                lostBufferedMs = 500L,
+                resumePositionMs = 10_101L,
+                durationMs = 180_000L,
+            ),
+        )
+
+        // Forward drift tolerance boundary: deltaMs = lostBufferedMs + 2_000L accepted; + 2_001L rejected.
+        assertEquals(
+            7_500L,
+            PlaybackEngine.resolveStallRecoveryTargetMs(
+                currentPositionMs = 10_000L,
+                lostBufferedMs = 500L,
+                resumePositionMs = 7_500L,
+                durationMs = 180_000L,
+            ),
+        )
+        assertNull(
+            PlaybackEngine.resolveStallRecoveryTargetMs(
+                currentPositionMs = 10_000L,
+                lostBufferedMs = 500L,
+                resumePositionMs = 7_499L,
+                durationMs = 180_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun resolveStallRecoveryTargetMsIsOverflowSafeAndNeverSeeksForwardAcrossRepeatedStalls() {
+        // Extreme Long.MAX_VALUE inputs must never wrap around.
+        assertEquals(
+            Long.MAX_VALUE - 500L,
+            PlaybackEngine.resolveStallRecoveryTargetMs(
+                currentPositionMs = Long.MAX_VALUE,
+                lostBufferedMs = Long.MAX_VALUE,
+                resumePositionMs = Long.MAX_VALUE - 500L,
+                durationMs = Long.MAX_VALUE,
+            ),
+        )
+        assertEquals(
+            0L,
+            PlaybackEngine.resolveStallRecoveryTargetMs(
+                currentPositionMs = 50_000L,
+                lostBufferedMs = Long.MAX_VALUE,
+                resumePositionMs = null,
+                durationMs = 180_000L,
+            ),
+        )
+
+        // Repeated stall error-recovery invariant: resolved target always stays within 0L..safeCurrentMs.
+        var playheadMs = 45_000L
+        val stallLostSamples = listOf(150L, 600L, 1_400L, 900L, 2_000L)
+        for (lostMs in stallLostSamples) {
+            val target = PlaybackEngine.resolveStallRecoveryTargetMs(
+                currentPositionMs = playheadMs,
+                lostBufferedMs = lostMs,
+                resumePositionMs = (playheadMs - lostMs + 50L).coerceAtLeast(0L),
+                durationMs = 180_000L,
+            )
+            assertTrue("Target must be non-null and within 0..$playheadMs, got $target", target != null && target in 0L..playheadMs)
+            playheadMs = target!!
+        }
+    }
+
+    @Test
     fun playbackPcmSinkForwardsOutputStreamOffsetUpdates() {
         val observedOffsets = mutableListOf<Long>()
         val delegateSink = Proxy.newProxyInstance(

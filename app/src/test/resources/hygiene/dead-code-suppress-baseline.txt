@@ -1,9 +1,7 @@
 # Ratchet baseline: legacy dead-code @Suppress items in src/main (monotonic decrease only).
 # Format: <repo-relative-path>=<max-allowed-count>
-app/src/main/kotlin/com/amplayer/navidrome/ui/SettingsCenterSheet.kt=1
 app/src/main/kotlin/com/amplayer/navidrome/ui/common/TrackSwipeActionRow.kt=1
 app/src/main/kotlin/com/amplayer/navidrome/ui/downloads/DownloadsViewModel.kt=1
-app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomController.kt=1
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomModifiers.kt=3
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomTransitionHost.kt=1
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingGoToSheet.kt=1

@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.util
 
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.CertificatePinMismatchException
 import com.amplayer.navidrome.core.subsonic.ConflictingCertificatePinException
@@ -20,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class CancellableResultAndErrorMessagesTest {
@@ -28,17 +30,23 @@ class CancellableResultAndErrorMessagesTest {
         if (args.isEmpty()) "res:$id" else "res:$id(${args.joinToString(",")})"
     }
 
-    @Test(expected = CancellationException::class)
-    fun `runCatchingCancellable rethrows CancellationException`() {
-        runCatchingCancellable {
-            throw CancellationException("cancelled")
+    @Test
+    fun `runSuspendCatching rethrows CancellationException`() {
+        val ce = CancellationException("cancelled")
+        try {
+            runSuspendCatching<Unit> {
+                throw ce
+            }
+            fail("Expected CancellationException to be rethrown")
+        } catch (caught: CancellationException) {
+            assertSame(ce, caught)
         }
     }
 
     @Test
-    fun `runCatchingCancellable captures non-cancellation exceptions`() {
+    fun `runSuspendCatching captures non-cancellation exceptions`() {
         val err = IllegalStateException("boom")
-        val result = runCatchingCancellable<Unit> { throw err }
+        val result = runSuspendCatching<Unit> { throw err }
         assertTrue(result.isFailure)
         assertSame(err, result.exceptionOrNull())
     }
@@ -49,6 +57,33 @@ class CancellableResultAndErrorMessagesTest {
         val wrapped = RuntimeException("outer", IOException("mid", root))
         assertSame(root, wrapped.findCause<SocketTimeoutException>())
         assertNull(wrapped.findCause<UnknownHostException>())
+    }
+
+    @Test
+    fun `findCause enforces depth limit of 32 and guards against cyclic chains`() {
+        val leafAtBoundary = SocketTimeoutException("at-32nd-node")
+        var atBoundary: Throwable = leafAtBoundary
+        repeat(31) {
+            atBoundary = RuntimeException("wrap-$it", atBoundary)
+        }
+        assertSame(leafAtBoundary, atBoundary.findCause<SocketTimeoutException>())
+
+        val beyondBoundary = RuntimeException("wrap-32", atBoundary)
+        assertNull(beyondBoundary.findCause<SocketTimeoutException>())
+
+        class CyclicThrowable(var next: Throwable? = null) : RuntimeException("cycle") {
+            override val cause: Throwable?
+                get() = next
+        }
+
+        val selfCycle = CyclicThrowable()
+        selfCycle.next = selfCycle
+        assertNull(selfCycle.findCause<SocketTimeoutException>())
+
+        val nodeA = CyclicThrowable()
+        val nodeB = CyclicThrowable(nodeA)
+        nodeA.next = nodeB
+        assertNull(nodeA.findCause<SocketTimeoutException>())
     }
 
     @Test

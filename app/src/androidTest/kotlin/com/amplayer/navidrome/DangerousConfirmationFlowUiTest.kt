@@ -44,6 +44,9 @@ import com.amplayer.navidrome.ui.downloads.DownloadsScreen
 import com.amplayer.navidrome.ui.downloads.StorageStatsSnapshot
 import com.amplayer.navidrome.ui.local.ConfirmedLocalFolderRemoval
 import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
+import com.amplayer.navidrome.ui.settings.SettingsAppearanceState
+import com.amplayer.navidrome.ui.settings.SettingsNavigationActions
+import com.amplayer.navidrome.ui.settings.SettingsSourceState
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -95,21 +98,16 @@ class DangerousConfirmationFlowUiTest {
                     },
                 ) { confirmationVisible ->
                     SettingsCenterScreen(
-                        activeServer = activeServer,
-                        serverCount = 1,
-                        themeMode = AmThemeMode.LIGHT,
+                        sourceState = SettingsSourceState(
+                            activeServer = activeServer,
+                            serverCount = 1,
+                        ),
+                        appearanceState = SettingsAppearanceState(themeMode = AmThemeMode.LIGHT),
                         playbackSettings = PlaybackSettings(),
-                        onBack = { settingsBackCount += 1 },
-                        onSelectThemeMode = {},
-                        fontSection = {},
-                        onUpdateWifiProfile = {},
-                        onUpdateCellularProfile = {},
-                        onUpdateReplayGainMode = {},
-                        onUpdateReplayGainPreAmpDb = {},
-                        onUpdateCrossfadeDurationSec = {},
-                        onOpenServerManager = {},
-                        onOpenLicenses = {},
-                        onSignOut = { pendingSignOut = true },
+                        navigationActions = SettingsNavigationActions(
+                            onBack = { settingsBackCount += 1 },
+                            onSignOut = { pendingSignOut = true },
+                        ),
                         backupSection = {},
                         modifier = Modifier.liquidGlassSource(backdrop, enabled = confirmationVisible),
                     )
@@ -303,7 +301,7 @@ class DangerousConfirmationFlowUiTest {
                     activeServerId = remote.id,
                     formState = formState,
                     onBack = { backCount += 1 },
-                    onSubmitDraft = { _, _ -> },
+                    onSubmitDraft = { _, _, _, _ -> },
                     onConfirmTofuCert = {},
                     onDismissTofuCert = {},
                     onSelectServer = {},

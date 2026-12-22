@@ -485,47 +485,47 @@ fun NowPlayingFullScreen(
         null
     }
 
-    val menuHandlers = rememberNowPlayingMenuHandlers(
-        currentSong = currentSong,
-        lyricsState = lyricsState,
-        ambient = ambient,
-        downloadedSongIds = downloadedSongIds,
-        expandProgress = expandProgress,
-        isLyricsMode = isLyricsMode,
-        activeLyricsLineIndex = activeLyricsLineIndex,
+    val goToOverlayState = NowPlayingGoToOverlayState(
         showGoToSheet = showGoToSheet,
-        goToOpenedFromCompactHeader = goToOpenedFromCompactHeader,
-        controlsGoToAnchorRect = controlsGoToAnchorRect,
-        compactGoToAnchorRect = compactGoToAnchorRect,
+        openedFromCompactHeader = goToOpenedFromCompactHeader,
+        controlsAnchorRect = controlsGoToAnchorRect,
+        compactAnchorRect = compactGoToAnchorRect,
+    )
+    val menuHandlers = rememberNowPlayingMenuHandlers(
+        contextState = NowPlayingMenuContextState(
+            currentSong = currentSong,
+            lyricsState = lyricsState,
+            ambient = ambient,
+            downloadedSongIds = downloadedSongIds,
+            isLyricsMode = isLyricsMode,
+            activeLyricsLineIndex = activeLyricsLineIndex,
+        ),
+        goToState = goToOverlayState,
+        expandProgress = expandProgress,
         nowPlayingMenuBackdrop = nowPlayingMenuBackdrop,
-        onCollapse = onCollapse,
         queueActions = queueActions,
         navigationActions = navigationActions,
-        onNavigatingGoToCollapseChanged = { isNavigatingGoToCollapse = it },
-        onLyricsControlsInteraction = { lyricsControlsInteractionEpoch += 1 },
-        onOpenLyricsControlsSheet = { showLyricsControlsSheet = true },
-        onOpenShareSheet = { lineIndex ->
-            shareSheetInitialLine = lineIndex
-            showShareSheet = true
-        },
-        onDismissGoToSheet = { showGoToSheet = false },
-        onShowGoToSheetFallback = { activeAnchor, fromCompactHeader ->
-            if (activeAnchor != null) {
-                if (fromCompactHeader) {
-                    compactGoToAnchorRect = activeAnchor
-                } else {
-                    controlsGoToAnchorRect = activeAnchor
+        callbacks = NowPlayingMenuCallbacks(
+            onCollapse = onCollapse,
+            onNavigatingGoToCollapseChanged = { isNavigatingGoToCollapse = it },
+            onLyricsControlsInteraction = { lyricsControlsInteractionEpoch += 1 },
+            onOpenLyricsControlsSheet = { showLyricsControlsSheet = true },
+            onOpenShareSheet = { shareSheetInitialLine = it; showShareSheet = true },
+            onDismissGoToSheet = { showGoToSheet = false },
+            onShowGoToSheetFallback = { activeAnchor, fromCompactHeader ->
+                if (activeAnchor != null) {
+                    if (fromCompactHeader) compactGoToAnchorRect = activeAnchor else controlsGoToAnchorRect = activeAnchor
                 }
-            }
-            goToOpenedFromCompactHeader = fromCompactHeader
-            showGoToSheet = true
-        },
-        canRateSong = transportActions.canRateSong,
-        onOpenRatingPopover = {
-            ratingAnchorRect = null
-            lyricsControlsInteractionEpoch += 1
-            showRatingPopover = true
-        },
+                goToOpenedFromCompactHeader = fromCompactHeader
+                showGoToSheet = true
+            },
+            canRateSong = transportActions.canRateSong,
+            onOpenRatingPopover = {
+                ratingAnchorRect = null
+                lyricsControlsInteractionEpoch += 1
+                showRatingPopover = true
+            },
+        ),
     )
 
     val glassPalette = remember(ambient.palette) { ambient.palette.toLiquidGlassPalette() }
@@ -577,6 +577,14 @@ fun NowPlayingFullScreen(
     val nowPlayingGlassEnv = remember(baseGlassEnv) {
         resolveNowPlayingLiquidGlassEnvironment(baseGlassEnv)
     }
+    val stageMediaState = NowPlayingStageMediaState(
+        currentSong = currentSong,
+        playbackState = playbackState,
+        playbackSettings = playbackSettings,
+        lyricsState = lyricsState,
+        mediaInfo = mediaInfo,
+        ambient = ambient,
+    )
     CompositionLocalProvider(
         LocalLiquidGlassEnvironment provides nowPlayingGlassEnv,
         LocalLiquidGlassPalette provides glassPalette,
@@ -758,105 +766,91 @@ fun NowPlayingFullScreen(
 
                             if (isWideLayout) {
                                 NowPlayingLandscapeLayout(
-                                    currentSong = currentSong,
-                                    playbackState = playbackState,
-                                    lyricsState = lyricsState,
-                                    mediaInfo = mediaInfo,
-                                    ambient = ambient,
+                                    mediaState = stageMediaState,
+                                    chromeState = NowPlayingLandscapeChromeState(
+                                        isExpanded = isExpanded,
+                                        isMorphSettled = isMorphSettled,
+                                        isMenuBackdropActive = isMenuBackdropActive,
+                                        volumeLevel = volumeController.volumeFraction,
+                                        wideRightPanel = wideRightPanel,
+                                        wideTargetPanel = wideTargetPanel,
+                                        preferredHighRefreshRateHz = highRefreshBurstController.targetHighRefreshRateHz,
+                                    ),
                                     positionProvider = positionProvider,
                                     positionSource = positionSource,
                                     expandProgress = expandProgress,
-                                    isExpanded = isExpanded,
-                                    isMorphSettled = isMorphSettled,
-                                    isMenuBackdropActive = isMenuBackdropActive,
-                                    volumeLevel = volumeController.volumeFraction,
-                                    wideRightPanel = wideRightPanel,
-                                    wideTargetPanel = wideTargetPanel,
                                     widePanelProgressProvider = { widePanelProgress.value },
-                                    onSelectWideRightPanel = { wideRightPanel = it },
+                                    rootCoordinatesProvider = { fullScreenRootCoords },
                                     transportActions = transportActions,
                                     lyricsActions = lyricsActions,
-                                    onVolumeChange = volumeController::setVolumeFraction,
-                                    onQualityBadgeClick = { showQualityDialog = true },
-                                    onQualityBadgeBoundsChanged = { qualityBadgeAnchorRect = it },
-                                    onOpenMoreMenu = menuHandlers.openCurrentSongMenu,
-                                    onLongPressFavorite = openFavoriteLongPressRating,
-                                    onOpenGoToMenu = menuHandlers.openGoToMenu,
-                                    onOpenGoToSheet = menuHandlers.openGoToSheet,
-                                    onHeroArtworkBoundsChanged = morphCallbacks.onHeroArtworkBoundsChanged,
-                                    rootCoordinatesProvider = { fullScreenRootCoords },
-                                    onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
-                                    onArtworkClick = {
-                                        if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) {
-                                            showArtworkViewer = true
-                                        }
-                                    },
-                                    onOpenShareSheet = { lineIndex ->
-                                        shareSheetInitialLine = lineIndex
-                                        showShareSheet = true
-                                    },
-                                    preferredHighRefreshRateHz = highRefreshBurstController.targetHighRefreshRateHz,
-                                    onLyricsHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
+                                    landscapeActions = NowPlayingLandscapeActions(
+                                        onSelectWideRightPanel = { wideRightPanel = it },
+                                        onVolumeChange = volumeController::setVolumeFraction,
+                                        onQualityBadgeClick = { showQualityDialog = true },
+                                        onQualityBadgeBoundsChanged = { qualityBadgeAnchorRect = it },
+                                        onOpenMoreMenu = menuHandlers.openCurrentSongMenu,
+                                        onLongPressFavorite = openFavoriteLongPressRating,
+                                        onOpenGoToMenu = menuHandlers.openGoToMenu,
+                                        onOpenGoToSheet = menuHandlers.openGoToSheet,
+                                        onHeroArtworkBoundsChanged = morphCallbacks.onHeroArtworkBoundsChanged,
+                                        onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
+                                        onArtworkClick = { if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) showArtworkViewer = true },
+                                        onOpenShareSheet = { shareSheetInitialLine = it; showShareSheet = true },
+                                        onLyricsHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
+                                    ),
                                     renderQueuePanel = renderQueuePanel,
                                     modifier = Modifier.weight(1f),
                                 )
                             } else {
                                 NowPlayingPortraitStage(
-                                    currentSong = currentSong,
-                                    playbackState = playbackState,
-                                    playbackSettings = playbackSettings,
-                                    lyricsState = lyricsState,
-                                    mediaInfo = mediaInfo,
-                                    ambient = ambient,
+                                    mediaState = stageMediaState,
+                                    chromeState = NowPlayingPortraitChromeState(
+                                        isExpanded = isExpanded,
+                                        isMorphSettled = isMorphSettled,
+                                        isMenuBackdropActive = isMenuBackdropActive,
+                                        volumeLevel = volumeController.volumeFraction,
+                                        eqState = eqState,
+                                        hasActiveSleepTimer = hasActiveSleepTimer,
+                                        showExtrasSheet = showExtrasSheet,
+                                        showHifiDspSheet = showHifiDspSheet,
+                                        subView = subView,
+                                        activeDetailTargetPanel = activeDetailTargetPanel,
+                                        lyricsControlsShown = lyricsControlsShown,
+                                        compactHeaderArtRect = compactHeaderArtRect,
+                                        preferredHighRefreshRateHz = highRefreshBurstController.targetHighRefreshRateHz,
+                                    ),
                                     positionProvider = positionProvider,
                                     positionSource = positionSource,
                                     expandProgress = expandProgress,
-                                    isExpanded = isExpanded,
-                                    isMorphSettled = isMorphSettled,
-                                    isMenuBackdropActive = isMenuBackdropActive,
-                                    volumeLevel = volumeController.volumeFraction,
-                                    eqState = eqState,
-                                    hasActiveSleepTimer = hasActiveSleepTimer,
-                                    showExtrasSheet = showExtrasSheet,
-                                    showHifiDspSheet = showHifiDspSheet,
-                                    subView = subView,
-                                    activeDetailTargetPanel = activeDetailTargetPanel,
                                     detailProgress = detailProgress,
                                     detailPanelProgressProvider = { detailPanelProgress.value },
                                     controlsFadeShiftProvider = { controlsFadeShiftState.value },
                                     lyricsControlsState = lyricsControlsState,
-                                    lyricsControlsShown = lyricsControlsShown,
-                                    compactHeaderArtRect = compactHeaderArtRect,
                                     rootCoordinatesProvider = { fullScreenRootCoords },
                                     transportActions = transportActions,
                                     lyricsActions = lyricsActions,
-                                    morphCallbacks = morphCallbacks,
-                                    onSubViewChange = { subView = it },
-                                    onCompactHeaderArtRectChanged = { compactHeaderArtRect = it },
-                                    onControlsGoToAnchorRectChanged = { controlsGoToAnchorRect = it },
-                                    onCompactGoToAnchorRectChanged = { compactGoToAnchorRect = it },
-                                    onQualityBadgeAnchorRectChanged = { qualityBadgeAnchorRect = it },
-                                    onExtrasAnchorRectChanged = { extrasAnchorRect = it },
-                                    onVolumeChange = volumeController::setVolumeFraction,
-                                    onOpenQualityDialog = { showQualityDialog = true },
-                                    onOpenExtrasSheet = { showExtrasSheet = true },
-                                    onOpenArtworkViewer = {
-                                        if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) {
-                                            showArtworkViewer = true
-                                        }
-                                    },
-                                    onOpenMoreMenu = menuHandlers.openCurrentSongMenu,
-                                    onLongPressFavorite = openFavoriteLongPressRating,
-                                    onOpenGoToMenu = menuHandlers.openGoToMenu,
-                                    onOpenGoToSheet = menuHandlers.openGoToSheet,
-                                    onLyricsControlsInteraction = { lyricsControlsInteractionEpoch += 1 },
-                                    onActiveLyricsLineIndexChanged = { activeLyricsLineIndex = it },
-                                    onOpenShareSheet = { lineIndex ->
-                                        shareSheetInitialLine = lineIndex
-                                        showShareSheet = true
-                                    },
-                                    preferredHighRefreshRateHz = highRefreshBurstController.targetHighRefreshRateHz,
-                                    onLyricsHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
+                                    stageActions = NowPlayingPortraitStageActions(
+                                        onSubViewChange = { subView = it },
+                                        onHeroArtworkBoundsChanged = morphCallbacks.onHeroArtworkBoundsChanged,
+                                        onCompactArtworkBoundsChanged = morphCallbacks.onCompactArtworkBoundsChanged,
+                                        onCompactHeaderArtRectChanged = { compactHeaderArtRect = it },
+                                        onControlsGoToAnchorRectChanged = { controlsGoToAnchorRect = it },
+                                        onCompactGoToAnchorRectChanged = { compactGoToAnchorRect = it },
+                                        onQualityBadgeAnchorRectChanged = { qualityBadgeAnchorRect = it },
+                                        onExtrasAnchorRectChanged = { extrasAnchorRect = it },
+                                        onVolumeChange = volumeController::setVolumeFraction,
+                                        onOpenQualityDialog = { showQualityDialog = true },
+                                        onOpenExtrasSheet = { showExtrasSheet = true },
+                                        onOpenArtworkViewer = { if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) showArtworkViewer = true },
+                                        onOpenMoreMenu = menuHandlers.openCurrentSongMenu,
+                                        onLongPressFavorite = openFavoriteLongPressRating,
+                                        onOpenGoToMenu = menuHandlers.openGoToMenu,
+                                        onOpenGoToSheet = menuHandlers.openGoToSheet,
+                                        onLyricsControlsInteraction = { lyricsControlsInteractionEpoch += 1 },
+                                        onActiveLyricsLineIndexChanged = { activeLyricsLineIndex = it },
+                                        onOpenShareSheet = { shareSheetInitialLine = it; showShareSheet = true },
+                                        onLyricsHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
+                                    ),
                                     renderQueuePanel = renderQueuePanel,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -906,50 +900,47 @@ fun NowPlayingFullScreen(
                 }
 
                 NowPlayingModalOverlays(
-                    currentSong = currentSong,
-                    playbackState = playbackState,
-                    playbackSettings = playbackSettings,
-                    lyricsState = lyricsState,
-                    mediaInfo = mediaInfo,
-                    ambient = ambient,
+                    mediaState = stageMediaState,
                     isExpanded = isExpanded,
-                    sleepTimerState = sleepTimerState,
                     sleepTimerSource = sleepTimerSource,
-                    eqState = eqState,
-                    nowPlayingBadgeMode = nowPlayingBadgeMode,
                     nowPlayingMenuBackdrop = nowPlayingMenuBackdrop,
                     audioActions = audioActions,
                     navigationActions = navigationActions,
-                    navigateAndCollapseGracefully = menuHandlers.navigateAndCollapseGracefully,
-                    showGoToSheet = showGoToSheet,
-                    goToOpenedFromCompactHeader = goToOpenedFromCompactHeader,
-                    controlsGoToAnchorRect = controlsGoToAnchorRect,
-                    compactGoToAnchorRect = compactGoToAnchorRect,
-                    onDismissGoToSheet = { showGoToSheet = false },
-                    showQualityDialog = showQualityDialog,
-                    qualityBadgeAnchorRect = qualityBadgeAnchorRect,
-                    onDismissQualityDialog = { showQualityDialog = false },
-                    onQualityOverlayMountedChanged = { isQualityOverlayMounted = it },
-                    showExtrasSheet = showExtrasSheet,
-                    extrasAnchorRect = extrasAnchorRect,
-                    onOpenHifiDsp = { showHifiDspSheet = true },
-                    onDismissExtrasSheet = { showExtrasSheet = false },
-                    onExtrasOverlayMountedChanged = { isExtrasOverlayMounted = it },
-                    showHifiDspSheet = showHifiDspSheet,
-                    onDismissHifiDspSheet = { showHifiDspSheet = false },
-                    onHifiDspOverlayMountedChanged = { isHifiDspOverlayMounted = it },
-                    showShareSheet = showShareSheet,
-                    shareSheetInitialLine = shareSheetInitialLine,
-                    isShareOverlayMounted = isShareOverlayMounted,
-                    onDismissShareSheet = { showShareSheet = false },
-                    onShareOverlayMountedChanged = { isShareOverlayMounted = it },
-                    showArtworkViewer = showArtworkViewer,
-                    onDismissArtworkViewer = { showArtworkViewer = false },
-                    showRatingPopover = showRatingPopover,
-                    ratingAnchorRect = ratingAnchorRect,
-                    onSelectSongRating = transportActions.onRateSong,
-                    onDismissRatingPopover = { showRatingPopover = false },
-                    onRatingOverlayMountedChanged = { isRatingOverlayMounted = it },
+                    goTo = NowPlayingGoToOverlay(
+                        state = goToOverlayState,
+                        actions = NowPlayingGoToOverlayActions(
+                            navigateAndCollapseGracefully = menuHandlers.navigateAndCollapseGracefully,
+                            onDismissGoToSheet = { showGoToSheet = false },
+                        ),
+                    ),
+                    quality = NowPlayingQualityOverlay(
+                        state = NowPlayingQualityOverlayState(showDialog = showQualityDialog, anchorRect = qualityBadgeAnchorRect, badgeMode = nowPlayingBadgeMode),
+                        actions = NowPlayingQualityOverlayActions(onDismiss = { showQualityDialog = false }, onMountedChanged = { isQualityOverlayMounted = it }),
+                    ),
+                    extras = NowPlayingExtrasOverlay(
+                        state = NowPlayingExtrasOverlayState(
+                            showExtrasSheet = showExtrasSheet, showHifiDspSheet = showHifiDspSheet,
+                            anchorRect = extrasAnchorRect, sleepTimerState = sleepTimerState, eqState = eqState,
+                        ),
+                        actions = NowPlayingExtrasOverlayActions(
+                            onOpenHifiDsp = { showHifiDspSheet = true },
+                            onDismissExtrasSheet = { showExtrasSheet = false }, onExtrasOverlayMountedChanged = { isExtrasOverlayMounted = it },
+                            onDismissHifiDspSheet = { showHifiDspSheet = false }, onHifiDspOverlayMountedChanged = { isHifiDspOverlayMounted = it },
+                        ),
+                    ),
+                    share = NowPlayingShareOverlay(
+                        state = NowPlayingShareOverlayState(showShareSheet = showShareSheet, initialLineIndex = shareSheetInitialLine, isOverlayMounted = isShareOverlayMounted),
+                        actions = NowPlayingShareOverlayActions(onDismiss = { showShareSheet = false }, onMountedChanged = { isShareOverlayMounted = it }),
+                    ),
+                    artworkViewer = NowPlayingArtworkViewerOverlay(showViewer = showArtworkViewer, onDismiss = { showArtworkViewer = false }),
+                    rating = NowPlayingRatingOverlay(
+                        state = NowPlayingRatingOverlayState(showPopover = showRatingPopover, isOverlayMounted = isRatingOverlayMounted, anchorRect = ratingAnchorRect),
+                        actions = NowPlayingRatingOverlayActions(
+                            onSelectRating = transportActions.onRateSong,
+                            onDismiss = { showRatingPopover = false },
+                            onMountedChanged = { isRatingOverlayMounted = it },
+                        ),
+                    ),
                 )
             }
         }

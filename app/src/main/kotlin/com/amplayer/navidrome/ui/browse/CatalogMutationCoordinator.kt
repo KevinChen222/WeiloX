@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.browse
 
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
@@ -25,7 +26,6 @@ import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.plugin.isPluginAuthFailure
 import com.amplayer.navidrome.ui.plugin.isPluginSetupFailure
 import com.amplayer.navidrome.ui.plugin.movePlaylistTrack
-import com.amplayer.navidrome.util.runCatchingCancellable
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -117,7 +117,7 @@ internal class CatalogMutationCoordinator(
             val epoch = sessionCoordinator.currentEpoch()
             applyLocalSongRatingOptimistic(song, normalizedRating)
             scope.launch {
-                val result = runCatchingCancellable { handler(song, targetRating).getOrThrow() }
+                val result = runSuspendCatching { handler(song, targetRating).getOrThrow() }
                 val succeeded = result.getOrNull() == true
                 if (succeeded) {
                     if (sessionCoordinator.isSessionCurrent(epoch, song.serverId)) {
@@ -145,7 +145,7 @@ internal class CatalogMutationCoordinator(
 
         if (song.serverId.isLocalFolderId) {
             scope.launch {
-                val persistResult = runCatchingCancellable {
+                val persistResult = runSuspendCatching {
                     libraryRepository?.setSongRating(song.serverId, song.id, normalizedRating)
                 }
                 if (persistResult.isSuccess) {
@@ -166,10 +166,10 @@ internal class CatalogMutationCoordinator(
 
         // Subsonic server: optimistic Room + playback update, sync via /rest/setRating, rollback on failure.
         scope.launch {
-            runCatchingCancellable {
+            runSuspendCatching {
                 libraryRepository?.setSongRating(song.serverId, song.id, normalizedRating)
             }
-            val serverResult = runCatchingCancellable {
+            val serverResult = runSuspendCatching {
                 val api = subsonicApiClient ?: error("SubsonicApiClient unavailable")
                 api.setRating(song.serverId, song.id, targetRating)
             }
@@ -178,7 +178,7 @@ internal class CatalogMutationCoordinator(
                     emitRatingSavedNotice(targetRating)
                 }
             } else {
-                runCatchingCancellable {
+                runSuspendCatching {
                     libraryRepository?.setSongRating(song.serverId, song.id, previousRating)
                 }
                 applyLocalSongRatingOptimistic(song, previousRating)
@@ -261,7 +261,7 @@ internal class CatalogMutationCoordinator(
             if (state.serverId == song.serverId) state.withSongLikedOptimistic(song, nextLiked) else state
         }
         scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 source.setSongLiked(song, nextLiked).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, song.serverId)) return@launch
@@ -318,7 +318,7 @@ internal class CatalogMutationCoordinator(
         detailCoordinator.savedCheckCache.invalidate(album.serverId, PluginCollectionType.ALBUM, album.id)
         applyPluginAlbumStarOptimistic(key, album, nextSaved)
         scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 source.setCollectionSaved(PluginCollectionType.ALBUM, album.id, nextSaved).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, album.serverId)) return@launch
@@ -386,7 +386,7 @@ internal class CatalogMutationCoordinator(
         detailCoordinator.savedCheckCache.invalidate(artist.serverId, PluginCollectionType.ARTIST, artist.id)
         applyPluginArtistStarOptimistic(key, artist, nextFollowed)
         scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 source.setCollectionSaved(PluginCollectionType.ARTIST, artist.id, nextFollowed).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, artist.serverId)) return@launch
@@ -444,7 +444,7 @@ internal class CatalogMutationCoordinator(
             }
         }
         scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 source.setCollectionSaved(PluginCollectionType.PLAYLIST, playlist.id, nextSubscribed).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) return@launch
@@ -507,7 +507,7 @@ internal class CatalogMutationCoordinator(
             if (state.serverId == playlist.serverId) state.withCreatedPlaylistRemoved(playlist.id) else state
         }
         scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 source.deletePlaylist(playlist).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) return@launch
@@ -563,7 +563,7 @@ internal class CatalogMutationCoordinator(
         detailCoordinator.invalidateDetailFreshness(DetailRefreshEngine.DetailType.PLAYLIST, routeKey)
         applyNameLocally(trimmedTitle)
         scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 source.renamePlaylist(playlist, trimmedTitle).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) return@launch
@@ -615,7 +615,7 @@ internal class CatalogMutationCoordinator(
             detail.copy(songs = reorderedSongs)
         }
         scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 source.reorderPlaylistTracks(playlist, fromIndex, toIndex).getOrThrow()
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) return@launch
@@ -697,7 +697,7 @@ internal class CatalogMutationCoordinator(
         val epoch = sessionCoordinator.currentEpoch()
         scope.launch {
             val saved = detailCoordinator.savedCheckCache.checkOrJoin(cacheKey, ttlMs) {
-                runCatchingCancellable {
+                runSuspendCatching {
                     registry.checkCollectionSaved(serverId, PluginCollectionType.PLAYLIST, playlistId).getOrThrow()
                 }.getOrNull()
             } ?: return@launch
@@ -726,7 +726,7 @@ internal class CatalogMutationCoordinator(
         val epoch = sessionCoordinator.currentEpoch()
         scope.launch {
             val subscribed = detailCoordinator.savedCheckCache.checkOrJoin(cacheKey, ttlMs) {
-                runCatchingCancellable {
+                runSuspendCatching {
                     registry.checkPodcastSubscribed(serverId, podcast).getOrThrow()
                 }.getOrNull()
             } ?: return@launch
@@ -786,7 +786,7 @@ internal class CatalogMutationCoordinator(
         applyLocal(nextSubscribed)
         val epoch = sessionCoordinator.currentEpoch()
         scope.launch {
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 source?.setPodcastSubscribed(normalized, nextSubscribed)?.getOrThrow()
                     ?: error(str(R.string.bm_mutation_plugin_not_ready))
             }

@@ -26,6 +26,13 @@ internal enum class CoroutineFindingKind(val key: String) {
     BROAD_CATCH("broadCatch"),
 }
 
+internal data class ExplicitCancellationCatchReviewItem(
+    val relativePath: String,
+    val lineNumber: Int,
+    val catchHeader: String,
+    val snippet: String,
+)
+
 internal data class SuppressFinding(
     val relativePath: String,
     val lineNumber: Int,
@@ -65,11 +72,19 @@ internal object KotlinHygieneScanner {
     )
 
     private val funKeywordRegex = Regex("(?<![A-Za-z0-9_.])fun(?![A-Za-z0-9_])")
+    private val objectKeywordRegex = Regex("(?<![A-Za-z0-9_.])object(?![A-Za-z0-9_])")
     private val builderRegex = Regex("\\b(${coroutineBuilders.joinToString("|")})\\b")
     private val bareRunCatchingRegex = Regex("(?<![A-Za-z0-9_])runCatching\\s*\\{")
     private val broadCatchRegex = Regex(
-        "\\bcatch\\s*\\(\\s*[A-Za-z_][A-Za-z0-9_]*\\s*:\\s*(?:kotlin\\.|java\\.lang\\.)?(Exception|Throwable)\\b[^)]*\\)\\s*\\{",
+        "\\bcatch\\s*\\(\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*:\\s*(?:kotlin\\.|java\\.lang\\.)?(Exception|Throwable)\\b[^)]*\\)\\s*\\{",
     )
+    private val exactCancellationTypeRegex = Regex(
+        ":\\s*(?:kotlinx\\.coroutines\\.|java\\.util\\.concurrent\\.)?CancellationException\\b",
+    )
+    private val explicitCancellationCatchRegex = Regex(
+        "\\bcatch\\s*\\(\\s*[A-Za-z_][A-Za-z0-9_]*\\s*:\\s*(?:kotlinx\\.coroutines\\.|java\\.util\\.concurrent\\.)?CancellationException\\b[^)]*\\)\\s*\\{",
+    )
+    private val conditionalControlKeywords = setOf("if", "while", "for", "when")
     private val packageRegex = Regex("^\\s*package\\s+([A-Za-z0-9_.]+)", RegexOption.MULTILINE)
     private val trailingNameRegex = Regex("([A-Za-z_][A-Za-z0-9_]*)\\s*$")
 
@@ -105,22 +120,20 @@ internal object KotlinHygieneScanner {
         }.sortedBy { it.relativeTo(repoRoot).invariantSeparatorsPath }
     }
 
-    fun loadIntBaseline(file: File): Map<String, Int> {
+    fun loadIntBaseline(file: File, kind: BaselineKind? = null): Map<String, Int> {
         require(file.isFile) { "Missing hygiene baseline file: ${file.absolutePath}" }
-        val map = linkedMapOf<String, Int>()
-        file.readLines().forEachIndexed { idx, raw ->
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEachIndexed
-            val eqIdx = trimmed.lastIndexOf('=')
-            require(eqIdx > 0 && eqIdx < trimmed.lastIndex) {
-                "Malformed baseline line ${file.name}:${idx + 1}: '$trimmed' (expected key=int)"
-            }
-            val key = trimmed.substring(0, eqIdx).trim()
-            val value = trimmed.substring(eqIdx + 1).trim().toIntOrNull()
-                ?: error("Invalid integer in baseline ${file.name}:${idx + 1}: '$trimmed'")
-            map[key] = value
+        val parsed = HygieneBaselineParser.parseIntBaseline(
+            text = file.readText(),
+            sourceName = file.name,
+            kind = kind,
+        )
+        require(parsed.isValid) {
+            "Invalid hygiene baseline ${file.name} (${parsed.formatErrors.size} error(s)):\n" +
+                parsed.formatErrors.joinToString("\n") { err ->
+                    "${err.sourceName}:${err.lineNumber} — ${err.reason}: '${err.rawLine}'"
+                }
         }
-        return map
+        return parsed.entries
     }
 
     /**
@@ -583,17 +596,6 @@ internal object KotlinHygieneScanner {
         for (match in bareRunCatchingRegex.findAll(stripped)) {
             val pos = match.range.first
             if (!isInSuspendScope(pos, spans)) continue
-            val bracePos = stripped.indexOf('{', pos)
-            if (bracePos < 0) continue
-            val endBrace = findMatching(stripped, bracePos, '{', '}')
-            var tailEnd = endBrace
-            var newlines = 0
-            while (tailEnd < stripped.length && newlines < 10) {
-                if (stripped[tailEnd] == '\n') newlines++
-                tailEnd++
-            }
-            val window = stripped.substring(pos, tailEnd)
-            if ("CancellationException" in window) continue
             val lineNo = lineNumberAt(stripped, pos)
             findings += CoroutineCancellationFinding(
                 relativePath = relativePath,
@@ -610,8 +612,9 @@ internal object KotlinHygieneScanner {
             if (bracePos < 0) continue
             val endBrace = findMatching(stripped, bracePos, '{', '}')
             val body = stripped.substring(bracePos + 1, endBrace)
+            val catchVar = match.groupValues[1]
             if (hasPrecedingCancellationCatch(stripped, pos)) continue
-            if ("CancellationException" in body || "ensureActive()" in body) continue
+            if (rethrowsCaughtCancellation(body, catchVar)) continue
             if (hasUnconditionalTopLevelThrow(body)) continue
             val lineNo = lineNumberAt(stripped, pos)
             findings += CoroutineCancellationFinding(
@@ -625,6 +628,40 @@ internal object KotlinHygieneScanner {
         return findings
     }
 
+    /**
+     * Advisory scanner for explicit `catch (...: CancellationException)` blocks in suspend/builder
+     * scopes that do not contain an unconditional top-level `throw`. Reported for manual review.
+     */
+    fun scanExplicitCancellationCatchesWithoutRethrow(
+        relativePath: String,
+        rawSource: String,
+        stripped: String,
+    ): List<ExplicitCancellationCatchReviewItem> {
+        val spans = computeSuspendSpans(stripped)
+        if (spans.none { it.isSuspend }) return emptyList()
+        val lines = rawSource.lines()
+        val items = mutableListOf<ExplicitCancellationCatchReviewItem>()
+
+        for (match in explicitCancellationCatchRegex.findAll(stripped)) {
+            val pos = match.range.first
+            if (!isInSuspendScope(pos, spans)) continue
+            val bracePos = stripped.indexOf('{', match.range.last)
+            if (bracePos < 0) continue
+            val endBrace = findMatching(stripped, bracePos, '{', '}')
+            val body = stripped.substring(bracePos + 1, endBrace)
+            if (hasUnconditionalTopLevelThrow(body)) continue
+            val lineNo = lineNumberAt(stripped, pos)
+            items += ExplicitCancellationCatchReviewItem(
+                relativePath = relativePath,
+                lineNumber = lineNo,
+                catchHeader = match.value.trim().replace(Regex("\\s+"), " "),
+                snippet = lines.getOrNull(lineNo - 1)?.trim()?.take(100).orEmpty(),
+            )
+        }
+
+        return items
+    }
+
     private data class ScopeSpan(
         val start: Int,
         val end: Int,
@@ -634,6 +671,7 @@ internal object KotlinHygieneScanner {
     private fun computeSuspendSpans(stripped: String): List<ScopeSpan> {
         val n = stripped.length
         val spans = mutableListOf<ScopeSpan>()
+        val funBodyStarts = hashSetOf<Int>()
 
         for (match in funKeywordRegex.findAll(stripped)) {
             val funPos = match.range.first
@@ -688,6 +726,7 @@ internal object KotlinHygieneScanner {
             }
             if (bodyKind == '{') {
                 val bodyEnd = findMatching(stripped, bodyStart, '{', '}')
+                funBodyStarts += bodyStart
                 spans += ScopeSpan(bodyStart, bodyEnd, isSuspend)
             } else if (bodyKind == '=') {
                 var k = bodyStart + 1
@@ -718,7 +757,35 @@ internal object KotlinHygieneScanner {
             }
         }
 
+        // Anonymous and named object bodies are non-suspend contexts unless an inner suspend fun
+        // or coroutine builder introduces a nested suspend span.
+        for (match in objectKeywordRegex.findAll(stripped)) {
+            var k = match.range.first - 1
+            while (k >= 0 && stripped[k].isWhitespace()) k--
+            if (k >= 0 && (stripped[k] == ':' || stripped[k] == '.')) continue
+            var i = match.range.last + 1
+            var pd = 0
+            var ad = 0
+            while (i < n) {
+                val ch = stripped[i]
+                when {
+                    ch == '(' -> pd++
+                    ch == ')' -> pd = (pd - 1).coerceAtLeast(0)
+                    ch == '<' -> ad++
+                    ch == '>' && (i == 0 || stripped[i - 1] != '-') -> ad = (ad - 1).coerceAtLeast(0)
+                    pd == 0 && ad == 0 && ch == '{' -> {
+                        val endB = findMatching(stripped, i, '{', '}')
+                        spans += ScopeSpan(i, endB, false)
+                        break
+                    }
+                    pd == 0 && ad == 0 && (ch == '}' || ch == ';' || ch == '=') -> break
+                }
+                i++
+            }
+        }
+
         for (match in builderRegex.findAll(stripped)) {
+            if (match.range.first > 0 && stripped[match.range.first - 1] == '@') continue
             val prev = stripped.substring((match.range.first - 12).coerceAtLeast(0), match.range.first).trimEnd()
             if (prev.endsWith("fun")) continue
             var i = match.range.last + 1
@@ -731,7 +798,16 @@ internal object KotlinHygieneScanner {
                 i = findMatching(stripped, i, '(', ')') + 1
                 while (i < n && stripped[i].isWhitespace()) i++
             }
-            if (i < n && stripped[i] == '{') {
+            // Skip optional lambda label (e.g. `launch(Dispatchers.IO) label@{ ... }`).
+            if (i < n && (stripped[i].isLetter() || stripped[i] == '_')) {
+                var labelEnd = i
+                while (labelEnd < n && (stripped[labelEnd].isLetterOrDigit() || stripped[labelEnd] == '_')) labelEnd++
+                if (labelEnd < n && stripped[labelEnd] == '@') {
+                    i = labelEnd + 1
+                    while (i < n && stripped[i].isWhitespace()) i++
+                }
+            }
+            if (i < n && stripped[i] == '{' && i !in funBodyStarts) {
                 val endB = findMatching(stripped, i, '{', '}')
                 spans += ScopeSpan(i, endB, true)
             }
@@ -819,7 +895,7 @@ internal object KotlinHygieneScanner {
                 val catchParam = stripped.substring((scan + 2).coerceAtMost(pEnd), pEnd)
                 while (scan >= 0 && stripped[scan].isWhitespace()) scan--
                 if (scan >= 4 && stripped.substring(scan - 4, scan + 1) == "catch") {
-                    if ("CancellationException" in catchParam) return true
+                    if (exactCancellationTypeRegex.containsMatchIn(catchParam)) return true
                     scan -= 5
                     continue
                 }
@@ -829,25 +905,128 @@ internal object KotlinHygieneScanner {
         return false
     }
 
+    private fun rethrowsCaughtCancellation(body: String, catchVar: String): Boolean {
+        if (catchVar == "_" || catchVar.isEmpty()) return false
+        val escapedVar = Regex.escape(catchVar)
+        val ceType = "(?:kotlinx\\.coroutines\\.|java\\.util\\.concurrent\\.)?CancellationException"
+
+        val inlineIfThrow = Regex("\\bif\\s*\\(\\s*$escapedVar\\s+is\\s+$ceType\\s*\\)\\s*throw\\s+$escapedVar\\b")
+        if (inlineIfThrow.containsMatchIn(body)) return true
+
+        val blockIf = Regex("\\bif\\s*\\(\\s*$escapedVar\\s+is\\s+$ceType\\s*\\)\\s*\\{")
+        for (match in blockIf.findAll(body)) {
+            val openBrace = match.range.last
+            val closeBrace = findMatching(body, openBrace, '{', '}')
+            if (hasUnconditionalTopLevelThrow(body.substring(openBrace + 1, closeBrace))) return true
+        }
+
+        val negatedIf = Regex("\\bif\\s*\\(\\s*$escapedVar\\s+!is\\s+$ceType\\s*\\)")
+        for (match in negatedIf.findAll(body)) {
+            var i = match.range.last + 1
+            while (i < body.length && body[i].isWhitespace()) i++
+            if (i < body.length && body[i] == '{') {
+                i = findMatching(body, i, '{', '}') + 1
+            } else {
+                var pd = 0
+                while (i < body.length) {
+                    when (body[i]) {
+                        '(' -> pd++
+                        ')' -> pd = (pd - 1).coerceAtLeast(0)
+                        '\n', ';' -> if (pd == 0) break
+                    }
+                    if (pd == 0 && body.startsWith("else", i) &&
+                        (i == 0 || !(body[i - 1].isLetterOrDigit() || body[i - 1] == '_')) &&
+                        (i + 4 >= body.length || !(body[i + 4].isLetterOrDigit() || body[i + 4] == '_'))
+                    ) {
+                        break
+                    }
+                    i++
+                }
+            }
+            while (i < body.length && body[i].isWhitespace()) i++
+            if (body.startsWith("else", i) &&
+                (i + 4 >= body.length || !(body[i + 4].isLetterOrDigit() || body[i + 4] == '_'))
+            ) {
+                var j = i + 4
+                while (j < body.length && body[j].isWhitespace()) j++
+                if (j < body.length && body[j] == '{') {
+                    val closeBrace = findMatching(body, j, '{', '}')
+                    if (hasUnconditionalTopLevelThrow(body.substring(j + 1, closeBrace))) return true
+                } else if (Regex("^throw\\s+$escapedVar\\b").containsMatchIn(body.substring(j))) {
+                    return true
+                }
+            }
+        }
+
+        val whenBranch = Regex("\\bis\\s+$ceType\\s*->\\s*")
+        for (match in whenBranch.findAll(body)) {
+            val afterArrow = match.range.last + 1
+            if (afterArrow >= body.length) continue
+            if (body[afterArrow] == '{') {
+                val closeBrace = findMatching(body, afterArrow, '{', '}')
+                if (hasUnconditionalTopLevelThrow(body.substring(afterArrow + 1, closeBrace))) return true
+            } else if (Regex("^throw\\s+$escapedVar\\b").containsMatchIn(body.substring(afterArrow))) {
+                return true
+            }
+        }
+
+        return false
+    }
+
     private fun hasUnconditionalTopLevelThrow(body: String): Boolean {
         var bd = 0
+        var pd = 0
         var i = 0
         val n = body.length
         while (i < n) {
             when (body[i]) {
                 '{' -> bd++
                 '}' -> bd = (bd - 1).coerceAtLeast(0)
+                '(' -> pd++
+                ')' -> pd = (pd - 1).coerceAtLeast(0)
                 't' -> if (bd == 0 &&
+                    pd == 0 &&
                     body.startsWith("throw", i) &&
                     (i == 0 || !(body[i - 1].isLetterOrDigit() || body[i - 1] == '_')) &&
                     (i + 5 >= n || !(body[i + 5].isLetterOrDigit() || body[i + 5] == '_'))
                 ) {
-                    return true
+                    if (isUnconditionalStatementStart(body, i)) {
+                        return true
+                    }
                 }
             }
             i++
         }
         return false
+    }
+
+    private fun isUnconditionalStatementStart(body: String, throwPos: Int): Boolean {
+        var j = throwPos - 1
+        while (j >= 0 && body[j].isWhitespace()) j--
+        if (j < 0 || body[j] == ';' || body[j] == '{' || body[j] == '}') return true
+        val hasNewline = '\n' in body.substring(j + 1, throwPos)
+        val prevCh = body[j]
+        if (prevCh == ':' && j > 0 && body[j - 1] == '?') return false
+        if (prevCh == '>' && j > 0 && body[j - 1] == '-') return false
+        if (prevCh == '&' || prevCh == '|' || prevCh == '=') return false
+        if (prevCh == ')') {
+            var p = j - 1
+            var depth = 1
+            while (p >= 0 && depth > 0) {
+                if (body[p] == ')') depth++
+                else if (body[p] == '(') depth--
+                p--
+            }
+            while (p >= 0 && body[p].isWhitespace()) p--
+            val kwEnd = p + 1
+            while (p >= 0 && (body[p].isLetterOrDigit() || body[p] == '_')) p--
+            val kw = body.substring(p + 1, kwEnd)
+            return kw !in conditionalControlKeywords && hasNewline
+        }
+        var p = j
+        while (p >= 0 && (body[p].isLetterOrDigit() || body[p] == '_')) p--
+        val kw = body.substring(p + 1, j + 1)
+        return kw != "else" && hasNewline
     }
 
     private fun findMatching(text: String, openPos: Int, openCh: Char, closeCh: Char): Int {

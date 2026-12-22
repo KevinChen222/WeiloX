@@ -51,7 +51,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffectPool
-import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Podcast
@@ -71,7 +70,6 @@ import com.amplayer.navidrome.ui.common.podcast
 import com.amplayer.navidrome.ui.common.resolveCachedPlaylistCoverPainter
 import com.amplayer.navidrome.ui.common.resolvePlaylistCoverSignature
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
-import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_DOWNSCALE
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_RADIUS_DP
@@ -105,11 +103,7 @@ internal fun ListenNowHeroCarouselSection(
     contextMenu: AmContextMenuState?,
     playlistActions: PlaylistActions,
     songActions: SongActions,
-    onOpenAlbum: (Album) -> Unit,
-    onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
-    onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
-    onOpenPlaylist: (Playlist) -> Unit,
-    onPlayPlaylistQuick: (Playlist) -> Unit,
+    actions: ListenNowActions,
     openPlaylistMenu: (
         Playlist,
         String,
@@ -121,8 +115,6 @@ internal fun ListenNowHeroCarouselSection(
         Float,
         (@Composable BoxScope.(Painter?, () -> Float, () -> Float) -> Unit)?,
     ) -> Unit,
-    onOpenPodcast: (Podcast) -> Unit,
-    onPlayPodcastLatest: (Podcast) -> Unit,
     openPodcastMenu: (
         Podcast,
         String,
@@ -136,11 +128,6 @@ internal fun ListenNowHeroCarouselSection(
         (Rect) -> Boolean,
         (@Composable BoxScope.(Painter?, () -> Float, () -> Float) -> Unit)?,
     ) -> Unit,
-    onPlaySong: (Song) -> Unit,
-    onPlayPodcastEpisode: (Song) -> Unit,
-    onOpenArtist: (Artist) -> Unit,
-    onOpenGenre: (String) -> Unit = {},
-    onPlayArtistRadio: (Artist) -> Unit = {},
 ) {
     val colors = AmTheme.colors
     val heroDensity = LocalDensity.current
@@ -213,8 +200,8 @@ internal fun ListenNowHeroCarouselSection(
                             sourceKey,
                             boundsRef,
                             editorialOverlay,
-                            onOpenAlbumWithAnchor,
-                            onOpenAlbum,
+                            actions.onOpenAlbumWithAnchor,
+                            actions.onOpenAlbum,
                         ) {
                             {
                                 val anchor = boundsRef.toAnchor(
@@ -222,15 +209,16 @@ internal fun ListenNowHeroCarouselSection(
                                     cornerRadiusDp = AmArtworkRadii.HeroCardDp,
                                     editorialOverlay = editorialOverlay,
                                 )
-                                if (onOpenAlbumWithAnchor != null && anchor != null) {
-                                    onOpenAlbumWithAnchor(album, anchor)
+                                val openWithAnchor = actions.onOpenAlbumWithAnchor
+                                if (openWithAnchor != null && anchor != null) {
+                                    openWithAnchor(album, anchor)
                                 } else {
-                                    onOpenAlbum(album)
+                                    actions.onOpenAlbum(album)
                                 }
                             }
                         }
-                        val onHeroPlay = remember(album, onPlayAlbumQuick) {
-                            { onPlayAlbumQuick(album, AlbumQuickPlayMode.PLAY_NOW) }
+                        val onHeroPlay = remember(album, actions.onPlayAlbumQuick) {
+                            { actions.onPlayAlbumQuick(album, AlbumQuickPlayMode.PLAY_NOW) }
                         }
                         val onHeroLongPress: (Float, Rect) -> Unit = remember(
                             album,
@@ -239,9 +227,9 @@ internal fun ListenNowHeroCarouselSection(
                             heroBottomBlurEffect,
                             colors.isDark,
                             contextMenu,
-                            onPlayAlbumQuick,
-                            onOpenAlbum,
-                            onOpenAlbumWithAnchor,
+                            actions.onPlayAlbumQuick,
+                            actions.onOpenAlbum,
+                            actions.onOpenAlbumWithAnchor,
                             playlistActions,
                             songActions,
                             boundsRef,
@@ -287,18 +275,19 @@ internal fun ListenNowHeroCarouselSection(
                                                     isDarkSurface = colors.isDark,
                                                 ),
                                             )
-                                            if (onOpenAlbumWithAnchor != null && anchor != null) {
-                                                onOpenAlbumWithAnchor(album, anchor)
+                                            val openWithAnchor = actions.onOpenAlbumWithAnchor
+                                            if (openWithAnchor != null && anchor != null) {
+                                                openWithAnchor(album, anchor)
                                                 true
                                             } else {
-                                                onOpenAlbum(album)
+                                                actions.onOpenAlbum(album)
                                                 false
                                             }
                                         },
                                     ),
-                                    onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
-                                    onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
-                                    onOpenDetail = onOpenAlbum,
+                                    onPlayNext = { actions.onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                    onPlayLater = { actions.onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                                    onOpenDetail = actions.onOpenAlbum,
                                     onToggleFavorite = songActions::toggleStarAlbum,
                                     onAddToPlaylist = playlistActions::addAlbum,
                                     onGoToArtists = songActions::goToArtists,
@@ -323,11 +312,11 @@ internal fun ListenNowHeroCarouselSection(
                         val sourceKey = "listen_now_hero_playlist_${playlist.id}"
                         val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
                         val editorialOverlay = remember(item) { item.toHeroEditorialOverlay() }
-                        val onHeroClick = remember(playlist, onOpenPlaylist) {
-                            { onOpenPlaylist(playlist) }
+                        val onHeroClick = remember(playlist, actions.onOpenPlaylist) {
+                            { actions.onOpenPlaylist(playlist) }
                         }
-                        val onHeroPlay = remember(playlist, onPlayPlaylistQuick) {
-                            { onPlayPlaylistQuick(playlist) }
+                        val onHeroPlay = remember(playlist, actions.onPlayPlaylistQuick) {
+                            { actions.onPlayPlaylistQuick(playlist) }
                         }
                         val onHeroLongPress: (Float, Rect) -> Unit = remember(
                             playlist,
@@ -395,7 +384,7 @@ internal fun ListenNowHeroCarouselSection(
                             if (openPodcastWithZoom != null && anchor != null) {
                                 openPodcastWithZoom(target, anchor)
                             } else {
-                                onOpenPodcast(target)
+                                actions.onOpenPodcast(target)
                             }
                         }
                         val openHeroPodcastFromPreview: (Rect) -> Boolean = { liveArtworkBounds ->
@@ -414,7 +403,7 @@ internal fun ListenNowHeroCarouselSection(
                                 openPodcastWithZoom(podcast, anchor)
                                 true
                             } else {
-                                onOpenPodcast(podcast)
+                                actions.onOpenPodcast(podcast)
                                 false
                             }
                         }
@@ -430,7 +419,7 @@ internal fun ListenNowHeroCarouselSection(
                             boundsRef = boundsRef,
                             playContentDescription = stringResource(R.string.bm_home_play_latest_podcast_a11y),
                             onClick = { openHeroPodcastTile(podcast) },
-                            onPlayClick = { onPlayPodcastLatest(podcast) },
+                            onPlayClick = { actions.onPlayPodcastLatest(podcast) },
                             onLongPress = { anchorY, anchorBounds ->
                                 val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
                                 openPodcastMenu(
@@ -470,7 +459,7 @@ internal fun ListenNowHeroCarouselSection(
                         val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
                         val editorialOverlay = remember(item) { item.toHeroEditorialOverlay() }
                         val triggerPlay = {
-                            if (song.isPodcastEpisode) onPlayPodcastEpisode(song) else onPlaySong(song)
+                            if (song.isPodcastEpisode) actions.onPlayPodcastEpisode(song) else actions.onPlaySong(song)
                         }
                         HomeHeroGenericArtworkCard(
                             coverRequest = remember(song) {
@@ -523,7 +512,7 @@ internal fun ListenNowHeroCarouselSection(
                             sourceKey = sourceKey,
                             boundsRef = boundsRef,
                             playContentDescription = stringResource(R.string.bm_home_open_artist_a11y),
-                            onClick = { onOpenArtist(artist) },
+                            onClick = { actions.onOpenArtist(artist) },
                             onPlayClick = null,
                             onLongPress = null,
                         )
@@ -547,7 +536,7 @@ internal fun ListenNowHeroCarouselSection(
                             sourceKey = sourceKey,
                             boundsRef = boundsRef,
                             playContentDescription = genre.name,
-                            onClick = { onOpenGenre(genre.name) },
+                            onClick = { actions.onOpenGenre(genre.name) },
                             onPlayClick = null,
                             onLongPress = null,
                         )
@@ -571,8 +560,8 @@ internal fun ListenNowHeroCarouselSection(
                             sourceKey = sourceKey,
                             boundsRef = boundsRef,
                             playContentDescription = stringResource(R.string.home_section_artist_radio),
-                            onClick = { onPlayArtistRadio(artist) },
-                            onPlayClick = { onPlayArtistRadio(artist) },
+                            onClick = { actions.onPlayArtistRadio(artist) },
+                            onPlayClick = { actions.onPlayArtistRadio(artist) },
                             onLongPress = null,
                         )
                     }

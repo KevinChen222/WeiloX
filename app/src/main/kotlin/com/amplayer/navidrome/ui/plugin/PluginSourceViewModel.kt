@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.SingletonImageLoader
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.model.ServerId
@@ -27,7 +28,6 @@ import com.amplayer.navidrome.core.source.PluginWebAuthSessionMetadata
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
-import com.amplayer.navidrome.util.runCatchingCancellable
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.ByteArrayOutputStream
@@ -171,7 +171,7 @@ class PluginSourceViewModel internal constructor(
                 origin = PluginImportOrigin.STANDARD,
             )
             val (bytesResult, displayName) = withContext(ioDispatcher) {
-                readBytes() to runCatchingCancellable { resolveDisplayName() }.getOrNull()
+                readBytes() to runSuspendCatching { resolveDisplayName() }.getOrNull()
             }
             val rawBytes = bytesResult.getOrElse { err ->
                 val message = when (err) {
@@ -193,7 +193,7 @@ class PluginSourceViewModel internal constructor(
                 return@launch
             }
 
-            val previewResult = runCatchingCancellable {
+            val previewResult = runSuspendCatching {
                 manager.previewPluginFromBytes(
                     bytes = rawBytes,
                     fileName = displayName,
@@ -241,7 +241,7 @@ class PluginSourceViewModel internal constructor(
                 isLoading = true,
                 origin = origin,
             )
-            val previewResult = runCatchingCancellable {
+            val previewResult = runSuspendCatching {
                 manager.previewPluginFromUrl(cleanedUrl).getOrThrow()
             }
             previewResult.onSuccess { preview ->
@@ -277,7 +277,7 @@ class PluginSourceViewModel internal constructor(
 
         viewModelScope.launch {
             _importState.update { it.copy(isConfirmingInstall = true, errorMessage = null) }
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 if (snapshot.isPendingUpdate) {
                     manager.confirmPluginUpdate(preview).getOrThrow()
                 } else {
@@ -287,14 +287,14 @@ class PluginSourceViewModel internal constructor(
             result.onSuccess { importResult ->
                 val installed = importResult.plugin
                 if (installed.kind == PluginKind.PRIMARY && installed.enabled) {
-                    val hasActive = runCatchingCancellable {
+                    val hasActive = runSuspendCatching {
                         serverRepository.activeServer.first() != null
                     }.getOrDefault(false)
                     val shouldActivate = !snapshot.isPendingUpdate && activateIfFirstSource && !hasActive
                     if (shouldActivate) {
                         sessionCoordinator.prepareSwitch(installed.serverId)
                     }
-                    runCatchingCancellable {
+                    runSuspendCatching {
                         serverRepository.savePluginServer(
                             serverId = installed.serverId,
                             name = installed.name,
@@ -328,13 +328,13 @@ class PluginSourceViewModel internal constructor(
         val manager = pluginManager ?: return
         viewModelScope.launch {
             val target = installedPlugins.value.firstOrNull { it.pluginId == pluginId }
-            val result = runCatchingCancellable {
+            val result = runSuspendCatching {
                 manager.setPluginEnabled(pluginId, enabled).getOrThrow()
             }
             result.onSuccess {
                 if (target != null && target.isPrimarySource) {
                     if (enabled) {
-                        runCatchingCancellable {
+                        runSuspendCatching {
                             serverRepository.savePluginServer(
                                 serverId = target.serverId,
                                 name = target.name,
@@ -360,7 +360,7 @@ class PluginSourceViewModel internal constructor(
         viewModelScope.launch {
             _updatingPluginIds.update { it + pluginId }
             try {
-                val res = runCatchingCancellable {
+                val res = runSuspendCatching {
                     manager.checkPluginUpdateFromUrl(pluginId).getOrThrow()
                 }
                 res.onSuccess { updateResult ->
@@ -368,7 +368,7 @@ class PluginSourceViewModel internal constructor(
                         is PluginUpdateResult.Updated -> {
                             val updated = updateResult.plugin
                             if (updated.isPrimarySource && updated.enabled) {
-                                runCatchingCancellable {
+                                runSuspendCatching {
                                     serverRepository.savePluginServer(
                                         serverId = updated.serverId,
                                         name = updated.name,
@@ -409,7 +409,7 @@ class PluginSourceViewModel internal constructor(
         viewModelScope.launch {
             _isCheckingUpdates.value = true
             try {
-                val results = runCatchingCancellable {
+                val results = runSuspendCatching {
                     manager.checkPluginUpdates(force = force)
                 }.getOrDefault(emptyList())
                 onCompleted?.invoke(results)
@@ -426,7 +426,7 @@ class PluginSourceViewModel internal constructor(
     ) {
         val manager = pluginManager ?: return
         viewModelScope.launch {
-            val res = runCatchingCancellable {
+            val res = runSuspendCatching {
                 manager.attachEnhancer(primaryPluginId, enhancerPluginId).getOrThrow()
             }
             onDone(res)
@@ -445,17 +445,17 @@ class PluginSourceViewModel internal constructor(
             if (target?.isPrimarySource != false) {
                 detachPluginServerIfPresent(serverId)
             }
-            val res = runCatchingCancellable {
+            val res = runSuspendCatching {
                 manager.uninstallPlugin(pluginId).getOrThrow()
             }
             res.onSuccess {
                 withContext(Dispatchers.IO) {
-                    runCatchingCancellable { libraryRepository.clearServerData(serverId) }
-                    runCatchingCancellable { clearStreamCacheForServer(serverId) }
-                    runCatchingCancellable { clearCoverCacheForServer(serverId) }
-                    runCatchingCancellable { clearOtherCacheForServer(serverId) }
-                    runCatchingCancellable { manager.clearSnapshotCache(serverId) }
-                    runCatchingCancellable { clearImageMemoryCache() }
+                    runSuspendCatching { libraryRepository.clearServerData(serverId) }
+                    runSuspendCatching { clearStreamCacheForServer(serverId) }
+                    runSuspendCatching { clearCoverCacheForServer(serverId) }
+                    runSuspendCatching { clearOtherCacheForServer(serverId) }
+                    runSuspendCatching { manager.clearSnapshotCache(serverId) }
+                    runSuspendCatching { clearImageMemoryCache() }
                 }
                 onCompleted()
             }.onFailure { err ->
@@ -465,15 +465,15 @@ class PluginSourceViewModel internal constructor(
     }
 
     private suspend fun detachPluginServerIfPresent(serverId: ServerId) {
-        val allServers = runCatchingCancellable { serverRepository.servers.first() }
+        val allServers = runSuspendCatching { serverRepository.servers.first() }
             .getOrDefault(persistentListOf())
         if (allServers.none { it.id == serverId }) return
-        val activeId = runCatchingCancellable { serverRepository.activeServer.first()?.id }.getOrNull()
+        val activeId = runSuspendCatching { serverRepository.activeServer.first()?.id }.getOrNull()
         if (activeId == serverId) {
             val fallback = allServers.firstOrNull { it.id != serverId }?.id
             sessionCoordinator.prepareSwitch(fallback)
         }
-        runCatchingCancellable { serverRepository.deleteServer(serverId) }
+        runSuspendCatching { serverRepository.deleteServer(serverId) }
     }
 
     suspend fun startQrLogin(pluginId: String): Result<PluginQrSession> {

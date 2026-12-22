@@ -4,7 +4,8 @@ import android.provider.Settings
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,30 +19,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
-import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.lyrics.share.CoverBitmapProvider
 import com.amplayer.navidrome.core.lyrics.share.LyricsShareCardSheet
-import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
-import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
-import com.amplayer.navidrome.core.playback.PlaybackSettings
-import com.amplayer.navidrome.core.playback.PlaybackUiState
-import com.amplayer.navidrome.core.playback.dsp.EqualizerState
-import com.amplayer.navidrome.core.playback.timer.SleepTimerState
-import com.amplayer.navidrome.data.NowPlayingBadgeMode
-import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.SongDownloadActionOutcome
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
-import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
 import com.amplayer.navidrome.ui.common.NowPlayingRatingPopover
 import com.amplayer.navidrome.ui.formatLyricsControlsSubtitle
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -49,22 +37,10 @@ import com.amplayer.navidrome.ui.prewarmAmbientArtwork
 import com.amplayer.navidrome.ui.resolveSongDownloadActionOutcome
 import com.amplayer.navidrome.ui.showNotice
 import com.amplayer.navidrome.ui.showSongMenu
-import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-@Immutable
-private data class ShareSheetOverlayPayload(
-    val track: LyricsTrack,
-    val songTitle: String,
-    val artistName: String,
-    val albumTitle: String?,
-    val palette: ArtworkPalette,
-    val coverRequest: SubsonicCoverRequest?,
-    val initialLineIndex: Int?,
-)
 
 internal class NowPlayingMenuHandlers(
     val navigateAndCollapseGracefully: (ServerId, () -> Unit, () -> Unit) -> Unit,
@@ -75,29 +51,13 @@ internal class NowPlayingMenuHandlers(
 
 @Composable
 internal fun rememberNowPlayingMenuHandlers(
-    currentSong: Song?,
-    lyricsState: LyricsUiState,
-    ambient: AmbientArtworkState,
-    downloadedSongIds: ImmutableSet<String>,
+    contextState: NowPlayingMenuContextState,
+    goToState: NowPlayingGoToOverlayState,
     expandProgress: () -> Float,
-    isLyricsMode: Boolean,
-    activeLyricsLineIndex: Int,
-    showGoToSheet: Boolean,
-    goToOpenedFromCompactHeader: Boolean,
-    controlsGoToAnchorRect: Rect?,
-    compactGoToAnchorRect: Rect?,
     nowPlayingMenuBackdrop: LiquidBackdrop,
-    onCollapse: () -> Unit,
     queueActions: NowPlayingQueueActions,
     navigationActions: NowPlayingNavigationActions,
-    onNavigatingGoToCollapseChanged: (Boolean) -> Unit,
-    onLyricsControlsInteraction: () -> Unit,
-    onOpenLyricsControlsSheet: () -> Unit,
-    onOpenShareSheet: (Int?) -> Unit,
-    onDismissGoToSheet: () -> Unit,
-    onShowGoToSheetFallback: (Rect?, Boolean) -> Unit,
-    canRateSong: (Song) -> Boolean = { false },
-    onOpenRatingPopover: ((Song) -> Unit)? = null,
+    callbacks: NowPlayingMenuCallbacks,
 ): NowPlayingMenuHandlers {
     val context = LocalContext.current
     val view = LocalView.current
@@ -111,7 +71,7 @@ internal fun rememberNowPlayingMenuHandlers(
     val navigationCollapseScope = rememberCoroutineScope()
     val goToTransitionGate = remember { GoToTransitionGate() }
     var pendingGoToJob by remember { mutableStateOf<Job?>(null) }
-    val latestSongServerId by rememberUpdatedState(currentSong?.serverId)
+    val latestSongServerId by rememberUpdatedState(contextState.currentSong?.serverId)
     DisposableEffect(Unit) {
         onDispose {
             pendingGoToJob?.cancel()
@@ -128,7 +88,7 @@ internal fun rememberNowPlayingMenuHandlers(
     val navigateAndCollapseGracefully: (ServerId, () -> Unit, () -> Unit) -> Unit =
         { targetServerId, prepareDestination, commitDestination ->
             contextMenu?.dismissImmediately()
-            onNavigatingGoToCollapseChanged(true)
+            callbacks.onNavigatingGoToCollapseChanged(true)
             pendingGoToJob?.cancel()
             pendingGoToJob = null
             val motionScale = navigationCollapseScope.coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
@@ -154,11 +114,11 @@ internal fun rememberNowPlayingMenuHandlers(
                     token = token,
                     activeServerId = targetServerId,
                 )
-                onCollapse()
+                callbacks.onCollapse()
             } else {
                 // Pre-warm destination ambient bitmap, HCT palette, and DETAIL_640 cover on
                 // background threads while the player sheet collapses cleanly without contention.
-                val prewarmCoverId = currentSong?.coverArtId
+                val prewarmCoverId = contextState.currentSong?.coverArtId
                 val isOled = colors.isOled
                 val isDark = colors.isDark
                 navigationCollapseScope.launch {
@@ -170,7 +130,7 @@ internal fun rememberNowPlayingMenuHandlers(
                         isDarkTheme = isDark,
                     )
                 }
-                onCollapse()
+                callbacks.onCollapse()
                 pendingGoToJob = navigationCollapseScope.launch {
                     // Normal path: DisposableEffect.onDispose fires at the exact frame
                     // UnifiedMiniPlayerHost completes finalizeCollapseHandoff() (after the cushion
@@ -190,9 +150,9 @@ internal fun rememberNowPlayingMenuHandlers(
         }
 
     val openCurrentSongMenu: (Rect, String) -> Unit = { anchorBounds, anchorId ->
-        currentSong?.let { song ->
-            val hasShareableLyrics = lyricsState.track?.let { !it.isEmpty } == true
-            val isSongDownloaded = song.id in downloadedSongIds
+        contextState.currentSong?.let { song ->
+            val hasShareableLyrics = contextState.lyricsState.track?.let { !it.isEmpty } == true
+            val isSongDownloaded = song.id in contextState.downloadedSongIds
             val rootHeight = view.height.coerceAtLeast(1).toFloat()
             val anchorY = (anchorBounds.center.y / rootHeight).coerceIn(0.05f, 0.95f)
             contextMenu?.showSongMenu(
@@ -201,7 +161,7 @@ internal fun rememberNowPlayingMenuHandlers(
                 anchorBoundsInRoot = anchorBounds,
                 anchorId = anchorId,
                 isDarkSurface = true,
-                ambientPalette = ambient.palette,
+                ambientPalette = contextState.ambient.palette,
                 backdrop = nowPlayingMenuBackdrop,
                 context = context,
                 toastController = toastController,
@@ -213,7 +173,7 @@ internal fun rememberNowPlayingMenuHandlers(
                 onDownload = { target ->
                     val outcome = resolveSongDownloadActionOutcome(
                         isLocalFolder = target.serverId.isLocalFolderId,
-                        isDownloaded = target.id in downloadedSongIds,
+                        isDownloaded = target.id in contextState.downloadedSongIds,
                         canDownload = navigationActions.onDownloadSong != null,
                     )
                     if (outcome == SongDownloadActionOutcome.START_DOWNLOAD) {
@@ -253,21 +213,21 @@ internal fun rememberNowPlayingMenuHandlers(
                 onShowMediaInfo = navigationActions.onShowMediaInfo,
                 mediaInfoLabel = context.getString(R.string.player_media_info_label),
                 saveOfflineLabel = context.getString(R.string.player_menu_cache_offline),
-                showLyricsControls = isLyricsMode,
-                lyricsControlsSubtitle = if (isLyricsMode) {
-                    formatLyricsControlsSubtitle(lyricsState)
+                showLyricsControls = contextState.isLyricsMode,
+                lyricsControlsSubtitle = if (contextState.isLyricsMode) {
+                    formatLyricsControlsSubtitle(contextState.lyricsState)
                 } else {
                     null
                 },
                 onOpenLyricsControls = {
-                    onLyricsControlsInteraction()
-                    onOpenLyricsControlsSheet()
+                    callbacks.onLyricsControlsInteraction()
+                    callbacks.onOpenLyricsControlsSheet()
                 },
-                onRateSong = if (canRateSong(song)) onOpenRatingPopover else null,
+                onRateSong = if (callbacks.canRateSong(song)) callbacks.onOpenRatingPopover else null,
                 onShareLyrics = {
                     if (hasShareableLyrics) {
-                        onLyricsControlsInteraction()
-                        onOpenShareSheet(activeLyricsLineIndex.takeIf { it >= 0 })
+                        callbacks.onLyricsControlsInteraction()
+                        callbacks.onOpenShareSheet(contextState.activeLyricsLineIndex.takeIf { it >= 0 })
                     } else {
                         toastController.showInfo(context.getString(R.string.player_lyrics_share_unavailable))
                     }
@@ -278,21 +238,19 @@ internal fun rememberNowPlayingMenuHandlers(
 
     val openGoToMenu: (Rect?, Boolean, String) -> Unit = { explicitBounds, fromCompactHeader, anchorId ->
         if (contextMenu?.currentRequest?.anchorId == anchorId) {
-            onLyricsControlsInteraction()
+            callbacks.onLyricsControlsInteraction()
             contextMenu.dismiss()
-        } else if (showGoToSheet && goToOpenedFromCompactHeader == fromCompactHeader) {
-            onLyricsControlsInteraction()
-            onDismissGoToSheet()
+        } else if (goToState.showGoToSheet && goToState.openedFromCompactHeader == fromCompactHeader) {
+            callbacks.onLyricsControlsInteraction()
+            callbacks.onDismissGoToSheet()
         } else {
-            val song = currentSong
+            val song = contextState.currentSong
             if (song != null && resolveGoToTargets(song).hasAnyTarget) {
-                onLyricsControlsInteraction()
-                val activeAnchor = explicitBounds?.takeIf { !it.isEmpty }
-                    ?: if (fromCompactHeader) {
-                        compactGoToAnchorRect ?: controlsGoToAnchorRect
-                    } else {
-                        controlsGoToAnchorRect
-                    }
+                callbacks.onLyricsControlsInteraction()
+                val activeAnchor = resolveNowPlayingGoToAnchorRect(
+                    state = goToState.copy(openedFromCompactHeader = fromCompactHeader),
+                    explicitBounds = explicitBounds,
+                )
                 val rootHeight = view.height.coerceAtLeast(1).toFloat()
                 val anchorY = activeAnchor?.let { (it.center.y / rootHeight).coerceIn(0.05f, 0.95f) }
                     ?: if (fromCompactHeader) 0.12f else 0.65f
@@ -301,7 +259,7 @@ internal fun rememberNowPlayingMenuHandlers(
                     anchorBoundsInRoot = activeAnchor,
                     anchorYFraction = anchorY,
                     anchorId = anchorId,
-                    ambientPalette = ambient.palette,
+                    ambientPalette = contextState.ambient.palette,
                     backdrop = nowPlayingMenuBackdrop,
                     context = context,
                     onGoToAlbum = { srv, albumId ->
@@ -332,19 +290,14 @@ internal fun rememberNowPlayingMenuHandlers(
                     },
                 ) ?: false
                 if (!shownInHost) {
-                    onShowGoToSheetFallback(activeAnchor, fromCompactHeader)
+                    callbacks.onShowGoToSheetFallback(activeAnchor, fromCompactHeader)
                 }
             }
         }
     }
 
     val openGoToSheet: (Boolean) -> Unit = { fromCompactHeader ->
-        val anchorId = if (fromCompactHeader) {
-            NOW_PLAYING_COMPACT_GOTO_ANCHOR_ID
-        } else {
-            NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID
-        }
-        openGoToMenu(null, fromCompactHeader, anchorId)
+        openGoToMenu(null, fromCompactHeader, resolveNowPlayingGoToAnchorId(fromCompactHeader))
     }
 
     return NowPlayingMenuHandlers(
@@ -362,71 +315,33 @@ internal fun rememberNowPlayingMenuHandlers(
  */
 @Composable
 internal fun NowPlayingModalOverlays(
-    currentSong: Song?,
-    playbackState: PlaybackUiState,
-    playbackSettings: PlaybackSettings,
-    lyricsState: LyricsUiState,
-    mediaInfo: PlayerMediaInfo,
-    ambient: AmbientArtworkState,
+    mediaState: NowPlayingStageMediaState,
     isExpanded: Boolean,
-    sleepTimerState: SleepTimerState,
     sleepTimerSource: SleepTimerSource?,
-    eqState: EqualizerState,
-    nowPlayingBadgeMode: NowPlayingBadgeMode,
     nowPlayingMenuBackdrop: LiquidBackdrop,
     audioActions: NowPlayingAudioActions,
     navigationActions: NowPlayingNavigationActions,
-    navigateAndCollapseGracefully: (ServerId, () -> Unit, () -> Unit) -> Unit,
-    showGoToSheet: Boolean,
-    goToOpenedFromCompactHeader: Boolean,
-    controlsGoToAnchorRect: Rect?,
-    compactGoToAnchorRect: Rect?,
-    onDismissGoToSheet: () -> Unit,
-    showQualityDialog: Boolean,
-    qualityBadgeAnchorRect: Rect?,
-    onDismissQualityDialog: () -> Unit,
-    onQualityOverlayMountedChanged: (Boolean) -> Unit,
-    showExtrasSheet: Boolean,
-    extrasAnchorRect: Rect?,
-    onOpenHifiDsp: () -> Unit,
-    onDismissExtrasSheet: () -> Unit,
-    onExtrasOverlayMountedChanged: (Boolean) -> Unit,
-    showHifiDspSheet: Boolean,
-    onDismissHifiDspSheet: () -> Unit,
-    onHifiDspOverlayMountedChanged: (Boolean) -> Unit,
-    showShareSheet: Boolean,
-    shareSheetInitialLine: Int?,
-    isShareOverlayMounted: Boolean,
-    onDismissShareSheet: () -> Unit,
-    onShareOverlayMountedChanged: (Boolean) -> Unit,
-    showArtworkViewer: Boolean,
-    onDismissArtworkViewer: () -> Unit,
-    showRatingPopover: Boolean = false,
-    ratingAnchorRect: Rect? = null,
-    onSelectSongRating: (Song, Int) -> Unit = { _, _ -> },
-    onDismissRatingPopover: () -> Unit = {},
-    onRatingOverlayMountedChanged: (Boolean) -> Unit = {},
+    goTo: NowPlayingGoToOverlay,
+    quality: NowPlayingQualityOverlay,
+    extras: NowPlayingExtrasOverlay,
+    share: NowPlayingShareOverlay,
+    artworkViewer: NowPlayingArtworkViewerOverlay,
+    rating: NowPlayingRatingOverlay = NowPlayingRatingOverlay(),
 ) {
     val contextMenu = LocalAmContextMenuState.current
-    var retainedSharePayload by remember { mutableStateOf<ShareSheetOverlayPayload?>(null) }
+    var shareSession by remember { mutableStateOf(ShareOverlaySessionState()) }
+    var ratingSession by remember { mutableStateOf(RatingOverlaySessionState()) }
+    val (currentSong, playbackState, playbackSettings, lyricsState, mediaInfo, ambient) = mediaState
 
-    if (showGoToSheet && currentSong != null) {
-        val activeGoToAnchor = if (goToOpenedFromCompactHeader) {
-            compactGoToAnchorRect ?: controlsGoToAnchorRect
-        } else {
-            controlsGoToAnchorRect
-        }
-        val anchorId = if (goToOpenedFromCompactHeader) {
-            NOW_PLAYING_COMPACT_GOTO_ANCHOR_ID
-        } else {
-            NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID
-        }
+    if (goTo.state.showGoToSheet && currentSong != null) {
+        val activeGoToAnchor = resolveNowPlayingGoToAnchorRect(goTo.state)
+        val anchorId = resolveNowPlayingGoToAnchorId(goTo.state.openedFromCompactHeader)
         NowPlayingGoToSheet(
             song = currentSong,
             anchorBoundsInRoot = activeGoToAnchor,
             onGoToAlbum = { srv, albumId ->
                 val fallbackSummary = buildFallbackAlbumSummary(currentSong, srv, albumId)
-                navigateAndCollapseGracefully(
+                goTo.actions.navigateAndCollapseGracefully(
                     srv,
                     { navigationActions.onPrepareGoToAlbum?.invoke(srv, albumId, fallbackSummary) },
                     { navigationActions.onGoToAlbum(srv, albumId) },
@@ -434,7 +349,7 @@ internal fun NowPlayingModalOverlays(
             },
             onGoToArtist = { srv, artistRef ->
                 val refs = persistentListOf(artistRef)
-                navigateAndCollapseGracefully(
+                goTo.actions.navigateAndCollapseGracefully(
                     srv,
                     { navigationActions.onPrepareGoToArtists?.invoke(srv, refs) },
                     { navigationActions.onGoToArtists(srv, refs) },
@@ -443,14 +358,14 @@ internal fun NowPlayingModalOverlays(
             onGoToPodcast = navigationActions.onGoToPodcast?.let { goToPodcast ->
                 { srv, podcastId ->
                     val fallbackSummary = buildFallbackPodcastSummary(currentSong, srv, podcastId)
-                    navigateAndCollapseGracefully(
+                    goTo.actions.navigateAndCollapseGracefully(
                         srv,
                         { navigationActions.onPrepareGoToPodcast?.invoke(srv, podcastId, fallbackSummary) },
                         { goToPodcast(srv, podcastId, fallbackSummary) },
                     )
                 }
             },
-            onDismiss = onDismissGoToSheet,
+            onDismiss = goTo.actions.onDismissGoToSheet,
             backdrop = nowPlayingMenuBackdrop,
             ambientPalette = ambient.palette,
             anchorId = anchorId,
@@ -461,44 +376,60 @@ internal fun NowPlayingModalOverlays(
     NowPlayingMediaInfoDialog(
         mediaInfo = mediaInfo,
         playbackState = playbackState,
-        onDismiss = onDismissQualityDialog,
-        badgeMode = nowPlayingBadgeMode,
+        onDismiss = quality.actions.onDismiss,
+        badgeMode = quality.state.badgeMode,
         onSelectBadgeMode = audioActions.onSetNowPlayingBadgeMode,
         playbackSettings = playbackSettings,
         onUpdateStreamingQualityCeiling = audioActions.onUpdateStreamingQualityCeiling,
         onUpdateWifiProfile = audioActions.onUpdateWifiProfile,
         onUpdateCellularProfile = audioActions.onUpdateCellularProfile,
-        visible = isExpanded && showQualityDialog && currentSong != null,
-        anchorBoundsInRoot = qualityBadgeAnchorRect,
+        visible = resolveNowPlayingQualityDialogVisible(
+            isExpanded = isExpanded,
+            showDialog = quality.state.showDialog,
+            hasCurrentSong = currentSong != null,
+        ),
+        anchorBoundsInRoot = quality.state.anchorRect,
         backdrop = nowPlayingMenuBackdrop,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = onQualityOverlayMountedChanged,
+        onMountedChanged = quality.actions.onMountedChanged,
     )
 
+    val ratingStep = resolveNowPlayingRatingOverlayStep(
+        session = ratingSession,
+        isExpanded = isExpanded,
+        showPopover = rating.state.showPopover,
+        isOverlayMounted = rating.state.isOverlayMounted,
+        currentSong = currentSong,
+    )
+    SideEffect { if (ratingSession != ratingStep.nextSession) ratingSession = ratingStep.nextSession }
     NowPlayingRatingPopover(
-        song = currentSong,
-        visible = isExpanded && showRatingPopover && currentSong != null,
-        anchorBoundsInRoot = ratingAnchorRect,
+        song = ratingStep.displaySong,
+        visible = ratingStep.visible,
+        anchorBoundsInRoot = rating.state.anchorRect,
         backdrop = nowPlayingMenuBackdrop,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onSelectRating = onSelectSongRating,
-        onDismiss = onDismissRatingPopover,
-        onMountedChanged = onRatingOverlayMountedChanged,
+        onSelectRating = { song, stars ->
+            if (ratingStep.canSubmitRating && song.serverId == currentSong?.serverId && song.id == currentSong.id) {
+                rating.actions.onSelectRating(song, stars)
+            }
+        },
+        onDismiss = rating.actions.onDismiss,
+        onMountedChanged = rating.actions.onMountedChanged,
     )
 
     PlayerExtrasSheet(
-        sleepTimerState = sleepTimerState,
+        sleepTimerState = extras.state.sleepTimerState,
         sleepTimerSource = sleepTimerSource,
         playbackSpeed = playbackState.playbackSpeed,
         lockPitch = playbackState.lockPitch,
-        eqState = eqState,
+        eqState = extras.state.eqState,
         isPodcastEpisode = currentSong?.isPodcastEpisode == true,
         isPodcastOnlySpeedEnabled = playbackState.isPodcastOnlySpeedEnabled,
         onSetPodcastOnlyPlaybackSpeedEnabled = audioActions.onSetPodcastOnlyPlaybackSpeedEnabled,
         crossfadeDurationSec = playbackSettings.crossfadeDurationSec,
         crossfadeMode = playbackSettings.effectiveCrossfadeMode,
         directBypass = playbackSettings.directBypass,
-        onOpenHifiDsp = onOpenHifiDsp,
+        onOpenHifiDsp = extras.actions.onOpenHifiDsp,
         onUpdateCrossfadeDurationSec = audioActions.onUpdateCrossfadeDurationSec,
         onUpdateCrossfadeMode = audioActions.onUpdateCrossfadeMode,
         onStartSleepTimer = audioActions.onStartSleepTimer,
@@ -510,12 +441,15 @@ internal fun NowPlayingModalOverlays(
         onSelectEqPreset = audioActions.onSelectEqPreset,
         onSetEqBandLevel = audioActions.onSetEqBandLevel,
         onCreateSystemEqIntent = audioActions.onCreateSystemEqIntent,
-        onDismiss = onDismissExtrasSheet,
-        visible = isExpanded && showExtrasSheet,
-        anchorBoundsInRoot = extrasAnchorRect,
+        onDismiss = extras.actions.onDismissExtrasSheet,
+        visible = resolveNowPlayingSheetVisible(
+            isExpanded = isExpanded,
+            showSheet = extras.state.showExtrasSheet,
+        ),
+        anchorBoundsInRoot = extras.state.anchorRect,
         backdrop = nowPlayingMenuBackdrop,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = onExtrasOverlayMountedChanged,
+        onMountedChanged = extras.actions.onExtrasOverlayMountedChanged,
     )
 
     HifiDspSheet(
@@ -527,40 +461,47 @@ internal fun NowPlayingModalOverlays(
         onUpdateDspSettings = audioActions.onUpdateDspSettings,
         onSetPerDeviceProfilesEnabled = audioActions.onSetPerDeviceProfilesEnabled,
         onUpdatePerDeviceProfile = audioActions.onUpdatePerDeviceProfile,
-        onDismiss = onDismissHifiDspSheet,
-        visible = isExpanded && showHifiDspSheet,
-        anchorBoundsInRoot = extrasAnchorRect,
+        onDismiss = extras.actions.onDismissHifiDspSheet,
+        visible = resolveNowPlayingSheetVisible(
+            isExpanded = isExpanded,
+            showSheet = extras.state.showHifiDspSheet,
+        ),
+        anchorBoundsInRoot = extras.state.anchorRect,
         backdrop = nowPlayingMenuBackdrop,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = onHifiDspOverlayMountedChanged,
+        onMountedChanged = extras.actions.onHifiDspOverlayMountedChanged,
     )
 
     // Full-screen Lyrics Share Card editor overlay with unified Jelly bloom/retract motion
     val shareTrack = lyricsState.track
-    val activeSharePayload = if (showShareSheet && shareTrack != null && !shareTrack.isEmpty && currentSong != null) {
-        ShareSheetOverlayPayload(
+    val candidateSharePayload = if (share.state.showShareSheet && shareTrack != null && !shareTrack.isEmpty && currentSong != null) {
+        buildShareSheetOverlayPayload(
+            song = currentSong,
             track = shareTrack,
-            songTitle = currentSong.title,
-            artistName = currentSong.displayArtist,
-            albumTitle = currentSong.albumTitle,
-            palette = ambient.palette,
-            coverRequest = SubsonicCoverRequest.from(currentSong, CoverArtTier.THUMBNAIL_240),
-            initialLineIndex = shareSheetInitialLine,
+            ambient = ambient,
+            initialLineIndex = share.state.initialLineIndex,
         )
     } else {
         null
     }
-    if (activeSharePayload != null) {
-        retainedSharePayload = activeSharePayload
-    } else if (!isShareOverlayMounted) {
-        retainedSharePayload = null
-    }
-    val effectiveSharePayload = activeSharePayload ?: retainedSharePayload
+    val shareStep = resolveNowPlayingShareOverlayStep(
+        session = shareSession,
+        isExpanded = isExpanded,
+        showShareSheet = share.state.showShareSheet,
+        isOverlayMounted = share.state.isOverlayMounted,
+        currentSong = currentSong,
+        candidatePayload = candidateSharePayload,
+    )
+    SideEffect { if (shareSession != shareStep.nextSession) shareSession = shareStep.nextSession }
+    val latestOnDismissShare by rememberUpdatedState(share.actions.onDismiss)
+    LaunchedEffect(shareStep.shouldDismiss) { if (shareStep.shouldDismiss) latestOnDismissShare() }
+    val effectiveSharePayload = shareStep.nextSession.retainedPayload
+    val shareActionsEnabled = canStartShareSheetExport(shareStep)
     NowPlayingFullScreenAnimatedOverlay(
-        visible = isExpanded && activeSharePayload != null,
-        onDismiss = onDismissShareSheet,
+        visible = shareStep.visible,
+        onDismiss = share.actions.onDismiss,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = onShareOverlayMountedChanged,
+        onMountedChanged = share.actions.onMountedChanged,
         modifier = Modifier.fillMaxSize(),
     ) {
         effectiveSharePayload?.let { payload ->
@@ -572,22 +513,22 @@ internal fun NowPlayingModalOverlays(
                 palette = payload.palette,
                 coverRequest = payload.coverRequest,
                 initialLineIndex = payload.initialLineIndex,
-                coverBitmapProvider = CoverBitmapProvider { ambient.bitmap?.bitmap },
-                onDismiss = onDismissShareSheet,
+                coverBitmapProvider = CoverBitmapProvider { payload.coverBitmap?.bitmap?.takeIf { !it.isRecycled } },
+                actionsEnabled = shareActionsEnabled,
+                onDismiss = share.actions.onDismiss,
                 modifier = Modifier.fillMaxSize(),
             )
         }
     }
 
-    if (isExpanded && showArtworkViewer && currentSong?.coverArtId != null) {
+    resolveNowPlayingArtworkViewerTarget(
+        isExpanded = isExpanded,
+        showViewer = artworkViewer.showViewer,
+        currentSong = currentSong,
+    )?.let { target ->
         NativeArtworkViewerOverlay(
-            target = NativeArtworkViewerTarget(
-                serverId = currentSong.serverId,
-                coverArtId = currentSong.coverArtId!!,
-                title = currentSong.title,
-                subtitle = currentSong.displayArtist,
-            ),
-            onDismiss = onDismissArtworkViewer,
+            target = target,
+            onDismiss = artworkViewer.onDismiss,
         )
     }
 }

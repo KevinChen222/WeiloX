@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,17 +44,14 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
-import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.EndpointProbeStatus
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
-import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.data.AppLanguagePreference
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
-import com.amplayer.navidrome.ui.downloads.StorageStatsSnapshot
 import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.server.extractReadableHost
 import com.amplayer.navidrome.ui.server.resolveActiveEndpoint
@@ -63,11 +59,14 @@ import com.amplayer.navidrome.ui.settings.AppLauncherIconSelector
 import com.amplayer.navidrome.ui.settings.AudioCacheBreakdownExpandable
 import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
 import com.amplayer.navidrome.ui.settings.OtherCacheBreakdownExpandable
-import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
 import com.amplayer.navidrome.ui.settings.SettingsCacheQuotaBlock
 import com.amplayer.navidrome.ui.settings.SettingsCacheRefreshPolicyBlock
 import com.amplayer.navidrome.ui.settings.SettingsLiquidOptionMenuRow
+import com.amplayer.navidrome.ui.settings.SettingsLyricsActions
 import com.amplayer.navidrome.ui.settings.SettingsSlider
+import com.amplayer.navidrome.ui.settings.SettingsStorageActions
+import com.amplayer.navidrome.ui.settings.SettingsStorageClearFeedbackState
+import com.amplayer.navidrome.ui.settings.SettingsStorageDisplayState
 import com.amplayer.navidrome.ui.settings.ThemeModeMiniatureSelector
 import com.amplayer.navidrome.ui.settings.audioCachePresets
 import com.amplayer.navidrome.ui.settings.cacheUsageLabel
@@ -78,12 +77,6 @@ import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.list.MochiListColors
 import ui.feice.mochi.list.MochiListSectionHeader
 import ui.feice.mochi.shape.MochiRoundedRectangle
-
-internal class SettingsStorageClearFeedbackState {
-    var lastStreamClearWasScoped by mutableStateOf(false)
-    var lastOtherClearWasScoped by mutableStateOf(false)
-    var lastGlobalOtherSnapshotFreedBytes by mutableLongStateOf(0L)
-}
 
 @Composable
 internal fun SettingsMusicSources(
@@ -303,41 +296,34 @@ internal fun SettingsLyricsSection(
     lyricsPreferences: LyricsPreferences,
     statusBarLyricsEnabled: Boolean,
     lockscreenLyricsEnabled: Boolean,
-    onSetLyricsShowTranslation: (Boolean) -> Unit,
-    onSetLyricsShowRomanization: (Boolean) -> Unit,
-    onSetLyricsInactiveLineBlurEnabled: (Boolean) -> Unit,
-    onSetLyricsKeepScreenOn: (Boolean) -> Unit,
-    onSetStatusBarLyricsEnabled: (Boolean) -> Unit,
-    onSetLockscreenLyricsEnabled: (Boolean) -> Unit,
-    onSetLyricsEnableLrcLib: (Boolean) -> Unit,
-    onSetLyricsEnableAmllTtmlDb: (Boolean) -> Unit,
+    actions: SettingsLyricsActions,
 ) {
     WeiloMochiListSection(header = stringResource(R.string.settings_section_lyrics)) {
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_translation),
             checked = lyricsPreferences.showTranslation,
             testTag = "settings_lyrics_show_translation",
-            onCheckedChange = onSetLyricsShowTranslation,
+            onCheckedChange = actions.setShowTranslation,
         )
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_romanization),
             checked = lyricsPreferences.showRomanization,
             testTag = "settings_lyrics_show_romanization",
-            onCheckedChange = onSetLyricsShowRomanization,
+            onCheckedChange = actions.setShowRomanization,
         )
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_inactive_blur_title),
             subtitle = stringResource(R.string.settings_lyrics_inactive_blur_subtitle),
             checked = lyricsPreferences.inactiveLineBlurEnabled,
             testTag = "settings_lyrics_inactive_blur",
-            onCheckedChange = onSetLyricsInactiveLineBlurEnabled,
+            onCheckedChange = actions.setInactiveLineBlurEnabled,
         )
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_keep_screen_on_title),
             subtitle = stringResource(R.string.settings_lyrics_keep_screen_on_subtitle),
             checked = lyricsPreferences.keepScreenOn,
             testTag = "settings_lyrics_keep_screen_on",
-            onCheckedChange = onSetLyricsKeepScreenOn,
+            onCheckedChange = actions.setKeepScreenOn,
         )
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_statusbar_title),
@@ -346,7 +332,7 @@ internal fun SettingsLyricsSection(
             testTag = "settings_statusbar_lyrics_switch",
             onCheckedChange = {
                 DebugEventRecorder.log("SETTINGS", "StatusBarLyrics -> $it")
-                onSetStatusBarLyricsEnabled(it)
+                actions.setStatusBarLyricsEnabled(it)
             },
         )
         SettingsToggleRow(
@@ -356,71 +342,39 @@ internal fun SettingsLyricsSection(
             testTag = "settings_lockscreen_lyrics_switch",
             onCheckedChange = {
                 DebugEventRecorder.log("SETTINGS", "LockscreenLyrics -> $it")
-                onSetLockscreenLyricsEnabled(it)
+                actions.setLockscreenLyricsEnabled(it)
             },
         )
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_lrclib),
             checked = lyricsPreferences.enableLrcLib,
             testTag = "settings_lyrics_enable_lrclib",
-            onCheckedChange = onSetLyricsEnableLrcLib,
+            onCheckedChange = actions.setEnableLrcLib,
         )
         SettingsToggleRow(
             title = stringResource(R.string.settings_lyrics_amll),
             checked = lyricsPreferences.enableAmllTtmlDb,
             testTag = "settings_lyrics_enable_amll",
-            onCheckedChange = onSetLyricsEnableAmllTtmlDb,
+            onCheckedChange = actions.setEnableAmllTtmlDb,
         )
     }
 }
 
 @Composable
 internal fun SettingsStorageAndCacheSection(
-    activeServer: ServerConfig?,
-    serverCount: Int,
-    playbackSettings: PlaybackSettings,
-    storageStats: StorageStatsSnapshot,
-    perSourceStats: PerSourceStorageUiState,
-    perSourceStorageViewModel: UiSettingsViewModel?,
+    displayState: SettingsStorageDisplayState,
     clearFeedbackState: SettingsStorageClearFeedbackState,
-    otherCacheLimitMb: Int,
-    cacheRefreshPreset: CacheRefreshPreset,
-    onSetOfflineMode: (Boolean) -> Unit,
-    onUpdateStreamCacheQuotaMb: (Int) -> Unit,
-    onClearStreamCache: () -> Unit,
-    onUpdateOtherCacheQuotaMb: (Int) -> Unit,
-    onClearOtherCache: () -> Unit,
-    onSelectCacheRefreshPreset: (CacheRefreshPreset) -> Unit,
-    onRefreshStorageStats: () -> Unit,
-    onOpenDownloads: () -> Unit,
-    onRequestRebuildIndex: () -> Unit,
+    actions: SettingsStorageActions,
 ) {
     val colors = AmTheme.colors
-    val effectiveSourceCount = maxOf(serverCount, perSourceStats.totalConfiguredSourceCount)
-    val activeSourceName = activeServer?.displayName()?.takeIf { it.isNotBlank() } ?: perSourceStats.activeSourceName
-    val activeSourceId = activeServer?.id ?: perSourceStats.activeSourceId
-    val displayStreamBytes = if (perSourceStats.generation > 0L) {
-        perSourceStats.totalStreamCacheBytes
-    } else {
-        storageStats.streamCacheBytes
-    }
-    val displayOtherBytes = storageStats.otherCacheBytes + perSourceStats.totalPluginSnapshotBytes
-    val offlineSubtitle = if (activeServer?.isPlugin == true) {
+    val activeSourceId = displayState.activeSourceId
+    val activeSourceName = displayState.activeSourceName
+    val offlineSubtitle = if (displayState.isActiveSourcePlugin) {
         stringResource(R.string.storage_offline_subtitle_plugin)
     } else {
         stringResource(R.string.storage_offline_subtitle_default)
     }
     val otherSummarySuffix = stringResource(R.string.storage_other_summary_suffix)
-    val activeStreamBytes = if (activeSourceId != null) {
-        perSourceStats.streamUsageBySource.firstOrNull { it.serverId == activeSourceId }?.bytes ?: 0L
-    } else {
-        0L
-    }
-    val activeOtherBytes = if (activeSourceId != null) {
-        perSourceStats.otherUsageBySource.firstOrNull { it.serverId == activeSourceId }?.bytes ?: 0L
-    } else {
-        0L
-    }
 
     WeiloMochiListSection(
         header = stringResource(R.string.settings_section_storage_cache),
@@ -429,124 +383,97 @@ internal fun SettingsStorageAndCacheSection(
         SettingsToggleRow(
             title = stringResource(R.string.settings_storage_offline_mode),
             subtitle = offlineSubtitle,
-            checked = playbackSettings.offlineMode,
+            checked = displayState.offlineMode,
             testTag = "settings_offline_mode_switch",
             onCheckedChange = {
                 DebugEventRecorder.log("SETTINGS", "OfflineMode -> $it")
-                onSetOfflineMode(it)
+                actions.setOfflineMode(it)
             },
         )
         SettingsCacheQuotaBlock(
             title = stringResource(R.string.settings_storage_audio_cache_limit),
             cacheDisplayName = stringResource(R.string.settings_storage_audio_cache_label),
-            usedBytes = displayStreamBytes,
-            selectedQuotaMb = playbackSettings.cacheSizeLimitMb,
+            usedBytes = displayState.displayStreamBytes,
+            selectedQuotaMb = displayState.streamCacheQuotaMb,
             presets = audioCachePresets,
             blockTestTag = "setting_audio_cache_quota",
             clearTestTag = "setting_audio_cache_clear",
-            isClearing = storageStats.isClearingStreamCache || perSourceStats.isClearingStreamForSource,
-            lastFreedBytes = if (clearFeedbackState.lastStreamClearWasScoped) {
-                perSourceStats.lastScopedStreamFreedBytes
-            } else {
-                storageStats.lastStreamCacheFreedBytes
-            },
-            lastFreedScopeLabel = if (clearFeedbackState.lastStreamClearWasScoped) {
-                perSourceStats.lastScopedStreamSourceName
-            } else {
-                null
-            },
+            isClearing = displayState.isClearingStreamCache,
+            lastFreedBytes = displayState.lastStreamFreedBytes,
+            lastFreedScopeLabel = displayState.lastStreamFreedScopeLabel,
             activeSourceName = activeSourceName,
-            activeSourceUsedBytes = activeStreamBytes,
-            totalSourceCount = effectiveSourceCount,
-            sourcesWithCacheCount = perSourceStats.streamUsageBySource.size,
+            activeSourceUsedBytes = displayState.activeStreamBytes,
+            totalSourceCount = displayState.effectiveSourceCount,
+            sourcesWithCacheCount = displayState.streamSourcesWithCacheCount,
             onSelectQuotaMb = { quotaMb ->
                 DebugEventRecorder.log("SETTINGS", "AudioCacheQuotaMb -> $quotaMb")
-                onUpdateStreamCacheQuotaMb(quotaMb)
+                actions.setCacheSizeLimitMb(quotaMb)
             },
-            onClearCurrentSource = if (activeSourceId != null && perSourceStorageViewModel != null) {
+            onClearCurrentSource = if (activeSourceId != null && actions.canClearScopedStreamCache) {
                 {
                     DebugEventRecorder.log("SETTINGS", "ClearAudioCacheForServer(${activeSourceId.value})")
-                    clearFeedbackState.lastStreamClearWasScoped = true
-                    perSourceStorageViewModel.clearStreamCacheForServer(
-                        serverId = activeSourceId,
-                        displayName = activeSourceName,
-                        onCompleted = onRefreshStorageStats,
-                    )
+                    clearFeedbackState.recordScopedStreamClear(activeSourceId)
+                    actions.clearStreamCacheForServer(activeSourceId, activeSourceName)
                 }
             } else {
                 null
             },
             onClear = {
                 DebugEventRecorder.log("SETTINGS", "ClearAudioCache")
-                clearFeedbackState.lastStreamClearWasScoped = false
-                onClearStreamCache()
+                clearFeedbackState.recordGlobalStreamClear()
+                actions.clearGlobalStreamCache()
             },
         )
         AudioCacheBreakdownExpandable(
-            perSourceUsage = perSourceStats.streamUsageBySource,
+            perSourceUsage = displayState.streamUsageBySource,
         )
         SettingsCacheQuotaBlock(
             title = stringResource(R.string.settings_storage_other_cache_limit),
             cacheDisplayName = stringResource(R.string.settings_storage_other_cache_label),
-            usedBytes = displayOtherBytes,
-            selectedQuotaMb = otherCacheLimitMb,
+            usedBytes = displayState.displayOtherBytes,
+            selectedQuotaMb = displayState.otherCacheLimitMb,
             presets = otherCachePresets,
             blockTestTag = "setting_other_cache_quota",
             clearTestTag = "setting_other_cache_clear",
-            isClearing = storageStats.isClearingOtherCache || perSourceStats.isClearingOtherForSource,
-            lastFreedBytes = if (clearFeedbackState.lastOtherClearWasScoped) {
-                perSourceStats.lastScopedOtherFreedBytes
-            } else {
-                storageStats.lastOtherCacheFreedBytes?.let {
-                    it + clearFeedbackState.lastGlobalOtherSnapshotFreedBytes
-                }
-            },
-            lastFreedScopeLabel = if (clearFeedbackState.lastOtherClearWasScoped) {
-                perSourceStats.lastScopedOtherSourceName
-            } else {
-                null
-            },
+            isClearing = displayState.isClearingOtherCache,
+            lastFreedBytes = displayState.lastOtherFreedBytes,
+            lastFreedScopeLabel = displayState.lastOtherFreedScopeLabel,
             usageSummarySuffix = otherSummarySuffix,
             activeSourceName = activeSourceName,
-            activeSourceUsedBytes = activeOtherBytes,
-            totalSourceCount = effectiveSourceCount,
-            sourcesWithCacheCount = perSourceStats.otherUsageBySource.size,
+            activeSourceUsedBytes = displayState.activeOtherBytes,
+            totalSourceCount = displayState.effectiveSourceCount,
+            sourcesWithCacheCount = displayState.otherSourcesWithCacheCount,
             onSelectQuotaMb = { quotaMb ->
                 DebugEventRecorder.log("SETTINGS", "OtherCacheQuotaMb -> $quotaMb")
-                onUpdateOtherCacheQuotaMb(quotaMb)
+                actions.setOtherCacheLimitMb(quotaMb)
             },
-            onClearCurrentSource = if (activeSourceId != null && perSourceStorageViewModel != null) {
+            onClearCurrentSource = if (activeSourceId != null && actions.canClearScopedOtherCache) {
                 {
                     DebugEventRecorder.log("SETTINGS", "ClearOtherCacheForServer(${activeSourceId.value})")
-                    clearFeedbackState.lastOtherClearWasScoped = true
-                    perSourceStorageViewModel.clearOtherCacheForServer(
-                        serverId = activeSourceId,
-                        displayName = activeSourceName,
-                        onCompleted = onRefreshStorageStats,
-                    )
+                    clearFeedbackState.recordScopedOtherClear(activeSourceId)
+                    actions.clearOtherCacheForServer(activeSourceId, activeSourceName)
                 }
             } else {
                 null
             },
             onClear = {
                 DebugEventRecorder.log("SETTINGS", "ClearOtherCache")
-                clearFeedbackState.lastOtherClearWasScoped = false
-                clearFeedbackState.lastGlobalOtherSnapshotFreedBytes = perSourceStats.totalPluginSnapshotBytes
-                perSourceStorageViewModel?.clearAllPluginSnapshotCache()
-                onClearOtherCache()
+                clearFeedbackState.recordGlobalOtherClear(displayState.pluginSnapshotBytes)
+                actions.clearAllPluginSnapshotCache()
+                actions.clearGlobalOtherCache()
             },
         )
         OtherCacheBreakdownExpandable(
-            breakdown = storageStats.otherCacheBreakdown,
-            offlineDownloadsBytes = storageStats.offlineDownloadsBytes,
-            pluginSnapshotBytes = perSourceStats.totalPluginSnapshotBytes,
-            perSourceUsage = perSourceStats.otherUsageBySource,
+            breakdown = displayState.otherCacheBreakdown,
+            offlineDownloadsBytes = displayState.offlineDownloadsBytes,
+            pluginSnapshotBytes = displayState.pluginSnapshotBytes,
+            perSourceUsage = displayState.otherUsageBySource,
         )
         SettingsCacheRefreshPolicyBlock(
-            selectedPreset = cacheRefreshPreset,
+            selectedPreset = displayState.cacheRefreshPreset,
             onSelectPreset = { preset ->
                 DebugEventRecorder.log("SETTINGS", "CacheRefreshPreset -> ${preset.name}")
-                onSelectCacheRefreshPreset(preset)
+                actions.setCacheRefreshPreset(preset)
             },
         )
         SettingsNavigationRow(
@@ -554,17 +481,17 @@ internal fun SettingsStorageAndCacheSection(
             titleColor = colors.brandText,
             trailingText = stringResource(
                 R.string.settings_storage_used_value,
-                cacheUsageLabel(storageStats.offlineDownloadsBytes),
+                cacheUsageLabel(displayState.offlineDownloadsBytes),
             ),
             testTag = "settings_open_downloads",
-            onClick = onOpenDownloads,
+            onClick = actions.openDownloads,
         )
-        if (activeServer != null && activeServer.isSubsonic) {
+        if (displayState.isActiveSourceSubsonic) {
             SettingsNavigationRow(
                 title = stringResource(R.string.settings_storage_rebuild_index_title),
                 titleColor = colors.labelPrimary,
                 testTag = "settings_rebuild_catalog_index",
-                onClick = onRequestRebuildIndex,
+                onClick = actions.requestRebuildIndex,
             )
         }
     }

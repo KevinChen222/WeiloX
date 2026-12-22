@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryDirectorySection
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.Album
@@ -14,7 +15,6 @@ import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.ui.plugin.toListenNowSectionsState
-import com.amplayer.navidrome.util.runCatchingCancellable
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -38,13 +38,8 @@ internal class ListenNowLoader(
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     /**
-     * Loads a plugin audio source's Home feed into existing [ListenNowSectionsState.heroItems] and
-     * [ListenNowSectionsState.customSections] without touching Room catalog tables.
-     *
-     * Supports frame-1 SWR hydration from per-`(pluginId, accountId)` disk snapshots:
-     * - When `force == false`, immediately hydrates from [PluginSnapshotStorageController.loadHomeFeedSnapshot].
-     * - If the snapshot is fresh under [CacheRuntimePolicy] (`HOME_DYNAMIC_FEED`), skips network refresh.
-     * - If stale, keeps hydrated content visible with zero spinner and silently SWR-refreshes in background.
+     * Loads a plugin source's Home feed into [ListenNowSectionsState] with per-account SWR disk
+     * hydration (`HOME_DYNAMIC_FEED` TTL) without touching Room catalog tables.
      */
     suspend fun loadPluginSections(
         serverId: ServerId,
@@ -54,70 +49,69 @@ internal class ListenNowLoader(
         updateSections: ((ListenNowSectionsState) -> ListenNowSectionsState) -> Unit,
         onRefreshingChanged: (Boolean) -> Unit,
         onError: (Throwable?) -> Unit = {},
+        isAuthCurrent: () -> Boolean = { true },
     ) {
-        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        fun isCurrent(): Boolean = sessionCoordinator.isSessionCurrent(epoch, serverId) && isAuthCurrent()
+        if (!isCurrent()) return
         var hasCachedHome = hasVisibleSections()
         if (!force && snapshotStorage != null) {
-            val snapshot = runCatchingCancellable {
-                snapshotStorage.loadHomeFeedSnapshot(serverId)
-            }.getOrNull()
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            val snapshot = runSuspendCatching { snapshotStorage.loadHomeFeedSnapshot(serverId) }.getOrNull()
+            if (!isCurrent()) return
             if (snapshot != null) {
                 val hydrated = snapshot.data.toListenNowSectionsState(fallbackServerId = serverId)
                 if (hydrated.heroItems.isNotEmpty() || hydrated.customSections.isNotEmpty()) {
                     hasCachedHome = true
                     updateSections { current ->
+                        if (!isCurrent()) return@updateSections current
                         val merged = hydrated.copy(recentItems = current.recentItems)
                         if (merged == current) current else merged
                     }
                     val ttlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.HOME_DYNAMIC_FEED)
-                    if (snapshot.isFreshAt(clockMs(), ttlMs)) {
-                        return
-                    }
+                    if (snapshot.isFreshAt(clockMs(), ttlMs)) return
                 }
             }
         }
         val registry = sourceRegistry ?: return
         val showRefreshingIndicator = force || !hasCachedHome
-        if (showRefreshingIndicator) {
-            onRefreshingChanged(true)
-        }
+        if (showRefreshingIndicator) onRefreshingChanged(true)
         try {
-            val feedResult = runCatchingCancellable {
-                registry.loadHomeFeed(serverId).getOrThrow()
-            }
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            val feedResult = runSuspendCatching { registry.loadHomeFeed(serverId).getOrThrow() }
+            if (!isCurrent()) return
             feedResult.onSuccess { feed ->
-                onError(null)
                 val next = feed.toListenNowSectionsState(fallbackServerId = serverId)
                 val hasNetworkContent = next.heroItems.isNotEmpty() || next.customSections.isNotEmpty()
                 var preservedExistingOnEmptyForce = false
+                var skippedForStaleSession = false
                 updateSections { current ->
+                    if (!isCurrent()) {
+                        skippedForStaleSession = true
+                        preservedExistingOnEmptyForce = false
+                        return@updateSections current
+                    }
+                    skippedForStaleSession = false
                     val hasCurrentVisible = current.heroItems.isNotEmpty() || current.customSections.isNotEmpty()
                     if (!hasNetworkContent && (hasCachedHome || hasCurrentVisible)) {
                         preservedExistingOnEmptyForce = true
                         current
                     } else {
+                        preservedExistingOnEmptyForce = false
                         val merged = next.copy(recentItems = current.recentItems)
                         if (merged == current) current else merged
                     }
                 }
-                if (!preservedExistingOnEmptyForce && snapshotStorage != null && hasNetworkContent) {
-                    runCatchingCancellable {
-                        snapshotStorage.saveHomeFeedSnapshot(serverId, feed)
-                    }
+                if (!skippedForStaleSession && isCurrent()) onError(null)
+                if (!preservedExistingOnEmptyForce && !skippedForStaleSession &&
+                    snapshotStorage != null && hasNetworkContent && isCurrent()
+                ) {
+                    runSuspendCatching { snapshotStorage.saveHomeFeedSnapshot(serverId, feed) }
                 }
             }.onFailure { err ->
-                if (!hasCachedHome && !hasVisibleSections()) {
-                    onError(err)
-                }
+                if (!hasCachedHome && !hasVisibleSections() && isCurrent()) onError(err)
             }
         } catch (ce: CancellationException) {
             throw ce
         } finally {
-            if (showRefreshingIndicator && sessionCoordinator.isSessionCurrent(epoch, serverId)) {
-                onRefreshingChanged(false)
-            }
+            if (showRefreshingIndicator && isCurrent()) onRefreshingChanged(false)
         }
     }
 
@@ -219,7 +213,7 @@ internal class ListenNowLoader(
             val cachedByType = coroutineScope {
                 enabledAlbumTypes.associateWith { type ->
                     async {
-                        runCatchingCancellable {
+                        runSuspendCatching {
                             libraryRepository.loadCachedHomeAlbums(
                                 serverId = serverId,
                                 type = type,
@@ -343,7 +337,7 @@ internal class ListenNowLoader(
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
             coroutineScope {
                 launch {
-                    runCatchingCancellable {
+                    runSuspendCatching {
                         if (force) {
                             libraryRepository.refreshMusicFolders(serverId)
                         } else {
@@ -356,7 +350,7 @@ internal class ListenNowLoader(
                     }
                 }
                 launch {
-                    runCatchingCancellable {
+                    runSuspendCatching {
                         if (force) {
                             libraryRepository.refreshGenres(serverId)
                         } else {
@@ -371,7 +365,7 @@ internal class ListenNowLoader(
             }
 
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            runCatchingCancellable {
+            runSuspendCatching {
                 if (force) {
                     libraryRepository.refreshPlaylists(serverId)
                 } else {
@@ -384,12 +378,12 @@ internal class ListenNowLoader(
             }
 
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            runCatchingCancellable {
+            runSuspendCatching {
                 libraryRepository.reconcileStarred(serverId, musicFolderId, afterQueueDrain = force)
             }
 
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            runCatchingCancellable {
+            runSuspendCatching {
                 if (force) {
                     libraryRepository.refreshArtists(serverId, musicFolderId)
                 } else {
@@ -545,7 +539,7 @@ internal class ListenNowLoader(
         fallback: ImmutableList<Song>,
     ): ImmutableList<Song> {
         if (!isOfflineMode) {
-            val remote = runCatchingCancellable {
+            val remote = runSuspendCatching {
                 subsonicApiClient.getRandomSongs(
                     serverId = serverId,
                     size = HOME_RANDOM_SONGS_SIZE,
@@ -559,20 +553,20 @@ internal class ListenNowLoader(
     }
 
     private suspend fun loadLocalRandomSongs(serverId: ServerId): ImmutableList<Song> =
-        runCatchingCancellable {
+        runSuspendCatching {
             libraryRepository.getRandomSongs(serverId, limit = HOME_RANDOM_SONGS_SIZE)
         }.getOrDefault(persistentListOf())
 
     private suspend fun loadRoomRandomArtists(serverId: ServerId): ImmutableList<Artist> =
-        runCatchingCancellable {
+        runSuspendCatching {
             libraryRepository.getRandomArtists(serverId, limit = HOME_RANDOM_ARTISTS_SIZE)
         }.getOrDefault(persistentListOf())
 
     private suspend fun loadRoomArtistRadioSeeds(serverId: ServerId): ImmutableList<Artist> {
-        val starred = runCatchingCancellable {
+        val starred = runSuspendCatching {
             libraryRepository.observeStarredArtists(serverId).firstOrNull().orEmpty()
         }.getOrDefault(emptyList())
-        val random = runCatchingCancellable {
+        val random = runSuspendCatching {
             libraryRepository.getRandomArtists(serverId, limit = HOME_ARTIST_RADIO_POOL_SIZE)
         }.getOrDefault(persistentListOf())
         return buildArtistRadioSeeds(
@@ -608,7 +602,7 @@ internal class ListenNowLoader(
         musicFolderId: String?,
         force: Boolean,
         fallback: ImmutableList<Album>,
-    ): ImmutableList<Album> = runCatchingCancellable {
+    ): ImmutableList<Album> = runSuspendCatching {
         val result = libraryRepository.loadHomeAlbumsIfStale(
             serverId = serverId,
             type = type,
@@ -624,7 +618,7 @@ internal class ListenNowLoader(
                     limit = HOME_SECTION_PAGE_SIZE,
                 )
                 if (sharedHead.exceptionOrNull() !is UnsupportedOperationException) {
-                    return@runCatchingCancellable sharedHead.getOrThrow()
+                    return@runSuspendCatching sharedHead.getOrThrow()
                 }
             }
             subsonicApiClient.getAlbumList2(
