@@ -268,8 +268,15 @@ internal class AccountScopedFakeSnapshotStorage(
 
     var onLoadEpisodeResumeMap: (suspend (ServerId) -> Map<String, EpisodeResumeProgress>)? = null
     var onLoadLikedSongsSnapshot: (suspend (ServerId) -> PluginSnapshotEntry<PluginCatalogPage<Song>>?)? = null
+    var onLoadSavedAlbumsSnapshot: (suspend (ServerId) -> PluginSnapshotEntry<PluginCatalogPage<Album>>?)? = null
+    var onLoadFollowedArtistsSnapshot: (suspend (ServerId) -> PluginSnapshotEntry<PluginCatalogPage<Artist>>?)? = null
+    var onLoadPlaylistsSnapshot: (suspend (ServerId) -> PluginSnapshotEntry<PluginUserPlaylistsPage>?)? = null
+    var onLoadSubscribedPodcastsSnapshot: (suspend (ServerId) -> PluginSnapshotEntry<PluginCatalogPage<Podcast>>?)? = null
     var onBeforeSavePlaylists: (suspend (ServerId, PluginUserPlaylistsPage) -> Unit)? = null
     var onBeforeSaveSavedAlbums: (suspend (ServerId, PluginCatalogPage<Album>) -> Unit)? = null
+    var onBeforeSaveFollowedArtists: (suspend (ServerId, PluginCatalogPage<Artist>) -> Unit)? = null
+    var onBeforeSaveLikedSongs: (suspend (ServerId, PluginCatalogPage<Song>) -> Unit)? = null
+    var onBeforeSaveSubscribedPodcasts: (suspend (ServerId, PluginCatalogPage<Podcast>) -> Unit)? = null
     var onBeforeSaveHomeFeed: (suspend (ServerId, PluginHomeShelfFeed) -> Unit)? = null
 
     private fun key(serverId: ServerId, accountScope: String = resolveAccountScope(serverId)): ScopeKey =
@@ -277,6 +284,26 @@ internal class AccountScopedFakeSnapshotStorage(
 
     fun seedHomeFeed(serverId: ServerId, accountScope: String, feed: PluginHomeShelfFeed, savedAtMs: Long) {
         homeFeeds[key(serverId, accountScope)] = PluginSnapshotEntry(feed, savedAtMs, accountScope)
+    }
+
+    fun seedLikedSongs(serverId: ServerId, accountScope: String, page: PluginCatalogPage<Song>, savedAtMs: Long = nowMs()) {
+        likedSongs[key(serverId, accountScope)] = PluginSnapshotEntry(page, savedAtMs, accountScope)
+    }
+
+    fun seedSavedAlbums(serverId: ServerId, accountScope: String, page: PluginCatalogPage<Album>, savedAtMs: Long = nowMs()) {
+        savedAlbums[key(serverId, accountScope)] = PluginSnapshotEntry(page, savedAtMs, accountScope)
+    }
+
+    fun seedFollowedArtists(serverId: ServerId, accountScope: String, page: PluginCatalogPage<Artist>, savedAtMs: Long = nowMs()) {
+        followedArtists[key(serverId, accountScope)] = PluginSnapshotEntry(page, savedAtMs, accountScope)
+    }
+
+    fun seedPlaylists(serverId: ServerId, accountScope: String, page: PluginUserPlaylistsPage, savedAtMs: Long = nowMs()) {
+        playlists[key(serverId, accountScope)] = PluginSnapshotEntry(page, savedAtMs, accountScope)
+    }
+
+    fun seedSubscribedPodcasts(serverId: ServerId, accountScope: String, page: PluginCatalogPage<Podcast>, savedAtMs: Long = nowMs()) {
+        subscribedPodcasts[key(serverId, accountScope)] = PluginSnapshotEntry(page, savedAtMs, accountScope)
     }
 
     fun homeFeedFor(serverId: ServerId, accountScope: String): PluginSnapshotEntry<PluginHomeShelfFeed>? =
@@ -318,7 +345,7 @@ internal class AccountScopedFakeSnapshotStorage(
     }
 
     override suspend fun loadUserPlaylistsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginUserPlaylistsPage>? =
-        playlists[key(serverId)]
+        onLoadPlaylistsSnapshot?.invoke(serverId) ?: playlists[key(serverId)]
 
     override suspend fun saveUserPlaylistsSnapshot(serverId: ServerId, page: PluginUserPlaylistsPage) {
         onBeforeSavePlaylists?.invoke(serverId, page)
@@ -328,7 +355,7 @@ internal class AccountScopedFakeSnapshotStorage(
     }
 
     override suspend fun loadUserSavedAlbumsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginCatalogPage<Album>>? =
-        savedAlbums[key(serverId)]
+        onLoadSavedAlbumsSnapshot?.invoke(serverId) ?: savedAlbums[key(serverId)]
 
     override suspend fun saveUserSavedAlbumsSnapshot(serverId: ServerId, page: PluginCatalogPage<Album>) {
         onBeforeSaveSavedAlbums?.invoke(serverId, page)
@@ -338,9 +365,10 @@ internal class AccountScopedFakeSnapshotStorage(
     }
 
     override suspend fun loadUserFollowedArtistsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginCatalogPage<Artist>>? =
-        followedArtists[key(serverId)]
+        onLoadFollowedArtistsSnapshot?.invoke(serverId) ?: followedArtists[key(serverId)]
 
     override suspend fun saveUserFollowedArtistsSnapshot(serverId: ServerId, page: PluginCatalogPage<Artist>) {
+        onBeforeSaveFollowedArtists?.invoke(serverId, page)
         followedArtistsSaveCalls.incrementAndGet()
         val scope = resolveAccountScope(serverId)
         followedArtists[key(serverId, scope)] = PluginSnapshotEntry(page, nowMs(), scope)
@@ -350,15 +378,17 @@ internal class AccountScopedFakeSnapshotStorage(
         onLoadLikedSongsSnapshot?.invoke(serverId) ?: likedSongs[key(serverId)]
 
     override suspend fun saveUserLikedSongsSnapshot(serverId: ServerId, page: PluginCatalogPage<Song>) {
+        onBeforeSaveLikedSongs?.invoke(serverId, page)
         likedSongsSaveCalls.incrementAndGet()
         val scope = resolveAccountScope(serverId)
         likedSongs[key(serverId, scope)] = PluginSnapshotEntry(page, nowMs(), scope)
     }
 
     override suspend fun loadUserSubscribedPodcastsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginCatalogPage<Podcast>>? =
-        subscribedPodcasts[key(serverId)]
+        onLoadSubscribedPodcastsSnapshot?.invoke(serverId) ?: subscribedPodcasts[key(serverId)]
 
     override suspend fun saveUserSubscribedPodcastsSnapshot(serverId: ServerId, page: PluginCatalogPage<Podcast>) {
+        onBeforeSaveSubscribedPodcasts?.invoke(serverId, page)
         subscribedPodcastsSaveCalls.incrementAndGet()
         val scope = resolveAccountScope(serverId)
         subscribedPodcasts[key(serverId, scope)] = PluginSnapshotEntry(page, nowMs(), scope)

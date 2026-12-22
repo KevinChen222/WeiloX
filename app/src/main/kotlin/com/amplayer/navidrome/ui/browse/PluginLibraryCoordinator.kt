@@ -198,6 +198,16 @@ internal class PluginLibraryCoordinator(
         currentAuthRevision = { pluginManager?.authRevision?.value },
     )
 
+    private val mutationSnapshotWriter = PluginMutationSnapshotWriter(
+        scope = scope,
+        sessionCoordinator = sessionCoordinator,
+        snapshotStorage = snapshotStorage,
+        readState = { _pluginLibraryState.value },
+        updateState = _pluginLibraryState::update,
+        clockMs = clockMs,
+        currentAuthRevision = { pluginManager?.authRevision?.value },
+    )
+
     private fun clearDailySongsLoadingIfCurrent(serverId: ServerId, token: Long) {
         if (dailySongsRequestToken.get() != token) return
         _pluginLibraryState.update { state ->
@@ -955,202 +965,22 @@ internal class PluginLibraryCoordinator(
 
     // --- Write-through SWR snapshot persistence on confirmed mutations ---
 
-    fun persistLikedSongsMutation(serverId: ServerId, song: Song, liked: Boolean) {
-        val storage = snapshotStorage ?: return
-        val nowMs = clockMs()
-        var inMemorySnapshot: PluginCatalogPage<Song>? = null
-        _pluginLibraryState.update { cur ->
-            if (cur.serverId == serverId && cur.likedSongsPage > 0) {
-                inMemorySnapshot = PluginCatalogPage(
-                    items = cur.likedSongs,
-                    page = cur.likedSongsPage,
-                    isEnd = cur.likedSongsEnd,
-                )
-                cur.copy(likedSongsSavedAtMs = nowMs)
-            } else {
-                cur
-            }
-        }
-        scope.launch {
-            runSuspendCatching {
-                val pageToSave = inMemorySnapshot ?: run {
-                    val existing = storage.loadUserLikedSongsSnapshot(serverId)?.data
-                    val starredSong = song.copy(isStarred = true)
-                    if (existing != null) {
-                        val nextItems = if (liked) {
-                            (listOf(starredSong) + existing.items.filterNot { it.id == song.id }).toImmutableList()
-                        } else {
-                            existing.items.filterNot { it.id == song.id }.toImmutableList()
-                        }
-                        existing.copy(items = nextItems)
-                    } else if (liked) {
-                        PluginCatalogPage(items = persistentListOf(starredSong), page = 1, isEnd = false)
-                    } else {
-                        null
-                    }
-                }
-                if (pageToSave != null) {
-                    storage.saveUserLikedSongsSnapshot(serverId, pageToSave)
-                }
-            }
-        }
-    }
+    fun persistLikedSongsMutation(serverId: ServerId, song: Song, liked: Boolean) =
+        mutationSnapshotWriter.persistLikedSongsMutation(serverId, song, liked)
 
-    fun persistSavedAlbumsMutation(serverId: ServerId, album: Album, saved: Boolean) {
-        val storage = snapshotStorage ?: return
-        val nowMs = clockMs()
-        var inMemorySnapshot: PluginCatalogPage<Album>? = null
-        _pluginLibraryState.update { cur ->
-            if (cur.serverId == serverId && cur.albumsPage > 0) {
-                inMemorySnapshot = PluginCatalogPage(
-                    items = cur.savedAlbums,
-                    page = cur.albumsPage,
-                    isEnd = cur.albumsEnd,
-                )
-                cur.copy(savedAlbumsSavedAtMs = nowMs)
-            } else {
-                cur
-            }
-        }
-        scope.launch {
-            runSuspendCatching {
-                val pageToSave = inMemorySnapshot ?: run {
-                    val existing = storage.loadUserSavedAlbumsSnapshot(serverId)?.data
-                    val starredAlbum = album.copy(isStarred = true)
-                    if (existing != null) {
-                        val nextItems = if (saved) {
-                            (listOf(starredAlbum) + existing.items.filterNot { it.id == album.id }).toImmutableList()
-                        } else {
-                            existing.items.filterNot { it.id == album.id }.toImmutableList()
-                        }
-                        existing.copy(items = nextItems)
-                    } else if (saved) {
-                        PluginCatalogPage(items = persistentListOf(starredAlbum), page = 1, isEnd = false)
-                    } else {
-                        null
-                    }
-                }
-                if (pageToSave != null) {
-                    storage.saveUserSavedAlbumsSnapshot(serverId, pageToSave)
-                }
-            }
-        }
-    }
+    fun persistSavedAlbumsMutation(serverId: ServerId, album: Album, saved: Boolean) =
+        mutationSnapshotWriter.persistSavedAlbumsMutation(serverId, album, saved)
 
-    fun persistFollowedArtistsMutation(serverId: ServerId, artist: Artist, followed: Boolean) {
-        val storage = snapshotStorage ?: return
-        val nowMs = clockMs()
-        var inMemorySnapshot: PluginCatalogPage<Artist>? = null
-        _pluginLibraryState.update { cur ->
-            if (cur.serverId == serverId && cur.artistsPage > 0) {
-                inMemorySnapshot = PluginCatalogPage(
-                    items = cur.followedArtists,
-                    page = cur.artistsPage,
-                    isEnd = cur.artistsEnd,
-                )
-                cur.copy(followedArtistsSavedAtMs = nowMs)
-            } else {
-                cur
-            }
-        }
-        scope.launch {
-            runSuspendCatching {
-                val pageToSave = inMemorySnapshot ?: run {
-                    val existing = storage.loadUserFollowedArtistsSnapshot(serverId)?.data
-                    val starredArtist = artist.copy(isStarred = true)
-                    if (existing != null) {
-                        val nextItems = if (followed) {
-                            (listOf(starredArtist) + existing.items.filterNot { it.id == artist.id }).toImmutableList()
-                        } else {
-                            existing.items.filterNot { it.id == artist.id }.toImmutableList()
-                        }
-                        existing.copy(items = nextItems)
-                    } else if (followed) {
-                        PluginCatalogPage(items = persistentListOf(starredArtist), page = 1, isEnd = false)
-                    } else {
-                        null
-                    }
-                }
-                if (pageToSave != null) {
-                    storage.saveUserFollowedArtistsSnapshot(serverId, pageToSave)
-                }
-            }
-        }
-    }
+    fun persistFollowedArtistsMutation(serverId: ServerId, artist: Artist, followed: Boolean) =
+        mutationSnapshotWriter.persistFollowedArtistsMutation(serverId, artist, followed)
 
     fun persistPlaylistsMutation(
         serverId: ServerId,
         fallbackTransform: (PluginUserPlaylistsPage) -> PluginUserPlaylistsPage,
-    ) {
-        val storage = snapshotStorage ?: return
-        val nowMs = clockMs()
-        var inMemorySnapshot: PluginUserPlaylistsPage? = null
-        _pluginLibraryState.update { cur ->
-            if (cur.serverId == serverId && cur.playlistsPage > 0) {
-                inMemorySnapshot = PluginUserPlaylistsPage(
-                    likedPlaylist = cur.likedPlaylist,
-                    created = cur.createdPlaylists,
-                    subscribed = cur.subscribedPlaylists,
-                    page = cur.playlistsPage,
-                    isEnd = cur.playlistsEnd,
-                )
-                cur.copy(playlistsSavedAtMs = nowMs)
-            } else {
-                cur
-            }
-        }
-        scope.launch {
-            runSuspendCatching {
-                val pageToSave = inMemorySnapshot ?: run {
-                    val existing = storage.loadUserPlaylistsSnapshot(serverId)?.data
-                        ?: PluginUserPlaylistsPage(page = 1, isEnd = false)
-                    fallbackTransform(existing)
-                }
-                storage.saveUserPlaylistsSnapshot(serverId, pageToSave)
-            }
-        }
-    }
+    ) = mutationSnapshotWriter.persistPlaylistsMutation(serverId, fallbackTransform)
 
-    fun persistSubscribedPodcastsMutation(serverId: ServerId, podcast: Podcast, subscribed: Boolean) {
-        val storage = snapshotStorage ?: return
-        val nowMs = clockMs()
-        val normalized = podcast.copy(serverId = podcast.serverId ?: serverId, subscribed = subscribed)
-        var inMemorySnapshot: PluginCatalogPage<Podcast>? = null
-        _pluginLibraryState.update { cur ->
-            if (cur.serverId == serverId && cur.subscribedPodcastsPage > 0) {
-                inMemorySnapshot = PluginCatalogPage(
-                    items = cur.subscribedPodcasts,
-                    page = cur.subscribedPodcastsPage,
-                    isEnd = cur.subscribedPodcastsEnd,
-                )
-                cur.copy(subscribedPodcastsSavedAtMs = nowMs)
-            } else {
-                cur
-            }
-        }
-        scope.launch {
-            runSuspendCatching {
-                val pageToSave = inMemorySnapshot ?: run {
-                    val existing = storage.loadUserSubscribedPodcastsSnapshot(serverId)?.data
-                    if (existing != null) {
-                        val nextItems = if (subscribed) {
-                            (listOf(normalized) + existing.items.filterNot { it.id == normalized.id }).toImmutableList()
-                        } else {
-                            existing.items.filterNot { it.id == normalized.id }.toImmutableList()
-                        }
-                        existing.copy(items = nextItems)
-                    } else if (subscribed) {
-                        PluginCatalogPage(items = persistentListOf(normalized), page = 1, isEnd = false)
-                    } else {
-                        null
-                    }
-                }
-                if (pageToSave != null) {
-                    storage.saveUserSubscribedPodcastsSnapshot(serverId, pageToSave)
-                }
-            }
-        }
-    }
+    fun persistSubscribedPodcastsMutation(serverId: ServerId, podcast: Podcast, subscribed: Boolean) =
+        mutationSnapshotWriter.persistSubscribedPodcastsMutation(serverId, podcast, subscribed)
 
     fun invalidateSWRTimestampsForActiveServer(serverId: ServerId) {
         _pluginLibraryState.update { current ->
@@ -1179,6 +1009,7 @@ internal class PluginLibraryCoordinator(
         subscribedPodcastsLoader.cancelAll()
         recommendPodcastsLoader.cancel()
         customSectionsLoader.cancelAll()
+        mutationSnapshotWriter.cancelAll()
 
         pluginSnapshotHydrationJob?.cancel()
         pluginSnapshotHydrationJob = null

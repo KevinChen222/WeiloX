@@ -1,14 +1,11 @@
 package com.amplayer.navidrome.ui.browse
 
-import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.fullCapabilities
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.homeFeed
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.installedPlugin
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.serverA
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.serverAId
-import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.song
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -73,53 +70,6 @@ class PluginLibraryCoordinatorKnownHazardsTest {
                 assertNull(
                     "Stale Account 1 home feed must not be persisted into Account 2 snapshot scope",
                     storage.homeFeedFor(serverAId, "acc-2"),
-                )
-            } finally {
-                h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
-            }
-        }
-
-    @Ignore("Untracked persistLikedSongsMutation coroutine lacks cancellation and authRevision/session guard before saving snapshot")
-    @Test
-    fun `write-through persistLikedSongsMutation queued before account switch must not pollute account 2 snapshot`() =
-        runTest(StandardTestDispatcher()) {
-            val pmHolder = FakePluginManagerHolder(
-                initialPlugins = listOf(installedPlugin(serverAId, loggedIn = true, accountId = "acc-1")),
-                initialAuthRevision = 1L,
-            )
-            val storage = AccountScopedFakeSnapshotStorage(
-                resolveAccountScope = { sid -> pmHolder.accountScopeFor(sid) },
-            )
-            val source = FakePluginMusicSource(serverAId, fullCapabilities)
-            val h = createPluginCoordinatorHarness(
-                sources = listOf(source),
-                initialServer = serverA,
-                pluginManagerHolder = pmHolder,
-                snapshotStorage = storage,
-                startObservers = true,
-            )
-            try {
-                runCurrent()
-                h.coordinator.updateState {
-                    it.mergeLikedSongsPage(
-                        PluginCatalogPage(
-                            items = persistentListOf(song("acc1-existing", serverAId)),
-                            page = 1,
-                            isEnd = true,
-                        ),
-                        savedAtEpochMs = 10_000L,
-                    ).withSongLikedOptimistic(song("acc1-new-like", serverAId), liked = true)
-                }
-
-                h.coordinator.persistLikedSongsMutation(serverAId, song("acc1-new-like", serverAId), liked = true)
-
-                pmHolder.updateAccount(serverAId, loggedIn = false, accountId = null, bumpRevision = true)
-                pmHolder.updateAccount(serverAId, loggedIn = true, accountId = "acc-2", bumpRevision = true)
-                advanceUntilIdle()
-
-                assertNull(
-                    "Account 1 queued persistLikedSongsMutation must not write into Account 2 snapshot scope",
-                    storage.likedSongsFor(serverAId, "acc-2"),
                 )
             } finally {
                 h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
