@@ -140,46 +140,51 @@ internal fun NowPlayingPortraitStage(
         val consoleMetrics = remember(maxHeight) {
             NowPlayingConsoleMetrics.forPortraitStageHeight(maxHeight)
         }
+        val stageAmbientColor = mediaState.ambient.palette.fluidAnchors.firstOrNull()
+            ?: mediaState.ambient.palette.artworkShadowColor
         if (showControlsLayer) {
             NowPlayingControlsView(
                 currentSong = mediaState.currentSong,
                 playbackState = mediaState.playbackState,
                 mediaInfo = mediaState.mediaInfo,
-                shadowColor = mediaState.ambient.palette.artworkShadowColor,
-                ambientColor = mediaState.ambient.palette.fluidAnchors.firstOrNull()
-                    ?: mediaState.ambient.palette.artworkShadowColor,
                 expandProgress = expandProgress,
                 positionSource = positionSource,
                 volumeLevel = chromeState.volumeLevel,
-                onSeekTo = transportActions.onSeekTo,
-                onVolumeChange = stageActions.onVolumeChange,
-                onQualityBadgeClick = stageActions.onOpenQualityDialog,
-                onTogglePlayPause = transportActions.onTogglePlayPause,
-                onSkipPrevious = transportActions.onSkipPrevious,
-                onSkipNext = transportActions.onSkipNext,
-                onSeekBy = transportActions.onSeekBy,
-                onToggleFavoriteCurrent = transportActions.onToggleFavoriteCurrent,
-                onLongPressFavorite = stageActions.onLongPressFavorite,
-                onOpenMoreMenu = stageActions.onOpenMoreMenu,
-                onOpenGoToMenu = { bounds, anchorId -> stageActions.onOpenGoToMenu(bounds, false, anchorId) },
-                goToMenuAnchorId = NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID,
-                onArtistClick = { stageActions.onOpenGoToSheet(false) },
-                compactSpacing = false,
-                showEmbeddedPlaybackConsole = false,
-                consoleMetrics = consoleMetrics,
-                moreMenuAnchorId = "now_playing_more_portrait",
-                onHeroArtworkBoundsChanged = { rect ->
-                    controlsHeroRect = rect
-                    stageActions.onHeroArtworkBoundsChanged?.invoke(rect)
-                },
+                config = NowPlayingControlsConfig(
+                    shadowColor = mediaState.ambient.palette.artworkShadowColor,
+                    ambientColor = stageAmbientColor,
+                    compactSpacing = false,
+                    showEmbeddedPlaybackConsole = false,
+                    consoleMetrics = consoleMetrics,
+                    marqueeEnabled = chromeState.isMorphSettled && !chromeState.isMenuBackdropActive,
+                    artworkHorizontalPadding = NOW_PLAYING_ARTWORK_HORIZONTAL_PADDING,
+                    controlsHorizontalPadding = NOW_PLAYING_HORIZONTAL_PADDING,
+                    loadOriginalArtwork = chromeState.isMorphSettled && chromeState.subView == NowPlayingSubView.CONTROLS,
+                ),
+                consoleActions = NowPlayingConsoleActions(
+                    onSeekTo = transportActions.onSeekTo,
+                    onVolumeChange = stageActions.onVolumeChange,
+                    onQualityBadgeClick = stageActions.onOpenQualityDialog,
+                    onTogglePlayPause = transportActions.onTogglePlayPause,
+                    onSkipPrevious = transportActions.onSkipPrevious,
+                    onSkipNext = transportActions.onSkipNext,
+                    onSeekBy = transportActions.onSeekBy,
+                ),
+                chromeActions = NowPlayingControlsChromeActions(
+                    onToggleFavoriteCurrent = transportActions.onToggleFavoriteCurrent,
+                    onLongPressFavorite = stageActions.onLongPressFavorite,
+                    onOpenMoreMenu = stageActions.onOpenMoreMenu,
+                    onOpenGoToMenu = { bounds, anchorId -> stageActions.onOpenGoToMenu(bounds, false, anchorId) },
+                    onArtistClick = { stageActions.onOpenGoToSheet(false) },
+                    onHeroArtworkBoundsChanged = { rect ->
+                        controlsHeroRect = rect
+                        stageActions.onHeroArtworkBoundsChanged?.invoke(rect)
+                    },
+                    onGoToAnchorBoundsChanged = stageActions.onControlsGoToAnchorRectChanged,
+                    onArtworkClick = stageActions.onOpenArtworkViewer,
+                ),
                 rootCoordinatesProvider = rootCoordinatesProvider,
-                onGoToAnchorBoundsChanged = stageActions.onControlsGoToAnchorRectChanged,
                 hideArtworkForSubViewMorphProvider = isMorphingArtworkProvider,
-                loadOriginalArtwork = chromeState.isMorphSettled && chromeState.subView == NowPlayingSubView.CONTROLS,
-                marqueeEnabled = chromeState.isMorphSettled && !chromeState.isMenuBackdropActive,
-                artworkHorizontalPadding = NOW_PLAYING_ARTWORK_HORIZONTAL_PADDING,
-                controlsHorizontalPadding = NOW_PLAYING_HORIZONTAL_PADDING,
-                onArtworkClick = stageActions.onOpenArtworkViewer,
                 artworkShadowStrengthProvider = {
                     NowPlayingSubViewCoverShadowMath.computeShadowProgress(coverProgressProvider())
                 },
@@ -438,38 +443,22 @@ internal fun NowPlayingPortraitStage(
                         mediaInfo = mediaState.mediaInfo,
                         positionSource = positionSource,
                         volumeLevel = chromeState.volumeLevel,
-                        onSeekTo = transportActions.onSeekTo,
-                        onScrubInteraction = stageActions.onLyricsControlsInteraction,
-                        onVolumeChange = { level ->
-                            stageActions.onLyricsControlsInteraction()
-                            stageActions.onVolumeChange(level)
-                        },
-                        onQualityBadgeClick = {
-                            stageActions.onLyricsControlsInteraction()
-                            stageActions.onOpenQualityDialog()
-                        },
-                        onQualityBadgeBoundsChanged = stageActions.onQualityBadgeAnchorRectChanged,
-                        onTogglePlayPause = {
-                            stageActions.onLyricsControlsInteraction()
-                            transportActions.onTogglePlayPause()
-                        },
-                        onSkipPrevious = {
-                            stageActions.onLyricsControlsInteraction()
-                            transportActions.onSkipPrevious()
-                        },
-                        onSkipNext = {
-                            stageActions.onLyricsControlsInteraction()
-                            transportActions.onSkipNext()
-                        },
-                        onSeekBy = { deltaMs ->
-                            stageActions.onLyricsControlsInteraction()
-                            transportActions.onSeekBy(deltaMs)
-                        },
-                        ambientColor = mediaState.ambient.palette.fluidAnchors.firstOrNull()
-                            ?: mediaState.ambient.palette.artworkShadowColor,
-                        backdropShadowLuminance = mediaState.ambient.palette.artworkShadowColor.luminance(),
-                        metrics = consoleMetrics,
-                        testTagPrefix = "now_playing",
+                        appearance = NowPlayingConsoleAppearance(
+                            ambientColor = stageAmbientColor,
+                            backdropShadowLuminance = mediaState.ambient.palette.artworkShadowColor.luminance(),
+                            metrics = consoleMetrics,
+                        ),
+                        actions = NowPlayingConsoleActions(
+                            onSeekTo = transportActions.onSeekTo,
+                            onScrubInteraction = stageActions.onLyricsControlsInteraction,
+                            onVolumeChange = { level -> stageActions.onLyricsControlsInteraction(); stageActions.onVolumeChange(level) },
+                            onQualityBadgeClick = { stageActions.onLyricsControlsInteraction(); stageActions.onOpenQualityDialog() },
+                            onQualityBadgeBoundsChanged = stageActions.onQualityBadgeAnchorRectChanged,
+                            onTogglePlayPause = { stageActions.onLyricsControlsInteraction(); transportActions.onTogglePlayPause() },
+                            onSkipPrevious = { stageActions.onLyricsControlsInteraction(); transportActions.onSkipPrevious() },
+                            onSkipNext = { stageActions.onLyricsControlsInteraction(); transportActions.onSkipNext() },
+                            onSeekBy = { deltaMs -> stageActions.onLyricsControlsInteraction(); transportActions.onSeekBy(deltaMs) },
+                        ),
                         modifier = Modifier
                             .graphicsLayer {
                                 val t2 = computeRevealStage2(revealProvider())
