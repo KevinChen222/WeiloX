@@ -6,6 +6,8 @@ import androidx.compose.ui.geometry.Rect
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.dsp.EqualizerState
+import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.ui.AmbientArtworkState
 import kotlinx.collections.immutable.ImmutableSet
@@ -118,3 +120,40 @@ internal fun resolveNowPlayingQualityDialogVisible(
     showDialog: Boolean,
     hasCurrentSong: Boolean,
 ): Boolean = isExpanded && showDialog && hasCurrentSong
+
+/**
+ * Independent, non-exclusive visibility, anchor, sleep-timer, and equalizer state for the
+ * Extras and HiFi DSP overlay sheets.
+ *
+ * [showExtrasSheet] and [showHifiDspSheet] remain separate booleans so HiFi DSP can stack
+ * on top of Extras without tearing down or mutating Extras underneath.
+ */
+@Immutable
+internal data class NowPlayingExtrasOverlayState(
+    val showExtrasSheet: Boolean,
+    val showHifiDspSheet: Boolean,
+    val anchorRect: Rect?,
+    val sleepTimerState: SleepTimerState,
+    val eqState: EqualizerState,
+)
+
+/**
+ * Stable sheet navigation, dismissal, and mount-lifecycle callbacks for the Extras and HiFi DSP
+ * overlay sheets.
+ */
+@Stable
+internal data class NowPlayingExtrasOverlayActions(
+    val onOpenHifiDsp: () -> Unit,
+    val onDismissExtrasSheet: () -> Unit,
+    val onExtrasOverlayMountedChanged: (Boolean) -> Unit,
+    val onDismissHifiDspSheet: () -> Unit,
+    val onHifiDspOverlayMountedChanged: (Boolean) -> Unit,
+)
+
+/**
+ * Resolves whether an expanded-stage overlay sheet should be requested visible.
+ */
+internal fun resolveNowPlayingSheetVisible(
+    isExpanded: Boolean,
+    showSheet: Boolean,
+): Boolean = isExpanded && showSheet

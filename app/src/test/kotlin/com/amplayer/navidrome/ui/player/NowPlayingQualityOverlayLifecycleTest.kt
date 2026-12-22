@@ -154,7 +154,10 @@ class NowPlayingQualityOverlayLifecycleTest {
             stripped = strippedOverlays,
         )
         val modalOverlaysInfo = composables.single { it.functionName == "NowPlayingModalOverlays" }
-        assertEquals(37, modalOverlaysInfo.paramCount)
+        assertTrue(
+            "NowPlayingModalOverlays must stay <= 37 params after Quality convergence, found ${modalOverlaysInfo.paramCount}",
+            modalOverlaysInfo.paramCount <= 37,
+        )
 
         val modelsSource = modelsFile.readText()
         assertTrue(

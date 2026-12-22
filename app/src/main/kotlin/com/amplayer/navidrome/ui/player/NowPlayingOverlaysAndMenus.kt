@@ -34,8 +34,6 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackUiState
-import com.amplayer.navidrome.core.playback.dsp.EqualizerState
-import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.SongDownloadActionOutcome
 import com.amplayer.navidrome.ui.common.LocalSongActions
@@ -344,9 +342,7 @@ internal fun NowPlayingModalOverlays(
     mediaInfo: PlayerMediaInfo,
     ambient: AmbientArtworkState,
     isExpanded: Boolean,
-    sleepTimerState: SleepTimerState,
     sleepTimerSource: SleepTimerSource?,
-    eqState: EqualizerState,
     nowPlayingMenuBackdrop: LiquidBackdrop,
     audioActions: NowPlayingAudioActions,
     navigationActions: NowPlayingNavigationActions,
@@ -354,14 +350,8 @@ internal fun NowPlayingModalOverlays(
     goToActions: NowPlayingGoToOverlayActions,
     qualityState: NowPlayingQualityOverlayState,
     qualityActions: NowPlayingQualityOverlayActions,
-    showExtrasSheet: Boolean,
-    extrasAnchorRect: Rect?,
-    onOpenHifiDsp: () -> Unit,
-    onDismissExtrasSheet: () -> Unit,
-    onExtrasOverlayMountedChanged: (Boolean) -> Unit,
-    showHifiDspSheet: Boolean,
-    onDismissHifiDspSheet: () -> Unit,
-    onHifiDspOverlayMountedChanged: (Boolean) -> Unit,
+    extrasState: NowPlayingExtrasOverlayState,
+    extrasActions: NowPlayingExtrasOverlayActions,
     showShareSheet: Boolean,
     shareSheetInitialLine: Int?,
     isShareOverlayMounted: Boolean,
@@ -451,18 +441,18 @@ internal fun NowPlayingModalOverlays(
     )
 
     PlayerExtrasSheet(
-        sleepTimerState = sleepTimerState,
+        sleepTimerState = extrasState.sleepTimerState,
         sleepTimerSource = sleepTimerSource,
         playbackSpeed = playbackState.playbackSpeed,
         lockPitch = playbackState.lockPitch,
-        eqState = eqState,
+        eqState = extrasState.eqState,
         isPodcastEpisode = currentSong?.isPodcastEpisode == true,
         isPodcastOnlySpeedEnabled = playbackState.isPodcastOnlySpeedEnabled,
         onSetPodcastOnlyPlaybackSpeedEnabled = audioActions.onSetPodcastOnlyPlaybackSpeedEnabled,
         crossfadeDurationSec = playbackSettings.crossfadeDurationSec,
         crossfadeMode = playbackSettings.effectiveCrossfadeMode,
         directBypass = playbackSettings.directBypass,
-        onOpenHifiDsp = onOpenHifiDsp,
+        onOpenHifiDsp = extrasActions.onOpenHifiDsp,
         onUpdateCrossfadeDurationSec = audioActions.onUpdateCrossfadeDurationSec,
         onUpdateCrossfadeMode = audioActions.onUpdateCrossfadeMode,
         onStartSleepTimer = audioActions.onStartSleepTimer,
@@ -474,12 +464,15 @@ internal fun NowPlayingModalOverlays(
         onSelectEqPreset = audioActions.onSelectEqPreset,
         onSetEqBandLevel = audioActions.onSetEqBandLevel,
         onCreateSystemEqIntent = audioActions.onCreateSystemEqIntent,
-        onDismiss = onDismissExtrasSheet,
-        visible = isExpanded && showExtrasSheet,
-        anchorBoundsInRoot = extrasAnchorRect,
+        onDismiss = extrasActions.onDismissExtrasSheet,
+        visible = resolveNowPlayingSheetVisible(
+            isExpanded = isExpanded,
+            showSheet = extrasState.showExtrasSheet,
+        ),
+        anchorBoundsInRoot = extrasState.anchorRect,
         backdrop = nowPlayingMenuBackdrop,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = onExtrasOverlayMountedChanged,
+        onMountedChanged = extrasActions.onExtrasOverlayMountedChanged,
     )
 
     HifiDspSheet(
@@ -491,12 +484,15 @@ internal fun NowPlayingModalOverlays(
         onUpdateDspSettings = audioActions.onUpdateDspSettings,
         onSetPerDeviceProfilesEnabled = audioActions.onSetPerDeviceProfilesEnabled,
         onUpdatePerDeviceProfile = audioActions.onUpdatePerDeviceProfile,
-        onDismiss = onDismissHifiDspSheet,
-        visible = isExpanded && showHifiDspSheet,
-        anchorBoundsInRoot = extrasAnchorRect,
+        onDismiss = extrasActions.onDismissHifiDspSheet,
+        visible = resolveNowPlayingSheetVisible(
+            isExpanded = isExpanded,
+            showSheet = extrasState.showHifiDspSheet,
+        ),
+        anchorBoundsInRoot = extrasState.anchorRect,
         backdrop = nowPlayingMenuBackdrop,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = onHifiDspOverlayMountedChanged,
+        onMountedChanged = extrasActions.onHifiDspOverlayMountedChanged,
     )
 
     // Full-screen Lyrics Share Card editor overlay with unified Jelly bloom/retract motion
