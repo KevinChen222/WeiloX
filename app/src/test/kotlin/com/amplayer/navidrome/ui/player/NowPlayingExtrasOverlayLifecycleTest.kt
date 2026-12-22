@@ -119,7 +119,10 @@ class NowPlayingExtrasOverlayLifecycleTest {
             stripped = strippedOverlays,
         )
         val modalOverlaysInfo = composables.single { it.functionName == "NowPlayingModalOverlays" }
-        assertEquals(29, modalOverlaysInfo.paramCount)
+        assertTrue(
+            "NowPlayingModalOverlays must stay <= 29 params after Extras convergence, found ${modalOverlaysInfo.paramCount}",
+            modalOverlaysInfo.paramCount <= 29,
+        )
 
         val sigStart = strippedOverlays.indexOf("fun NowPlayingModalOverlays(")
         val sigEnd = strippedOverlays.indexOf(") {", startIndex = sigStart)

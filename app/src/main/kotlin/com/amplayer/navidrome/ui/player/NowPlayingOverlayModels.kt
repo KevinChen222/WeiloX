@@ -3,7 +3,10 @@ package com.amplayer.navidrome.ui.player
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.geometry.Rect
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
+import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
@@ -157,3 +160,154 @@ internal fun resolveNowPlayingSheetVisible(
     isExpanded: Boolean,
     showSheet: Boolean,
 ): Boolean = isExpanded && showSheet
+
+/**
+ * Frozen song-owned payload rendered inside [LyricsShareCardSheet] across its open session and
+ * closing spring animation.
+ */
+@Immutable
+internal data class ShareSheetOverlayPayload(
+    val songServerId: ServerId,
+    val songId: String,
+    val track: LyricsTrack,
+    val songTitle: String,
+    val artistName: String,
+    val albumTitle: String?,
+    val palette: ArtworkPalette,
+    val coverRequest: SubsonicCoverRequest?,
+    val initialLineIndex: Int?,
+)
+
+/**
+ * Visibility, initial highlight line, and mount state for the full-screen Lyrics Share Card overlay.
+ */
+@Immutable
+internal data class NowPlayingShareOverlayState(
+    val showShareSheet: Boolean,
+    val initialLineIndex: Int?,
+    val isOverlayMounted: Boolean,
+)
+
+/**
+ * Stable dismissal and mount-lifecycle callbacks for the full-screen Lyrics Share Card overlay.
+ */
+@Stable
+internal data class NowPlayingShareOverlayActions(
+    val onDismiss: () -> Unit,
+    val onMountedChanged: (Boolean) -> Unit,
+)
+
+/**
+ * Session-owned state for the Lyrics Share Card overlay so track switches auto-dismiss the open
+ * editor cleanly without substituting another song mid-edit or phantom-reopening later.
+ */
+@Immutable
+internal data class ShareOverlaySessionState(
+    val sessionActive: Boolean = false,
+    val dismissPending: Boolean = false,
+    val retainedPayload: ShareSheetOverlayPayload? = null,
+)
+
+/**
+ * Pure step output from [resolveNowPlayingShareOverlayStep].
+ */
+@Immutable
+internal data class ShareOverlayStepResult(
+    val nextSession: ShareOverlaySessionState,
+    val visible: Boolean,
+    val shouldDismiss: Boolean,
+)
+
+/**
+ * Pure idempotent session-ownership reducer for the Lyrics Share Card overlay.
+ *
+ * - While closed (`!showShareSheet`), resets session ownership and retains the outgoing payload
+ *   only until the closing animation unmounts (`!isOverlayMounted`).
+ * - While open on a song, preserves ownership on that `(songServerId, songId)` pair; if playback
+ *   switches to a different song or lyrics become unavailable, holds `dismissPending = true` with
+ *   the original song's payload for smooth retraction and emits `shouldDismiss = true` so the
+ *   caller resets `showShareSheet = false` without phantom-reopening on a subsequent track.
+ */
+internal fun resolveNowPlayingShareOverlayStep(
+    session: ShareOverlaySessionState,
+    isExpanded: Boolean,
+    showShareSheet: Boolean,
+    isOverlayMounted: Boolean,
+    currentSong: Song?,
+    candidatePayload: ShareSheetOverlayPayload?,
+): ShareOverlayStepResult {
+    if (!showShareSheet) {
+        return ShareOverlayStepResult(
+            nextSession = ShareOverlaySessionState(
+                sessionActive = false,
+                dismissPending = false,
+                retainedPayload = session.retainedPayload.takeIf { isOverlayMounted },
+            ),
+            visible = false,
+            shouldDismiss = false,
+        )
+    }
+
+    if (session.dismissPending) {
+        return ShareOverlayStepResult(
+            nextSession = ShareOverlaySessionState(
+                sessionActive = true,
+                dismissPending = true,
+                retainedPayload = session.retainedPayload,
+            ),
+            visible = false,
+            shouldDismiss = true,
+        )
+    }
+
+    if (!session.sessionActive) {
+        return if (candidatePayload != null) {
+            ShareOverlayStepResult(
+                nextSession = ShareOverlaySessionState(
+                    sessionActive = true,
+                    dismissPending = false,
+                    retainedPayload = candidatePayload,
+                ),
+                visible = isExpanded,
+                shouldDismiss = false,
+            )
+        } else {
+            ShareOverlayStepResult(
+                nextSession = ShareOverlaySessionState(
+                    sessionActive = false,
+                    dismissPending = false,
+                    retainedPayload = session.retainedPayload.takeIf { isOverlayMounted },
+                ),
+                visible = false,
+                shouldDismiss = true,
+            )
+        }
+    }
+
+    val retained = session.retainedPayload
+    val sameSong = retained != null &&
+        currentSong != null &&
+        currentSong.serverId == retained.songServerId &&
+        currentSong.id == retained.songId
+    return if (sameSong && candidatePayload != null) {
+        ShareOverlayStepResult(
+            nextSession = ShareOverlaySessionState(
+                sessionActive = true,
+                dismissPending = false,
+                retainedPayload = candidatePayload,
+            ),
+            visible = isExpanded,
+            shouldDismiss = false,
+        )
+    } else {
+        ShareOverlayStepResult(
+            nextSession = ShareOverlaySessionState(
+                sessionActive = true,
+                dismissPending = true,
+                retainedPayload = retained,
+            ),
+            visible = false,
+            shouldDismiss = true,
+        )
+    }
+}

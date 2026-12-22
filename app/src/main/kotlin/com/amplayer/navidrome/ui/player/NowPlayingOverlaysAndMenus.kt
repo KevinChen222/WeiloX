@@ -4,7 +4,8 @@ import android.provider.Settings
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,13 +23,11 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.lyrics.share.CoverBitmapProvider
 import com.amplayer.navidrome.core.lyrics.share.LyricsShareCardSheet
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
-import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
@@ -50,17 +49,6 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-@Immutable
-private data class ShareSheetOverlayPayload(
-    val track: LyricsTrack,
-    val songTitle: String,
-    val artistName: String,
-    val albumTitle: String?,
-    val palette: ArtworkPalette,
-    val coverRequest: SubsonicCoverRequest?,
-    val initialLineIndex: Int?,
-)
 
 internal class NowPlayingMenuHandlers(
     val navigateAndCollapseGracefully: (ServerId, () -> Unit, () -> Unit) -> Unit,
@@ -352,11 +340,8 @@ internal fun NowPlayingModalOverlays(
     qualityActions: NowPlayingQualityOverlayActions,
     extrasState: NowPlayingExtrasOverlayState,
     extrasActions: NowPlayingExtrasOverlayActions,
-    showShareSheet: Boolean,
-    shareSheetInitialLine: Int?,
-    isShareOverlayMounted: Boolean,
-    onDismissShareSheet: () -> Unit,
-    onShareOverlayMountedChanged: (Boolean) -> Unit,
+    shareState: NowPlayingShareOverlayState,
+    shareActions: NowPlayingShareOverlayActions,
     showArtworkViewer: Boolean,
     onDismissArtworkViewer: () -> Unit,
     showRatingPopover: Boolean = false,
@@ -366,7 +351,7 @@ internal fun NowPlayingModalOverlays(
     onRatingOverlayMountedChanged: (Boolean) -> Unit = {},
 ) {
     val contextMenu = LocalAmContextMenuState.current
-    var retainedSharePayload by remember { mutableStateOf<ShareSheetOverlayPayload?>(null) }
+    var shareSession by remember { mutableStateOf(ShareOverlaySessionState()) }
 
     if (goToState.showGoToSheet && currentSong != null) {
         val activeGoToAnchor = resolveNowPlayingGoToAnchorRect(goToState)
@@ -497,30 +482,38 @@ internal fun NowPlayingModalOverlays(
 
     // Full-screen Lyrics Share Card editor overlay with unified Jelly bloom/retract motion
     val shareTrack = lyricsState.track
-    val activeSharePayload = if (showShareSheet && shareTrack != null && !shareTrack.isEmpty && currentSong != null) {
+    val candidateSharePayload = if (shareState.showShareSheet && shareTrack != null && !shareTrack.isEmpty && currentSong != null) {
         ShareSheetOverlayPayload(
+            songServerId = currentSong.serverId,
+            songId = currentSong.id,
             track = shareTrack,
             songTitle = currentSong.title,
             artistName = currentSong.displayArtist,
             albumTitle = currentSong.albumTitle,
             palette = ambient.palette,
             coverRequest = SubsonicCoverRequest.from(currentSong, CoverArtTier.THUMBNAIL_240),
-            initialLineIndex = shareSheetInitialLine,
+            initialLineIndex = shareState.initialLineIndex,
         )
     } else {
         null
     }
-    if (activeSharePayload != null) {
-        retainedSharePayload = activeSharePayload
-    } else if (!isShareOverlayMounted) {
-        retainedSharePayload = null
-    }
-    val effectiveSharePayload = activeSharePayload ?: retainedSharePayload
+    val shareStep = resolveNowPlayingShareOverlayStep(
+        session = shareSession,
+        isExpanded = isExpanded,
+        showShareSheet = shareState.showShareSheet,
+        isOverlayMounted = shareState.isOverlayMounted,
+        currentSong = currentSong,
+        candidatePayload = candidateSharePayload,
+    )
+    SideEffect { if (shareSession != shareStep.nextSession) shareSession = shareStep.nextSession }
+    val latestOnDismissShare by rememberUpdatedState(shareActions.onDismiss)
+    LaunchedEffect(shareStep.shouldDismiss) { if (shareStep.shouldDismiss) latestOnDismissShare() }
+    val effectiveSharePayload = shareStep.nextSession.retainedPayload
     NowPlayingFullScreenAnimatedOverlay(
-        visible = isExpanded && activeSharePayload != null,
-        onDismiss = onDismissShareSheet,
+        visible = shareStep.visible,
+        onDismiss = shareActions.onDismiss,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = onShareOverlayMountedChanged,
+        onMountedChanged = shareActions.onMountedChanged,
         modifier = Modifier.fillMaxSize(),
     ) {
         effectiveSharePayload?.let { payload ->
@@ -533,7 +526,7 @@ internal fun NowPlayingModalOverlays(
                 coverRequest = payload.coverRequest,
                 initialLineIndex = payload.initialLineIndex,
                 coverBitmapProvider = CoverBitmapProvider { ambient.bitmap?.bitmap },
-                onDismiss = onDismissShareSheet,
+                onDismiss = shareActions.onDismiss,
                 modifier = Modifier.fillMaxSize(),
             )
         }
