@@ -10,7 +10,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -267,48 +266,31 @@ class AlbumZoomController(
 
     private val backdropPatchClipPath = Path()
 
-    /** Live already-decoded painters registered by mounted source cards (cleared on dispose). */
-    private val sourceCoverPainters = HashMap<String, Painter>()
-
-    /** Live top-chrome proxy layers registered by mounted source browse screens (cleared on dispose). */
-    private val sourceTopChromes = HashMap<AlbumZoomTopChromeKey, AlbumZoomSourceTopChromeState>()
-    private var sourceTopChromeVersion: Int by mutableIntStateOf(0)
+    private val sourceRegistry = AlbumZoomSourceRegistry()
 
     internal fun registerSourceCoverPainter(sourceKey: String, painter: Painter?) {
-        if (painter == null) {
-            sourceCoverPainters.remove(sourceKey)
-        } else {
-            sourceCoverPainters[sourceKey] = painter
-        }
+        sourceRegistry.registerSourceCoverPainter(sourceKey, painter)
     }
 
     internal fun resolveSourceCoverPainter(sourceKey: String): Painter? =
-        sourceCoverPainters[sourceKey]
+        sourceRegistry.resolveSourceCoverPainter(sourceKey)
 
     internal fun registerSourceTopChrome(
         key: AlbumZoomTopChromeKey,
         state: AlbumZoomSourceTopChromeState,
     ) {
-        sourceTopChromes[key] = state
-        sourceTopChromeVersion += 1
+        sourceRegistry.registerSourceTopChrome(key, state)
     }
 
     internal fun unregisterSourceTopChrome(
         key: AlbumZoomTopChromeKey,
         state: AlbumZoomSourceTopChromeState,
     ) {
-        if (sourceTopChromes[key] === state) {
-            sourceTopChromes.remove(key)
-            sourceTopChromeVersion += 1
-        }
+        sourceRegistry.unregisterSourceTopChrome(key, state)
     }
 
-    internal fun resolveSourceTopChrome(key: AlbumZoomTopChromeKey): AlbumZoomSourceTopChromeState? {
-        // Read snapshot version so Layer D invalidates cleanly when a source top chrome attaches/disposes.
-        @Suppress("UNUSED_VARIABLE")
-        val version = sourceTopChromeVersion
-        return sourceTopChromes[key]
-    }
+    internal fun resolveSourceTopChrome(key: AlbumZoomTopChromeKey): AlbumZoomSourceTopChromeState? =
+        sourceRegistry.resolveSourceTopChrome(key)
 
     /**
      * True during the initial `OPENING` flight launched directly from a lifted long-press
@@ -335,7 +317,7 @@ class AlbumZoomController(
         ) {
             return false
         }
-        val chromeState = sourceTopChromes[key]
+        val chromeState = sourceRegistry.peekSourceTopChrome(key)
         if (chromeState != null && chromeState.hasRecorded && chromeState.recordedSize.height > 0) {
             val anchor = activeAnchor ?: return false
             val topChromeBottomInRoot = chromeState.originInRoot.y + chromeState.recordedSize.height
@@ -764,7 +746,7 @@ class AlbumZoomController(
     }
 
     internal fun onSourceArtworkDisposed(sourceKey: String) {
-        sourceCoverPainters.remove(sourceKey)
+        sourceRegistry.removeSourceCoverPainter(sourceKey)
         val current = activeAnchor
         if (current != null && current.sourceKey == sourceKey) {
             isSourceArtworkComposed = false
