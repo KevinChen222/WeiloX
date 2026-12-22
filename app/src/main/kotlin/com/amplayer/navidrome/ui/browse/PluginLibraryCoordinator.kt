@@ -380,6 +380,7 @@ internal class PluginLibraryCoordinator(
                         launchPluginSnapshotHydrationAndAccountSync(
                             serverId = server.id,
                             epoch = epoch,
+                            expectedAuthRevision = nextKey.authRevision,
                             isLoggedIn = nextKey.isLoggedIn,
                             sourceReady = nextKey.sourceReady,
                             force = isAuthTransitionOnSameServer,
@@ -525,6 +526,14 @@ internal class PluginLibraryCoordinator(
             if (!force) return
             previous.cancel()
         }
+        val expectedAuthRevision = pluginManager?.authRevision?.value
+            ?: _pluginLibraryState.value.takeIf { it.serverId == server.id }?.authRevision
+        val isAuthCurrent: () -> Boolean = {
+            val pmRev = pluginManager?.authRevision?.value
+            val state = _pluginLibraryState.value
+            (expectedAuthRevision == null || pmRev == null || pmRev == expectedAuthRevision) &&
+                (state.serverId != server.id || expectedAuthRevision == null || state.authRevision == expectedAuthRevision)
+        }
         val next = scope.launch(start = CoroutineStart.LAZY) {
             refreshSlot.homeRefreshLock.withLock {
                 listenNowLoader.loadPluginSections(
@@ -545,6 +554,7 @@ internal class PluginLibraryCoordinator(
                             )
                         }
                     },
+                    isAuthCurrent = isAuthCurrent,
                 )
             }
         }
@@ -555,40 +565,30 @@ internal class PluginLibraryCoordinator(
     private fun launchPluginSnapshotHydrationAndAccountSync(
         serverId: ServerId,
         epoch: Long,
+        expectedAuthRevision: Long,
         isLoggedIn: Boolean,
         sourceReady: Boolean,
         force: Boolean,
     ) {
+        fun isHydrationAuthCurrent(state: PluginLibraryState = _pluginLibraryState.value): Boolean =
+            state.serverId == serverId &&
+                state.authRevision == expectedAuthRevision &&
+                (pluginManager?.authRevision?.value?.let { it == expectedAuthRevision } ?: true)
+
         pluginSnapshotHydrationJob?.cancel()
         pluginSnapshotHydrationJob = scope.launch {
             val storage = snapshotStorage
             if (storage != null && !force) {
-                val recentSnap = runSuspendCatching {
-                    storage.loadRecentlyPlayedItems(serverId)
-                }.getOrNull()
-                val resumeMap = runSuspendCatching {
-                    storage.loadEpisodeResumeMap(serverId)
-                }.getOrNull().orEmpty()
+                val recentSnap = runSuspendCatching { storage.loadRecentlyPlayedItems(serverId) }.getOrNull()
+                val resumeMap = runSuspendCatching { storage.loadEpisodeResumeMap(serverId) }.getOrNull().orEmpty()
                 val accountSnaps = if (isLoggedIn) {
                     coroutineScope {
-                        val dailyDeferred = async {
-                            runSuspendCatching { storage.loadDailyRecommendSongsSnapshot(serverId) }.getOrNull()
-                        }
-                        val playlistsDeferred = async {
-                            runSuspendCatching { storage.loadUserPlaylistsSnapshot(serverId) }.getOrNull()
-                        }
-                        val albumsDeferred = async {
-                            runSuspendCatching { storage.loadUserSavedAlbumsSnapshot(serverId) }.getOrNull()
-                        }
-                        val artistsDeferred = async {
-                            runSuspendCatching { storage.loadUserFollowedArtistsSnapshot(serverId) }.getOrNull()
-                        }
-                        val likedSongsDeferred = async {
-                            runSuspendCatching { storage.loadUserLikedSongsSnapshot(serverId) }.getOrNull()
-                        }
-                        val subscribedPodcastsDeferred = async {
-                            runSuspendCatching { storage.loadUserSubscribedPodcastsSnapshot(serverId) }.getOrNull()
-                        }
+                        val dailyDeferred = async { runSuspendCatching { storage.loadDailyRecommendSongsSnapshot(serverId) }.getOrNull() }
+                        val playlistsDeferred = async { runSuspendCatching { storage.loadUserPlaylistsSnapshot(serverId) }.getOrNull() }
+                        val albumsDeferred = async { runSuspendCatching { storage.loadUserSavedAlbumsSnapshot(serverId) }.getOrNull() }
+                        val artistsDeferred = async { runSuspendCatching { storage.loadUserFollowedArtistsSnapshot(serverId) }.getOrNull() }
+                        val likedSongsDeferred = async { runSuspendCatching { storage.loadUserLikedSongsSnapshot(serverId) }.getOrNull() }
+                        val subscribedPodcastsDeferred = async { runSuspendCatching { storage.loadUserSubscribedPodcastsSnapshot(serverId) }.getOrNull() }
                         PluginHydratedAccountSnapshots(
                             daily = dailyDeferred.await(),
                             playlists = playlistsDeferred.await(),
@@ -601,12 +601,10 @@ internal class PluginLibraryCoordinator(
                 } else {
                     null
                 }
-                if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-                val mappedRecent = recentSnap?.data
-                    ?.map { it.toHomeShelfItem(fallbackServerId = serverId) }
-                    .orEmpty()
+                if (!sessionCoordinator.isSessionCurrent(epoch, serverId) || !isHydrationAuthCurrent()) return@launch
+                val mappedRecent = recentSnap?.data?.map { it.toHomeShelfItem(fallbackServerId = serverId) }.orEmpty()
                 _pluginLibraryState.update { state ->
-                    if (state.serverId != serverId) return@update state
+                    if (!isHydrationAuthCurrent(state)) return@update state
                     var next = state
                         .withRecentlyPlayedItems(mappedRecent)
                         .withEpisodeResumeMapMerged(resumeMap)
@@ -622,58 +620,41 @@ internal class PluginLibraryCoordinator(
                         }
                         accountSnaps.playlists?.let { snap ->
                             if (next.playlistsPage == 0) {
-                                next = next.mergePlaylistsPage(
-                                    pageResult = snap.data,
-                                    savedAtEpochMs = snap.savedAtEpochMs,
-                                )
+                                next = next.mergePlaylistsPage(pageResult = snap.data, savedAtEpochMs = snap.savedAtEpochMs)
                             }
                         }
                         accountSnaps.savedAlbums?.let { snap ->
                             if (next.albumsPage == 0) {
-                                next = next.mergeSavedAlbumsPage(
-                                    pageResult = snap.data,
-                                    savedAtEpochMs = snap.savedAtEpochMs,
-                                )
+                                next = next.mergeSavedAlbumsPage(pageResult = snap.data, savedAtEpochMs = snap.savedAtEpochMs)
                             }
                         }
                         accountSnaps.followedArtists?.let { snap ->
                             if (next.artistsPage == 0) {
-                                next = next.mergeFollowedArtistsPage(
-                                    pageResult = snap.data,
-                                    savedAtEpochMs = snap.savedAtEpochMs,
-                                )
+                                next = next.mergeFollowedArtistsPage(pageResult = snap.data, savedAtEpochMs = snap.savedAtEpochMs)
                             }
                         }
                         accountSnaps.likedSongs?.let { snap ->
                             if (next.likedSongsPage == 0) {
-                                next = next.mergeLikedSongsPage(
-                                    pageResult = snap.data,
-                                    savedAtEpochMs = snap.savedAtEpochMs,
-                                )
+                                next = next.mergeLikedSongsPage(pageResult = snap.data, savedAtEpochMs = snap.savedAtEpochMs)
                             }
                         }
                         accountSnaps.subscribedPodcasts?.let { snap ->
                             if (next.subscribedPodcastsPage == 0) {
-                                next = next.mergeSubscribedPodcastsPage(
-                                    pageResult = snap.data,
-                                    savedAtEpochMs = snap.savedAtEpochMs,
-                                )
+                                next = next.mergeSubscribedPodcastsPage(pageResult = snap.data, savedAtEpochMs = snap.savedAtEpochMs)
                             }
                         }
                     }
                     next
                 }
             } else if (storage != null && force) {
-                val resumeMap = runSuspendCatching {
-                    storage.loadEpisodeResumeMap(serverId)
-                }.getOrNull().orEmpty()
-                if (resumeMap.isNotEmpty() && sessionCoordinator.isSessionCurrent(epoch, serverId)) {
+                val resumeMap = runSuspendCatching { storage.loadEpisodeResumeMap(serverId) }.getOrNull().orEmpty()
+                if (resumeMap.isNotEmpty() && sessionCoordinator.isSessionCurrent(epoch, serverId) && isHydrationAuthCurrent()) {
                     _pluginLibraryState.update { state ->
-                        if (state.serverId == serverId) state.withEpisodeResumeMapMerged(resumeMap) else state
+                        if (isHydrationAuthCurrent(state)) state.withEpisodeResumeMapMerged(resumeMap) else state
                     }
                 }
             }
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId) || !isHydrationAuthCurrent()) return@launch
             if (sourceReady && isLoggedIn) {
                 launchPluginHomeAccountData(serverId, epoch, force = force)
             }
@@ -716,7 +697,12 @@ internal class PluginLibraryCoordinator(
         }
         val job = scope.launch {
             if (dailyToken != null) {
-                fetchPluginDailyRecommendSongs(serverId, epoch, token = dailyToken)
+                fetchPluginDailyRecommendSongs(
+                    serverId = serverId,
+                    epoch = epoch,
+                    token = dailyToken,
+                    expectedAuthRevision = expectedAuthRevision,
+                )
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
             if (needPlaylists) {
@@ -790,10 +776,16 @@ internal class PluginLibraryCoordinator(
     fun refreshPluginDailyRecommendations() {
         val server = activeServer.value?.takeIf { it.isPlugin } ?: return
         val epoch = sessionCoordinator.currentEpoch()
+        val expectedAuthRevision = _pluginLibraryState.value.takeIf { it.serverId == server.id }?.authRevision
         val token = dailySongsRequestToken.incrementAndGet()
         pluginDailySongsJob?.cancel()
         val job = scope.launch {
-            fetchPluginDailyRecommendSongs(server.id, epoch, token = token)
+            fetchPluginDailyRecommendSongs(
+                serverId = server.id,
+                epoch = epoch,
+                token = token,
+                expectedAuthRevision = expectedAuthRevision,
+            )
         }
         job.invokeOnCompletion {
             clearDailySongsLoadingIfCurrent(server.id, token)
@@ -805,15 +797,21 @@ internal class PluginLibraryCoordinator(
         serverId: ServerId,
         epoch: Long,
         token: Long = dailySongsRequestToken.incrementAndGet(),
+        expectedAuthRevision: Long? = _pluginLibraryState.value.takeIf { it.serverId == serverId }?.authRevision,
     ) {
+        fun isDailyAuthCurrent(state: PluginLibraryState = _pluginLibraryState.value): Boolean =
+            state.serverId == serverId &&
+                (expectedAuthRevision == null || state.authRevision == expectedAuthRevision) &&
+                (pluginManager?.authRevision?.value?.let { expectedAuthRevision == null || it == expectedAuthRevision } ?: true)
+
         try {
             val registry = sourceRegistry ?: return
             val caps = registry.getSource(serverId)?.capabilities ?: return
             if (!caps.supportsDailyRecommendSongs) return
-            if (dailySongsRequestToken.get() != token) return
+            if (dailySongsRequestToken.get() != token || !isDailyAuthCurrent()) return
             val hasHydrated = _pluginLibraryState.value.let { it.serverId == serverId && it.dailySongs != null }
             _pluginLibraryState.update { state ->
-                if (state.serverId == serverId && dailySongsRequestToken.get() == token) {
+                if (isDailyAuthCurrent(state) && dailySongsRequestToken.get() == token) {
                     state.copy(
                         isLoadingDailySongs = !hasHydrated || state.isLoadingDailySongs,
                         dailySongsError = null,
@@ -823,15 +821,19 @@ internal class PluginLibraryCoordinator(
                     state
                 }
             }
-            val res = runSuspendCatching {
-                registry.getDailyRecommendSongs(serverId).getOrThrow()
+            val res = runSuspendCatching { registry.getDailyRecommendSongs(serverId).getOrThrow() }
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId) ||
+                dailySongsRequestToken.get() != token ||
+                !isDailyAuthCurrent()
+            ) {
+                return
             }
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            if (dailySongsRequestToken.get() != token) return
             res.onSuccess { daily ->
                 val savedAt = clockMs()
+                var didCommit = false
                 _pluginLibraryState.update { state ->
-                    if (state.serverId == serverId && dailySongsRequestToken.get() == token) {
+                    if (isDailyAuthCurrent(state) && dailySongsRequestToken.get() == token) {
+                        didCommit = true
                         state.copy(
                             dailySongs = daily,
                             hasLoadedDailySongs = true,
@@ -841,15 +843,22 @@ internal class PluginLibraryCoordinator(
                             dailySongsRemediation = null,
                         )
                     } else {
+                        didCommit = false
                         state
                     }
                 }
-                snapshotStorage?.let { storage ->
-                    runSuspendCatching { storage.saveDailyRecommendSongsSnapshot(serverId, daily) }
+                if (didCommit &&
+                    sessionCoordinator.isSessionCurrent(epoch, serverId) &&
+                    dailySongsRequestToken.get() == token &&
+                    isDailyAuthCurrent()
+                ) {
+                    snapshotStorage?.let { storage ->
+                        runSuspendCatching { storage.saveDailyRecommendSongsSnapshot(serverId, daily) }
+                    }
                 }
             }.onFailure { err ->
                 _pluginLibraryState.update { state ->
-                    if (state.serverId == serverId && dailySongsRequestToken.get() == token) {
+                    if (isDailyAuthCurrent(state) && dailySongsRequestToken.get() == token) {
                         state.copy(
                             isLoadingDailySongs = false,
                             dailySongsError = ErrorMessages.formatDetailLoadError(err, getString),
@@ -887,53 +896,18 @@ internal class PluginLibraryCoordinator(
         }
     }
 
-    fun ensurePluginPlaylistsLoaded(force: Boolean = false) {
-        playlistsLoader.ensureLoaded(force = force)
-    }
-
-    fun loadMorePluginPlaylists() {
-        playlistsLoader.loadMore()
-    }
-
-    fun ensurePluginSavedAlbumsLoaded(force: Boolean = false) {
-        savedAlbumsLoader.ensureLoaded(force = force)
-    }
-
-    fun loadMorePluginSavedAlbums() {
-        savedAlbumsLoader.loadMore()
-    }
-
-    fun ensurePluginFollowedArtistsLoaded(force: Boolean = false) {
-        followedArtistsLoader.ensureLoaded(force = force)
-    }
-
-    fun loadMorePluginFollowedArtists() {
-        followedArtistsLoader.loadMore()
-    }
-
-    fun ensurePluginLikedSongsLoaded(force: Boolean = false) {
-        likedSongsLoader.ensureLoaded(force = force)
-    }
-
-    fun loadMorePluginLikedSongs() {
-        likedSongsLoader.loadMore()
-    }
-
-    fun ensurePluginSubscribedPodcastsLoaded(force: Boolean = false) {
-        subscribedPodcastsLoader.ensureLoaded(force = force)
-    }
-
-    fun loadMorePluginSubscribedPodcasts() {
-        subscribedPodcastsLoader.loadMore()
-    }
-
-    fun ensurePluginRecommendPodcastsLoaded(force: Boolean = false) {
-        recommendPodcastsLoader.ensureLoaded(force = force)
-    }
-
-    fun loadMorePluginRecommendPodcasts() {
-        recommendPodcastsLoader.loadMore()
-    }
+    fun ensurePluginPlaylistsLoaded(force: Boolean = false) = playlistsLoader.ensureLoaded(force = force)
+    fun loadMorePluginPlaylists() = playlistsLoader.loadMore()
+    fun ensurePluginSavedAlbumsLoaded(force: Boolean = false) = savedAlbumsLoader.ensureLoaded(force = force)
+    fun loadMorePluginSavedAlbums() = savedAlbumsLoader.loadMore()
+    fun ensurePluginFollowedArtistsLoaded(force: Boolean = false) = followedArtistsLoader.ensureLoaded(force = force)
+    fun loadMorePluginFollowedArtists() = followedArtistsLoader.loadMore()
+    fun ensurePluginLikedSongsLoaded(force: Boolean = false) = likedSongsLoader.ensureLoaded(force = force)
+    fun loadMorePluginLikedSongs() = likedSongsLoader.loadMore()
+    fun ensurePluginSubscribedPodcastsLoaded(force: Boolean = false) = subscribedPodcastsLoader.ensureLoaded(force = force)
+    fun loadMorePluginSubscribedPodcasts() = subscribedPodcastsLoader.loadMore()
+    fun ensurePluginRecommendPodcastsLoaded(force: Boolean = false) = recommendPodcastsLoader.ensureLoaded(force = force)
+    fun loadMorePluginRecommendPodcasts() = recommendPodcastsLoader.loadMore()
 
     private fun launchPluginLibrarySectionsRefresh(serverId: ServerId, epoch: Long) {
         val registry = sourceRegistry ?: return

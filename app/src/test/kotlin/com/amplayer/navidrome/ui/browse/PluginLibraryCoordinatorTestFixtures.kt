@@ -260,6 +260,8 @@ internal class AccountScopedFakeSnapshotStorage(
     private val subscribedPodcasts = ConcurrentHashMap<ScopeKey, PluginSnapshotEntry<PluginCatalogPage<Podcast>>>()
     private val resumeMaps = ConcurrentHashMap<ScopeKey, Map<String, EpisodeResumeProgress>>()
 
+    val homeFeedSaveCalls = AtomicInteger(0)
+    val dailySongsSaveCalls = AtomicInteger(0)
     val playlistSaveCalls = AtomicInteger(0)
     val savedAlbumsSaveCalls = AtomicInteger(0)
     val followedArtistsSaveCalls = AtomicInteger(0)
@@ -267,6 +269,7 @@ internal class AccountScopedFakeSnapshotStorage(
     val subscribedPodcastsSaveCalls = AtomicInteger(0)
 
     var onLoadEpisodeResumeMap: (suspend (ServerId) -> Map<String, EpisodeResumeProgress>)? = null
+    var onLoadDailySongsSnapshot: (suspend (ServerId) -> PluginSnapshotEntry<PluginDailyRecommendSongs>?)? = null
     var onLoadLikedSongsSnapshot: (suspend (ServerId) -> PluginSnapshotEntry<PluginCatalogPage<Song>>?)? = null
     var onLoadSavedAlbumsSnapshot: (suspend (ServerId) -> PluginSnapshotEntry<PluginCatalogPage<Album>>?)? = null
     var onLoadFollowedArtistsSnapshot: (suspend (ServerId) -> PluginSnapshotEntry<PluginCatalogPage<Artist>>?)? = null
@@ -284,6 +287,10 @@ internal class AccountScopedFakeSnapshotStorage(
 
     fun seedHomeFeed(serverId: ServerId, accountScope: String, feed: PluginHomeShelfFeed, savedAtMs: Long) {
         homeFeeds[key(serverId, accountScope)] = PluginSnapshotEntry(feed, savedAtMs, accountScope)
+    }
+
+    fun seedDailySongs(serverId: ServerId, accountScope: String, daily: PluginDailyRecommendSongs, savedAtMs: Long = nowMs()) {
+        dailySongs[key(serverId, accountScope)] = PluginSnapshotEntry(daily, savedAtMs, accountScope)
     }
 
     fun seedLikedSongs(serverId: ServerId, accountScope: String, page: PluginCatalogPage<Song>, savedAtMs: Long = nowMs()) {
@@ -331,16 +338,18 @@ internal class AccountScopedFakeSnapshotStorage(
         homeFeeds[key(serverId)]
 
     override suspend fun saveHomeFeedSnapshot(serverId: ServerId, feed: PluginHomeShelfFeed) {
-        onBeforeSaveHomeFeed?.invoke(serverId, feed)
         val scope = resolveAccountScope(serverId)
+        onBeforeSaveHomeFeed?.invoke(serverId, feed)
+        homeFeedSaveCalls.incrementAndGet()
         homeFeeds[key(serverId, scope)] = PluginSnapshotEntry(feed, nowMs(), scope)
     }
 
     override suspend fun loadDailyRecommendSongsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginDailyRecommendSongs>? =
-        dailySongs[key(serverId)]
+        onLoadDailySongsSnapshot?.invoke(serverId) ?: dailySongs[key(serverId)]
 
     override suspend fun saveDailyRecommendSongsSnapshot(serverId: ServerId, daily: PluginDailyRecommendSongs) {
         val scope = resolveAccountScope(serverId)
+        dailySongsSaveCalls.incrementAndGet()
         dailySongs[key(serverId, scope)] = PluginSnapshotEntry(daily, nowMs(), scope)
     }
 

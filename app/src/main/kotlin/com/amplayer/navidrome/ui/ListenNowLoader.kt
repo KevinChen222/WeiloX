@@ -38,13 +38,8 @@ internal class ListenNowLoader(
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     /**
-     * Loads a plugin audio source's Home feed into existing [ListenNowSectionsState.heroItems] and
-     * [ListenNowSectionsState.customSections] without touching Room catalog tables.
-     *
-     * Supports frame-1 SWR hydration from per-`(pluginId, accountId)` disk snapshots:
-     * - When `force == false`, immediately hydrates from [PluginSnapshotStorageController.loadHomeFeedSnapshot].
-     * - If the snapshot is fresh under [CacheRuntimePolicy] (`HOME_DYNAMIC_FEED`), skips network refresh.
-     * - If stale, keeps hydrated content visible with zero spinner and silently SWR-refreshes in background.
+     * Loads a plugin source's Home feed into [ListenNowSectionsState] with per-account SWR disk
+     * hydration (`HOME_DYNAMIC_FEED` TTL) without touching Room catalog tables.
      */
     suspend fun loadPluginSections(
         serverId: ServerId,
@@ -54,70 +49,69 @@ internal class ListenNowLoader(
         updateSections: ((ListenNowSectionsState) -> ListenNowSectionsState) -> Unit,
         onRefreshingChanged: (Boolean) -> Unit,
         onError: (Throwable?) -> Unit = {},
+        isAuthCurrent: () -> Boolean = { true },
     ) {
-        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        fun isCurrent(): Boolean = sessionCoordinator.isSessionCurrent(epoch, serverId) && isAuthCurrent()
+        if (!isCurrent()) return
         var hasCachedHome = hasVisibleSections()
         if (!force && snapshotStorage != null) {
-            val snapshot = runSuspendCatching {
-                snapshotStorage.loadHomeFeedSnapshot(serverId)
-            }.getOrNull()
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            val snapshot = runSuspendCatching { snapshotStorage.loadHomeFeedSnapshot(serverId) }.getOrNull()
+            if (!isCurrent()) return
             if (snapshot != null) {
                 val hydrated = snapshot.data.toListenNowSectionsState(fallbackServerId = serverId)
                 if (hydrated.heroItems.isNotEmpty() || hydrated.customSections.isNotEmpty()) {
                     hasCachedHome = true
                     updateSections { current ->
+                        if (!isCurrent()) return@updateSections current
                         val merged = hydrated.copy(recentItems = current.recentItems)
                         if (merged == current) current else merged
                     }
                     val ttlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.HOME_DYNAMIC_FEED)
-                    if (snapshot.isFreshAt(clockMs(), ttlMs)) {
-                        return
-                    }
+                    if (snapshot.isFreshAt(clockMs(), ttlMs)) return
                 }
             }
         }
         val registry = sourceRegistry ?: return
         val showRefreshingIndicator = force || !hasCachedHome
-        if (showRefreshingIndicator) {
-            onRefreshingChanged(true)
-        }
+        if (showRefreshingIndicator) onRefreshingChanged(true)
         try {
-            val feedResult = runSuspendCatching {
-                registry.loadHomeFeed(serverId).getOrThrow()
-            }
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            val feedResult = runSuspendCatching { registry.loadHomeFeed(serverId).getOrThrow() }
+            if (!isCurrent()) return
             feedResult.onSuccess { feed ->
-                onError(null)
                 val next = feed.toListenNowSectionsState(fallbackServerId = serverId)
                 val hasNetworkContent = next.heroItems.isNotEmpty() || next.customSections.isNotEmpty()
                 var preservedExistingOnEmptyForce = false
+                var skippedForStaleSession = false
                 updateSections { current ->
+                    if (!isCurrent()) {
+                        skippedForStaleSession = true
+                        preservedExistingOnEmptyForce = false
+                        return@updateSections current
+                    }
+                    skippedForStaleSession = false
                     val hasCurrentVisible = current.heroItems.isNotEmpty() || current.customSections.isNotEmpty()
                     if (!hasNetworkContent && (hasCachedHome || hasCurrentVisible)) {
                         preservedExistingOnEmptyForce = true
                         current
                     } else {
+                        preservedExistingOnEmptyForce = false
                         val merged = next.copy(recentItems = current.recentItems)
                         if (merged == current) current else merged
                     }
                 }
-                if (!preservedExistingOnEmptyForce && snapshotStorage != null && hasNetworkContent) {
-                    runSuspendCatching {
-                        snapshotStorage.saveHomeFeedSnapshot(serverId, feed)
-                    }
+                if (!skippedForStaleSession && isCurrent()) onError(null)
+                if (!preservedExistingOnEmptyForce && !skippedForStaleSession &&
+                    snapshotStorage != null && hasNetworkContent && isCurrent()
+                ) {
+                    runSuspendCatching { snapshotStorage.saveHomeFeedSnapshot(serverId, feed) }
                 }
             }.onFailure { err ->
-                if (!hasCachedHome && !hasVisibleSections()) {
-                    onError(err)
-                }
+                if (!hasCachedHome && !hasVisibleSections() && isCurrent()) onError(err)
             }
         } catch (ce: CancellationException) {
             throw ce
         } finally {
-            if (showRefreshingIndicator && sessionCoordinator.isSessionCurrent(epoch, serverId)) {
-                onRefreshingChanged(false)
-            }
+            if (showRefreshingIndicator && isCurrent()) onRefreshingChanged(false)
         }
     }
 
