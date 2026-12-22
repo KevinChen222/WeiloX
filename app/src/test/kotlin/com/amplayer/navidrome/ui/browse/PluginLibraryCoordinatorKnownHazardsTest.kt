@@ -3,12 +3,10 @@ package com.amplayer.navidrome.ui.browse
 import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
-import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.fullCapabilities
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.homeFeed
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.installedPlugin
-import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.playlist
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.serverA
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.serverAId
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.song
@@ -33,81 +31,6 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PluginLibraryCoordinatorKnownHazardsTest {
-
-    @Ignore("Missing post-update token/session/authRevision guard before saveUserPlaylistsSnapshot allows cross-account snapshot write")
-    @Test
-    fun `account switch between state update and snapshot write must not leak account 1 playlists into account 2 scope`() =
-        runTest(StandardTestDispatcher()) {
-            val acc1PlaylistsStarted = CompletableDeferred<Unit>()
-            val acc1PlaylistsGate = CompletableDeferred<Result<PluginUserPlaylistsPage>>()
-            val pmHolder = FakePluginManagerHolder(
-                initialPlugins = listOf(installedPlugin(serverAId, loggedIn = true, accountId = "acc-1")),
-                initialAuthRevision = 1L,
-            )
-            val storage = AccountScopedFakeSnapshotStorage(
-                resolveAccountScope = { sid -> pmHolder.accountScopeFor(sid) },
-            )
-            val source = object : FakePluginMusicSource(serverAId, fullCapabilities) {
-                override suspend fun getUserPlaylists(page: Int): Result<PluginUserPlaylistsPage> {
-                    acc1PlaylistsStarted.complete(Unit)
-                    return acc1PlaylistsGate.await()
-                }
-            }
-            var triggerAccountSwitchOnClock = false
-            lateinit var h: PluginCoordinatorTestHarness
-            h = createPluginCoordinatorHarness(
-                sources = listOf(source),
-                initialServer = serverA,
-                pluginManagerHolder = pmHolder,
-                snapshotStorage = storage,
-                clockMs = {
-                    if (triggerAccountSwitchOnClock) {
-                        triggerAccountSwitchOnClock = false
-                        pmHolder.updateAccount(serverAId, loggedIn = true, accountId = "acc-2", bumpRevision = true)
-                        h.coordinator.cancelPluginLibraryJobs()
-                        h.coordinator.updateState {
-                            PluginLibraryState(
-                                serverId = serverAId,
-                                authRevision = 2L,
-                                isLoggedIn = true,
-                                supportsUserAuth = true,
-                                capabilities = fullCapabilities,
-                            )
-                        }
-                    }
-                    20_000L
-                },
-                startObservers = false,
-            )
-            try {
-                h.coordinator.ensurePluginPlaylistsLoaded(force = true)
-                runCurrent()
-                acc1PlaylistsStarted.await()
-
-                triggerAccountSwitchOnClock = true
-                acc1PlaylistsGate.complete(
-                    Result.success(
-                        PluginUserPlaylistsPage(
-                            created = persistentListOf(playlist("acc1-private-pl", serverAId)),
-                            page = 1,
-                            isEnd = true,
-                        ),
-                    ),
-                )
-                advanceUntilIdle()
-
-                assertTrue(
-                    "Account 2 in-memory state must not contain Account 1 playlists",
-                    h.coordinator.pluginLibraryState.value.createdPlaylists.isEmpty(),
-                )
-                assertNull(
-                    "Stale Account 1 playlist must not be written into Account 2 snapshot scope",
-                    storage.playlistsFor(serverAId, "acc-2"),
-                )
-            } finally {
-                h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
-            }
-        }
 
     @Ignore("Missing session/authRevision re-check and account scope binding before saveHomeFeedSnapshot allows cross-account snapshot write")
     @Test

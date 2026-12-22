@@ -106,7 +106,6 @@ internal class PluginLibraryCoordinator(
 
     private var pluginSnapshotHydrationJob: Job? = null
     private var pluginHomeAccountJob: Job? = null
-    private var pluginPlaylistsJob: Job? = null
     private var pluginLikedSongsJob: Job? = null
     private var pluginSubscribedPodcastsJob: Job? = null
     private var pluginRecommendPodcastsJob: Job? = null
@@ -116,11 +115,23 @@ internal class PluginLibraryCoordinator(
 
     private val dailySongsRequestToken = AtomicLong(0L)
     private val recentSongsRequestToken = AtomicLong(0L)
-    private val playlistsRequestToken = AtomicLong(0L)
     private val likedSongsRequestToken = AtomicLong(0L)
     private val subscribedPodcastsRequestToken = AtomicLong(0L)
     private val recommendPodcastsRequestToken = AtomicLong(0L)
     private val customSectionRequestTokens = ConcurrentHashMap<String, AtomicLong>()
+
+    private val playlistsLoader = PluginPlaylistsLoader(
+        scope = scope,
+        activeServer = activeServer,
+        sessionCoordinator = sessionCoordinator,
+        sourceRegistry = sourceRegistry,
+        snapshotStorage = snapshotStorage,
+        readState = { _pluginLibraryState.value },
+        updateState = _pluginLibraryState::update,
+        getString = getString,
+        clockMs = clockMs,
+        currentAuthRevision = { pluginManager?.authRevision?.value },
+    )
 
     private val savedAlbumsLoader = PluginSavedAlbumsLoader(
         scope = scope,
@@ -170,17 +181,6 @@ internal class PluginLibraryCoordinator(
         _pluginLibraryState.update { state ->
             if (state.serverId == serverId && state.isLoadingRecent) {
                 state.copy(isLoadingRecent = false)
-            } else {
-                state
-            }
-        }
-    }
-
-    private fun clearPlaylistsLoadingIfCurrent(serverId: ServerId, token: Long) {
-        if (playlistsRequestToken.get() != token) return
-        _pluginLibraryState.update { state ->
-            if (state.serverId == serverId && state.isLoadingPlaylists) {
-                state.copy(isLoadingPlaylists = false)
             } else {
                 state
             }
@@ -918,88 +918,11 @@ internal class PluginLibraryCoordinator(
     }
 
     fun ensurePluginPlaylistsLoaded(force: Boolean = false) {
-        val server = activeServer.value?.takeIf { it.isPlugin } ?: return
-        val registry = sourceRegistry ?: return
-        val state = _pluginLibraryState.value
-        if (state.serverId != server.id || !state.isLoggedIn || !state.capabilities.supportsUserPlaylists) return
-        val favTtlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)
-        if (!force && (state.isPlaylistsFresh(clockMs(), favTtlMs) || state.isLoadingPlaylists)) return
-        loadPluginPlaylistsPage(server.id, page = 1, registry = registry, force = force)
+        playlistsLoader.ensureLoaded(force = force)
     }
 
     fun loadMorePluginPlaylists() {
-        val server = activeServer.value?.takeIf { it.isPlugin } ?: return
-        val registry = sourceRegistry ?: return
-        val state = _pluginLibraryState.value
-        if (state.serverId != server.id || !state.isLoggedIn || !state.capabilities.supportsUserPlaylists) return
-        if (state.isLoadingPlaylists || state.playlistsEnd || state.playlistsPage <= 0) return
-        loadPluginPlaylistsPage(server.id, page = state.playlistsPage + 1, registry = registry, force = false)
-    }
-
-    private fun loadPluginPlaylistsPage(
-        serverId: ServerId,
-        page: Int,
-        registry: SourceRegistry,
-        force: Boolean,
-    ) {
-        val epoch = sessionCoordinator.currentEpoch()
-        if (!force && pluginPlaylistsJob?.isActive == true) return
-        val token = playlistsRequestToken.incrementAndGet()
-        if (force) pluginPlaylistsJob?.cancel()
-        val hasHydrated = page == 1 && _pluginLibraryState.value.let { it.serverId == serverId && it.hasAnyAccountPlaylists }
-        _pluginLibraryState.update { cur ->
-            if (cur.serverId == serverId && playlistsRequestToken.get() == token) {
-                cur.copy(
-                    isLoadingPlaylists = !hasHydrated || cur.isLoadingPlaylists,
-                    playlistsError = null,
-                    playlistsRemediation = null,
-                )
-            } else {
-                cur
-            }
-        }
-        val job = scope.launch {
-            try {
-                val res = runSuspendCatching {
-                    registry.getUserPlaylists(serverId, page = page).getOrThrow()
-                }
-                if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-                if (playlistsRequestToken.get() != token) return@launch
-                res.onSuccess { pageResult ->
-                    val savedAt = if (page == 1) clockMs() else null
-                    _pluginLibraryState.update { cur ->
-                        if (cur.serverId == serverId && playlistsRequestToken.get() == token) {
-                            cur.mergePlaylistsPage(pageResult, savedAtEpochMs = savedAt)
-                        } else {
-                            cur
-                        }
-                    }
-                    if (page == 1) {
-                        snapshotStorage?.let { storage ->
-                            runSuspendCatching { storage.saveUserPlaylistsSnapshot(serverId, pageResult) }
-                        }
-                    }
-                }.onFailure { err ->
-                    _pluginLibraryState.update { cur ->
-                        if (cur.serverId == serverId && playlistsRequestToken.get() == token) {
-                            cur.copy(
-                                isLoadingPlaylists = false,
-                                playlistsError = ErrorMessages.formatDetailLoadError(err, getString),
-                                playlistsRemediation = resolvePluginErrorRemediation(err),
-                            )
-                        } else {
-                            cur
-                        }
-                    }
-                }
-            } finally {
-                clearPlaylistsLoadingIfCurrent(serverId, token)
-            }
-        }
-        job.invokeOnCompletion {
-            clearPlaylistsLoadingIfCurrent(serverId, token)
-        }
-        pluginPlaylistsJob = job
+        playlistsLoader.loadMore()
     }
 
     fun ensurePluginSavedAlbumsLoaded(force: Boolean = false) {
@@ -1590,7 +1513,7 @@ internal class PluginLibraryCoordinator(
     fun cancelPluginLibraryJobs() {
         dailySongsRequestToken.incrementAndGet()
         recentSongsRequestToken.incrementAndGet()
-        playlistsRequestToken.incrementAndGet()
+        playlistsLoader.cancel()
         savedAlbumsLoader.cancel()
         followedArtistsLoader.cancel()
         likedSongsRequestToken.incrementAndGet()
@@ -1602,8 +1525,6 @@ internal class PluginLibraryCoordinator(
         pluginSnapshotHydrationJob = null
         pluginHomeAccountJob?.cancel()
         pluginHomeAccountJob = null
-        pluginPlaylistsJob?.cancel()
-        pluginPlaylistsJob = null
         pluginLikedSongsJob?.cancel()
         pluginLikedSongsJob = null
         pluginSubscribedPodcastsJob?.cancel()
