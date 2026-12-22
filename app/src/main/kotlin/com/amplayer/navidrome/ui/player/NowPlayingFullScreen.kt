@@ -756,60 +756,55 @@ fun NowPlayingFullScreen(
                                 )
                             }
 
+                            val stageMediaState = NowPlayingStageMediaState(
+                                currentSong = currentSong,
+                                playbackState = playbackState,
+                                playbackSettings = playbackSettings,
+                                lyricsState = lyricsState,
+                                mediaInfo = mediaInfo,
+                                ambient = ambient,
+                            )
+
                             if (isWideLayout) {
                                 NowPlayingLandscapeLayout(
-                                    currentSong = currentSong,
-                                    playbackState = playbackState,
-                                    lyricsState = lyricsState,
-                                    mediaInfo = mediaInfo,
-                                    ambient = ambient,
+                                    mediaState = stageMediaState,
+                                    chromeState = NowPlayingLandscapeChromeState(
+                                        isExpanded = isExpanded,
+                                        isMorphSettled = isMorphSettled,
+                                        isMenuBackdropActive = isMenuBackdropActive,
+                                        volumeLevel = volumeController.volumeFraction,
+                                        wideRightPanel = wideRightPanel,
+                                        wideTargetPanel = wideTargetPanel,
+                                        preferredHighRefreshRateHz = highRefreshBurstController.targetHighRefreshRateHz,
+                                    ),
                                     positionProvider = positionProvider,
                                     positionSource = positionSource,
                                     expandProgress = expandProgress,
-                                    isExpanded = isExpanded,
-                                    isMorphSettled = isMorphSettled,
-                                    isMenuBackdropActive = isMenuBackdropActive,
-                                    volumeLevel = volumeController.volumeFraction,
-                                    wideRightPanel = wideRightPanel,
-                                    wideTargetPanel = wideTargetPanel,
                                     widePanelProgressProvider = { widePanelProgress.value },
-                                    onSelectWideRightPanel = { wideRightPanel = it },
+                                    rootCoordinatesProvider = { fullScreenRootCoords },
                                     transportActions = transportActions,
                                     lyricsActions = lyricsActions,
-                                    onVolumeChange = volumeController::setVolumeFraction,
-                                    onQualityBadgeClick = { showQualityDialog = true },
-                                    onQualityBadgeBoundsChanged = { qualityBadgeAnchorRect = it },
-                                    onOpenMoreMenu = menuHandlers.openCurrentSongMenu,
-                                    onLongPressFavorite = openFavoriteLongPressRating,
-                                    onOpenGoToMenu = menuHandlers.openGoToMenu,
-                                    onOpenGoToSheet = menuHandlers.openGoToSheet,
-                                    onHeroArtworkBoundsChanged = morphCallbacks.onHeroArtworkBoundsChanged,
-                                    rootCoordinatesProvider = { fullScreenRootCoords },
-                                    onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
-                                    onArtworkClick = {
-                                        if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) {
-                                            showArtworkViewer = true
-                                        }
-                                    },
-                                    onOpenShareSheet = { lineIndex ->
-                                        shareSheetInitialLine = lineIndex
-                                        showShareSheet = true
-                                    },
-                                    preferredHighRefreshRateHz = highRefreshBurstController.targetHighRefreshRateHz,
-                                    onLyricsHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
+                                    landscapeActions = NowPlayingLandscapeActions(
+                                        onSelectWideRightPanel = { wideRightPanel = it },
+                                        onVolumeChange = volumeController::setVolumeFraction,
+                                        onQualityBadgeClick = { showQualityDialog = true },
+                                        onQualityBadgeBoundsChanged = { qualityBadgeAnchorRect = it },
+                                        onOpenMoreMenu = menuHandlers.openCurrentSongMenu,
+                                        onLongPressFavorite = openFavoriteLongPressRating,
+                                        onOpenGoToMenu = menuHandlers.openGoToMenu,
+                                        onOpenGoToSheet = menuHandlers.openGoToSheet,
+                                        onHeroArtworkBoundsChanged = morphCallbacks.onHeroArtworkBoundsChanged,
+                                        onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
+                                        onArtworkClick = { if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) showArtworkViewer = true },
+                                        onOpenShareSheet = { shareSheetInitialLine = it; showShareSheet = true },
+                                        onLyricsHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
+                                    ),
                                     renderQueuePanel = renderQueuePanel,
                                     modifier = Modifier.weight(1f),
                                 )
                             } else {
                                 NowPlayingPortraitStage(
-                                    mediaState = NowPlayingStageMediaState(
-                                        currentSong = currentSong,
-                                        playbackState = playbackState,
-                                        playbackSettings = playbackSettings,
-                                        lyricsState = lyricsState,
-                                        mediaInfo = mediaInfo,
-                                        ambient = ambient,
-                                    ),
+                                    mediaState = stageMediaState,
                                     chromeState = NowPlayingPortraitChromeState(
                                         isExpanded = isExpanded,
                                         isMorphSettled = isMorphSettled,

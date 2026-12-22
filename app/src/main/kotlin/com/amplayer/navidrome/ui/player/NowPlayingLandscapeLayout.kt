@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.res.stringResource
@@ -20,13 +19,9 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
-import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.lyrics.ui.NowPlayingLyricsSlot
 import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
-import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.playback.PlaybackUiState
-import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 
 /**
@@ -35,39 +30,17 @@ import com.amplayer.navidrome.ui.PlayerSheetMotionMath
  */
 @Composable
 internal fun NowPlayingLandscapeLayout(
-    currentSong: Song?,
-    playbackState: PlaybackUiState,
-    lyricsState: LyricsUiState,
-    mediaInfo: PlayerMediaInfo,
-    ambient: AmbientArtworkState,
+    mediaState: NowPlayingStageMediaState,
+    chromeState: NowPlayingLandscapeChromeState,
     positionProvider: PositionProvider,
     positionSource: PlaybackPositionSource?,
     expandProgress: () -> Float,
-    isExpanded: Boolean,
-    isMorphSettled: Boolean,
-    isMenuBackdropActive: Boolean,
-    volumeLevel: Float,
-    wideRightPanel: NowPlayingSubView,
-    wideTargetPanel: NowPlayingDetailSwitchMath.Panel,
     widePanelProgressProvider: () -> Float,
-    onSelectWideRightPanel: (NowPlayingSubView) -> Unit,
+    rootCoordinatesProvider: () -> LayoutCoordinates?,
     transportActions: NowPlayingTransportActions,
     lyricsActions: NowPlayingLyricsActions,
-    onVolumeChange: (Float) -> Unit,
-    onQualityBadgeClick: () -> Unit,
-    onQualityBadgeBoundsChanged: (Rect) -> Unit,
-    onOpenMoreMenu: (Rect, String) -> Unit,
-    onLongPressFavorite: ((Rect?) -> Unit)? = null,
-    onOpenGoToMenu: (Rect?, Boolean, String) -> Unit,
-    onOpenGoToSheet: (Boolean) -> Unit,
-    onHeroArtworkBoundsChanged: ((Rect) -> Unit)?,
-    rootCoordinatesProvider: () -> LayoutCoordinates?,
-    onGoToAnchorBoundsChanged: (Rect) -> Unit,
-    onArtworkClick: () -> Unit,
-    onOpenShareSheet: (Int?) -> Unit,
+    landscapeActions: NowPlayingLandscapeActions,
     renderQueuePanel: @Composable (Modifier) -> Unit,
-    preferredHighRefreshRateHz: Float = 120f,
-    onLyricsHighRefreshMotionChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberAmHaptics()
@@ -81,27 +54,27 @@ internal fun NowPlayingLandscapeLayout(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         NowPlayingControlsView(
-            currentSong = currentSong,
-            playbackState = playbackState,
-            mediaInfo = mediaInfo,
+            currentSong = mediaState.currentSong,
+            playbackState = mediaState.playbackState,
+            mediaInfo = mediaState.mediaInfo,
             expandProgress = expandProgress,
             positionSource = positionSource,
-            volumeLevel = volumeLevel,
+            volumeLevel = chromeState.volumeLevel,
             config = NowPlayingControlsConfig(
-                shadowColor = ambient.palette.artworkShadowColor,
-                ambientColor = ambient.palette.fluidAnchors.firstOrNull()
-                    ?: ambient.palette.artworkShadowColor,
+                shadowColor = mediaState.ambient.palette.artworkShadowColor,
+                ambientColor = mediaState.ambient.palette.fluidAnchors.firstOrNull()
+                    ?: mediaState.ambient.palette.artworkShadowColor,
                 compactSpacing = true,
                 showEmbeddedPlaybackConsole = true,
                 moreMenuAnchorId = "now_playing_more_wide",
-                marqueeEnabled = isMorphSettled && !isMenuBackdropActive,
-                loadOriginalArtwork = isMorphSettled,
+                marqueeEnabled = chromeState.isMorphSettled && !chromeState.isMenuBackdropActive,
+                loadOriginalArtwork = chromeState.isMorphSettled,
             ),
             consoleActions = NowPlayingConsoleActions(
                 onSeekTo = transportActions.onSeekTo,
-                onVolumeChange = onVolumeChange,
-                onQualityBadgeClick = onQualityBadgeClick,
-                onQualityBadgeBoundsChanged = onQualityBadgeBoundsChanged,
+                onVolumeChange = landscapeActions.onVolumeChange,
+                onQualityBadgeClick = landscapeActions.onQualityBadgeClick,
+                onQualityBadgeBoundsChanged = landscapeActions.onQualityBadgeBoundsChanged,
                 onTogglePlayPause = transportActions.onTogglePlayPause,
                 onSkipPrevious = transportActions.onSkipPrevious,
                 onSkipNext = transportActions.onSkipNext,
@@ -109,13 +82,13 @@ internal fun NowPlayingLandscapeLayout(
             ),
             chromeActions = NowPlayingControlsChromeActions(
                 onToggleFavoriteCurrent = transportActions.onToggleFavoriteCurrent,
-                onLongPressFavorite = onLongPressFavorite,
-                onOpenMoreMenu = onOpenMoreMenu,
-                onOpenGoToMenu = { bounds, anchorId -> onOpenGoToMenu(bounds, false, anchorId) },
-                onArtistClick = { onOpenGoToSheet(false) },
-                onHeroArtworkBoundsChanged = onHeroArtworkBoundsChanged,
-                onGoToAnchorBoundsChanged = onGoToAnchorBoundsChanged,
-                onArtworkClick = onArtworkClick,
+                onLongPressFavorite = landscapeActions.onLongPressFavorite,
+                onOpenMoreMenu = landscapeActions.onOpenMoreMenu,
+                onOpenGoToMenu = { bounds, anchorId -> landscapeActions.onOpenGoToMenu(bounds, false, anchorId) },
+                onArtistClick = { landscapeActions.onOpenGoToSheet(false) },
+                onHeroArtworkBoundsChanged = landscapeActions.onHeroArtworkBoundsChanged,
+                onGoToAnchorBoundsChanged = landscapeActions.onGoToAnchorBoundsChanged,
+                onArtworkClick = landscapeActions.onArtworkClick,
             ),
             rootCoordinatesProvider = rootCoordinatesProvider,
             modifier = Modifier
@@ -134,7 +107,7 @@ internal fun NowPlayingLandscapeLayout(
                 },
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val showNotesActive = shouldShowPodcastShowNotes(currentSong, lyricsState)
+            val showNotesActive = shouldShowPodcastShowNotes(mediaState.currentSong, mediaState.lyricsState)
             val queueTabLabel = stringResource(R.string.player_wide_tab_queue)
             val liveLyricsTabLabel = stringResource(R.string.player_wide_tab_lyrics)
             val showNotesTabLabel = stringResource(R.string.podcast_show_notes_title)
@@ -148,10 +121,10 @@ internal fun NowPlayingLandscapeLayout(
             }
             WeiloMochiSegmentedControl(
                 items = widePanelTabLabels,
-                selectedIndex = if (wideRightPanel == NowPlayingSubView.LYRICS) 1 else 0,
+                selectedIndex = if (chromeState.wideRightPanel == NowPlayingSubView.LYRICS) 1 else 0,
                 onSelect = { idx ->
                     haptics.tick()
-                    onSelectWideRightPanel(
+                    landscapeActions.onSelectWideRightPanel(
                         if (idx == 1) {
                             NowPlayingSubView.LYRICS
                         } else {
@@ -168,7 +141,7 @@ internal fun NowPlayingLandscapeLayout(
             )
 
             NowPlayingDetailPanelStack(
-                targetPanel = wideTargetPanel,
+                targetPanel = chromeState.wideTargetPanel,
                 detailProgressProvider = widePanelProgressProvider,
                 modifier = Modifier
                     .weight(1f)
@@ -177,7 +150,8 @@ internal fun NowPlayingLandscapeLayout(
                     renderQueuePanel(Modifier.fillMaxSize())
                 },
                 lyricsContent = {
-                    if (currentSong != null && shouldShowPodcastShowNotes(currentSong, lyricsState)) {
+                    val currentSong = mediaState.currentSong
+                    if (currentSong != null && shouldShowPodcastShowNotes(currentSong, mediaState.lyricsState)) {
                         NowPlayingPodcastShowNotesView(
                             song = currentSong,
                             topPadding = 14.dp,
@@ -188,22 +162,22 @@ internal fun NowPlayingLandscapeLayout(
                         )
                     } else {
                         NowPlayingLyricsSlot(
-                            lyricsState = lyricsState,
-                            isPlaying = playbackState.isPlaying,
+                            lyricsState = mediaState.lyricsState,
+                            isPlaying = mediaState.playbackState.isPlaying,
                             positionProvider = positionProvider,
                             isExpandedLayout = true,
                             showInternalBottomControls = false,
-                            isActive = isExpanded &&
-                                wideTargetPanel == NowPlayingDetailSwitchMath.Panel.LYRICS,
+                            isActive = chromeState.isExpanded &&
+                                chromeState.wideTargetPanel == NowPlayingDetailSwitchMath.Panel.LYRICS,
                             onSeekTo = transportActions.onSeekTo,
                             onToggleTranslation = lyricsActions.onToggleTranslation,
                             onToggleRomanization = lyricsActions.onToggleRomanization,
                             onAdjustOffsetMs = lyricsActions.onAdjustOffsetMs,
                             onResetOffsetMs = lyricsActions.onResetOffsetMs,
                             onRetryFetch = lyricsActions.onRetryFetch,
-                            onOpenShareSheet = onOpenShareSheet,
-                            preferredHighRefreshRateHz = preferredHighRefreshRateHz,
-                            onHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
+                            onOpenShareSheet = landscapeActions.onOpenShareSheet,
+                            preferredHighRefreshRateHz = chromeState.preferredHighRefreshRateHz,
+                            onHighRefreshMotionChanged = landscapeActions.onLyricsHighRefreshMotionChanged,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
