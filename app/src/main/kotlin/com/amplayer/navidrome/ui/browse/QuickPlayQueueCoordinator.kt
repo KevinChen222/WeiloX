@@ -20,7 +20,6 @@ import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.model.podcastEpisodeMeta
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.source.PluginPodcastDetail
-import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
@@ -30,9 +29,7 @@ import com.amplayer.navidrome.ui.AlbumQuickPlayMode
 import com.amplayer.navidrome.ui.AlbumQuickPlayResolution
 import com.amplayer.navidrome.ui.AppToastBridge
 import com.amplayer.navidrome.ui.DetailRouteKey
-import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.LibraryPlayIntentCoordinator
-import com.amplayer.navidrome.ui.ListenNowLoader
 import com.amplayer.navidrome.ui.ListenNowSectionsState
 import com.amplayer.navidrome.ui.PlaylistQuickPlayMode
 import com.amplayer.navidrome.ui.PluginMutationNotice
@@ -56,7 +53,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.receiveAsFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -104,26 +100,29 @@ internal class QuickPlayQueueCoordinator(
         snapshotStorage = snapshotStorage,
         clockMs = clockMs,
     )
-    private val recentPlayedItemsByServer = HashMap<ServerId, ImmutableList<HomeShelfItem>>()
+    private val recentlyPlayedRecorder = RecentlyPlayedHistoryRecorder(
+        scope = scope,
+        activeServer = activeServer,
+        sessionCoordinator = sessionCoordinator,
+        listenNowSections = listenNowSections,
+        pluginCoordinator = pluginCoordinator,
+        snapshotStorage = snapshotStorage,
+    )
 
     private val _albumPlaybackNotices = Channel<AlbumPlaybackNotice>(Channel.BUFFERED)
     val albumPlaybackNotices: Flow<AlbumPlaybackNotice> = _albumPlaybackNotices.receiveAsFlow()
 
     fun cancelAll() {
         playIntentCoordinator.cancelAll()
+        recentlyPlayedRecorder.cancelAll()
     }
 
     suspend fun awaitPendingPlayFetches() {
         playIntentCoordinator.awaitPendingFetches()
     }
 
-    fun restoreRecentPlayedItemsForServer(serverId: ServerId) {
-        val recorded = recentPlayedItemsByServer[serverId] ?: return
-        if (recorded.isEmpty()) return
-        listenNowSections.update { current ->
-            if (current.recentItems == recorded) current else current.copy(recentItems = recorded)
-        }
-    }
+    fun restoreRecentPlayedItemsForServer(serverId: ServerId) =
+        recentlyPlayedRecorder.restoreForServer(serverId)
 
     fun playAlbum(album: Album, songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (songs.isEmpty()) return
@@ -677,7 +676,7 @@ internal class QuickPlayQueueCoordinator(
         startIndex: Int,
         shuffle: Boolean,
     ) {
-        recordRecentlyPlayedAlbum(album)
+        recentlyPlayedRecorder.recordAlbum(album)
         playbackController.playAlbum(
             album = album,
             songs = songs,
@@ -692,7 +691,7 @@ internal class QuickPlayQueueCoordinator(
         startIndex: Int,
         shuffle: Boolean,
     ) {
-        recordRecentlyPlayedPlaylist(playlist)
+        recentlyPlayedRecorder.recordPlaylist(playlist)
         playbackController.playSongs(
             songs = songs,
             startIndex = startIndex,
@@ -703,62 +702,6 @@ internal class QuickPlayQueueCoordinator(
             ),
             shuffle = shuffle,
         )
-    }
-
-    private fun recordRecentlyPlayedAlbum(album: Album) {
-        val shelfItem = HomeShelfItem.Album(album = album)
-        if (album.serverId.isPluginId) {
-            pluginCoordinator.updateState { state ->
-                if (state.serverId == album.serverId) state.withRecentlyPlayedItem(shelfItem) else state
-            }
-            val storage = snapshotStorage ?: return
-            scope.launch {
-                runSuspendCatching {
-                    storage.recordRecentlyPlayedItem(album.serverId, PluginShelfItem.AlbumItem(album = album))
-                }
-            }
-        } else {
-            recordNonPluginRecentlyPlayedItem(album.serverId, shelfItem)
-        }
-    }
-
-    private fun recordRecentlyPlayedPlaylist(playlist: Playlist) {
-        val shelfItem = HomeShelfItem.Playlist(playlist = playlist, eyebrow = "")
-        if (playlist.serverId.isPluginId) {
-            pluginCoordinator.updateState { state ->
-                if (state.serverId == playlist.serverId) state.withRecentlyPlayedItem(shelfItem) else state
-            }
-            val storage = snapshotStorage ?: return
-            scope.launch {
-                runSuspendCatching {
-                    storage.recordRecentlyPlayedItem(
-                        playlist.serverId,
-                        PluginShelfItem.PlaylistItem(playlist = playlist),
-                    )
-                }
-            }
-        } else {
-            recordNonPluginRecentlyPlayedItem(playlist.serverId, shelfItem)
-        }
-    }
-
-    private fun recordRecentlyPlayedPodcast(podcast: Podcast) {
-        val serverId = podcast.serverId ?: activeServer.value?.id ?: return
-        val normalized = if (podcast.serverId == null) podcast.copy(serverId = serverId) else podcast
-        val shelfItem = HomeShelfItem.Podcast(podcast = normalized, serverId = serverId, eyebrow = "")
-        if (serverId.isPluginId) {
-            pluginCoordinator.updateState { state ->
-                if (state.serverId == serverId) state.withRecentlyPlayedItem(shelfItem) else state
-            }
-            val storage = snapshotStorage ?: return
-            scope.launch {
-                runSuspendCatching {
-                    storage.recordRecentlyPlayedPodcast(serverId, normalized)
-                }
-            }
-        } else {
-            recordNonPluginRecentlyPlayedItem(serverId, shelfItem)
-        }
     }
 
     fun playPodcastEpisodes(
@@ -776,7 +719,7 @@ internal class QuickPlayQueueCoordinator(
         val resolvedServer = podcast.serverId ?: targetEpisode.serverId
         val normalizedPodcast = if (podcast.serverId == null) podcast.copy(serverId = resolvedServer) else podcast
         playIntentCoordinator.commitDirectReplace {
-            recordRecentlyPlayedPodcast(normalizedPodcast)
+            recentlyPlayedRecorder.recordPodcast(normalizedPodcast)
             playbackController.playPodcastEpisodes(
                 podcast = normalizedPodcast,
                 episodes = episodes,
@@ -806,7 +749,7 @@ internal class QuickPlayQueueCoordinator(
         }
         playIntentCoordinator.commitDirectReplace {
             if (derivedPodcast != null) {
-                recordRecentlyPlayedPodcast(derivedPodcast)
+                recentlyPlayedRecorder.recordPodcast(derivedPodcast)
                 playbackController.playPodcastEpisodes(
                     podcast = derivedPodcast,
                     episodes = listOf(episode),
@@ -870,7 +813,7 @@ internal class QuickPlayQueueCoordinator(
                             PluginTrackListPaginationState.fromInitialPodcastDetail(detail)
                         }
                     }
-                    recordRecentlyPlayedPodcast(detail.podcast)
+                    recentlyPlayedRecorder.recordPodcast(detail.podcast)
                     val first = detail.episodes.first()
                     val resumeMs = resolveEpisodeResumePositionMs(
                         first,
@@ -889,22 +832,6 @@ internal class QuickPlayQueueCoordinator(
                 }
             },
         )
-    }
-
-    private fun recordNonPluginRecentlyPlayedItem(
-        serverId: ServerId,
-        shelfItem: HomeShelfItem,
-    ) {
-        val existing = recentPlayedItemsByServer[serverId].orEmpty()
-        val updated = (listOf(shelfItem) + existing.filterNot { it.stableKey == shelfItem.stableKey })
-            .take(ListenNowLoader.HOME_SECTION_PAGE_SIZE)
-            .toImmutableList()
-        recentPlayedItemsByServer[serverId] = updated
-        if (activeServer.value?.id == serverId) {
-            listenNowSections.update { current ->
-                if (current.recentItems == updated) current else current.copy(recentItems = updated)
-            }
-        }
     }
 
     fun playSingleSongOnly(song: Song) {

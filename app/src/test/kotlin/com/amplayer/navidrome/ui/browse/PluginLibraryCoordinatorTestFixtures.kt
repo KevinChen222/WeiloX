@@ -258,6 +258,7 @@ internal class AccountScopedFakeSnapshotStorage(
     private val followedArtists = ConcurrentHashMap<ScopeKey, PluginSnapshotEntry<PluginCatalogPage<Artist>>>()
     private val likedSongs = ConcurrentHashMap<ScopeKey, PluginSnapshotEntry<PluginCatalogPage<Song>>>()
     private val subscribedPodcasts = ConcurrentHashMap<ScopeKey, PluginSnapshotEntry<PluginCatalogPage<Podcast>>>()
+    private val recentlyPlayed = ConcurrentHashMap<ScopeKey, MutableList<PluginShelfItem>>()
     private val resumeMaps = ConcurrentHashMap<ScopeKey, Map<String, EpisodeResumeProgress>>()
 
     val homeFeedSaveCalls = AtomicInteger(0)
@@ -267,6 +268,7 @@ internal class AccountScopedFakeSnapshotStorage(
     val followedArtistsSaveCalls = AtomicInteger(0)
     val likedSongsSaveCalls = AtomicInteger(0)
     val subscribedPodcastsSaveCalls = AtomicInteger(0)
+    val recentlyPlayedRecordCalls = AtomicInteger(0)
 
     var onLoadEpisodeResumeMap: (suspend (ServerId) -> Map<String, EpisodeResumeProgress>)? = null
     var onLoadDailySongsSnapshot: (suspend (ServerId) -> PluginSnapshotEntry<PluginDailyRecommendSongs>?)? = null
@@ -333,6 +335,9 @@ internal class AccountScopedFakeSnapshotStorage(
 
     fun subscribedPodcastsFor(serverId: ServerId, accountScope: String): PluginSnapshotEntry<PluginCatalogPage<Podcast>>? =
         subscribedPodcasts[key(serverId, accountScope)]
+
+    fun recentlyPlayedFor(serverId: ServerId, accountScope: String): List<PluginShelfItem> =
+        recentlyPlayed[key(serverId, accountScope)]?.toList().orEmpty()
 
     override suspend fun loadHomeFeedSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginHomeShelfFeed>? =
         homeFeeds[key(serverId)]
@@ -401,6 +406,20 @@ internal class AccountScopedFakeSnapshotStorage(
         subscribedPodcastsSaveCalls.incrementAndGet()
         val scope = resolveAccountScope(serverId)
         subscribedPodcasts[key(serverId, scope)] = PluginSnapshotEntry(page, nowMs(), scope)
+    }
+
+    override suspend fun recordRecentlyPlayedItem(serverId: ServerId, item: PluginShelfItem) {
+        val scope = resolveAccountScope(serverId)
+        recentlyPlayedRecordCalls.incrementAndGet()
+        recentlyPlayed.compute(key(serverId, scope)) { _, existing ->
+            val list = existing ?: mutableListOf()
+            list.add(item)
+            list
+        }
+    }
+
+    override suspend fun recordRecentlyPlayedPodcast(serverId: ServerId, podcast: Podcast) {
+        recordRecentlyPlayedItem(serverId, PluginShelfItem.PodcastItem(podcast = podcast))
     }
 
     override suspend fun loadEpisodeResumeMap(serverId: ServerId): Map<String, EpisodeResumeProgress> =
