@@ -64,6 +64,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -1077,11 +1078,7 @@ internal fun NowPlayingFullScreenAnimatedOverlay(
 
     val reducedMotion = remember(context) {
         runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            ) <= 0f
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) <= 0f
         }.getOrDefault(false)
     }
 
@@ -1154,6 +1151,7 @@ internal fun NowPlayingFullScreenAnimatedOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .blockPointersWhenOutgoing(isOutgoing = !visible)
+                .then(if (!visible) Modifier.clearAndSetSemantics {} else Modifier)
                 .graphicsLayer {
                     val frame = evaluateFrame()
                     scaleX = frame.scaleX

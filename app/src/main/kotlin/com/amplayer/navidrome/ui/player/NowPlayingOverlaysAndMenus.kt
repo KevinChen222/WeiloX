@@ -19,8 +19,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
-import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
@@ -477,15 +475,10 @@ internal fun NowPlayingModalOverlays(
     // Full-screen Lyrics Share Card editor overlay with unified Jelly bloom/retract motion
     val shareTrack = lyricsState.track
     val candidateSharePayload = if (share.state.showShareSheet && shareTrack != null && !shareTrack.isEmpty && currentSong != null) {
-        ShareSheetOverlayPayload(
-            songServerId = currentSong.serverId,
-            songId = currentSong.id,
+        buildShareSheetOverlayPayload(
+            song = currentSong,
             track = shareTrack,
-            songTitle = currentSong.title,
-            artistName = currentSong.displayArtist,
-            albumTitle = currentSong.albumTitle,
-            palette = ambient.palette,
-            coverRequest = SubsonicCoverRequest.from(currentSong, CoverArtTier.THUMBNAIL_240),
+            ambient = ambient,
             initialLineIndex = share.state.initialLineIndex,
         )
     } else {
@@ -503,6 +496,7 @@ internal fun NowPlayingModalOverlays(
     val latestOnDismissShare by rememberUpdatedState(share.actions.onDismiss)
     LaunchedEffect(shareStep.shouldDismiss) { if (shareStep.shouldDismiss) latestOnDismissShare() }
     val effectiveSharePayload = shareStep.nextSession.retainedPayload
+    val shareActionsEnabled = canStartShareSheetExport(shareStep)
     NowPlayingFullScreenAnimatedOverlay(
         visible = shareStep.visible,
         onDismiss = share.actions.onDismiss,
@@ -519,7 +513,8 @@ internal fun NowPlayingModalOverlays(
                 palette = payload.palette,
                 coverRequest = payload.coverRequest,
                 initialLineIndex = payload.initialLineIndex,
-                coverBitmapProvider = CoverBitmapProvider { ambient.bitmap?.bitmap },
+                coverBitmapProvider = CoverBitmapProvider { payload.coverBitmap?.bitmap?.takeIf { !it.isRecycled } },
+                actionsEnabled = shareActionsEnabled,
                 onDismiss = share.actions.onDismiss,
                 modifier = Modifier.fillMaxSize(),
             )

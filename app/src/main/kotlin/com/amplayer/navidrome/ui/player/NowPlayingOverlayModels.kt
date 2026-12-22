@@ -1,9 +1,12 @@
 package com.amplayer.navidrome.ui.player
 
+import android.graphics.Bitmap
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.geometry.Rect
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.fluid.AmStableBitmap
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.model.LyricsTrack
@@ -176,8 +179,40 @@ internal data class ShareSheetOverlayPayload(
     val albumTitle: String?,
     val palette: ArtworkPalette,
     val coverRequest: SubsonicCoverRequest?,
+    val coverBitmap: AmStableBitmap? = null,
     val initialLineIndex: Int?,
 )
+
+internal fun resolveOwnedShareCoverBitmap(
+    coverRequest: SubsonicCoverRequest?,
+    ambient: AmbientArtworkState,
+    isRecycled: (Bitmap) -> Boolean = { it.isRecycled },
+): AmStableBitmap? {
+    val expectedCacheId = coverRequest?.coverArtId?.takeIf { it.isNotBlank() }?.let { "${coverRequest.serverId.value}:$it" }
+        ?: return null
+    if (ambient.palette.coverArtId != expectedCacheId) return null
+    return ambient.bitmap?.takeIf { !isRecycled(it.bitmap) }
+}
+
+internal fun buildShareSheetOverlayPayload(
+    song: Song,
+    track: LyricsTrack,
+    ambient: AmbientArtworkState,
+    initialLineIndex: Int?,
+    isRecycled: (Bitmap) -> Boolean = { it.isRecycled },
+): ShareSheetOverlayPayload {
+    val coverRequest = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240)
+    return ShareSheetOverlayPayload(
+        songServerId = song.serverId, songId = song.id, track = track,
+        songTitle = song.title, artistName = song.displayArtist, albumTitle = song.albumTitle,
+        palette = ambient.palette, coverRequest = coverRequest,
+        coverBitmap = resolveOwnedShareCoverBitmap(coverRequest, ambient, isRecycled),
+        initialLineIndex = initialLineIndex,
+    )
+}
+
+internal fun canStartShareSheetExport(step: ShareOverlayStepResult): Boolean =
+    step.visible && !step.nextSession.dismissPending
 
 /**
  * Visibility, initial highlight line, and mount state for the full-screen Lyrics Share Card overlay.
@@ -291,11 +326,15 @@ internal fun resolveNowPlayingShareOverlayStep(
         currentSong.serverId == retained.songServerId &&
         currentSong.id == retained.songId
     return if (sameSong && candidatePayload != null) {
+        val mergedPayload = if (
+            candidatePayload.coverBitmap == null && retained.coverBitmap != null &&
+            candidatePayload.coverRequest != null && candidatePayload.coverRequest == retained.coverRequest
+        ) candidatePayload.copy(coverBitmap = retained.coverBitmap) else candidatePayload
         ShareOverlayStepResult(
             nextSession = ShareOverlaySessionState(
                 sessionActive = true,
                 dismissPending = false,
-                retainedPayload = candidatePayload,
+                retainedPayload = mergedPayload,
             ),
             visible = isExpanded,
             shouldDismiss = false,

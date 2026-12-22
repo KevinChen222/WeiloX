@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -115,6 +116,7 @@ fun LyricsShareCardSheet(
     initialLineIndex: Int? = null,
     albumTitle: String? = null,
     coverBitmapProvider: CoverBitmapProvider? = null,
+    actionsEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
     val haptics = rememberAmHaptics()
@@ -193,6 +195,7 @@ fun LyricsShareCardSheet(
     var lastVisibleStatusMessage by remember { mutableStateOf("") }
     var activeExportAction by remember { mutableStateOf<ShareExportAction?>(null) }
     val isExporting = activeExportAction != null
+    val latestActionsEnabled by rememberUpdatedState(actionsEnabled)
 
     val selectedLines = remember(selectableLines, selectionStart, selectionEnd) {
         if (selectableLines.isEmpty() || selectionStart < 0 || selectionEnd < selectionStart) {
@@ -424,12 +427,8 @@ fun LyricsShareCardSheet(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        val saveGalleryCd = androidx.compose.ui.res.stringResource(
-            com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_save_gallery_cd,
-        )
-        val sharePosterCd = androidx.compose.ui.res.stringResource(
-            com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_poster_cd,
-        )
+        val saveGalleryCd = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_save_gallery_cd)
+        val sharePosterCd = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_poster_cd)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -438,6 +437,7 @@ fun LyricsShareCardSheet(
         ) {
             WeiloMochiButton(
                 onClick = {
+                    if (!latestActionsEnabled || isExporting || selectedLines.isEmpty()) return@WeiloMochiButton
                     haptics.confirm()
                     activeExportAction = ShareExportAction.SAVE_GALLERY
                     val activeTypefaces = shareTypefaces
@@ -449,11 +449,8 @@ fun LyricsShareCardSheet(
                         val result = LyricsShareExporter.saveBitmapToGallery(context, cardBmp, songTitle)
                         cardBmp.recycle()
                         statusMessage = context.getString(
-                            if (result.isSuccess) {
-                                com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_saved_to_gallery
-                            } else {
-                                com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_save_failed
-                            },
+                            if (result.isSuccess) com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_saved_to_gallery
+                            else com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_save_failed,
                         )
                         activeExportAction = null
                     }
@@ -486,6 +483,7 @@ fun LyricsShareCardSheet(
 
             WeiloMochiButton(
                 onClick = {
+                    if (!latestActionsEnabled || isExporting || selectedLines.isEmpty()) return@WeiloMochiButton
                     haptics.confirm()
                     activeExportAction = ShareExportAction.SYSTEM_SHARE
                     val activeTypefaces = shareTypefaces
