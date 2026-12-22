@@ -1,0 +1,467 @@
+package com.amplayer.navidrome.ui.browse
+
+import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.ServerKind
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.EpisodeResumeProgress
+import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.MusicSource
+import com.amplayer.navidrome.core.source.PluginAccountInfo
+import com.amplayer.navidrome.core.source.PluginAuthSpec
+import com.amplayer.navidrome.core.source.PluginAuthState
+import com.amplayer.navidrome.core.source.PluginCatalogPage
+import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
+import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
+import com.amplayer.navidrome.core.source.PluginHomeShelfSection
+import com.amplayer.navidrome.core.source.PluginItemType
+import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
+import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.PluginShelfItem
+import com.amplayer.navidrome.core.source.PluginSnapshotEntry
+import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
+import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
+import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.ui.FavoritesCategory
+import com.amplayer.navidrome.ui.ListenNowLoader
+import com.amplayer.navidrome.ui.ListenNowSectionsState
+import com.amplayer.navidrome.ui.ServerSessionCoordinator
+import com.amplayer.navidrome.ui.plugin.PluginLibraryState
+import java.lang.reflect.Proxy
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.TestScope
+
+internal object PluginConcurrencyTestFixtures {
+    val serverAId: ServerId = ServerId.forPlugin("alpha")
+    val serverBId: ServerId = ServerId.forPlugin("beta")
+
+    val serverA: ServerConfig = ServerConfig(
+        id = serverAId,
+        name = "Plugin Alpha",
+        primaryUrl = "plugin://alpha",
+        kind = ServerKind.PLUGIN,
+        isActive = true,
+    )
+
+    val serverB: ServerConfig = ServerConfig(
+        id = serverBId,
+        name = "Plugin Beta",
+        primaryUrl = "plugin://beta",
+        kind = ServerKind.PLUGIN,
+        isActive = true,
+    )
+
+    val fullCapabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+        supportsUserAuth = true,
+        supportsDailyRecommendSongs = true,
+        supportsUserPlaylists = true,
+        supportsUserSavedAlbums = true,
+        supportsUserFollowedArtists = true,
+        supportsUserLikedSongs = true,
+        supportsUserRecentSongs = true,
+        supportsPodcasts = true,
+        supportsUserSubscribedPodcasts = true,
+        supportsRecommendPodcasts = true,
+        supportsCustomLibrarySections = true,
+    )
+
+    fun song(id: String, serverId: ServerId = serverAId): Song = Song(
+        id = id,
+        serverId = serverId,
+        title = "Song $id",
+        displayArtist = "Artist $id",
+        albumTitle = "Album $id",
+        durationMs = 180_000L,
+    )
+
+    fun playlist(id: String, serverId: ServerId = serverAId, songCount: Int = 5): Playlist = Playlist(
+        id = id,
+        serverId = serverId,
+        name = "Playlist $id",
+        owner = "Owner",
+        songCount = songCount,
+    )
+
+    fun album(id: String, serverId: ServerId = serverAId): Album = Album(
+        id = id,
+        serverId = serverId,
+        title = "Album $id",
+        displayArtist = "Artist $id",
+    )
+
+    fun artist(id: String, serverId: ServerId = serverAId): Artist = Artist(
+        id = id,
+        serverId = serverId,
+        name = "Artist $id",
+    )
+
+    fun podcast(id: String, serverId: ServerId = serverAId): Podcast = Podcast(
+        id = id,
+        serverId = serverId,
+        title = "Podcast $id",
+    )
+
+    fun customSection(id: String, requiresAuth: Boolean = false): PluginLibrarySectionSpec =
+        PluginLibrarySectionSpec(
+            id = id,
+            title = "Section $id",
+            itemType = PluginItemType.SONG,
+            requiresAuth = requiresAuth,
+        )
+
+    fun homeFeed(tag: String, serverId: ServerId = serverAId): PluginHomeShelfFeed = PluginHomeShelfFeed(
+        heroItems = persistentListOf(PluginShelfItem.SongItem(song = song("hero-$tag", serverId))),
+        sections = persistentListOf(
+            PluginHomeShelfSection(
+                id = "shelf-$tag",
+                title = "Shelf $tag",
+                items = persistentListOf(PluginShelfItem.SongItem(song = song("shelf-song-$tag", serverId))),
+            ),
+        ),
+    )
+
+    fun installedPlugin(
+        serverId: ServerId,
+        loggedIn: Boolean,
+        accountId: String?,
+        capabilities: SourceCapabilities = fullCapabilities,
+        version: String = "1.0.0",
+    ): InstalledPlugin {
+        val pluginId = serverId.pluginIdOrNull ?: error("Not a plugin serverId: $serverId")
+        return InstalledPlugin(
+            pluginId = pluginId,
+            serverId = serverId,
+            name = "Plugin $pluginId",
+            version = version,
+            enabled = true,
+            capabilities = capabilities,
+            authSpec = PluginAuthSpec(),
+            authState = PluginAuthState(
+                loggedIn = loggedIn,
+                account = accountId?.let { PluginAccountInfo(id = it, nickname = "User $it") },
+            ),
+        )
+    }
+
+    inline fun <reified T : Any> unusedProxy(): T =
+        Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, _ ->
+            error("Unexpected ${T::class.java.simpleName}.${method.name}")
+        } as T
+}
+
+internal open class FakePluginMusicSource(
+    override val serverId: ServerId,
+    override val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT,
+) : MusicSource {
+    override val displayName: String = "Fake ${serverId.value}"
+    override suspend fun loadHomeFeed(): Result<PluginHomeShelfFeed> = Result.success(PluginHomeShelfFeed())
+    override suspend fun resolveStream(
+        song: Song,
+        qualityTier: AudioQualityTier,
+        forceRefresh: Boolean,
+    ): ResolvedStreamMedia? = null
+}
+
+internal class MultiPluginSourceRegistry(initialSources: List<MusicSource>) : SourceRegistry {
+    private val map = initialSources.associateBy { it.serverId }
+    override val sources: StateFlow<ImmutableList<MusicSource>> =
+        MutableStateFlow(initialSources.toImmutableList())
+
+    override fun getSource(serverId: ServerId): MusicSource? = map[serverId]
+    override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
+}
+
+internal class FakePluginManagerHolder(
+    initialPlugins: List<InstalledPlugin>,
+    initialAuthRevision: Long = 1L,
+) {
+    val installedPluginsFlow = MutableStateFlow(initialPlugins.toImmutableList())
+    val authRevisionFlow = MutableStateFlow(initialAuthRevision)
+
+    fun accountScopeFor(serverId: ServerId): String {
+        val plugin = installedPluginsFlow.value.firstOrNull { it.serverId == serverId }
+        val authState = plugin?.authState
+        return if (authState?.loggedIn == true) {
+            authState.account?.id?.takeIf { it.isNotBlank() } ?: "_authenticated"
+        } else {
+            "_guest"
+        }
+    }
+
+    fun updateAccount(
+        serverId: ServerId,
+        loggedIn: Boolean,
+        accountId: String?,
+        bumpRevision: Boolean = true,
+    ) {
+        installedPluginsFlow.value = installedPluginsFlow.value.map { plugin ->
+            if (plugin.serverId == serverId) {
+                plugin.copy(
+                    authState = PluginAuthState(
+                        loggedIn = loggedIn,
+                        account = accountId?.let { PluginAccountInfo(id = it, nickname = "User $it") },
+                    ),
+                )
+            } else {
+                plugin
+            }
+        }.toImmutableList()
+        if (bumpRevision) {
+            authRevisionFlow.value = authRevisionFlow.value + 1L
+        }
+    }
+
+    val proxy: PluginManager = Proxy.newProxyInstance(
+        PluginManager::class.java.classLoader,
+        arrayOf(PluginManager::class.java),
+    ) { _, method, _ ->
+        when (method.name) {
+            "getInstalledPlugins" -> installedPluginsFlow
+            "getAuthRevision" -> authRevisionFlow
+            else -> error("Unexpected PluginManager.${method.name}")
+        }
+    } as PluginManager
+}
+
+/**
+ * In-memory snapshot storage whose scope key dynamically resolves the active account for [ServerId],
+ * mirroring `DefaultPluginManager.resolveScope(serverId)`.
+ */
+internal class AccountScopedFakeSnapshotStorage(
+    private val resolveAccountScope: (ServerId) -> String,
+    private val nowMs: () -> Long = { 10_000L },
+) : PluginSnapshotStorageController {
+    private data class ScopeKey(val serverId: ServerId, val accountScope: String)
+
+    private val homeFeeds = ConcurrentHashMap<ScopeKey, PluginSnapshotEntry<PluginHomeShelfFeed>>()
+    private val dailySongs = ConcurrentHashMap<ScopeKey, PluginSnapshotEntry<PluginDailyRecommendSongs>>()
+    private val playlists = ConcurrentHashMap<ScopeKey, PluginSnapshotEntry<PluginUserPlaylistsPage>>()
+    private val savedAlbums = ConcurrentHashMap<ScopeKey, PluginSnapshotEntry<PluginCatalogPage<Album>>>()
+    private val followedArtists = ConcurrentHashMap<ScopeKey, PluginSnapshotEntry<PluginCatalogPage<Artist>>>()
+    private val likedSongs = ConcurrentHashMap<ScopeKey, PluginSnapshotEntry<PluginCatalogPage<Song>>>()
+    private val subscribedPodcasts = ConcurrentHashMap<ScopeKey, PluginSnapshotEntry<PluginCatalogPage<Podcast>>>()
+    private val resumeMaps = ConcurrentHashMap<ScopeKey, Map<String, EpisodeResumeProgress>>()
+
+    val playlistSaveCalls = AtomicInteger(0)
+    val savedAlbumsSaveCalls = AtomicInteger(0)
+    val followedArtistsSaveCalls = AtomicInteger(0)
+    val likedSongsSaveCalls = AtomicInteger(0)
+    val subscribedPodcastsSaveCalls = AtomicInteger(0)
+
+    var onLoadEpisodeResumeMap: (suspend (ServerId) -> Map<String, EpisodeResumeProgress>)? = null
+    var onLoadLikedSongsSnapshot: (suspend (ServerId) -> PluginSnapshotEntry<PluginCatalogPage<Song>>?)? = null
+    var onBeforeSavePlaylists: (suspend (ServerId, PluginUserPlaylistsPage) -> Unit)? = null
+    var onBeforeSaveSavedAlbums: (suspend (ServerId, PluginCatalogPage<Album>) -> Unit)? = null
+    var onBeforeSaveHomeFeed: (suspend (ServerId, PluginHomeShelfFeed) -> Unit)? = null
+
+    private fun key(serverId: ServerId, accountScope: String = resolveAccountScope(serverId)): ScopeKey =
+        ScopeKey(serverId, accountScope)
+
+    fun seedHomeFeed(serverId: ServerId, accountScope: String, feed: PluginHomeShelfFeed, savedAtMs: Long) {
+        homeFeeds[key(serverId, accountScope)] = PluginSnapshotEntry(feed, savedAtMs, accountScope)
+    }
+
+    fun homeFeedFor(serverId: ServerId, accountScope: String): PluginSnapshotEntry<PluginHomeShelfFeed>? =
+        homeFeeds[key(serverId, accountScope)]
+
+    fun dailySongsFor(serverId: ServerId, accountScope: String): PluginSnapshotEntry<PluginDailyRecommendSongs>? =
+        dailySongs[key(serverId, accountScope)]
+
+    fun playlistsFor(serverId: ServerId, accountScope: String): PluginSnapshotEntry<PluginUserPlaylistsPage>? =
+        playlists[key(serverId, accountScope)]
+
+    fun savedAlbumsFor(serverId: ServerId, accountScope: String): PluginSnapshotEntry<PluginCatalogPage<Album>>? =
+        savedAlbums[key(serverId, accountScope)]
+
+    fun followedArtistsFor(serverId: ServerId, accountScope: String): PluginSnapshotEntry<PluginCatalogPage<Artist>>? =
+        followedArtists[key(serverId, accountScope)]
+
+    fun likedSongsFor(serverId: ServerId, accountScope: String): PluginSnapshotEntry<PluginCatalogPage<Song>>? =
+        likedSongs[key(serverId, accountScope)]
+
+    fun subscribedPodcastsFor(serverId: ServerId, accountScope: String): PluginSnapshotEntry<PluginCatalogPage<Podcast>>? =
+        subscribedPodcasts[key(serverId, accountScope)]
+
+    override suspend fun loadHomeFeedSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginHomeShelfFeed>? =
+        homeFeeds[key(serverId)]
+
+    override suspend fun saveHomeFeedSnapshot(serverId: ServerId, feed: PluginHomeShelfFeed) {
+        onBeforeSaveHomeFeed?.invoke(serverId, feed)
+        val scope = resolveAccountScope(serverId)
+        homeFeeds[key(serverId, scope)] = PluginSnapshotEntry(feed, nowMs(), scope)
+    }
+
+    override suspend fun loadDailyRecommendSongsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginDailyRecommendSongs>? =
+        dailySongs[key(serverId)]
+
+    override suspend fun saveDailyRecommendSongsSnapshot(serverId: ServerId, daily: PluginDailyRecommendSongs) {
+        val scope = resolveAccountScope(serverId)
+        dailySongs[key(serverId, scope)] = PluginSnapshotEntry(daily, nowMs(), scope)
+    }
+
+    override suspend fun loadUserPlaylistsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginUserPlaylistsPage>? =
+        playlists[key(serverId)]
+
+    override suspend fun saveUserPlaylistsSnapshot(serverId: ServerId, page: PluginUserPlaylistsPage) {
+        onBeforeSavePlaylists?.invoke(serverId, page)
+        playlistSaveCalls.incrementAndGet()
+        val scope = resolveAccountScope(serverId)
+        playlists[key(serverId, scope)] = PluginSnapshotEntry(page, nowMs(), scope)
+    }
+
+    override suspend fun loadUserSavedAlbumsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginCatalogPage<Album>>? =
+        savedAlbums[key(serverId)]
+
+    override suspend fun saveUserSavedAlbumsSnapshot(serverId: ServerId, page: PluginCatalogPage<Album>) {
+        onBeforeSaveSavedAlbums?.invoke(serverId, page)
+        savedAlbumsSaveCalls.incrementAndGet()
+        val scope = resolveAccountScope(serverId)
+        savedAlbums[key(serverId, scope)] = PluginSnapshotEntry(page, nowMs(), scope)
+    }
+
+    override suspend fun loadUserFollowedArtistsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginCatalogPage<Artist>>? =
+        followedArtists[key(serverId)]
+
+    override suspend fun saveUserFollowedArtistsSnapshot(serverId: ServerId, page: PluginCatalogPage<Artist>) {
+        followedArtistsSaveCalls.incrementAndGet()
+        val scope = resolveAccountScope(serverId)
+        followedArtists[key(serverId, scope)] = PluginSnapshotEntry(page, nowMs(), scope)
+    }
+
+    override suspend fun loadUserLikedSongsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginCatalogPage<Song>>? =
+        onLoadLikedSongsSnapshot?.invoke(serverId) ?: likedSongs[key(serverId)]
+
+    override suspend fun saveUserLikedSongsSnapshot(serverId: ServerId, page: PluginCatalogPage<Song>) {
+        likedSongsSaveCalls.incrementAndGet()
+        val scope = resolveAccountScope(serverId)
+        likedSongs[key(serverId, scope)] = PluginSnapshotEntry(page, nowMs(), scope)
+    }
+
+    override suspend fun loadUserSubscribedPodcastsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginCatalogPage<Podcast>>? =
+        subscribedPodcasts[key(serverId)]
+
+    override suspend fun saveUserSubscribedPodcastsSnapshot(serverId: ServerId, page: PluginCatalogPage<Podcast>) {
+        subscribedPodcastsSaveCalls.incrementAndGet()
+        val scope = resolveAccountScope(serverId)
+        subscribedPodcasts[key(serverId, scope)] = PluginSnapshotEntry(page, nowMs(), scope)
+    }
+
+    override suspend fun loadEpisodeResumeMap(serverId: ServerId): Map<String, EpisodeResumeProgress> =
+        onLoadEpisodeResumeMap?.invoke(serverId) ?: resumeMaps[key(serverId)].orEmpty()
+}
+
+internal class PluginCoordinatorTestHarness(
+    val coordinator: PluginLibraryCoordinator,
+    val coordinatorScope: CoroutineScope,
+    val activeServer: MutableStateFlow<ServerConfig?>,
+    val sessionCoordinator: ServerSessionCoordinator,
+    val listenNowSections: MutableStateFlow<ListenNowSectionsState>,
+    val isRefreshing: MutableStateFlow<Boolean>,
+    val refreshSlot: BrowseRefreshSlot,
+    val pluginManagerHolder: FakePluginManagerHolder?,
+    val snapshotStorage: AccountScopedFakeSnapshotStorage,
+    val initialEpoch: Long,
+)
+
+internal fun TestScope.createPluginCoordinatorHarness(
+    sources: List<MusicSource>,
+    initialServer: ServerConfig? = PluginConcurrencyTestFixtures.serverA,
+    pluginManagerHolder: FakePluginManagerHolder? = null,
+    snapshotStorage: AccountScopedFakeSnapshotStorage = AccountScopedFakeSnapshotStorage(
+        resolveAccountScope = { sid -> pluginManagerHolder?.accountScopeFor(sid) ?: "acc-1" },
+    ),
+    clockMs: () -> Long = { 10_000L },
+    startObservers: Boolean = false,
+    initialState: PluginLibraryState? = if (!startObservers && initialServer != null) {
+        PluginLibraryState(
+            serverId = initialServer.id,
+            authRevision = 1L,
+            isLoggedIn = true,
+            supportsUserAuth = true,
+            capabilities = sources.firstOrNull { it.serverId == initialServer.id }?.capabilities
+                ?: PluginConcurrencyTestFixtures.fullCapabilities,
+        )
+    } else {
+        null
+    },
+): PluginCoordinatorTestHarness {
+    val activeServer = MutableStateFlow(initialServer)
+    val playbackState = MutableStateFlow(PlaybackUiState())
+    val listenNowSections = MutableStateFlow(ListenNowSectionsState())
+    val isRefreshing = MutableStateFlow(false)
+    val refreshSlot = BrowseRefreshSlot()
+    val sessionCoordinator = ServerSessionCoordinator(
+        disconnectAllConnections = {},
+        stopLocalWatching = {},
+        currentPlaybackServerId = { null },
+        stopAndClearPlaybackQueue = {},
+    )
+    val epoch = if (initialServer != null) {
+        sessionCoordinator.activateServerSession(initialServer.id, isLocalFolder = false) {}
+    } else {
+        sessionCoordinator.currentEpoch()
+    }
+    val registry = MultiPluginSourceRegistry(sources)
+    val listenNowLoader = ListenNowLoader(
+        libraryRepository = PluginConcurrencyTestFixtures.unusedProxy<LibraryRepository>(),
+        subsonicApiClient = PluginConcurrencyTestFixtures.unusedProxy<SubsonicApiClient>(),
+        sessionCoordinator = sessionCoordinator,
+        sourceRegistry = registry,
+        snapshotStorage = snapshotStorage,
+        clockMs = clockMs,
+    )
+    val coordinatorScope = CoroutineScope(coroutineContext + SupervisorJob())
+    val coordinator = PluginLibraryCoordinator(
+        scope = coordinatorScope,
+        activeServer = activeServer,
+        playbackState = playbackState,
+        sessionCoordinator = sessionCoordinator,
+        listenNowLoader = listenNowLoader,
+        refreshSlot = refreshSlot,
+        listenNowSections = listenNowSections,
+        isRefreshing = isRefreshing,
+        selectedFavoritesCategory = MutableStateFlow(FavoritesCategory.SONGS),
+        sourceRegistry = registry,
+        pluginManager = pluginManagerHolder?.proxy,
+        snapshotStorage = snapshotStorage,
+        getString = { _, _ -> "formatted-error" },
+        clockMs = clockMs,
+        onSearchMetadataChanged = {},
+    )
+    if (initialState != null) {
+        coordinator.updateState { initialState }
+    }
+    if (startObservers) {
+        coordinator.startObservers()
+    }
+    return PluginCoordinatorTestHarness(
+        coordinator = coordinator,
+        coordinatorScope = coordinatorScope,
+        activeServer = activeServer,
+        sessionCoordinator = sessionCoordinator,
+        listenNowSections = listenNowSections,
+        isRefreshing = isRefreshing,
+        refreshSlot = refreshSlot,
+        pluginManagerHolder = pluginManagerHolder,
+        snapshotStorage = snapshotStorage,
+        initialEpoch = epoch,
+    )
+}
