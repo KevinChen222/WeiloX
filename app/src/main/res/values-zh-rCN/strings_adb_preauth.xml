@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_adb_session_end_current_button">结束当前会话</string>
+    <string name="settings_adb_session_end_current_hint">仅结束当前活跃会话，不会关闭或清空 ADB 自动启动预授权。</string>
+
+    <string name="settings_adb_preauth_section_header">ADB 自动启动预授权</string>
+    <string name="settings_adb_preauth_section_footer">启用后允许 adb shell（UID 2000）在设备解锁且 WeiloX 位于前台时自动启动临时测试会话；活跃会话与令牌仍仅驻留内存。</string>
+    <string name="settings_adb_preauth_status_title">预授权状态</string>
+    <string name="settings_adb_preauth_status_active">已生效</string>
+    <string name="settings_adb_preauth_status_expired">已过期</string>
+    <string name="settings_adb_preauth_status_off">已关闭</string>
+    <string name="settings_adb_preauth_expiry_status_title">有效期限</string>
+    <string name="settings_adb_preauth_expiry_status_off">未开启</string>
+    <string name="settings_adb_preauth_expiry_status_permanent">永久有效（直至手动撤销）</string>
+    <string name="settings_adb_preauth_expiry_status_expired">已过期，重新开启即可续期</string>
+    <string name="settings_adb_preauth_expiry_status_until">至 %1$s</string>
+    <string name="settings_adb_preauth_enable_title">允许 ADB 自动启动测试会话</string>
+    <string name="settings_adb_preauth_enable_subtitle">默认关闭；仅在设备解锁且应用位于前台时生效</string>
+    <string name="settings_adb_preauth_duration_title">自动启动单次时长</string>
+    <string name="settings_adb_preauth_duration_15m">15 分钟</string>
+    <string name="settings_adb_preauth_duration_30m">30 分钟</string>
+    <string name="settings_adb_preauth_duration_60m">60 分钟</string>
+    <string name="settings_adb_preauth_duration_120m">120 分钟</string>
+    <string name="settings_adb_preauth_expiry_title">预授权有效期</string>
+    <string name="settings_adb_preauth_expiry_1d">1 天</string>
+    <string name="settings_adb_preauth_expiry_7d">7 天</string>
+    <string name="settings_adb_preauth_expiry_30d">30 天</string>
+    <string name="settings_adb_preauth_expiry_permanent">永久</string>
+    <string name="settings_adb_preauth_auto_renew_title">允许自动续期</string>
+    <string name="settings_adb_preauth_auto_renew_subtitle">允许 adb shell 在设备解锁且应用位于前台时按单次时长上限续期当前会话</string>
+    <string name="settings_adb_preauth_revoke_button">撤销自动启动授权</string>
+    <string name="settings_adb_preauth_revoke_hint">立即结束当前活跃会话、关闭自动启动预授权，并清空已记录的开发插件白名单。</string>
+    <string name="settings_adb_preauth_revoked_toast">已撤销自动启动授权并结束当前会话</string>
+
+    <string name="settings_adb_preauth_scopes_header">预授权权限范围</string>
+    <string name="settings_adb_preauth_scopes_footer">PLAYLIST_WRITE、PLAYLIST_NAV 与 MCP_LOOPBACK 严禁预授权，始终需要在单次会话中由人工单独开启。</string>
+    <string name="settings_adb_preauth_scope_playlist_read_subtitle">仅允许读取已显式绑定服务器与账号授权范围内的歌单</string>
+    <string name="settings_adb_preauth_scope_playlist_read_accounts_count">仅在已绑定账号授权范围内读取歌单（已配置 %1$d 项）</string>
+    <string name="settings_adb_preauth_plugins_title">自动更新开发插件（%1$d）</string>
+    <string name="settings_adb_preauth_plugins_empty">暂无自动更新白名单插件。在 ADB 插件安装确认框中选择「允许跨重启自动更新」后会显示在此处。</string>
+    <string name="settings_adb_preauth_plugins_hint">点击插件标签即可单独撤销该开发插件的持久自动更新授权。</string>
+    <string name="settings_adb_preauth_plugin_removed_toast">已撤销 %1$s 的自动更新授权</string>
+    <string name="settings_adb_preauth_forbidden_title">严禁预授权的高危权限</string>
+    <string name="settings_adb_preauth_forbidden_subtitle">PLAYLIST_WRITE、PLAYLIST_NAV 与 MCP_LOOPBACK 始终需要在活跃会话中由人工单独授权。</string>
+
+    <string name="settings_adb_preauth_warning_title">ADB Shell UID 2000 与仅限本机存储</string>
+    <string name="settings_adb_preauth_warning_message">Android 通过 Binder.getCallingUid() 仅能识别 ADB Shell（UID 2000），无法区分具体已配对电脑。预授权仅保存在应用私有 noBackupFilesDir（排除在 Android 自动备份与 WeiloX 备份 v5 之外），且自动化指令永远无法修改预授权设置。</string>
+</resources>

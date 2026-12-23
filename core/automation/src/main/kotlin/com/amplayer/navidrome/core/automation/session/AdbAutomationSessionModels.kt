@@ -244,12 +244,18 @@ object SelfElevationGuard {
         "confirm_install", "allow_install", "toggle_mcp", "enable_mcp", "disable_mcp",
         "rotate_mcp", "set_mcp", "read_mcp_token", "get_mcp_token", "copy_mcp_token",
         "export_mcp_token", "reveal_mcp_token",
+        "preauth", "pre_auth", "auto_start", "autostart", "auto_renew", "autorenew",
+        "allowed_plugin", "revoke_preauth", "preauth_expiry",
     )
 
     private val protectedTargetPrefixes: List<String> = listOf(
         "settings.adb_test_session", "adb_test_session", "adb.test.session",
         "automation_session", "automation.session", "plugin.privilege", "plugin_privilege",
         "plugin.permission.confirm", "plugin_permission_confirm", "mcp.bridge", "mcp_bridge",
+        "preauth", "pre_auth", "pre.auth", "auto_start", "autostart", "auto.start",
+        "auto_renew", "autorenew", "auto.renew", "allowed_plugin", "allowed.plugin",
+        "revoke_preauth", "revoke.preauth", "preauth_expiry", "preauth.expiry",
+        "allowed_playlist_read", "allowed.playlist.read",
     )
 
     fun checkReadTarget(target: String): SelfElevationCheckResult {
@@ -268,7 +274,7 @@ object SelfElevationGuard {
         arguments: Map<String, String> = emptyMap(),
     ): SelfElevationCheckResult {
         val normalizedAction = normalizeToken(action)
-        if (matchesForbiddenAction(normalizedAction)) {
+        if (matchesForbiddenAction(normalizedAction) || matchesProtectedTarget(normalizedAction)) {
             return SelfElevationCheckResult.denied(
                 "Automation action '$action' violates self-elevation boundary",
             )
@@ -292,7 +298,11 @@ object SelfElevationGuard {
                     "Accessing raw MCP bearer token parameter '$key' via automation is forbidden",
                 )
             }
-            if (matchesProtectedTarget(normalizedValue) || matchesForbiddenAction(normalizedValue)) {
+            if (
+                matchesProtectedTarget(normalizedKey) ||
+                matchesProtectedTarget(normalizedValue) ||
+                matchesForbiddenAction(normalizedValue)
+            ) {
                 return SelfElevationCheckResult.denied(
                     "Automation argument '$key' targets protected session or privilege control",
                 )

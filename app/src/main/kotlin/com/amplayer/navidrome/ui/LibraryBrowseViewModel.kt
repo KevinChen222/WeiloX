@@ -62,6 +62,7 @@ import com.amplayer.navidrome.ui.browse.CatalogBrowseFlows
 import com.amplayer.navidrome.ui.browse.CatalogMutationCoordinator
 import com.amplayer.navidrome.ui.browse.CatalogSyncAndLocalCoordinator
 import com.amplayer.navidrome.ui.browse.DetailRouteCoordinator
+import com.amplayer.navidrome.ui.browse.PluginContentRefreshPolicy
 import com.amplayer.navidrome.ui.browse.PluginLibraryCoordinator
 import com.amplayer.navidrome.ui.browse.QuickPlayQueueCoordinator
 import com.amplayer.navidrome.ui.browse.SearchBrowseCoordinator
@@ -359,6 +360,7 @@ class LibraryBrowseViewModel internal constructor(
         val librarySections: ImmutableList<PluginLibrarySectionSpec> = persistentListOf(),
         val hiddenLibraryCategories: ImmutableList<String> = persistentListOf(),
         val customSearchTabs: ImmutableList<PluginCustomSearchTab> = persistentListOf(),
+        val contentSha256: String? = null,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -1142,15 +1144,9 @@ class LibraryBrowseViewModel internal constructor(
         internal fun shouldForceRefreshPluginHomeOnCapabilityOrVersionChange(
             previous: PluginSessionAuthKey?,
             next: PluginSessionAuthKey,
-        ): Boolean {
-            if (previous == null || previous.serverId != next.serverId) return false
-            if (!next.sourceReady) return false
-            val capabilitiesChanged = previous.capabilities != next.capabilities
-            val versionChanged = previous.sourceReady &&
-                previous.pluginVersion != null &&
-                next.pluginVersion != null &&
-                previous.pluginVersion != next.pluginVersion
-            return capabilitiesChanged || versionChanged
-        }
+        ): Boolean = PluginContentRefreshPolicy.shouldForceRefreshPluginHomeOnCapabilityOrVersionChange(
+            previous = previous,
+            next = next,
+        )
     }
 }

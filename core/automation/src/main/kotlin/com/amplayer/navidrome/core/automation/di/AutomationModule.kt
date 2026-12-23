@@ -1,7 +1,9 @@
 package com.amplayer.navidrome.core.automation.di
 
+import android.content.Context
 import android.os.SystemClock
 import com.amplayer.navidrome.core.automation.protocol.CommittedMutationRecorder
+import com.amplayer.navidrome.core.automation.session.AdbPreAuthStore
 import com.amplayer.navidrome.core.automation.session.MonotonicClock
 import com.amplayer.navidrome.core.automation.spi.AutomationCommandExtension
 import com.amplayer.navidrome.core.automation.spi.AutomationDiagnosticsCatalog
@@ -13,12 +15,14 @@ import dagger.BindsOptionalOf
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.Multibinds
+import java.io.File
 import javax.inject.Singleton
 
 /**
- * Hilt DI module wiring `:core:automation` clock and optional/multibound host SPI contracts.
+ * Hilt DI module wiring `:core:automation` clock, pre-auth store, and optional/multibound host SPI contracts.
  */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -48,5 +52,13 @@ abstract class AutomationModule {
         fun provideMonotonicClock(): MonotonicClock = MonotonicClock {
             SystemClock.elapsedRealtime()
         }
+
+        @Provides
+        @Singleton
+        fun provideAdbPreAuthStore(
+            @ApplicationContext context: Context,
+        ): AdbPreAuthStore = AdbPreAuthStore(
+            storageFile = File(context.noBackupFilesDir, AdbPreAuthStore.FILE_NAME),
+        )
     }
 }

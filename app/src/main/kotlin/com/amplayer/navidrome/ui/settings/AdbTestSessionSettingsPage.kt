@@ -45,6 +45,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
+import com.amplayer.navidrome.core.automation.session.AdbPreAuthSessionController
+import com.amplayer.navidrome.core.automation.session.AdbPreAuthStore
 import com.amplayer.navidrome.core.automation.session.AdbSessionSnapshot
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
@@ -87,10 +89,12 @@ private const val COUNTDOWN_REFRESH_INTERVAL_MS = 1_000L
 @InstallIn(SingletonComponent::class)
 internal interface AdbTestSessionEntryPoint {
     fun adbAutomationSessionManager(): AdbAutomationSessionManager
+    fun adbPreAuthStore(): AdbPreAuthStore
+    fun adbPreAuthSessionController(): AdbPreAuthSessionController
 }
 
 @Composable
-internal fun rememberAdbAutomationSessionManager(): AdbAutomationSessionManager? {
+internal fun rememberAdbTestSessionEntryPoint(): AdbTestSessionEntryPoint? {
     val context = LocalContext.current
     return remember(context) {
         val appContext = context.applicationContext ?: context
@@ -98,12 +102,16 @@ internal fun rememberAdbAutomationSessionManager(): AdbAutomationSessionManager?
             EntryPointAccessors.fromApplication(
                 appContext,
                 AdbTestSessionEntryPoint::class.java,
-            ).adbAutomationSessionManager()
+            )
         } catch (_: IllegalStateException) {
             null
         }
     }
 }
+
+@Composable
+internal fun rememberAdbAutomationSessionManager(): AdbAutomationSessionManager? =
+    rememberAdbTestSessionEntryPoint()?.adbAutomationSessionManager()
 
 @Composable
 internal fun AdbTestSessionSettingsPage(
@@ -116,7 +124,10 @@ internal fun AdbTestSessionSettingsPage(
     val colors = AmTheme.colors
     val density = LocalDensity.current
     val toastController = LocalWeiloToastController.current
-    val sessionManager = rememberAdbAutomationSessionManager()
+    val entryPoint = rememberAdbTestSessionEntryPoint()
+    val sessionManager = entryPoint?.adbAutomationSessionManager()
+    val preAuthStore = entryPoint?.adbPreAuthStore()
+    val preAuthSessionController = entryPoint?.adbPreAuthSessionController()
     val fallbackFlow = remember { MutableStateFlow(AdbSessionSnapshot()) }
     val snapshot by (sessionManager?.sessionState ?: fallbackFlow).collectAsStateWithLifecycle()
     var selectedDurationMinutes by rememberSaveable { mutableIntStateOf(DEFAULT_SESSION_MINUTES) }
@@ -204,6 +215,13 @@ internal fun AdbTestSessionSettingsPage(
                         DebugEventRecorder.log("SETTINGS", "ADB session revoked by user")
                         toastController.showInfo(context.getString(R.string.settings_adb_session_revoked_toast))
                     },
+                )
+            }
+            item(key = "adb_preauth_section") {
+                AdbPreAuthSettingsSection(
+                    preAuthStore = preAuthStore,
+                    preAuthSessionController = preAuthSessionController,
+                    sessionActive = snapshot.isActive,
                 )
             }
             item(key = "adb_session_core_scopes") {
@@ -395,7 +413,7 @@ private fun AdbSessionControlSection(
             }
             WeiloMochiButton(
                 onClick = onStartSession,
-                style = MochiButtonStyle.Filled,
+                style = if (snapshot.isActive) MochiButtonStyle.Tonal else MochiButtonStyle.Filled,
                 hapticOnClick = true,
                 modifier = Modifier.fillMaxWidth().testTag("settings_adb_session_start_button"),
             ) {
@@ -415,10 +433,15 @@ private fun AdbSessionControlSection(
                 modifier = Modifier.fillMaxWidth().testTag("settings_adb_session_revoke_button"),
             ) {
                 Text(
-                    text = stringResource(R.string.settings_adb_session_revoke_button),
+                    text = stringResource(R.string.settings_adb_session_end_current_button),
                     style = MochiTheme.textStyles.body.copy(fontWeight = FontWeight.SemiBold),
                 )
             }
+            Text(
+                text = stringResource(R.string.settings_adb_session_end_current_hint),
+                style = MochiTheme.textStyles.footnote,
+                color = colors.labelSecondary,
+            )
         }
     }
 }

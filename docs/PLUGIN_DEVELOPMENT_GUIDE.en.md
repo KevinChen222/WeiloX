@@ -170,7 +170,84 @@ Throw `Error` with `err.code` (plus optional `err.httpStatus` / `err.retryAfterM
 
 ---
 
-## 8. Pre-Flight Checklist
+## 8. Native Wireless / USB ADB Plugin Install, Preview & Hot-Reload
+
+WeiloX exposes a native `ContentProvider` channel (authority: `com.amplayer.navidrome.plugins`, i.e. `${applicationId}.plugins`) for streaming local `.js`, `.zip`, or `.wlxplugin` binaries over USB or Android wireless debugging to run dry-run validation (`preview`), install, or same-version hot-reload, then read a redacted machine-readable JSON result. See [ADB Automation & Diagnostics Guide](./ADB_AUTOMATION_GUIDE.md) for the session and pre-authorization model.
+
+### 8.1 Endpoints & Prerequisites
+
+| Endpoint URI | Mode | Behavior |
+| :--- | :--- | :--- |
+| `content://com.amplayer.navidrome.plugins/v1/preview/<REQ_ID>` | Write (`w`) | Streams plugin bytes for static + sandbox inspection without modifying installed plugins. |
+| `content://com.amplayer.navidrome.plugins/v1/install/<REQ_ID>` | Write (`w`) | Streams plugin bytes for inspection, then auto-updates (if allowlisted and safe) or prompts the local confirmation dialog. |
+| `content://com.amplayer.navidrome.plugins/v1/preview/<REQ_ID>/result` | Read (`r`) | Returns the redacted preview JSON result (read-only, safe to poll). |
+| `content://com.amplayer.navidrome.plugins/v1/install/<REQ_ID>/result` | Read (`r`) | Returns the redacted install/hot-reload JSON result (read-only; **never re-triggers install**). |
+
+- **Caller & session gate**: Accepts `adb shell` (UID `2000`) only, and requires an active ADB test session with the `plugin_install` scope enabled (started manually in **Settings → System → ADB Test Session**, or auto-started via `start_session` when pre-authorized).
+- **Request ID & payload caps**: `<REQ_ID>` must match `^[A-Za-z0-9._-]{1,64}$` (rejecting `.` and `..`), cannot be reused (`request_id_conflict`), and expires after 15 minutes (`request_expired`). Single `.js` files are capped at **2 MiB**; `.zip`/`.wlxplugin` archives are capped at **4.25 MiB** (`4,456,448` bytes); empty payloads are rejected.
+
+### 8.2 Copyable Binary Pipe Commands (Bash/zsh & Windows CMD)
+
+Always pass `-s <SERIAL>` explicitly:
+
+```bash
+# Bash / zsh: discover USB or wireless device (after optional `adb pair` / `adb connect`)
+adb devices -l
+
+# Optional: auto-start a session when pre-authorization + plugin_install are enabled
+# (device must be unlocked and WeiloX must be in the foreground)
+adb -s <SERIAL> shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method start_session \
+  --extra scopes:s:ui_read_nav,diagnostics,plugin_install
+
+# 1. Dry-run preview (validates package without installing)
+REQ_ID="preview-$(date +%s)"
+cat my-plugin.zip | adb -s <SERIAL> exec-in \
+  "content write --uri content://com.amplayer.navidrome.plugins/v1/preview/${REQ_ID}"
+adb -s <SERIAL> shell content read \
+  --uri "content://com.amplayer.navidrome.plugins/v1/preview/${REQ_ID}/result"
+
+# 2. Install or same-version hot-reload (.zip / .wlxplugin / .js)
+REQ_ID="install-$(date +%s)"
+cat my-plugin.zip | adb -s <SERIAL> exec-in \
+  "content write --uri content://com.amplayer.navidrome.plugins/v1/install/${REQ_ID}"
+adb -s <SERIAL> shell content read \
+  --uri "content://com.amplayer.navidrome.plugins/v1/install/${REQ_ID}/result"
+```
+
+```cmd
+REM Windows CMD: pipe raw binary bytes with input redirection (<)
+set REQ_ID=preview-001
+adb -s <SERIAL> exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/preview/%REQ_ID%" < my-plugin.zip
+adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.plugins/v1/preview/%REQ_ID%/result
+
+set REQ_ID=install-001
+adb -s <SERIAL> exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/install/%REQ_ID%" < my-plugin.zip
+adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.plugins/v1/install/%REQ_ID%/result
+```
+
+### 8.3 Agent JSON Contract, Hot-Reload & Security Triggers
+
+- **Redacted JSON Schema (`schemaVersion: 1`)**: Fields include `schemaVersion`, `requestId`, `ok`, `status`, `pluginId`, `previousVersion`, `version`, `contentSha256`, `contentChanged`, `enabled`, `securityDelta` (`{ requiresReconfirmation, triggers }`), `warnings`, `errorCode`, `failedStage` (`auth` | `upload` | `validate` | `preview` | `confirmation` | `install`), and `hint` (`app_not_in_foreground` | `awaiting_user_confirmation`). Responses **never** include raw script source, cookies, tokens, header values, or `userVariables`.
+- **Success vs. non-terminal/error statuses**:
+  - `ok: true`: `installed` (first install), `updated` (replaced & hot-reloaded), `unchanged` (identical `contentSha256`, short-circuited with zero reinstall and zero playback disruption), `validated` (`preview` passed).
+  - `ok: false`: `confirmation_required` (user must approve on device; if `hint == "app_not_in_foreground"`, bring WeiloX to foreground and poll the same `/result` URI until terminal), `rejected_by_user`, `request_expired`, or `failed` (check `errorCode`: `session_inactive`, `scope_denied`, `invalid_request_id`, `request_id_conflict`, `payload_empty`, `payload_too_large`, `preview_failed`, `install_failed`, `upload_failed`, `upload_timeout`, `session_revoked`).
+- **Same-Version Hot-Reload**:
+  - Installing over an existing plugin uses versioned directories plus `contentSha256` comparison. When the **same `version` string** is uploaded with a **changed `contentSha256`**, WeiloX cancels in-flight plugin tasks, clears plugin snapshots and stream caches, preserves existing `srcUrl` and LX enhancer enabled state, and immediately forces plugin Home/Library UI refresh without requiring a version bump.
+- **Five Security Re-Confirmation Triggers (`PluginSecurityTrigger`)**: Even for allowlisted dev plugins, any of these triggers sets `securityDelta.requiresReconfirmation = true` and forces local human approval:
+  1. `network_scope_expanded` (`NETWORK_SCOPE_EXPANDED`): adds outbound hosts, removes an allowlist, or relaxes `allowPrivateNetwork`.
+  2. `sensitive_capability_or_headers_added` (`SENSITIVE_CAPABILITY_OR_HEADERS_ADDED`): changes `kind`, expands declarative `requestHeaders`, or adds sensitive/write/auth/delegated-DRM capabilities.
+  3. `auth_method_changed` (`AUTH_METHOD_CHANGED`): changes `webAuth`, `qrAuth`, or secret/sensitive `userVariables`.
+  4. `version_downgrade` (`VERSION_DOWNGRADE`): incoming semantic version is lower than installed.
+  5. `source_conflict` (`SOURCE_CONFLICT`): existing plugin is bound to a remote `srcUrl`, while incoming is local or points to a different URL.
+- **Persistent Dev Plugin Auto-Update Under Pre-Auth**:
+  - The local confirmation dialog offers **Install Once**, **Allow Updates This Session**, **Allow Updates Across Restarts** (when ADB pre-authorization is enabled), and **Cancel**.
+  - Persisted dev `pluginId` entries live in private `noBackupFilesDir` (excluded from Android Auto Backup and WeiloX Backup v5) and can be revoked individually by tapping plugin chips in **Settings → System → ADB Test Session**, or cleared globally via **Revoke Auto-Start Authorization**.
+
+---
+
+## 9. Pre-Flight Checklist
 
 - [ ] `plugin.json` validates against `plugin.manifest.schema.json` (`schemaVersion: 1`, explicit `id` if `name` is localized, PNG/WebP/JPEG icon `<= 128 KiB`, `<= 64` files, `<= 4 MiB` unpacked).
 - [ ] Both `locales/en.json` and `locales/zh-CN.json` cover every manifest and runtime `env.t(...)` string.

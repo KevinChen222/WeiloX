@@ -62,6 +62,38 @@ class SelfElevationGuardTest {
     }
 
     @Test
+    fun `actions and programmatic mutations targeting preauth controls are rejected`() {
+        val preAuthTokens = listOf(
+            "preauth",
+            "pre_auth",
+            "auto_start",
+            "autostart",
+            "auto_renew",
+            "autorenew",
+            "allowed_plugin",
+            "revoke_preauth",
+            "preauth_expiry",
+        )
+        for (token in preAuthTokens) {
+            val targetDenied = SelfElevationGuard.checkAction(action = "click", target = "settings.$token.toggle")
+            assertFalse("Expected target containing '$token' to be denied", targetDenied.allowed)
+            assertEquals(SelfElevationGuard.ERROR_CODE_SELF_ELEVATION_FORBIDDEN, targetDenied.errorCode)
+
+            val actionDenied = SelfElevationGuard.checkProgrammaticMutation(operation = "update_$token")
+            assertFalse("Expected programmatic mutation '$token' to be denied", actionDenied.allowed)
+            assertEquals(SelfElevationGuard.ERROR_CODE_SELF_ELEVATION_FORBIDDEN, actionDenied.errorCode)
+
+            val argKeyDenied = SelfElevationGuard.checkAction(
+                action = "click",
+                target = "settings.panel",
+                arguments = mapOf(token to "true"),
+            )
+            assertFalse("Expected argument key '$token' to be denied", argKeyDenied.allowed)
+            assertEquals(SelfElevationGuard.ERROR_CODE_SELF_ELEVATION_FORBIDDEN, argKeyDenied.errorCode)
+        }
+    }
+
+    @Test
     fun `ordinary app navigation and playback actions are allowed`() {
         assertTrue(SelfElevationGuard.checkAction("navigate", "library.albums").allowed)
         assertTrue(SelfElevationGuard.checkAction("tap", "now_playing.play_pause").allowed)

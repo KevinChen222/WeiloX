@@ -35,6 +35,12 @@ object AutomationErrorCodes {
     const val EXECUTION_FAILED: String = "execution_failed"
     const val LIFECYCLE_INTERRUPTED: String = "lifecycle_interrupted"
     const val AWAITING_USER_CONFIRMATION: String = "awaiting_user_confirmation"
+    const val PREAUTH_DISABLED: String = "preauth_disabled"
+    const val PREAUTH_EXPIRED: String = "preauth_expired"
+    const val DEVICE_LOCKED: String = "device_locked"
+    const val APP_NOT_IN_FOREGROUND: String = "app_not_in_foreground"
+    const val SCOPE_NOT_PREAUTHORIZED: String = "scope_not_preauthorized"
+    const val AUTO_RENEW_DISABLED: String = "auto_renew_disabled"
 }
 
 @Serializable

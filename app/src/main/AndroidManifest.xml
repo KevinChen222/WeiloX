@@ -136,6 +136,14 @@
             android:multiprocess="false"
             tools:ignore="ExportedContentProvider" />
 
+        <provider
+            android:name=".automation.WeiloPluginDevContentProvider"
+            android:authorities="${applicationId}.plugins"
+            android:exported="true"
+            android:grantUriPermissions="false"
+            android:multiprocess="false"
+            tools:ignore="ExportedContentProvider" />
+
         <receiver
             android:name=".widget.AmCompactWidgetReceiver"
             android:exported="true"

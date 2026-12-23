@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adb_plugin_install_title_install">Confirm ADB Plugin Install</string>
+    <string name="adb_plugin_install_title_update">Confirm ADB Plugin Update</string>
+    <string name="adb_plugin_install_title_security_update">Review Plugin Permission Changes</string>
+    <string name="adb_plugin_install_subtitle">An active ADB automation session requested installing a local plugin package.</string>
+    <string name="adb_plugin_install_meta_plugin_id">Plugin ID</string>
+    <string name="adb_plugin_install_version_change">%1$s -> %2$s</string>
+    <string name="adb_plugin_install_security_header">Re-confirmation required due to security changes:</string>
+    <string name="adb_plugin_install_trigger_network_scope">Outbound network scope expanded</string>
+    <string name="adb_plugin_install_trigger_network_scope_domains">Outbound network scope expanded: %1$s</string>
+    <string name="adb_plugin_install_trigger_sensitive_capability">Sensitive capabilities, plugin type, or request headers expanded</string>
+    <string name="adb_plugin_install_trigger_auth_changed">Authentication method or secret variables changed</string>
+    <string name="adb_plugin_install_trigger_version_downgrade">Plugin version downgrade detected</string>
+    <string name="adb_plugin_install_trigger_source_conflict">Remote update source URL conflicts with local install</string>
+    <string name="adb_plugin_install_action_install_once">Install Once</string>
+    <string name="adb_plugin_install_action_allow_session">Allow Updates This Session</string>
+    <string name="adb_plugin_install_action_allow_persistent">Allow Updates Across Restarts</string>
+    <string name="adb_plugin_install_action_cancel">Cancel</string>
+    <string name="adb_plugin_install_applying">Applying plugin package…</string>
+</resources>

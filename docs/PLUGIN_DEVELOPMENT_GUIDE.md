@@ -256,7 +256,97 @@ npx esbuild src/index.ts --bundle --platform=neutral --format=cjs --target=es202
   --outfile=dist/src/index.js
 ```
 
-### 8.2 运行时诊断日志导出与自动脱敏（远程排障）
+### 8.2 原生无线 / USB ADB 插件安装、校验与同版本热重载
+
+WeiloX 暴露原生 `ContentProvider` 通道（Authority：`com.amplayer.navidrome.plugins`，即 `${applicationId}.plugins`），支持通过 USB 或 Android 无线调试将本地 `.js` / `.zip` / `.wlxplugin` 二进制包直接管道写入设备完成干跑校验（`preview`）、安装或同版本热重载，并查询脱敏的结构化 JSON 结果。完整会话与预授权规则见 [ADB 自动化与诊断指南](./ADB_AUTOMATION_GUIDE.md)。
+
+#### 端点与前提条件
+
+| 端点 URI | 模式 | 行为 |
+| :--- | :--- | :--- |
+| `content://com.amplayer.navidrome.plugins/v1/preview/<REQ_ID>` | 写入 (`w`) | 上传二进制包执行静态与沙箱预检，**不修改**任何已安装插件。 |
+| `content://com.amplayer.navidrome.plugins/v1/install/<REQ_ID>` | 写入 (`w`) | 上传二进制包执行预检，按安全策略自动更新或唤起本机人工确认框。 |
+| `content://com.amplayer.navidrome.plugins/v1/preview/<REQ_ID>/result` | 只读 (`r`) | 读取预检 JSON 结果（纯只读，可安全轮询）。 |
+| `content://com.amplayer.navidrome.plugins/v1/install/<REQ_ID>/result` | 只读 (`r`) | 读取安装/热重载 JSON 结果（纯只读，**绝不重复触发安装**）。 |
+
+- **身份与会话门槛**：仅接受 `adb shell`（UID `2000`）调用，且须存在活跃的 ADB 测试会话并已开启 `plugin_install` 权限（在 **设置 → 系统 → ADB 测试会话** 手动启动，或开启预授权后通过 `start_session` 自动启动）。
+- **请求 ID 与体积上限**：`<REQ_ID>` 须满足 `^[A-Za-z0-9._-]{1,64}$`（不可为 `.` 或 `..`），同一 ID 不可复用（冲突返回 `request_id_conflict`），结果保留 15 分钟（过期返回 `request_expired`）；单文件 `.js` 上限 **2 MiB**，`.zip`/`.wlxplugin` 原始归档上限 **4.25 MiB**（`4,456,448` 字节），禁止空负载。
+
+#### 可复制命令（Bash/zsh 与 Windows CMD）
+
+多设备环境一律显式传 `-s <SERIAL>`：
+
+```bash
+# Bash / zsh：发现设备（或先通过无线调试 adb pair / adb connect 连接）
+adb devices -l
+
+# 若已在本机开启预授权且允许 plugin_install，可直接拉起会话（设备须解锁且 WeiloX 位于前台）
+adb -s <SERIAL> shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method start_session \
+  --extra scopes:s:ui_read_nav,diagnostics,plugin_install
+
+# 1. 干跑预检（不安装、不改动现有插件）
+REQ_ID="preview-$(date +%s)"
+cat my-plugin.zip | adb -s <SERIAL> exec-in \
+  "content write --uri content://com.amplayer.navidrome.plugins/v1/preview/${REQ_ID}"
+adb -s <SERIAL> shell content read \
+  --uri "content://com.amplayer.navidrome.plugins/v1/preview/${REQ_ID}/result"
+
+# 2. 安装或同版本热重载（支持 .zip / .wlxplugin / .js）
+REQ_ID="install-$(date +%s)"
+cat my-plugin.zip | adb -s <SERIAL> exec-in \
+  "content write --uri content://com.amplayer.navidrome.plugins/v1/install/${REQ_ID}"
+adb -s <SERIAL> shell content read \
+  --uri "content://com.amplayer.navidrome.plugins/v1/install/${REQ_ID}/result"
+```
+
+```cmd
+REM Windows CMD：二进制重定向（使用 < 重定向文件流，勿用 echo）
+set REQ_ID=preview-001
+adb -s <SERIAL> exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/preview/%REQ_ID%" < my-plugin.zip
+adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.plugins/v1/preview/%REQ_ID%/result
+
+set REQ_ID=install-001
+adb -s <SERIAL> exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/install/%REQ_ID%" < my-plugin.zip
+adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.plugins/v1/install/%REQ_ID%/result
+```
+
+#### Agent 判定 JSON 契约与错误规则
+
+`/result` 端点返回 `schemaVersion: 1` 的脱敏 UTF-8 JSON（**绝不包含脚本源码、Cookie、令牌、请求头值或 `userVariables` 明文**）：
+
+- **核心字段**：`schemaVersion`、`requestId`、`ok`、`status`、`pluginId`、`previousVersion`、`version`、`contentSha256`、`contentChanged`、`enabled`、`securityDelta`（`{ requiresReconfirmation, triggers }`）、`warnings`、`errorCode`、`failedStage`（`auth` / `upload` / `validate` / `preview` / `confirmation` / `install`）、`hint`（如 `app_not_in_foreground`、`awaiting_user_confirmation`）。
+- **成功状态（`ok: true`）**：`installed`（首次安装完成）、`updated`（已覆盖更新并热重载）、`unchanged`（`contentSha256` 与已装版本完全一致，零重装、零打断播放）、`validated`（`preview` 预检通过）。
+- **等待或失败状态（`ok: false`）**：
+  - `confirmation_required`：需要本机人工点击确认框；若 `hint` 为 `app_not_in_foreground`，先将 WeiloX 切回前台再请用户确认，随后轮询同一 `/result` URI 直至终态。
+  - `rejected_by_user`：用户取消了安装确认。
+  - `request_expired`：请求超过 15 分钟 TTL 已过期，需使用新 `<REQ_ID>` 重试。
+  - `failed`：按 `errorCode` 与 `failedStage` 排障（常见：`session_inactive`、`scope_denied`、`invalid_request_id`、`request_id_conflict`、`payload_empty`、`payload_too_large`、`preview_failed`、`install_failed`、`upload_failed`、`upload_timeout`、`session_revoked`）。
+
+#### 同版本热重载机制
+
+- 宿主按安装版本号目录与 `contentSha256` 原子提交插件更新：
+  - 若新包 `contentSha256` 与已装插件完全一致，立即短路返回 `status: "unchanged"`、`contentChanged: false`，不重启沙箱、不清空快照、不中断播放。
+  - 若 **`version` 字符串不变但 `contentSha256` 发生变化**，宿主会自动取消该插件在途任务、清理快照与流缓存，保留既有 `srcUrl` 与 LX 增强器启用状态，并立刻触发插件首页与曲库 UI 强制刷新，开发联调无需反复递增 `version`。
+
+#### 五类强制人工复核安全触发器（`PluginSecurityTrigger`）
+
+即使插件已加入开发期自动更新白名单，只要新包触发以下任意一项，宿主都会强制弹出人工确认框（`securityDelta.requiresReconfirmation = true`）：
+
+1. **`network_scope_expanded`**（`NETWORK_SCOPE_EXPANDED`）：新增出站域名、取消域名白名单，或放宽 `allowPrivateNetwork`。
+2. **`sensitive_capability_or_headers_added`**（`SENSITIVE_CAPABILITY_OR_HEADERS_ADDED`）：变更插件 `kind`、扩展声明式 `requestHeaders`，或新增认证/写操作/委托 DRM 等敏感能力。
+3. **`auth_method_changed`**（`AUTH_METHOD_CHANGED`）：修改 `webAuth`、`qrAuth` 或敏感/机密 `userVariables` 定义。
+4. **`version_downgrade`**（`VERSION_DOWNGRADE`）：新包语义化版本低于当前已安装版本。
+5. **`source_conflict`**（`SOURCE_CONFLICT`）：已装插件绑定了远程 `srcUrl`，而新包来自本地或指向不同 URL。
+
+#### 预授权下的跨重启开发插件自动更新
+
+- 首次安装或触发安全复核时，本机确认框提供 **仅本次安装**、**本次会话允许更新**、**允许跨重启自动更新**（仅在开启 ADB 自动启动预授权时显示）与 **取消**。
+- 选择 **允许跨重启自动更新** 后，该 `pluginId` 会写入应用私有 `noBackupFilesDir` 预授权白名单（不进入 Android 自动备份或 WeiloX 备份 v5）；后续只要处于活跃会话、启用 `plugin_install` 且未触发上述 5 类安全变更，即可静默热重载。
+- 开发者可随时在 **设置 → 系统 → ADB 测试会话** 点击单个插件标签单独撤销，或点击 **撤销自动启动授权** 一键清空并立即结束当前会话。
+
+### 8.3 运行时诊断日志导出与自动脱敏（远程排障）
 
 - **自动采集范围**：宿主环形缓冲（最近 `1,500` 条，滚动持久化于应用缓存目录约 `1 MiB`，`.log` 导出时间线预算对齐为 `768 KiB` 并支持全分类错误锚定窗口，跨重启与沙箱异常保留）持续采集 JS `console.{log,info,warn,error,debug}`、沙箱绑定/超时/方法异常、HTTP 状态码/耗时/白名单与 SSRF 拦截/429 冷却、认证流程摘要、流解析与 **SABR 会话（按关联 ID 记录状态与阶段）**、DRM 阶段/HTTP 状态与 ExoPlayer 播放/解码回退事件；报告头部自动附带宿主版本、Android/设备/ABI、`DeviceAudioCapabilities`（Widevine/ClearKey、`SabrSupport: v1` 容器列表、Atmos/EAC3/AC3/ALAC/FLAC 支持）及已装插件清单。
 - **零泄密脱敏规则**：入库与导出双重脱敏，自动将敏感请求头（`Authorization`、`Cookie`、`Set-Cookie`、`Media-User-Token`、`Music-User-Token`、`X-API-Key` 及各类 auth/token/session/visitor 头）、URL 敏感查询参数、`Bearer`/`Basic` 令牌、JWT、Cookie 键值对及 **SABR 敏感字段**（`videoPlaybackUstreamerConfig`、`ustreamerConfig`、`poToken`、`playbackCookie`、`reloadContext`、`reloadToken`、`sabrContext` 等）替换为 `[REDACTED len=N]`；`userVariables` 仅输出键名与 `SET`/`EMPTY` 状态，绝不输出明文值。
@@ -264,7 +354,7 @@ npx esbuild src/index.ts --bundle --platform=neutral --format=cjs --target=es202
   - 单插件排障：**音源管理 → 插件详情 → 诊断日志**（一键分享 `.log` 文件、SAF 保存到本地文件、清空该插件日志）。
   - 全局排障：**设置 → 系统 → 导出全部插件运行日志**（一键分享、保存到文件或清空全部日志）。
 
-### 8.3 高频故障速查
+### 8.4 高频故障速查
 
 | 现象 / 错误 | 根因与修复 |
 | :--- | :--- |
@@ -277,7 +367,7 @@ npx esbuild src/index.ts --bundle --platform=neutral --format=cjs --target=es202
 | 扫码风控或假阳性 | 扫码请求必设 `withCredentials: false, saveResponseCookies: false, headers: { Cookie: "" }`；`cookieDomains` 仅单一父域 |
 | 播客锁集播短提示语音 | 检测锁集标志/异常短时长直接抛 `UNAVAILABLE`，试听显式标 `isPreview: true, audioByteCachePolicy: "no-store"` |
 
-### 8.4 交付前自检清单
+### 8.5 交付前自检清单
 
 - [ ] `plugin.json` 合法（`schemaVersion: 1`、合理 `minHostVersion`、无尾逗号/注释）、图标 PNG/WebP/JPEG `<= 128 KiB`、无禁止后缀与垃圾文件。
 - [ ] `locales/zh-CN.json` 与 `locales/en.json` 键完整对齐；运行期文案全部走 `env.t(...)`，无硬编码单语种。

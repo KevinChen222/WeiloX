@@ -33,6 +33,7 @@ import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
 import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginImportResult
+import com.amplayer.navidrome.core.source.PluginInstallOptions
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
@@ -114,7 +115,7 @@ class DefaultPluginManager(
     private val _sources = MutableStateFlow<ImmutableList<MusicSource>>(persistentListOf())
     override val sources: StateFlow<ImmutableList<MusicSource>> = _sources.asStateFlow()
 
-    private val packageStorage = PluginPackageStorage(fileStore = fileStore, json = json)
+    private val packageStorage = PluginPackageStorage(fileStore = fileStore, json = json, clockMs = clockMs)
 
     private val registryStore = PluginRegistryStore(
         fileStore = fileStore,
@@ -149,7 +150,7 @@ class DefaultPluginManager(
         musicFreeAdapter = musicFreeAdapter,
         clockMs = clockMs,
         previewFromBytes = ::previewPluginFromBytes,
-        confirmInstall = ::confirmInstallPlugin,
+        confirmInstall = { confirmInstallPlugin(it) },
     )
 
     override val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>>
@@ -204,14 +205,7 @@ class DefaultPluginManager(
             val existingIds = registryStore.withLock { registryStore.recordsById.keys.toSet() }
             musicFreeAdapter.inspectScript(sourceCode, srcUrl, existingIds)
         }.onFailure { err ->
-            diagnosticLogger.log(
-                level = PluginLogLevel.ERROR,
-                category = PluginLogCategory.LIFECYCLE,
-                pluginId = null,
-                event = "preview_source_failed",
-                message = "Plugin script preview failed: ${err.message ?: err.javaClass.simpleName}",
-                detail = srcUrl?.let { "srcUrl=${PluginDiagnosticRedactor.redactUrl(it)}" },
-            )
+            logLifecycleError(null, "preview_source_failed", "Plugin script preview failed: ${err.message ?: err.javaClass.simpleName}", srcUrl?.let { "srcUrl=${PluginDiagnosticRedactor.redactUrl(it)}" })
         }
 
     override suspend fun previewPluginFromBytes(
@@ -225,39 +219,42 @@ class DefaultPluginManager(
             lowerName.endsWith(".zip") ||
             lowerName.endsWith(".wlxplugin")
         if (treatAsZip) {
+            require(bytes.size <= PluginZipExtractor.MAX_RAW_ZIP_BYTES) {
+                "Plugin ZIP archive (${bytes.size} bytes) exceeds ${PluginZipExtractor.MAX_RAW_ZIP_BYTES} byte limit"
+            }
             val extracted = PluginZipExtractor.extractFromZipBytes(bytes)
             val existingIds = registryStore.withLock { registryStore.recordsById.keys.toSet() }
             musicFreeAdapter.inspectPackage(pkg = extracted, srcUrl = srcUrl, existingPluginIds = existingIds)
         } else {
+            require(bytes.size <= MAX_SINGLE_JS_BYTES) {
+                "Single-file plugin script (${bytes.size} bytes) exceeds 2 MiB limit ($MAX_SINGLE_JS_BYTES bytes)"
+            }
             require(bytes.none { it == 0.toByte() }) {
                 "Unsupported binary file; import a .zip/.wlxplugin package or a UTF-8 .js script"
             }
             previewPluginFromSource(bytes.toString(Charsets.UTF_8), srcUrl).getOrThrow()
         }
     }.onFailure { err ->
-        diagnosticLogger.log(
-            level = PluginLogLevel.ERROR,
-            category = PluginLogCategory.LIFECYCLE,
-            pluginId = null,
-            event = "preview_bytes_failed",
-            message = "Plugin package preview failed (${fileName ?: "unknown"}): ${err.message ?: err.javaClass.simpleName}",
-        )
+        logLifecycleError(null, "preview_bytes_failed", "Plugin package preview failed (${fileName ?: "unknown"}): ${err.message ?: err.javaClass.simpleName}")
     }
 
     override suspend fun previewPluginFromUrl(url: String): Result<PluginPreviewInfo> =
         remoteUpdater.previewPluginFromUrl(url).onFailure { err ->
-            diagnosticLogger.log(
-                level = PluginLogLevel.ERROR,
-                category = PluginLogCategory.LIFECYCLE,
-                pluginId = null,
-                event = "preview_url_failed",
-                message = "Remote plugin preview failed: ${err.message ?: err.javaClass.simpleName}",
-                detail = "url=${PluginDiagnosticRedactor.redactUrl(url)}",
-            )
+            logLifecycleError(null, "preview_url_failed", "Remote plugin preview failed: ${err.message ?: err.javaClass.simpleName}", "url=${PluginDiagnosticRedactor.redactUrl(url)}")
         }
 
-    override suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult> = runSuspendCatching {
-        registryStore.installConfirmed(preview) { serverId ->
+    override suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult> =
+        confirmInstallPlugin(preview, PluginInstallOptions())
+
+    override suspend fun confirmInstallPlugin(
+        preview: PluginPreviewInfo,
+        options: PluginInstallOptions,
+    ): Result<PluginImportResult> = runSuspendCatching {
+        registryStore.installConfirmed(preview, options) { serverId, replacedExisting ->
+            if (replacedExisting) {
+                jsEngine.cancelPluginTasks(preview.pluginId)
+                snapshotCacheStore?.clearPlugin(preview.pluginId)
+            }
             streamCoordinator.invalidateStreamsForServer(serverId)
             streamCoordinator.cancelFlightsForServer(serverId)
         }
@@ -272,43 +269,19 @@ class DefaultPluginManager(
             detail = "kind=${p.kind.name} minHost=${p.minHostVersion ?: "none"} domains=${p.declaredDomains.size}",
         )
     }.onFailure { err ->
-        diagnosticLogger.log(
-            level = PluginLogLevel.ERROR,
-            category = PluginLogCategory.LIFECYCLE,
-            pluginId = preview.pluginId,
-            event = "plugin_install_failed",
-            message = "Failed to install '${preview.name}': ${err.message ?: err.javaClass.simpleName}",
-        )
+        logLifecycleError(preview.pluginId, "plugin_install_failed", "Failed to install '${preview.name}': ${err.message ?: err.javaClass.simpleName}")
     }
 
     override suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult> =
         remoteUpdater.updatePluginFromUrl(pluginId).onFailure { err ->
-            diagnosticLogger.log(
-                level = PluginLogLevel.ERROR,
-                category = PluginLogCategory.LIFECYCLE,
-                pluginId = pluginId,
-                event = "plugin_update_failed",
-                message = "Remote plugin update failed: ${err.message ?: err.javaClass.simpleName}",
-            )
+            logLifecycleError(pluginId, "plugin_update_failed", "Remote plugin update failed: ${err.message ?: err.javaClass.simpleName}")
         }
 
     override suspend fun checkPluginUpdateFromUrl(pluginId: String): Result<PluginUpdateResult> =
         remoteUpdater.checkPluginUpdateFromUrl(pluginId).onSuccess { outcome ->
-            diagnosticLogger.log(
-                level = PluginLogLevel.INFO,
-                category = PluginLogCategory.LIFECYCLE,
-                pluginId = pluginId,
-                event = "plugin_update_check",
-                message = "Remote update check outcome=${outcome::class.java.simpleName}",
-            )
+            logLifecycleInfo(pluginId, "plugin_update_check", "Remote update check outcome=${outcome::class.java.simpleName}")
         }.onFailure { err ->
-            diagnosticLogger.log(
-                level = PluginLogLevel.ERROR,
-                category = PluginLogCategory.LIFECYCLE,
-                pluginId = pluginId,
-                event = "plugin_update_check_failed",
-                message = "Remote update check failed: ${err.message ?: err.javaClass.simpleName}",
-            )
+            logLifecycleError(pluginId, "plugin_update_check_failed", "Remote update check failed: ${err.message ?: err.javaClass.simpleName}")
         }
 
     override suspend fun confirmPluginUpdate(preview: PluginPreviewInfo): Result<PluginImportResult> =
@@ -413,12 +386,7 @@ class DefaultPluginManager(
         pluginId: String,
         cookiesByDomain: Map<String, Map<String, String>>,
         rawCookieHeader: String?,
-    ): Result<PluginAuthState> = submitWebAuthCookies(
-        pluginId = pluginId,
-        cookiesByDomain = cookiesByDomain,
-        rawCookieHeader = rawCookieHeader,
-        sessionMetadata = null,
-    )
+    ): Result<PluginAuthState> = submitWebAuthCookies(pluginId, cookiesByDomain, rawCookieHeader, sessionMetadata = null)
 
     override suspend fun submitWebAuthCookies(
         pluginId: String,
@@ -700,5 +668,17 @@ class DefaultPluginManager(
         sourcesByServerId.clear()
         sourcesByServerId.putAll(nextSources)
         _sources.value = nextSources.values.toImmutableList()
+    }
+
+    private fun logLifecycleInfo(pluginId: String?, event: String, message: String, detail: String? = null) {
+        diagnosticLogger.log(PluginLogLevel.INFO, PluginLogCategory.LIFECYCLE, pluginId, event, message, detail)
+    }
+
+    private fun logLifecycleError(pluginId: String?, event: String, message: String, detail: String? = null) {
+        diagnosticLogger.log(PluginLogLevel.ERROR, PluginLogCategory.LIFECYCLE, pluginId, event, message, detail)
+    }
+
+    companion object {
+        const val MAX_SINGLE_JS_BYTES: Int = 2 * 1024 * 1024
     }
 }

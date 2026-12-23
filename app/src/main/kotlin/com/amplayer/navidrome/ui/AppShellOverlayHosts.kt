@@ -26,6 +26,7 @@ import com.amplayer.navidrome.ui.common.SongRatingDialog
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
+import com.amplayer.navidrome.ui.plugin.AdbPluginInstallConfirmHost
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 
@@ -220,6 +221,8 @@ internal fun AppShellGlobalDialogsHost(
             onDismiss = libraryBrowseViewModel::dismissArtistPicker,
         )
     }
+
+    AdbPluginInstallConfirmHost()
 }
 
 /**

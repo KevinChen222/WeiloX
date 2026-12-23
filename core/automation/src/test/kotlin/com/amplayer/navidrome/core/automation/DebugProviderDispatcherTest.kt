@@ -12,6 +12,9 @@ import com.amplayer.navidrome.core.automation.protocol.RequestsListResponse
 import com.amplayer.navidrome.core.automation.protocol.StateResponse
 import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
+import com.amplayer.navidrome.core.automation.session.AdbPreAuthSessionController
+import com.amplayer.navidrome.core.automation.session.AdbPreAuthStore
+import com.amplayer.navidrome.core.automation.session.AdbSessionStatusSnapshot
 import com.amplayer.navidrome.core.automation.session.AutomationLifecycleGuard
 import com.amplayer.navidrome.core.automation.session.MonotonicClock
 import com.amplayer.navidrome.core.automation.spi.AutomationCommandExtension
@@ -21,10 +24,12 @@ import com.amplayer.navidrome.core.automation.spi.AutomationDiagnosticsCatalog
 import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
 import com.amplayer.navidrome.core.automation.spi.AutomationHostStateSnapshot
 import com.amplayer.navidrome.core.automation.transport.DebugProviderDispatcher
+import com.amplayer.navidrome.core.automation.transport.DebugSessionCallHandler
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSourceDescriptor
 import com.amplayer.navidrome.core.common.diagnostics.diagnosticsCorrelation
+import java.io.File
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -32,9 +37,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class DebugProviderDispatcherTest {
+
+    @get:Rule
+    val tempFolder: TemporaryFolder = TemporaryFolder()
 
     private class FakeClock(var nowMs: Long = 10_000L) : MonotonicClock {
         override fun elapsedRealtimeMillis(): Long = nowMs
@@ -63,6 +73,10 @@ class DebugProviderDispatcherTest {
         val caps = AutomationJson.decodeFromString<CapabilitiesResponse>(capsResult.json)
         assertFalse(caps.sessionActive)
         assertTrue(caps.grantedScopes.isEmpty())
+        assertTrue("session_status" in caps.supportedMethods)
+        assertTrue("start_session" in caps.supportedMethods)
+        assertTrue("renew_session" in caps.supportedMethods)
+        assertTrue("stop_session" in caps.supportedMethods)
 
         for (path in listOf("/v1/state", "/v1/requests", "/v1/result/req-1", "/v1/diagnostics/sources")) {
             val res = dispatcher.dispatchReadUri(path)
@@ -275,5 +289,94 @@ class DebugProviderDispatcherTest {
         val unknownMethod = dispatcher.dispatchCall("unknown_op")
         assertFalse(unknownMethod.ok)
         assertEquals(AutomationErrorCodes.NOT_IMPLEMENTED, unknownMethod.errorCode)
+    }
+
+    @Test
+    fun `session call methods support status start renew and stop through dispatcher`() = runTest {
+        val clock = FakeClock()
+        val wallMs = 5_000_000L
+        val sessionManager = AdbAutomationSessionManager(clock)
+        val guard = AutomationLifecycleGuard(sessionManager, clock)
+        guard.onForegroundChanged(true)
+        guard.onWindowFocusChanged(true)
+        val registry = AutomationRequestRegistry.createForTesting(clock, sessionManager)
+        val preAuthStore = AdbPreAuthStore(
+            storageFile = File(tempFolder.root, AdbPreAuthStore.FILE_NAME),
+            wallClockMs = { wallMs },
+        )
+        preAuthStore.setSessionDurationMinutes(30)
+        preAuthStore.setAllowedScopes(
+            setOf(
+                AdbAutomationScope.UI_READ_NAV,
+                AdbAutomationScope.DIAGNOSTICS,
+                AdbAutomationScope.PLUGIN_INSTALL,
+            ),
+        )
+        preAuthStore.setEnabled(true)
+
+        val controller = AdbPreAuthSessionController.createForTesting(
+            preAuthStore = preAuthStore,
+            sessionManager = sessionManager,
+            lifecycleGuard = guard,
+            wallClockMs = { wallMs },
+        )
+        val dispatcher = DebugProviderDispatcher.createForTesting(
+            sessionManager = sessionManager,
+            lifecycleGuard = guard,
+            requestRegistry = registry,
+            sessionCallHandler = DebugSessionCallHandler(controller),
+        )
+
+        // session_status works even while inactive.
+        val statusRes = dispatcher.dispatchCall("session_status")
+        assertTrue(statusRes.ok)
+        val inactiveStatus = AutomationJson.decodeFromString<AdbSessionStatusSnapshot>(statusRes.json)
+        assertFalse(inactiveStatus.sessionActive)
+        assertTrue(inactiveStatus.preAuthEffective)
+
+        // Invalid durationMin / unknown scope return bad_request.
+        assertEquals(
+            AutomationErrorCodes.BAD_REQUEST,
+            dispatcher.dispatchCall("start_session", extras = mapOf("durationMin" to "abc")).errorCode,
+        )
+        assertEquals(
+            AutomationErrorCodes.BAD_REQUEST,
+            dispatcher.dispatchCall("start_session", extras = mapOf("scopes" to "nonexistent_scope")).errorCode,
+        )
+
+        // Forbidden scope returns self_elevation_forbidden.
+        assertEquals(
+            AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN,
+            dispatcher.dispatchCall("start_session", extras = mapOf("scopes" to "mcp_loopback")).errorCode,
+        )
+
+        // Start session with optional durationMin and comma-separated scopes.
+        val startRes = dispatcher.dispatchCall(
+            method = "start_session",
+            extras = mapOf("durationMin" to "15", "scopes" to "ui_read_nav,diagnostics"),
+        )
+        assertTrue(startRes.ok)
+        val startedStatus = AutomationJson.decodeFromString<AdbSessionStatusSnapshot>(startRes.json)
+        assertTrue(startedStatus.sessionActive)
+        assertEquals(15L * 60_000L, startedStatus.remainingDurationMs)
+        assertEquals(listOf("diagnostics", "ui_read_nav"), startedStatus.grantedScopes)
+
+        // renew_session denied while allowAutoRenew == false, then succeeds once enabled.
+        assertEquals(
+            AutomationErrorCodes.AUTO_RENEW_DISABLED,
+            dispatcher.dispatchCall("renew_session").errorCode,
+        )
+        preAuthStore.setAllowAutoRenew(true)
+        val renewRes = dispatcher.dispatchCall("renew_session", extras = mapOf("durationMin" to "10"))
+        assertTrue(renewRes.ok)
+        val renewedStatus = AutomationJson.decodeFromString<AdbSessionStatusSnapshot>(renewRes.json)
+        assertEquals(25L * 60_000L, renewedStatus.remainingDurationMs)
+
+        // stop_session stops live session while preserving pre-auth.
+        val stopRes = dispatcher.dispatchCall("stop_session", extras = mapOf("reason" to "done_testing"))
+        assertTrue(stopRes.ok)
+        val stoppedStatus = AutomationJson.decodeFromString<AdbSessionStatusSnapshot>(stopRes.json)
+        assertFalse(stoppedStatus.sessionActive)
+        assertTrue(stoppedStatus.preAuthEffective)
     }
 }

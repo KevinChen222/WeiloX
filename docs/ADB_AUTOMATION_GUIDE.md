@@ -8,26 +8,37 @@ Reference guide for the `:core:automation` engine, debug-only ADB `ContentProvid
 
 - **`:core:automation` (L1 0-Compose engine)**: Zero Compose, zero Room/Media3/OkHttp dependencies. Houses:
   - `AdbAutomationSessionManager` — in-memory session state machine, TTL expiry on a monotonic clock, independent scope toggles, per-account playlist grants, plugin dev allowlist, and in-memory 256-bit MCP bearer token hashing/verification.
+  - `AdbPreAuthStore` & `AdbPreAuthSessionController` — atomic `noBackupFilesDir`-backed non-secret pre-authorization store (`adb_automation_preauth.json`) and ADB session auto-start/auto-renew controller enforcing foreground, unlocked, expiry, and scope ceiling checks.
+  - `AdbPluginInstallCoordinator` — serialized binary plugin preview/install pipeline enforcing payload limits, `contentSha256` unchanged short-circuit, five security re-confirmation triggers, and redacted JSON results.
   - `AutomationLifecycleGuard` — volatile fast-path idle guard for 120Hz touch dispatch and strict 5-category interrupt separation across touch, foreground, window focus, keyguard lock, display interactivity, and sensitive screens.
-  - `SelfElevationGuard` — hard policy boundary preventing automation from modifying `settings.adb_test_session*`, escalating scopes, extending expiry, approving plugin privilege prompts, toggling MCP, or reading raw bearer tokens.
+  - `SelfElevationGuard` — hard policy boundary preventing automation from modifying `settings.adb_test_session*` or any pre-authorization controls, escalating scopes, extending expiry beyond authorized controls, approving plugin privilege prompts, toggling MCP, or reading raw bearer tokens.
   - `AutomationRequestRegistry` — bounded in-memory request tracking (`RUNNING`, `AWAITING_USER_CONFIRMATION`, `SUCCEEDED`, `FAILED`, `CANCELLED`) with `waitMs` result awaiting.
-  - `AdbCallerGuard` — caller UID/isolation verification, `requestId` validation (`^[A-Za-z0-9._-]{1,64}$`, rejecting `.` and `..`), and asynchronous UTF-8 `ParcelFileDescriptor` pipe streaming (`openUtf8ReadPipe`) to prevent binder pipe deadlocks.
-  - `DebugProviderDispatcher` — pure JVM-testable URI and `call` router delegating to optional `AutomationHostStateProvider`, `@IntoSet AutomationCommandExtension`, and `AutomationDiagnosticsCatalog`.
+  - `AdbCallerGuard` — Shell-UID-2000-only caller verification, `requestId` validation (`^[A-Za-z0-9._-]{1,64}$`, rejecting `.` and `..`), and asynchronous UTF-8 `ParcelFileDescriptor` pipe streaming (`openUtf8ReadPipe`) to prevent binder pipe deadlocks.
+  - `DebugProviderDispatcher` & `DebugSessionCallHandler` — pure JVM-testable URI and `call` router handling `session_status`, `start_session`, `renew_session`, `stop_session`, `act`, and `cancel`, delegating to optional `AutomationHostStateProvider`, `@IntoSet AutomationCommandExtension`, and `AutomationDiagnosticsCatalog`.
 - **`:core:common` diagnostics primitives**:
   - `DiagnosticsGate` — single `@Volatile` bitmask (`BIT_NONE` when idle) so production hot paths incur zero allocation when diagnostics are inactive.
   - `DiagnosticsSource` (`@IntoSet`) and `DiagnosticsCorrelationContext` — pluggable diagnostic sources with per-source redaction policies and request correlation IDs.
 - **`:app` host integration**:
-  - Debug-only `ContentProvider` with authority `com.amplayer.navidrome.debug` (absent from release builds).
-  - Settings entry at **Settings -> System -> ADB Test Session** (`SettingsSubPage.ADB_TEST_SESSION`) for human-only session start, duration selection (`15 min` / `30 min` / `60 min`), scope toggles, and immediate revocation.
+  - Debug-only `ContentProvider` with authority `com.amplayer.navidrome.debug` (absent from release builds) and plugin dev `ContentProvider` with authority `com.amplayer.navidrome.plugins` (`${applicationId}.plugins`).
+  - Settings entry at **Settings -> System -> ADB Test Session** (`SettingsSubPage.ADB_TEST_SESSION`) for human-only manual session control, optional ADB auto-start pre-authorization (`15` / `30` / `60` / `120` min; expiry `1 day` / `7 days` / `30 days` / `Permanent`), scope toggles, allowlisted dev plugin chip revocation, and two distinct revocation controls.
 
 ---
 
-## 2. Authority & Caller Security
+## 2. Authority, Caller Security & Pre-Authorization Model
 
-- **ContentProvider authority**: `com.amplayer.navidrome.debug`
-- **Permitted callers**: `adb shell` (UID `2000`) and `root` (UID `0`), plus the host app's own UID when explicitly permitted for local instrumentation.
-- **Rejected callers**: Any isolated process (`Process.isIsolated()` or UID `99000..99999`, including `:source_sandbox`) and all third-party applications receive `caller_denied`.
-- **Memory-only lifecycle**: Session state, grants, and bearer tokens are never persisted to disk and clear immediately on revocation, expiry, or process exit.
+- **ContentProvider authorities**:
+  - `com.amplayer.navidrome.debug` — debug automation state, diagnostics, action dispatch, and session lifecycle control.
+  - `com.amplayer.navidrome.plugins` (`${applicationId}.plugins`) — native binary plugin preview/install and result-query channel.
+- **Permitted callers (Shell UID `2000` only)**: `AdbCallerGuard` permits **only `adb shell` (UID `2000`)** by default (plus the host app's own UID only when explicitly permitted for local instrumentation). `root` (UID `0`), isolated processes (`Process.isIsolated()` or UID `99000..99999`, including `:source_sandbox`), and all third-party applications are rejected by default with `caller_denied` / `SecurityException`.
+- **`Binder.getCallingUid()` trust limitation**: Android reports the caller's UID (`2000` for `adb shell`), not the identity of a specific paired PC. Anyone with an active USB or wireless ADB shell on the device shares UID `2000`. Treat pre-authorization as a local developer convenience bounded by unlocked-device and foreground checks, not per-host cryptographic authentication.
+- **Memory-only live sessions vs. `noBackupFilesDir` pre-authorization**:
+  - Active session state, live grants, and MCP bearer tokens remain **strictly in memory** and vanish on revocation, TTL expiry, or process exit.
+  - Optional ADB auto-start pre-authorization (`AdbPreAuthConfig`) is stored atomically in private `context.noBackupFilesDir/adb_automation_preauth.json`. It contains **non-secret bounds only** (default OFF, duration preset `15`/`30`/`60`/`120` min with default `30` min, expiry preset `1d`/`7d`/`30d`/`permanent` with default `7d`, `allowAutoRenew` default OFF, allowed scopes defaulting to `ui_read_nav` + `diagnostics` + `screenshots`, optional persisted dev `allowedPluginIds`, and scoped `allowedPlaylistReadAccounts`).
+  - Because it lives in `noBackupFilesDir`, pre-authorization is excluded from Android Auto Backup, WeiloX Backup v5, DataStore, and SharedPreferences so grants never migrate across devices or backups.
+- **Hard-forbidden pre-auth scopes (`PREAUTH_FORBIDDEN_SCOPES`)**: `playlist_write`, `playlist_nav`, and `mcp_loopback` can **never** be pre-authorized; `AdbPreAuthConfig.sanitized()` strips them even if modified on disk, and `start_session` rejects them with `self_elevation_forbidden`.
+- **Two distinct revocation operations**:
+  1. **End Current Session** (UI button or `stop_session`): terminates only the active in-memory session and preserves pre-authorization settings.
+  2. **Revoke Auto-Start Authorization** (human-only UI button calling `revokeAutoStartAuthorization()`): immediately terminates any active session **and** disables pre-authorization while clearing persisted `allowedPluginIds` and `allowedPlaylistReadAccounts`.
 
 ---
 
@@ -45,10 +56,25 @@ Reference guide for the `:core:automation` engine, debug-only ADB `ContentProvid
 
 ### Call Methods (`content call --uri content://com.amplayer.navidrome.debug --method <method>`)
 
-| Method | Required Scope | Arguments & Behavior |
+| Method | Required Scope / Gate | Arguments & Behavior |
 | :--- | :--- | :--- |
+| `session_status` | Shell UID `2000` (works even when session is inactive) | Returns redacted `AdbSessionStatusSnapshot` (active session state, remaining TTL, granted scopes, pre-auth enabled/effective/expired flags, expiry preset/timestamp, `allowAutoRenew`, duration cap, allowed scopes, counts of allowlisted plugins/accounts, foreground/keyguard/interactive flags; zero raw plugin IDs or secrets). |
+| `start_session` | Pre-auth active + unlocked + foreground | Optional `--extra durationMin:s:<N>` (clamped to pre-auth cap) and `--extra scopes:s:<csv>` (must be subset of pre-authorized scopes; forbidden scopes return `self_elevation_forbidden`). Returns `preauth_disabled`, `preauth_expired`, `device_locked`, `app_not_in_foreground`, or `scope_not_preauthorized` on gate denial. |
+| `renew_session` | Active session + pre-auth active + `allowAutoRenew` + unlocked + foreground | Optional `--extra durationMin:s:<N>` (clamped to pre-auth cap). Extends the live session TTL; returns `auto_renew_disabled` when auto-renew is off. |
+| `stop_session` | Shell UID `2000` | Optional `--arg <reason>` or `--extra reason:s:<text>` (defaults to `stopped_by_adb`). Ends the active in-memory session immediately while **preserving** pre-authorization. |
 | `act` | `ui_act` (+ extension `requiredScopes`) | Dispatches an action to a registered `AutomationCommandExtension`. Uses `--arg` as `target` (or `--extra target:s:<id>`), `--extra action:s:<action>` (defaults to `click`), and optional `--extra requestId:s:<id>`. Both `--arg` and all `--extra` entries pass through `SelfElevationGuard.checkAction`. |
 | `cancel` | Active session | Cancels an in-flight request identified by `--arg <requestId>` or `--extra requestId:s:<id>` (optional `--extra reason:s:<text>`). Preserves committed mutations and pending user confirmations. |
+
+### Plugin Dev Endpoints (`content://com.amplayer.navidrome.plugins`, `${applicationId}.plugins`)
+
+Requires Shell UID `2000`, active session, and `plugin_install` scope. Full copyable Bash/zsh & Windows CMD binary pipe examples, JSON schema, same-version hot-reload rules, and the 5 security re-confirmation triggers are documented in [PLUGIN_DEVELOPMENT_GUIDE.en.md](./PLUGIN_DEVELOPMENT_GUIDE.en.md) and [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md).
+
+| Endpoint | Mode | Behavior |
+| :--- | :--- | :--- |
+| `/v1/preview/<requestId>` | `w` (`content write`) | Streams `.js` (`<= 2 MiB`) or `.zip`/`.wlxplugin` (`<= 4.25 MiB`) for dry-run inspection without installing. |
+| `/v1/install/<requestId>` | `w` (`content write`) | Streams binary plugin payload; short-circuits identical `contentSha256` as `unchanged`, auto-updates allowlisted plugins when no security trigger fires, or opens local human confirmation. |
+| `/v1/preview/<requestId>/result` | `r` (`content read`) | Awaits upload completion and returns redacted `schemaVersion: 1` JSON result (read-only). |
+| `/v1/install/<requestId>/result` | `r` (`content read`) | Awaits upload completion and returns redacted `schemaVersion: 1` JSON result (read-only; never re-installs). |
 
 ---
 
@@ -89,11 +115,11 @@ Disabling all three playlist scopes clears active playlist grants; switching acc
 
 `SelfElevationGuard` returns `self_elevation_forbidden` (`403`) whenever an automation call attempts to:
 
-- Target or mutate `settings.adb_test_session*`, `adb_test_session*`, `automation_session*`, `plugin_privilege*`, `plugin_permission_confirm*`, or `mcp_bridge*`.
-- Invoke actions that start/extend/renew sessions, grant/expand scopes, approve plugin installs or privilege escalations, or toggle/rotate MCP bridge settings.
+- Target or mutate `settings.adb_test_session*`, `adb_test_session*`, `automation_session*`, `plugin_privilege*`, `plugin_permission_confirm*`, `mcp_bridge*`, or any pre-authorization control (`preauth`, `pre_auth`, `auto_start`, `autostart`, `auto_renew`, `autorenew`, `allowed_plugin`, `revoke_preauth`, `preauth_expiry`, `allowed_playlist_read`).
+- Invoke actions that modify pre-authorization settings, grant/expand scopes, approve plugin installs or privilege escalations, or toggle/rotate MCP bridge settings.
 - Read, copy, reveal, or export raw MCP bearer tokens (including via `/v1/state?target=...`).
 
-Read-only inspection of `settings.adb_test_session` remains permitted; all authorization changes require direct human interaction in the Settings UI.
+Read-only inspection of `settings.adb_test_session` remains permitted; all pre-authorization configuration and full revocation require direct human interaction in the Settings UI.
 
 ---
 
@@ -109,8 +135,30 @@ adb devices -l
 adb pair <DEVICE_IP>:<PAIR_PORT>
 adb connect <DEVICE_IP>:<DEBUG_PORT>
 
-# 2. Check capabilities & current session state (works even when session is inactive)
+# 2. Check capabilities & session/pre-auth status (works even when session is inactive)
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/capabilities
+adb -s <SERIAL> shell content call --uri content://com.amplayer.navidrome.debug --method session_status
+
+# 2b. Auto-start, renew, and stop a pre-authorized session (device unlocked + WeiloX foreground)
+adb -s <SERIAL> shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method start_session \
+  --extra durationMin:s:30 \
+  --extra scopes:s:ui_read_nav,diagnostics,screenshots
+adb -s <SERIAL> shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method renew_session \
+  --extra durationMin:s:30
+adb -s <SERIAL> shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method stop_session \
+  --extra reason:s:test_complete
+
+# 2c. Stream a plugin package for preview or hot-reload install (requires active session + plugin_install)
+cat my-plugin.zip | adb -s <SERIAL> exec-in \
+  "content write --uri content://com.amplayer.navidrome.plugins/v1/install/req-plugin-001"
+adb -s <SERIAL> shell content read \
+  --uri content://com.amplayer.navidrome.plugins/v1/install/req-plugin-001/result
 
 # 3. Read host & lifecycle state (requires active session with ui_read_nav)
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/state

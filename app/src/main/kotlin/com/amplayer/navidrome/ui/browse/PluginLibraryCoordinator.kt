@@ -23,7 +23,6 @@ import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.FavoritesCategory
-import com.amplayer.navidrome.ui.LibraryBrowseViewModel.Companion.shouldForceRefreshPluginHomeOnCapabilityOrVersionChange
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel.PluginSessionAuthKey
 import com.amplayer.navidrome.ui.ListenNowLoader
 import com.amplayer.navidrome.ui.ListenNowSectionsState
@@ -323,6 +322,7 @@ internal class PluginLibraryCoordinator(
                             librarySections = sections,
                             hiddenLibraryCategories = hiddenCats,
                             customSearchTabs = customTabs,
+                            contentSha256 = PluginContentRefreshPolicy.normalizeContentSha256(installedPlugin?.contentSha256),
                         )
                     }
                 }.distinctUntilChangedBy { it.second }.collect { (server, nextKey) ->
@@ -386,7 +386,7 @@ internal class PluginLibraryCoordinator(
                         )
                     } else {
                         val pluginUpgradedOrCapabilitiesChanged =
-                            shouldForceRefreshPluginHomeOnCapabilityOrVersionChange(prev, nextKey)
+                            PluginContentRefreshPolicy.shouldForceRefreshPluginHomeOnCapabilityOrVersionChange(prev, nextKey)
                         val librarySectionsMetadataChanged = prev.librarySections != nextKey.librarySections
                         val searchMetadataChanged = prev.capabilities != nextKey.capabilities ||
                             prev.customSearchTabs != nextKey.customSearchTabs

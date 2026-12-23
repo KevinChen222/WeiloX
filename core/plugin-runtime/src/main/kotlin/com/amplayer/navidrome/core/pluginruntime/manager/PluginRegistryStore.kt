@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginBackupEntry
 import com.amplayer.navidrome.core.source.PluginCustomSearchTab
 import com.amplayer.navidrome.core.source.PluginImportResult
+import com.amplayer.navidrome.core.source.PluginInstallOptions
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
@@ -158,6 +159,7 @@ private data class PersistedPluginRecordDto(
     val iconFileName: String? = null,
     val packageFileCount: Int = 1,
     val contentSha256: String? = null,
+    val activeRevision: String? = null,
     val librarySections: List<PluginLibrarySectionSpec> = emptyList(),
     val hiddenLibraryCategories: List<String> = emptyList(),
     val customSearchTabs: List<PluginCustomSearchTab> = emptyList(),
@@ -219,12 +221,17 @@ internal class PluginRegistryStore(
     suspend fun <T> withLock(block: suspend () -> T): T = mutationMutex.withLock { block() }
 
     fun loadFromDisk() {
-        val raw = fileStore.readPlainText(REGISTRY_RELATIVE_PATH) ?: return
-        val fileDto = runCatching { json.decodeFromString(PluginRegistryFileDto.serializer(), raw) }.getOrNull() ?: return
+        val raw = fileStore.readPlainText(REGISTRY_RELATIVE_PATH)
+        val fileDto = raw?.let { runCatching { json.decodeFromString(PluginRegistryFileDto.serializer(), it) }.getOrNull() }
+        if (fileDto == null) {
+            packageStorage.recoverAndSweepOnBoot(emptyMap())
+            return
+        }
 
         recordsById.clear()
         packageStorage.clearAll()
         updateHttpMetaById.clear()
+        val activeRevisions = LinkedHashMap<String, ActiveRevisionEntry>(fileDto.plugins.size)
         for (dto in fileDto.plugins) {
             val hydrated = packageStorage.hydrateOnBoot(
                 pluginId = dto.pluginId,
@@ -232,34 +239,30 @@ internal class PluginRegistryStore(
                 dtoPackageFileCount = dto.packageFileCount,
                 dtoIconFileName = dto.iconFileName,
                 dtoContentSha256 = dto.contentSha256,
+                dtoActiveRevision = dto.activeRevision,
             ) ?: continue
             val authState = authCoordinator.loadPersistedAuthState(dto.pluginId)
             val installed = dto.toDomain(
                 authState = authState,
                 resolvedIconFilePath = hydrated.iconFilePath,
                 resolvedPackageFileCount = hydrated.packageFileCount,
+                resolvedContentSha256 = hydrated.contentSha256,
             )
             recordsById[installed.pluginId] = installed
+            activeRevisions[installed.pluginId] = ActiveRevisionEntry(installed.packageFormat, hydrated.activeRevision)
             if (dto.etag != null || dto.lastModified != null) {
-                updateHttpMetaById[installed.pluginId] = PluginUpdateHttpMeta(
-                    etag = dto.etag,
-                    lastModified = dto.lastModified,
-                )
+                updateHttpMetaById[installed.pluginId] = PluginUpdateHttpMeta(etag = dto.etag, lastModified = dto.lastModified)
             }
             httpProxy.updatePluginPolicy(installed.pluginId, installed.requestPolicy)
             httpProxy.updatePluginNetworkPolicy(installed.pluginId, installed.networkPolicy)
             syncPluginSessionIdentity(installed)
         }
+        packageStorage.recoverAndSweepOnBoot(activeRevisions)
         rebuildPublishedStateLocked()
 
         if (fileDto.version < CURRENT_REGISTRY_VERSION && recordsById.isNotEmpty()) {
-            val candidates = recordsById.values.map { plugin ->
-                LegacyMigrationCandidate(
-                    pluginId = plugin.pluginId,
-                    packageFormat = plugin.packageFormat,
-                    srcUrl = plugin.srcUrl,
-                    expectedSha256 = packageStorage.contentSha256(plugin.pluginId),
-                )
+            val candidates = recordsById.values.map { p ->
+                LegacyMigrationCandidate(p.pluginId, p.packageFormat, p.srcUrl, packageStorage.contentSha256(p.pluginId))
             }
             val previousVersion = fileDto.version.coerceAtMost(CURRENT_REGISTRY_VERSION - 1)
             registryMigrationJob = migrationScope.launch {
@@ -276,14 +279,12 @@ internal class PluginRegistryStore(
                     httpMeta = updateHttpMetaById[plugin.pluginId],
                     entryModulePath = packageStorage.entryModulePath(plugin.pluginId),
                     iconFileName = packageStorage.iconFileName(plugin.pluginId),
-                    contentSha256 = packageStorage.contentSha256(plugin.pluginId),
+                    contentSha256 = packageStorage.contentSha256(plugin.pluginId) ?: plugin.contentSha256,
+                    activeRevision = packageStorage.activeRevision(plugin.pluginId),
                 )
             },
         )
-        fileStore.writePlainText(
-            REGISTRY_RELATIVE_PATH,
-            json.encodeToString(PluginRegistryFileDto.serializer(), dto),
-        )
+        fileStore.writePlainText(REGISTRY_RELATIVE_PATH, json.encodeToString(PluginRegistryFileDto.serializer(), dto))
     }
 
     fun rebuildPublishedStateLocked() {
@@ -300,26 +301,20 @@ internal class PluginRegistryStore(
 
     suspend fun installConfirmed(
         preview: PluginPreviewInfo,
-        onServerStreamsInvalidated: (ServerId) -> Unit,
+        options: PluginInstallOptions = PluginInstallOptions(),
+        onPluginCommitted: (ServerId, Boolean) -> Unit,
     ): PluginImportResult = mutationMutex.withLock {
         val now = clockMs()
         val existing = recordsById[preview.pluginId]
-        val persistedAuth = if (existing != null) {
-            authCoordinator.loadPersistedAuthState(preview.pluginId)
-        } else {
-            PluginAuthState()
-        }
+        val persistedAuth = if (existing != null) authCoordinator.loadPersistedAuthState(preview.pluginId) else PluginAuthState()
         val normalizedPolicy = preview.requestPolicy.normalized()
         val normalizedNetworkPolicy = preview.networkPolicy.normalized()
-        val effectiveCapabilities = if (preview.kind == PluginKind.PRIMARY) {
-            normalizedPolicy.applyTo(preview.capabilities)
-        } else {
-            preview.capabilities
-        }
-        pendingUpdateMetaBySha.remove(preview.sha256Digest)?.let { pendingMeta ->
-            updateHttpMetaById[preview.pluginId] = pendingMeta
-        }
-        val persistedPkg = packageStorage.persistInstalled(preview)
+        val effectiveCapabilities = if (preview.kind == PluginKind.PRIMARY) normalizedPolicy.applyTo(preview.capabilities) else preview.capabilities
+        val staged = packageStorage.stageRevision(preview)
+        val resolvedSrcUrl = preview.srcUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (options.preserveExistingSrcUrl) existing?.srcUrl else null
+        val preservedEnabled = existing?.enabled ?: true
+        val preservedLxEnabled = existing?.lxEnhancerInfo?.enabled ?: preservedEnabled
         val installed = InstalledPlugin(
             pluginId = preview.pluginId,
             serverId = ServerId.forPlugin(preview.pluginId),
@@ -327,9 +322,9 @@ internal class PluginRegistryStore(
             author = preview.author,
             version = preview.version,
             description = preview.description,
-            srcUrl = preview.srcUrl ?: existing?.srcUrl,
+            srcUrl = resolvedSrcUrl,
             kind = preview.kind,
-            enabled = existing?.enabled ?: true,
+            enabled = preservedEnabled,
             capabilities = effectiveCapabilities,
             supportedSearchTypes = preview.supportedSearchTypes,
             declaredDomains = preview.declaredDomains,
@@ -337,30 +332,56 @@ internal class PluginRegistryStore(
             authState = persistedAuth,
             requestPolicy = normalizedPolicy,
             defaultAudioByteCachePolicy = preview.defaultAudioByteCachePolicy,
-            defaultUrlCachePolicy = persistedPkg.resolvedUrlCachePolicy,
+            defaultUrlCachePolicy = staged.resolvedUrlCachePolicy,
             networkPolicy = normalizedNetworkPolicy,
             requestHeaders = preview.requestHeaders,
             minHostVersion = preview.minHostVersion,
             availableUpdateVersion = null,
-            lastUpdateCheckMs = if (existing != null && preview.srcUrl != null) now else (existing?.lastUpdateCheckMs ?: 0L),
+            lastUpdateCheckMs = if (existing != null && resolvedSrcUrl != null) now else (existing?.lastUpdateCheckMs ?: 0L),
             attachedEnhancerId = existing?.attachedEnhancerId,
-            lxEnhancerInfo = preview.lxEnhancerInfo,
+            lxEnhancerInfo = preview.lxEnhancerInfo?.copy(enabled = preservedLxEnabled),
             installedAtEpochMs = existing?.installedAtEpochMs ?: now,
             updatedAtEpochMs = now,
             packageFormat = preview.packageFormat,
-            iconFilePath = persistedPkg.iconFilePath,
-            packageFileCount = persistedPkg.effectiveFileCount,
+            iconFilePath = staged.iconFilePath,
+            packageFileCount = staged.effectiveFileCount,
             librarySections = preview.librarySections,
             hiddenLibraryCategories = preview.hiddenLibraryCategories,
             customSearchTabs = preview.customSearchTabs,
+            contentSha256 = staged.contentSha256,
         )
-        recordsById[installed.pluginId] = installed
-        httpProxy.updatePluginPolicy(installed.pluginId, installed.requestPolicy)
-        httpProxy.updatePluginNetworkPolicy(installed.pluginId, installed.networkPolicy)
-        syncPluginSessionIdentity(installed)
-        onServerStreamsInvalidated(installed.serverId)
-        persistAndPublishLocked()
+        commitStagedLocked(installed, existing, staged, pendingUpdateMetaBySha.remove(preview.sha256Digest), onPluginCommitted)
         PluginImportResult(plugin = installed, replacedExisting = existing != null, warnings = preview.warnings)
+    }
+
+    private fun commitStagedLocked(
+        installed: InstalledPlugin,
+        existing: InstalledPlugin?,
+        staged: StagedPluginRevision,
+        pendingMeta: PluginUpdateHttpMeta?,
+        onPluginCommitted: (ServerId, Boolean) -> Unit,
+    ) {
+        val pluginId = installed.pluginId
+        val prevStorage = packageStorage.snapshotMetadata(pluginId)
+        val prevHttpMeta = updateHttpMetaById[pluginId]
+        recordsById[pluginId] = installed
+        if (pendingMeta != null) updateHttpMetaById[pluginId] = pendingMeta
+        packageStorage.applyStagedInMemory(staged)
+        try {
+            persistRegistryLocked()
+        } catch (t: Throwable) {
+            if (existing != null) recordsById[pluginId] = existing else recordsById.remove(pluginId)
+            if (prevHttpMeta != null) updateHttpMetaById[pluginId] = prevHttpMeta else updateHttpMetaById.remove(pluginId)
+            packageStorage.restoreMetadata(pluginId, prevStorage)
+            packageStorage.deleteStagedRevision(staged)
+            throw t
+        }
+        httpProxy.updatePluginPolicy(pluginId, installed.requestPolicy)
+        httpProxy.updatePluginNetworkPolicy(pluginId, installed.networkPolicy)
+        syncPluginSessionIdentity(installed)
+        onPluginCommitted(installed.serverId, existing != null)
+        rebuildPublishedStateLocked()
+        runCatching { packageStorage.sweepSupersededAfterCommit(staged) }
     }
 
     suspend fun setEnabled(
@@ -442,16 +463,8 @@ internal class PluginRegistryStore(
                     enabled = plugin.enabled,
                     attachedEnhancerId = plugin.attachedEnhancerId,
                     kind = plugin.kind,
-                    localScriptSource = if (includeLocal && plugin.packageFormat == PluginPackageFormat.SINGLE_JS) {
-                        packageStorage.exportLocalScriptSource(plugin.pluginId)
-                    } else {
-                        null
-                    },
-                    localPackageBase64 = if (includeLocal && plugin.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
-                        packageStorage.exportLocalPackageBase64(plugin.pluginId)
-                    } else {
-                        null
-                    },
+                    localScriptSource = if (includeLocal && plugin.packageFormat == PluginPackageFormat.SINGLE_JS) packageStorage.exportLocalScriptSource(plugin.pluginId) else null,
+                    localPackageBase64 = if (includeLocal && plugin.packageFormat == PluginPackageFormat.ZIP_PACKAGE) packageStorage.exportLocalPackageBase64(plugin.pluginId) else null,
                 )
             }
         }
@@ -674,6 +687,7 @@ private fun InstalledPlugin.toDto(
     entryModulePath: String? = null,
     iconFileName: String? = null,
     contentSha256: String? = null,
+    activeRevision: String? = null,
 ): PersistedPluginRecordDto = PersistedPluginRecordDto(
     pluginId = pluginId,
     name = name,
@@ -688,15 +702,7 @@ private fun InstalledPlugin.toDto(
     declaredDomains = declaredDomains.toList(),
     authSpec = PersistedAuthSpecDto(
         userVariables = authSpec.userVariables.map {
-            PersistedUserVarDto(
-                key = it.key,
-                name = it.name,
-                hint = it.hint,
-                secret = it.secret,
-                type = it.type.wireKey,
-                options = it.options,
-                helpUrl = it.safeHelpUrl,
-            )
+            PersistedUserVarDto(it.key, it.name, it.hint, it.secret, it.type.wireKey, it.options, it.safeHelpUrl)
         },
         webAuth = authSpec.webAuth?.let {
             PersistedWebAuthDto(
@@ -711,9 +717,7 @@ private fun InstalledPlugin.toDto(
                 autoCapture = it.autoCapture,
             )
         },
-        qrAuth = authSpec.qrAuth?.let {
-            PersistedQrAuthDto(pollIntervalMs = it.pollIntervalMs, hint = it.hint)
-        },
+        qrAuth = authSpec.qrAuth?.let { PersistedQrAuthDto(it.pollIntervalMs, it.hint) },
         supportsAuthStatus = authSpec.supportsAuthStatus,
         supportsLogout = authSpec.supportsLogout,
     ),
@@ -731,9 +735,7 @@ private fun InstalledPlugin.toDto(
     lxInfo = lxEnhancerInfo?.let { info ->
         PersistedLxInfoDto(
             supportedSourceKeys = info.supportedSourceKeys.toList(),
-            supportedQualitiesBySource = info.supportedQualitiesBySource.mapValues { (_, list) ->
-                list.map { it.wireKey }
-            },
+            supportedQualitiesBySource = info.supportedQualitiesBySource.mapValues { (_, list) -> list.map { it.wireKey } },
         )
     },
     installedAtEpochMs = installedAtEpochMs,
@@ -743,6 +745,7 @@ private fun InstalledPlugin.toDto(
     iconFileName = iconFileName,
     packageFileCount = packageFileCount,
     contentSha256 = contentSha256,
+    activeRevision = activeRevision,
     librarySections = librarySections.toList(),
     hiddenLibraryCategories = hiddenLibraryCategories.toList(),
     customSearchTabs = customSearchTabs.toList(),
@@ -752,13 +755,10 @@ private fun PersistedPluginRecordDto.toDomain(
     authState: PluginAuthState,
     resolvedIconFilePath: String? = null,
     resolvedPackageFileCount: Int = packageFileCount.coerceAtLeast(1),
+    resolvedContentSha256: String? = contentSha256,
 ): InstalledPlugin {
     val normalizedPolicy = requestPolicy.normalized()
-    val domainCaps = if (kind == PluginKind.PRIMARY) {
-        normalizedPolicy.applyTo(capabilities)
-    } else {
-        capabilities
-    }
+    val domainCaps = if (kind == PluginKind.PRIMARY) normalizedPolicy.applyTo(capabilities) else capabilities
     val domainAuthSpec = PluginAuthSpec(
         userVariables = authSpec.userVariables.map {
             val parsedType = PluginVariableType.fromWireKey(it.type)
@@ -794,10 +794,7 @@ private fun PersistedPluginRecordDto.toDomain(
             )
         },
         qrAuth = authSpec.qrAuth?.let {
-            PluginQrAuthSpec(
-                pollIntervalMs = it.pollIntervalMs.coerceAtLeast(PluginQrAuthSpec.MIN_POLL_INTERVAL_MS),
-                hint = it.hint,
-            )
+            PluginQrAuthSpec(it.pollIntervalMs.coerceAtLeast(PluginQrAuthSpec.MIN_POLL_INTERVAL_MS), it.hint)
         },
         supportsAuthStatus = authSpec.supportsAuthStatus,
         supportsLogout = authSpec.supportsLogout,
@@ -831,17 +828,13 @@ private fun PersistedPluginRecordDto.toDomain(
         kind = kind,
         enabled = enabled,
         capabilities = domainCaps,
-        supportedSearchTypes = supportedSearchTypes.mapNotNull {
-            runCatching { PluginSearchType.valueOf(it) }.getOrNull()
-        }.toImmutableSet(),
+        supportedSearchTypes = supportedSearchTypes.mapNotNull { runCatching { PluginSearchType.valueOf(it) }.getOrNull() }.toImmutableSet(),
         declaredDomains = declaredDomains.toImmutableList(),
         authSpec = domainAuthSpec,
         authState = authState,
         requestPolicy = normalizedPolicy,
-        defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(defaultAudioByteCachePolicy)
-            ?: StreamCachePolicy.ALLOW,
-        defaultUrlCachePolicy = StreamCachePolicy.fromWireKey(defaultUrlCachePolicy)
-            ?: StreamCachePolicy.NO_STORE,
+        defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(defaultAudioByteCachePolicy) ?: StreamCachePolicy.ALLOW,
+        defaultUrlCachePolicy = StreamCachePolicy.fromWireKey(defaultUrlCachePolicy) ?: StreamCachePolicy.NO_STORE,
         networkPolicy = networkPolicy.normalized(),
         requestHeaders = requestHeaders,
         minHostVersion = minHostVersion,
@@ -857,5 +850,6 @@ private fun PersistedPluginRecordDto.toDomain(
         librarySections = librarySections.toImmutableList(),
         hiddenLibraryCategories = hiddenLibraryCategories.toImmutableList(),
         customSearchTabs = customSearchTabs.toImmutableList(),
+        contentSha256 = resolvedContentSha256,
     )
 }

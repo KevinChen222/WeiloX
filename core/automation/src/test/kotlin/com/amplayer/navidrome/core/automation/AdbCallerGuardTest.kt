@@ -20,10 +20,18 @@ import org.junit.Test
 class AdbCallerGuardTest {
 
     @Test
-    fun `validateCaller permits root and adb shell only and rejects isolated or third-party uids`() {
-        assertTrue(AdbCallerGuard.validateCaller(isIsolated = false, callingUid = AdbCallerGuard.ROOT_UID) is CallerValidationResult.Allowed)
+    fun `validateCaller permits adb shell uid 2000 only by default and rejects root uid 0 and app uid 10000`() {
         assertTrue(AdbCallerGuard.validateCaller(isIsolated = false, callingUid = AdbCallerGuard.SHELL_UID) is CallerValidationResult.Allowed)
         assertTrue(AdbCallerGuard.validateCaller(isIsolated = false, callingUid = 102_000) is CallerValidationResult.Allowed)
+
+        // Root UID (0) and third-party application UID (10000+) must both be rejected by default.
+        val rootDenied = AdbCallerGuard.validateCaller(isIsolated = false, callingUid = AdbCallerGuard.ROOT_UID)
+        assertTrue(rootDenied is CallerValidationResult.Denied)
+        assertEquals(AutomationErrorCodes.CALLER_DENIED, (rootDenied as CallerValidationResult.Denied).errorCode)
+
+        val appUidDenied = AdbCallerGuard.validateCaller(isIsolated = false, callingUid = AdbCallerGuard.FIRST_APPLICATION_UID)
+        assertTrue(appUidDenied is CallerValidationResult.Denied)
+        assertEquals(AutomationErrorCodes.CALLER_DENIED, (appUidDenied as CallerValidationResult.Denied).errorCode)
 
         // Isolated process must always be rejected regardless of UID.
         val isolatedShell = AdbCallerGuard.validateCaller(isIsolated = true, callingUid = AdbCallerGuard.SHELL_UID)

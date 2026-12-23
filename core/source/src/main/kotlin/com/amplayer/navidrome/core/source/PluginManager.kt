@@ -93,6 +93,7 @@ data class InstalledPlugin(
     val librarySections: ImmutableList<PluginLibrarySectionSpec> = persistentListOf(),
     val hiddenLibraryCategories: ImmutableList<String> = persistentListOf(),
     val customSearchTabs: ImmutableList<PluginCustomSearchTab> = persistentListOf(),
+    val contentSha256: String? = null,
 ) {
     init {
         require(pluginId.isNotBlank()) { "InstalledPlugin pluginId must not be blank" }
@@ -165,6 +166,17 @@ data class PluginUpdateAvailability(
 }
 
 /**
+ * Options controlling commit behavior for [PluginManager.confirmInstallPlugin].
+ */
+data class PluginInstallOptions(
+    /**
+     * When `true` and the incoming preview has no remote `srcUrl`, preserves the currently
+     * installed plugin's `srcUrl` instead of clearing it to local-only.
+     */
+    val preserveExistingSrcUrl: Boolean = false,
+)
+
+/**
  * Outcome returned after committing a previewed plugin installation or remote URL update.
  */
 data class PluginImportResult(
@@ -230,6 +242,14 @@ interface PluginManager : PluginSessionIsolator, PluginSnapshotStorageController
     suspend fun previewPluginFromUrl(url: String): Result<PluginPreviewInfo>
 
     suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult>
+
+    /**
+     * Commits a previewed plugin installation or update with explicit [PluginInstallOptions].
+     */
+    suspend fun confirmInstallPlugin(
+        preview: PluginPreviewInfo,
+        options: PluginInstallOptions,
+    ): Result<PluginImportResult> = confirmInstallPlugin(preview)
 
     suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult>
 

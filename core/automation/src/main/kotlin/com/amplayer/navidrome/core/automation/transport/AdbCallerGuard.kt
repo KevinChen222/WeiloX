@@ -65,17 +65,18 @@ object AdbCallerGuard {
                 reason = "Isolated UID $callingUid is forbidden from accessing automation IPC",
             )
         }
-        val isRoot = callingUid == ROOT_UID
+        // Binder.getCallingUid() identifies only the local Linux UID, never a specific paired PC;
+        // restrict default callers strictly to adb shell (UID 2000) and reject root (UID 0).
         val isShell = appId == SHELL_UID
         val isAllowedSelf = allowedOwnUid != null &&
             allowedOwnUid >= FIRST_APPLICATION_UID &&
             callingUid == allowedOwnUid
-        if (isRoot || isShell || isAllowedSelf) {
+        if (isShell || isAllowedSelf) {
             return CallerValidationResult.Allowed(callingUid)
         }
         return CallerValidationResult.Denied(
             errorCode = AutomationErrorCodes.CALLER_DENIED,
-            reason = "Caller UID $callingUid is not permitted; only adb shell or root may connect",
+            reason = "Caller UID $callingUid is not permitted; only adb shell (UID $SHELL_UID) may connect",
         )
     }
 

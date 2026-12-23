@@ -47,6 +47,7 @@ class DebugProviderDispatcher private constructor(
     private val diagnosticsCatalog: AutomationDiagnosticsCatalog,
     private val hostStateProvider: AutomationHostStateProvider,
     private val commandExtensions: Set<AutomationCommandExtension>,
+    private val sessionCallHandler: DebugSessionCallHandler?,
 ) {
     @Inject
     constructor(
@@ -56,6 +57,7 @@ class DebugProviderDispatcher private constructor(
         diagnosticsCatalog: AutomationDiagnosticsCatalog,
         optionalHostStateProvider: Optional<AutomationHostStateProvider>,
         commandExtensions: Set<@JvmSuppressWildcards AutomationCommandExtension>,
+        sessionCallHandler: DebugSessionCallHandler,
     ) : this(
         sessionManager = sessionManager,
         lifecycleGuard = lifecycleGuard,
@@ -63,6 +65,7 @@ class DebugProviderDispatcher private constructor(
         diagnosticsCatalog = diagnosticsCatalog,
         hostStateProvider = optionalHostStateProvider.orElse(EmptyAutomationHostStateProvider),
         commandExtensions = commandExtensions,
+        sessionCallHandler = sessionCallHandler,
     )
 
     private val generatedRequestSeq = AtomicLong(0L)
@@ -95,21 +98,26 @@ class DebugProviderDispatcher private constructor(
         arg: String? = null,
         extras: Map<String, String> = emptyMap(),
     ): DispatchResult {
+        val normalizedMethod = method.trim().lowercase(Locale.ROOT)
+        if (normalizedMethod in SESSION_CALL_METHODS) {
+            val handler = sessionCallHandler ?: return DebugProviderResponses.error(
+                DebugProviderResponses.HTTP_NOT_IMPLEMENTED,
+                AutomationErrorCodes.NOT_IMPLEMENTED,
+                "Session control handler is unavailable",
+            )
+            return handler.handle(normalizedMethod, arg, extras)
+        }
         val session = sessionManager.currentSnapshot()
         if (!session.isActive) {
-            return DebugProviderResponses.error(
-                statusCode = DebugProviderResponses.HTTP_FORBIDDEN,
-                errorCode = AutomationErrorCodes.SESSION_INACTIVE,
-                message = "ADB automation session is inactive or expired",
-            )
+            return forbiddenError(AutomationErrorCodes.SESSION_INACTIVE, "ADB automation session is inactive or expired")
         }
-        return when (method.trim().lowercase(Locale.ROOT)) {
+        return when (normalizedMethod) {
             METHOD_CANCEL -> handleCancelCall(arg, extras)
             METHOD_ACT -> handleActCall(session, arg, extras)
             else -> DebugProviderResponses.error(
-                statusCode = DebugProviderResponses.HTTP_NOT_IMPLEMENTED,
-                errorCode = AutomationErrorCodes.NOT_IMPLEMENTED,
-                message = "Unsupported automation call method: $method",
+                DebugProviderResponses.HTTP_NOT_IMPLEMENTED,
+                AutomationErrorCodes.NOT_IMPLEMENTED,
+                "Unsupported automation call method: $method",
             )
         }
     }
@@ -147,13 +155,7 @@ class DebugProviderDispatcher private constructor(
     private suspend fun handleResult(requestId: String, queryParams: Map<String, String>): DispatchResult {
         requireActiveWithAnyScope() ?: return sessionOrScopeError(requiredScope = null)
         val idCheck = AdbCallerGuard.validateRequestId(requestId)
-        if (idCheck is RequestIdValidationResult.Invalid) {
-            return DebugProviderResponses.error(
-                statusCode = DebugProviderResponses.HTTP_BAD_REQUEST,
-                errorCode = idCheck.errorCode,
-                message = idCheck.reason,
-            )
-        }
+        if (idCheck is RequestIdValidationResult.Invalid) return badRequestError(idCheck.errorCode, idCheck.reason)
         val waitMs = queryParams[PARAM_WAIT_MS]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
         return when (val outcome = requestRegistry.awaitResultJson(requestId, waitMs)) {
             is AwaitResultOutcome.Ready -> DebugProviderResponses.ok(outcome.resultJson)
@@ -186,13 +188,7 @@ class DebugProviderDispatcher private constructor(
     private fun handleCancelCall(arg: String?, extras: Map<String, String>): DispatchResult {
         val rawId = arg?.trim()?.takeIf { it.isNotEmpty() } ?: extras[PARAM_REQUEST_ID]?.trim()
         val idCheck = AdbCallerGuard.validateRequestId(rawId)
-        if (idCheck is RequestIdValidationResult.Invalid) {
-            return DebugProviderResponses.error(
-                statusCode = DebugProviderResponses.HTTP_BAD_REQUEST,
-                errorCode = idCheck.errorCode,
-                message = idCheck.reason,
-            )
-        }
+        if (idCheck is RequestIdValidationResult.Invalid) return badRequestError(idCheck.errorCode, idCheck.reason)
         val validId = (idCheck as RequestIdValidationResult.Valid).requestId
         val reason = extras[PARAM_REASON]?.trim()?.takeIf { it.isNotEmpty() } ?: "cancelled_by_caller"
         return when (val outcome = requestRegistry.cancel(validId, reason = reason)) {
@@ -235,11 +231,7 @@ class DebugProviderDispatcher private constructor(
             else -> ""
         }
         if (action.isEmpty() && target == null) {
-            return DebugProviderResponses.error(
-                statusCode = DebugProviderResponses.HTTP_BAD_REQUEST,
-                errorCode = AutomationErrorCodes.BAD_REQUEST,
-                message = "Automation 'act' call requires a target or action",
-            )
+            return badRequestError(AutomationErrorCodes.BAD_REQUEST, "Automation 'act' call requires a target or action")
         }
         val elevationCheck = SelfElevationGuard.checkAction(action = action, target = target, arguments = extras)
         if (!elevationCheck.allowed) {
@@ -261,13 +253,7 @@ class DebugProviderDispatcher private constructor(
         val callerRequestId = extras[PARAM_REQUEST_ID]?.trim()?.takeIf { it.isNotEmpty() }
         if (callerRequestId != null) {
             val idCheck = AdbCallerGuard.validateRequestId(callerRequestId)
-            if (idCheck is RequestIdValidationResult.Invalid) {
-                return DebugProviderResponses.error(
-                    statusCode = DebugProviderResponses.HTTP_BAD_REQUEST,
-                    errorCode = idCheck.errorCode,
-                    message = idCheck.reason,
-                )
-            }
+            if (idCheck is RequestIdValidationResult.Invalid) return badRequestError(idCheck.errorCode, idCheck.reason)
         }
 
         if (AdbAutomationScope.UI_ACT !in session.grantedScopes) {
@@ -418,6 +404,9 @@ class DebugProviderDispatcher private constructor(
         }
     }
 
+    private fun badRequestError(errorCode: String, message: String): DispatchResult =
+        DebugProviderResponses.error(DebugProviderResponses.HTTP_BAD_REQUEST, errorCode, message)
+
     private fun forbiddenError(
         errorCode: String,
         message: String,
@@ -438,6 +427,10 @@ class DebugProviderDispatcher private constructor(
 
         const val METHOD_ACT: String = "act"
         const val METHOD_CANCEL: String = "cancel"
+        const val METHOD_SESSION_STATUS: String = "session_status"
+        const val METHOD_START_SESSION: String = "start_session"
+        const val METHOD_RENEW_SESSION: String = "renew_session"
+        const val METHOD_STOP_SESSION: String = "stop_session"
         const val DEFAULT_ACT_ACTION: String = "click"
 
         const val PARAM_TARGET: String = "target"
@@ -447,15 +440,18 @@ class DebugProviderDispatcher private constructor(
         const val PARAM_LIMIT: String = "limit"
         const val PARAM_WAIT_MS: String = "waitMs"
 
-        val SUPPORTED_ENDPOINTS: List<String> = listOf(
-            PATH_CAPABILITIES,
-            PATH_STATE,
-            PATH_REQUESTS,
-            "/v1/result/<id>",
-            PATH_DIAGNOSTICS_SOURCES,
+        private val SESSION_CALL_METHODS: Set<String> = setOf(
+            METHOD_SESSION_STATUS, METHOD_START_SESSION, METHOD_RENEW_SESSION, METHOD_STOP_SESSION,
         )
 
-        val SUPPORTED_METHODS: List<String> = listOf(METHOD_ACT, METHOD_CANCEL)
+        val SUPPORTED_ENDPOINTS: List<String> = listOf(
+            PATH_CAPABILITIES, PATH_STATE, PATH_REQUESTS, "/v1/result/<id>", PATH_DIAGNOSTICS_SOURCES,
+        )
+
+        val SUPPORTED_METHODS: List<String> = listOf(
+            METHOD_ACT, METHOD_CANCEL,
+            METHOD_SESSION_STATUS, METHOD_START_SESSION, METHOD_RENEW_SESSION, METHOD_STOP_SESSION,
+        )
 
         fun normalizePath(rawPath: String?): String {
             val trimmed = rawPath?.trim().orEmpty()
@@ -473,13 +469,10 @@ class DebugProviderDispatcher private constructor(
             },
             hostStateProvider: AutomationHostStateProvider = EmptyAutomationHostStateProvider,
             commandExtensions: Set<AutomationCommandExtension> = emptySet(),
+            sessionCallHandler: DebugSessionCallHandler? = null,
         ): DebugProviderDispatcher = DebugProviderDispatcher(
-            sessionManager = sessionManager,
-            lifecycleGuard = lifecycleGuard,
-            requestRegistry = requestRegistry,
-            diagnosticsCatalog = diagnosticsCatalog,
-            hostStateProvider = hostStateProvider,
-            commandExtensions = commandExtensions,
+            sessionManager, lifecycleGuard, requestRegistry, diagnosticsCatalog,
+            hostStateProvider, commandExtensions, sessionCallHandler,
         )
     }
 }

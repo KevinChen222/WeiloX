@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adb_plugin_install_title_install">确认通过 ADB 安装插件</string>
+    <string name="adb_plugin_install_title_update">确认通过 ADB 更新插件</string>
+    <string name="adb_plugin_install_title_security_update">复核插件权限变更</string>
+    <string name="adb_plugin_install_subtitle">当前活跃的 ADB 自动化会话请求安装本地插件包。</string>
+    <string name="adb_plugin_install_meta_plugin_id">插件 ID</string>
+    <string name="adb_plugin_install_version_change">%1$s -> %2$s</string>
+    <string name="adb_plugin_install_security_header">检测到以下安全边界变化，需要重新确认：</string>
+    <string name="adb_plugin_install_trigger_network_scope">出站网络权限范围扩大</string>
+    <string name="adb_plugin_install_trigger_network_scope_domains">出站网络权限范围扩大：%1$s</string>
+    <string name="adb_plugin_install_trigger_sensitive_capability">新增敏感能力、类型变更或请求头规则扩展</string>
+    <string name="adb_plugin_install_trigger_auth_changed">登录方式或敏感参数配置发生变化</string>
+    <string name="adb_plugin_install_trigger_version_downgrade">检测到插件版本降级</string>
+    <string name="adb_plugin_install_trigger_source_conflict">与已有远程更新地址来源冲突</string>
+    <string name="adb_plugin_install_action_install_once">仅本次安装</string>
+    <string name="adb_plugin_install_action_allow_session">本次会话允许自动更新</string>
+    <string name="adb_plugin_install_action_allow_persistent">跨重启允许自动更新</string>
+    <string name="adb_plugin_install_action_cancel">取消</string>
+    <string name="adb_plugin_install_applying">正在应用插件包…</string>
+</resources>

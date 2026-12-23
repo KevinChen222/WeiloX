@@ -1,7 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.manager
 
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
-import com.amplayer.navidrome.core.pluginruntime.pkg.ExtractedPluginPackage
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginPackageManifest
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginZipExtractor
@@ -30,26 +29,38 @@ internal data class HydratedPackageMetadata(
     val iconFilePath: String?,
     val packageFileCount: Int,
     val contentSha256: String,
+    val activeRevision: String?,
 )
 
-internal data class InstalledPackageMetadata(
+internal data class StorageMetadataSnapshot(
+    val packageFormat: PluginPackageFormat?,
+    val activeRevision: String?,
+    val contentSha256: String?,
     val iconFileName: String?,
-    val iconFilePath: String?,
-    val effectiveFileCount: Int,
-    val resolvedUrlCachePolicy: StreamCachePolicy,
+    val entryModulePath: String?,
+    val packageIndex: PersistedPackageIndexDto?,
+    val cachedBundle: PluginCodeBundle?,
 )
 
 /**
  * Manages `.js` script and `.zip` modular package persistence on [PluginEncryptedFileStore],
- * deterministic Backup v5 archive repacking, and lazy disk loading with an evictable bounded LRU
- * [PluginCodeBundle] cache so inactive plugin source strings do not stay pinned on the main-process heap.
+ * versioned revision resolution with legacy unversioned compatibility, deterministic Backup v5
+ * archive repacking, and lazy disk loading with an evictable bounded LRU [PluginCodeBundle] cache.
  */
 internal class PluginPackageStorage(
     private val fileStore: PluginEncryptedFileStore,
     private val json: Json,
     private val maxCachedBundles: Int = DEFAULT_MAX_CACHED_BUNDLES,
+    clockMs: () -> Long = System::currentTimeMillis,
 ) {
+    private val installTransaction = PluginVersionedInstallTransaction(
+        fileStore = fileStore,
+        json = json,
+        clockMs = clockMs,
+    )
+
     private val packageFormatById = ConcurrentHashMap<String, PluginPackageFormat>()
+    private val activeRevisionById = ConcurrentHashMap<String, String>()
     private val contentSha256ById = ConcurrentHashMap<String, String>()
     private val iconFileNameById = ConcurrentHashMap<String, String>()
     private val entryModulePathById = ConcurrentHashMap<String, String>()
@@ -68,6 +79,8 @@ internal class PluginPackageStorage(
     fun isBundleCached(pluginId: String): Boolean =
         synchronized(bundleCacheLock) { cachedBundles.containsKey(pluginId) }
 
+    fun activeRevision(pluginId: String): String? = activeRevisionById[pluginId]
+
     fun contentSha256(pluginId: String): String? = contentSha256ById[pluginId]
 
     fun iconFileName(pluginId: String): String? = iconFileNameById[pluginId]
@@ -76,6 +89,7 @@ internal class PluginPackageStorage(
 
     fun clearAll() {
         packageFormatById.clear()
+        activeRevisionById.clear()
         contentSha256ById.clear()
         iconFileNameById.clear()
         entryModulePathById.clear()
@@ -99,9 +113,73 @@ internal class PluginPackageStorage(
             evicted
         }
 
+    fun stageRevision(preview: PluginPreviewInfo): StagedPluginRevision =
+        installTransaction.stageAndValidate(preview)
+
+    fun deleteStagedRevision(staged: StagedPluginRevision) {
+        installTransaction.deleteStagedRevision(staged)
+    }
+
+    fun sweepSupersededAfterCommit(staged: StagedPluginRevision) {
+        installTransaction.sweepSupersededAfterCommit(
+            pluginId = staged.pluginId,
+            activeFormat = staged.packageFormat,
+            activeRevision = staged.revision,
+        )
+    }
+
+    fun recoverAndSweepOnBoot(activeRevisions: Map<String, ActiveRevisionEntry>): BootSweepReport =
+        installTransaction.recoverAndSweepOnBoot(activeRevisions)
+
+    fun snapshotMetadata(pluginId: String): StorageMetadataSnapshot = StorageMetadataSnapshot(
+        packageFormat = packageFormatById[pluginId],
+        activeRevision = activeRevisionById[pluginId],
+        contentSha256 = contentSha256ById[pluginId],
+        iconFileName = iconFileNameById[pluginId],
+        entryModulePath = entryModulePathById[pluginId],
+        packageIndex = packageIndexById[pluginId],
+        cachedBundle = synchronized(bundleCacheLock) { cachedBundles[pluginId] },
+    )
+
+    fun applyStagedInMemory(staged: StagedPluginRevision) {
+        val pluginId = staged.pluginId
+        packageFormatById[pluginId] = staged.packageFormat
+        activeRevisionById[pluginId] = staged.revision
+        contentSha256ById[pluginId] = staged.contentSha256
+        if (staged.packageIndex != null) {
+            packageIndexById[pluginId] = staged.packageIndex
+            entryModulePathById[pluginId] = staged.packageIndex.entryModulePath
+        } else {
+            packageIndexById.remove(pluginId)
+            entryModulePathById.remove(pluginId)
+        }
+        if (staged.iconFileName != null) {
+            iconFileNameById[pluginId] = staged.iconFileName
+        } else {
+            iconFileNameById.remove(pluginId)
+        }
+        putCachedBundle(pluginId, staged.codeBundle)
+    }
+
+    fun restoreMetadata(pluginId: String, snapshot: StorageMetadataSnapshot) {
+        if (snapshot.packageFormat != null) packageFormatById[pluginId] = snapshot.packageFormat else packageFormatById.remove(pluginId)
+        if (snapshot.activeRevision != null) activeRevisionById[pluginId] = snapshot.activeRevision else activeRevisionById.remove(pluginId)
+        if (snapshot.contentSha256 != null) contentSha256ById[pluginId] = snapshot.contentSha256 else contentSha256ById.remove(pluginId)
+        if (snapshot.iconFileName != null) iconFileNameById[pluginId] = snapshot.iconFileName else iconFileNameById.remove(pluginId)
+        if (snapshot.entryModulePath != null) entryModulePathById[pluginId] = snapshot.entryModulePath else entryModulePathById.remove(pluginId)
+        if (snapshot.packageIndex != null) packageIndexById[pluginId] = snapshot.packageIndex else packageIndexById.remove(pluginId)
+        synchronized(bundleCacheLock) {
+            if (snapshot.cachedBundle != null) {
+                cachedBundles[pluginId] = snapshot.cachedBundle
+            } else {
+                cachedBundles.remove(pluginId)
+            }
+        }
+    }
+
     /**
      * Validates on-disk package/script existence during startup without pinning raw JS or module
-     * strings in [cachedBundles].
+     * strings in [cachedBundles], supporting both versioned revisions and legacy unversioned paths.
      */
     fun hydrateOnBoot(
         pluginId: String,
@@ -109,134 +187,26 @@ internal class PluginPackageStorage(
         dtoPackageFileCount: Int,
         dtoIconFileName: String?,
         dtoContentSha256: String?,
+        dtoActiveRevision: String? = null,
     ): HydratedPackageMetadata? {
-        if (packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
-            val indexRaw = fileStore.readPlainText(packageIndexRelativePath(pluginId)) ?: return null
-            val index = runCatching {
-                json.decodeFromString(PersistedPackageIndexDto.serializer(), indexRaw)
-            }.getOrNull() ?: return null
-            if (index.entryModulePath !in index.modulePaths) return null
-            for (relPath in index.modulePaths) {
-                val file = fileStore.resolvePlainFile(packageFileRelativePath(pluginId, relPath))
-                if (!file.isFile) return null
-            }
-            val entryFile = fileStore.resolvePlainFile(packageFileRelativePath(pluginId, index.entryModulePath))
-            if (!entryFile.isFile || entryFile.length() == 0L) return null
-
-            val resolvedSha = dtoContentSha256?.takeIf { it.isNotBlank() } ?: run {
-                val entryText = fileStore.readPlainText(
-                    packageFileRelativePath(pluginId, index.entryModulePath),
-                )?.takeIf { it.isNotBlank() } ?: return null
-                MusicFreePluginAdapter.sha256Hex(entryText.trim())
-            }
-            val resolvedIconName = index.iconFileName ?: dtoIconFileName
-            val iconFilePath = resolvedIconName?.let { fname ->
-                fileStore.resolvePlainFile(packageFileRelativePath(pluginId, fname))
-                    .takeIf { it.isFile }
-                    ?.absolutePath
-            }
-            val resolvedFileCount = maxOf(dtoPackageFileCount, index.fileCount, 1)
-
-            packageFormatById[pluginId] = PluginPackageFormat.ZIP_PACKAGE
-            packageIndexById[pluginId] = index
-            entryModulePathById[pluginId] = index.entryModulePath
-            contentSha256ById[pluginId] = resolvedSha
-            if (resolvedIconName != null) {
-                iconFileNameById[pluginId] = resolvedIconName
-            } else {
-                iconFileNameById.remove(pluginId)
-            }
-            return HydratedPackageMetadata(
-                iconFilePath = iconFilePath,
-                packageFileCount = resolvedFileCount,
-                contentSha256 = resolvedSha,
+        if (dtoActiveRevision != null && !PluginVersionedInstallTransaction.isValidRevisionToken(dtoActiveRevision)) {
+            return null
+        }
+        return if (packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
+            hydrateZipOnBoot(
+                pluginId = pluginId,
+                dtoPackageFileCount = dtoPackageFileCount,
+                dtoIconFileName = dtoIconFileName,
+                dtoContentSha256 = dtoContentSha256,
+                dtoActiveRevision = dtoActiveRevision,
             )
         } else {
-            val scriptFile = fileStore.resolvePlainFile(scriptRelativePath(pluginId))
-            if (!scriptFile.isFile) return null
-            val resolvedSha = dtoContentSha256?.takeIf { it.isNotBlank() } ?: run {
-                val code = fileStore.readPlainText(scriptRelativePath(pluginId)) ?: return null
-                MusicFreePluginAdapter.sha256Hex(code.trim())
-            }
-            packageFormatById[pluginId] = PluginPackageFormat.SINGLE_JS
-            packageIndexById.remove(pluginId)
-            entryModulePathById.remove(pluginId)
-            iconFileNameById.remove(pluginId)
-            contentSha256ById[pluginId] = resolvedSha
-            return HydratedPackageMetadata(
-                iconFilePath = null,
-                packageFileCount = 1,
-                contentSha256 = resolvedSha,
+            hydrateSingleJsOnBoot(
+                pluginId = pluginId,
+                dtoContentSha256 = dtoContentSha256,
+                dtoActiveRevision = dtoActiveRevision,
             )
         }
-    }
-
-    fun persistInstalled(preview: PluginPreviewInfo): InstalledPackageMetadata {
-        val iconFileName: String?
-        val iconFilePath: String?
-        val effectiveFileCount: Int
-        val codeBundle: PluginCodeBundle
-        var manifestCacheControl: String? = null
-
-        if (preview.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
-            val rawZipB64 = preview.packageBytesBase64?.takeIf { it.isNotBlank() }
-                ?: error("Missing modular package archive bytes in preview")
-            val rawZipBytes = Base64.getDecoder().decode(rawZipB64)
-            val extracted = PluginZipExtractor.extractFromZipBytes(rawZipBytes)
-            manifestCacheControl = extracted.manifest.cacheControl
-            val persisted = persistExtractedPackage(preview.pluginId, extracted)
-            // Clean obsolete single-file script on in-place upgrade without touching secrets/cookies/storage.
-            fileStore.deletePlainFile(scriptRelativePath(preview.pluginId))
-
-            iconFileName = persisted.iconFileName
-            iconFilePath = persisted.iconFileName?.let { fname ->
-                fileStore.resolvePlainFile(packageFileRelativePath(preview.pluginId, fname)).absolutePath
-            }
-            effectiveFileCount = extracted.fileCount
-            codeBundle = PluginCodeBundle(
-                entryCode = extracted.modules.getValue(extracted.entryModulePath),
-                entryModulePath = extracted.entryModulePath,
-                packageModules = extracted.modules,
-                packageLocalesJson = MusicFreePluginAdapter.encodeLocalesJson(extracted.locales),
-            )
-            packageFormatById[preview.pluginId] = PluginPackageFormat.ZIP_PACKAGE
-            packageIndexById[preview.pluginId] = persisted
-            entryModulePathById[preview.pluginId] = extracted.entryModulePath
-            if (iconFileName != null) {
-                iconFileNameById[preview.pluginId] = iconFileName
-            } else {
-                iconFileNameById.remove(preview.pluginId)
-            }
-        } else {
-            fileStore.deletePlainDirectory(packageDirRelativePath(preview.pluginId))
-            packageFormatById[preview.pluginId] = PluginPackageFormat.SINGLE_JS
-            packageIndexById.remove(preview.pluginId)
-            entryModulePathById.remove(preview.pluginId)
-            iconFileNameById.remove(preview.pluginId)
-            fileStore.writePlainText(scriptRelativePath(preview.pluginId), preview.sourceCode)
-
-            iconFileName = null
-            iconFilePath = null
-            effectiveFileCount = 1
-            codeBundle = PluginCodeBundle(entryCode = preview.sourceCode)
-        }
-
-        val resolvedUrlCachePolicy = when {
-            preview.defaultUrlCachePolicy != StreamCachePolicy.NO_STORE -> preview.defaultUrlCachePolicy
-            manifestCacheControl != null ->
-                StreamCachePolicy.fromWireKey(manifestCacheControl) ?: StreamCachePolicy.NO_STORE
-            else -> inferTopLevelJsUrlCachePolicy(codeBundle.entryCode)
-        }
-
-        contentSha256ById[preview.pluginId] = preview.sha256Digest
-        putCachedBundle(preview.pluginId, codeBundle)
-
-        return InstalledPackageMetadata(
-            iconFileName = iconFileName,
-            iconFilePath = iconFilePath,
-            effectiveFileCount = effectiveFileCount,
-            resolvedUrlCachePolicy = resolvedUrlCachePolicy,
-        )
     }
 
     fun loadBundle(pluginId: String): PluginCodeBundle? {
@@ -244,12 +214,13 @@ internal class PluginPackageStorage(
             cachedBundles[pluginId]?.let { return it }
         }
         val format = packageFormatById[pluginId] ?: return null
+        val revision = activeRevisionById[pluginId]
         val loaded = when (format) {
             PluginPackageFormat.SINGLE_JS -> {
-                val code = fileStore.readPlainText(scriptRelativePath(pluginId)) ?: return null
+                val code = fileStore.readPlainText(scriptRelativePath(pluginId, revision)) ?: return null
                 PluginCodeBundle(entryCode = code)
             }
-            PluginPackageFormat.ZIP_PACKAGE -> loadPackageBundleFromDisk(pluginId) ?: return null
+            PluginPackageFormat.ZIP_PACKAGE -> loadPackageBundleFromDisk(pluginId, revision) ?: return null
         }
         putCachedBundle(pluginId, loaded)
         return loaded
@@ -259,32 +230,21 @@ internal class PluginPackageStorage(
         loadBundle(pluginId) ?: error("Plugin script for '$pluginId' is missing")
 
     fun readSingleJsFromDisk(pluginId: String): String? =
-        fileStore.readPlainText(scriptRelativePath(pluginId))
+        fileStore.readPlainText(scriptRelativePath(pluginId, activeRevisionById[pluginId]))
 
     fun loadManifestAndLocales(
         pluginId: String,
     ): Pair<PluginPackageManifest, Map<String, Map<String, String>>>? {
-        val index = packageIndexById[pluginId] ?: readPackageIndexFromDisk(pluginId) ?: return null
+        val revision = activeRevisionById[pluginId]
+        val index = packageIndexById[pluginId] ?: readPackageIndexFromDisk(pluginId, revision) ?: return null
         val manifestRaw = fileStore.readPlainText(
-            packageFileRelativePath(pluginId, PluginPackageManifest.MANIFEST_FILE_NAME),
+            packageFileRelativePath(pluginId, PluginPackageManifest.MANIFEST_FILE_NAME, revision),
         ) ?: return null
         val manifest = runCatching { PluginPackageManifest.parseAndValidate(manifestRaw) }.getOrNull() ?: return null
         val locales = LinkedHashMap<String, Map<String, String>>(index.localeLangs.size)
         for (lang in index.localeLangs) {
-            val rawLocale = fileStore.readPlainText(
-                packageFileRelativePath(pluginId, "locales/$lang.json"),
-            ) ?: continue
-            val obj = runCatching { json.parseToJsonElement(rawLocale).jsonObject }.getOrNull() ?: continue
-            val dict = LinkedHashMap<String, String>(obj.size)
-            for ((k, v) in obj) {
-                val prim = v as? JsonPrimitive
-                if (prim != null && prim.isString) {
-                    dict[k] = prim.content
-                }
-            }
-            if (dict.isNotEmpty()) {
-                locales[lang] = dict
-            }
+            val rawLocale = fileStore.readPlainText(packageFileRelativePath(pluginId, "locales/$lang.json", revision)) ?: continue
+            parseLocaleDictionary(rawLocale)?.let { locales[lang] = it }
         }
         return manifest to locales
     }
@@ -292,7 +252,7 @@ internal class PluginPackageStorage(
     fun exportLocalScriptSource(pluginId: String): String? {
         val cached = synchronized(bundleCacheLock) { cachedBundles[pluginId]?.entryCode }
         return cached?.takeIf { it.isNotBlank() }
-            ?: fileStore.readPlainText(scriptRelativePath(pluginId))?.takeIf { it.isNotBlank() }
+            ?: fileStore.readPlainText(scriptRelativePath(pluginId, activeRevisionById[pluginId]))?.takeIf { it.isNotBlank() }
     }
 
     fun exportLocalPackageBase64(pluginId: String): String? =
@@ -301,16 +261,17 @@ internal class PluginPackageStorage(
             ?.let { Base64.getEncoder().encodeToString(it) }
 
     fun repackPackageZipBytes(pluginId: String): ByteArray? {
-        val index = packageIndexById[pluginId] ?: readPackageIndexFromDisk(pluginId) ?: return null
+        val revision = activeRevisionById[pluginId]
+        val index = packageIndexById[pluginId] ?: readPackageIndexFromDisk(pluginId, revision) ?: return null
         val modules = synchronized(bundleCacheLock) { cachedBundles[pluginId]?.packageModules }
             ?.takeIf { it.isNotEmpty() }
-            ?: readPackageModulesFromDisk(pluginId, index)
+            ?: readPackageModulesFromDisk(pluginId, index, revision)
             ?: return null
         val manifestRaw = modules[PluginPackageManifest.MANIFEST_FILE_NAME]
-            ?: fileStore.readPlainText(packageFileRelativePath(pluginId, PluginPackageManifest.MANIFEST_FILE_NAME))
+            ?: fileStore.readPlainText(packageFileRelativePath(pluginId, PluginPackageManifest.MANIFEST_FILE_NAME, revision))
             ?: return null
         val iconBytes = index.iconFileName?.let { fname ->
-            fileStore.readPlainBytes(packageFileRelativePath(pluginId, fname))
+            fileStore.readPlainBytes(packageFileRelativePath(pluginId, fname, revision))
         }
         val iconRelPath = index.iconRelativePath ?: index.iconFileName
         return runCatching {
@@ -329,12 +290,114 @@ internal class PluginPackageStorage(
             cachedBundles.remove(pluginId)
         }
         packageFormatById.remove(pluginId)
+        activeRevisionById.remove(pluginId)
         contentSha256ById.remove(pluginId)
         iconFileNameById.remove(pluginId)
         entryModulePathById.remove(pluginId)
         packageIndexById.remove(pluginId)
-        fileStore.deletePlainFile(scriptRelativePath(pluginId))
-        fileStore.deletePlainDirectory(packageDirRelativePath(pluginId))
+        fileStore.deletePlainFile(scriptRelativePath(pluginId, null))
+        fileStore.deletePlainDirectory(PluginVersionedInstallTransaction.versionedScriptDirRelativePath(pluginId))
+        fileStore.deletePlainDirectory(packageDirRelativePath(pluginId, null))
+    }
+
+    private fun hydrateZipOnBoot(
+        pluginId: String,
+        dtoPackageFileCount: Int,
+        dtoIconFileName: String?,
+        dtoContentSha256: String?,
+        dtoActiveRevision: String?,
+    ): HydratedPackageMetadata? {
+        val resolvedRevision = resolveBootRevision(
+            pluginId = pluginId,
+            format = PluginPackageFormat.ZIP_PACKAGE,
+            dtoActiveRevision = dtoActiveRevision,
+            legacyExists = fileStore.resolvePlainFile(packageIndexRelativePath(pluginId, null)).isFile,
+        )
+        val indexRaw = fileStore.readPlainText(packageIndexRelativePath(pluginId, resolvedRevision)) ?: return null
+        val index = runCatching {
+            json.decodeFromString(PersistedPackageIndexDto.serializer(), indexRaw)
+        }.getOrNull() ?: return null
+        if (index.entryModulePath !in index.modulePaths) return null
+        for (relPath in index.modulePaths) {
+            val file = fileStore.resolvePlainFile(packageFileRelativePath(pluginId, relPath, resolvedRevision))
+            if (!file.isFile) return null
+        }
+        val entryFile = fileStore.resolvePlainFile(packageFileRelativePath(pluginId, index.entryModulePath, resolvedRevision))
+        if (!entryFile.isFile || entryFile.length() == 0L) return null
+
+        val resolvedSha = dtoContentSha256?.takeIf { it.isNotBlank() } ?: run {
+            val entryText = fileStore.readPlainText(
+                packageFileRelativePath(pluginId, index.entryModulePath, resolvedRevision),
+            )?.takeIf { it.isNotBlank() } ?: return null
+            MusicFreePluginAdapter.sha256Hex(entryText.trim())
+        }
+        val resolvedIconName = index.iconFileName ?: dtoIconFileName
+        val iconFilePath = resolvedIconName?.let { fname ->
+            fileStore.resolvePlainFile(packageFileRelativePath(pluginId, fname, resolvedRevision))
+                .takeIf { it.isFile }
+                ?.absolutePath
+        }
+        val resolvedFileCount = maxOf(dtoPackageFileCount, index.fileCount, 1)
+
+        packageFormatById[pluginId] = PluginPackageFormat.ZIP_PACKAGE
+        if (resolvedRevision != null) activeRevisionById[pluginId] = resolvedRevision else activeRevisionById.remove(pluginId)
+        packageIndexById[pluginId] = index
+        entryModulePathById[pluginId] = index.entryModulePath
+        contentSha256ById[pluginId] = resolvedSha
+        if (resolvedIconName != null) {
+            iconFileNameById[pluginId] = resolvedIconName
+        } else {
+            iconFileNameById.remove(pluginId)
+        }
+        return HydratedPackageMetadata(
+            iconFilePath = iconFilePath,
+            packageFileCount = resolvedFileCount,
+            contentSha256 = resolvedSha,
+            activeRevision = resolvedRevision,
+        )
+    }
+
+    private fun hydrateSingleJsOnBoot(
+        pluginId: String,
+        dtoContentSha256: String?,
+        dtoActiveRevision: String?,
+    ): HydratedPackageMetadata? {
+        val resolvedRevision = resolveBootRevision(
+            pluginId = pluginId,
+            format = PluginPackageFormat.SINGLE_JS,
+            dtoActiveRevision = dtoActiveRevision,
+            legacyExists = fileStore.resolvePlainFile(scriptRelativePath(pluginId, null)).isFile,
+        )
+        val scriptPath = scriptRelativePath(pluginId, resolvedRevision)
+        val scriptFile = fileStore.resolvePlainFile(scriptPath)
+        if (!scriptFile.isFile) return null
+        val resolvedSha = dtoContentSha256?.takeIf { it.isNotBlank() } ?: run {
+            val code = fileStore.readPlainText(scriptPath) ?: return null
+            MusicFreePluginAdapter.sha256Hex(code.trim())
+        }
+        packageFormatById[pluginId] = PluginPackageFormat.SINGLE_JS
+        if (resolvedRevision != null) activeRevisionById[pluginId] = resolvedRevision else activeRevisionById.remove(pluginId)
+        packageIndexById.remove(pluginId)
+        entryModulePathById.remove(pluginId)
+        iconFileNameById.remove(pluginId)
+        contentSha256ById[pluginId] = resolvedSha
+        return HydratedPackageMetadata(
+            iconFilePath = null,
+            packageFileCount = 1,
+            contentSha256 = resolvedSha,
+            activeRevision = resolvedRevision,
+        )
+    }
+
+    private fun resolveBootRevision(
+        pluginId: String,
+        format: PluginPackageFormat,
+        dtoActiveRevision: String?,
+        legacyExists: Boolean,
+    ): String? {
+        if (dtoActiveRevision != null) return dtoActiveRevision
+        if (legacyExists) return null
+        return installTransaction.discoverFallbackRevision(pluginId, format)
     }
 
     private fun putCachedBundle(pluginId: String, bundle: PluginCodeBundle) {
@@ -344,8 +407,11 @@ internal class PluginPackageStorage(
         }
     }
 
-    private fun readPackageIndexFromDisk(pluginId: String): PersistedPackageIndexDto? {
-        val indexRaw = fileStore.readPlainText(packageIndexRelativePath(pluginId)) ?: return null
+    private fun readPackageIndexFromDisk(
+        pluginId: String,
+        revision: String?,
+    ): PersistedPackageIndexDto? {
+        val indexRaw = fileStore.readPlainText(packageIndexRelativePath(pluginId, revision)) ?: return null
         return runCatching {
             json.decodeFromString(PersistedPackageIndexDto.serializer(), indexRaw)
         }.getOrNull()?.also { packageIndexById[pluginId] = it }
@@ -354,34 +420,28 @@ internal class PluginPackageStorage(
     private fun readPackageModulesFromDisk(
         pluginId: String,
         index: PersistedPackageIndexDto,
+        revision: String?,
     ): LinkedHashMap<String, String>? {
         val modules = LinkedHashMap<String, String>(index.modulePaths.size)
         for (relPath in index.modulePaths) {
-            val content = fileStore.readPlainText(packageFileRelativePath(pluginId, relPath)) ?: return null
+            val content = fileStore.readPlainText(packageFileRelativePath(pluginId, relPath, revision)) ?: return null
             modules[relPath] = content
         }
         return modules
     }
 
-    private fun loadPackageBundleFromDisk(pluginId: String): PluginCodeBundle? {
-        val index = packageIndexById[pluginId] ?: readPackageIndexFromDisk(pluginId) ?: return null
-        val modules = readPackageModulesFromDisk(pluginId, index) ?: return null
+    private fun loadPackageBundleFromDisk(
+        pluginId: String,
+        revision: String?,
+    ): PluginCodeBundle? {
+        val index = packageIndexById[pluginId] ?: readPackageIndexFromDisk(pluginId, revision) ?: return null
+        val modules = readPackageModulesFromDisk(pluginId, index, revision) ?: return null
         val entryCode = modules[index.entryModulePath]?.takeIf { it.isNotBlank() } ?: return null
 
         val locales = LinkedHashMap<String, Map<String, String>>(index.localeLangs.size)
         for (lang in index.localeLangs) {
             val rawLocale = modules["locales/$lang.json"] ?: continue
-            val obj = runCatching { json.parseToJsonElement(rawLocale).jsonObject }.getOrNull() ?: continue
-            val dict = LinkedHashMap<String, String>(obj.size)
-            for ((k, v) in obj) {
-                val prim = v as? JsonPrimitive
-                if (prim != null && prim.isString) {
-                    dict[k] = prim.content
-                }
-            }
-            if (dict.isNotEmpty()) {
-                locales[lang] = dict
-            }
+            parseLocaleDictionary(rawLocale)?.let { locales[lang] = it }
         }
         return PluginCodeBundle(
             entryCode = entryCode,
@@ -391,42 +451,18 @@ internal class PluginPackageStorage(
         )
     }
 
-    private fun persistExtractedPackage(
-        pluginId: String,
-        extracted: ExtractedPluginPackage,
-    ): PersistedPackageIndexDto {
-        fileStore.deletePlainDirectory(packageDirRelativePath(pluginId))
-        for ((relPath, content) in extracted.modules) {
-            fileStore.writePlainText(packageFileRelativePath(pluginId, relPath), content)
+    private fun parseLocaleDictionary(rawLocale: String): Map<String, String>? {
+        val obj = runCatching { json.parseToJsonElement(rawLocale).jsonObject }.getOrNull() ?: return null
+        val dict = LinkedHashMap<String, String>(obj.size)
+        for ((k, v) in obj) {
+            val prim = v as? JsonPrimitive
+            if (prim != null && prim.isString) dict[k] = prim.content
         }
-        val iconFileName = if (extracted.iconBytes != null && !extracted.iconExtension.isNullOrBlank()) {
-            "icon.${extracted.iconExtension}".also { fname ->
-                fileStore.writePlainBytes(packageFileRelativePath(pluginId, fname), extracted.iconBytes)
-            }
-        } else {
-            null
-        }
-        val iconRelativePath = extracted.manifest.icon?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-            runCatching { PluginZipExtractor.normalizeAndValidateEntryPath(raw) }.getOrNull()
-        }
-        val index = PersistedPackageIndexDto(
-            entryModulePath = extracted.entryModulePath,
-            modulePaths = extracted.modules.keys.sorted(),
-            localeLangs = extracted.locales.keys.sorted(),
-            iconFileName = iconFileName,
-            iconRelativePath = iconRelativePath,
-            fileCount = extracted.fileCount,
-        )
-        fileStore.writePlainText(
-            packageIndexRelativePath(pluginId),
-            json.encodeToString(PersistedPackageIndexDto.serializer(), index),
-        )
-        return index
+        return dict.takeIf { it.isNotEmpty() }
     }
 
     companion object {
         const val DEFAULT_MAX_CACHED_BUNDLES: Int = 4
-        private const val PACKAGE_INDEX_FILE_NAME = "package_index.json"
         private val TOP_LEVEL_JS_CACHE_CONTROL_REGEX =
             Regex("""(?:^|[,{\s])cacheControl\s*:\s*["']([^"']+)["']""")
 
@@ -437,10 +473,16 @@ internal class PluginPackageStorage(
             return StreamCachePolicy.fromWireKey(raw) ?: StreamCachePolicy.NO_STORE
         }
 
-        fun scriptRelativePath(pluginId: String): String = "scripts/$pluginId.js"
-        fun packageDirRelativePath(pluginId: String): String = "packages/$pluginId"
-        fun packageIndexRelativePath(pluginId: String): String = "packages/$pluginId/$PACKAGE_INDEX_FILE_NAME"
-        fun packageFileRelativePath(pluginId: String, relativePath: String): String =
-            "packages/$pluginId/$relativePath"
+        fun scriptRelativePath(pluginId: String, revision: String? = null): String =
+            PluginVersionedInstallTransaction.scriptRelativePath(pluginId, revision)
+
+        fun packageDirRelativePath(pluginId: String, revision: String? = null): String =
+            PluginVersionedInstallTransaction.packageDirRelativePath(pluginId, revision)
+
+        fun packageIndexRelativePath(pluginId: String, revision: String? = null): String =
+            PluginVersionedInstallTransaction.packageIndexRelativePath(pluginId, revision)
+
+        fun packageFileRelativePath(pluginId: String, relativePath: String, revision: String? = null): String =
+            PluginVersionedInstallTransaction.packageFileRelativePath(pluginId, relativePath, revision)
     }
 }
