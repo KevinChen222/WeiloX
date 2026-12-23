@@ -1071,17 +1071,17 @@ private fun SignedInBrowseHost(
                                 )
                             }
 
-                            is BrowseRoute.PlaylistDetail -> {
-                                PlaylistDetailRouteHost(
-                                    entryId = entry.id,
-                                    serverId = route.serverId,
-                                    playlistId = route.playlistId,
-                                    detailScrollStates = detailScrollStates,
-                                    libraryBrowseViewModel = libraryBrowseViewModel,
-                                    navState = navState,
-                                    navigator = navigator,
-                                )
-                            }
+                            is BrowseRoute.PlaylistDetail -> PlaylistDetailRouteHost(
+                                entryId = entry.id,
+                                serverId = route.serverId,
+                                playlistId = route.playlistId,
+                                detailScrollStates = detailScrollStates,
+                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                uiSettingsViewModel = uiSettingsViewModel,
+                                downloadsViewModel = downloadsViewModel,
+                                navState = navState,
+                                navigator = navigator,
+                            )
 
                             is BrowseRoute.PodcastDetail -> {
                                 PodcastDetailRouteHost(

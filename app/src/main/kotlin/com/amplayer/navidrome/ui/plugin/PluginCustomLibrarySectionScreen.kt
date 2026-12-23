@@ -52,6 +52,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.computeOneBasedOccurrences
+import com.amplayer.navidrome.automation.ui.pluginSectionItemEntryId
+import com.amplayer.navidrome.automation.ui.uiAutomationTarget
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
@@ -167,14 +171,7 @@ internal fun PluginCustomLibrarySectionScreen(
         latestOnEnsureLoaded(false)
     }
 
-    LaunchedEffect(
-        gridState,
-        section.id,
-        sectionState.page,
-        sectionState.isEnd,
-        sectionState.isLoading,
-        showPluginSignInPrompt,
-    ) {
+    LaunchedEffect(gridState, section.id, sectionState.page, sectionState.isEnd, sectionState.isLoading, showPluginSignInPrompt) {
         if (section.requiresAuth && showPluginSignInPrompt) return@LaunchedEffect
         if (sectionState.isEnd || sectionState.isLoading || sectionState.page <= 0) return@LaunchedEffect
         snapshotFlow {
@@ -217,6 +214,7 @@ internal fun PluginCustomLibrarySectionScreen(
         allowUpwardExpand = true,
     )
     val collapseState = rememberLargeTitleCollapseState(gridState)
+    RegisterAutomationScrollContainer("plugin.library.section", aliasId = "plugin.library.section:${section.id}", gridState = gridState, collapseState = collapseState)
 
     LibrarySubPageScaffold(
         pageTitle = section.title,
@@ -239,21 +237,9 @@ internal fun PluginCustomLibrarySectionScreen(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-                item(
-                    key = "subpage_large_title",
-                    span = { GridItemSpan(maxLineSpan) },
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        LibrarySubPageLargeTitle(
-                            title = section.title,
-                            collapseState = collapseState,
-                            bottomPadding = 0.dp,
-                        )
+                item(key = "subpage_large_title", span = { GridItemSpan(maxLineSpan) }) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LibrarySubPageLargeTitle(title = section.title, collapseState = collapseState, bottomPadding = 0.dp)
                         val count = sectionState.displayCountFor(section.itemType)
                         val metaLine = buildString {
                             val sub = section.subtitle?.trim().orEmpty()
@@ -342,14 +328,8 @@ internal fun LazyGridScope.pluginCustomLibrarySectionGridItems(
     val isEmpty = sectionState.isEmptyFor(section.itemType)
 
     if (section.requiresAuth && showPluginSignInPrompt && onOpenPluginAuth != null) {
-        item(
-            key = "custom_sec_signin_${section.id}",
-            span = { GridItemSpan(maxLineSpan) },
-        ) {
-            PluginLibrarySignInCard(
-                onSignIn = { onOpenPluginAuth(null) },
-                modifier = Modifier.padding(top = 6.dp),
-            )
+        item(key = "custom_sec_signin_${section.id}", span = { GridItemSpan(maxLineSpan) }) {
+            PluginLibrarySignInCard(onSignIn = { onOpenPluginAuth(null) }, modifier = Modifier.padding(top = 6.dp))
         }
         return
     }
@@ -495,12 +475,15 @@ internal fun LazyGridScope.pluginCustomLibrarySectionGridItems(
                 }
             }
 
+            val trackOccurrences = computeOneBasedOccurrences(tracks.map { it.id })
             gridItemsIndexed(
                 items = tracks,
                 key = { idx, song -> "csec_${section.id}_tr_${idx}_${song.id}" },
                 span = { _, _ -> GridItemSpan(maxLineSpan) },
                 contentType = { _, _ -> "custom_section_track_row" },
             ) { index, song ->
+                val itemEntryId = pluginSectionItemEntryId(index, song.id)
+                val itemOcc = trackOccurrences.getOrElse(index) { 1 }
                 val colors = AmTheme.colors
                 val contextMenu = LocalAmContextMenuState.current
                 val playlistActions = LocalPlaylistActions.current
@@ -538,9 +521,11 @@ internal fun LazyGridScope.pluginCustomLibrarySectionGridItems(
                         onAddToPlaylist = { playlistActions.add(listOf(song)) },
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.bgCanvas)
+                            modifier = Modifier.fillMaxWidth().background(colors.bgCanvas)
+                                .uiAutomationTarget("plugin.library.section.item", "listitem", song.title, song.id, itemEntryId, itemOcc, onClick = {
+                                    if (section.itemType == PluginItemType.PODCAST_EPISODE || song.isPodcastEpisode) onPlayPodcastEpisode(song)
+                                    else onPlaySongsAtIndex(tracks, index, false)
+                                })
                                 .testTag("custom_section_track_${song.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -610,6 +595,11 @@ internal fun LazyGridScope.pluginCustomLibrarySectionGridItems(
                             }
                             AmTrackMoreButton(
                                 tint = colors.labelSecondary,
+                                anchorId = itemEntryId,
+                                modifier = Modifier.uiAutomationTarget(
+                                    "plugin.library.section.item.more", "button", song.title, song.id, itemEntryId, itemOcc,
+                                    onClick = { openMenu(0.5f, Rect.Zero) },
+                                ),
                                 onOpenMenu = openMenu,
                             )
                         }

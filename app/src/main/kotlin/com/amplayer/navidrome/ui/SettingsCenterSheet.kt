@@ -38,7 +38,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,7 +62,6 @@ import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
-import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
@@ -95,6 +93,7 @@ import com.amplayer.navidrome.ui.settings.AdbTestSessionSettingsPage
 import com.amplayer.navidrome.ui.settings.HifiDspSettingsPage
 import com.amplayer.navidrome.ui.settings.HifiOutputSection
 import com.amplayer.navidrome.ui.settings.LocalSettingsPopoverBackdropTracker
+import com.amplayer.navidrome.ui.settings.LocalSettingsSheetController
 import com.amplayer.navidrome.ui.settings.NetworkQualitySection
 import com.amplayer.navidrome.ui.settings.PersonalizationSettingsPage
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
@@ -115,9 +114,8 @@ import com.amplayer.navidrome.ui.settings.SettingsStorageState
 import com.amplayer.navidrome.ui.settings.SettingsSubPage
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.SettingsSystemSection
-import com.amplayer.navidrome.ui.settings.openSettingsSubPage
-import com.amplayer.navidrome.ui.settings.popSettingsSubPageToRoot
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
+import com.amplayer.navidrome.ui.settings.rememberSettingsSheetController
 import com.amplayer.navidrome.ui.settings.rememberSettingsStorageClearFeedbackState
 import com.amplayer.navidrome.ui.settings.rememberSettingsStorageDisplayState
 import com.amplayer.navidrome.ui.settings.resolveAppLanguageSelectionHandler
@@ -203,12 +201,10 @@ fun SettingsCenterScreen(
     SettingsStorageRefreshEffect(storageOwnerKey, storageState.storageStats.statsGeneration, activeServer?.id) {
         resolvedStorageActions.refreshPerSourceStorageStats()
     }
-    var activeSubPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
-    var subPageNavForward by remember { mutableStateOf(true) }
-    val hifiDspListState = rememberLazyListState()
-    val personalizationListState = rememberLazyListState()
-    val adbTestSessionListState = rememberLazyListState()
-    val settingsContextMenuState = rememberAmContextMenuState()
+    val sheetController = LocalSettingsSheetController.current
+        ?: rememberSettingsSheetController(rootListState = listState)
+    val rootListState = sheetController.rootListState
+    val settingsContextMenuState = sheetController.settingsContextMenuState
     val settingsMenuBackdrop = rememberLiquidBackdrop()
     val rootTopBarBackdrop = rememberLiquidBackdrop()
     val settingsPopoverBackdropTracker = remember { SettingsPopoverBackdropTracker() }
@@ -217,6 +213,11 @@ fun SettingsCenterScreen(
     val sheetOverscroll = rememberMochiOverscrollEffect()
     val dragOffsetPx = remember { Animatable(0f) }
     val dragScope = rememberCoroutineScope()
+    LaunchedEffect(sheetController.activeSubPage) {
+        if (sheetController.activeSubPage != SettingsSubPage.ROOT && dragOffsetPx.value > 0f) {
+            dragOffsetPx.snapTo(0f)
+        }
+    }
     val exportAllPluginLogsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(PluginDiagnosticLogExporter.FILE_MIME_TYPE),
     ) { targetUri ->
@@ -238,7 +239,7 @@ fun SettingsCenterScreen(
     LaunchedEffect(dragOffsetPx.value, onDismissDragProgress, maxScrimFadePx) {
         onDismissDragProgress?.invoke((dragOffsetPx.value / maxScrimFadePx).coerceIn(0f, 1f))
     }
-    val sheetPullToDismissConnection = remember(listState, dragOffsetPx, dismissThresholdPx, dragScope, onBack) {
+    val sheetPullToDismissConnection = remember(rootListState, dragOffsetPx, dismissThresholdPx, dragScope, onBack) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
@@ -258,7 +259,7 @@ fun SettingsCenterScreen(
                 source: NestedScrollSource,
             ): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
-                val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                val atTop = rootListState.firstVisibleItemIndex == 0 && rootListState.firstVisibleItemScrollOffset == 0
                 if (available.y > 0f && (atTop || dragOffsetPx.value > 0f)) {
                     val next = (dragOffsetPx.value + available.y).coerceAtLeast(0f)
                     dragScope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffsetPx.snapTo(next) }
@@ -293,32 +294,24 @@ fun SettingsCenterScreen(
     }
 
     BackHandler {
-        when {
-            settingsContextMenuState.isVisible -> settingsContextMenuState.dismiss()
-            activeSubPage != SettingsSubPage.ROOT -> {
-                val transition = popSettingsSubPageToRoot()
-                subPageNavForward = transition.isForward
-                activeSubPage = transition.activeSubPage
-            }
-            else -> onBack()
-        }
+        sheetController.handleBack(onBack)
     }
 
     val hasSettingsOverlay = settingsContextMenuState.isOverlayActive ||
         settingsPopoverBackdropTracker.isActive ||
         settingsDialogTracker.isActive
-    val isRootTopBarScrolled by remember(listState) {
+    val isRootTopBarScrolled by remember(rootListState) {
         derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+            rootListState.firstVisibleItemIndex > 0 || rootListState.firstVisibleItemScrollOffset > 0
         }
     }
     val topBlurFadeDistancePx = with(density) { 18.dp.toPx().coerceAtLeast(1f) }
-    val rootTopBarBlurAlphaProvider: () -> Float = remember(listState, topBlurFadeDistancePx) {
+    val rootTopBarBlurAlphaProvider: () -> Float = remember(rootListState, topBlurFadeDistancePx) {
         {
             when {
-                listState.firstVisibleItemIndex > 0 -> 1f
-                listState.firstVisibleItemScrollOffset <= 0 -> 0f
-                else -> (listState.firstVisibleItemScrollOffset.toFloat() / topBlurFadeDistancePx).coerceIn(0f, 1f)
+                rootListState.firstVisibleItemIndex > 0 -> 1f
+                rootListState.firstVisibleItemScrollOffset <= 0 -> 0f
+                else -> (rootListState.firstVisibleItemScrollOffset.toFloat() / topBlurFadeDistancePx).coerceIn(0f, 1f)
             }
         }
     }
@@ -380,9 +373,9 @@ fun SettingsCenterScreen(
                             .testTag("settings_center_screen"),
                     ) {
                         IosParallaxNavHost(
-                            targetState = activeSubPage,
+                            targetState = sheetController.activeSubPage,
                             isRootSwitch = false,
-                            isForward = subPageNavForward,
+                            isForward = sheetController.subPageNavForward,
                             contentKey = { it.name },
                             containerColor = colors.bgGroupedPrimary,
                             modifier = Modifier.fillMaxSize(),
@@ -410,7 +403,7 @@ fun SettingsCenterScreen(
                                             .background(colors.bgGroupedPrimary),
                                     ) {
                                         LazyColumn(
-                                            state = listState,
+                                            state = rootListState,
                                             overscrollEffect = sheetOverscroll,
                                             modifier = Modifier
                                                 .fillMaxSize()
@@ -466,9 +459,7 @@ fun SettingsCenterScreen(
                                                     onSetGlassBlurStrength = appearanceActions.onSetGlassBlurStrength,
                                                     onOpenPersonalization = {
                                                         dragScope.launch { dragOffsetPx.snapTo(0f) }
-                                                        val transition = openSettingsSubPage(SettingsSubPage.CUSTOMIZATION)
-                                                        subPageNavForward = transition.isForward
-                                                        activeSubPage = transition.activeSubPage
+                                                        sheetController.openSubPage(SettingsSubPage.CUSTOMIZATION)
                                                     },
                                                 )
                                             }
@@ -508,9 +499,7 @@ fun SettingsCenterScreen(
                                                     onDirectBypass = audioActions.onDirectBypass,
                                                     onOpenHifiDsp = {
                                                         dragScope.launch { dragOffsetPx.snapTo(0f) }
-                                                        val transition = openSettingsSubPage(SettingsSubPage.HIFI_DSP)
-                                                        subPageNavForward = transition.isForward
-                                                        activeSubPage = transition.activeSubPage
+                                                        sheetController.openSubPage(SettingsSubPage.HIFI_DSP)
                                                     },
                                                 )
                                             }
@@ -547,9 +536,7 @@ fun SettingsCenterScreen(
                                                     onOpenPluginDiagnostics = { showPluginDiagnosticsDialog = true },
                                                     onOpenAdbTestSession = {
                                                         dragScope.launch { dragOffsetPx.snapTo(0f) }
-                                                        val transition = openSettingsSubPage(SettingsSubPage.ADB_TEST_SESSION)
-                                                        subPageNavForward = transition.isForward
-                                                        activeSubPage = transition.activeSubPage
+                                                        sheetController.openSubPage(SettingsSubPage.ADB_TEST_SESSION)
                                                     },
                                                 )
                                             }
@@ -681,13 +668,9 @@ fun SettingsCenterScreen(
                                         onUpdateDspSettings = audioActions.onUpdateDspSettings,
                                         onSetPerDeviceProfilesEnabled = audioActions.onSetPerDeviceProfilesEnabled,
                                         onUpdatePerDeviceProfile = audioActions.onUpdatePerDeviceProfile,
-                                        onBack = {
-                                            val transition = popSettingsSubPageToRoot()
-                                            subPageNavForward = transition.isForward
-                                            activeSubPage = transition.activeSubPage
-                                        },
+                                        onBack = sheetController::popToRoot,
                                         onCloseSettings = onBack,
-                                        listState = hifiDspListState,
+                                        listState = sheetController.hifiDspListState,
                                     )
                                 }
 
@@ -712,25 +695,17 @@ fun SettingsCenterScreen(
                                         onTogglePinnedBottomBarTab = personalizationActions.onTogglePinnedBottomBarTab,
                                         onSetPinnedBottomBarTabs = personalizationActions.onSetPinnedBottomBarTabs,
                                         onResetPinnedBottomBarTabs = personalizationActions.onResetPinnedBottomBarTabs,
-                                        onBack = {
-                                            val transition = popSettingsSubPageToRoot()
-                                            subPageNavForward = transition.isForward
-                                            activeSubPage = transition.activeSubPage
-                                        },
+                                        onBack = sheetController::popToRoot,
                                         onCloseSettings = onBack,
-                                        listState = personalizationListState,
+                                        listState = sheetController.personalizationListState,
                                     )
                                 }
 
                                 SettingsSubPage.ADB_TEST_SESSION -> {
                                     AdbTestSessionSettingsPage(
-                                        onBack = {
-                                            val transition = popSettingsSubPageToRoot()
-                                            subPageNavForward = transition.isForward
-                                            activeSubPage = transition.activeSubPage
-                                        },
+                                        onBack = sheetController::popToRoot,
                                         onCloseSettings = onBack,
-                                        listState = adbTestSessionListState,
+                                        listState = sheetController.adbTestSessionListState,
                                     )
                                 }
                             }

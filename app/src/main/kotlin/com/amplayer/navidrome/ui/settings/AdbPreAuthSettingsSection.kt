@@ -42,8 +42,9 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.SettingsChip
 import com.amplayer.navidrome.ui.SettingsToggleRow
-import java.text.DateFormat
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
@@ -281,15 +282,19 @@ private fun AdbPreAuthMasterCard(
                 style = MochiTheme.textStyles.subhead.copy(fontWeight = FontWeight.Medium),
                 color = colors.labelSecondary,
             )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (option in PREAUTH_DURATION_OPTIONS) {
-                    SettingsChip(
-                        label = stringResource(option.labelRes),
-                        selected = config.sessionDurationMinutes == option.preset.minutes,
-                        enabled = controlsAvailable,
-                        onClick = { onSelectDurationMinutes(option.preset.minutes) },
-                        modifier = Modifier.weight(1f).testTag(option.testTag),
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (rowOptions in PREAUTH_DURATION_OPTIONS.chunked(2)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (option in rowOptions) {
+                            SettingsChip(
+                                label = stringResource(option.labelRes),
+                                selected = config.sessionDurationMinutes == option.preset.minutes,
+                                enabled = controlsAvailable,
+                                onClick = { onSelectDurationMinutes(option.preset.minutes) },
+                                modifier = Modifier.weight(1f).testTag(option.testTag),
+                            )
+                        }
+                    }
                 }
             }
             Text(
@@ -461,7 +466,7 @@ private fun formatPreAuthExpiryWindow(
             context.getString(R.string.settings_adb_preauth_expiry_status_permanent)
         isExpired -> context.getString(R.string.settings_adb_preauth_expiry_status_expired)
         expiresAt != null -> {
-            val formatter = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+            val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
             context.getString(
                 R.string.settings_adb_preauth_expiry_status_until,
                 formatter.format(Date(expiresAt)),

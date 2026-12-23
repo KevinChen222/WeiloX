@@ -27,7 +27,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,19 +88,6 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentSetOf
 import ui.feice.mochi.basic.Text
-
-internal enum class NowPlayingSubView {
-    CONTROLS,
-    QUEUE,
-    LYRICS,
-}
-
-internal fun NowPlayingSubView.toDetailPanel(): NowPlayingDetailSwitchMath.Panel =
-    if (this == NowPlayingSubView.QUEUE) {
-        NowPlayingDetailSwitchMath.Panel.QUEUE
-    } else {
-        NowPlayingDetailSwitchMath.Panel.LYRICS
-    }
 
 internal fun resolveLyricsPanelVisible(
     isExpanded: Boolean,
@@ -187,12 +173,13 @@ fun NowPlayingFullScreen(
     // while internal controls continue sampling activeNowPlayingBackdrop with zero self-recursion.
     val nowPlayingMenuBackdrop = rememberLiquidBackdrop()
 
-    var subView by rememberSaveable { mutableStateOf(NowPlayingSubView.CONTROLS) }
-    var lastDetailSubView by rememberSaveable { mutableStateOf(NowPlayingSubView.QUEUE) }
-    val detailProgress = remember { Animatable(if (subView == NowPlayingSubView.CONTROLS) 0f else 1f) }
+    val uiController = LocalNowPlayingUiController.current ?: rememberNowPlayingUiController()
+    val detailProgress = remember {
+        Animatable(if (uiController.subView == NowPlayingSubView.CONTROLS) 0f else 1f)
+    }
     // Continuous panel switch progress between Live Lyrics (`0f`) and Queue (`1f`)
     val detailPanelProgress = remember {
-        Animatable(NowPlayingDetailSwitchMath.targetProgressFor(lastDetailSubView.toDetailPanel()))
+        Animatable(NowPlayingDetailSwitchMath.targetProgressFor(uiController.lastDetailSubView.toDetailPanel()))
     }
     var fullScreenRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var compactHeaderArtRect by remember { mutableStateOf<Rect?>(null) }
@@ -200,36 +187,20 @@ fun NowPlayingFullScreen(
     var compactGoToAnchorRect by remember { mutableStateOf<Rect?>(null) }
     var qualityBadgeAnchorRect by remember { mutableStateOf<Rect?>(null) }
     var extrasAnchorRect by remember { mutableStateOf<Rect?>(null) }
-    var goToOpenedFromCompactHeader by rememberSaveable { mutableStateOf(false) }
-    var wideRightPanel by rememberSaveable { mutableStateOf(NowPlayingSubView.QUEUE) }
+    var ratingAnchorRect by remember { mutableStateOf<Rect?>(null) }
     val widePanelProgress = remember {
-        Animatable(NowPlayingDetailSwitchMath.targetProgressFor(wideRightPanel.toDetailPanel()))
+        Animatable(NowPlayingDetailSwitchMath.targetProgressFor(uiController.wideRightPanel.toDetailPanel()))
     }
     LaunchedEffect(openQueueRequestEpoch) {
         if (openQueueRequestEpoch > 0) {
-            subView = NowPlayingSubView.QUEUE
-            lastDetailSubView = NowPlayingSubView.QUEUE
-            wideRightPanel = NowPlayingSubView.QUEUE
+            uiController.openQueue()
         }
     }
     val currentSong = playbackState.currentSong
-    var showQualityDialog by remember(currentSong?.serverId, currentSong?.id) { mutableStateOf(false) }
-    var showArtworkViewer by remember(currentSong?.serverId, currentSong?.id) { mutableStateOf(false) }
-    var showRatingPopover by remember(currentSong?.serverId, currentSong?.id) { mutableStateOf(false) }
-    var ratingAnchorRect by remember { mutableStateOf<Rect?>(null) }
-    var showExtrasSheet by rememberSaveable { mutableStateOf(false) }
-    var showHifiDspSheet by rememberSaveable { mutableStateOf(false) }
-    var showGoToSheet by rememberSaveable { mutableStateOf(false) }
-    var isNavigatingGoToCollapse by remember { mutableStateOf(false) }
-    var showHistorySection by rememberSaveable { mutableStateOf(false) }
-    var shareSheetInitialLine by remember { mutableStateOf<Int?>(null) }
-    var showShareSheet by rememberSaveable { mutableStateOf(false) }
-    var showLyricsControlsSheet by rememberSaveable { mutableStateOf(false) }
-    var isQualityOverlayMounted by remember { mutableStateOf(false) }
-    var isRatingOverlayMounted by remember { mutableStateOf(false) }
-    var isExtrasOverlayMounted by remember { mutableStateOf(false) }
-    var isHifiDspOverlayMounted by remember { mutableStateOf(false) }
-    var isShareOverlayMounted by remember { mutableStateOf(false) }
+    val currentSongKey = currentSong?.let { "${it.serverId.value}:${it.id}" }
+    LaunchedEffect(currentSongKey) {
+        uiController.syncSongKey(currentSongKey)
+    }
 
     val queueSongs = remember(playbackState.queueSnapshot.items) {
         playbackState.queueSnapshot.items.map { it.song }
@@ -246,13 +217,9 @@ fun NowPlayingFullScreen(
     var lyricsControlsInteractionEpoch by remember { mutableIntStateOf(0) }
     var activeLyricsLineIndex by remember(playbackState.currentSong?.id) { mutableIntStateOf(-1) }
 
-    val activeDetailSubView = if (subView != NowPlayingSubView.CONTROLS) subView else lastDetailSubView
-    val isPortraitSubViewActive = !isWideLayout && subView != NowPlayingSubView.CONTROLS
-    val isLyricsMode = if (isWideLayout) {
-        wideRightPanel == NowPlayingSubView.LYRICS
-    } else {
-        subView == NowPlayingSubView.LYRICS
-    }
+    val activeDetailSubView = uiController.activeDetailSubView
+    val isPortraitSubViewActive = !isWideLayout && uiController.subView != NowPlayingSubView.CONTROLS
+    val isLyricsMode = uiController.isLyricsMode(isWideLayout)
     val lifecycleOwner = LocalLifecycleOwner.current
     var isHostStarted by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
@@ -268,11 +235,11 @@ fun NowPlayingFullScreen(
     val mediaInfo = rememberPlayerMediaInfo(
         song = currentSong,
         playbackState = playbackState,
-        shouldProbeSource = isExpanded && showQualityDialog && isHostStarted,
+        shouldProbeSource = isExpanded && uiController.showQualityDialog && isHostStarted,
         includeDetails = NowPlayingGlassOverlayMath.shouldIncludeSignalPathDetails(
             isExpanded = isExpanded,
-            showQualityDialog = showQualityDialog,
-            isQualityOverlayMounted = isQualityOverlayMounted,
+            showQualityDialog = uiController.showQualityDialog,
+            isQualityOverlayMounted = uiController.isQualityOverlayMounted,
             isHostStarted = isHostStarted,
         ),
         badgeMode = nowPlayingBadgeMode,
@@ -283,26 +250,19 @@ fun NowPlayingFullScreen(
         isHostStarted = isHostStarted,
     )
     val currentOnLyricsPanelVisibleChanged by rememberUpdatedState(lyricsActions.onPanelVisibleChanged)
-    val hasAnyModalOverlayOpen = (showGoToSheet && !isNavigatingGoToCollapse) ||
-        showQualityDialog ||
-        showRatingPopover ||
-        showExtrasSheet ||
-        showHifiDspSheet ||
-        showShareSheet ||
-        showLyricsControlsSheet ||
-        showArtworkViewer
+    val hasAnyModalOverlayOpen = uiController.hasAnyModalOverlayOpen
     val isSubViewActiveForSheet = isPortraitSubViewActive || hasAnyModalOverlayOpen
-    val isPortraitLyricsActive = !isWideLayout && subView == NowPlayingSubView.LYRICS
-    val isLyricsAutoHideBlocked = showGoToSheet ||
-        showRatingPopover ||
-        showHifiDspSheet ||
-        showArtworkViewer ||
+    val isPortraitLyricsActive = !isWideLayout && uiController.subView == NowPlayingSubView.LYRICS
+    val isLyricsAutoHideBlocked = uiController.showGoToSheet ||
+        uiController.showRatingPopover ||
+        uiController.showHifiDspSheet ||
+        uiController.showArtworkViewer ||
         LyricsControlsAutoHideMath.isAutoHideBlocked(
-            showQualityDialog = showQualityDialog,
-            showExtrasSheet = showExtrasSheet,
-            showShareSheet = showShareSheet,
+            showQualityDialog = uiController.showQualityDialog,
+            showExtrasSheet = uiController.showExtrasSheet,
+            showShareSheet = uiController.showLyricsShareSheet,
             isContextMenuVisible = contextMenu?.isOverlayActive == true,
-            showLyricsControlsSheet = showLyricsControlsSheet,
+            showLyricsControlsSheet = uiController.showLyricsControlsSheet,
         )
     val lyricsControlsShown = !isPortraitLyricsActive || lyricsControlsState.controlsVisible
     val controlsFadeShiftState = animateFloatAsState(
@@ -344,72 +304,64 @@ fun NowPlayingFullScreen(
         }
     }
 
-    LaunchedEffect(subView, isExpanded) {
-        if (subView == NowPlayingSubView.LYRICS || !isExpanded) {
+    LaunchedEffect(uiController.subView, isExpanded) {
+        if (uiController.subView == NowPlayingSubView.LYRICS || !isExpanded) {
             lyricsControlsState.onEnterLyrics()
         }
         if (!isExpanded) {
-            showQualityDialog = false
-            showRatingPopover = false
-            showArtworkViewer = false
-            showExtrasSheet = false
-            showHifiDspSheet = false
-            showGoToSheet = false
-            showShareSheet = false
-            showLyricsControlsSheet = false
-            isNavigatingGoToCollapse = false
+            uiController.dismissSubOverlays()
         }
     }
 
     LaunchedEffect(isExpanded, isLyricsMode) {
         if (!isExpanded || !isLyricsMode) {
-            showLyricsControlsSheet = false
+            uiController.dismissLyricsControlsSheet()
         }
     }
 
-    LaunchedEffect(showGoToSheet) {
-        if (!showGoToSheet) {
-            isNavigatingGoToCollapse = false
+    LaunchedEffect(uiController.showGoToSheet) {
+        if (!uiController.showGoToSheet) {
+            uiController.isNavigatingGoToCollapse = false
         }
     }
 
     BackHandler(
         enabled = isExpanded &&
             !isWideLayout &&
-            subView != NowPlayingSubView.CONTROLS &&
+            uiController.subView != NowPlayingSubView.CONTROLS &&
             !hasAnyModalOverlayOpen &&
             contextMenu?.isVisible != true,
     ) {
-        subView = NowPlayingSubView.CONTROLS
+        uiController.openControls()
     }
 
     BackHandler(
         enabled = isExpanded &&
-            showGoToSheet &&
-            !showQualityDialog &&
-            !showRatingPopover &&
-            !showExtrasSheet &&
-            !showHifiDspSheet &&
-            !showShareSheet &&
-            !showLyricsControlsSheet &&
-            !showArtworkViewer &&
+            uiController.showGoToSheet &&
+            !uiController.showQualityDialog &&
+            !uiController.showRatingPopover &&
+            !uiController.showExtrasSheet &&
+            !uiController.showHifiDspSheet &&
+            !uiController.showLyricsShareSheet &&
+            !uiController.showLyricsControlsSheet &&
+            !uiController.showArtworkViewer &&
             contextMenu?.isVisible != true,
     ) {
-        showGoToSheet = false
+        uiController.dismissGoToSheet()
     }
 
     BackHandler(
         enabled = isExpanded &&
-            showLyricsControlsSheet &&
-            !showShareSheet &&
-            !showQualityDialog &&
-            !showRatingPopover &&
-            !showExtrasSheet &&
-            !showHifiDspSheet &&
-            !showArtworkViewer &&
+            uiController.showLyricsControlsSheet &&
+            !uiController.showLyricsShareSheet &&
+            !uiController.showQualityDialog &&
+            !uiController.showRatingPopover &&
+            !uiController.showExtrasSheet &&
+            !uiController.showHifiDspSheet &&
+            !uiController.showArtworkViewer &&
             contextMenu?.isVisible != true,
     ) {
-        showLyricsControlsSheet = false
+        uiController.dismissLyricsControlsSheet()
     }
 
     LyricsControlsAutoHideEffect(
@@ -421,14 +373,8 @@ fun NowPlayingFullScreen(
         interactionResetKey = lyricsControlsInteractionEpoch,
     )
 
-    LaunchedEffect(subView) {
-        if (subView != NowPlayingSubView.CONTROLS) {
-            lastDetailSubView = subView
-        }
-    }
-
     val activeDetailTargetPanel = activeDetailSubView.toDetailPanel()
-    val wideTargetPanel = wideRightPanel.toDetailPanel()
+    val wideTargetPanel = uiController.wideRightPanel.toDetailPanel()
 
     LaunchedEffect(activeDetailTargetPanel, motionConfig) {
         val targetPanel = NowPlayingDetailSwitchMath.targetProgressFor(activeDetailTargetPanel)
@@ -448,8 +394,8 @@ fun NowPlayingFullScreen(
         }
     }
 
-    LaunchedEffect(subView, motionConfig) {
-        val target = if (subView == NowPlayingSubView.CONTROLS) 0f else 1f
+    LaunchedEffect(uiController.subView, motionConfig) {
+        val target = if (uiController.subView == NowPlayingSubView.CONTROLS) 0f else 1f
         detailProgress.animateTo(
             targetValue = target,
             animationSpec = spring(
@@ -479,15 +425,15 @@ fun NowPlayingFullScreen(
         { anchor ->
             ratingAnchorRect = anchor
             lyricsControlsInteractionEpoch += 1
-            showRatingPopover = true
+            uiController.openRatingPopover()
         }
     } else {
         null
     }
 
     val goToOverlayState = NowPlayingGoToOverlayState(
-        showGoToSheet = showGoToSheet,
-        openedFromCompactHeader = goToOpenedFromCompactHeader,
+        showGoToSheet = uiController.showGoToSheet,
+        openedFromCompactHeader = uiController.goToOpenedFromCompactHeader,
         controlsAnchorRect = controlsGoToAnchorRect,
         compactAnchorRect = compactGoToAnchorRect,
     )
@@ -507,56 +453,52 @@ fun NowPlayingFullScreen(
         navigationActions = navigationActions,
         callbacks = NowPlayingMenuCallbacks(
             onCollapse = onCollapse,
-            onNavigatingGoToCollapseChanged = { isNavigatingGoToCollapse = it },
+            onNavigatingGoToCollapseChanged = { uiController.isNavigatingGoToCollapse = it },
             onLyricsControlsInteraction = { lyricsControlsInteractionEpoch += 1 },
-            onOpenLyricsControlsSheet = { showLyricsControlsSheet = true },
-            onOpenShareSheet = { shareSheetInitialLine = it; showShareSheet = true },
-            onDismissGoToSheet = { showGoToSheet = false },
+            onOpenLyricsControlsSheet = uiController::openLyricsControlsSheet,
+            onOpenShareSheet = uiController::openLyricsShareSheet,
+            onDismissGoToSheet = uiController::dismissGoToSheet,
             onShowGoToSheetFallback = { activeAnchor, fromCompactHeader ->
                 if (activeAnchor != null) {
                     if (fromCompactHeader) compactGoToAnchorRect = activeAnchor else controlsGoToAnchorRect = activeAnchor
                 }
-                goToOpenedFromCompactHeader = fromCompactHeader
-                showGoToSheet = true
+                uiController.openGoToSheet(fromCompactHeader)
             },
             canRateSong = transportActions.canRateSong,
             onOpenRatingPopover = {
                 ratingAnchorRect = null
                 lyricsControlsInteractionEpoch += 1
-                showRatingPopover = true
+                uiController.openRatingPopover()
             },
         ),
     )
 
     val glassPalette = remember(ambient.palette) { ambient.palette.toLiquidGlassPalette() }
-    val isAnchoredOverlayMounted = isQualityOverlayMounted ||
-        isRatingOverlayMounted ||
-        isExtrasOverlayMounted ||
-        isHifiDspOverlayMounted
+    val isAnchoredOverlayMounted = uiController.isAnchoredOverlayMounted
     val isMenuBackdropActive = NowPlayingGlassOverlayMath.shouldKeepMenuBackdropActive(
         isContextMenuActive = contextMenu?.isOverlayActive == true,
-        showGoToSheet = showGoToSheet,
-        showQualityDialog = showQualityDialog,
-        isQualityOverlayMounted = isQualityOverlayMounted,
-        showExtrasSheet = showExtrasSheet,
-        isExtrasOverlayMounted = isExtrasOverlayMounted,
-        showHifiDspSheet = showHifiDspSheet,
-        isHifiDspOverlayMounted = isHifiDspOverlayMounted,
-        showRatingPopover = showRatingPopover,
-        isRatingOverlayMounted = isRatingOverlayMounted,
+        showGoToSheet = uiController.showGoToSheet,
+        showQualityDialog = uiController.showQualityDialog,
+        isQualityOverlayMounted = uiController.isQualityOverlayMounted,
+        showExtrasSheet = uiController.showExtrasSheet,
+        isExtrasOverlayMounted = uiController.isExtrasOverlayMounted,
+        showHifiDspSheet = uiController.showHifiDspSheet,
+        isHifiDspOverlayMounted = uiController.isHifiDspOverlayMounted,
+        showRatingPopover = uiController.showRatingPopover,
+        isRatingOverlayMounted = uiController.isRatingOverlayMounted,
     )
     val shouldFreezeMenuBackdrop = NowPlayingGlassOverlayMath.shouldFreezeAnchoredOverlayBackdrop(
         isContextMenuActive = contextMenu?.isOverlayActive == true,
-        showGoToSheet = showGoToSheet,
+        showGoToSheet = uiController.showGoToSheet,
         isAnchoredOverlayMounted = isAnchoredOverlayMounted,
     )
     val isInternalBackdropNeeded = isMorphSettled &&
-        (subView != NowPlayingSubView.CONTROLS || isWideLayout || playbackState.errorMessage != null)
+        (uiController.subView != NowPlayingSubView.CONTROLS || isWideLayout || playbackState.errorMessage != null)
     val allowLyricsBackdropThrottleStatic = isExpanded &&
         isMorphSettled &&
         !isWideLayout &&
-        subView == NowPlayingSubView.LYRICS &&
-        !showLyricsControlsSheet &&
+        uiController.subView == NowPlayingSubView.LYRICS &&
+        !uiController.showLyricsControlsSheet &&
         !isLyricsAutoHideBlocked &&
         !isAnchoredOverlayMounted &&
         playbackState.errorMessage == null &&
@@ -567,7 +509,7 @@ fun NowPlayingFullScreen(
         ambient.bitmap,
         colors.isDark,
         colors.isOled,
-        subView,
+        uiController.subView,
         allowLyricsBackdropThrottleStatic,
         lyricsControlsShown,
     ) {
@@ -745,8 +687,8 @@ fun NowPlayingFullScreen(
                                 NowPlayingQueueView(
                                     playbackState = playbackState,
                                     recentHistory = recentHistory,
-                                    showHistorySection = showHistorySection,
-                                    onToggleHistory = { showHistorySection = !showHistorySection },
+                                    showHistorySection = uiController.showHistorySection,
+                                    onToggleHistory = uiController::toggleHistorySection,
                                     onToggleShuffle = transportActions.onToggleShuffle,
                                     onCycleRepeatMode = transportActions.onCycleRepeatMode,
                                     onToggleAutoplay = transportActions.onToggleAutoplay,
@@ -772,7 +714,7 @@ fun NowPlayingFullScreen(
                                         isMorphSettled = isMorphSettled,
                                         isMenuBackdropActive = isMenuBackdropActive,
                                         volumeLevel = volumeController.volumeFraction,
-                                        wideRightPanel = wideRightPanel,
+                                        wideRightPanel = uiController.wideRightPanel,
                                         wideTargetPanel = wideTargetPanel,
                                         preferredHighRefreshRateHz = highRefreshBurstController.targetHighRefreshRateHz,
                                     ),
@@ -784,9 +726,9 @@ fun NowPlayingFullScreen(
                                     transportActions = transportActions,
                                     lyricsActions = lyricsActions,
                                     landscapeActions = NowPlayingLandscapeActions(
-                                        onSelectWideRightPanel = { wideRightPanel = it },
+                                        onSelectWideRightPanel = uiController::selectWideRightPanel,
                                         onVolumeChange = volumeController::setVolumeFraction,
-                                        onQualityBadgeClick = { showQualityDialog = true },
+                                        onQualityBadgeClick = uiController::openQualityDialog,
                                         onQualityBadgeBoundsChanged = { qualityBadgeAnchorRect = it },
                                         onOpenMoreMenu = menuHandlers.openCurrentSongMenu,
                                         onLongPressFavorite = openFavoriteLongPressRating,
@@ -794,8 +736,12 @@ fun NowPlayingFullScreen(
                                         onOpenGoToSheet = menuHandlers.openGoToSheet,
                                         onHeroArtworkBoundsChanged = morphCallbacks.onHeroArtworkBoundsChanged,
                                         onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
-                                        onArtworkClick = { if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) showArtworkViewer = true },
-                                        onOpenShareSheet = { shareSheetInitialLine = it; showShareSheet = true },
+                                        onArtworkClick = {
+                                            if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) {
+                                                uiController.openArtworkViewer()
+                                            }
+                                        },
+                                        onOpenShareSheet = uiController::openLyricsShareSheet,
                                         onLyricsHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
                                     ),
                                     renderQueuePanel = renderQueuePanel,
@@ -811,9 +757,9 @@ fun NowPlayingFullScreen(
                                         volumeLevel = volumeController.volumeFraction,
                                         eqState = eqState,
                                         hasActiveSleepTimer = hasActiveSleepTimer,
-                                        showExtrasSheet = showExtrasSheet,
-                                        showHifiDspSheet = showHifiDspSheet,
-                                        subView = subView,
+                                        showExtrasSheet = uiController.showExtrasSheet,
+                                        showHifiDspSheet = uiController.showHifiDspSheet,
+                                        subView = uiController.subView,
                                         activeDetailTargetPanel = activeDetailTargetPanel,
                                         lyricsControlsShown = lyricsControlsShown,
                                         compactHeaderArtRect = compactHeaderArtRect,
@@ -830,7 +776,7 @@ fun NowPlayingFullScreen(
                                     transportActions = transportActions,
                                     lyricsActions = lyricsActions,
                                     stageActions = NowPlayingPortraitStageActions(
-                                        onSubViewChange = { subView = it },
+                                        onSubViewChange = uiController::openSubView,
                                         onHeroArtworkBoundsChanged = morphCallbacks.onHeroArtworkBoundsChanged,
                                         onCompactArtworkBoundsChanged = morphCallbacks.onCompactArtworkBoundsChanged,
                                         onCompactHeaderArtRectChanged = { compactHeaderArtRect = it },
@@ -839,16 +785,20 @@ fun NowPlayingFullScreen(
                                         onQualityBadgeAnchorRectChanged = { qualityBadgeAnchorRect = it },
                                         onExtrasAnchorRectChanged = { extrasAnchorRect = it },
                                         onVolumeChange = volumeController::setVolumeFraction,
-                                        onOpenQualityDialog = { showQualityDialog = true },
-                                        onOpenExtrasSheet = { showExtrasSheet = true },
-                                        onOpenArtworkViewer = { if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) showArtworkViewer = true },
+                                        onOpenQualityDialog = uiController::openQualityDialog,
+                                        onOpenExtrasSheet = uiController::openExtrasSheet,
+                                        onOpenArtworkViewer = {
+                                            if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) {
+                                                uiController.openArtworkViewer()
+                                            }
+                                        },
                                         onOpenMoreMenu = menuHandlers.openCurrentSongMenu,
                                         onLongPressFavorite = openFavoriteLongPressRating,
                                         onOpenGoToMenu = menuHandlers.openGoToMenu,
                                         onOpenGoToSheet = menuHandlers.openGoToSheet,
                                         onLyricsControlsInteraction = { lyricsControlsInteractionEpoch += 1 },
                                         onActiveLyricsLineIndexChanged = { activeLyricsLineIndex = it },
-                                        onOpenShareSheet = { shareSheetInitialLine = it; showShareSheet = true },
+                                        onOpenShareSheet = uiController::openLyricsShareSheet,
                                         onLyricsHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
                                     ),
                                     renderQueuePanel = renderQueuePanel,
@@ -857,11 +807,11 @@ fun NowPlayingFullScreen(
                             }
                         }
                         LyricsControlsSheet(
-                            visible = isExpanded && isLyricsMode && showLyricsControlsSheet,
+                            visible = isExpanded && isLyricsMode && uiController.showLyricsControlsSheet,
                             uiState = lyricsState,
                             onDismiss = {
                                 lyricsControlsInteractionEpoch += 1
-                                showLyricsControlsSheet = false
+                                uiController.dismissLyricsControlsSheet()
                             },
                             onToggleInactiveLineBlur = {
                                 lyricsControlsInteractionEpoch += 1
@@ -881,11 +831,10 @@ fun NowPlayingFullScreen(
                             },
                             onShareLyrics = {
                                 lyricsControlsInteractionEpoch += 1
-                                showLyricsControlsSheet = false
+                                uiController.dismissLyricsControlsSheet()
                                 val hasShareableLyrics = lyricsState.track?.let { !it.isEmpty } == true
                                 if (hasShareableLyrics) {
-                                    shareSheetInitialLine = activeLyricsLineIndex.takeIf { it >= 0 }
-                                    showShareSheet = true
+                                    uiController.openLyricsShareSheet(activeLyricsLineIndex.takeIf { it >= 0 })
                                 } else {
                                     toastController.showInfo(context.getString(R.string.player_lyrics_share_unavailable))
                                 }
@@ -910,35 +859,35 @@ fun NowPlayingFullScreen(
                         state = goToOverlayState,
                         actions = NowPlayingGoToOverlayActions(
                             navigateAndCollapseGracefully = menuHandlers.navigateAndCollapseGracefully,
-                            onDismissGoToSheet = { showGoToSheet = false },
+                            onDismissGoToSheet = uiController::dismissGoToSheet,
                         ),
                     ),
                     quality = NowPlayingQualityOverlay(
-                        state = NowPlayingQualityOverlayState(showDialog = showQualityDialog, anchorRect = qualityBadgeAnchorRect, badgeMode = nowPlayingBadgeMode),
-                        actions = NowPlayingQualityOverlayActions(onDismiss = { showQualityDialog = false }, onMountedChanged = { isQualityOverlayMounted = it }),
+                        state = NowPlayingQualityOverlayState(showDialog = uiController.showQualityDialog, anchorRect = qualityBadgeAnchorRect, badgeMode = nowPlayingBadgeMode),
+                        actions = NowPlayingQualityOverlayActions(onDismiss = uiController::dismissQualityDialog, onMountedChanged = { uiController.isQualityOverlayMounted = it }),
                     ),
                     extras = NowPlayingExtrasOverlay(
                         state = NowPlayingExtrasOverlayState(
-                            showExtrasSheet = showExtrasSheet, showHifiDspSheet = showHifiDspSheet,
+                            showExtrasSheet = uiController.showExtrasSheet, showHifiDspSheet = uiController.showHifiDspSheet,
                             anchorRect = extrasAnchorRect, sleepTimerState = sleepTimerState, eqState = eqState,
                         ),
                         actions = NowPlayingExtrasOverlayActions(
-                            onOpenHifiDsp = { showHifiDspSheet = true },
-                            onDismissExtrasSheet = { showExtrasSheet = false }, onExtrasOverlayMountedChanged = { isExtrasOverlayMounted = it },
-                            onDismissHifiDspSheet = { showHifiDspSheet = false }, onHifiDspOverlayMountedChanged = { isHifiDspOverlayMounted = it },
+                            onOpenHifiDsp = uiController::openHifiDspSheet,
+                            onDismissExtrasSheet = uiController::dismissExtrasSheet, onExtrasOverlayMountedChanged = { uiController.isExtrasOverlayMounted = it },
+                            onDismissHifiDspSheet = uiController::dismissHifiDspSheet, onHifiDspOverlayMountedChanged = { uiController.isHifiDspOverlayMounted = it },
                         ),
                     ),
                     share = NowPlayingShareOverlay(
-                        state = NowPlayingShareOverlayState(showShareSheet = showShareSheet, initialLineIndex = shareSheetInitialLine, isOverlayMounted = isShareOverlayMounted),
-                        actions = NowPlayingShareOverlayActions(onDismiss = { showShareSheet = false }, onMountedChanged = { isShareOverlayMounted = it }),
+                        state = NowPlayingShareOverlayState(showShareSheet = uiController.showLyricsShareSheet, initialLineIndex = uiController.shareSheetInitialLine, isOverlayMounted = uiController.isShareOverlayMounted),
+                        actions = NowPlayingShareOverlayActions(onDismiss = uiController::dismissLyricsShareSheet, onMountedChanged = { uiController.isShareOverlayMounted = it }),
                     ),
-                    artworkViewer = NowPlayingArtworkViewerOverlay(showViewer = showArtworkViewer, onDismiss = { showArtworkViewer = false }),
+                    artworkViewer = NowPlayingArtworkViewerOverlay(showViewer = uiController.showArtworkViewer, onDismiss = uiController::dismissArtworkViewer),
                     rating = NowPlayingRatingOverlay(
-                        state = NowPlayingRatingOverlayState(showPopover = showRatingPopover, isOverlayMounted = isRatingOverlayMounted, anchorRect = ratingAnchorRect),
+                        state = NowPlayingRatingOverlayState(showPopover = uiController.showRatingPopover, isOverlayMounted = uiController.isRatingOverlayMounted, anchorRect = ratingAnchorRect),
                         actions = NowPlayingRatingOverlayActions(
                             onSelectRating = transportActions.onRateSong,
-                            onDismiss = { showRatingPopover = false },
-                            onMountedChanged = { isRatingOverlayMounted = it },
+                            onDismiss = uiController::dismissRatingPopover,
+                            onMountedChanged = { uiController.isRatingOverlayMounted = it },
                         ),
                     ),
                 )

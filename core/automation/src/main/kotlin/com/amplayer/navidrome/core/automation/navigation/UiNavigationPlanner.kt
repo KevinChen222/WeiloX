@@ -1,0 +1,491 @@
+package com.amplayer.navidrome.core.automation.navigation
+
+import com.amplayer.navidrome.core.automation.registry.NavigationRegistry
+import com.amplayer.navidrome.core.automation.registry.TargetRegistry
+import com.amplayer.navidrome.core.automation.spi.UiHostSnapshot
+
+/**
+ * Pure, deterministic navigation planner that computes the minimal normal-path step sequence
+ * from any current [UiHostSnapshot] to any canonical target in [UiTargetCatalogSpec].
+ */
+object UiNavigationPlanner {
+
+    const val STEP_CLOSE_LYRICS_SHARE = "close_lyrics_share"
+    const val STEP_CLOSE_LYRICS = "close_lyrics"
+    const val STEP_CLOSE_QUEUE = "close_queue"
+    const val STEP_COLLAPSE_PLAYER = "collapse_player"
+    const val STEP_EXPAND_PLAYER = "expand_player"
+    const val STEP_OPEN_LYRICS = "open_lyrics"
+    const val STEP_OPEN_LYRICS_SHARE = "open_lyrics_share"
+    const val STEP_OPEN_QUEUE = "open_queue"
+    const val STEP_DISMISS_MENU = "dismiss_context_menu"
+    const val STEP_OPEN_SETTINGS = "open_settings"
+    const val STEP_OPEN_SETTINGS_SUBPAGE = "open_settings_subpage"
+    const val STEP_CLOSE_SETTINGS = "close_settings"
+    const val STEP_OPEN_SERVERS = "open_servers"
+    const val STEP_OPEN_PLUGIN_DETAIL = "open_plugin_detail"
+    const val STEP_CLOSE_SERVERS = "close_servers"
+    const val STEP_SELECT_TAB = "select_tab"
+    const val STEP_OPEN_SUBPAGE = "open_subpage"
+    const val STEP_OPEN_ITEM = "open_item"
+    const val STEP_SCROLL_TO_SECTION = "scroll_to_section"
+    const val STEP_SCROLL_TO_ITEM = "scroll_to_item"
+    const val STEP_SCROLL_TO_TARGET = "scroll_to_target"
+    const val STEP_SCROLL_TO_CURRENT_QUEUE = "scroll_to_current_queue_item"
+    const val STEP_OPEN_MORE_MENU = "open_more_menu"
+    const val STEP_LOCATE_MENU_ITEM = "locate_menu_item"
+    const val STEP_INPUT_SEARCH_QUERY = "input_search_query"
+    const val STEP_SELECT_SEARCH_TAB = "select_search_tab"
+    const val STEP_OPEN_SEARCH_RESULT = "open_search_result"
+    const val STEP_ALIGN_STICKY_TITLE = "align_sticky_title"
+    const val STEP_NAVIGATE_BACK = "navigate_back"
+
+    private val LIBRARY_SIMPLE_SUBPAGES: Set<String> = setOf(
+        "library.playlists", "library.albums", "library.artists", "library.songs",
+        "library.genres", "library.starred", "library.folders", "library.local_folder",
+        "library.podcasts", "library.downloads", "library.daily_recommendations",
+    )
+
+    private val PLAYER_TARGETS: Set<String> = setOf(
+        "player", "player.controls", "player.queue", "player.queue.current",
+        "player.queue.item", "player.lyrics", "player.lyrics.share",
+    )
+
+    private val SECTION_KEYS: Set<String> = setOf("sectionId", "sectionTitle", "title", "index", "align", "offsetDp")
+    private val ITEM_KEYS: Set<String> = setOf(
+        "sectionId", "itemId", "trackId", "entryId", "occurrence", "title", "index", "align", "offsetDp",
+    )
+
+    fun plan(
+        snapshot: UiHostSnapshot,
+        targetId: String,
+        args: Map<String, String> = emptyMap(),
+        via: String? = null,
+        expectedRevision: Long? = null,
+        targetRegistry: TargetRegistry = TargetRegistry.Empty,
+        navigationRegistry: NavigationRegistry = NavigationRegistry.Empty,
+    ): UiPlanResponse {
+        val target = targetId.trim()
+        val from = snapshot.currentPage.ifBlank { snapshot.currentTab }
+
+        if (expectedRevision != null && expectedRevision != snapshot.revision) {
+            return blocked(snapshot, from, target, UiNavErrorCodes.STALE_TARGET,
+                "Expected revision $expectedRevision does not match live revision ${snapshot.revision}")
+        }
+        val descriptor = targetRegistry.findTarget(target) ?: UiTargetCatalogSpec.findTarget(target)
+            ?: return blocked(snapshot, from, target, UiNavErrorCodes.TARGET_NOT_FOUND, "Unknown UI target '$target'")
+        if (!snapshot.blockingDialogTag.isNullOrBlank() && target != "navigation.back") {
+            return blocked(snapshot, from, target, UiNavErrorCodes.BLOCKED_BY_DIALOG,
+                "Navigation blocked by modal dialog '${snapshot.blockingDialogTag}'")
+        }
+        UiTargetCatalogSpec.evaluateAvailability(descriptor, snapshot)?.let { (code, reason) ->
+            return blocked(snapshot, from, target, code, reason)
+        }
+        val normalizedVia = via?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedVia != null && descriptor.supportedVia.isNotEmpty() && normalizedVia !in descriptor.supportedVia) {
+            return blocked(snapshot, from, target, UiNavErrorCodes.INVALID_ARGUMENT,
+                "Unsupported via '$normalizedVia' for '$target'; supported: ${descriptor.supportedVia.joinToString()}")
+        }
+        val s = normalizeSnapshotFlags(snapshot)
+        if (!UiTargetCatalogSpec.isKnownTarget(target) || navigationRegistry.hasEdge(target)) {
+            return planDynamicTarget(snapshot, s, from, target, args, normalizedVia, navigationRegistry)
+        }
+        val missing = findMissingRequiredParams(target, snapshot, args)
+        if (missing.isNotEmpty()) {
+            return UiPlanResponse(
+                ok = false, revision = snapshot.revision, from = from, targetId = target,
+                reachable = false, missingParams = missing,
+                blockerCode = UiNavErrorCodes.MISSING_REQUIRED_PARAM,
+                blockerReason = "Missing required parameter(s) for '$target': ${missing.joinToString()}",
+            )
+        }
+
+        val b = StepBuilder(from)
+        planBuiltInTarget(b, s, target, args, normalizedVia)
+        return UiPlanResponse(ok = true, revision = snapshot.revision, from = from, targetId = target,
+            reachable = true, steps = b.build())
+    }
+
+    private fun planBuiltInTarget(
+        b: StepBuilder,
+        s: UiHostSnapshot,
+        target: String,
+        args: Map<String, String>,
+        via: String?,
+    ) {
+        when {
+            target == "navigation.back" -> b.add(STEP_NAVIGATE_BACK, "previous", "navigation.back")
+            target in PLAYER_TARGETS -> planPlayerTarget(b, s, target, args)
+            target == "settings" || target.startsWith("settings.") -> planSettingsTarget(b, s, target, args)
+            target == "servers" || target.startsWith("servers.") -> planServersTarget(b, s, target, args)
+            else -> planShellTarget(b, s, target, args, via)
+        }
+    }
+
+    private fun planDynamicTarget(
+        rawSnapshot: UiHostSnapshot,
+        s: UiHostSnapshot,
+        from: String,
+        target: String,
+        args: Map<String, String>,
+        via: String?,
+        navigationRegistry: NavigationRegistry,
+    ): UiPlanResponse {
+        val cleanOfBlockingOverlays = !s.isPlayerExpanded && s.openMenuOwner.isNullOrBlank()
+        if (cleanOfBlockingOverlays && s.currentPage == target) {
+            return UiPlanResponse(ok = true, revision = rawSnapshot.revision, from = from, targetId = target, reachable = true)
+        }
+        val stopAtAncestors = if (cleanOfBlockingOverlays) setOfNotNull(s.currentPage, s.settingsSubPage) else emptySet()
+        val chain = navigationRegistry.resolveChain(target, s, args, stopAtAncestors)
+            ?: return blocked(rawSnapshot, from, target, UiNavErrorCodes.STEP_FAILED,
+                "No navigation path registered for '$target'")
+        if (chain.blockerCode != null) {
+            return blocked(rawSnapshot, from, target, chain.blockerCode, chain.blockerReason ?: "Target blocked")
+        }
+        if (chain.missingParams.isNotEmpty()) {
+            return UiPlanResponse(
+                ok = false, revision = rawSnapshot.revision, from = from, targetId = target,
+                reachable = false, missingParams = chain.missingParams,
+                blockerCode = UiNavErrorCodes.MISSING_REQUIRED_PARAM,
+                blockerReason = "Missing required parameter(s) for '$target': ${chain.missingParams.joinToString()}",
+            )
+        }
+        val b = StepBuilder(from)
+        if (chain.anchorParentId !in stopAtAncestors) {
+            planBuiltInTarget(b, s, chain.anchorParentId, args, via)
+        }
+        for (edge in chain.edges) {
+            val forwarded = args.filterKeys { it in edge.requiredParams || it == "align" || it == "offsetDp" }
+            b.add(edge.entryAction, edge.nodeId, edge.nodeId, edge.entryParams + forwarded)
+        }
+        return UiPlanResponse(ok = true, revision = rawSnapshot.revision, from = from, targetId = target,
+            reachable = true, steps = b.build())
+    }
+
+    private fun planPlayerTarget(b: StepBuilder, s: UiHostSnapshot, target: String, args: Map<String, String>) {
+        dismissUnrelatedMenu(b, s, null)
+        if (!s.isPlayerExpanded) b.add(STEP_EXPAND_PLAYER, "player", "player")
+        when (target) {
+            "player", "player.controls" -> {
+                if (s.isLyricsShareOpen) b.add(STEP_CLOSE_LYRICS_SHARE, "player.lyrics")
+                if (s.isLyricsOpen) b.add(STEP_CLOSE_LYRICS, "player")
+                if (s.isQueueOpen) b.add(STEP_CLOSE_QUEUE, "player")
+            }
+            "player.lyrics" -> {
+                if (s.isLyricsShareOpen) b.add(STEP_CLOSE_LYRICS_SHARE, "player.lyrics")
+                if (s.isQueueOpen) b.add(STEP_CLOSE_QUEUE, "player")
+                if (!s.isLyricsOpen) b.add(STEP_OPEN_LYRICS, "player.lyrics", "player.lyrics")
+            }
+            "player.lyrics.share" -> {
+                if (s.isQueueOpen) b.add(STEP_CLOSE_QUEUE, "player")
+                if (!s.isLyricsOpen) b.add(STEP_OPEN_LYRICS, "player.lyrics", "player.lyrics")
+                if (!s.isLyricsShareOpen) b.add(STEP_OPEN_LYRICS_SHARE, "player.lyrics.share", "player.lyrics.share")
+            }
+            "player.queue", "player.queue.current", "player.queue.item" -> {
+                if (s.isLyricsShareOpen) b.add(STEP_CLOSE_LYRICS_SHARE, "player.lyrics")
+                if (s.isLyricsOpen) b.add(STEP_CLOSE_LYRICS, "player")
+                if (!s.isQueueOpen) b.add(STEP_OPEN_QUEUE, "player.queue", "player.queue")
+                if (target == "player.queue.current") {
+                    b.add(STEP_SCROLL_TO_CURRENT_QUEUE, target, target, alignSubset(args))
+                } else if (target == "player.queue.item") {
+                    b.add(STEP_SCROLL_TO_ITEM, target, target, itemSubset(args))
+                }
+            }
+        }
+    }
+
+    private fun planSettingsTarget(b: StepBuilder, s: UiHostSnapshot, target: String, args: Map<String, String>) {
+        exitPlayerAndMenu(b, s)
+        if (s.isServersOpen) b.add(STEP_CLOSE_SERVERS, s.currentTab)
+        val desiredSubpage = when (target) {
+            "settings" -> null
+            "settings.gestures.predictive_back" -> "settings.personalization"
+            else -> target
+        }
+        if (!s.isSettingsOpen) {
+            b.add(STEP_OPEN_SETTINGS, "settings", "settings")
+        } else if (s.settingsSubPage != null && s.settingsSubPage != desiredSubpage) {
+            b.add(STEP_NAVIGATE_BACK, "settings", "navigation.back")
+        }
+        if (desiredSubpage != null && (!s.isSettingsOpen || s.settingsSubPage != desiredSubpage)) {
+            b.add(STEP_OPEN_SETTINGS_SUBPAGE, desiredSubpage, desiredSubpage,
+                mapOf("subPage" to desiredSubpage.removePrefix("settings.")))
+        }
+        if (target == "settings.gestures.predictive_back" &&
+            (s.currentPage != target || alignSubset(args).isNotEmpty())
+        ) {
+            b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args))
+        }
+    }
+
+    private fun planServersTarget(b: StepBuilder, s: UiHostSnapshot, target: String, args: Map<String, String>) {
+        exitPlayerAndMenu(b, s)
+        if (s.isSettingsOpen) b.add(STEP_CLOSE_SETTINGS, s.currentTab)
+        if (!s.isServersOpen) {
+            b.add(STEP_OPEN_SERVERS, "servers", "servers")
+        } else if (target == "servers" && s.currentPage == "servers.plugin.detail") {
+            b.add(STEP_NAVIGATE_BACK, "servers", "navigation.back")
+        }
+        if (target == "servers.plugin.detail") {
+            val pluginId = args["pluginId"].orEmpty()
+            val alreadySame = s.isServersOpen && s.currentPage == target && s.currentEntityId == pluginId
+            if (!alreadySame) {
+                if (s.isServersOpen && s.currentPage == target) b.add(STEP_NAVIGATE_BACK, "servers", "navigation.back")
+                b.add(STEP_OPEN_PLUGIN_DETAIL, target, target, mapOf("pluginId" to pluginId))
+            }
+        }
+    }
+
+    private fun planShellTarget(
+        b: StepBuilder,
+        s: UiHostSnapshot,
+        target: String,
+        args: Map<String, String>,
+        via: String?,
+    ) {
+        val expectedOwner = if (target == "library.playlist.track.more.cache") firstParam(args, "entryId", "trackId") else null
+        val keepMenu = target == "library.playlist.track.more.cache" && s.openMenuOwner != null &&
+            (expectedOwner == null || s.openMenuOwner == expectedOwner) &&
+            !s.isPlayerExpanded && !s.isSettingsOpen && !s.isServersOpen
+        if (!keepMenu) {
+            exitPlayerAndMenu(b, s)
+            if (s.isSettingsOpen) b.add(STEP_CLOSE_SETTINGS, s.currentTab)
+            if (s.isServersOpen) b.add(STEP_CLOSE_SERVERS, s.currentTab)
+        }
+        when {
+            target == "home" -> ensureTabRoot(b, s, "home")
+            target == "home.section" || target == "plugin.home.section" -> {
+                ensureTabRoot(b, s, "home")
+                b.add(STEP_SCROLL_TO_SECTION, target, target, sectionSubset(args))
+            }
+            target == "home.section.item" -> {
+                ensureTabRoot(b, s, "home")
+                if (hasAny(args, "sectionId", "sectionTitle")) {
+                    b.add(STEP_SCROLL_TO_SECTION, "home.section", "home.section", sectionSubset(args))
+                }
+                b.add(STEP_SCROLL_TO_ITEM, target, target, itemSubset(args))
+            }
+            target == "search" -> ensureTabRoot(b, s, "search")
+            target == "search.input" -> {
+                ensureTabRoot(b, s, "search")
+                val q = args["query"]?.trim().orEmpty()
+                if (q.isNotEmpty() && q != s.searchQuery) b.add(STEP_INPUT_SEARCH_QUERY, target, target, mapOf("query" to q))
+            }
+            target == "search.tab" || target == "plugin.search.tab" -> {
+                ensureTabRoot(b, s, "search")
+                val tabId = firstParam(args, "tabId", "tab").orEmpty()
+                if (tabId != s.activeSearchTab) b.add(STEP_SELECT_SEARCH_TAB, target, target, mapOf("tabId" to tabId))
+            }
+            target == "search.result.item" -> {
+                ensureTabRoot(b, s, "search")
+                val q = args["query"]?.trim().orEmpty()
+                if (q.isNotEmpty() && q != s.searchQuery) b.add(STEP_INPUT_SEARCH_QUERY, "search", "search.input", mapOf("query" to q))
+                val tabId = firstParam(args, "tabId", "tab")
+                if (!tabId.isNullOrEmpty() && tabId != s.activeSearchTab) {
+                    b.add(STEP_SELECT_SEARCH_TAB, "search.tab", "search.tab", mapOf("tabId" to tabId))
+                }
+                b.add(STEP_SCROLL_TO_ITEM, target, target, itemSubset(args))
+            }
+            target == "library" -> ensureTabRoot(b, s, "library")
+            target == "library.header.title" -> {
+                ensureTabRoot(b, s, "library")
+                args["stickyState"]?.trim()?.takeIf { it.isNotEmpty() }?.let { sticky ->
+                    b.add(STEP_ALIGN_STICKY_TITLE, target, target, mapOf("stickyState" to sticky))
+                }
+            }
+            target in LIBRARY_SIMPLE_SUBPAGES -> ensureLibrarySubpage(b, s, target)
+            target.startsWith("library.playlist.") -> planPlaylistTarget(b, s, target, args, via, keepMenu)
+            target == "library.album.detail" -> planDetailVia(b, s, target, "library.albums", "albumId", args, via)
+            target == "library.artist.detail" -> planDetailVia(b, s, target, "library.artists", "artistId", args, via)
+            target == "library.genre.detail" -> planDetailVia(b, s, target, "library.genres", "genreId", args, via)
+            target == "library.podcast.detail" -> planDetailVia(b, s, target, "library.podcasts", "podcastId", args, via)
+            target.startsWith("plugin.library.section") -> planPluginLibraryTarget(b, s, target, args)
+        }
+    }
+
+    private fun planPlaylistTarget(
+        b: StepBuilder,
+        s: UiHostSnapshot,
+        target: String,
+        args: Map<String, String>,
+        via: String?,
+        keepMenu: Boolean,
+    ) {
+        if (!keepMenu) {
+            val playlistId = firstParam(args, "playlistId", "id")
+            if (!isOnEntity(s, "library.playlist.detail", playlistId)) {
+                planDetailVia(b, s, "library.playlist.detail", "library.playlists", "playlistId", args, via)
+            }
+            if (target != "library.playlist.detail") {
+                b.add(STEP_SCROLL_TO_ITEM, "library.playlist.track", "library.playlist.track", itemSubset(args))
+            }
+            if (target == "library.playlist.track.more" || target == "library.playlist.track.more.cache") {
+                b.add(STEP_OPEN_MORE_MENU, "library.playlist.track.more", "library.playlist.track.more", itemSubset(args))
+            }
+        }
+        if (target == "library.playlist.track.more.cache") {
+            b.add(STEP_LOCATE_MENU_ITEM, target, target, mapOf("actionId" to "cache") + itemSubset(args))
+        }
+    }
+
+    private fun planPluginLibraryTarget(b: StepBuilder, s: UiHostSnapshot, target: String, args: Map<String, String>) {
+        ensureTabRoot(b, s, "library")
+        b.add(STEP_SCROLL_TO_SECTION, "plugin.library.section", "plugin.library.section", sectionSubset(args))
+        if (target == "plugin.library.section.item" || target == "plugin.library.section.item.more") {
+            b.add(STEP_SCROLL_TO_ITEM, "plugin.library.section.item", "plugin.library.section.item", itemSubset(args))
+        }
+        if (target == "plugin.library.section.item.more") {
+            b.add(STEP_OPEN_MORE_MENU, target, target, itemSubset(args))
+        }
+    }
+
+    private fun planDetailVia(
+        b: StepBuilder,
+        s: UiHostSnapshot,
+        detailTarget: String,
+        parentSubpage: String,
+        idKey: String,
+        args: Map<String, String>,
+        via: String?,
+    ) {
+        if (isOnEntity(s, detailTarget, firstParam(args, idKey, "id"))) return
+        val openParams = buildMap {
+            firstParam(args, idKey, "id")?.let { put(idKey, it) }
+            firstParam(args, "title", "name", "playlistTitle")?.let { put("title", it) }
+            args["index"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("index", it) }
+        }
+        when (via) {
+            "search" -> {
+                ensureTabRoot(b, s, "search")
+                val query = firstParam(args, "query", "title", "name").orEmpty()
+                if (query.isNotEmpty() && query != s.searchQuery) {
+                    b.add(STEP_INPUT_SEARCH_QUERY, "search", "search.input", mapOf("query" to query))
+                }
+                b.add(STEP_OPEN_SEARCH_RESULT, detailTarget, detailTarget, openParams)
+            }
+            "home" -> {
+                ensureTabRoot(b, s, "home")
+                if (hasAny(args, "sectionId", "sectionTitle")) {
+                    b.add(STEP_SCROLL_TO_SECTION, "home.section", "home.section", sectionSubset(args))
+                }
+                b.add(STEP_OPEN_ITEM, detailTarget, detailTarget, openParams)
+            }
+            "library.artist.detail" -> {
+                if (!isOnEntity(s, "library.artist.detail", args["artistId"])) {
+                    ensureLibrarySubpage(b, s, "library.artists")
+                    b.add(STEP_OPEN_ITEM, "library.artist.detail", "library.artist.detail", openParams)
+                }
+                b.add(STEP_OPEN_ITEM, detailTarget, detailTarget, openParams)
+            }
+            else -> {
+                ensureLibrarySubpage(b, s, parentSubpage)
+                b.add(STEP_OPEN_ITEM, detailTarget, detailTarget, openParams)
+            }
+        }
+    }
+
+    private fun ensureLibrarySubpage(b: StepBuilder, s: UiHostSnapshot, subpage: String) {
+        val cleanShell = !s.isPlayerExpanded && !s.isSettingsOpen && !s.isServersOpen
+        if (cleanShell && s.currentPage == subpage) return
+        if (s.currentTab != "library") {
+            b.add(STEP_SELECT_TAB, "library", "library", mapOf("tab" to "library"))
+        } else if (cleanShell && s.currentPage.startsWith("library.") && s.currentPage != subpage) {
+            b.add(STEP_NAVIGATE_BACK, "library", "navigation.back")
+        }
+        b.add(STEP_OPEN_SUBPAGE, subpage, subpage, mapOf("subPage" to subpage))
+    }
+
+    private fun ensureTabRoot(b: StepBuilder, s: UiHostSnapshot, tab: String) {
+        if (s.currentTab != tab) {
+            b.add(STEP_SELECT_TAB, tab, tab, mapOf("tab" to tab))
+        } else if (s.currentPage != tab && !s.isSettingsOpen && !s.isServersOpen && !s.isPlayerExpanded) {
+            b.add(STEP_NAVIGATE_BACK, tab, "navigation.back")
+        }
+    }
+
+    private fun exitPlayerAndMenu(b: StepBuilder, s: UiHostSnapshot) {
+        dismissUnrelatedMenu(b, s, null)
+        if (s.isLyricsShareOpen) b.add(STEP_CLOSE_LYRICS_SHARE, "player.lyrics")
+        if (s.isLyricsOpen) b.add(STEP_CLOSE_LYRICS, "player")
+        if (s.isQueueOpen) b.add(STEP_CLOSE_QUEUE, "player")
+        if (s.isPlayerExpanded) b.add(STEP_COLLAPSE_PLAYER, s.currentTab)
+    }
+
+    private fun dismissUnrelatedMenu(b: StepBuilder, s: UiHostSnapshot, expectedOwner: String?) {
+        val openOwner = s.openMenuOwner
+        if (!openOwner.isNullOrBlank() && openOwner != expectedOwner) b.add(STEP_DISMISS_MENU, b.currentPage)
+    }
+
+    private fun normalizeSnapshotFlags(s: UiHostSnapshot): UiHostSnapshot {
+        val p = s.currentPage
+        val lyricsShare = s.isLyricsShareOpen || p == "player.lyrics.share"
+        val lyrics = s.isLyricsOpen || lyricsShare || p == "player.lyrics"
+        val queue = s.isQueueOpen || p == "player.queue" || p.startsWith("player.queue.")
+        val player = s.isPlayerExpanded || lyrics || queue || p == "player" || p.startsWith("player.")
+        val settingsSub = s.settingsSubPage ?: when {
+            p == "settings.gestures.predictive_back" -> "settings.personalization"
+            p.startsWith("settings.") -> p
+            else -> null
+        }
+        return s.copy(
+            isPlayerExpanded = player, isQueueOpen = queue, isLyricsOpen = lyrics, isLyricsShareOpen = lyricsShare,
+            isSettingsOpen = s.isSettingsOpen || p == "settings" || p.startsWith("settings."),
+            settingsSubPage = settingsSub,
+            isServersOpen = s.isServersOpen || p == "servers" || p.startsWith("servers."),
+        )
+    }
+
+    private fun isOnEntity(s: UiHostSnapshot, page: String, requestedId: String?): Boolean =
+        !s.isPlayerExpanded && !s.isSettingsOpen && !s.isServersOpen &&
+            s.currentPage == page && (requestedId == null || s.currentEntityId == requestedId)
+
+    private fun findMissingRequiredParams(target: String, s: UiHostSnapshot, args: Map<String, String>): List<String> =
+        when (target) {
+            "search.tab", "plugin.search.tab" -> if (hasAny(args, "tabId", "tab")) emptyList() else listOf("tabId")
+            "servers.plugin.detail" -> if (hasAny(args, "pluginId")) emptyList() else listOf("pluginId")
+            "library.album.detail" -> if (s.currentPage == target || hasAny(args, "albumId", "id", "title", "index")) emptyList() else listOf("albumId")
+            "library.artist.detail" -> if (s.currentPage == target || hasAny(args, "artistId", "id", "name", "title", "index")) emptyList() else listOf("artistId")
+            "library.genre.detail" -> if (s.currentPage == target || hasAny(args, "genreId", "genre", "title", "index")) emptyList() else listOf("genreId")
+            "library.podcast.detail" -> if (s.currentPage == target || hasAny(args, "podcastId", "id", "title", "index")) emptyList() else listOf("podcastId")
+            "library.playlist.detail" -> if (s.currentPage == target || hasAny(args, "playlistId", "id", "title", "playlistTitle", "index")) emptyList() else listOf("playlistId")
+            "library.playlist.track", "library.playlist.track.more", "library.playlist.track.more.cache" -> buildList {
+                if (s.currentPage != "library.playlist.detail" && !hasAny(args, "playlistId", "id", "playlistTitle")) add("playlistId")
+                if (!hasAny(args, "trackId", "entryId", "title", "index")) add("trackId")
+            }
+            "home.section", "plugin.home.section", "plugin.library.section" ->
+                if (hasAny(args, "sectionId", "title", "index")) emptyList() else listOf("sectionId")
+            "home.section.item", "plugin.library.section.item", "plugin.library.section.item.more", "search.result.item" ->
+                if (hasAny(args, "itemId", "entryId", "title", "index")) emptyList() else listOf("itemId")
+            "player.queue.item" -> if (hasAny(args, "entryId", "trackId", "title", "index")) emptyList() else listOf("trackId")
+            else -> emptyList()
+        }
+
+    private fun hasAny(args: Map<String, String>, vararg keys: String): Boolean = keys.any { !args[it].isNullOrBlank() }
+
+    private fun firstParam(args: Map<String, String>, vararg keys: String): String? =
+        keys.firstNotNullOfOrNull { args[it]?.trim()?.takeIf { v -> v.isNotEmpty() } }
+
+    private fun alignSubset(args: Map<String, String>): Map<String, String> =
+        args.filterKeys { it == "align" || it == "offsetDp" }
+
+    private fun sectionSubset(args: Map<String, String>): Map<String, String> = args.filterKeys { it in SECTION_KEYS }
+
+    private fun itemSubset(args: Map<String, String>): Map<String, String> = args.filterKeys { it in ITEM_KEYS }
+
+    private fun blocked(s: UiHostSnapshot, from: String, target: String, code: String, reason: String): UiPlanResponse =
+        UiPlanResponse(ok = false, revision = s.revision, from = from, targetId = target,
+            reachable = false, blockerCode = code, blockerReason = reason)
+
+    private class StepBuilder(initialPage: String) {
+        var currentPage: String = initialPage
+            private set
+        private val steps = mutableListOf<UiNavStepSpec>()
+
+        fun add(action: String, to: String, targetId: String? = null, params: Map<String, String> = emptyMap()) {
+            steps += UiNavStepSpec(steps.size + 1, action, currentPage, to, targetId, params)
+            currentPage = to
+        }
+
+        fun build(): List<UiNavStepSpec> = steps.toList()
+    }
+}

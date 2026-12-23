@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import ui.feice.mochi.basic.Text
@@ -44,7 +43,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -65,9 +63,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.computeOneBasedOccurrences
+import com.amplayer.navidrome.automation.ui.uiAutomationTarget
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
@@ -81,6 +81,7 @@ import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCol
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
@@ -131,14 +132,11 @@ import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.common.LocalSongActions
-import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
-import com.amplayer.navidrome.ui.playlists.storageLabel
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.toInitialAuthTab
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -165,16 +163,8 @@ fun PlaylistDetailScreen(
     loadMoreSongsError: String? = null,
     onLoadMoreSongs: (() -> Unit)? = null,
     onRemoveSongFromPlaylist: ((Playlist, Song, Int) -> Unit)? = null,
-    canEditPluginPlaylistTracks: Boolean = false,
-    showPluginSubscribeAction: Boolean = false,
-    isPluginPlaylistSubscribed: Boolean = false,
-    onToggleSubscribePluginPlaylist: ((Playlist) -> Unit)? = null,
-    canDeletePluginPlaylist: Boolean = false,
-    onDeletePluginPlaylist: ((Playlist) -> Unit)? = null,
-    canRenamePluginPlaylist: Boolean = false,
-    onRenamePluginPlaylist: ((Playlist, String) -> Unit)? = null,
-    canReorderPluginPlaylistTracks: Boolean = false,
-    onReorderPluginPlaylistTrack: ((Playlist, Int, Int) -> Unit)? = null,
+    pluginMutations: PlaylistPluginMutationState = PlaylistPluginMutationState(),
+    trackDownloadState: PlaylistTrackDownloadState = PlaylistTrackDownloadState(),
     errorMessage: String? = null,
     errorRemediation: PluginErrorRemediation? = null,
     onRetry: (() -> Unit)? = null,
@@ -190,6 +180,7 @@ fun PlaylistDetailScreen(
     val isNavTransitioning = LocalIsNavTransitioning.current
     val bottomClearance = LocalAmBottomChromePadding.current
     val contextMenu = LocalAmContextMenuState.current
+    val toastController = LocalWeiloToastController.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
@@ -200,12 +191,8 @@ fun PlaylistDetailScreen(
         onScrollMinimizedChanged = onScrollMinimizedChanged,
         allowUpwardExpand = false,
     )
-    val collapseState = rememberLargeTitleCollapseState(
-        listState = listState,
-        collapseStartDp = 150.dp,
-        collapseEndDp = 230.dp,
-        pinThresholdDp = 200.dp,
-    )
+    val collapseState = rememberLargeTitleCollapseState(listState, 150.dp, 230.dp, 200.dp)
+    RegisterAutomationScrollContainer("library.playlist.detail", listState = listState, collapseState = collapseState, collapseStartDp = 150f, pinThresholdDp = 200f, collapseEndDp = 230f)
     val playlistScrollBackdrop = rememberLiquidBackdrop()
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val albumZoomController = LocalAlbumZoomController.current
@@ -282,7 +269,7 @@ fun PlaylistDetailScreen(
     val isEditablePluginPlaylist = playlist != null &&
         playlist.serverId.isPluginId &&
         !playlist.isReadOnly &&
-        canEditPluginPlaylistTracks
+        pluginMutations.canEditTracks
     val canCustomizeCover = isWritablePlaylist && customArtworkController != null
     val canRemovePlaylistSongs = (isWritablePlaylist || isEditablePluginPlaylist) && onRemoveSongFromPlaylist != null
     val hasCustomCover = playlist != null &&
@@ -311,6 +298,19 @@ fun PlaylistDetailScreen(
     val trashIcon = WeiloMochiIcons.trash(selected = false)
     val moveUpIcon = WeiloMochiIcons.chevronUp()
     val moveDownIcon = WeiloMochiIcons.chevronDown()
+    val trackMenuLabels = remember(moveUpTrackLabel, moveDownTrackLabel, removeSongLabel, moveUpIcon, moveDownIcon, trashIcon) {
+        PlaylistTrackMenuLabels(moveUpTrackLabel, moveDownTrackLabel, removeSongLabel, moveUpIcon, moveDownIcon, trashIcon)
+    }
+    val trackMenuCallbacks = PlaylistTrackMenuCallbacks(
+        onPlayNext = onPlayNext,
+        onPlayLater = onPlayLater,
+        onToggleStar = onToggleStar,
+        onGoToAlbum = onGoToAlbum,
+        onGoToArtists = onGoToArtists,
+        onShowMediaInfo = onShowMediaInfo,
+        onRemoveSongFromPlaylist = onRemoveSongFromPlaylist,
+        onReorderTrack = pluginMutations.onReorderTrack,
+    )
     val playNowActionLabel = stringResource(R.string.bm_play_now)
     val shuffleActionLabel = stringResource(R.string.bm_shuffle)
     val shareActionLabel = stringResource(R.string.bm_share)
@@ -322,14 +322,11 @@ fun PlaylistDetailScreen(
         resetCoverLabel,
         customCoverIcon,
         resetCoverIcon,
-        showPluginSubscribeAction,
-        isPluginPlaylistSubscribed,
+        pluginMutations,
         subscribePlaylistLabel,
         unsubscribePlaylistLabel,
-        canRenamePluginPlaylist,
         renamePlaylistLabel,
         renameIcon,
-        canDeletePluginPlaylist,
         deletePlaylistLabel,
         trashIcon,
         colors.brandPrimary,
@@ -345,15 +342,15 @@ fun PlaylistDetailScreen(
             resetCoverLabel = resetCoverLabel,
             customCoverIcon = customCoverIcon,
             resetCoverIcon = resetCoverIcon,
-            showSubscribeAction = showPluginSubscribeAction && onToggleSubscribePluginPlaylist != null,
-            isSubscribed = isPluginPlaylistSubscribed,
+            showSubscribeAction = pluginMutations.showSubscribeAction && pluginMutations.onToggleSubscribe != null,
+            isSubscribed = pluginMutations.isSubscribed,
             subscribeLabel = subscribePlaylistLabel,
             unsubscribeLabel = unsubscribePlaylistLabel,
             accentColor = colors.brandPrimary,
-            canRenamePlaylist = canRenamePluginPlaylist && onRenamePluginPlaylist != null,
+            canRenamePlaylist = pluginMutations.canRename && pluginMutations.onRename != null,
             renameLabel = renamePlaylistLabel,
             renameIcon = renameIcon,
-            canDeletePlaylist = canDeletePluginPlaylist && onDeletePluginPlaylist != null,
+            canDeletePlaylist = pluginMutations.canDelete && pluginMutations.onDelete != null,
             deleteLabel = deletePlaylistLabel,
             deleteIcon = trashIcon,
             playLabel = playNowActionLabel,
@@ -371,9 +368,9 @@ fun PlaylistDetailScreen(
             PLAYLIST_MENU_ACTION_SHARE ->
                 playlist?.let(songActions::sharePlaylist)
             PLAYLIST_MENU_ACTION_TOGGLE_SUBSCRIBE ->
-                playlist?.let { onToggleSubscribePluginPlaylist?.invoke(it) }
+                playlist?.let { pluginMutations.onToggleSubscribe?.invoke(it) }
             PLAYLIST_MENU_ACTION_RENAME ->
-                if (playlist != null && canRenamePluginPlaylist) {
+                if (playlist != null && pluginMutations.canRename) {
                     renameDraftText = playlist.name
                     showRenamePlaylistDialog = true
                 }
@@ -381,7 +378,7 @@ fun PlaylistDetailScreen(
             PLAYLIST_MENU_ACTION_RESET_COVER ->
                 playlist?.let { customArtworkController?.resetPlaylistCover(it.serverId, it.id) }
             PLAYLIST_MENU_ACTION_DELETE ->
-                if (playlist != null && canDeletePluginPlaylist) {
+                if (playlist != null && pluginMutations.canDelete) {
                     showDeletePlaylistConfirm = true
                 }
         }
@@ -719,20 +716,26 @@ fun PlaylistDetailScreen(
                         )
                     }
                 } else if (songs.isNotEmpty() && playlist != null) {
+                    val songOccurrences = computeOneBasedOccurrences(songs.map { it.id })
                     itemsIndexed(
                         items = songs,
                         key = { index, song -> "${index}_${song.id}" },
                         contentType = { _, _ -> "playlist_track_row" },
                     ) { index, song ->
+                        val trackOccurrence = songOccurrences.getOrElse(index) { 1 }
                         val isCurrent = song.id == currentPlayingSongId
                         val songActions = LocalSongActions.current
                         val view = LocalView.current
                         val boundsHolder = remember { PlaylistTrackRowBoundsHolder() }
                         val rowInteraction = remember { MutableInteractionSource() }
                         val rowIndication = amTrackRowPressIndication()
-                        val trackMenuAnchorId = "playlist_track_menu_${index}_${song.id}"
+                        val trackMenuAnchorId = playlistTrackMenuAnchorId(index, song.id)
                         val openMenu: (Float, Rect?, String?) -> Unit = { anchorY, anchorBounds, anchorId ->
-                            contextMenu?.showSongMenu(
+                            showPlaylistTrackContextMenu(
+                                contextMenu = contextMenu,
+                                playlist = playlist,
+                                songs = songs,
+                                index = index,
                                 song = song,
                                 anchorYFraction = anchorY,
                                 anchorBoundsInRoot = anchorBounds,
@@ -740,43 +743,15 @@ fun PlaylistDetailScreen(
                                 isDarkSurface = colors.isDark,
                                 backdrop = appMenuBackdrop,
                                 context = context,
+                                toastController = toastController,
                                 accentColor = colors.brandPrimary,
-                                onPlayNext = onPlayNext,
-                                onPlayLater = onPlayLater,
-                                showQueueActions = true,
-                                onToggleStar = onToggleStar,
-                                onAddToPlaylist = { playlistActions.add(listOf(it)) },
-                                onGoToAlbum = onGoToAlbum,
-                                onGoToArtists = onGoToArtists,
-                                onShowMediaInfo = onShowMediaInfo,
-                                onRateSong = songActions.rateSongCallbackFor(song),
-                                leadingActions = buildPlaylistTrackLeadingActions(
-                                    songId = song.id,
-                                    index = index,
-                                    totalCount = songs.size,
-                                    canReorder = canReorderPluginPlaylistTracks && onReorderPluginPlaylistTrack != null,
-                                    canRemove = canRemovePlaylistSongs,
-                                    moveUpLabel = moveUpTrackLabel,
-                                    moveDownLabel = moveDownTrackLabel,
-                                    removeLabel = removeSongLabel,
-                                    moveUpIcon = moveUpIcon,
-                                    moveDownIcon = moveDownIcon,
-                                    removeIcon = trashIcon,
-                                ),
-                                onLeadingAction = { action ->
-                                    when (action.id) {
-                                        PLAYLIST_TRACK_ACTION_MOVE_UP ->
-                                            if (index > 0) {
-                                                onReorderPluginPlaylistTrack?.invoke(playlist, index, index - 1)
-                                            }
-                                        PLAYLIST_TRACK_ACTION_MOVE_DOWN ->
-                                            if (index < songs.lastIndex) {
-                                                onReorderPluginPlaylistTrack?.invoke(playlist, index, index + 1)
-                                            }
-                                        PLAYLIST_TRACK_ACTION_REMOVE ->
-                                            onRemoveSongFromPlaylist?.invoke(playlist, song, index)
-                                    }
-                                },
+                                songActions = songActions,
+                                playlistActions = playlistActions,
+                                trackDownloadState = trackDownloadState,
+                                canReorderTracks = pluginMutations.canReorderTracks,
+                                canRemoveSongs = canRemovePlaylistSongs,
+                                labels = trackMenuLabels,
+                                callbacks = trackMenuCallbacks,
                             )
                         }
                         val trackRowKey = "${index}_${song.id}"
@@ -786,9 +761,12 @@ fun PlaylistDetailScreen(
                                     .fillMaxWidth()
                                     .padding(horizontal = PLAYLIST_CONTENT_HORIZONTAL_PADDING)
                                     .testTag("playlist_track_row_${index}_${song.id}")
-                                    .onGloballyPositioned { coords ->
-                                        boundsHolder.coordinates = coords
-                                    },
+                                    .uiAutomationTarget(
+                                        targetId = "library.playlist.track", role = "listitem", label = song.title,
+                                        dataId = song.id, entryId = trackRowKey, occurrence = trackOccurrence,
+                                        onClick = { onPlayPlaylist(playlist, songs, index, false) },
+                                    )
+                                    .onGloballyPositioned { coords -> boundsHolder.coordinates = coords },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 // Keep row tap/long-press separate from the trailing `•••` trigger so
@@ -844,12 +822,16 @@ fun PlaylistDetailScreen(
                                     tint = colors.labelSecondary,
                                     anchorId = trackMenuAnchorId,
                                     testTag = trackMenuAnchorId,
-                                    onOpenMenu = { anchorY, anchorBounds ->
-                                        openMenu(anchorY, anchorBounds, trackMenuAnchorId)
-                                    },
+                                    modifier = Modifier.uiAutomationTarget(
+                                        targetId = "library.playlist.track.more", role = "button", label = moreContentDesc,
+                                        dataId = song.id, entryId = trackRowKey, occurrence = trackOccurrence,
+                                        onClick = { val (f, b) = boundsHolder.resolve(view.height); openMenu(f, b, trackMenuAnchorId) },
+                                    ),
+                                    onOpenMenu = { anchorY, anchorBounds -> openMenu(anchorY, anchorBounds, trackMenuAnchorId) },
                                 )
                             }
                         }
+                        val downloadSong = trackDownloadState.onDownloadSong
                         TrackSwipeActionRow(
                             itemKey = trackRowKey,
                             song = song,
@@ -857,6 +839,8 @@ fun PlaylistDetailScreen(
                             onPlayLater = { onPlayLater(song) },
                             onToggleFavorite = { onToggleStar(song) },
                             onAddToPlaylist = { playlistActions.add(listOf(song)) },
+                            onDownloadOffline = downloadSong?.let { download -> { download(song) } },
+                            isDownloadSupported = downloadSong != null && !song.serverId.isLocalFolderId,
                             idleIconTint = colors.labelPrimary.copy(alpha = 0.72f),
                             armedIconTint = colors.brandPrimary,
                         ) {
@@ -1063,7 +1047,7 @@ fun PlaylistDetailScreen(
             if (trimmed.isNotEmpty()) {
                 showRenamePlaylistDialog = false
                 if (trimmed != playlist.name) {
-                    onRenamePluginPlaylist?.invoke(playlist, trimmed)
+                    pluginMutations.onRename?.invoke(playlist, trimmed)
                 }
             }
         }
@@ -1112,7 +1096,7 @@ fun PlaylistDetailScreen(
                     role = MochiDialogActionRole.Destructive,
                     onClick = {
                         showDeletePlaylistConfirm = false
-                        onDeletePluginPlaylist?.invoke(playlist)
+                        pluginMutations.onDelete?.invoke(playlist)
                         onBack()
                     },
                 ),
@@ -1138,179 +1122,3 @@ private class PlaylistTrackRowBoundsHolder {
 private val PLAYLIST_CONTENT_HORIZONTAL_PADDING = 20.dp
 private const val PLAYLIST_LOAD_MORE_PREFETCH_THRESHOLD = 18
 private const val PLAYLIST_DETAIL_MORE_ANCHOR_ID = "playlist_detail_more_menu"
-internal const val PLAYLIST_TRACK_ACTION_REMOVE = "playlist_track_remove"
-internal const val PLAYLIST_TRACK_ACTION_MOVE_UP = "playlist_track_move_up"
-internal const val PLAYLIST_TRACK_ACTION_MOVE_DOWN = "playlist_track_move_down"
-internal const val PLAYLIST_MENU_ACTION_PLAY = "playlist_action_play"
-internal const val PLAYLIST_MENU_ACTION_SHUFFLE = "playlist_action_shuffle"
-internal const val PLAYLIST_MENU_ACTION_SHARE = "playlist_action_share"
-internal const val PLAYLIST_MENU_ACTION_TOGGLE_SUBSCRIBE = "playlist_action_toggle_subscribe"
-internal const val PLAYLIST_MENU_ACTION_RENAME = "playlist_action_rename"
-internal const val PLAYLIST_MENU_ACTION_CUSTOM_COVER = "playlist_action_custom_cover"
-internal const val PLAYLIST_MENU_ACTION_RESET_COVER = "playlist_action_reset_cover"
-internal const val PLAYLIST_MENU_ACTION_DELETE = "playlist_action_delete"
-
-internal fun buildPlaylistTrackLeadingActions(
-    songId: String,
-    index: Int,
-    totalCount: Int,
-    canReorder: Boolean,
-    canRemove: Boolean,
-    moveUpLabel: String = "Move Up",
-    moveDownLabel: String = "Move Down",
-    removeLabel: String = "Remove from Playlist",
-    moveUpIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    moveDownIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    removeIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-): List<AmContextMenuAction> = buildList {
-    if (canReorder && totalCount > 1) {
-        if (index > 0) {
-            add(
-                AmContextMenuAction(
-                    id = PLAYLIST_TRACK_ACTION_MOVE_UP,
-                    label = moveUpLabel,
-                    icon = moveUpIcon,
-                    groupId = -2,
-                    testTag = "playlist_track_move_up_$songId",
-                ),
-            )
-        }
-        if (index < totalCount - 1) {
-            add(
-                AmContextMenuAction(
-                    id = PLAYLIST_TRACK_ACTION_MOVE_DOWN,
-                    label = moveDownLabel,
-                    icon = moveDownIcon,
-                    groupId = -2,
-                    testTag = "playlist_track_move_down_$songId",
-                ),
-            )
-        }
-    }
-    if (canRemove) {
-        add(
-            AmContextMenuAction(
-                id = PLAYLIST_TRACK_ACTION_REMOVE,
-                label = removeLabel,
-                icon = removeIcon,
-                isDestructive = true,
-                groupId = -1,
-                testTag = "playlist_track_remove_$songId",
-            ),
-        )
-    }
-}
-
-internal fun buildPlaylistDetailMoreMenuActions(
-    hasSongs: Boolean,
-    canCustomizeCover: Boolean,
-    hasCustomCover: Boolean,
-    customCoverLabel: String,
-    resetCoverLabel: String,
-    customCoverIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    resetCoverIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    showSubscribeAction: Boolean = false,
-    isSubscribed: Boolean = false,
-    subscribeLabel: String = "Save Playlist",
-    unsubscribeLabel: String = "Remove Saved Playlist",
-    accentColor: Color? = null,
-    canRenamePlaylist: Boolean = false,
-    renameLabel: String = "Rename Playlist",
-    renameIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    canDeletePlaylist: Boolean = false,
-    deleteLabel: String = "Delete Playlist",
-    deleteIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    playLabel: String = "Play Now",
-    shuffleLabel: String = "Shuffle",
-    includeShare: Boolean = false,
-    shareLabel: String = "Share",
-): ImmutableList<AmContextMenuAction> = buildList {
-    if (hasSongs) {
-        add(
-            AmContextMenuAction(
-                id = PLAYLIST_MENU_ACTION_PLAY,
-                label = playLabel,
-                icon = AmIcons.Play,
-                groupId = 0,
-            ),
-        )
-        add(
-            AmContextMenuAction(
-                id = PLAYLIST_MENU_ACTION_SHUFFLE,
-                label = shuffleLabel,
-                icon = AmIcons.Shuffle,
-                groupId = 0,
-            ),
-        )
-    }
-    if (includeShare) {
-        add(
-            AmContextMenuAction(
-                id = PLAYLIST_MENU_ACTION_SHARE,
-                label = shareLabel,
-                icon = AmIcons.Share,
-                groupId = 1,
-                testTag = "playlist_menu_share",
-            ),
-        )
-    }
-    if (showSubscribeAction) {
-        add(
-            AmContextMenuAction(
-                id = PLAYLIST_MENU_ACTION_TOGGLE_SUBSCRIBE,
-                label = if (isSubscribed) unsubscribeLabel else subscribeLabel,
-                icon = if (isSubscribed) AmIcons.StarFilled else AmIcons.StarOutline,
-                isActive = isSubscribed,
-                activeTint = accentColor,
-                groupId = 1,
-                testTag = "playlist_menu_toggle_subscribe",
-            ),
-        )
-    }
-    if (canRenamePlaylist) {
-        add(
-            AmContextMenuAction(
-                id = PLAYLIST_MENU_ACTION_RENAME,
-                label = renameLabel,
-                icon = renameIcon,
-                groupId = 1,
-                testTag = "playlist_menu_rename",
-            ),
-        )
-    }
-    if (canCustomizeCover) {
-        add(
-            AmContextMenuAction(
-                id = PLAYLIST_MENU_ACTION_CUSTOM_COVER,
-                label = customCoverLabel,
-                icon = customCoverIcon,
-                groupId = 1,
-                testTag = "playlist_menu_custom_cover",
-            ),
-        )
-    }
-    if (hasCustomCover) {
-        add(
-            AmContextMenuAction(
-                id = PLAYLIST_MENU_ACTION_RESET_COVER,
-                label = resetCoverLabel,
-                icon = resetCoverIcon,
-                isDestructive = true,
-                groupId = 1,
-                testTag = "playlist_menu_reset_cover",
-            ),
-        )
-    }
-    if (canDeletePlaylist) {
-        add(
-            AmContextMenuAction(
-                id = PLAYLIST_MENU_ACTION_DELETE,
-                label = deleteLabel,
-                icon = deleteIcon,
-                isDestructive = true,
-                groupId = 2,
-                testTag = "playlist_menu_delete",
-            ),
-        )
-    }
-}.toImmutableList()

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.automation
 
+import com.amplayer.navidrome.automation.ui.UiAutomationRegistry
 import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
 import com.amplayer.navidrome.core.automation.spi.AutomationHostStateSnapshot
 import com.amplayer.navidrome.core.model.ServerId
@@ -15,6 +16,7 @@ class AppAutomationStateProvider internal constructor(
     private val sessionEpochProvider: () -> Long,
     private val playbackStateProvider: () -> PlaybackUiState,
     private val currentRouteProvider: () -> String?,
+    private val uiRevisionProvider: () -> String? = { null },
 ) : AutomationHostStateProvider {
 
     @Inject
@@ -22,11 +24,18 @@ class AppAutomationStateProvider internal constructor(
         serverSessionCoordinator: ServerSessionCoordinator,
         playbackController: PlaybackController,
         lifecycleObserver: AppAutomationLifecycleObserver,
+        uiAutomationRegistry: UiAutomationRegistry,
     ) : this(
         activeServerIdProvider = serverSessionCoordinator::currentServerId,
         sessionEpochProvider = serverSessionCoordinator::currentEpoch,
         playbackStateProvider = { playbackController.playbackState.value },
-        currentRouteProvider = lifecycleObserver::currentResumedActivityName,
+        currentRouteProvider = {
+            uiAutomationRegistry.currentRouteOrNull()
+                ?: lifecycleObserver.currentResumedActivityName()
+        },
+        uiRevisionProvider = {
+            if (uiAutomationRegistry.isAttached) uiAutomationRegistry.currentRevisionTag else null
+        },
     )
 
     override fun currentHostState(): AutomationHostStateSnapshot {
@@ -44,6 +53,7 @@ class AppAutomationStateProvider internal constructor(
             if (currentSong != null) {
                 put(EXTRA_CURRENT_SONG_ID, currentSong.id)
             }
+            uiRevisionProvider()?.let { put(EXTRA_UI_REVISION, it) }
         }
         return AutomationHostStateSnapshot(
             currentRoute = currentRouteProvider(),
@@ -89,5 +99,6 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_OFFLINE_MODE: String = "offlineMode"
         const val EXTRA_HAS_PLAYBACK_ERROR: String = "hasPlaybackError"
         const val EXTRA_CURRENT_SONG_ID: String = "currentSongId"
+        const val EXTRA_UI_REVISION: String = "uiRevision"
     }
 }

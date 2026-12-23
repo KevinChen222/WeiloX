@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.contextmenu
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
@@ -18,6 +19,17 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 
 /**
+ * Read-only observable summary of an action item exposed while a context menu is settled open.
+ */
+@Immutable
+data class AmContextMenuVisibleItem(
+    val id: String,
+    val label: String,
+    val boundsPx: Rect? = null,
+    val enabled: Boolean = true,
+)
+
+/**
  * Controller for presenting and dismissing the global iOS 26 Liquid Glass context menu.
  */
 @Stable
@@ -29,6 +41,15 @@ class AmContextMenuState {
         private set
 
     var immediateDismissEpoch: Long by mutableLongStateOf(0L)
+        private set
+
+    var isSettledOpen: Boolean by mutableStateOf(false)
+        private set
+
+    var activeAnchorId: String? by mutableStateOf(null)
+        private set
+
+    var visibleMenuItems: List<AmContextMenuVisibleItem> by mutableStateOf(emptyList())
         private set
 
     val isVisible: Boolean
@@ -85,10 +106,14 @@ class AmContextMenuState {
             onAction = onAction,
         )
         isOverlayMounted = true
+        activeAnchorId = anchorId
+        isSettledOpen = false
+        visibleMenuItems = emptyList()
     }
 
     fun dismiss() {
         currentRequest = null
+        clearSettledMenuState(clearAnchor = true)
     }
 
     /**
@@ -101,11 +126,48 @@ class AmContextMenuState {
         if (!isOverlayActive) return
         currentRequest = null
         isOverlayMounted = false
+        clearSettledMenuState(clearAnchor = true)
         immediateDismissEpoch += 1L
+    }
+
+    /**
+     * Semantically invokes an open context menu item by its stable [actionId], dismissing the
+     * menu unless the callback synchronously replaces it with a new request.
+     */
+    fun invokeActionById(actionId: String): Boolean {
+        val req = currentRequest ?: return false
+        val action = req.findActionById(actionId) ?: return false
+        req.onAction(action)
+        if (currentRequest === req) dismiss()
+        return true
     }
 
     internal fun updateOverlayMounted(mounted: Boolean) {
         isOverlayMounted = mounted
+        if (!mounted) clearSettledMenuState(clearAnchor = true)
+    }
+
+    internal fun updateSettledMenuState(settledOpen: Boolean, request: AmContextMenuRequest?) {
+        if (settledOpen && request != null) {
+            activeAnchorId = request.anchorId
+            visibleMenuItems = buildList(request.quickActions.size + request.actions.size) {
+                request.quickActions.forEach { action ->
+                    add(AmContextMenuVisibleItem(id = action.id, label = action.label, boundsPx = null, enabled = true))
+                }
+                request.actions.forEach { action ->
+                    add(AmContextMenuVisibleItem(id = action.id, label = action.label, boundsPx = null, enabled = true))
+                }
+            }
+            isSettledOpen = true
+        } else {
+            clearSettledMenuState(clearAnchor = currentRequest == null)
+        }
+    }
+
+    private fun clearSettledMenuState(clearAnchor: Boolean) {
+        if (isSettledOpen) isSettledOpen = false
+        if (visibleMenuItems.isNotEmpty()) visibleMenuItems = emptyList()
+        if (clearAnchor && activeAnchorId != null) activeAnchorId = null
     }
 }
 

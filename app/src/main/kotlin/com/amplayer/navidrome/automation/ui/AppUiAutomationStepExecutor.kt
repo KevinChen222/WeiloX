@@ -1,0 +1,364 @@
+package com.amplayer.navidrome.automation.ui
+
+import androidx.compose.ui.platform.AndroidUiDispatcher
+import com.amplayer.navidrome.core.automation.navigation.UiNavErrorCodes
+import com.amplayer.navidrome.core.automation.navigation.UiNavStepSpec
+import com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner
+import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
+import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
+import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.ui.LibrarySubPage
+import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
+import com.amplayer.navidrome.ui.navigation.BrowseRoute
+import com.amplayer.navidrome.ui.player.NowPlayingSubView
+import com.amplayer.navidrome.ui.settings.SettingsSubPage
+import java.util.Locale
+import kotlinx.coroutines.withContext
+
+internal class AppUiAutomationStepExecutor(
+    private val registry: UiAutomationRegistry,
+    private val playbackController: PlaybackController,
+) {
+    private val scrollExecutor = AppUiAutomationScrollExecutor(registry, playbackController)
+
+    suspend fun executeStep(step: UiNavStepSpec): UiStepExecutionOutcome {
+        val bindings = registry.bindings ?: return fail(
+            UiNavErrorCodes.BRIDGE_UNAVAILABLE,
+            "UI shell is not attached",
+        )
+        return withContext(AndroidUiDispatcher.Main) {
+            when (step.action) {
+                UiNavigationPlanner.STEP_CLOSE_LYRICS_SHARE -> {
+                    bindings.nowPlayingUiController.dismissLyricsShareSheet()
+                    ok(bindings)
+                }
+                UiNavigationPlanner.STEP_CLOSE_LYRICS -> {
+                    bindings.nowPlayingUiController.closeLyrics()
+                    ok(bindings)
+                }
+                UiNavigationPlanner.STEP_CLOSE_QUEUE -> {
+                    bindings.nowPlayingUiController.openControls()
+                    ok(bindings)
+                }
+                UiNavigationPlanner.STEP_COLLAPSE_PLAYER -> {
+                    bindings.playerSheetState.collapse()
+                    ok(bindings)
+                }
+                UiNavigationPlanner.STEP_EXPAND_PLAYER -> executeExpandPlayer(bindings)
+                UiNavigationPlanner.STEP_OPEN_LYRICS -> {
+                    bindings.nowPlayingUiController.openLyrics()
+                    ok(bindings)
+                }
+                UiNavigationPlanner.STEP_OPEN_LYRICS_SHARE -> {
+                    bindings.nowPlayingUiController.openLyricsShareSheet()
+                    ok(bindings)
+                }
+                UiNavigationPlanner.STEP_OPEN_QUEUE -> {
+                    bindings.nowPlayingUiController.openQueue()
+                    ok(bindings)
+                }
+                UiNavigationPlanner.STEP_DISMISS_MENU -> {
+                    bindings.contextMenuState.dismiss()
+                    bindings.settingsSheetController.settingsContextMenuState.dismiss()
+                    ok(bindings)
+                }
+                UiNavigationPlanner.STEP_OPEN_SETTINGS -> {
+                    bindings.navState.openModal(
+                        target = AppShellModalOverlay.SETTINGS,
+                        forward = true,
+                        onRefreshStorageStats = bindings.downloadsViewModel::refreshStorageStats,
+                    )
+                    ok(bindings)
+                }
+                UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE -> executeOpenSettingsSubPage(bindings, step.params)
+                UiNavigationPlanner.STEP_CLOSE_SETTINGS -> {
+                    bindings.settingsSheetController.settingsContextMenuState.dismiss()
+                    bindings.navState.closeModal()
+                    ok(bindings)
+                }
+                UiNavigationPlanner.STEP_OPEN_SERVERS -> {
+                    bindings.navState.openServersFrom(AppShellModalOverlay.NONE)
+                    ok(bindings)
+                }
+                UiNavigationPlanner.STEP_OPEN_PLUGIN_DETAIL -> executeOpenPluginDetail(bindings, step.params)
+                UiNavigationPlanner.STEP_CLOSE_SERVERS -> {
+                    bindings.serversController.requestBackToOverview()
+                    bindings.navState.closeModal()
+                    ok(bindings)
+                }
+                UiNavigationPlanner.STEP_SELECT_TAB -> executeSelectTab(bindings, step.params)
+                UiNavigationPlanner.STEP_OPEN_SUBPAGE -> executeOpenSubPage(bindings, step.params)
+                UiNavigationPlanner.STEP_OPEN_ITEM -> executeOpenItem(bindings, step)
+                UiNavigationPlanner.STEP_NAVIGATE_BACK -> executeNavigateBack(bindings)
+                UiNavigationPlanner.STEP_SCROLL_TO_TARGET -> scrollExecutor.executeScrollToTarget(bindings, step)
+                UiNavigationPlanner.STEP_SCROLL_TO_SECTION -> scrollExecutor.executeScrollToSection(bindings, step)
+                UiNavigationPlanner.STEP_SCROLL_TO_ITEM -> scrollExecutor.executeScrollToItem(bindings, step)
+                UiNavigationPlanner.STEP_SCROLL_TO_CURRENT_QUEUE -> scrollExecutor.executeScrollToCurrentQueue(bindings)
+                UiNavigationPlanner.STEP_ALIGN_STICKY_TITLE -> scrollExecutor.executeAlignStickyTitle(bindings, step.params)
+                UiNavigationPlanner.STEP_OPEN_MORE_MENU -> scrollExecutor.executeOpenMoreMenu(bindings, step)
+                UiNavigationPlanner.STEP_LOCATE_MENU_ITEM -> scrollExecutor.executeLocateMenuItem(bindings, step.params)
+                UiNavigationPlanner.STEP_INPUT_SEARCH_QUERY -> executeInputSearchQuery(bindings, step.params)
+                UiNavigationPlanner.STEP_SELECT_SEARCH_TAB -> executeSelectSearchTab(bindings, step.params)
+                UiNavigationPlanner.STEP_OPEN_SEARCH_RESULT -> executeOpenItem(bindings, step)
+                else -> fail(UiNavErrorCodes.STEP_FAILED, "Unsupported navigation step '${step.action}'")
+            }
+        }
+    }
+
+    private fun executeExpandPlayer(bindings: AppShellAutomationBindings): UiStepExecutionOutcome {
+        if (playbackController.playbackState.value.currentSong == null) {
+            return fail(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, "No active track in playback queue")
+        }
+        bindings.playerSheetState.expand()
+        return ok(bindings)
+    }
+
+    private fun executeOpenSettingsSubPage(
+        bindings: AppShellAutomationBindings,
+        params: Map<String, String>,
+    ): UiStepExecutionOutcome {
+        val raw = params["subPage"]?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val target = when (raw) {
+            "personalization", "customization" -> SettingsSubPage.CUSTOMIZATION
+            "hifi_dsp" -> SettingsSubPage.HIFI_DSP
+            "adb_test_session" -> SettingsSubPage.ADB_TEST_SESSION
+            "root", "" -> SettingsSubPage.ROOT
+            else -> return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Unknown settings subpage '$raw'")
+        }
+        bindings.settingsSheetController.openSubPage(target)
+        return ok(bindings)
+    }
+
+    private fun executeOpenPluginDetail(
+        bindings: AppShellAutomationBindings,
+        params: Map<String, String>,
+    ): UiStepExecutionOutcome {
+        val pluginId = params["pluginId"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return fail(UiNavErrorCodes.MISSING_REQUIRED_PARAM, "Missing pluginId")
+        bindings.serversController.requestOpenPluginDetail(pluginId)
+        return ok(bindings)
+    }
+
+    private fun executeSelectTab(
+        bindings: AppShellAutomationBindings,
+        params: Map<String, String>,
+    ): UiStepExecutionOutcome {
+        val tab = when (params["tab"]?.trim()?.lowercase(Locale.ROOT)) {
+            "home" -> AmTabDestination.LISTEN_NOW
+            "library" -> AmTabDestination.LIBRARY
+            "search" -> AmTabDestination.SEARCH
+            else -> return fail(UiNavErrorCodes.INVALID_ARGUMENT, "Unknown tab '${params["tab"]}'")
+        }
+        bindings.navState.selectTab(tab) {
+            bindings.libraryBrowseViewModel.updateSearchQuery("")
+        }
+        return ok(bindings)
+    }
+
+    private fun executeOpenSubPage(
+        bindings: AppShellAutomationBindings,
+        params: Map<String, String>,
+    ): UiStepExecutionOutcome {
+        val subPageKey = params["subPage"]?.trim().orEmpty()
+        val nav = bindings.browseNavigator
+        val serverId = bindings.libraryBrowseViewModel.activeServerId
+        when (subPageKey) {
+            "library.playlists" -> nav.openLibrarySub(LibrarySubPage.ALL_PLAYLISTS)
+            "library.albums" -> nav.openLibrarySub(LibrarySubPage.ALL_ALBUMS)
+            "library.artists" -> nav.openLibrarySub(LibrarySubPage.ALL_ARTISTS)
+            "library.songs" -> nav.openLibrarySub(LibrarySubPage.ALL_SONGS)
+            "library.genres" -> nav.openLibrarySub(LibrarySubPage.ALL_GENRES)
+            "library.starred" -> nav.openLibrarySub(LibrarySubPage.STARRED)
+            "library.folders" -> nav.openLibrarySub(LibrarySubPage.MUSIC_FOLDERS)
+            "library.podcasts" -> nav.openLibrarySub(LibrarySubPage.ALL_PODCASTS)
+            "library.downloads" -> bindings.navState.openDownloadsFrom(
+                returnTarget = AppShellModalOverlay.NONE,
+                onRefreshStorageStats = bindings.downloadsViewModel::refreshStorageStats,
+            )
+            "library.local_folder" -> {
+                val root = bindings.serverSessionViewModel.activeLocalFolders.value.firstOrNull()
+                nav.openLocalFolder(root?.uri.orEmpty(), "", root?.displayName.orEmpty())
+            }
+            "library.daily_recommendations" -> {
+                if (serverId == null) return fail(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, "No active server")
+                nav.pushRoute(BrowseRoute.DailyRecommendations(serverId = serverId, folderKey = ""))
+            }
+            else -> return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Unknown library subpage '$subPageKey'")
+        }
+        return ok(bindings)
+    }
+
+    private fun executeOpenItem(
+        bindings: AppShellAutomationBindings,
+        step: UiNavStepSpec,
+    ): UiStepExecutionOutcome {
+        val vm = bindings.libraryBrowseViewModel
+        val nav = bindings.browseNavigator
+        val serverId = vm.activeServerId ?: return fail(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, "No active server")
+        val params = step.params
+        return when (step.targetId) {
+            "library.playlist.detail" -> {
+                val playlists = collectAllPlaylists(bindings)
+                val requestedId = params["playlistId"]?.trim()?.takeIf { it.isNotEmpty() }
+                val requestedTitle = params["title"]?.trim()?.takeIf { it.isNotEmpty() }
+                val requestedIdx = params["index"]?.trim()?.toIntOrNull()
+                val matched = when {
+                    requestedId != null -> playlists.firstOrNull { it.id == requestedId }
+                    requestedTitle != null -> playlists.firstOrNull { it.name.equals(requestedTitle, ignoreCase = true) }
+                        ?: playlists.firstOrNull { it.name.contains(requestedTitle, ignoreCase = true) }
+                    requestedIdx != null -> playlists.getOrNull(requestedIdx)
+                    else -> null
+                }
+                when {
+                    matched != null -> { nav.openPlaylist(matched); ok(bindings) }
+                    requestedId != null -> {
+                        vm.ensurePlaylistPrepared(serverId, requestedId)
+                        nav.pushRoute(BrowseRoute.PlaylistDetail(serverId, requestedId))
+                        ok(bindings)
+                    }
+                    else -> fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Playlist not found for params=$params")
+                }
+            }
+            "library.album.detail" -> {
+                val albumId = params["albumId"]?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: resolveAlbumId(bindings, params)
+                    ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Album not found for params=$params")
+                nav.openAlbumById(serverId, albumId)
+                ok(bindings)
+            }
+            "library.artist.detail" -> {
+                val artists = if (bindings.serverSessionViewModel.activeServer.value?.isPlugin == true) {
+                    vm.pluginLibraryState.value.sortedFollowedArtists
+                } else {
+                    vm.libraryArtists.value.sortedArtists
+                }
+                val artistId = params["artistId"]?.trim()?.takeIf { it.isNotEmpty() }
+                val title = params["title"]?.trim()?.takeIf { it.isNotEmpty() }
+                val idx = params["index"]?.trim()?.toIntOrNull()
+                val matched = when {
+                    artistId != null -> artists.firstOrNull { it.id == artistId }
+                    title != null -> artists.firstOrNull { it.name.equals(title, ignoreCase = true) }
+                        ?: artists.firstOrNull { it.name.contains(title, ignoreCase = true) }
+                    idx != null -> artists.getOrNull(idx)
+                    else -> null
+                }
+                when {
+                    matched != null -> { nav.openArtist(matched); ok(bindings) }
+                    artistId != null -> { nav.openArtistByRef(serverId, ArtistRef(artistId, title.orEmpty())); ok(bindings) }
+                    else -> fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Artist not found for params=$params")
+                }
+            }
+            "library.genre.detail" -> {
+                val genreName = params["genreId"]?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: params["title"]?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Genre not specified")
+                nav.openGenre(genreName)
+                ok(bindings)
+            }
+            "library.podcast.detail" -> {
+                val podcastId = params["podcastId"]?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: resolvePodcastId(bindings, params)
+                    ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Podcast not found for params=$params")
+                nav.openPodcastById(serverId, podcastId)
+                ok(bindings)
+            }
+            else -> fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Unsupported open_item target '${step.targetId}'")
+        }
+    }
+
+    private fun executeNavigateBack(bindings: AppShellAutomationBindings): UiStepExecutionOutcome {
+        val activeMenu = resolveActiveContextMenu(bindings)
+        val np = bindings.nowPlayingUiController
+        when {
+            activeMenu != null -> activeMenu.dismiss()
+            bindings.playerSheetState.isExpanded && np.showLyricsShareSheet -> np.dismissLyricsShareSheet()
+            bindings.playerSheetState.isExpanded && np.subView != NowPlayingSubView.CONTROLS -> np.openControls()
+            bindings.playerSheetState.isExpanded -> bindings.playerSheetState.collapse()
+            bindings.navState.modalOverlay == AppShellModalOverlay.SETTINGS ->
+                bindings.settingsSheetController.handleBack { bindings.navState.closeModal() }
+            bindings.navState.modalOverlay == AppShellModalOverlay.SERVERS -> {
+                if (bindings.serversController.activePluginDetailId != null) {
+                    bindings.serversController.requestBackToOverview()
+                } else {
+                    bindings.navState.closeModal()
+                }
+            }
+            bindings.navState.isModalOpen -> bindings.navState.closeModal()
+            bindings.navState.canPopBrowseRoute -> bindings.browseNavigator.popRoute()
+            else -> return fail(UiNavErrorCodes.STEP_FAILED, "Already at root with nothing to navigate back")
+        }
+        return ok(bindings)
+    }
+
+    private fun executeInputSearchQuery(
+        bindings: AppShellAutomationBindings,
+        params: Map<String, String>,
+    ): UiStepExecutionOutcome {
+        bindings.navState.activateSearchInput()
+        bindings.libraryBrowseViewModel.updateSearchQuery(params["query"].orEmpty())
+        return ok(bindings)
+    }
+
+    private fun executeSelectSearchTab(
+        bindings: AppShellAutomationBindings,
+        params: Map<String, String>,
+    ): UiStepExecutionOutcome {
+        val tabId = params["tabId"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return fail(UiNavErrorCodes.MISSING_REQUIRED_PARAM, "Missing tabId")
+        val vm = bindings.libraryBrowseViewModel
+        val builtIn = PluginSearchType.entries.firstOrNull { it.name.equals(tabId, ignoreCase = true) }
+        if (builtIn != null) {
+            vm.selectPluginSearchType(builtIn)
+            return ok(bindings)
+        }
+        if (vm.pluginSearchState.value.customTabs.any { it.id == tabId }) {
+            vm.selectPluginCustomSearchTab(tabId)
+            return ok(bindings)
+        }
+        val registered = registry.findTargetsById("search.tab")
+            .firstOrNull { it.dataId.equals(tabId, ignoreCase = true) }
+        if (registered?.onClick != null) {
+            registered.onClick.invoke()
+            return ok(bindings)
+        }
+        return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Search tab '$tabId' not found")
+    }
+
+    private fun resolveAlbumId(bindings: AppShellAutomationBindings, params: Map<String, String>): String? {
+        val vm = bindings.libraryBrowseViewModel
+        val title = params["title"]?.trim()?.takeIf { it.isNotEmpty() }
+        val idx = params["index"]?.trim()?.toIntOrNull()
+        val albums = buildList {
+            addAll(vm.pluginLibraryState.value.savedAlbums)
+            addAll(vm.listenNowSections.value.newestAlbums)
+            addAll(vm.listenNowSections.value.recentAlbums)
+            addAll(vm.searchState.value.results.albums)
+        }.distinctBy { it.id }
+        return when {
+            title != null -> albums.firstOrNull { it.title.equals(title, ignoreCase = true) }?.id
+                ?: albums.firstOrNull { it.title.contains(title, ignoreCase = true) }?.id
+            idx != null -> albums.getOrNull(idx)?.id
+            else -> null
+        }
+    }
+
+    private fun resolvePodcastId(bindings: AppShellAutomationBindings, params: Map<String, String>): String? {
+        val podcasts = bindings.libraryBrowseViewModel.pluginLibraryState.value.subscribedPodcasts
+        val title = params["title"]?.trim()?.takeIf { it.isNotEmpty() }
+        val idx = params["index"]?.trim()?.toIntOrNull()
+        return when {
+            title != null -> podcasts.firstOrNull { it.title.equals(title, ignoreCase = true) }?.id
+                ?: podcasts.firstOrNull { it.title.contains(title, ignoreCase = true) }?.id
+            idx != null -> podcasts.getOrNull(idx)?.id
+            else -> null
+        }
+    }
+
+    private fun ok(bindings: AppShellAutomationBindings): UiStepExecutionOutcome =
+        UiStepExecutionOutcome(ok = true, newPage = resolveHostPage(bindings).currentPage)
+
+    private fun fail(errorCode: String, message: String): UiStepExecutionOutcome =
+        UiStepExecutionOutcome(ok = false, errorCode = errorCode, message = message)
+}

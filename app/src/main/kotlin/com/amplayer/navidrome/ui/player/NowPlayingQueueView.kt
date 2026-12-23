@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
@@ -167,6 +168,7 @@ internal fun NowPlayingQueueView(
     val motionConfig = LocalAmMotionConfig.current
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    RegisterAutomationScrollContainer(containerId = "player.queue", listState = listState)
     val swipeCoordinator = rememberQueueSwipeCoordinator()
 
     val revealWidthPx = with(density) { QueueSwipeRevealMath.REVEAL_WIDTH_DP.dp.toPx() }
@@ -181,12 +183,7 @@ internal fun NowPlayingQueueView(
         QueueSwipeRevealMath.MAX_INITIAL_SPRING_VELOCITY_DP_PER_SEC.dp.toPx()
     }
 
-    // Smoothly close any open swipe-to-delete row when vertical scrolling starts.
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
-            swipeCoordinator.closeAll()
-        }
-    }
+    LaunchedEffect(listState.isScrollInProgress) { if (listState.isScrollInProgress) swipeCoordinator.closeAll() }
 
     val snapshot = playbackState.queueSnapshot
     val minMoveIndex = (snapshot.currentIndex + 1).coerceAtLeast(0)

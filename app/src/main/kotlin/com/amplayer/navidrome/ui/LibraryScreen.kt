@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.uiAutomationTarget
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmPillButton
@@ -268,30 +270,8 @@ fun rememberLibrarySubPageScrollStates(): LibrarySubPageScrollStates {
     val starredGridState = rememberLazyGridState()
     val foldersListState = rememberLazyListState()
     val podcastsGridState = rememberLazyGridState()
-    return remember(
-        albumsGridState,
-        genreAlbumsGridState,
-        songsListState,
-        artistsListState,
-        playlistsListState,
-        genresListState,
-        starredListState,
-        starredGridState,
-        foldersListState,
-        podcastsGridState,
-    ) {
-        LibrarySubPageScrollStates(
-            albumsGridState = albumsGridState,
-            genreAlbumsGridState = genreAlbumsGridState,
-            songsListState = songsListState,
-            artistsListState = artistsListState,
-            playlistsListState = playlistsListState,
-            genresListState = genresListState,
-            starredListState = starredListState,
-            starredGridState = starredGridState,
-            foldersListState = foldersListState,
-            podcastsGridState = podcastsGridState,
-        )
+    return remember(albumsGridState, genreAlbumsGridState, songsListState, artistsListState, playlistsListState, genresListState, starredListState, starredGridState, foldersListState, podcastsGridState) {
+        LibrarySubPageScrollStates(albumsGridState, genreAlbumsGridState, songsListState, artistsListState, playlistsListState, genresListState, starredListState, starredGridState, foldersListState, podcastsGridState)
     }
 }
 
@@ -344,6 +324,7 @@ fun LibraryRootScreen(
     val songActions = LocalSongActions.current
     val haptics = rememberAmHaptics()
     val collapseState = rememberLargeTitleCollapseState(listState)
+    RegisterAutomationScrollContainer("library", listState = listState, scrollAnchor = scrollAnchor, collapseState = collapseState)
     var editMode by remember { mutableStateOf(false) }
 
     val normalizedOrder = remember(categoryOrder) {
@@ -570,9 +551,11 @@ fun LibraryRootScreen(
                     contentPadding = PaddingValues(bottom = bottomClearance + 16.dp),
                 ) {
                     item(key = "library_large_header", contentType = "library_large_header") {
+                        val libraryTitle = stringResource(R.string.bm_library_title)
                         AmLargeTitleHeader(
-                            title = stringResource(R.string.bm_library_title),
+                            title = libraryTitle,
                             collapseState = collapseState,
+                            modifier = Modifier.uiAutomationTarget("library.header.title", "header", libraryTitle, interactive = false),
                             trailingContent = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,

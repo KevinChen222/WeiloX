@@ -43,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.uiAutomationTarget
 import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
 import com.amplayer.navidrome.core.automation.session.AdbPreAuthSessionController
@@ -164,6 +166,8 @@ internal fun AdbTestSessionSettingsPage(
         }
     }
     val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
+    RegisterAutomationScrollContainer(containerId = "settings.adb_test_session", listState = listState)
+    val adbSessionTitle = stringResource(R.string.settings_adb_session_title)
     val onToggleScope: (AdbAutomationScope, Boolean) -> Unit = { scope, enabled ->
         sessionManager?.setScopeEnabled(scope, enabled)
         DebugEventRecorder.log("SETTINGS", "ADB scope ${scope.wireName} -> $enabled")
@@ -171,6 +175,7 @@ internal fun AdbTestSessionSettingsPage(
 
     Box(
         modifier = modifier.fillMaxSize().background(colors.bgGroupedPrimary)
+            .uiAutomationTarget(targetId = "settings.adb_test_session", role = "region", label = adbSessionTitle, interactive = false)
             .testTag("settings_adb_test_session_page"),
     ) {
         LazyColumn(

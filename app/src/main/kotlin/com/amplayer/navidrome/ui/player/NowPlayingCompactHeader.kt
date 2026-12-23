@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.uiAutomationTarget
 import com.amplayer.navidrome.core.designsystem.components.AmFadingMarqueeText
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberFavoritePopScale
@@ -111,15 +112,9 @@ internal fun NowPlayingCompactHeader(
     val heroArtworkVisibleProvider = LocalMiniPlayerHeroArtworkVisibleProvider.current
 
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("now_playing_compact_header")
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onReturnToControls,
-            )
-            .padding(vertical = 4.dp),
+        modifier = modifier.fillMaxWidth().testTag("now_playing_compact_header")
+            .uiAutomationTarget("player.queue.current", "card", currentSong?.title, currentSong?.id, enabled = currentSong != null, onClick = onReturnToControls)
+            .clickable(remember { MutableInteractionSource() }, null, onClick = onReturnToControls).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

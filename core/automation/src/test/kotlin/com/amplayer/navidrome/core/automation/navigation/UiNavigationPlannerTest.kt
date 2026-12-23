@@ -1,0 +1,210 @@
+package com.amplayer.navidrome.core.automation.navigation
+
+import com.amplayer.navidrome.core.automation.spi.UiHostSnapshot
+import com.amplayer.navidrome.core.automation.spi.UiSourceKind
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UiNavigationPlannerTest {
+
+    @Test
+    fun `catalog contains all canonical target IDs marks adb_test_session protected and supports search pagination`() {
+        val requiredIds = listOf(
+            "home", "home.section", "home.section.item", "library", "search", "search.input",
+            "search.tab", "search.result.item", "navigation.back", "library.playlists",
+            "library.playlist.detail", "library.playlist.track", "library.playlist.track.more",
+            "library.playlist.track.more.cache", "library.albums", "library.album.detail",
+            "library.artists", "library.artist.detail", "library.songs", "library.genres",
+            "library.genre.detail", "library.starred", "library.folders", "library.local_folder",
+            "library.podcasts", "library.podcast.detail", "library.downloads",
+            "library.daily_recommendations", "library.header.title", "plugin.library.section",
+            "plugin.library.section.item", "plugin.library.section.item.more", "plugin.home.section",
+            "plugin.search.tab", "player", "player.controls", "player.queue",
+            "player.queue.current", "player.queue.item", "player.lyrics", "player.lyrics.share",
+            "settings", "settings.personalization", "settings.gestures.predictive_back",
+            "settings.hifi_dsp", "settings.adb_test_session", "servers", "servers.plugin.detail",
+        )
+        for (id in requiredIds) {
+            assertNotNull("Expected target '$id' in catalog", UiTargetCatalogSpec.findTarget(id))
+            assertTrue(
+                "Expected target '$id' in feature coverage manifest",
+                UiFeatureCoverageManifest.entries.any { it.targetId == id },
+            )
+        }
+
+        val adbTarget = requireNotNull(UiTargetCatalogSpec.findTarget("settings.adb_test_session"))
+        assertTrue(adbTarget.protectedFromMutation)
+        assertTrue(adbTarget.supportedActions.isEmpty())
+
+        val filtered = UiTargetCatalogSpec.queryTargets(query = "playlist", pageSize = 2)
+        assertTrue(filtered.totalCount >= 5)
+        assertEquals(2, filtered.targets.size)
+        assertEquals("2", filtered.nextCursor)
+        val page2 = UiTargetCatalogSpec.queryTargets(query = "playlist", cursor = filtered.nextCursor, pageSize = 2)
+        assertEquals(2, page2.targets.size)
+        assertTrue(page2.targets.none { it.id in filtered.targets.map { t -> t.id } })
+    }
+
+    @Test
+    fun `validates expectedRevision blocking dialog source availability login and missing params`() {
+        val base = UiHostSnapshot(revision = 7L, currentPage = "home", currentTab = "home")
+
+        val stale = UiNavigationPlanner.plan(base, "library.albums", expectedRevision = 6L)
+        assertFalse(stale.ok)
+        assertFalse(stale.reachable)
+        assertEquals(UiNavErrorCodes.STALE_TARGET, stale.blockerCode)
+
+        val blocked = UiNavigationPlanner.plan(base.copy(blockingDialogTag = "delete_confirm"), "library.albums")
+        assertFalse(blocked.reachable)
+        assertEquals(UiNavErrorCodes.BLOCKED_BY_DIALOG, blocked.blockerCode)
+        assertTrue(UiNavigationPlanner.plan(base.copy(blockingDialogTag = "delete_confirm"), "navigation.back").reachable)
+
+        val pluginOnSubsonic = UiNavigationPlanner.plan(
+            base.copy(activeSourceKind = UiSourceKind.SUBSONIC),
+            "plugin.library.section",
+            mapOf("sectionId" to "sec-1"),
+        )
+        assertFalse(pluginOnSubsonic.reachable)
+        assertEquals(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, pluginOnSubsonic.blockerCode)
+
+        val pluginLoggedOut = UiNavigationPlanner.plan(
+            base.copy(activeSourceKind = UiSourceKind.PLUGIN, isLoggedIn = false),
+            "plugin.library.section",
+            mapOf("sectionId" to "sec-1"),
+        )
+        assertFalse(pluginLoggedOut.reachable)
+        assertEquals(UiNavErrorCodes.REQUIRES_LOGIN, pluginLoggedOut.blockerCode)
+
+        val missing = UiNavigationPlanner.plan(base, "library.playlist.track.more.cache")
+        assertFalse(missing.reachable)
+        assertEquals(UiNavErrorCodes.MISSING_REQUIRED_PARAM, missing.blockerCode)
+        assertEquals(listOf("playlistId", "trackId"), missing.missingParams)
+    }
+
+    @Test
+    fun `plans minimal normal path from player lyrics to playlist track more cache`() {
+        val snap = UiHostSnapshot(
+            revision = 10L,
+            currentPage = "player.lyrics",
+            currentTab = "home",
+            isPlayerExpanded = true,
+            isLyricsOpen = true,
+        )
+        val plan = UiNavigationPlanner.plan(
+            snapshot = snap,
+            targetId = "library.playlist.track.more.cache",
+            args = mapOf("playlistId" to "pl-1", "trackId" to "tr-9"),
+        )
+        assertTrue(plan.ok)
+        assertTrue(plan.reachable)
+        assertEquals(
+            listOf(
+                UiNavigationPlanner.STEP_CLOSE_LYRICS,
+                UiNavigationPlanner.STEP_COLLAPSE_PLAYER,
+                UiNavigationPlanner.STEP_SELECT_TAB,
+                UiNavigationPlanner.STEP_OPEN_SUBPAGE,
+                UiNavigationPlanner.STEP_OPEN_ITEM,
+                UiNavigationPlanner.STEP_SCROLL_TO_ITEM,
+                UiNavigationPlanner.STEP_OPEN_MORE_MENU,
+                UiNavigationPlanner.STEP_LOCATE_MENU_ITEM,
+            ),
+            plan.steps.map { it.action },
+        )
+        assertEquals("library", plan.steps[2].params["tab"])
+        assertEquals("library.playlists", plan.steps[3].to)
+        assertEquals("library.playlist.detail", plan.steps[4].to)
+        assertEquals("library.playlist.track.more.cache", plan.steps.last().to)
+    }
+
+    @Test
+    fun `plans path to settings predictive back from player lyrics album detail and home`() {
+        val fromLyrics = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "player.lyrics", currentTab = "home", isPlayerExpanded = true, isLyricsOpen = true),
+            "settings.gestures.predictive_back",
+        )
+        assertTrue(fromLyrics.reachable)
+        assertEquals(
+            listOf(
+                UiNavigationPlanner.STEP_CLOSE_LYRICS,
+                UiNavigationPlanner.STEP_COLLAPSE_PLAYER,
+                UiNavigationPlanner.STEP_OPEN_SETTINGS,
+                UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE,
+                UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            fromLyrics.steps.map { it.action },
+        )
+
+        val fromAlbum = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "library.album.detail", currentTab = "library", currentEntityId = "alb-1"),
+            "settings.gestures.predictive_back",
+        )
+        assertEquals(
+            listOf(
+                UiNavigationPlanner.STEP_OPEN_SETTINGS,
+                UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE,
+                UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            fromAlbum.steps.map { it.action },
+        )
+
+        val fromPersonalization = UiNavigationPlanner.plan(
+            UiHostSnapshot(
+                currentPage = "settings.personalization",
+                isSettingsOpen = true,
+                settingsSubPage = "settings.personalization",
+            ),
+            "settings.gestures.predictive_back",
+        )
+        assertEquals(listOf(UiNavigationPlanner.STEP_SCROLL_TO_TARGET), fromPersonalization.steps.map { it.action })
+    }
+
+    @Test
+    fun `reuses already open parent pages returns zero steps when already there and respects via`() {
+        val alreadyOnAlbums = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "library.albums", currentTab = "library"),
+            "library.albums",
+        )
+        assertTrue(alreadyOnAlbums.reachable)
+        assertTrue(alreadyOnAlbums.steps.isEmpty())
+
+        val onSamePlaylist = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "library.playlist.detail", currentTab = "library", currentEntityId = "pl-42"),
+            "library.playlist.track.more",
+            args = mapOf("playlistId" to "pl-42", "trackId" to "t-3"),
+        )
+        assertEquals(
+            listOf(UiNavigationPlanner.STEP_SCROLL_TO_ITEM, UiNavigationPlanner.STEP_OPEN_MORE_MENU),
+            onSamePlaylist.steps.map { it.action },
+        )
+
+        val viaSearch = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "home", currentTab = "home"),
+            "library.album.detail",
+            args = mapOf("albumId" to "alb-9", "query" to "Kind of Blue"),
+            via = "search",
+        )
+        assertTrue(viaSearch.reachable)
+        assertEquals(
+            listOf(
+                UiNavigationPlanner.STEP_SELECT_TAB,
+                UiNavigationPlanner.STEP_INPUT_SEARCH_QUERY,
+                UiNavigationPlanner.STEP_OPEN_SEARCH_RESULT,
+            ),
+            viaSearch.steps.map { it.action },
+        )
+
+        val badVia = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "home", currentTab = "home"),
+            "library.album.detail",
+            args = mapOf("albumId" to "alb-9"),
+            via = "settings",
+        )
+        assertFalse(badVia.reachable)
+        assertEquals(UiNavErrorCodes.INVALID_ARGUMENT, badVia.blockerCode)
+        assertNull(badVia.steps.firstOrNull())
+    }
+}

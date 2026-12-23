@@ -48,6 +48,7 @@ class DebugProviderDispatcher private constructor(
     private val hostStateProvider: AutomationHostStateProvider,
     private val commandExtensions: Set<AutomationCommandExtension>,
     private val sessionCallHandler: DebugSessionCallHandler?,
+    private val navigationRouteHandler: DebugNavigationRouteHandler?,
 ) {
     @Inject
     constructor(
@@ -58,6 +59,7 @@ class DebugProviderDispatcher private constructor(
         optionalHostStateProvider: Optional<AutomationHostStateProvider>,
         commandExtensions: Set<@JvmSuppressWildcards AutomationCommandExtension>,
         sessionCallHandler: DebugSessionCallHandler,
+        navigationRouteHandler: DebugNavigationRouteHandler,
     ) : this(
         sessionManager = sessionManager,
         lifecycleGuard = lifecycleGuard,
@@ -66,6 +68,7 @@ class DebugProviderDispatcher private constructor(
         hostStateProvider = optionalHostStateProvider.orElse(EmptyAutomationHostStateProvider),
         commandExtensions = commandExtensions,
         sessionCallHandler = sessionCallHandler,
+        navigationRouteHandler = navigationRouteHandler,
     )
 
     private val generatedRequestSeq = AtomicLong(0L)
@@ -85,10 +88,9 @@ class DebugProviderDispatcher private constructor(
             path == PATH_REQUESTS -> handleRequests(queryParams)
             path == PATH_DIAGNOSTICS_SOURCES -> handleDiagnosticsSources()
             path.startsWith(PATH_RESULT_PREFIX) -> handleResult(path.removePrefix(PATH_RESULT_PREFIX), queryParams)
+            navigationRouteHandler?.handlesReadPath(path) == true -> navigationRouteHandler.handleReadUri(path, queryParams)
             else -> DebugProviderResponses.error(
-                statusCode = DebugProviderResponses.HTTP_NOT_FOUND,
-                errorCode = AutomationErrorCodes.NOT_FOUND,
-                message = "Unknown automation read endpoint: $path",
+                DebugProviderResponses.HTTP_NOT_FOUND, AutomationErrorCodes.NOT_FOUND, "Unknown automation read endpoint: $path",
             )
         }
     }
@@ -111,12 +113,13 @@ class DebugProviderDispatcher private constructor(
         if (!session.isActive) {
             return forbiddenError(AutomationErrorCodes.SESSION_INACTIVE, "ADB automation session is inactive or expired")
         }
-        return when (normalizedMethod) {
-            METHOD_CANCEL -> handleCancelCall(arg, extras)
-            METHOD_ACT -> handleActCall(session, arg, extras)
+        return when {
+            normalizedMethod == METHOD_CANCEL -> handleCancelCall(arg, extras)
+            normalizedMethod == METHOD_ACT -> handleActCall(session, arg, extras)
+            navigationRouteHandler?.handlesCallMethod(normalizedMethod) == true ->
+                navigationRouteHandler.handleCall(normalizedMethod, arg, extras)
             else -> DebugProviderResponses.error(
-                DebugProviderResponses.HTTP_NOT_IMPLEMENTED,
-                AutomationErrorCodes.NOT_IMPLEMENTED,
+                DebugProviderResponses.HTTP_NOT_IMPLEMENTED, AutomationErrorCodes.NOT_IMPLEMENTED,
                 "Unsupported automation call method: $method",
             )
         }
@@ -265,12 +268,13 @@ class DebugProviderDispatcher private constructor(
         }
 
         val extension = commandExtensions.firstOrNull { action in it.supportedActions }
-            ?: return DebugProviderResponses.error(
-                statusCode = DebugProviderResponses.HTTP_NOT_IMPLEMENTED,
-                errorCode = AutomationErrorCodes.NOT_IMPLEMENTED,
-                message = "No automation command extension handles action '$action'",
-                requestId = callerRequestId,
-            )
+        if (extension == null) {
+            return navigationRouteHandler?.handleAct(target, action, extras)
+                ?: DebugProviderResponses.error(
+                    DebugProviderResponses.HTTP_NOT_IMPLEMENTED, AutomationErrorCodes.NOT_IMPLEMENTED,
+                    "No automation command extension handles action '$action'", callerRequestId,
+                )
+        }
 
         val missingScopes = (extension.requiredScopes + AdbAutomationScope.UI_ACT) - session.grantedScopes
         if (missingScopes.isNotEmpty()) {
@@ -446,10 +450,15 @@ class DebugProviderDispatcher private constructor(
 
         val SUPPORTED_ENDPOINTS: List<String> = listOf(
             PATH_CAPABILITIES, PATH_STATE, PATH_REQUESTS, "/v1/result/<id>", PATH_DIAGNOSTICS_SOURCES,
+            DebugNavigationRouteHandler.PATH_TARGETS, "/v1/targets/<targetId>",
+            DebugNavigationRouteHandler.PATH_VISIBLE, "/v1/children/<parentId>",
+            DebugNavigationRouteHandler.PATH_ACTIONS, DebugNavigationRouteHandler.PATH_TOOLS,
         )
 
         val SUPPORTED_METHODS: List<String> = listOf(
             METHOD_ACT, METHOD_CANCEL,
+            DebugNavigationRouteHandler.METHOD_PLAN, DebugNavigationRouteHandler.METHOD_GOTO,
+            DebugNavigationRouteHandler.METHOD_WAIT, DebugNavigationRouteHandler.METHOD_ASSERT,
             METHOD_SESSION_STATUS, METHOD_START_SESSION, METHOD_RENEW_SESSION, METHOD_STOP_SESSION,
         )
 
@@ -470,9 +479,10 @@ class DebugProviderDispatcher private constructor(
             hostStateProvider: AutomationHostStateProvider = EmptyAutomationHostStateProvider,
             commandExtensions: Set<AutomationCommandExtension> = emptySet(),
             sessionCallHandler: DebugSessionCallHandler? = null,
+            navigationRouteHandler: DebugNavigationRouteHandler? = null,
         ): DebugProviderDispatcher = DebugProviderDispatcher(
             sessionManager, lifecycleGuard, requestRegistry, diagnosticsCatalog,
-            hostStateProvider, commandExtensions, sessionCallHandler,
+            hostStateProvider, commandExtensions, sessionCallHandler, navigationRouteHandler,
         )
     }
 }

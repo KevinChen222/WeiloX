@@ -29,12 +29,42 @@ class BrowseScrollAnchor {
     var pendingRestore: ScrollPositionSnapshot? = null
         private set
 
+    var isExplicitPositioningActive: Boolean = false
+        private set
+
+    // Must be paired with commitExplicitPositioning (typically in try/finally) so transient-reset
+    // restoration resumes once programmatic positioning settles.
+    fun beginExplicitPositioning(
+        targetIndex: Int,
+        targetOffsetPx: Int,
+    ) {
+        isExplicitPositioningActive = true
+        pendingRestore = null
+        savedPosition = ScrollPositionSnapshot(
+            firstVisibleItemIndex = targetIndex.coerceAtLeast(0),
+            firstVisibleItemScrollOffset = targetOffsetPx.coerceAtLeast(0),
+        )
+    }
+
+    fun commitExplicitPositioning(
+        actualIndex: Int,
+        actualOffsetPx: Int,
+    ) {
+        isExplicitPositioningActive = false
+        pendingRestore = null
+        savedPosition = ScrollPositionSnapshot(
+            firstVisibleItemIndex = actualIndex.coerceAtLeast(0),
+            firstVisibleItemScrollOffset = actualOffsetPx.coerceAtLeast(0),
+        )
+    }
+
     fun recordObservedPosition(
         firstVisibleItemIndex: Int,
         firstVisibleItemScrollOffset: Int,
         totalItemsCount: Int,
         isScrollInProgress: Boolean,
     ) {
+        if (isExplicitPositioningActive) return
         if (totalItemsCount <= 0) return
         val safeIndex = firstVisibleItemIndex.coerceAtLeast(0)
         val safeOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
@@ -64,6 +94,7 @@ class BrowseScrollAnchor {
         firstVisibleItemIndex: Int,
         firstVisibleItemScrollOffset: Int,
     ) {
+        isExplicitPositioningActive = false
         val snapshot = ScrollPositionSnapshot(
             firstVisibleItemIndex = firstVisibleItemIndex.coerceAtLeast(0),
             firstVisibleItemScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0),
@@ -73,6 +104,7 @@ class BrowseScrollAnchor {
     }
 
     fun clear() {
+        isExplicitPositioningActive = false
         savedPosition = null
         pendingRestore = null
     }
@@ -83,6 +115,7 @@ class BrowseScrollAnchor {
         totalItemsCount: Int,
         isScrollInProgress: Boolean,
     ): ScrollPositionSnapshot? {
+        if (isExplicitPositioningActive) return null
         if (isScrollInProgress) {
             pendingRestore = null
             return null
@@ -124,6 +157,7 @@ internal fun BindBrowseScrollAnchor(
                 scrolling = listState.isScrollInProgress,
             )
         }.distinctUntilChanged().collect { obs ->
+            if (anchor.isExplicitPositioningActive) return@collect
             anchor.recordObservedPosition(
                 firstVisibleItemIndex = obs.index,
                 firstVisibleItemScrollOffset = obs.offset,
@@ -146,6 +180,7 @@ internal fun BindBrowseScrollAnchor(
         }
     }
     LaunchedEffect(listState, anchor, itemCountHint) {
+        if (anchor.isExplicitPositioningActive) return@LaunchedEffect
         val total = maxOf(listState.layoutInfo.totalItemsCount, itemCountHint)
         val restoreTarget = anchor.resolvePendingRestore(
             currentIndex = listState.firstVisibleItemIndex,
@@ -178,6 +213,7 @@ internal fun BindBrowseScrollAnchor(
                 scrolling = gridState.isScrollInProgress,
             )
         }.distinctUntilChanged().collect { obs ->
+            if (anchor.isExplicitPositioningActive) return@collect
             anchor.recordObservedPosition(
                 firstVisibleItemIndex = obs.index,
                 firstVisibleItemScrollOffset = obs.offset,
@@ -200,6 +236,7 @@ internal fun BindBrowseScrollAnchor(
         }
     }
     LaunchedEffect(gridState, anchor, itemCountHint) {
+        if (anchor.isExplicitPositioningActive) return@LaunchedEffect
         val total = maxOf(gridState.layoutInfo.totalItemsCount, itemCountHint)
         val restoreTarget = anchor.resolvePendingRestore(
             currentIndex = gridState.firstVisibleItemIndex,

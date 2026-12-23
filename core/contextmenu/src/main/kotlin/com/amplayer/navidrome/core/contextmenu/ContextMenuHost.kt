@@ -486,13 +486,12 @@ fun AmContextMenuHost(
         } else {
             dragSession.updateOverlayVisibility(visible = false)
             dragSession.updateMenuReadyForScrub(false)
+            state.updateSettledMenuState(settledOpen = false, request = null)
         }
     }
 
-    // Mirror Mochi's source-trigger handoff (including smooth floating-preview close reveal) and
-    // scrub-readiness back into LiquidMenuDragSession with distinctUntilChanged so steady states
-    // emit zero updates while close landing crossfades seamlessly.
-    LaunchedEffect(mochiController, dragSession) {
+    // Mirror Mochi's source-trigger handoff and scrub-readiness via distinctUntilChanged for zero idle work.
+    LaunchedEffect(mochiController, dragSession, state) {
         snapshotFlow {
             MochiTriggerHandoffSnapshot(
                 triggerHidden = mochiController.isTriggerHidden,
@@ -504,8 +503,7 @@ fun AmContextMenuHost(
             val req = currentActive
             val hideSource = resolveShouldHideContextMenuSource(
                 isOverlayMounted = snap.isOverlayMounted,
-                shouldHideTriggerSource = currentPlacementSpec.shouldHideTriggerSource,
-                triggerHidden = snap.triggerHidden,
+                shouldHideTriggerSource = currentPlacementSpec.shouldHideTriggerSource, triggerHidden = snap.triggerHidden,
             )
             dragSession.updateMountedAnchor(
                 anchorId = req?.anchorId,
@@ -513,7 +511,9 @@ fun AmContextMenuHost(
                 hidden = hideSource,
                 sourceAlpha = if (hideSource) snap.sourceVisibilityAlpha else 1f,
             )
-            dragSession.updateMenuReadyForScrub(currentVisible && snap.isScrubReady)
+            val settledOpen = currentVisible && snap.isScrubReady
+            dragSession.updateMenuReadyForScrub(settledOpen)
+            state.updateSettledMenuState(settledOpen = settledOpen, request = req)
         }
     }
 

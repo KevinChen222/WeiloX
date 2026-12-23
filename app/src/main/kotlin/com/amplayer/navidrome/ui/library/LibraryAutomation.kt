@@ -1,0 +1,84 @@
+package com.amplayer.navidrome.ui.library
+
+import com.amplayer.navidrome.core.automation.navigation.UiNavActions
+import com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner
+import com.amplayer.navidrome.core.automation.navigation.UiTargetDescriptor
+import com.amplayer.navidrome.core.automation.navigation.UiTargetParamSpec
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
+import com.amplayer.navidrome.core.automation.registry.NavigationNodeContributor
+import com.amplayer.navidrome.core.automation.registry.NavigationNodeEdge
+import com.amplayer.navidrome.core.automation.registry.TargetCatalogContributor
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Domain automation contributor for Library root, sticky header, playlists, and track context menus.
+ */
+@Singleton
+class LibraryAutomationContributor @Inject constructor() :
+    TargetCatalogContributor,
+    NavigationNodeContributor {
+
+    override val contributorId: String = "library"
+
+    override fun targets(): List<UiTargetDescriptor> = listOf(
+        UiTargetDescriptor(
+            id = "library",
+            category = "tab",
+            description = "Library root tab",
+            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            type = AutomationTargetType.PAGE.wireName,
+        ),
+        UiTargetDescriptor(
+            id = "library.header.title",
+            category = "library",
+            description = "Library collapsing large title and sticky header",
+            params = listOf(
+                UiTargetParamSpec(
+                    name = "stickyState",
+                    type = "enum",
+                    description = "Sticky header threshold state",
+                    allowedValues = listOf("before", "after"),
+                ),
+            ),
+            supportedActions = listOf(UiNavActions.SCROLL),
+            type = AutomationTargetType.SECTION.wireName,
+        ),
+        UiTargetDescriptor(
+            id = "library.playlists",
+            category = "library",
+            description = "Library playlists list",
+            supportedActions = AutomationTargetType.LIST.defaultActions + listOf(UiNavActions.CLICK),
+            type = AutomationTargetType.LIST.wireName,
+        ),
+        UiTargetDescriptor(
+            id = "library.playlist.track.more.cache",
+            category = "library",
+            description = "Cache or download menu item inside a playlist track more menu",
+            supportedActions = listOf(UiNavActions.CLICK),
+            supportedVia = listOf("library.playlists", "search"),
+            type = AutomationTargetType.MENU_ITEM.wireName,
+        ),
+    )
+
+    override fun edges(): List<NavigationNodeEdge> = listOf(
+        NavigationNodeEdge(
+            nodeId = "library.playlists",
+            parentId = "library",
+            entryAction = UiNavigationPlanner.STEP_OPEN_SUBPAGE,
+            entryParams = mapOf("subPage" to "library.playlists"),
+        ),
+        NavigationNodeEdge(
+            nodeId = "library.albums",
+            parentId = "library",
+            entryAction = UiNavigationPlanner.STEP_OPEN_SUBPAGE,
+            entryParams = mapOf("subPage" to "library.albums"),
+        ),
+        NavigationNodeEdge(
+            nodeId = "library.artists",
+            parentId = "library",
+            entryAction = UiNavigationPlanner.STEP_OPEN_SUBPAGE,
+            entryParams = mapOf("subPage" to "library.artists"),
+        ),
+    )
+}

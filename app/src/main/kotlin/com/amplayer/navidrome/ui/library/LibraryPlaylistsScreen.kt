@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.database.isDevicePlaylist
@@ -148,16 +149,9 @@ internal fun LibraryPlaylistsScreen(
         allowUpwardExpand = true,
     )
     val collapseState = rememberLargeTitleCollapseState(listState)
+    RegisterAutomationScrollContainer("library.playlists", listState = listState, collapseState = collapseState)
 
-    LaunchedEffect(
-        listState,
-        isPluginSource,
-        scopedPluginLibrary?.isLoggedIn,
-        scopedPluginLibrary?.createdPlaylists?.size,
-        scopedPluginLibrary?.subscribedPlaylists?.size,
-        scopedPluginLibrary?.playlistsEnd,
-        scopedPluginLibrary?.isLoadingPlaylists,
-    ) {
+    LaunchedEffect(listState, isPluginSource, scopedPluginLibrary?.isLoggedIn, scopedPluginLibrary?.createdPlaylists?.size, scopedPluginLibrary?.subscribedPlaylists?.size, scopedPluginLibrary?.playlistsEnd, scopedPluginLibrary?.isLoadingPlaylists) {
         if (!isPluginSource || scopedPluginLibrary == null) return@LaunchedEffect
         if (!scopedPluginLibrary.isLoggedIn || scopedPluginLibrary.playlistsEnd || scopedPluginLibrary.isLoadingPlaylists) {
             return@LaunchedEffect

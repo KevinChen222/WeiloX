@@ -43,6 +43,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.AppShellAutomationHost
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
 import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmDockBackdropScrollSignal
@@ -347,13 +348,7 @@ fun AppleMusicAppShell(
             navState = navState,
             albumZoomController = albumZoomController,
         )
-        val songActions = remember(
-            libraryBrowseViewModel,
-            downloadsViewModel,
-            shellNavigator,
-            shellContext,
-            toastController,
-        ) {
+        val songActions = remember(libraryBrowseViewModel, downloadsViewModel, shellNavigator, shellContext, toastController) {
             object : SongActions {
                 override fun playNext(song: Song) = libraryBrowseViewModel.playNext(song)
                 override fun playLater(song: Song) = libraryBrowseViewModel.playLater(song)
@@ -388,10 +383,7 @@ fun AppleMusicAppShell(
         val swipeLeftAction by uiSettingsViewModel.swipeLeftAction.collectAsStateWithLifecycle()
         val predictiveBackEnabled by uiSettingsViewModel.predictiveBackEnabled.collectAsStateWithLifecycle()
         val trackSwipeConfig = remember(swipeRightAction, swipeLeftAction) {
-            TrackSwipeConfig(
-                rightAction = swipeRightAction,
-                leftAction = swipeLeftAction,
-            )
+            TrackSwipeConfig(rightAction = swipeRightAction, leftAction = swipeLeftAction)
         }
 
         CompositionLocalProvider(
@@ -414,6 +406,10 @@ fun AppleMusicAppShell(
             LocalAlbumBackdropPolarityRegistry provides albumBackdropPolarityRegistry,
             LocalPreviewChromeOccluders provides previewChromeOccluders,
         ) {
+            AppShellAutomationHost(
+                navState, playerSheetState, contextMenuState, shellNavigator, libraryBrowseViewModel, serverSessionViewModel,
+                uiSettingsViewModel, downloadsViewModel, isWideLayout, { !navState.isModalOpen || isSettledModalOccludingBrowse },
+            ) {
             ProvideWeiloMochiBackdrop(liquidBackdrop) {
             AmContextMenuHost(state = contextMenuState) {
                 Box(
@@ -582,6 +578,7 @@ fun AppleMusicAppShell(
                     // modals, player sheet, and global dialogs).
                     WeiloMochiToastHost(controller = toastController)
                 }
+            }
             }
             }
         }

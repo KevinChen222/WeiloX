@@ -86,6 +86,7 @@
 - **Room 数据库升级**：Entity/DAO 按 `serverId` 隔离 → 升版本 → `core/database/src/main/kotlin/com/amplayer/navidrome/core/database/migration/DatabaseMigrations.kt` 写显式 SQL → 同步 `clearServerData()` → 校验 `core/database/schemas` 导出与迁移单测。
 - **新增 OpenSubsonic 接口**：`SubsonicDtos`（全字段默认值）→ `SubsonicMappers` → `SubsonicApiClient` → `DefaultSubsonicApiClient`（经 `httpExecutor.execute` 走 4 并发预算）→ `MockWebServer` 单测。
 - **新增 `@IntoSet` 歌词源或状态栏歌词 Sink**：歌词源注册于 `core/lyrics/src/main/kotlin/com/amplayer/navidrome/core/lyrics/provider`（外部源加开关门控）；状态栏 Sink 注册于 `core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/lyrics/StatusBarLyricsSinks.kt`，IPC 必容错包裹且默认关闭。
+- **新增自动化页面/控件**：在所属域 `*Automation.kt` 实现 `@IntoSet` 贡献器并按 [ADB_AUTOMATION_GUIDE.md](docs/ADB_AUTOMATION_GUIDE.md) 6 项清单接入。
 
 ### 3.3 高风险改动与实机验收规范
 高风险范围：**插件认证/会话隔离/并发分页、跨音源与播客断点隔离、播放队列/Media3/DSP/Direct Bypass、歌词时钟与 NowPlaying/分享弹层手势、AlbumZoom/AnchorCard/IosParallaxNavTransition/预测性返回、液态玻璃与 120Hz 渲染、缓存清理与永久下载保护、Room 迁移与 Backup v5、跨模块公开 API 与 Gradle 依赖**（`:core:playback`/`:core:database` 下载模型与 `:core:designsystem-am`/`:core:subsonic` 封面契约保持共享边界，改动跨模块公开 API 须先评估全部调用方与 ABI）。

@@ -200,4 +200,37 @@ class ContextMenuActionDispatchTest {
         assertEquals(0, firedB)
         assertSame(requestB, state.currentRequest)
     }
+
+    @Test
+    fun observableSettledMenuStatePopulatesOnlyWhileSettledOpenAndClearsOnDismiss() {
+        val state = AmContextMenuState()
+        assertFalse(state.isSettledOpen)
+        assertNull(state.activeAnchorId)
+        assertTrue(state.visibleMenuItems.isEmpty())
+
+        val quick = AmContextMenuAction(id = "fav", label = "Favorite")
+        val row = AmContextMenuAction(id = "cache", label = "Cache")
+        var invokedId: String? = null
+        state.show(
+            actions = persistentListOf(row),
+            quickActions = persistentListOf(quick),
+            anchorId = "track_more_42",
+            onAction = { invokedId = it.id },
+        )
+        assertEquals("track_more_42", state.activeAnchorId)
+        assertFalse(state.isSettledOpen)
+        assertTrue(state.visibleMenuItems.isEmpty())
+
+        state.updateSettledMenuState(settledOpen = true, request = state.currentRequest)
+        assertTrue(state.isSettledOpen)
+        assertEquals("track_more_42", state.activeAnchorId)
+        assertEquals(listOf("fav", "cache"), state.visibleMenuItems.map { it.id })
+        assertTrue(state.visibleMenuItems.all { it.enabled })
+
+        assertTrue(state.invokeActionById("cache"))
+        assertEquals("cache", invokedId)
+        assertFalse(state.isSettledOpen)
+        assertNull(state.activeAnchorId)
+        assertTrue(state.visibleMenuItems.isEmpty())
+    }
 }

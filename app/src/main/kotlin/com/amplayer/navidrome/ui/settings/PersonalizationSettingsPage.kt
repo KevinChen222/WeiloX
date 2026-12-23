@@ -39,6 +39,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
@@ -129,6 +130,7 @@ internal fun PersonalizationSettingsPage(
     }
 
     val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
+    RegisterAutomationScrollContainer(containerId = "settings.personalization", listState = listState)
 
     Box(
         modifier = modifier
@@ -468,6 +470,7 @@ internal fun PredictiveBackSettingsSection(
             subtitle = stringResource(R.string.settings_predictive_back_subtitle),
             checked = predictiveBackEnabled,
             testTag = "settings_predictive_back_switch",
+            automationTargetId = "settings.gestures.predictive_back",
             onCheckedChange = { enabled ->
                 DebugEventRecorder.log("SETTINGS", "PredictiveBackEnabled -> $enabled")
                 onSetPredictiveBackEnabled(enabled)

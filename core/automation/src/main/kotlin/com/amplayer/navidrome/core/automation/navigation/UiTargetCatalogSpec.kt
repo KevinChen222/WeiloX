@@ -1,0 +1,360 @@
+package com.amplayer.navidrome.core.automation.navigation
+
+import com.amplayer.navidrome.core.automation.spi.UiHostSnapshot
+import com.amplayer.navidrome.core.automation.spi.UiSourceKind
+import java.util.Locale
+
+/**
+ * Paginated slice of UI target descriptors returned by [UiTargetCatalogSpec.queryTargets].
+ */
+data class UiTargetPage(
+    val totalCount: Int,
+    val nextCursor: String?,
+    val targets: List<UiTargetDescriptor>,
+)
+
+/**
+ * Static canonical target catalog covering all language-, theme-, and tab-order-independent
+ * UI navigation and interaction targets.
+ */
+object UiTargetCatalogSpec {
+
+    const val DEFAULT_PAGE_SIZE: Int = 50
+    const val MAX_PAGE_SIZE: Int = 100
+
+    private val ACT_CLICK: List<String> = listOf(UiNavActions.CLICK)
+    private val ACT_CLICK_SCROLL: List<String> = listOf(UiNavActions.CLICK, UiNavActions.SCROLL)
+    private val ACT_ITEM: List<String> = listOf(UiNavActions.CLICK, UiNavActions.LONG_CLICK, UiNavActions.SCROLL)
+    private val ACT_SCROLL: List<String> = listOf(UiNavActions.SCROLL)
+    private val ALIGN_VALUES: List<String> = UiAlignMode.entries.map { it.wireName }
+    private val STICKY_VALUES: List<String> = listOf("before", "after")
+
+    private fun p(
+        name: String,
+        type: String = "string",
+        required: Boolean = false,
+        desc: String = "",
+        allowed: List<String> = emptyList(),
+    ): UiTargetParamSpec = UiTargetParamSpec(name, type, required, desc, allowed)
+
+    private fun t(
+        id: String,
+        category: String,
+        desc: String,
+        params: List<UiTargetParamSpec> = emptyList(),
+        actions: List<String> = ACT_CLICK,
+        via: List<String> = emptyList(),
+        requiresLogin: Boolean = false,
+        protectedFromMutation: Boolean = false,
+    ): UiTargetDescriptor = UiTargetDescriptor(
+        id = id,
+        category = category,
+        description = desc,
+        params = params,
+        supportedActions = actions,
+        supportedVia = via,
+        requiresLogin = requiresLogin,
+        protectedFromMutation = protectedFromMutation,
+    )
+
+    private val alignParams: List<UiTargetParamSpec> = listOf(
+        p("align", "enum", false, "Viewport alignment mode", ALIGN_VALUES),
+        p("offsetDp", "float", false, "Additional vertical offset in dp"),
+    )
+
+    private val disambigParams: List<UiTargetParamSpec> = listOf(
+        p("entryId", "string", false, "Unique item entry identifier"),
+        p("occurrence", "int", false, "1-based occurrence among duplicate items"),
+        p("index", "int", false, "0-based fallback list index"),
+    )
+
+    val ALL_TARGETS: List<UiTargetDescriptor> = listOf(
+        // Top-level tabs and shell navigation
+        t("home", "tab", "Home root tab", actions = ACT_CLICK_SCROLL),
+        t("home.section", "home", "Named or indexed section on Home",
+            params = listOf(p("sectionId", desc = "Section ID or key"), p("title", desc = "Section title"), p("index", "int")) + alignParams,
+            actions = ACT_SCROLL),
+        t("home.section.item", "home", "Item inside a Home section",
+            params = listOf(p("sectionId", desc = "Parent section ID"), p("itemId", desc = "Item ID"), p("title", desc = "Item title")) + disambigParams + alignParams,
+            actions = ACT_ITEM),
+        t("library", "tab", "Library root tab", actions = ACT_CLICK_SCROLL),
+        t("search", "tab", "Search root tab", actions = ACT_CLICK_SCROLL),
+        t("search.input", "search", "Search query input field",
+            params = listOf(p("query", desc = "Search text to enter")),
+            actions = listOf(UiNavActions.CLICK, UiNavActions.INPUT_TEXT)),
+        t("search.tab", "search", "Search result category tab",
+            params = listOf(p("tabId", required = true, desc = "Search category tab key")),
+            actions = ACT_CLICK),
+        t("search.result.item", "search", "Single search result row or card",
+            params = listOf(p("query", desc = "Search query"), p("tabId", desc = "Category tab"), p("itemId", desc = "Result ID"), p("title", desc = "Result title")) + disambigParams + alignParams,
+            actions = ACT_ITEM),
+        t("navigation.back", "navigation", "Navigate back one level or close topmost overlay",
+            actions = listOf(UiNavActions.BACK, UiNavActions.CLICK)),
+
+        // Library subpages and detail views
+        t("library.playlists", "library", "Library playlists list", actions = ACT_CLICK_SCROLL),
+        t("library.playlist.detail", "library", "Playlist detail page",
+            params = listOf(p("playlistId", desc = "Playlist ID"), p("title", desc = "Playlist title"), p("index", "int")),
+            actions = ACT_CLICK_SCROLL,
+            via = listOf("library.playlists", "search", "home")),
+        t("library.playlist.track", "library", "Track row inside a playlist detail page",
+            params = listOf(p("playlistId", desc = "Playlist ID"), p("trackId", desc = "Track ID"), p("title", desc = "Track title")) + disambigParams + alignParams,
+            actions = ACT_ITEM,
+            via = listOf("library.playlists", "search")),
+        t("library.playlist.track.more", "library", "More context menu trigger for a playlist track",
+            params = listOf(p("playlistId", desc = "Playlist ID"), p("trackId", desc = "Track ID"), p("title", desc = "Track title")) + disambigParams + alignParams,
+            actions = ACT_CLICK,
+            via = listOf("library.playlists", "search")),
+        t("library.playlist.track.more.cache", "library", "Cache or download menu item inside a playlist track more menu",
+            params = listOf(p("playlistId", desc = "Playlist ID"), p("trackId", desc = "Track ID"), p("title", desc = "Track title")) + disambigParams,
+            actions = ACT_CLICK,
+            via = listOf("library.playlists", "search")),
+        t("library.albums", "library", "Library albums grid", actions = ACT_CLICK_SCROLL),
+        t("library.album.detail", "library", "Album detail page",
+            params = listOf(p("albumId", desc = "Album ID"), p("title", desc = "Album title"), p("index", "int")),
+            actions = ACT_CLICK_SCROLL,
+            via = listOf("library.albums", "search", "home", "library.artist.detail")),
+        t("library.artists", "library", "Library artists list", actions = ACT_CLICK_SCROLL),
+        t("library.artist.detail", "library", "Artist detail page",
+            params = listOf(p("artistId", desc = "Artist ID"), p("name", desc = "Artist name"), p("index", "int")),
+            actions = ACT_CLICK_SCROLL,
+            via = listOf("library.artists", "search")),
+        t("library.songs", "library", "Library all songs list", actions = ACT_CLICK_SCROLL),
+        t("library.genres", "library", "Library genres directory", actions = ACT_CLICK_SCROLL),
+        t("library.genre.detail", "library", "Genre detail page",
+            params = listOf(p("genreId", desc = "Genre key or name"), p("title", desc = "Genre title")),
+            actions = ACT_CLICK_SCROLL,
+            via = listOf("library.genres")),
+        t("library.starred", "library", "Starred favorites page", actions = ACT_CLICK_SCROLL),
+        t("library.folders", "library", "Remote music folders browser", actions = ACT_CLICK_SCROLL),
+        t("library.local_folder", "library", "Local device folders browser", actions = ACT_CLICK_SCROLL),
+        t("library.podcasts", "library", "Podcasts channels list", actions = ACT_CLICK_SCROLL),
+        t("library.podcast.detail", "library", "Podcast channel detail page",
+            params = listOf(p("podcastId", desc = "Podcast channel ID"), p("title", desc = "Channel title"), p("index", "int")),
+            actions = ACT_CLICK_SCROLL,
+            via = listOf("library.podcasts")),
+        t("library.downloads", "library", "Offline downloads and cache manager", actions = ACT_CLICK_SCROLL),
+        t("library.daily_recommendations", "library", "Daily recommendations page", actions = ACT_CLICK_SCROLL),
+        t("library.header.title", "library", "Library collapsing large title and sticky header",
+            params = listOf(p("stickyState", "enum", false, "Sticky header threshold state", STICKY_VALUES)),
+            actions = ACT_SCROLL),
+
+        // Plugin source sections and tabs
+        t("plugin.library.section", "plugin", "Plugin-provided library section",
+            params = listOf(p("sectionId", desc = "Plugin section ID"), p("title", desc = "Section title"), p("index", "int")) + alignParams,
+            actions = ACT_SCROLL, requiresLogin = true),
+        t("plugin.library.section.item", "plugin", "Item inside a plugin library section",
+            params = listOf(p("sectionId", desc = "Plugin section ID"), p("itemId", desc = "Item ID"), p("title", desc = "Item title")) + disambigParams + alignParams,
+            actions = ACT_ITEM, requiresLogin = true),
+        t("plugin.library.section.item.more", "plugin", "More context menu trigger for a plugin library section item",
+            params = listOf(p("sectionId", desc = "Plugin section ID"), p("itemId", desc = "Item ID"), p("title", desc = "Item title")) + disambigParams + alignParams,
+            actions = ACT_CLICK, requiresLogin = true),
+        t("plugin.home.section", "plugin", "Plugin-provided Home section",
+            params = listOf(p("sectionId", desc = "Plugin section ID"), p("title", desc = "Section title"), p("index", "int")) + alignParams,
+            actions = ACT_SCROLL, requiresLogin = true),
+        t("plugin.search.tab", "plugin", "Plugin-provided search result tab",
+            params = listOf(p("tabId", required = true, desc = "Plugin search tab ID")),
+            actions = ACT_CLICK, requiresLogin = true),
+
+        // Now Playing sheet, queue, and lyrics
+        t("player", "player", "Now Playing full-screen sheet", actions = ACT_CLICK_SCROLL),
+        t("player.controls", "player", "Now Playing transport and seek controls",
+            params = listOf(p("control", desc = "Control identifier such as play_pause, next, previous, seek")),
+            actions = listOf(UiNavActions.CLICK, UiNavActions.SET_SLIDER),
+            via = listOf("player")),
+        t("player.queue", "player", "Now Playing Up Next queue panel",
+            actions = ACT_CLICK_SCROLL, via = listOf("player")),
+        t("player.queue.current", "player", "Currently playing item inside the Up Next queue",
+            params = alignParams, actions = ACT_CLICK_SCROLL, via = listOf("player", "player.queue")),
+        t("player.queue.item", "player", "Track row inside the Up Next queue",
+            params = listOf(p("trackId", desc = "Track ID"), p("title", desc = "Track title")) + disambigParams + alignParams,
+            actions = ACT_ITEM, via = listOf("player", "player.queue")),
+        t("player.lyrics", "player", "Now Playing synchronized lyrics panel",
+            actions = ACT_CLICK_SCROLL, via = listOf("player")),
+        t("player.lyrics.share", "player", "Lyrics share card sheet",
+            actions = ACT_CLICK_SCROLL, via = listOf("player", "player.lyrics")),
+
+        // Settings and servers
+        t("settings", "settings", "Settings root screen", actions = ACT_CLICK_SCROLL),
+        t("settings.personalization", "settings", "Settings personalization subpage",
+            actions = ACT_CLICK_SCROLL, via = listOf("settings")),
+        t("settings.gestures.predictive_back", "settings", "Predictive back gesture toggle inside personalization settings",
+            params = alignParams, actions = ACT_CLICK_SCROLL, via = listOf("settings", "settings.personalization")),
+        t("settings.hifi_dsp", "settings", "Hi-Fi audio and DSP settings subpage",
+            actions = ACT_CLICK_SCROLL, via = listOf("settings")),
+        t("settings.adb_test_session", "settings", "ADB Test Session read-only status screen",
+            actions = emptyList(), via = listOf("settings"), protectedFromMutation = true),
+        t("servers", "servers", "Servers and audio sources management screen", actions = ACT_CLICK_SCROLL),
+        t("servers.plugin.detail", "servers", "Installed plugin detail screen inside Servers",
+            params = listOf(p("pluginId", required = true, desc = "Installed plugin identifier")),
+            actions = ACT_CLICK_SCROLL, via = listOf("servers")),
+    )
+
+    private val targetsById: Map<String, UiTargetDescriptor> = ALL_TARGETS.associateBy { it.id }
+
+    private val PLUGIN_ONLY_TARGETS: Set<String> = setOf(
+        "plugin.library.section",
+        "plugin.library.section.item",
+        "plugin.library.section.item.more",
+        "plugin.home.section",
+        "plugin.search.tab",
+    )
+
+    private val REMOTE_SUBSONIC_TARGETS: Set<String> = setOf(
+        "library.folders",
+        "library.podcasts",
+        "library.podcast.detail",
+        "library.daily_recommendations",
+    )
+
+    fun isKnownTarget(targetId: String): Boolean = targetId in targetsById
+
+    fun findTarget(
+        targetId: String,
+        snapshot: UiHostSnapshot? = null,
+    ): UiTargetDescriptor? {
+        val base = targetsById[targetId.trim()] ?: return null
+        return if (snapshot == null) base else enrichWithSnapshot(base, snapshot)
+    }
+
+    fun queryTargets(
+        query: String? = null,
+        cursor: String? = null,
+        pageSize: Int = DEFAULT_PAGE_SIZE,
+        snapshot: UiHostSnapshot? = null,
+    ): UiTargetPage {
+        val normalizedQuery = query?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val filtered = if (normalizedQuery.isEmpty()) {
+            ALL_TARGETS
+        } else {
+            ALL_TARGETS.filter { descriptor ->
+                descriptor.id.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                    descriptor.category.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                    descriptor.description.lowercase(Locale.ROOT).contains(normalizedQuery)
+            }
+        }
+        val offset = cursor?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val limit = pageSize.coerceIn(1, MAX_PAGE_SIZE)
+        val slice = if (offset >= filtered.size) {
+            emptyList()
+        } else {
+            filtered.subList(offset, minOf(offset + limit, filtered.size))
+        }
+        val nextOffset = offset + slice.size
+        val nextCursor = if (nextOffset < filtered.size) nextOffset.toString() else null
+        val enriched = if (snapshot == null) slice else slice.map { enrichWithSnapshot(it, snapshot) }
+        return UiTargetPage(
+            totalCount = filtered.size,
+            nextCursor = nextCursor,
+            targets = enriched,
+        )
+    }
+
+    internal fun evaluateAvailability(
+        descriptor: UiTargetDescriptor,
+        snapshot: UiHostSnapshot,
+    ): Pair<String, String>? {
+        val id = descriptor.id
+        if (id in snapshot.unavailableTargets) {
+            return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Target '$id' is unavailable for the active source"
+        }
+        if (id in PLUGIN_ONLY_TARGETS && snapshot.activeSourceKind != UiSourceKind.PLUGIN) {
+            return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Target '$id' requires an active plugin source"
+        }
+        if (id == "library.local_folder" && snapshot.activeSourceKind != UiSourceKind.LOCAL && !snapshot.hasLocalSource) {
+            return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Local folder view requires an active local source"
+        }
+        if (id in REMOTE_SUBSONIC_TARGETS && snapshot.activeSourceKind == UiSourceKind.LOCAL) {
+            return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Target '$id' is unavailable for local-only sources"
+        }
+        val needsLogin = id in snapshot.loginRequiredTargets ||
+            (descriptor.requiresLogin && snapshot.activeSourceKind == UiSourceKind.PLUGIN && !snapshot.isLoggedIn)
+        if (needsLogin) {
+            return UiNavErrorCodes.REQUIRES_LOGIN to "Target '$id' requires an authenticated source session"
+        }
+        return null
+    }
+
+    private fun enrichWithSnapshot(
+        descriptor: UiTargetDescriptor,
+        snapshot: UiHostSnapshot,
+    ): UiTargetDescriptor {
+        val blocker = evaluateAvailability(descriptor, snapshot)
+        return if (blocker == null) {
+            descriptor.copy(reachable = true, unavailableReason = null)
+        } else {
+            descriptor.copy(
+                reachable = false,
+                unavailableReason = blocker.first,
+                requiresLogin = descriptor.requiresLogin || blocker.first == UiNavErrorCodes.REQUIRES_LOGIN,
+            )
+        }
+    }
+}
+
+/**
+ * Static feature coverage manifest enumerating automation reachability and actionability
+ * across all routes, subpages, modals, settings, and Now Playing surfaces.
+ */
+object UiFeatureCoverageManifest {
+
+    private fun cov(
+        route: String,
+        targetId: String,
+        discoverable: Boolean = true,
+        reachable: Boolean = true,
+        actionable: Boolean = true,
+        notes: String = "",
+    ): UiFeatureCoverageEntry = UiFeatureCoverageEntry(route, targetId, discoverable, reachable, actionable, notes)
+
+    val entries: List<UiFeatureCoverageEntry> = listOf(
+        cov("shell.tab.home", "home", notes = "Root Home tab"),
+        cov("shell.home.section", "home.section", notes = "Home feed sections with viewport alignment"),
+        cov("shell.home.section.item", "home.section.item", notes = "Home section cards and rows"),
+        cov("shell.tab.library", "library", notes = "Root Library tab"),
+        cov("shell.library.header", "library.header.title", notes = "Sticky large title before/after collapse verification"),
+        cov("shell.tab.search", "search", notes = "Root Search tab"),
+        cov("shell.search.input", "search.input", notes = "Search query entry"),
+        cov("shell.search.tab", "search.tab", notes = "Search category tabs"),
+        cov("shell.search.result", "search.result.item", notes = "Search result rows with disambiguation"),
+        cov("shell.navigation.back", "navigation.back", notes = "Back stack and overlay dismissal"),
+        cov("library.subpage.playlists", "library.playlists", notes = "Playlists directory"),
+        cov("library.detail.playlist", "library.playlist.detail", notes = "Playlist track listing"),
+        cov("library.detail.playlist.track", "library.playlist.track", notes = "Playlist track row with duplicate disambiguation"),
+        cov("modal.context_menu.track", "library.playlist.track.more", notes = "Track Liquid Glass context menu"),
+        cov("modal.context_menu.track.cache", "library.playlist.track.more.cache", notes = "Track menu cache/download item"),
+        cov("library.subpage.albums", "library.albums", notes = "Albums grid"),
+        cov("library.detail.album", "library.album.detail", notes = "Album detail view"),
+        cov("library.subpage.artists", "library.artists", notes = "Artists list"),
+        cov("library.detail.artist", "library.artist.detail", notes = "Artist detail view"),
+        cov("library.subpage.songs", "library.songs", notes = "All songs list"),
+        cov("library.subpage.genres", "library.genres", notes = "Genres list"),
+        cov("library.detail.genre", "library.genre.detail", notes = "Genre detail view"),
+        cov("library.subpage.starred", "library.starred", notes = "Starred favorites"),
+        cov("library.subpage.folders", "library.folders", notes = "Remote folders browser"),
+        cov("library.subpage.local_folder", "library.local_folder", notes = "Local device folders"),
+        cov("library.subpage.podcasts", "library.podcasts", notes = "Podcasts directory"),
+        cov("library.detail.podcast", "library.podcast.detail", notes = "Podcast episodes view"),
+        cov("library.subpage.downloads", "library.downloads", notes = "Offline downloads manager"),
+        cov("library.subpage.daily_recommendations", "library.daily_recommendations", notes = "Daily recommendations"),
+        cov("plugin.library.section", "plugin.library.section", notes = "Plugin library section"),
+        cov("plugin.library.section.item", "plugin.library.section.item", notes = "Plugin library section item"),
+        cov("plugin.library.section.item.more", "plugin.library.section.item.more", notes = "Plugin item context menu"),
+        cov("plugin.home.section", "plugin.home.section", notes = "Plugin Home section"),
+        cov("plugin.search.tab", "plugin.search.tab", notes = "Plugin search result tab"),
+        cov("nowplaying.sheet", "player", notes = "Now Playing expanded sheet"),
+        cov("nowplaying.controls", "player.controls", notes = "Transport buttons and seek slider"),
+        cov("nowplaying.queue", "player.queue", notes = "Up Next queue panel"),
+        cov("nowplaying.queue.current", "player.queue.current", notes = "Active queue track"),
+        cov("nowplaying.queue.item", "player.queue.item", notes = "Queue item with disambiguation"),
+        cov("nowplaying.lyrics", "player.lyrics", notes = "Synchronized lyrics view"),
+        cov("nowplaying.lyrics.share", "player.lyrics.share", notes = "Lyrics share card modal"),
+        cov("settings.root", "settings", notes = "Settings root page"),
+        cov("settings.personalization", "settings.personalization", notes = "Personalization subpage"),
+        cov("settings.gestures.predictive_back", "settings.gestures.predictive_back", notes = "Predictive back gesture toggle"),
+        cov("settings.hifi_dsp", "settings.hifi_dsp", notes = "Hi-Fi audio and DSP subpage"),
+        cov("settings.adb_test_session", "settings.adb_test_session", actionable = false, notes = "Read-only inspection; mutations blocked by SelfElevationGuard"),
+        cov("servers.root", "servers", notes = "Servers and source manager"),
+        cov("servers.plugin.detail", "servers.plugin.detail", notes = "Installed plugin detail view"),
+    )
+}

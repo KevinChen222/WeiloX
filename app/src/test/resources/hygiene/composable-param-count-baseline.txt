@@ -9,7 +9,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/LibraryScreen.kt::LibraryRootScree
 app/src/main/kotlin/com/amplayer/navidrome/ui/LibrarySongsScreen.kt::LibrarySongsScreen=25
 app/src/main/kotlin/com/amplayer/navidrome/ui/OnboardingServerScreen.kt::OnboardingSubsonicServerPage=33
 app/src/main/kotlin/com/amplayer/navidrome/ui/PlayerSheetScaffold.kt::PlayerSheetOverlay=21
-app/src/main/kotlin/com/amplayer/navidrome/ui/PlaylistDetailScreen.kt::PlaylistDetailScreen=36
+app/src/main/kotlin/com/amplayer/navidrome/ui/PlaylistDetailScreen.kt::PlaylistDetailScreen=28
 app/src/main/kotlin/com/amplayer/navidrome/ui/PodcastDetailScreen.kt::PodcastDetailScreen=36
 app/src/main/kotlin/com/amplayer/navidrome/ui/SearchScreen.kt::SearchScreen=36
 app/src/main/kotlin/com/amplayer/navidrome/ui/SearchScreen.kt::SearchActiveContent=30

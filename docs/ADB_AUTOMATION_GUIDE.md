@@ -53,6 +53,12 @@ Reference guide for the `:core:automation` engine, debug-only ADB `ContentProvid
 | `/v1/requests` | Active session + any granted scope | Lists recent tracked automation requests (optional `?limit=<n>`). |
 | `/v1/result/<id>` | Active session + any granted scope | Returns completed JSON result for `<id>` (optional `?waitMs=<ms>`). Returns HTTP `202` (`result_not_ready`, retryable) while pending or `404` (`request_not_found`) if unknown. |
 | `/v1/diagnostics/sources` | `diagnostics` | Returns `activeGateMask` and metadata for every registered `@IntoSet DiagnosticsSource`. |
+| `/v1/targets` | `ui_read_nav` | Lists canonical UI targets with live reachability (`?q=<filter>&cursor=<c>&limit=<n>`). |
+| `/v1/targets/<targetId>` | `ui_read_nav` | Returns full parameter spec, supported actions, and live availability for a single canonical target. |
+| `/v1/visible` | `ui_read_nav` | Returns currently visible targets and open context-menu items with dp bounds, `entryId`, `occurrence`, and `menuOwner`. |
+| `/v1/children/<parentId>` | `ui_read_nav` | Paginated read-only listing of dynamic children (`plugin.library.section`, `plugin.library.section.item`, `library.playlists`, `library.playlist.track`, `library.albums`, `library.artists`, `library.songs`, `player.queue.item`). |
+| `/v1/actions` | `ui_read_nav` | Returns built-in `AutomationTargetType` default action sets (`button`, `switch`, `slider`, `list`, `text_field`, `album_card`, `dialog`, `section`, `page`, `menu_item`, `custom`) plus any registered `@IntoSet AutomationActionAdapter`s. |
+| `/v1/tools` | Active session + any granted scope | Lists self-describing business tools registered via `@IntoSet AutomationToolContributor` or host-audited plugins (`id`, `description`, `parametersSchema`, `returnSchema`, `requiredScopes`, `sideEffectLevel`, `sourcePluginId`). |
 
 ### Call Methods (`content call --uri content://com.amplayer.navidrome.debug --method <method>`)
 
@@ -62,7 +68,11 @@ Reference guide for the `:core:automation` engine, debug-only ADB `ContentProvid
 | `start_session` | Pre-auth active + unlocked + foreground | Optional `--extra durationMin:s:<N>` (clamped to pre-auth cap) and `--extra scopes:s:<csv>` (must be subset of pre-authorized scopes; forbidden scopes return `self_elevation_forbidden`). Returns `preauth_disabled`, `preauth_expired`, `device_locked`, `app_not_in_foreground`, or `scope_not_preauthorized` on gate denial. |
 | `renew_session` | Active session + pre-auth active + `allowAutoRenew` + unlocked + foreground | Optional `--extra durationMin:s:<N>` (clamped to pre-auth cap). Extends the live session TTL; returns `auto_renew_disabled` when auto-renew is off. |
 | `stop_session` | Shell UID `2000` | Optional `--arg <reason>` or `--extra reason:s:<text>` (defaults to `stopped_by_adb`). Ends the active in-memory session immediately while **preserving** pre-authorization. |
-| `act` | `ui_act` (+ extension `requiredScopes`) | Dispatches an action to a registered `AutomationCommandExtension`. Uses `--arg` as `target` (or `--extra target:s:<id>`), `--extra action:s:<action>` (defaults to `click`), and optional `--extra requestId:s:<id>`. Both `--arg` and all `--extra` entries pass through `SelfElevationGuard.checkAction`. |
+| `act` | `ui_act` (+ extension `requiredScopes`) | Dispatches an action (`click`, `long_click`, `scroll`, `back`, `input_text`, `set_slider`) on a visible non-protected target (`--arg <targetId>`, `--extra action:s:<verb>`, optional `--extra inputMode:s:coords_only`, `--extra entryId:s:<id>`, `--extra occurrence:s:<1-based>`). All arguments pass through `SelfElevationGuard.checkAction`. |
+| `plan` | `ui_read_nav` | Computes the deterministic normal-path step sequence to `--arg <targetId>` without mutating UI state (checks `expectedRevision`, `via`, `blockingDialogTag`, `requires_login`, `unavailable_for_source`, `missing_required_param`). |
+| `goto` | `ui_read_nav` | Executes the planned normal-path transitions to `--arg <targetId>` and waits for layout/animation settle. Strictly read-only (`actionExecuted = false`); never clicks a destructive or download item. Supports `--extra align:s:start\|center\|end\|nearest`, `--extra offsetDp:s:<dp>`, `--extra stickyState:s:before\|after`, `--extra entryId:s:<id>`, `--extra occurrence:s:<1-based>`. |
+| `wait` | `ui_read_nav` | Polls until a condition (`visible`, `gone`, `enabled`, `settled`, `page`, `menu_open`, `menu_closed`, `checked`, `selected`) holds on optional `--arg <targetId>` within `--extra timeoutMs:s:<ms>`. |
+| `assert` | `ui_read_nav` | Evaluates one or more property expectations (`visible`, `enabled`, `checked`, `selected`, `occluded`, `settled`, `label`, `page`, `menuOwner`, `entryId`, `stickyPinned`) on `--arg <targetId>` and returns structured per-check pass/fail records. |
 | `cancel` | Active session | Cancels an in-flight request identified by `--arg <requestId>` or `--extra requestId:s:<id>` (optional `--extra reason:s:<text>`). Preserves committed mutations and pending user confirmations. |
 
 ### Plugin Dev Endpoints (`content://com.amplayer.navidrome.plugins`, `${applicationId}.plugins`)
@@ -170,22 +180,90 @@ adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/
 adb -s <SERIAL> shell content read --uri "content://com.amplayer.navidrome.debug/v1/requests?limit=20"
 adb -s <SERIAL> shell content read --uri "content://com.amplayer.navidrome.debug/v1/result/<REQUEST_ID>?waitMs=2000"
 
-# 6. Dispatch a UI action (requires ui_act; non-protected target only)
+# 6. Discover UI targets, action defaults, tools, visible elements, and dynamic children
+adb -s <SERIAL> shell content read --uri "content://com.amplayer.navidrome.debug/v1/targets?q=playlist&limit=20"
+adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/targets/library.playlist.track.more.cache
+adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/actions
+adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/tools
+adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/visible
+adb -s <SERIAL> shell content read --uri "content://com.amplayer.navidrome.debug/v1/children/library.playlist.track?playlistId=<PLAYLIST_ID>&limit=50"
+
+# 7. Plan, navigate (goto), wait, and assert on canonical UI targets (requires ui_read_nav)
+adb -s <SERIAL> shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method plan \
+  --arg settings.gestures.predictive_back
+
+adb -s <SERIAL> shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method goto \
+  --arg settings.gestures.predictive_back \
+  --extra align:s:center
+
+adb -s <SERIAL> shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method goto \
+  --arg library.header.title \
+  --extra stickyState:s:after
+
+adb -s <SERIAL> shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method goto \
+  --arg library.playlist.track.more.cache \
+  --extra playlistId:s:<PLAYLIST_ID> \
+  --extra trackId:s:<SONG_ID> \
+  --extra occurrence:s:1
+
+adb -s <SERIAL> shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method wait \
+  --arg settings.gestures.predictive_back \
+  --extra condition:s:visible \
+  --extra timeoutMs:s:3000
+
+adb -s <SERIAL> shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method assert \
+  --arg library.header.title \
+  --extra stickyPinned:s:true
+
+# 8. Dispatch a UI action (requires ui_act; non-protected target only)
 adb -s <SERIAL> shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method act \
-  --arg <TARGET_ID> \
+  --arg settings.gestures.predictive_back \
   --extra action:s:click \
   --extra requestId:s:req-001
 
-# 7. Cancel an in-flight request
+# 9. Cancel an in-flight request
 adb -s <SERIAL> shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method cancel \
   --arg req-001 \
   --extra reason:s:user_abort
 
-# 8. Optional local loopback forwarding for localhost MCP bridge (never expose on 0.0.0.0)
+# 10. Optional local loopback forwarding for localhost MCP bridge (never expose on 0.0.0.0)
 adb -s <SERIAL> forward tcp:<LOCAL_PORT> tcp:<DEVICE_LOCALHOST_PORT>
 # Connect client strictly to http://localhost:<LOCAL_PORT> with the in-memory bearer token
 ```
+
+---
+
+## 8. Pluggable Registries & Feature Onboarding Checklist
+
+`:core:automation` exposes five Hilt `@IntoSet`-extensible registries so new pages, controls, actions, business tools, and diagnostic sources integrate without editing central core files:
+
+1. **`TargetRegistry`** (`TargetCatalogContributor`): merges built-in catalog targets with domain contributors (`ui/settings/SettingsAutomation.kt`, `ui/player/PlayerAutomation.kt`, `ui/library/LibraryAutomation.kt`, `ui/plugin/PluginAutomation.kt`).
+2. **`ActionRegistry`** (`AutomationActionAdapter`): combines `AutomationTargetType` defaults (`button`, `switch`, `slider`, `list`, `text_field`, `album_card`, `dialog`, `section`, `page`, `menu_item`, `custom`) with custom action adapters.
+3. **`NavigationRegistry`** (`NavigationNodeContributor`): resolves declared `(nodeId -> parentId, entryAction)` edges dynamically inside `UiNavigationPlanner`.
+4. **`ToolRegistry`** (`AutomationToolContributor` + host-audited plugin tools): exposes self-describing business tools with `requiredScopes` and `ToolSideEffectLevel` (`read_only`, `local_state`, `remote_write`, `destructive`) over `/v1/tools`.
+5. **`DiagnosticRegistry`** (`DiagnosticsSource`): exposes registered diagnostic sources over `/v1/diagnostics/sources`.
+
+### 6-Item Automation Onboarding Checklist for New Features
+
+1. **Stable ID**: assign a canonical, language- and theme-independent `targetId` and attach `Modifier.automationTarget(id, type)` (or `automationTargetId` on reusable primitives such as `SettingsToggleRow`).
+2. **Discoverable**: declare the target (and `NavigationNodeEdge` for new pages) in the domain's `*Automation.kt` contributor so `/v1/targets` and `plan`/`goto` pick it up automatically.
+3. **Declared actions**: pick the matching `AutomationTargetType` (or register an `AutomationActionAdapter`) and include parameter schema bounds (`min`/`max`/`allowedValues`) where applicable.
+4. **Readable state**: pass live `enabled`, `checked`, `selected`, `entryId`, and `occurrence` state so `/v1/visible`, `wait`, and `assert` report deterministic truth.
+5. **Permissions & side-effects**: classify tools with `requiredScopes` and `ToolSideEffectLevel`, and mark human-only security/auth controls `protectedFromMutation = true` (`SelfElevationGuard`).
+6. **Optional diagnostics**: register an `@IntoSet DiagnosticsSource` (gated by `DiagnosticsGate`) if the feature produces runtime telemetry useful for debugging.

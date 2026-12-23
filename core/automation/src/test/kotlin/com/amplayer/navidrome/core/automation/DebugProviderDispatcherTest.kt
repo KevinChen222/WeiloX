@@ -1,5 +1,14 @@
 package com.amplayer.navidrome.core.automation
 
+import com.amplayer.navidrome.core.automation.navigation.UiAssertResponse
+import com.amplayer.navidrome.core.automation.navigation.UiAutomationEngine
+import com.amplayer.navidrome.core.automation.navigation.UiChildrenResponse
+import com.amplayer.navidrome.core.automation.navigation.UiNavigationResult
+import com.amplayer.navidrome.core.automation.navigation.UiPlanResponse
+import com.amplayer.navidrome.core.automation.navigation.UiTargetDetailResponse
+import com.amplayer.navidrome.core.automation.navigation.UiTargetsResponse
+import com.amplayer.navidrome.core.automation.navigation.UiVisibleResponse
+import com.amplayer.navidrome.core.automation.navigation.UiWaitResponse
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorResponse
 import com.amplayer.navidrome.core.automation.protocol.AutomationJson
@@ -23,6 +32,13 @@ import com.amplayer.navidrome.core.automation.spi.AutomationCommandResult
 import com.amplayer.navidrome.core.automation.spi.AutomationDiagnosticsCatalog
 import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
 import com.amplayer.navidrome.core.automation.spi.AutomationHostStateSnapshot
+import com.amplayer.navidrome.core.automation.spi.UiActionExecutionOutcome
+import com.amplayer.navidrome.core.automation.spi.UiAutomationHostBridge
+import com.amplayer.navidrome.core.automation.spi.UiChildrenPage
+import com.amplayer.navidrome.core.automation.spi.UiHostSnapshot
+import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
+import com.amplayer.navidrome.core.automation.spi.UiTargetInspection
+import com.amplayer.navidrome.core.automation.transport.DebugNavigationRouteHandler
 import com.amplayer.navidrome.core.automation.transport.DebugProviderDispatcher
 import com.amplayer.navidrome.core.automation.transport.DebugSessionCallHandler
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
@@ -378,5 +394,91 @@ class DebugProviderDispatcherTest {
         val stoppedStatus = AutomationJson.decodeFromString<AdbSessionStatusSnapshot>(stopRes.json)
         assertFalse(stoppedStatus.sessionActive)
         assertTrue(stoppedStatus.preAuthEffective)
+    }
+
+    @Test
+    fun `navigation read routes and call methods enforce scopes and delegate to UiAutomationEngine`() = runTest {
+        val clock = FakeClock()
+        val sessionManager = AdbAutomationSessionManager(clock)
+        sessionManager.startSession(setOf(AdbAutomationScope.UI_READ_NAV))
+        val guard = AutomationLifecycleGuard(sessionManager, clock)
+        guard.onForegroundChanged(true)
+        guard.onWindowFocusChanged(true)
+        val registry = AutomationRequestRegistry.createForTesting(clock, sessionManager)
+
+        var snap = UiHostSnapshot(revision = 4L, currentPage = "home", currentTab = "home")
+        val bridge = object : UiAutomationHostBridge {
+            override fun currentSnapshot(): UiHostSnapshot = snap
+            override fun listVisibleElements() = emptyList<com.amplayer.navidrome.core.automation.navigation.UiVisibleElement>()
+            override suspend fun listChildren(parentId: String, params: Map<String, String>) = UiChildrenPage()
+            override suspend fun executeStep(step: com.amplayer.navidrome.core.automation.navigation.UiNavStepSpec): UiStepExecutionOutcome {
+                snap = snap.copy(revision = snap.revision + 1L, currentPage = step.to, currentTab = if (step.to.startsWith("library")) "library" else snap.currentTab)
+                return UiStepExecutionOutcome(ok = true, newPage = step.to)
+            }
+            override suspend fun waitForSettled(timeoutMs: Long): Boolean = true
+            override suspend fun inspectTarget(targetId: String, params: Map<String, String>) =
+                UiTargetInspection(found = true, visible = true, enabled = true, settled = true)
+            override suspend fun executeAction(targetId: String, action: String, params: Map<String, String>) =
+                UiActionExecutionOutcome(ok = true, actionExecuted = true)
+        }
+        val engine = UiAutomationEngine.createForTesting(sessionManager, guard, registry, bridge, clock)
+        val navHandler = DebugNavigationRouteHandler(sessionManager, engine)
+        val dispatcher = DebugProviderDispatcher.createForTesting(
+            sessionManager = sessionManager,
+            lifecycleGuard = guard,
+            requestRegistry = registry,
+            navigationRouteHandler = navHandler,
+        )
+
+        val caps = AutomationJson.decodeFromString<CapabilitiesResponse>(dispatcher.dispatchReadUri("/v1/capabilities").json)
+        assertTrue("/v1/targets" in caps.supportedEndpoints)
+        assertTrue("/v1/visible" in caps.supportedEndpoints)
+        assertTrue("goto" in caps.supportedMethods)
+        assertTrue("plan" in caps.supportedMethods)
+
+        val targetsRes = dispatcher.dispatchReadUri("/v1/targets", mapOf("q" to "player"))
+        assertTrue(targetsRes.ok)
+        assertTrue(AutomationJson.decodeFromString<UiTargetsResponse>(targetsRes.json).totalCount >= 5)
+
+        val detailRes = dispatcher.dispatchReadUri("/v1/targets/settings.adb_test_session")
+        assertTrue(detailRes.ok)
+        assertTrue(AutomationJson.decodeFromString<UiTargetDetailResponse>(detailRes.json).target.protectedFromMutation)
+
+        val visibleRes = dispatcher.dispatchReadUri("/v1/visible")
+        assertTrue(visibleRes.ok)
+        assertEquals("home", AutomationJson.decodeFromString<UiVisibleResponse>(visibleRes.json).page)
+
+        val childrenRes = dispatcher.dispatchReadUri("/v1/children/library.playlists")
+        assertTrue(childrenRes.ok)
+        assertEquals("library.playlists", AutomationJson.decodeFromString<UiChildrenResponse>(childrenRes.json).parentId)
+
+        val planRes = dispatcher.dispatchCall("plan", "library.albums")
+        assertTrue(planRes.ok)
+        assertTrue(AutomationJson.decodeFromString<UiPlanResponse>(planRes.json).reachable)
+
+        val gotoRes = dispatcher.dispatchCall("goto", "library.albums")
+        assertTrue(gotoRes.ok)
+        val gotoDto = AutomationJson.decodeFromString<UiNavigationResult>(gotoRes.json)
+        assertFalse(gotoDto.actionExecuted)
+        assertEquals("library.albums", gotoDto.page)
+
+        val waitRes = dispatcher.dispatchCall("wait", "library.albums", mapOf("condition" to "page"))
+        assertTrue(waitRes.ok)
+        assertTrue(AutomationJson.decodeFromString<UiWaitResponse>(waitRes.json).met)
+
+        val assertRes = dispatcher.dispatchCall("assert", "library.albums", mapOf("visible" to "true"))
+        assertTrue(assertRes.ok)
+        assertTrue(AutomationJson.decodeFromString<UiAssertResponse>(assertRes.json).okAssertion)
+
+        // act requires UI_ACT scope; once granted, protected target still fails with self_elevation_forbidden.
+        assertEquals(AutomationErrorCodes.SCOPE_DENIED, dispatcher.dispatchCall("act", "library.albums").errorCode)
+        sessionManager.setScopeEnabled(AdbAutomationScope.UI_ACT, true)
+        assertEquals(
+            AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN,
+            dispatcher.dispatchCall("act", "settings.adb_test_session").errorCode,
+        )
+        val actOk = dispatcher.dispatchCall("act", "library.albums", mapOf("action" to "click"))
+        assertTrue(actOk.ok)
+        assertTrue(AutomationJson.decodeFromString<UiNavigationResult>(actOk.json).actionExecuted)
     }
 }

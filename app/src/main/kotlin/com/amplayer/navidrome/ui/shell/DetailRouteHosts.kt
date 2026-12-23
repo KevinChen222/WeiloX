@@ -290,6 +290,8 @@ internal fun PlaylistDetailRouteHost(
     playlistId: String,
     detailScrollStates: BrowseDetailScrollStates,
     libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    downloadsViewModel: DownloadsViewModel,
     navState: AppShellNavigationState,
     navigator: BrowseNavigator,
 ) {
@@ -330,38 +332,25 @@ internal fun PlaylistDetailRouteHost(
         val likedIds = scopedPluginLibrary?.likedSongIds ?: return@remember detail
         detail.copy(songs = detail.songs.withPluginLikedOverlay(likedIds))
     }
-    val isOwnedPluginPlaylist = isRemotePluginPlaylist && scopedPluginLibrary?.isPlaylistOwned(playlistId) == true
-    val isLikedPluginPlaylist = isRemotePluginPlaylist && scopedPluginLibrary?.likedPlaylist?.id == playlistId
-    val isWritablePluginPlaylist = isRemotePluginPlaylist && !isLikedPluginPlaylist && (
-        isOwnedPluginPlaylist ||
-            playlistRouteState.summary?.isReadOnly == false ||
-            playlistRouteState.detail?.playlist?.isReadOnly == false
-        )
-    val canEditPluginTracks = isRemotePluginPlaylist &&
-        scopedPluginLibrary?.isLoggedIn == true &&
-        scopedPluginLibrary.capabilities.supportsPlaylistEditTracks &&
-        isWritablePluginPlaylist
-    val showPluginSubscribeAction = isRemotePluginPlaylist &&
-        scopedPluginLibrary?.isLoggedIn == true &&
-        scopedPluginLibrary.capabilities.supportsCollectionSaveMutation &&
-        !isOwnedPluginPlaylist
-    val isPluginPlaylistSubscribed = isRemotePluginPlaylist &&
-        scopedPluginLibrary?.isPlaylistSubscribed(playlistId) == true
-    val canDeletePluginPlaylist = isRemotePluginPlaylist &&
-        scopedPluginLibrary?.isLoggedIn == true &&
-        scopedPluginLibrary.capabilities.supportsPlaylistDelete &&
-        isOwnedPluginPlaylist &&
-        !isLikedPluginPlaylist
-    val canRenamePluginPlaylist = isRemotePluginPlaylist &&
-        scopedPluginLibrary?.isLoggedIn == true &&
-        scopedPluginLibrary.capabilities.supportsPlaylistRename &&
-        isOwnedPluginPlaylist &&
-        !isLikedPluginPlaylist
-    val canReorderPluginPlaylistTracks = isRemotePluginPlaylist &&
-        scopedPluginLibrary?.isLoggedIn == true &&
-        scopedPluginLibrary.capabilities.supportsPlaylistReorder &&
-        isWritablePluginPlaylist
+    val pluginMutations = buildPlaylistPluginMutationState(
+        playlistId = playlistId,
+        isRemotePluginPlaylist = isRemotePluginPlaylist,
+        summary = playlistRouteState.summary,
+        detailPlaylist = playlistRouteState.detail?.playlist,
+        scopedPluginLibrary = scopedPluginLibrary,
+        libraryBrowseViewModel = libraryBrowseViewModel,
+        navigator = navigator,
+    )
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+    val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
+    val downloadedSongIds by downloadsViewModel.downloadedSongIds.collectAsStateWithLifecycle()
+    val trackDownloadState = buildPlaylistTrackDownloadState(
+        serverId = serverId,
+        offlineMode = offlineMode,
+        scopedPluginLibrary = scopedPluginLibrary,
+        downloadedSongIds = downloadedSongIds,
+        onDownloadSong = downloadsViewModel::downloadSong,
+    )
     val playlistActions = LocalPlaylistActions.current
 
     PlaylistDetailScreen(
@@ -373,35 +362,8 @@ internal fun PlaylistDetailRouteHost(
         onBack = navigator::popRoute,
         onPlayPlaylist = libraryBrowseViewModel::playPlaylist,
         onRemoveSongFromPlaylist = playlistActions::removeFromPlaylist,
-        canEditPluginPlaylistTracks = canEditPluginTracks,
-        showPluginSubscribeAction = showPluginSubscribeAction,
-        isPluginPlaylistSubscribed = isPluginPlaylistSubscribed,
-        onToggleSubscribePluginPlaylist = if (showPluginSubscribeAction) {
-            libraryBrowseViewModel::toggleSubscribePluginPlaylist
-        } else {
-            null
-        },
-        canDeletePluginPlaylist = canDeletePluginPlaylist,
-        onDeletePluginPlaylist = if (canDeletePluginPlaylist) {
-            { target ->
-                libraryBrowseViewModel.deletePluginPlaylist(target)
-                navigator.popRoute()
-            }
-        } else {
-            null
-        },
-        canRenamePluginPlaylist = canRenamePluginPlaylist,
-        onRenamePluginPlaylist = if (canRenamePluginPlaylist) {
-            libraryBrowseViewModel::renamePluginPlaylist
-        } else {
-            null
-        },
-        canReorderPluginPlaylistTracks = canReorderPluginPlaylistTracks,
-        onReorderPluginPlaylistTrack = if (canReorderPluginPlaylistTracks) {
-            libraryBrowseViewModel::reorderPluginPlaylistTrack
-        } else {
-            null
-        },
+        pluginMutations = pluginMutations,
+        trackDownloadState = trackDownloadState,
         errorMessage = playlistRouteState.errorMessage,
         errorRemediation = playlistRouteState.errorRemediation,
         onRetry = { libraryBrowseViewModel.refreshPlaylistRoute(serverId, playlistId) },

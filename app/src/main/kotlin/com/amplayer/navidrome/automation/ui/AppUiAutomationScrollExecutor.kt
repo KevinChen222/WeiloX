@@ -1,0 +1,319 @@
+package com.amplayer.navidrome.automation.ui
+
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import com.amplayer.navidrome.core.automation.navigation.UiNavErrorCodes
+import com.amplayer.navidrome.core.automation.navigation.UiNavStepSpec
+import com.amplayer.navidrome.core.automation.navigation.UiRectDp
+import com.amplayer.navidrome.core.automation.navigation.UiStickyTitleState
+import com.amplayer.navidrome.core.automation.navigation.UiViewportAligner
+import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
+import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.ui.LibrarySubPage
+import com.amplayer.navidrome.ui.navigation.BrowseRoute
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal class AppUiAutomationScrollExecutor(
+    private val registry: UiAutomationRegistry,
+    private val playbackController: PlaybackController,
+) {
+    suspend fun executeScrollToTarget(
+        bindings: AppShellAutomationBindings,
+        step: UiNavStepSpec,
+    ): UiStepExecutionOutcome {
+        val targetId = step.targetId ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Missing targetId")
+        val density = bindings.densityProvider()
+        if (targetId == "settings.gestures.predictive_back") {
+            val container = registry.findScrollContainer("settings.personalization")
+            val listState = container?.listState ?: bindings.settingsSheetController.personalizationListState
+            val alignErr = scrollLazyListWithAlignment(
+                listState = listState,
+                anchor = container?.scrollAnchor,
+                targetItemIndex = 1,
+                bindings = bindings,
+                params = step.params,
+            )
+            val bounds = registry.findTargetsById(targetId).firstOrNull()?.boundsPx?.toUiRectDp(density)
+            return ok(bindings, actualAlignErrorDp = alignErr, boundsDp = bounds)
+        }
+        val existing = registry.findTargetsById(targetId).firstOrNull()
+        return if (existing != null) {
+            ok(bindings, boundsDp = existing.boundsPx?.toUiRectDp(density))
+        } else {
+            fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Target '$targetId' is not registered in active tree")
+        }
+    }
+
+    suspend fun executeScrollToSection(
+        bindings: AppShellAutomationBindings,
+        step: UiNavStepSpec,
+    ): UiStepExecutionOutcome {
+        if (step.targetId == "plugin.library.section") {
+            val sections = bindings.libraryBrowseViewModel.pluginLibraryState.value.librarySections
+            val reqId = step.params["sectionId"]?.trim()?.takeIf { it.isNotEmpty() }
+            val reqTitle = (step.params["sectionTitle"] ?: step.params["title"])?.trim()?.takeIf { it.isNotEmpty() }
+            val reqIdx = step.params["index"]?.trim()?.toIntOrNull()
+            val spec = when {
+                reqId != null -> sections.firstOrNull { it.id == reqId }
+                reqTitle != null -> sections.firstOrNull { it.title.equals(reqTitle, ignoreCase = true) }
+                    ?: sections.firstOrNull { it.title.contains(reqTitle, ignoreCase = true) }
+                reqIdx != null -> sections.getOrNull(reqIdx)
+                else -> null
+            } ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Plugin library section not found")
+            bindings.browseNavigator.openLibrarySub(LibrarySubPage.CUSTOM_SECTION(spec.id))
+            bindings.libraryBrowseViewModel.ensurePluginCustomSectionLoaded(spec)
+            withFrameNanos { }
+            return ok(bindings, entryId = spec.id)
+        }
+        val homeContainer = registry.findScrollContainer("home")
+        val listState = homeContainer?.listState
+            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Home scroll container is not registered")
+        val idx = step.params["index"]?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val alignErr = scrollLazyListWithAlignment(listState, homeContainer.scrollAnchor, idx, bindings, step.params)
+        return ok(bindings, actualAlignErrorDp = alignErr)
+    }
+
+    suspend fun executeScrollToItem(
+        bindings: AppShellAutomationBindings,
+        step: UiNavStepSpec,
+    ): UiStepExecutionOutcome = when (step.targetId) {
+        "library.playlist.track" -> scrollPlaylistTrack(bindings, step.params)
+        "plugin.library.section.item" -> scrollPluginSectionItem(bindings, step.params)
+        "player.queue.item" -> scrollQueueItem(bindings, step.params)
+        else -> ok(bindings)
+    }
+
+    suspend fun scrollPlaylistTrack(
+        bindings: AppShellAutomationBindings,
+        params: Map<String, String>,
+    ): UiStepExecutionOutcome {
+        val (_, songs) = resolveCurrentPlaylistSongs(bindings, params["playlistId"])
+        if (songs.isEmpty()) {
+            return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "No loaded tracks in active playlist")
+        }
+        val matches = matchPlaylistTracks(songs, params)
+        val (resolved, candidates) = resolveSingleCandidateOrAmbiguous(matches, params)
+        if (resolved == null) {
+            val code = if (candidates.size > 1) UiNavErrorCodes.AMBIGUOUS_TARGET else UiNavErrorCodes.TARGET_NOT_FOUND
+            return UiStepExecutionOutcome(
+                ok = false,
+                candidates = candidates,
+                errorCode = code,
+                message = "Could not uniquely resolve playlist track for params=$params",
+            )
+        }
+        val container = registry.findScrollContainer("library.playlist.detail")
+        val listState = container?.listState
+            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Playlist detail list state is not registered")
+        // Item index 0 is playlist_hero when playlist != null, so track rows start at listIndex + 1.
+        val alignErr = scrollLazyListWithAlignment(
+            listState = listState,
+            anchor = container.scrollAnchor,
+            targetItemIndex = resolved.listIndex + 1,
+            bindings = bindings,
+            params = params,
+        )
+        val bounds = registry.findTargetsById("library.playlist.track")
+            .firstOrNull { it.entryId == resolved.entryId }
+            ?.boundsPx?.toUiRectDp(bindings.densityProvider())
+        return ok(bindings, actualAlignErrorDp = alignErr, entryId = resolved.entryId, boundsDp = bounds)
+    }
+
+    suspend fun scrollPluginSectionItem(
+        bindings: AppShellAutomationBindings,
+        params: Map<String, String>,
+    ): UiStepExecutionOutcome {
+        val route = bindings.navState.currentRoute as? BrowseRoute.LibrarySub
+        val sectionId = (route?.page as? LibrarySubPage.CUSTOM_SECTION)?.sectionId
+            ?: params["sectionId"]?.trim()
+            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "No active plugin library section")
+        val pluginState = bindings.libraryBrowseViewModel.pluginLibraryState.value
+        val spec = pluginState.librarySections.firstOrNull { it.id == sectionId }
+            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Unknown plugin section '$sectionId'")
+        val sectionState = pluginState.customSections[sectionId]
+            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Plugin section '$sectionId' has no loaded items")
+        val matches = matchPluginSectionItems(spec, sectionState, params)
+        val (resolved, candidates) = resolveSingleCandidateOrAmbiguous(matches, params)
+        if (resolved == null) {
+            val code = if (candidates.size > 1) UiNavErrorCodes.AMBIGUOUS_TARGET else UiNavErrorCodes.TARGET_NOT_FOUND
+            return UiStepExecutionOutcome(
+                ok = false,
+                candidates = candidates,
+                errorCode = code,
+                message = "Could not uniquely resolve plugin section item for params=$params",
+            )
+        }
+        val container = registry.findScrollContainer("plugin.library.section:$sectionId")
+            ?: registry.findScrollContainer("plugin.library.section")
+        val gridState = container?.gridState
+            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Plugin section grid state is not registered")
+        val headerOffset = if (spec.supportsPlayAll && sectionState.songs.isNotEmpty()) 2 else 1
+        val alignErr = scrollLazyGridWithAlignment(
+            gridState = gridState,
+            anchor = container.scrollAnchor,
+            targetItemIndex = resolved.listIndex + headerOffset,
+            bindings = bindings,
+            params = params,
+        )
+        val bounds = registry.findTargetsById("plugin.library.section.item")
+            .firstOrNull { it.entryId == resolved.entryId }
+            ?.boundsPx?.toUiRectDp(bindings.densityProvider())
+        return ok(bindings, actualAlignErrorDp = alignErr, entryId = resolved.entryId, boundsDp = bounds)
+    }
+
+    private suspend fun scrollQueueItem(
+        bindings: AppShellAutomationBindings,
+        params: Map<String, String>,
+    ): UiStepExecutionOutcome {
+        val snapshot = playbackController.playbackState.value.queueSnapshot
+        val minUpcoming = (snapshot.currentIndex + 1).coerceAtLeast(0)
+        val upcoming = if (minUpcoming <= snapshot.items.lastIndex) {
+            snapshot.items.subList(minUpcoming, snapshot.items.size)
+        } else {
+            emptyList()
+        }
+        val matches = matchQueueItems(upcoming, params)
+        val (resolved, candidates) = resolveSingleCandidateOrAmbiguous(matches, params)
+        if (resolved == null) {
+            val code = if (candidates.size > 1) UiNavErrorCodes.AMBIGUOUS_TARGET else UiNavErrorCodes.TARGET_NOT_FOUND
+            return UiStepExecutionOutcome(
+                ok = false,
+                candidates = candidates,
+                errorCode = code,
+                message = "Could not uniquely resolve queue item for params=$params",
+            )
+        }
+        val container = registry.findScrollContainer("player.queue")
+        val listState = container?.listState
+            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Queue list state is not registered")
+        val alignErr = scrollLazyListWithAlignment(listState, container.scrollAnchor, resolved.listIndex, bindings, params)
+        return ok(bindings, actualAlignErrorDp = alignErr, entryId = resolved.entryId)
+    }
+
+    suspend fun executeScrollToCurrentQueue(
+        bindings: AppShellAutomationBindings,
+    ): UiStepExecutionOutcome {
+        bindings.nowPlayingUiController.openQueue()
+        registry.findScrollContainer("player.queue")?.listState?.scrollToItem(index = 0, scrollOffset = 0)
+        withFrameNanos { }
+        val bounds = registry.findTargetsById("player.queue.current").firstOrNull()
+            ?.boundsPx?.toUiRectDp(bindings.densityProvider())
+        return ok(bindings, actualAlignErrorDp = 0f, boundsDp = bounds)
+    }
+
+    suspend fun executeAlignStickyTitle(
+        bindings: AppShellAutomationBindings,
+        params: Map<String, String>,
+    ): UiStepExecutionOutcome {
+        val stickyState = UiStickyTitleState.fromWireName(params["stickyState"])
+            ?: return fail(UiNavErrorCodes.INVALID_ARGUMENT, "Invalid stickyState '${params["stickyState"]}'")
+        val container = registry.findScrollContainer("library")
+            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Library scroll container is not registered")
+        val listState = container.listState
+            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Library list state is not registered")
+        val density = bindings.densityProvider()
+        val targetScrollPx = UiViewportAligner.computeStickyTitleTargetScrollPx(
+            collapseStartPx = container.collapseStartDp * density,
+            pinThresholdPx = container.pinThresholdDp * density,
+            collapseEndPx = container.collapseEndDp * density,
+            stickyState = stickyState,
+        ).roundToInt().coerceAtLeast(0)
+        val anchor = container.scrollAnchor
+        anchor?.beginExplicitPositioning(0, targetScrollPx)
+        try {
+            listState.scrollToItem(index = 0, scrollOffset = targetScrollPx)
+            withFrameNanos { }
+        } finally {
+            anchor?.commitExplicitPositioning(
+                actualIndex = listState.firstVisibleItemIndex,
+                actualOffsetPx = listState.firstVisibleItemScrollOffset,
+            )
+        }
+        return ok(bindings, actualAlignErrorDp = 0f)
+    }
+
+    suspend fun executeOpenMoreMenu(
+        bindings: AppShellAutomationBindings,
+        step: UiNavStepSpec,
+    ): UiStepExecutionOutcome {
+        val targetId = step.targetId ?: "library.playlist.track.more"
+        var resolvedEntryId = step.params["entryId"]?.trim()?.takeIf { it.isNotEmpty() }
+        if (targetId == "library.playlist.track.more") {
+            val scrollOutcome = scrollPlaylistTrack(bindings, step.params)
+            if (!scrollOutcome.ok) return scrollOutcome
+            resolvedEntryId = scrollOutcome.entryId ?: resolvedEntryId
+        } else if (targetId == "plugin.library.section.item.more") {
+            val scrollOutcome = scrollPluginSectionItem(bindings, step.params)
+            if (!scrollOutcome.ok) return scrollOutcome
+            resolvedEntryId = scrollOutcome.entryId ?: resolvedEntryId
+        }
+        withFrameNanos { }
+        val candidates = registry.findTargetsById(targetId)
+        val matched = if (resolvedEntryId != null) {
+            candidates.firstOrNull { it.entryId == resolvedEntryId }
+        } else {
+            candidates.firstOrNull()
+        } ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "More menu trigger '$targetId' ($resolvedEntryId) not found")
+        val click = matched.onClick
+            ?: return fail(UiNavErrorCodes.STEP_FAILED, "More menu trigger '$targetId' has no semantic callback")
+        click.invoke()
+        val menuOwner = bindings.contextMenuState.activeAnchorId ?: resolvedEntryId
+        return ok(
+            bindings = bindings,
+            entryId = matched.entryId ?: resolvedEntryId,
+            menuOwner = menuOwner,
+            boundsDp = matched.boundsPx?.toUiRectDp(bindings.densityProvider()),
+        )
+    }
+
+    suspend fun executeLocateMenuItem(
+        bindings: AppShellAutomationBindings,
+        params: Map<String, String>,
+    ): UiStepExecutionOutcome {
+        val menuState = resolveActiveContextMenu(bindings) ?: bindings.contextMenuState
+        val settledOpen = withTimeoutOrNull(MENU_SETTLE_TIMEOUT_MS) {
+            snapshotFlow { menuState.isSettledOpen || !menuState.isOverlayActive }.first { it }
+            menuState.isSettledOpen
+        } ?: false
+        if (!settledOpen) {
+            return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Context menu did not settle open")
+        }
+        val expectedActionId = mapMenuActionIdForHost(params["actionId"])
+        val visibleItem = menuState.visibleMenuItems.firstOrNull { item ->
+            item.id == expectedActionId || item.id == params["actionId"]
+        } ?: return fail(
+            UiNavErrorCodes.TARGET_NOT_FOUND,
+            "Menu item '$expectedActionId' is not visible in open menu '${menuState.activeAnchorId}'",
+        )
+        return ok(
+            bindings = bindings,
+            entryId = params["entryId"],
+            menuOwner = menuState.activeAnchorId,
+            boundsDp = visibleItem.boundsPx?.toUiRectDp(bindings.densityProvider()),
+        )
+    }
+
+    private fun ok(
+        bindings: AppShellAutomationBindings,
+        actualAlignErrorDp: Float? = null,
+        entryId: String? = null,
+        menuOwner: String? = null,
+        boundsDp: UiRectDp? = null,
+    ): UiStepExecutionOutcome = UiStepExecutionOutcome(
+        ok = true,
+        newPage = resolveHostPage(bindings).currentPage,
+        actualAlignErrorDp = actualAlignErrorDp,
+        entryId = entryId,
+        menuOwner = menuOwner,
+        boundsDp = boundsDp,
+    )
+
+    private fun fail(errorCode: String, message: String): UiStepExecutionOutcome =
+        UiStepExecutionOutcome(ok = false, errorCode = errorCode, message = message)
+
+    private companion object {
+        const val MENU_SETTLE_TIMEOUT_MS: Long = 1_500L
+    }
+}

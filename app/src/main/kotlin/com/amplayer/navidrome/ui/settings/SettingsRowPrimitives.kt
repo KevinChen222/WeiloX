@@ -34,6 +34,8 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
@@ -603,30 +605,26 @@ internal fun SettingsToggleRow(
     onCheckedChange: (Boolean) -> Unit,
     subtitle: String? = null,
     enabled: Boolean = true,
+    automationTargetId: String? = null,
 ) {
     val rowInteractionSource = remember { MutableInteractionSource() }
+    val targetModifier = if (automationTargetId != null) {
+        Modifier.automationTarget(
+            id = automationTargetId, type = AutomationTargetType.SWITCH, label = title,
+            enabled = enabled, checked = checked, onClick = { onCheckedChange(!checked) },
+        )
+    } else {
+        Modifier
+    }
     WeiloMochiListRow(
-        title = title,
-        subtitle = subtitle?.takeIf { it.isNotBlank() },
-        enabled = enabled,
+        title = title, subtitle = subtitle?.takeIf { it.isNotBlank() }, enabled = enabled,
         trailing = {
-            WeiloMochiSwitch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                enabled = enabled,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
+            WeiloMochiSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled, modifier = Modifier.clearAndSetSemantics {})
         },
-        modifier = Modifier
-            .testTag(testTag)
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                interactionSource = rowInteractionSource,
-                indication = null,
-                role = Role.Switch,
-                onValueChange = onCheckedChange,
-            ),
+        modifier = Modifier.then(targetModifier).testTag(testTag).toggleable(
+            value = checked, enabled = enabled, interactionSource = rowInteractionSource,
+            indication = null, role = Role.Switch, onValueChange = onCheckedChange,
+        ),
     )
 }
 

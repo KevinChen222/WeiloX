@@ -31,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.LocalServersAutomationController
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
@@ -258,24 +259,12 @@ fun ServerManagementScreen(
     val remoteEditId = editing?.takeIf { it.isSubsonic }?.id
 
     // Pop back cleanly if the currently viewed server or plugin was removed externally.
-    LaunchedEffect(editId, servers) {
-        if (editId != null && servers.none { it.id.value == editId }) {
-            editId = null
-        }
-    }
+    LaunchedEffect(editId, servers) { if (editId != null && servers.none { it.id.value == editId }) editId = null }
     LaunchedEffect(editPluginId, installedPlugins) {
-        if (editPluginId != null && installedPlugins.none { it.pluginId == editPluginId }) {
-            editPluginId = null
-        }
+        if (editPluginId != null && installedPlugins.none { it.pluginId == editPluginId }) editPluginId = null
     }
-    LaunchedEffect(pluginImportState.pendingPreview) {
-        if (pluginImportState.pendingPreview != null) {
-            showPluginUrlDialog = false
-        }
-    }
-    LaunchedEffect(remoteEditId) {
-        remoteEditId?.let(onLoadMusicFolders)
-    }
+    LaunchedEffect(pluginImportState.pendingPreview) { if (pluginImportState.pendingPreview != null) showPluginUrlDialog = false }
+    LaunchedEffect(remoteEditId) { remoteEditId?.let(onLoadMusicFolders) }
 
     val goBack: () -> Unit = {
         if (!formState.isSubmitting) {
@@ -294,13 +283,18 @@ fun ServerManagementScreen(
         }
     }
     val activeSubPage = resolveServerManagementSubPage(
-        showAddServer = showAddServer,
-        editServerId = editId,
-        editPluginId = editPluginId,
-        servers = servers,
-        installedPlugins = installedPlugins,
-        hasPluginManager = pluginViewModel != null,
+        showAddServer, editId, editPluginId, servers, installedPlugins, pluginViewModel != null,
     )
+    val serversAutomation = LocalServersAutomationController.current
+    LaunchedEffect(serversAutomation, activeSubPage, serversAutomation?.pendingPluginDetailId) {
+        val ctrl = serversAutomation ?: return@LaunchedEffect
+        val pending = ctrl.pendingPluginDetailId
+        if (pending != null && installedPlugins.any { it.pluginId == pending }) editPluginId = pending
+        ctrl.syncSubPage(activeSubPage.routeKey, (activeSubPage as? ServerManagementSubPage.PluginDetail)?.pluginId)
+    }
+    LaunchedEffect(serversAutomation?.dismissSubPageEpoch) {
+        if ((serversAutomation?.dismissSubPageEpoch ?: 0) > 0) { showAddServer = false; editId = null; editPluginId = null }
+    }
     val directionTracker = remember { ServerSubPageDirectionTracker(activeSubPage) }
     val subPageIsForward = directionTracker.update(activeSubPage)
 
@@ -324,15 +318,9 @@ fun ServerManagementScreen(
     }
 
     BackHandler(
-        enabled = deleting == null &&
-            resetting == null &&
-            !showAddSourceMenu &&
-            routePickerServer == null &&
-            sharesServer == null &&
-            !showPluginUrlDialog &&
-            pluginImportState.pendingPreview == null &&
-            quickAuthPlugin == null &&
-            activeSubPage !is ServerManagementSubPage.PluginDetail,
+        enabled = deleting == null && resetting == null && !showAddSourceMenu && routePickerServer == null &&
+            sharesServer == null && !showPluginUrlDialog && pluginImportState.pendingPreview == null &&
+            quickAuthPlugin == null && activeSubPage !is ServerManagementSubPage.PluginDetail,
         onBack = goBack,
     )
 
