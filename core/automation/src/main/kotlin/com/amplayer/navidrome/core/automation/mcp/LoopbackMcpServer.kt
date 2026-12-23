@@ -137,17 +137,18 @@ class LoopbackMcpServer private constructor(
     }
 
     private fun stopServer() {
-        val socketToClose: ServerSocket?
         val jobToCancel: Job?
         synchronized(stateLock) {
-            socketToClose = serverSocket
+            val socketToClose = serverSocket
             jobToCancel = acceptJob
             serverSocket = null
             acceptJob = null
+            // Close listening socket inside stateLock so revocation/rebind callers never observe
+            // isRunning=false before the OS kernel stops accepting connections on the old port.
+            closeQuietly(socketToClose)
             _serverState.value = LoopbackMcpServerState(isRunning = false, port = null, activeConnections = 0)
         }
         jobToCancel?.cancel()
-        closeQuietly(socketToClose)
         val snapshotSockets = activeSockets.toList()
         activeSockets.clear()
         for (client in snapshotSockets) {

@@ -211,10 +211,13 @@ internal object AppPluginTestRuntimeSupport {
         hasStructuredLines = raw.lines.isNotEmpty(),
         hasRawYrc = !raw.rawYrc.isNullOrBlank(),
         hasRawLrc = !raw.rawLrc.isNullOrBlank(),
-        hasTranslation = !raw.translation.isNullOrBlank(),
+        hasTranslation = !raw.translation.isNullOrBlank() ||
+            raw.lines.any { !it.translation.isNullOrBlank() },
         rawLyricText = raw.rawYrc?.takeIf { it.isNotBlank() }
             ?: raw.rawLrc?.takeIf { it.isNotBlank() }
             ?: raw.lines.joinToString("\n") { it.text }.takeIf { it.isNotBlank() },
+        translationText = raw.translation?.takeIf { it.isNotBlank() },
+        rawLyrics = raw,
     )
 
     fun parseQualityTier(raw: String?): AudioQualityTier {

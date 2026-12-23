@@ -321,10 +321,13 @@ class AppPluginPlaybackTestSpi internal constructor(
             title = request.trackId,
             displayArtist = "",
         )
-        val comparison = PluginLyricsParseInspector.parseRawText(
+        val comparison = probe.rawLyrics?.let { raw ->
+            PluginLyricsParseInspector.parseRawLyrics(song = song, raw = raw)
+        } ?: PluginLyricsParseInspector.parseRawText(
             song = song,
             rawText = probe.rawLyricText,
             preferYrc = probe.hasRawYrc,
+            translationText = probe.translationText,
         )
         val checks = buildList {
             add(

@@ -28,6 +28,8 @@ import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginRawLyrics
+import com.amplayer.navidrome.core.source.PluginStructuredLyricLine
+import com.amplayer.navidrome.core.source.PluginStructuredLyricWord
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityKind
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRootCauseCategory
 import kotlinx.collections.immutable.ImmutableList
@@ -394,5 +396,52 @@ class AppPluginPlaybackTestSpiTest {
             assertFalse(emptyOutcome.ok)
             assertEquals(0, emptyOutcome.parsedLineCount)
             assertEquals("empty", emptyOutcome.parserFormat)
+
+            val translatedLrcProbe = AppPluginTestRuntimeSupport.toLyricProbe(
+                PluginRawLyrics(
+                    rawLrc = "[00:01.00]Glass light bends\n[00:05.00]Every note stays clear",
+                    translation = "[00:01.00]琉璃微光掠过\n[00:05.00]每个音符澄澈",
+                ),
+            )
+            val translatedLrcOutcome = spi.inspectLyricsParse(
+                PluginLyricsParseTestRequest(
+                    pluginId = "mf_demo",
+                    trackId = "song_42",
+                    lyricProbe = translatedLrcProbe,
+                ),
+            )
+            assertTrue(translatedLrcOutcome.ok)
+            assertTrue(translatedLrcOutcome.hasTranslation)
+            assertEquals(2, translatedLrcOutcome.parsedLineCount)
+
+            val structuredProbe = AppPluginTestRuntimeSupport.toLyricProbe(
+                PluginRawLyrics(
+                    lines = listOf(
+                        PluginStructuredLyricLine(
+                            startMs = 1_000L,
+                            endMs = 3_000L,
+                            text = "Hello world",
+                            translation = "你好世界",
+                            words = listOf(
+                                PluginStructuredLyricWord(1_000L, 1_800L, "Hello "),
+                                PluginStructuredLyricWord(1_800L, 3_000L, "world"),
+                            ),
+                        ),
+                    ),
+                    rawLrc = "[00:01.00]Hello world",
+                    translation = "[00:01.00]你好世界",
+                ),
+            )
+            val structuredOutcome = spi.inspectLyricsParse(
+                PluginLyricsParseTestRequest(
+                    pluginId = "mf_demo",
+                    trackId = "song_42",
+                    lyricProbe = structuredProbe,
+                ),
+            )
+            assertTrue(structuredOutcome.ok)
+            assertTrue(structuredOutcome.hasTranslation)
+            assertEquals("structured_word", structuredOutcome.parserFormat)
+            assertEquals(1, structuredOutcome.wordTimedLineCount)
         }
 }

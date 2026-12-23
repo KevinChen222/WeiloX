@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.automation.plugintest
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogEntry
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginPackageFormat
+import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestContractCheck
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityKind
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestLayer
@@ -111,6 +112,8 @@ data class PluginTestLyricProbe(
     val hasRawLrc: Boolean = false,
     val hasTranslation: Boolean = false,
     val rawLyricText: String? = null,
+    val translationText: String? = null,
+    val rawLyrics: PluginRawLyrics? = null,
 )
 
 /**
