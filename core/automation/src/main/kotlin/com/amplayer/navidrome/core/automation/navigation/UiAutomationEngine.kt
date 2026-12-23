@@ -150,7 +150,11 @@ class UiAutomationEngine private constructor(
         )
     }
 
-    suspend fun goto(targetId: String, extras: Map<String, String> = emptyMap()): UiNavigationResult {
+    suspend fun goto(
+        targetId: String,
+        extras: Map<String, String> = emptyMap(),
+        stepObserver: UiNavigationStepObserver? = null,
+    ): UiNavigationResult {
         val readCheck = SelfElevationGuard.checkReadTarget(targetId)
         if (!readCheck.allowed) {
             return UiAutomationSupport.failureResult(
@@ -166,7 +170,7 @@ class UiAutomationEngine private constructor(
         )
         return runSerializedOperation("goto", targetId, extras, bridge) { requestId, initialSnapshot ->
             UiNavigationExecutor.executeGoto(
-                requestId, targetId, extras, bridge, initialSnapshot, clock, targetRegistry, navigationRegistry,
+                requestId, targetId, extras, bridge, initialSnapshot, clock, targetRegistry, navigationRegistry, stepObserver,
             )
         }
     }

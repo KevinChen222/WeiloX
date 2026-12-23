@@ -1,10 +1,14 @@
 package com.amplayer.navidrome.automation
 
+import com.amplayer.navidrome.automation.diagnostics.FrameTimingDiagnosticSource
+import com.amplayer.navidrome.automation.diagnostics.NavTransitionDiagnosticSource
 import com.amplayer.navidrome.automation.ui.AppUiAutomationHostBridge
+import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsFrameSourceSampler
 import com.amplayer.navidrome.core.automation.registry.NavigationNodeContributor
 import com.amplayer.navidrome.core.automation.registry.TargetCatalogContributor
 import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
 import com.amplayer.navidrome.core.automation.spi.UiAutomationHostBridge
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
 import com.amplayer.navidrome.ui.library.LibraryAutomationContributor
 import com.amplayer.navidrome.ui.player.PlayerAutomationContributor
 import com.amplayer.navidrome.ui.plugin.PluginAutomationContributor
@@ -63,4 +67,20 @@ abstract class AppAutomationHostModule {
     @Binds
     @IntoSet
     abstract fun bindPluginNavContributor(impl: PluginAutomationContributor): NavigationNodeContributor
+
+    @Binds
+    @IntoSet
+    abstract fun bindNavTransitionDiagnosticSource(impl: NavTransitionDiagnosticSource): DiagnosticsSource
+
+    @Binds
+    @IntoSet
+    abstract fun bindNavTransitionFrameSampler(impl: NavTransitionDiagnosticSource): DiagnosticsFrameSourceSampler
+
+    @Binds
+    @IntoSet
+    abstract fun bindFrameTimingDiagnosticSource(impl: FrameTimingDiagnosticSource): DiagnosticsSource
+
+    @Binds
+    @IntoSet
+    abstract fun bindFrameTimingFrameSampler(impl: FrameTimingDiagnosticSource): DiagnosticsFrameSourceSampler
 }

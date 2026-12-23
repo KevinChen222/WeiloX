@@ -1,11 +1,15 @@
 package com.amplayer.navidrome.core.pluginruntime.diagnostics
 
+import com.amplayer.navidrome.core.source.PluginDiagnosticCorrelation
+import com.amplayer.navidrome.core.source.PluginDiagnosticCorrelationScope
 import com.amplayer.navidrome.core.source.PluginDiagnosticFailureSummary
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogEntry
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
-import com.amplayer.navidrome.core.source.PluginDiagnosticRedactor
+import com.amplayer.navidrome.core.source.PluginDiagnosticTap
+import com.amplayer.navidrome.core.source.PluginDiagnosticTapHandle
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
+import com.amplayer.navidrome.core.source.WindowedPluginLogs
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
@@ -39,6 +43,8 @@ class PluginDiagnosticLogStore(
     private val maxFileBytes: Long = DEFAULT_MAX_FILE_BYTES,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val asyncPersistence: Boolean = true,
+    private val monotonicClockNanos: () -> Long = System::nanoTime,
+    private val correlationProvider: () -> PluginDiagnosticCorrelation? = PluginDiagnosticCorrelationScope::current,
 ) : PluginDiagnosticLogger {
 
     init {
@@ -52,6 +58,7 @@ class PluginDiagnosticLogStore(
     }
 
     private val lock = Any()
+    private val tapHub = PluginDiagnosticTapHub()
     private val entries = ArrayDeque<PluginDiagnosticLogEntry>(minOf(maxEntries, 256))
     private val latestFailuresByScope = LinkedHashMap<String, PluginDiagnosticFailureSummary>()
     private var loadedFromDisk: Boolean = storageFile == null
@@ -78,48 +85,75 @@ class PluginDiagnosticLogStore(
     ) {
         val normalizedPluginId = pluginId?.trim()?.takeIf { it.isNotEmpty() }
         val safeEvent = event.trim().ifEmpty { "event" }.take(MAX_EVENT_CHARS)
-        val safeMessage = capFieldWithMarker(
-            PluginDiagnosticRedactor.redactText(message)
-                .replace('\r', ' ')
-                .replace('\n', ' ')
-                .trim(),
-            MAX_FIELD_CHARS,
-        )
+        val safeMessage = PluginDiagnosticLogStoreSupport.sanitizeLogField(message, MAX_FIELD_CHARS)
         val safeDetail = detail
             ?.takeIf { it.isNotBlank() }
-            ?.let { raw ->
-                capFieldWithMarker(
-                    PluginDiagnosticRedactor.redactText(raw)
-                        .replace('\r', ' ')
-                        .replace('\n', ' ')
-                        .trim(),
-                    MAX_FIELD_CHARS,
-                )
-            }
+            ?.let { PluginDiagnosticLogStoreSupport.sanitizeLogField(it, MAX_FIELD_CHARS) }
             ?.takeIf { it.isNotEmpty() }
 
-        val entry = PluginDiagnosticLogEntry(
-            timestampEpochMs = clockMs(),
-            level = level,
-            category = category,
-            pluginId = normalizedPluginId,
-            event = safeEvent,
-            message = safeMessage,
-            detail = safeDetail,
+        val correlation = correlationProvider()
+        val safeRequestId = PluginDiagnosticLogStoreSupport.sanitizeCorrelationField(
+            correlation?.requestId,
+            MAX_EVENT_CHARS,
+        )
+        val safeStepId = PluginDiagnosticLogStoreSupport.sanitizeCorrelationField(
+            correlation?.stepId,
+            MAX_EVENT_CHARS,
         )
 
-        synchronized(lock) {
+        val entry = synchronized(lock) {
+            val recorded = PluginDiagnosticLogEntry(
+                timestampEpochMs = clockMs(),
+                level = level,
+                category = category,
+                pluginId = normalizedPluginId,
+                event = safeEvent,
+                message = safeMessage,
+                detail = safeDetail,
+                monotonicNanos = monotonicClockNanos(),
+                seq = tapHub.allocateSeq(),
+                requestId = safeRequestId,
+                stepId = safeStepId,
+            )
+            var evicted = 0L
             while (entries.size >= maxEntries) {
                 entries.removeFirst()
+                evicted++
             }
-            entries.addLast(entry)
+            if (evicted > 0L) {
+                tapHub.recordEvictions(evicted)
+            }
+            entries.addLast(recorded)
+            recorded
         }
+
+        tapHub.dispatch(entry)
 
         if (storageFile != null) {
             scheduleIo {
                 appendEntryToDisk(entry)
             }
         }
+    }
+
+    override fun registerTap(tap: PluginDiagnosticTap): PluginDiagnosticTapHandle =
+        tapHub.registerTap(tap)
+
+    override fun snapshotWindow(
+        sinceMonoNanos: Long,
+        untilMonoNanos: Long?,
+        limit: Int,
+    ): WindowedPluginLogs {
+        val (currentEntries, evictedSnapshot) = synchronized(lock) {
+            entries.toList() to tapHub.evictedCount
+        }
+        return tapHub.snapshotWindow(
+            entries = currentEntries,
+            sinceMonoNanos = sinceMonoNanos,
+            untilMonoNanos = untilMonoNanos,
+            limit = limit,
+            evictedCountSnapshot = evictedSnapshot,
+        )
     }
 
     override fun snapshot(
@@ -246,54 +280,26 @@ class PluginDiagnosticLogStore(
             val inMemory = entries.toList()
             // If disk was compacted by maxFileBytes before first read, diskEntries may already be
             // a strict suffix of inMemory; keep inMemory as-is to avoid duplicate/reordered lines.
-            if (isSuffixOf(candidateSuffix = diskEntries, full = inMemory)) return
+            if (PluginDiagnosticLogStoreSupport.isSuffixOf(candidateSuffix = diskEntries, full = inMemory)) return
             entries.clear()
             // Keep historical disk entries first, then any entries logged before lazy hydration,
             // deduplicating overlapping tail entries written before the first read.
             val combined = ArrayList<PluginDiagnosticLogEntry>(diskEntries.size + inMemory.size)
             combined.addAll(diskEntries)
             if (inMemory.isNotEmpty()) {
-                val overlap = findTailOverlapCount(diskEntries, inMemory)
+                val overlap = PluginDiagnosticLogStoreSupport.findTailOverlapCount(diskEntries, inMemory)
                 for (i in overlap until inMemory.size) {
                     combined.add(inMemory[i])
                 }
             }
             val startIdx = (combined.size - maxEntries).coerceAtLeast(0)
+            if (startIdx > 0) {
+                tapHub.recordEvictions(startIdx.toLong())
+            }
             for (i in startIdx until combined.size) {
                 entries.addLast(combined[i])
             }
         }
-    }
-
-    private fun isSuffixOf(
-        candidateSuffix: List<PluginDiagnosticLogEntry>,
-        full: List<PluginDiagnosticLogEntry>,
-    ): Boolean {
-        if (candidateSuffix.isEmpty() || candidateSuffix.size > full.size) return false
-        val offset = full.size - candidateSuffix.size
-        for (i in candidateSuffix.indices) {
-            if (full[offset + i] != candidateSuffix[i]) return false
-        }
-        return true
-    }
-
-    private fun findTailOverlapCount(
-        diskEntries: List<PluginDiagnosticLogEntry>,
-        inMemory: List<PluginDiagnosticLogEntry>,
-    ): Int {
-        val maxCheck = minOf(diskEntries.size, inMemory.size)
-        for (len in maxCheck downTo 1) {
-            var matches = true
-            val diskStart = diskEntries.size - len
-            for (i in 0 until len) {
-                if (diskEntries[diskStart + i] != inMemory[i]) {
-                    matches = false
-                    break
-                }
-            }
-            if (matches) return len
-        }
-        return 0
     }
 
     private fun readEntriesFromDisk(file: File): List<PluginDiagnosticLogEntry> {
@@ -445,13 +451,6 @@ class PluginDiagnosticLogStore(
         }
     }
 
-    private fun capFieldWithMarker(raw: String, maxChars: Int): String =
-        if (raw.length <= maxChars) {
-            raw
-        } else {
-            raw.take((maxChars - FIELD_TRUNCATED_SUFFIX.length).coerceAtLeast(1)) + FIELD_TRUNCATED_SUFFIX
-        }
-
     private fun scheduleIo(task: () -> Unit) {
         val executor = ioExecutor
         if (executor != null) {
@@ -473,51 +472,6 @@ class PluginDiagnosticLogStore(
         private const val MAX_FAILURE_SCOPES: Int = 16
         private const val MAX_EVENT_CHARS: Int = 96
         private const val MAX_FIELD_CHARS: Int = 1_024
-        private const val FIELD_TRUNCATED_SUFFIX: String = "...[truncated]"
     }
 }
 
-/**
- * Forwards bounded JS `console.*` lines returned in `PluginJsEvalResult.consoleLogs` into
- * [PluginDiagnosticLogger] under [PluginLogCategory.JS_CONSOLE].
- */
-internal object PluginDiagnosticConsoleForwarder {
-
-    fun recordEvalConsoleLogs(
-        logger: PluginDiagnosticLogger,
-        pluginId: String?,
-        contextLabel: String,
-        consoleLogs: List<String>,
-    ) {
-        if (consoleLogs.isEmpty()) return
-        val eventName = if (contextLabel.isBlank()) "console" else "console($contextLabel)"
-        for (rawLine in consoleLogs) {
-            if (rawLine.isBlank()) continue
-            val (level, body) = parseLevelAndBody(rawLine)
-            logger.log(
-                level = level,
-                category = PluginLogCategory.JS_CONSOLE,
-                pluginId = pluginId,
-                event = eventName,
-                message = body,
-            )
-        }
-    }
-
-    internal fun parseLevelAndBody(rawLine: String): Pair<PluginLogLevel, String> {
-        val trimmed = rawLine.trim()
-        if (trimmed.length >= 3 && trimmed[1] == ':' && trimmed[2] == ' ') {
-            val level = when (trimmed[0]) {
-                'D', 'd' -> PluginLogLevel.DEBUG
-                'I', 'i' -> PluginLogLevel.INFO
-                'W', 'w' -> PluginLogLevel.WARN
-                'E', 'e' -> PluginLogLevel.ERROR
-                else -> null
-            }
-            if (level != null) {
-                return level to trimmed.substring(3)
-            }
-        }
-        return PluginLogLevel.INFO to trimmed
-    }
-}

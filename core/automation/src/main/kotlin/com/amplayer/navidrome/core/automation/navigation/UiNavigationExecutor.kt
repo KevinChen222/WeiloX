@@ -8,6 +8,37 @@ import com.amplayer.navidrome.core.automation.spi.UiHostSnapshot
 import java.util.Locale
 
 /**
+ * Optional lifecycle observer receiving step boundaries and settle checkpoints during `goto`.
+ */
+interface UiNavigationStepObserver {
+    suspend fun onBeforeNavigation(requestId: String, targetId: String, snapshot: UiHostSnapshot) {}
+
+    suspend fun onStepStarted(requestId: String, step: UiNavStepSpec, snapshot: UiHostSnapshot) {}
+
+    suspend fun onStepCompleted(
+        requestId: String,
+        step: UiNavStepSpec,
+        record: UiNavStepRecord,
+        settled: Boolean,
+        snapshot: UiHostSnapshot,
+    ) {}
+
+    suspend fun onStepFailed(
+        requestId: String,
+        step: UiNavStepSpec,
+        errorCode: String?,
+        snapshot: UiHostSnapshot,
+    ) {}
+
+    suspend fun onNavigationTargetStable(
+        requestId: String,
+        targetId: String,
+        snapshot: UiHostSnapshot,
+        extras: Map<String, String>,
+    ) {}
+}
+
+/**
  * Executes planned `goto` step sequences and `act` actions against [UiAutomationHostBridge],
  * enforcing settle waits, duplicate candidate disambiguation, and `coords_only` inspection.
  */
@@ -22,6 +53,7 @@ internal object UiNavigationExecutor {
         clock: MonotonicClock,
         targetRegistry: TargetRegistry = TargetRegistry.Empty,
         navigationRegistry: NavigationRegistry = NavigationRegistry.Empty,
+        stepObserver: UiNavigationStepObserver? = null,
     ): Pair<UiNavigationResult, Boolean> {
         val via = extras["via"]?.trim()?.takeIf { it.isNotEmpty() }
         val expectedRevision = extras["expectedRevision"]?.trim()?.toLongOrNull()
@@ -42,6 +74,7 @@ internal object UiNavigationExecutor {
         var resolvedEntryId = effectiveArgs["entryId"]?.trim()?.takeIf { it.isNotEmpty() }
 
         if (plan.steps.isEmpty()) {
+            stepObserver?.onBeforeNavigation(requestId, targetId, initialSnapshot)
             val inspection = bridge.inspectTarget(targetId, effectiveArgs)
             val err = UiAutomationSupport.checkDisambiguation(
                 requestId, targetId, effectiveArgs, initialSnapshot, inspection.candidates,
@@ -52,6 +85,7 @@ internal object UiNavigationExecutor {
                 }
             }
             if (err != null) return err to false
+            stepObserver?.onNavigationTargetStable(requestId, targetId, initialSnapshot, effectiveArgs)
             return UiNavigationResult(
                 requestId = requestId, ok = true, status = UiNavStatuses.ALREADY_THERE,
                 navigationStatus = UiNavStatuses.SUCCEEDED, revision = initialSnapshot.revision,
@@ -77,11 +111,13 @@ internal object UiNavigationExecutor {
         var lastBoundsDp: UiRectDp? = null
         var lastSettled = true
 
+        stepObserver?.onBeforeNavigation(requestId, targetId, initialSnapshot)
         for (step in plan.steps) {
             val stepParams = LinkedHashMap(step.params)
             if (lastEntryId != null && "entryId" !in stepParams) stepParams["entryId"] = lastEntryId
             val startMs = clock.elapsedRealtimeMillis()
             var stepSpec = step.copy(params = stepParams)
+            stepObserver?.onStepStarted(requestId, stepSpec, bridge.currentSnapshot())
             var outcome = bridge.executeStep(stepSpec)
 
             if (!outcome.ok && outcome.candidates.size > 1) {
@@ -114,6 +150,7 @@ internal object UiNavigationExecutor {
 
             if (!outcome.ok) {
                 val cur = bridge.currentSnapshot()
+                stepObserver?.onStepFailed(requestId, stepSpec, outcome.errorCode, cur)
                 return UiAutomationSupport.failureResult(
                     requestId = requestId, targetId = targetId, args = effectiveArgs,
                     from = initialSnapshot.currentPage, page = cur.currentPage, revision = cur.revision,
@@ -124,12 +161,14 @@ internal object UiNavigationExecutor {
             }
 
             lastSettled = bridge.waitForSettled(settleTimeoutMs)
-            records += UiNavStepRecord(
+            val stepRecord = UiNavStepRecord(
                 step = step.step, action = step.action, from = step.from,
                 to = outcome.newPage ?: step.to,
                 durationMs = (clock.elapsedRealtimeMillis() - startMs).coerceAtLeast(0L),
                 executionMode = outcome.executionMode,
             )
+            records += stepRecord
+            stepObserver?.onStepCompleted(requestId, stepSpec, stepRecord, lastSettled, bridge.currentSnapshot())
             outcome.actualAlignErrorDp?.let { lastAlignErrorDp = it }
             outcome.entryId?.let {
                 lastEntryId = it
@@ -145,6 +184,7 @@ internal object UiNavigationExecutor {
             requestId, targetId, effectiveArgs, finalSnapshot, inspection.candidates, records,
         ) { resolved -> resolved.entryId?.let { lastEntryId = it } }
         if (finalErr != null) return finalErr to false
+        stepObserver?.onNavigationTargetStable(requestId, targetId, finalSnapshot, effectiveArgs)
 
         return UiNavigationResult(
             requestId = requestId, ok = true, status = UiNavStatuses.OK,

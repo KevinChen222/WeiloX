@@ -29,9 +29,11 @@ import com.amplayer.navidrome.ui.PlayerSheetState
 import com.amplayer.navidrome.ui.ServerSessionViewModel
 import com.amplayer.navidrome.ui.UiSettingsViewModel
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
+import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseNavigator
 import com.amplayer.navidrome.ui.navigation.BrowseScrollAnchor
+import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomRegistry
 import com.amplayer.navidrome.ui.player.NowPlayingUiController
 import com.amplayer.navidrome.ui.settings.SettingsSheetController
 import java.util.concurrent.ConcurrentHashMap
@@ -124,6 +126,8 @@ internal class AppShellAutomationBindings(
     val bottomInsetPxProvider: () -> Float,
     val imeInsetPxProvider: () -> Float,
     val isModalSettledProvider: () -> Boolean = { true },
+    val libraryTitleZoomRegistry: LibraryTitleZoomRegistry? = null,
+    val albumZoomController: AlbumZoomController? = null,
 )
 
 @Singleton
@@ -188,6 +192,9 @@ class UiAutomationRegistry @Inject constructor() {
 
     internal fun findScrollContainer(containerId: String): RegisteredScrollContainer? =
         scrollContainers[containerId]
+
+    internal fun snapshotScrollContainers(): Map<String, RegisteredScrollContainer> =
+        scrollContainers.toMap()
 
     internal fun clearForTesting() {
         bindings = null

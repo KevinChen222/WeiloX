@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.automation.transport
 
+import com.amplayer.navidrome.core.automation.capture.ArtifactStreamOutcome
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
 import com.amplayer.navidrome.core.automation.protocol.AutomationJson
 import com.amplayer.navidrome.core.automation.protocol.AutomationRequestRegistry
@@ -25,6 +26,8 @@ import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsCorrelationContext
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.Locale
 import java.util.Optional
 import java.util.concurrent.atomic.AtomicLong
@@ -49,6 +52,7 @@ class DebugProviderDispatcher private constructor(
     private val commandExtensions: Set<AutomationCommandExtension>,
     private val sessionCallHandler: DebugSessionCallHandler?,
     private val navigationRouteHandler: DebugNavigationRouteHandler?,
+    private val diagnosticsRouteHandler: DebugDiagnosticsRouteHandler?,
 ) {
     @Inject
     constructor(
@@ -60,15 +64,11 @@ class DebugProviderDispatcher private constructor(
         commandExtensions: Set<@JvmSuppressWildcards AutomationCommandExtension>,
         sessionCallHandler: DebugSessionCallHandler,
         navigationRouteHandler: DebugNavigationRouteHandler,
+        diagnosticsRouteHandler: DebugDiagnosticsRouteHandler,
     ) : this(
-        sessionManager = sessionManager,
-        lifecycleGuard = lifecycleGuard,
-        requestRegistry = requestRegistry,
-        diagnosticsCatalog = diagnosticsCatalog,
-        hostStateProvider = optionalHostStateProvider.orElse(EmptyAutomationHostStateProvider),
-        commandExtensions = commandExtensions,
-        sessionCallHandler = sessionCallHandler,
-        navigationRouteHandler = navigationRouteHandler,
+        sessionManager, lifecycleGuard, requestRegistry, diagnosticsCatalog,
+        optionalHostStateProvider.orElse(EmptyAutomationHostStateProvider),
+        commandExtensions, sessionCallHandler, navigationRouteHandler, diagnosticsRouteHandler,
     )
 
     private val generatedRequestSeq = AtomicLong(0L)
@@ -88,12 +88,36 @@ class DebugProviderDispatcher private constructor(
             path == PATH_REQUESTS -> handleRequests(queryParams)
             path == PATH_DIAGNOSTICS_SOURCES -> handleDiagnosticsSources()
             path.startsWith(PATH_RESULT_PREFIX) -> handleResult(path.removePrefix(PATH_RESULT_PREFIX), queryParams)
+            diagnosticsRouteHandler?.handlesReadPath(path) == true -> diagnosticsRouteHandler.handleReadUri(path, queryParams)
             navigationRouteHandler?.handlesReadPath(path) == true -> navigationRouteHandler.handleReadUri(path, queryParams)
             else -> DebugProviderResponses.error(
                 DebugProviderResponses.HTTP_NOT_FOUND, AutomationErrorCodes.NOT_FOUND, "Unknown automation read endpoint: $path",
             )
         }
     }
+
+    fun isArtifactStreamPath(rawPath: String): Boolean =
+        diagnosticsRouteHandler?.isArtifactStreamPath(normalizePath(rawPath)) == true
+
+    fun parseShotWritePath(rawPath: String): ShotWriteTarget? =
+        diagnosticsRouteHandler?.parseShotWritePath(normalizePath(rawPath))
+
+    suspend fun streamArtifactZip(rawPath: String, outputStream: OutputStream): ArtifactStreamOutcome {
+        val handler = diagnosticsRouteHandler ?: return ArtifactStreamOutcome.Error(
+            DebugProviderResponses.HTTP_NOT_IMPLEMENTED, AutomationErrorCodes.NOT_IMPLEMENTED,
+            "Diagnostics artifact handler is unavailable",
+        )
+        val requestId = handler.parseArtifactRequestId(normalizePath(rawPath)) ?: return ArtifactStreamOutcome.Error(
+            DebugProviderResponses.HTTP_BAD_REQUEST, AutomationErrorCodes.BAD_REQUEST, "Invalid artifact path: $rawPath",
+        )
+        return handler.streamArtifactZip(requestId, outputStream)
+    }
+
+    suspend fun handleWriteShot(requestId: String, node: Int, inputStream: InputStream): DispatchResult =
+        diagnosticsRouteHandler?.handleWriteShot(requestId, node, inputStream) ?: DebugProviderResponses.error(
+            DebugProviderResponses.HTTP_NOT_IMPLEMENTED, AutomationErrorCodes.NOT_IMPLEMENTED,
+            "Diagnostics shot upload handler is unavailable", requestId,
+        )
 
     suspend fun dispatchCall(
         method: String,
@@ -116,6 +140,8 @@ class DebugProviderDispatcher private constructor(
         return when {
             normalizedMethod == METHOD_CANCEL -> handleCancelCall(arg, extras)
             normalizedMethod == METHOD_ACT -> handleActCall(session, arg, extras)
+            diagnosticsRouteHandler?.handlesCallMethod(normalizedMethod, extras) == true ->
+                diagnosticsRouteHandler.handleCall(normalizedMethod, arg, extras)
             navigationRouteHandler?.handlesCallMethod(normalizedMethod) == true ->
                 navigationRouteHandler.handleCall(normalizedMethod, arg, extras)
             else -> DebugProviderResponses.error(
@@ -132,18 +158,10 @@ class DebugProviderDispatcher private constructor(
         if (requestedTarget != null) {
             val check = SelfElevationGuard.checkReadTarget(requestedTarget)
             if (!check.allowed) {
-                return forbiddenError(
-                    check.errorCode ?: AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN,
-                    check.reason ?: "Target read is forbidden",
-                )
+                return forbiddenError(check.errorCode ?: AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN, check.reason ?: "Target read is forbidden")
             }
         }
-        return DebugProviderResponses.state(
-            session = session,
-            lifecycle = lifecycleGuard.state.value,
-            host = hostStateProvider.currentHostState(),
-            activeRequestCount = requestRegistry.activeCount(),
-        )
+        return DebugProviderResponses.state(session, lifecycleGuard.state.value, hostStateProvider.currentHostState(), requestRegistry.activeCount())
     }
 
     private fun handleRequests(queryParams: Map<String, String>): DispatchResult {
@@ -163,24 +181,18 @@ class DebugProviderDispatcher private constructor(
         return when (val outcome = requestRegistry.awaitResultJson(requestId, waitMs)) {
             is AwaitResultOutcome.Ready -> DebugProviderResponses.ok(outcome.resultJson)
             is AwaitResultOutcome.Pending -> DebugProviderResponses.error(
-                statusCode = DebugProviderResponses.HTTP_ACCEPTED,
-                errorCode = AutomationErrorCodes.RESULT_NOT_READY,
-                message = "Request '$requestId' is currently ${outcome.summary.state.name.lowercase(Locale.ROOT)}",
-                requestId = requestId,
-                retryable = true,
+                DebugProviderResponses.HTTP_ACCEPTED, AutomationErrorCodes.RESULT_NOT_READY,
+                "Request '$requestId' is currently ${outcome.summary.state.name.lowercase(Locale.ROOT)}", requestId, retryable = true,
             )
             AwaitResultOutcome.NotFound -> DebugProviderResponses.error(
-                statusCode = DebugProviderResponses.HTTP_NOT_FOUND,
-                errorCode = AutomationErrorCodes.REQUEST_NOT_FOUND,
-                message = "No automation request found for id '$requestId'",
-                requestId = requestId,
+                DebugProviderResponses.HTTP_NOT_FOUND, AutomationErrorCodes.REQUEST_NOT_FOUND,
+                "No automation request found for id '$requestId'", requestId,
             )
         }
     }
 
     private fun handleDiagnosticsSources(): DispatchResult {
-        requireActiveScope(AdbAutomationScope.DIAGNOSTICS)
-            ?: return sessionOrScopeError(AdbAutomationScope.DIAGNOSTICS)
+        requireActiveScope(AdbAutomationScope.DIAGNOSTICS) ?: return sessionOrScopeError(AdbAutomationScope.DIAGNOSTICS)
         val response = DiagnosticsSourcesResponse(
             activeGateMask = DiagnosticsGate.activeMask,
             sources = DebugProviderResponses.diagnosticsSourceDtos(diagnosticsCatalog),
@@ -194,6 +206,7 @@ class DebugProviderDispatcher private constructor(
         if (idCheck is RequestIdValidationResult.Invalid) return badRequestError(idCheck.errorCode, idCheck.reason)
         val validId = (idCheck as RequestIdValidationResult.Valid).requestId
         val reason = extras[PARAM_REASON]?.trim()?.takeIf { it.isNotEmpty() } ?: "cancelled_by_caller"
+        diagnosticsRouteHandler?.cancelSession(validId, reason)
         return when (val outcome = requestRegistry.cancel(validId, reason = reason)) {
             CancelRequestOutcome.NotFound -> DebugProviderResponses.error(
                 statusCode = DebugProviderResponses.HTTP_NOT_FOUND,
@@ -238,18 +251,12 @@ class DebugProviderDispatcher private constructor(
         }
         val elevationCheck = SelfElevationGuard.checkAction(action = action, target = target, arguments = extras)
         if (!elevationCheck.allowed) {
-            return forbiddenError(
-                elevationCheck.errorCode ?: AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN,
-                elevationCheck.reason ?: "Self-elevation action forbidden",
-            )
+            return forbiddenError(elevationCheck.errorCode ?: AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN, elevationCheck.reason ?: "Self-elevation action forbidden")
         }
         if (rawArg != null && rawArg != target && rawArg != action) {
             val argCheck = SelfElevationGuard.checkAction(action = rawArg, target = rawArg, arguments = extras)
             if (!argCheck.allowed) {
-                return forbiddenError(
-                    argCheck.errorCode ?: AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN,
-                    argCheck.reason ?: "Self-elevation action forbidden",
-                )
+                return forbiddenError(argCheck.errorCode ?: AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN, argCheck.reason ?: "Self-elevation action forbidden")
             }
         }
 
@@ -260,11 +267,7 @@ class DebugProviderDispatcher private constructor(
         }
 
         if (AdbAutomationScope.UI_ACT !in session.grantedScopes) {
-            return forbiddenError(
-                AutomationErrorCodes.SCOPE_DENIED,
-                "Missing required scope: ${AdbAutomationScope.UI_ACT.wireName}",
-                callerRequestId,
-            )
+            return forbiddenError(AutomationErrorCodes.SCOPE_DENIED, "Missing required scope: ${AdbAutomationScope.UI_ACT.wireName}", callerRequestId)
         }
 
         val extension = commandExtensions.firstOrNull { action in it.supportedActions }
@@ -280,8 +283,7 @@ class DebugProviderDispatcher private constructor(
         if (missingScopes.isNotEmpty()) {
             return forbiddenError(
                 AutomationErrorCodes.SCOPE_DENIED,
-                "Missing required scope(s): ${missingScopes.joinToString(",") { it.wireName }}",
-                callerRequestId,
+                "Missing required scope(s): ${missingScopes.joinToString(",") { it.wireName }}", callerRequestId,
             )
         }
         return executeExtension(extension, action, target, callerRequestId, extras)
@@ -297,48 +299,23 @@ class DebugProviderDispatcher private constructor(
         val requestId = callerRequestId ?: "act-${generatedRequestSeq.incrementAndGet()}"
         when (requestRegistry.register(requestId, operation = "$METHOD_ACT:$action")) {
             is RequestRegistrationResult.Conflict -> return DebugProviderResponses.error(
-                statusCode = DebugProviderResponses.HTTP_CONFLICT,
-                errorCode = AutomationErrorCodes.REQUEST_CONFLICT,
-                message = "Duplicate requestId '$requestId'",
-                requestId = requestId,
+                DebugProviderResponses.HTTP_CONFLICT, AutomationErrorCodes.REQUEST_CONFLICT, "Duplicate requestId '$requestId'", requestId,
             )
             is RequestRegistrationResult.CapacityExceeded -> return DebugProviderResponses.error(
-                statusCode = DebugProviderResponses.HTTP_TOO_MANY_REQUESTS,
-                errorCode = AutomationErrorCodes.REGISTRY_FULL,
-                message = "Automation request registry is full",
-                requestId = requestId,
-                retryable = true,
+                DebugProviderResponses.HTTP_TOO_MANY_REQUESTS, AutomationErrorCodes.REGISTRY_FULL, "Automation request registry is full", requestId, retryable = true,
             )
             is RequestRegistrationResult.Registered -> Unit
         }
 
         requestRegistry.markRunning(requestId)
-        val request = AutomationCommandRequest(
-            requestId = requestId,
-            method = METHOD_ACT,
-            action = action,
-            target = target,
-            arguments = extras,
-        )
-        val result = withContext(DiagnosticsCorrelationContext(requestId)) {
-            runSuspendCatching { extension.execute(request) }
-        }
+        val request = AutomationCommandRequest(requestId, METHOD_ACT, action, target, extras)
+        val result = withContext(DiagnosticsCorrelationContext(requestId)) { runSuspendCatching { extension.execute(request) } }
         return result.fold(
             onSuccess = { recordCommandOutcome(requestId, it) },
             onFailure = { err ->
                 val msg = err.message ?: "Automation command execution failed"
-                requestRegistry.completeFailure(
-                    requestId = requestId,
-                    errorCode = AutomationErrorCodes.EXECUTION_FAILED,
-                    message = msg,
-                    state = RequestLifecycleState.FAILED,
-                )
-                DebugProviderResponses.error(
-                    statusCode = DebugProviderResponses.HTTP_INTERNAL_ERROR,
-                    errorCode = AutomationErrorCodes.EXECUTION_FAILED,
-                    message = msg,
-                    requestId = requestId,
-                )
+                requestRegistry.completeFailure(requestId, AutomationErrorCodes.EXECUTION_FAILED, msg, state = RequestLifecycleState.FAILED)
+                DebugProviderResponses.error(DebugProviderResponses.HTTP_INTERNAL_ERROR, AutomationErrorCodes.EXECUTION_FAILED, msg, requestId)
             },
         )
     }
@@ -450,6 +427,7 @@ class DebugProviderDispatcher private constructor(
 
         val SUPPORTED_ENDPOINTS: List<String> = listOf(
             PATH_CAPABILITIES, PATH_STATE, PATH_REQUESTS, "/v1/result/<id>", PATH_DIAGNOSTICS_SOURCES,
+            "/v1/ready/<requestId>", "/v1/next-shot/<requestId>", "/v1/artifacts/<requestId>", "/v1/shots/<requestId>/<node>",
             DebugNavigationRouteHandler.PATH_TARGETS, "/v1/targets/<targetId>",
             DebugNavigationRouteHandler.PATH_VISIBLE, "/v1/children/<parentId>",
             DebugNavigationRouteHandler.PATH_ACTIONS, DebugNavigationRouteHandler.PATH_TOOLS,
@@ -457,6 +435,7 @@ class DebugProviderDispatcher private constructor(
 
         val SUPPORTED_METHODS: List<String> = listOf(
             METHOD_ACT, METHOD_CANCEL,
+            DebugDiagnosticsRouteHandler.METHOD_PREPARE, DebugDiagnosticsRouteHandler.METHOD_START,
             DebugNavigationRouteHandler.METHOD_PLAN, DebugNavigationRouteHandler.METHOD_GOTO,
             DebugNavigationRouteHandler.METHOD_WAIT, DebugNavigationRouteHandler.METHOD_ASSERT,
             METHOD_SESSION_STATUS, METHOD_START_SESSION, METHOD_RENEW_SESSION, METHOD_STOP_SESSION,
@@ -480,9 +459,10 @@ class DebugProviderDispatcher private constructor(
             commandExtensions: Set<AutomationCommandExtension> = emptySet(),
             sessionCallHandler: DebugSessionCallHandler? = null,
             navigationRouteHandler: DebugNavigationRouteHandler? = null,
+            diagnosticsRouteHandler: DebugDiagnosticsRouteHandler? = null,
         ): DebugProviderDispatcher = DebugProviderDispatcher(
             sessionManager, lifecycleGuard, requestRegistry, diagnosticsCatalog,
-            hostStateProvider, commandExtensions, sessionCallHandler, navigationRouteHandler,
+            hostStateProvider, commandExtensions, sessionCallHandler, navigationRouteHandler, diagnosticsRouteHandler,
         )
     }
 }

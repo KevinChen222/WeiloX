@@ -7,6 +7,7 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.amplayer.navidrome.automation.AppAutomationLifecycleObserver
+import com.amplayer.navidrome.core.automation.capture.StreamingDiagnosticsZipPackager
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
@@ -51,6 +52,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         fun adaptivePrefetchCache(): InMemoryAdaptivePrefetchCache
         fun automationLifecycleObserver(): AppAutomationLifecycleObserver
         fun adbAutomationSessionManager(): AdbAutomationSessionManager
+        fun streamingDiagnosticsZipPackager(): StreamingDiagnosticsZipPackager
     }
 
     private val appIoScope by lazy(LazyThreadSafetyMode.NONE) {
@@ -108,10 +110,10 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
             FluidArtworkProcessor.trimMemory(level)
             val deps = entryPoint()
             deps.adaptivePrefetchCache().clear()
-            val keepActivePluginId = if (
-                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            val aggressiveTrim = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-            ) {
+            deps.streamingDiagnosticsZipPackager().trimCache(aggressive = aggressiveTrim)
+            val keepActivePluginId = if (aggressiveTrim) {
                 null
             } else {
                 deps.serverSessionCoordinator().currentServerId()?.pluginIdOrNull
@@ -128,6 +130,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         FluidArtworkProcessor.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
         val deps = entryPoint()
         deps.adaptivePrefetchCache().clear()
+        deps.streamingDiagnosticsZipPackager().trimCache(aggressive = true)
         deps.optionalPluginManager().ifPresent { it.trimMemory(keepActivePluginId = null) }
     }
 }

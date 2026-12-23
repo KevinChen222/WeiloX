@@ -37,6 +37,10 @@ class AppAutomationLifecycleObserver internal constructor(
     private var startedActivityCount: Int = 0
     private var resumedActivityRef: WeakReference<Activity>? = null
 
+    fun currentActivity(): Activity? = synchronized(lock) {
+        resumedActivityRef?.get()
+    }
+
     fun currentResumedActivityName(): String? = synchronized(lock) {
         resumedActivityRef?.get()?.javaClass?.simpleName
     }

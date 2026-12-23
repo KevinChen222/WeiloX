@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.automation.protocol.AutomationErrorResponse
 import com.amplayer.navidrome.core.automation.protocol.AutomationJson
 import com.amplayer.navidrome.core.automation.transport.AdbCallerGuard
 import com.amplayer.navidrome.core.automation.transport.CallerValidationResult
+import com.amplayer.navidrome.core.automation.transport.DebugDiagnosticsRouteHandler
 import com.amplayer.navidrome.core.automation.transport.DebugProviderDispatcher
 import com.amplayer.navidrome.core.automation.transport.DispatchResult
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
@@ -39,7 +40,15 @@ class WeiloDebugContentProvider : ContentProvider() {
 
     override fun getType(uri: Uri): String {
         requireAuthorizedCaller()
-        return MIME_TYPE_JSON
+        val normalizedPath = DebugProviderDispatcher.normalizePath(uri.path)
+        return when {
+            normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_ARTIFACTS_PREFIX) ->
+                DispatchResult.CONTENT_TYPE_ZIP
+            normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_READY_PREFIX) ||
+                normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_NEXT_SHOT_PREFIX) ->
+                DispatchResult.CONTENT_TYPE_TEXT_PLAIN
+            else -> MIME_TYPE_JSON
+        }
     }
 
     override fun query(
@@ -75,19 +84,42 @@ class WeiloDebugContentProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         requireAuthorizedCaller()
-        if (mode != MODE_READ_ONLY) {
-            throw UnsupportedOperationException("Only read mode ('r') is supported, received '$mode'")
+        if (mode != MODE_READ_ONLY && mode != MODE_WRITE_ONLY) {
+            throw UnsupportedOperationException(
+                "Only read ('r') and write ('w') modes are supported, received '$mode'",
+            )
         }
         val token = Binder.clearCallingIdentity()
         return try {
             val dispatcher = resolveEntryPoint().debugProviderDispatcher()
             val normalizedPath = DebugProviderDispatcher.normalizePath(uri.path)
-            val queryParams = WeiloDebugBundleMapper.extractQueryParams(uri)
-            openAsyncDispatchReadPipe(
-                dispatcher = dispatcher,
-                normalizedPath = normalizedPath,
-                queryParams = queryParams,
-            )
+            when (mode) {
+                MODE_READ_ONLY -> if (dispatcher.isArtifactStreamPath(normalizedPath)) {
+                    openAsyncArtifactZipReadPipe(
+                        dispatcher = dispatcher,
+                        normalizedPath = normalizedPath,
+                    )
+                } else {
+                    val queryParams = WeiloDebugBundleMapper.extractQueryParams(uri)
+                    openAsyncDispatchReadPipe(
+                        dispatcher = dispatcher,
+                        normalizedPath = normalizedPath,
+                        queryParams = queryParams,
+                    )
+                }
+                MODE_WRITE_ONLY -> {
+                    val target = dispatcher.parseShotWritePath(normalizedPath)
+                        ?: throw UnsupportedOperationException(
+                            "Unsupported write URI path: $normalizedPath",
+                        )
+                    openAsyncShotWritePipe(
+                        dispatcher = dispatcher,
+                        requestId = target.requestId,
+                        node = target.node,
+                    )
+                }
+                else -> throw UnsupportedOperationException("Unsupported openFile mode '$mode'")
+            }
         } finally {
             Binder.restoreCallingIdentity(token)
         }
@@ -99,9 +131,17 @@ class WeiloDebugContentProvider : ContentProvider() {
         return try {
             val dispatcher = resolveEntryPoint().debugProviderDispatcher()
             val safeExtras = WeiloDebugBundleMapper.toExtrasMap(extras)
+            val timeoutMs = if (
+                method.equals(DebugDiagnosticsRouteHandler.METHOD_START, ignoreCase = true) ||
+                method.equals(METHOD_GOTO, ignoreCase = true)
+            ) {
+                LONG_CALL_DISPATCH_TIMEOUT_MS
+            } else {
+                CALL_DISPATCH_TIMEOUT_MS
+            }
             val result = runBlocking(Dispatchers.IO) {
                 val outcome = runSuspendCatching {
-                    withTimeoutOrNull(CALL_DISPATCH_TIMEOUT_MS) {
+                    withTimeoutOrNull(timeoutMs) {
                         dispatcher.dispatchCall(
                             method = method,
                             arg = arg,
@@ -142,6 +182,72 @@ class WeiloDebugContentProvider : ContentProvider() {
         }
     }
 
+    private fun openAsyncArtifactZipReadPipe(
+        dispatcher: DebugProviderDispatcher,
+        normalizedPath: String,
+    ): ParcelFileDescriptor {
+        val pipe = ParcelFileDescriptor.createPipe()
+        val readEnd = pipe[0]
+        val writeEnd = pipe[1]
+        // Stream binary ZIP archive directly into the pipe with zero text/JSON framing so
+        // `adb exec-out` writes a valid archive even for large multi-shot bundles.
+        ioScope.launch {
+            var streamClosed = false
+            try {
+                ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { output ->
+                    streamClosed = true
+                    runSuspendCatching {
+                        withTimeoutOrNull(ARTIFACT_STREAM_TIMEOUT_MS) {
+                            dispatcher.streamArtifactZip(normalizedPath, output)
+                        }
+                    }
+                    output.flush()
+                }
+            } catch (_: IOException) {
+                // Peer closed the read side (EPIPE) before ZIP streaming completed.
+            } finally {
+                if (!streamClosed) {
+                    closeQuietly(writeEnd)
+                }
+            }
+        }
+        return readEnd
+    }
+
+    private fun openAsyncShotWritePipe(
+        dispatcher: DebugProviderDispatcher,
+        requestId: String,
+        node: Int,
+    ): ParcelFileDescriptor {
+        val pipe = ParcelFileDescriptor.createPipe()
+        val readEnd = pipe[0]
+        val writeEnd = pipe[1]
+        ioScope.launch {
+            var streamClosed = false
+            try {
+                ParcelFileDescriptor.AutoCloseInputStream(readEnd).use { input ->
+                    streamClosed = true
+                    runSuspendCatching {
+                        withTimeoutOrNull(SHOT_WRITE_TIMEOUT_MS) {
+                            dispatcher.handleWriteShot(
+                                requestId = requestId,
+                                node = node,
+                                inputStream = input,
+                            )
+                        }
+                    }
+                }
+            } catch (_: IOException) {
+                // Peer aborted or closed the write side before upload completed.
+            } finally {
+                if (!streamClosed) {
+                    closeQuietly(readEnd)
+                }
+            }
+        }
+        return writeEnd
+    }
+
     private fun openAsyncDispatchReadPipe(
         dispatcher: DebugProviderDispatcher,
         normalizedPath: String,
@@ -177,8 +283,13 @@ class WeiloDebugContentProvider : ContentProvider() {
         normalizedPath: String,
         queryParams: Map<String, String>,
     ): String {
+        val timeoutMs = if (normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_NEXT_SHOT_PREFIX)) {
+            NEXT_SHOT_READ_TIMEOUT_MS
+        } else {
+            READ_DISPATCH_TIMEOUT_MS
+        }
         val outcome = runSuspendCatching {
-            withTimeoutOrNull(READ_DISPATCH_TIMEOUT_MS) {
+            withTimeoutOrNull(timeoutMs) {
                 dispatcher.dispatchReadUri(normalizedPath, queryParams)
             }
         }
@@ -240,8 +351,14 @@ class WeiloDebugContentProvider : ContentProvider() {
     companion object {
         const val MIME_TYPE_JSON: String = "application/json"
         const val MODE_READ_ONLY: String = "r"
+        const val MODE_WRITE_ONLY: String = "w"
+        private const val METHOD_GOTO: String = "goto"
         private const val READ_DISPATCH_TIMEOUT_MS: Long = 15_000L
+        private const val NEXT_SHOT_READ_TIMEOUT_MS: Long = 65_000L
+        private const val ARTIFACT_STREAM_TIMEOUT_MS: Long = 60_000L
+        private const val SHOT_WRITE_TIMEOUT_MS: Long = 30_000L
         private const val CALL_DISPATCH_TIMEOUT_MS: Long = 15_000L
+        private const val LONG_CALL_DISPATCH_TIMEOUT_MS: Long = 65_000L
         private const val HTTP_INTERNAL_ERROR: Int = 500
         private const val HTTP_GATEWAY_TIMEOUT: Int = 504
     }

@@ -20,14 +20,21 @@ import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import kotlinx.serialization.encodeToString
 
 /**
- * Normalized JSON response produced by [DebugProviderDispatcher].
+ * Normalized response produced by [DebugProviderDispatcher].
  */
 data class DispatchResult(
     val ok: Boolean,
     val statusCode: Int,
     val json: String,
     val errorCode: String? = null,
-)
+    val contentType: String = CONTENT_TYPE_JSON,
+) {
+    companion object {
+        const val CONTENT_TYPE_JSON: String = "application/json"
+        const val CONTENT_TYPE_TEXT_PLAIN: String = "text/plain; charset=utf-8"
+        const val CONTENT_TYPE_ZIP: String = "application/zip"
+    }
+}
 
 internal object DebugProviderResponses {
     const val HTTP_OK: Int = 200
@@ -42,6 +49,13 @@ internal object DebugProviderResponses {
 
     fun ok(json: String, statusCode: Int = HTTP_OK): DispatchResult =
         DispatchResult(ok = true, statusCode = statusCode, json = json)
+
+    fun plainText(text: String, statusCode: Int = HTTP_OK): DispatchResult = DispatchResult(
+        ok = true,
+        statusCode = statusCode,
+        json = text,
+        contentType = DispatchResult.CONTENT_TYPE_TEXT_PLAIN,
+    )
 
     fun error(
         statusCode: Int,

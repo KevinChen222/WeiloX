@@ -217,7 +217,6 @@ core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/ad
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/adapter/PluginMediaDelegate.kt=518
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/adapter/PluginPodcastAndExtensionsDelegate.kt=837
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/auth/PluginAuthCoordinator.kt=638
-core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/diagnostics/PluginDiagnosticLogStore.kt=523
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/http/OkHttpPluginHttpProxy.kt=811
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/manager/DefaultPluginManager.kt=684
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/manager/ManagedPluginMusicSource.kt=1268
@@ -225,7 +224,7 @@ core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/ma
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/sandbox/IsolatedSandboxPluginJsEngine.kt=769
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/security/PluginEncryptedCookieJar.kt=502
 core/recommendations/src/main/kotlin/com/amplayer/navidrome/core/recommendations/OfflineRecommendationEvaluator.kt=947
-core/source/src/main/kotlin/com/amplayer/navidrome/core/source/PluginDiagnosticsContracts.kt=746
+core/source/src/main/kotlin/com/amplayer/navidrome/core/source/PluginDiagnosticsContracts.kt=635
 core/source/src/main/kotlin/com/amplayer/navidrome/core/source/StreamContracts.kt=663
 core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/CoverArtworkCache.kt=1083
 core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/CoverArtworkDiskStore.kt=650

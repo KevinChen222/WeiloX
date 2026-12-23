@@ -24,6 +24,8 @@ import com.amplayer.navidrome.ui.UiSettingsViewModel
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseNavigator
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
 import com.amplayer.navidrome.ui.player.LocalNowPlayingUiController
 import com.amplayer.navidrome.ui.player.rememberNowPlayingUiController
 import com.amplayer.navidrome.ui.settings.LocalSettingsSheetController
@@ -93,6 +95,8 @@ internal fun AppShellAutomationHost(
     val statusBarsInsets = WindowInsets.statusBars
     val imeInsets = WindowInsets.ime
     val bottomChromeClearance: Dp = LocalAmBottomChromePadding.current
+    val libraryTitleZoomRegistry = LocalLibraryTitleZoomRegistry.current
+    val albumZoomController = LocalAlbumZoomController.current
 
     val currentDensity by rememberUpdatedState(density)
     val currentView by rememberUpdatedState(view)
@@ -115,6 +119,8 @@ internal fun AppShellAutomationHost(
             uiSettingsViewModel,
             downloadsViewModel,
             isWideLayout,
+            libraryTitleZoomRegistry,
+            albumZoomController,
         ) {
             AppShellAutomationBindings(
                 navState = navState,
@@ -135,6 +141,8 @@ internal fun AppShellAutomationHost(
                 bottomInsetPxProvider = { with(currentDensity) { currentBottomClearance.toPx() } },
                 imeInsetPxProvider = { currentIme.getBottom(currentDensity).toFloat() },
                 isModalSettledProvider = { currentModalSettledProvider() },
+                libraryTitleZoomRegistry = libraryTitleZoomRegistry,
+                albumZoomController = albumZoomController,
             )
         }
 

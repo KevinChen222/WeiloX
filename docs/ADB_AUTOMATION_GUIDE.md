@@ -52,7 +52,11 @@ Reference guide for the `:core:automation` engine, debug-only ADB `ContentProvid
 | `/v1/state` | `ui_read_nav` | Reports session status, lifecycle flags (`isForeground`, `hasWindowFocus`, `isKeyguardLocked`, `isInteractive`, `sensitiveScreenActive`, `awaitingUserConfirmationCount`), `navigationStatus`, `captureStatus`, `mutationStatus`, `currentRoute`, `activeServerId`, `playbackState`, and `activeRequestCount`. Optional `?target=<id>` is checked against `SelfElevationGuard.checkReadTarget`. |
 | `/v1/requests` | Active session + any granted scope | Lists recent tracked automation requests (optional `?limit=<n>`). |
 | `/v1/result/<id>` | Active session + any granted scope | Returns completed JSON result for `<id>` (optional `?waitMs=<ms>`). Returns HTTP `202` (`result_not_ready`, retryable) while pending or `404` (`request_not_found`) if unknown. |
-| `/v1/diagnostics/sources` | `diagnostics` | Returns `activeGateMask` and metadata for every registered `@IntoSet DiagnosticsSource`. |
+| `/v1/diagnostics/sources` | `diagnostics` | Returns `activeGateMask` and metadata for every registered `@IntoSet DiagnosticsSource` (including `nav.transition` and `ui.frame_timing`). |
+| `/v1/ready/<requestId>` | `diagnostics` or `screenshots` | Plain-text LF readiness check (`ready\n` or `not_ready:<reason>\n`) for a prepared diagnostics session. |
+| `/v1/next-shot/<requestId>` | `screenshots` | Blocking plain-text LF checkpoint feed emitting `<node>\n` for each requested screenshot and `done\n` when capture finishes. |
+| `/v1/artifacts/<requestId>` | `diagnostics` or `screenshots` | Streams the finalized binary ZIP bundle (`application/zip`) directly over the provider pipe (`adb -s <SERIAL> exec-out ... > diag.zip`) with zero text framing. |
+| `/v1/shots/<requestId>/<node>` (`content write`, mode `w`) | `screenshots` | Accepts a raw PNG stream (`screencap -p`) for the requested positive integer `<node>`, validates PNG signature/IHDR/size/CRC32, and stores it into the session bundle. |
 | `/v1/targets` | `ui_read_nav` | Lists canonical UI targets with live reachability (`?q=<filter>&cursor=<c>&limit=<n>`). |
 | `/v1/targets/<targetId>` | `ui_read_nav` | Returns full parameter spec, supported actions, and live availability for a single canonical target. |
 | `/v1/visible` | `ui_read_nav` | Returns currently visible targets and open context-menu items with dp bounds, `entryId`, `occurrence`, and `menuOwner`. |
@@ -70,7 +74,9 @@ Reference guide for the `:core:automation` engine, debug-only ADB `ContentProvid
 | `stop_session` | Shell UID `2000` | Optional `--arg <reason>` or `--extra reason:s:<text>` (defaults to `stopped_by_adb`). Ends the active in-memory session immediately while **preserving** pre-authorization. |
 | `act` | `ui_act` (+ extension `requiredScopes`) | Dispatches an action (`click`, `long_click`, `scroll`, `back`, `input_text`, `set_slider`) on a visible non-protected target (`--arg <targetId>`, `--extra action:s:<verb>`, optional `--extra inputMode:s:coords_only`, `--extra entryId:s:<id>`, `--extra occurrence:s:<1-based>`). All arguments pass through `SelfElevationGuard.checkAction`. |
 | `plan` | `ui_read_nav` | Computes the deterministic normal-path step sequence to `--arg <targetId>` without mutating UI state (checks `expectedRevision`, `via`, `blockingDialogTag`, `requires_login`, `unavailable_for_source`, `missing_required_param`). |
-| `goto` | `ui_read_nav` | Executes the planned normal-path transitions to `--arg <targetId>` and waits for layout/animation settle. Strictly read-only (`actionExecuted = false`); never clicks a destructive or download item. Supports `--extra align:s:start\|center\|end\|nearest`, `--extra offsetDp:s:<dp>`, `--extra stickyState:s:before\|after`, `--extra entryId:s:<id>`, `--extra occurrence:s:<1-based>`. |
+| `goto` | `ui_read_nav` (+ `diagnostics` / `screenshots` when capture enabled) | Executes the planned normal-path transitions to `--arg <targetId>` and waits for layout/animation settle. Strictly read-only (`actionExecuted = false`); never clicks a destructive or download item. Supports `--extra align:s:start\|center\|end\|nearest`, `--extra offsetDp:s:<dp>`, `--extra stickyState:s:before\|after`, `--extra entryId:s:<id>`, `--extra occurrence:s:<1-based>`, plus one-shot diagnostics extras (`--extra diagnose:s:true`, `--extra capture:s:trace\|shots`, `--extra checkpoints:s:<csv>`, `--extra preRollMs:s:<ms>`, `--extra postRollMs:s:<ms>`, `--extra requestId:s:<id>`). |
+| `prepare` | `diagnostics` (`trace`) or `screenshots` (`shots`), plus `ui_read_nav` when target set | Prepares a diagnostics capture session (`--arg <targetId>` optional, `--extra capture:s:trace\|shots`, optional `--extra sources:s:<csv>`, `--extra checkpoints:s:<csv>`, `--extra preRollMs:s:<ms>`, `--extra postRollMs:s:<ms>`, `--extra requestId:s:<id>`). Returns `requestId`, `readyUri`, `artifactUri`, and (for `shots`) `nextShotUri` and `uploadShotUriPrefix`. |
+| `start` | Active prepared session | Executes a prepared diagnostics session identified by `--arg <requestId>` (or `--extra requestId:s:<id>`), collects frame/step/log telemetry (and `shots` checkpoints), commits the streaming ZIP bundle, and returns `DiagnosticsStartResponse` with `summary` and `artifactUri`. |
 | `wait` | `ui_read_nav` | Polls until a condition (`visible`, `gone`, `enabled`, `settled`, `page`, `menu_open`, `menu_closed`, `checked`, `selected`) holds on optional `--arg <targetId>` within `--extra timeoutMs:s:<ms>`. |
 | `assert` | `ui_read_nav` | Evaluates one or more property expectations (`visible`, `enabled`, `checked`, `selected`, `occluded`, `settled`, `label`, `page`, `menuOwner`, `entryId`, `stickyPinned`) on `--arg <targetId>` and returns structured per-check pass/fail records. |
 | `cancel` | Active session | Cancels an in-flight request identified by `--arg <requestId>` or `--extra requestId:s:<id>` (optional `--extra reason:s:<text>`). Preserves committed mutations and pending user confirmations. |
@@ -249,7 +255,126 @@ adb -s <SERIAL> forward tcp:<LOCAL_PORT> tcp:<DEVICE_LOCALHOST_PORT>
 
 ---
 
-## 8. Pluggable Registries & Feature Onboarding Checklist
+## 8. Diagnostics Capture Modes (`trace` & `shots`) and ZIP Bundle Layout
+
+Diagnostics collection is strictly opt-in and gated by `DiagnosticsGate`. When no capture session is active, `NavTransitionDiagnosticSource` (`nav.transition`) and `FrameTimingDiagnosticSource` (`ui.frame_timing`) unregister their `Choreographer` and `Window.OnFrameMetricsAvailableListener` callbacks so idle 120Hz rendering incurs zero overhead.
+
+### Capture Modes
+
+| Mode | Required Scope | What It Captures |
+| :--- | :--- | :--- |
+| `off` | None | Default. Normal navigation without diagnostics overhead. |
+| `trace` | `diagnostics` (+ `ui_read_nav` if navigating) | Monotonic clock anchor, navigation step timeline (`steps.jsonl`), delta-encoded frame telemetry (`frames.jsonl` from `nav.transition` and `ui.frame_timing`), live redacted plugin & source logs (`logs.jsonl`), and rule-based `summary.json`. |
+| `shots` | `screenshots` (+ `ui_read_nav` if navigating; optional `diagnostics` for source snapshots) | Everything in `trace` plus checkpoint-synchronized PNG screenshots (`start`, `stickyBefore`, `pageStable`, `stickyAfter`, `targetStable`, `failure`, or custom `--extra checkpoints:s:<csv>`) streamed via `screencap -p` into `/v1/shots/<requestId>/<node>`. Aborts and purges staged screenshots if a sensitive screen activates. |
+
+### ZIP Bundle Layout (`/v1/artifacts/<requestId>`)
+
+Bundles are cached under private `context.cacheDir/adb_diag` (LRU eviction, TTL, and `Application.onTrimMemory` / `onLowMemory` trimming) and streamed directly as `application/zip` with zero full-archive memory buffering:
+
+| Entry | Compression | Contents |
+| :--- | :--- | :--- |
+| `manifest.json` | `DEFLATED` | Schema version, `requestId`, `captureMode`, separate `navigationStatus` and `captureStatus`, clock anchor (`t0MonoNanos`, `t0BootNanos`, `t0WallEpochMs`, `wallClockJumped`), start/end routes, counts, and file inventory. |
+| `steps.jsonl` | `DEFLATED` | One compact JSON object per navigation step (`step`, `action`, `from`, `to`, `tStartMs`, `tEndMs`, `durationMs`, `ok`, `checkpoint`, `errorCode`). |
+| `frames.jsonl` | `DEFLATED` | Field-level delta records with periodic self-healing keyframes (`seq`, `tMs`, `keyframe`, `gap`, `droppedFrames`, `stepIndex`, `janky`, `frameDurationMs`, `changed`, `removed`) covering `library.title.overlay.alpha`, `library.title.inline.alpha`, `library.title.large.alpha`, `album.zoom.progress`, and `frame.*` metrics. |
+| `logs.jsonl` | `DEFLATED` | Live redacted `PluginDiagnosticLogger` events emitted during the session (correlated by `requestId`) plus `DiagnosticsSource` start/finish snapshots and lifecycle abort records. |
+| `summary.json` | `DEFLATED` | Rule-based `DiagnosticsSummary` separating measured `observations` from visual `inferences` (`dual_title_overlap_suspect`, `jank_burst_suspect`, `telemetry_sampling_gap` with `requiresPixelVerification = true`) and optional `suggestedNextCaptureMode`. |
+| `shots/<node>_<checkpoint>.png` | `STORED` | Validated PNG screenshots captured during `shots` mode, stored uncompressed with precomputed `CRC32` and byte length. |
+| `shot-index.jsonl` | `DEFLATED` | Per-shot metadata (`node`, `checkpoint`, `fileName`, `stepIndex`, `tRequestedMs`, `tCapturedMs`, `width`, `height`, `sizeBytes`, `crc32`, `alignmentUncertain`, `status`). |
+
+### Wireless ADB Diagnostics Workflows (Bash / zsh)
+
+Always pass `-s <SERIAL>` (for example `<DEVICE_IP>:<DEBUG_PORT>` after `adb connect <DEVICE_IP>:<DEBUG_PORT>`).
+
+#### A. Multi-line `trace` Capture (One-Shot `goto` + Pull ZIP)
+
+```bash
+SERIAL="<DEVICE_IP>:<DEBUG_PORT>"
+REQ_ID="trace-lib-001"
+
+adb -s "$SERIAL" shell content read \
+  --uri content://com.amplayer.navidrome.debug/v1/diagnostics/sources
+
+adb -s "$SERIAL" shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method goto \
+  --arg library.header.title \
+  --extra stickyState:s:after \
+  --extra capture:s:trace \
+  --extra preRollMs:s:100 \
+  --extra postRollMs:s:150 \
+  --extra requestId:s:"$REQ_ID"
+
+adb -s "$SERIAL" exec-out \
+  "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/$REQ_ID" \
+  > "${REQ_ID}.zip"
+
+unzip -l "${REQ_ID}.zip"
+```
+
+#### B. Single-line `trace` Capture + Pull ZIP
+
+```bash
+adb -s <SERIAL> shell content call --uri content://com.amplayer.navidrome.debug --method goto --arg library.header.title --extra stickyState:s:after --extra diagnose:s:true --extra requestId:s:trace-001 && adb -s <SERIAL> exec-out "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/trace-001" > trace-001.zip
+```
+
+#### C. Multi-line `shots` Capture (`prepare` -> `ready` -> Shot Upload Loop + `start` -> Pull ZIP)
+
+```bash
+SERIAL="<DEVICE_IP>:<DEBUG_PORT>"
+REQ_ID="shots-lib-001"
+
+# 1. Prepare shots session
+adb -s "$SERIAL" shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method prepare \
+  --arg library.header.title \
+  --extra capture:s:shots \
+  --extra stickyState:s:after \
+  --extra preRollMs:s:100 \
+  --extra postRollMs:s:150 \
+  --extra requestId:s:"$REQ_ID"
+
+# 2. Verify readiness (expects "ready")
+adb -s "$SERIAL" shell content read \
+  --uri "content://com.amplayer.navidrome.debug/v1/ready/$REQ_ID"
+
+# 3. Start background shot uploader loop watching /v1/next-shot/<requestId>
+(
+  while true; do
+    NODE=$(adb -s "$SERIAL" shell content read \
+      --uri "content://com.amplayer.navidrome.debug/v1/next-shot/$REQ_ID" | tr -d '\r\n')
+    [ -z "$NODE" ] || [ "$NODE" = "done" ] && break
+    adb -s "$SERIAL" shell \
+      "screencap -p | content write --uri content://com.amplayer.navidrome.debug/v1/shots/$REQ_ID/$NODE"
+  done
+) &
+SHOT_LOOP_PID=$!
+
+# 4. Run navigation + diagnostics session
+adb -s "$SERIAL" shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method start \
+  --arg "$REQ_ID"
+
+wait "$SHOT_LOOP_PID"
+
+# 5. Stream finalized ZIP bundle (manifest, steps, frames, logs, summary, shots/*.png, shot-index)
+adb -s "$SERIAL" exec-out \
+  "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/$REQ_ID" \
+  > "${REQ_ID}.zip"
+
+unzip -l "${REQ_ID}.zip"
+```
+
+#### D. Single-line `shots` Capture + Pull ZIP
+
+```bash
+REQ_ID=shots-001; adb -s <SERIAL> shell content call --uri content://com.amplayer.navidrome.debug --method prepare --arg library.header.title --extra capture:s:shots --extra stickyState:s:after --extra requestId:s:$REQ_ID && (while NODE=$(adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/next-shot/$REQ_ID | tr -d '\r\n') && [ -n "$NODE" ] && [ "$NODE" != "done" ]; do adb -s <SERIAL> shell "screencap -p | content write --uri content://com.amplayer.navidrome.debug/v1/shots/$REQ_ID/$NODE"; done) & PID=$!; adb -s <SERIAL> shell content call --uri content://com.amplayer.navidrome.debug --method start --arg $REQ_ID; wait $PID; adb -s <SERIAL> exec-out "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/$REQ_ID" > ${REQ_ID}.zip
+```
+
+---
+
+## 9. Pluggable Registries & Feature Onboarding Checklist
 
 `:core:automation` exposes five Hilt `@IntoSet`-extensible registries so new pages, controls, actions, business tools, and diagnostic sources integrate without editing central core files:
 
