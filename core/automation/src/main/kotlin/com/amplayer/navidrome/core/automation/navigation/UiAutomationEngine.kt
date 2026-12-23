@@ -7,6 +7,8 @@ import com.amplayer.navidrome.core.automation.protocol.MutationStatus
 import com.amplayer.navidrome.core.automation.protocol.NavigationStatus
 import com.amplayer.navidrome.core.automation.protocol.RequestLifecycleState
 import com.amplayer.navidrome.core.automation.protocol.RequestRegistrationResult
+import com.amplayer.navidrome.core.automation.registry.ActionRegistry
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.automation.registry.NavigationRegistry
 import com.amplayer.navidrome.core.automation.registry.TargetRegistry
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
@@ -51,6 +53,7 @@ class UiAutomationEngine private constructor(
     private val clock: MonotonicClock,
     private val targetRegistry: TargetRegistry = TargetRegistry.Empty,
     private val navigationRegistry: NavigationRegistry = NavigationRegistry.Empty,
+    private val actionRegistry: ActionRegistry = ActionRegistry.Empty,
 ) {
     @Inject
     constructor(
@@ -61,6 +64,7 @@ class UiAutomationEngine private constructor(
         clock: MonotonicClock,
         targetRegistry: TargetRegistry,
         navigationRegistry: NavigationRegistry,
+        actionRegistry: ActionRegistry,
     ) : this(
         sessionManager = sessionManager,
         lifecycleGuard = lifecycleGuard,
@@ -69,6 +73,7 @@ class UiAutomationEngine private constructor(
         clock = clock,
         targetRegistry = targetRegistry,
         navigationRegistry = navigationRegistry,
+        actionRegistry = actionRegistry,
     )
 
     private class ActiveOperation(
@@ -186,14 +191,16 @@ class UiAutomationEngine private constructor(
                 message = elevationCheck.reason ?: "Action violates self-elevation boundary",
             )
         }
-        if (targetRegistry.findTarget(targetId)?.protectedFromMutation == true) {
+        val descriptor = targetRegistry.findTarget(targetId)
+        if (descriptor?.protectedFromMutation == true) {
             return UiAutomationSupport.failureResult(
                 targetId = targetId, args = extras,
                 errorCode = AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN,
                 message = "Target '$targetId' is protected against automation mutation",
             )
         }
-        if (action !in UiNavActions.ALL) {
+        val targetType = AutomationTargetType.fromWireName(descriptor?.type) ?: AutomationTargetType.CUSTOM
+        if (!actionRegistry.isActionSupported(targetId, targetType, action)) {
             return UiAutomationSupport.failureResult(
                 targetId = targetId, args = extras,
                 errorCode = UiNavErrorCodes.UNSUPPORTED_ACTION,
@@ -206,7 +213,9 @@ class UiAutomationEngine private constructor(
             message = "UI automation host bridge is not bound",
         )
         return runSerializedOperation("act", targetId, extras, bridge) { requestId, initialSnapshot ->
-            UiNavigationExecutor.executeAct(requestId, targetId, action, extras, bridge, initialSnapshot)
+            UiNavigationExecutor.executeAct(
+                requestId, targetId, targetType, action, extras, bridge, initialSnapshot, actionRegistry,
+            )
         }
     }
 
@@ -474,8 +483,9 @@ class UiAutomationEngine private constructor(
             clock: MonotonicClock,
             targetRegistry: TargetRegistry = TargetRegistry.Empty,
             navigationRegistry: NavigationRegistry = NavigationRegistry.Empty,
+            actionRegistry: ActionRegistry = ActionRegistry.Empty,
         ): UiAutomationEngine = UiAutomationEngine(
-            sessionManager, lifecycleGuard, requestRegistry, hostBridge, clock, targetRegistry, navigationRegistry,
+            sessionManager, lifecycleGuard, requestRegistry, hostBridge, clock, targetRegistry, navigationRegistry, actionRegistry,
         )
     }
 }

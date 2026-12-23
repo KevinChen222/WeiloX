@@ -1,10 +1,13 @@
 package com.amplayer.navidrome.core.automation.navigation
 
+import com.amplayer.navidrome.core.automation.registry.ActionRegistry
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.automation.registry.NavigationRegistry
 import com.amplayer.navidrome.core.automation.registry.TargetRegistry
 import com.amplayer.navidrome.core.automation.session.MonotonicClock
 import com.amplayer.navidrome.core.automation.spi.UiAutomationHostBridge
 import com.amplayer.navidrome.core.automation.spi.UiHostSnapshot
+import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
 import java.util.Locale
 
 /**
@@ -118,7 +121,7 @@ internal object UiNavigationExecutor {
             val startMs = clock.elapsedRealtimeMillis()
             var stepSpec = step.copy(params = stepParams)
             stepObserver?.onStepStarted(requestId, stepSpec, bridge.currentSnapshot())
-            var outcome = bridge.executeStep(stepSpec)
+            var outcome = executePlannedStep(stepSpec, navigationRegistry, bridge)
 
             if (!outcome.ok && outcome.candidates.size > 1) {
                 when (val res = UiAutomationSupport.resolveDuplicateCandidate(outcome.candidates, effectiveArgs)) {
@@ -128,7 +131,7 @@ internal object UiNavigationExecutor {
                             lastEntryId = candidateEntryId
                             effectiveArgs["entryId"] = candidateEntryId
                             stepSpec = stepSpec.copy(params = stepSpec.params + ("entryId" to candidateEntryId))
-                            outcome = bridge.executeStep(stepSpec)
+                            outcome = executePlannedStep(stepSpec, navigationRegistry, bridge)
                         }
                     }
                     is CandidateResolution.Ambiguous -> return UiAutomationSupport.ambiguousResult(
@@ -205,10 +208,12 @@ internal object UiNavigationExecutor {
     suspend fun executeAct(
         requestId: String,
         targetId: String,
+        targetType: AutomationTargetType,
         action: String,
         extras: Map<String, String>,
         bridge: UiAutomationHostBridge,
         initialSnapshot: UiHostSnapshot,
+        actionRegistry: ActionRegistry = ActionRegistry.Empty,
     ): Pair<UiNavigationResult, Boolean> {
         val expectedRevision = extras["expectedRevision"]?.trim()?.toLongOrNull()
         if (expectedRevision != null && expectedRevision != initialSnapshot.revision) {
@@ -252,7 +257,12 @@ internal object UiNavigationExecutor {
             ) to false
         }
 
-        val outcome = bridge.executeAction(targetId, action, effectiveArgs)
+        val adapter = actionRegistry.findAdapter(targetId, targetType, action)
+        val outcome = if (adapter != null) {
+            adapter.execute(targetId, action, effectiveArgs)
+        } else {
+            bridge.executeAction(targetId, action, effectiveArgs)
+        }
         if (!outcome.ok && outcome.candidates.size > 1) {
             val cur = bridge.currentSnapshot()
             return when (val res = UiAutomationSupport.resolveDuplicateCandidate(outcome.candidates, effectiveArgs)) {
@@ -280,12 +290,26 @@ internal object UiNavigationExecutor {
             status = if (outcome.ok) UiNavStatuses.OK else (outcome.errorCode ?: UiNavErrorCodes.STEP_FAILED),
             navigationStatus = if (outcome.ok) UiNavStatuses.SUCCEEDED else UiNavStatuses.FAILED,
             revision = finalSnapshot.revision, from = initialSnapshot.currentPage, page = finalSnapshot.currentPage,
-            targetId = targetId, args = effectiveArgs, visible = outcome.ok, enabled = outcome.ok,
+            targetId = targetId, args = effectiveArgs,
+            visible = outcome.visible ?: outcome.ok,
+            enabled = outcome.enabled ?: outcome.ok,
+            checked = outcome.checked,
+            selected = outcome.selected,
+            value = outcome.value,
             settled = settled && finalSnapshot.settled, actionExecuted = outcome.actionExecuted,
             executionMode = outcome.executionMode, entryId = outcome.entryId ?: resolvedEntryId,
             menuOwner = outcome.menuOwner ?: finalSnapshot.openMenuOwner,
             candidates = outcome.candidates, boundsDp = outcome.boundsDp,
             errorCode = outcome.errorCode, message = outcome.message,
         ) to outcome.mutationCommitted
+    }
+
+    private suspend fun executePlannedStep(
+        step: UiNavStepSpec,
+        navigationRegistry: NavigationRegistry,
+        bridge: UiAutomationHostBridge,
+    ): UiStepExecutionOutcome {
+        val handler = navigationRegistry.findStepHandler(step)
+        return if (handler != null) handler.execute(step) else bridge.executeStep(step)
     }
 }

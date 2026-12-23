@@ -4,12 +4,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import com.amplayer.navidrome.core.automation.navigation.UiCandidateItem
-import com.amplayer.navidrome.core.automation.navigation.UiExecutionMode
-import com.amplayer.navidrome.core.automation.navigation.UiNavActions
-import com.amplayer.navidrome.core.automation.navigation.UiNavErrorCodes
 import com.amplayer.navidrome.core.automation.navigation.UiNavStepSpec
-import com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner
 import com.amplayer.navidrome.core.automation.navigation.UiVisibleElement
+import com.amplayer.navidrome.core.automation.registry.NavigationStepHandler
+import com.amplayer.navidrome.core.automation.registry.TargetRegistry
 import com.amplayer.navidrome.core.automation.spi.UiActionExecutionOutcome
 import com.amplayer.navidrome.core.automation.spi.UiAutomationHostBridge
 import com.amplayer.navidrome.core.automation.spi.UiChildrenPage
@@ -24,17 +22,43 @@ import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 @Singleton
-class AppUiAutomationHostBridge @Inject constructor(
+class AppUiAutomationHostBridge internal constructor(
     private val registry: UiAutomationRegistry,
     private val playbackController: PlaybackController,
+    private val targetRegistry: TargetRegistry,
+    stepHandlers: Set<NavigationStepHandler>,
+    private val uiDispatcher: CoroutineContext,
 ) : UiAutomationHostBridge {
 
-    private val stepExecutor = AppUiAutomationStepExecutor(registry, playbackController)
+    @Inject
+    constructor(
+        registry: UiAutomationRegistry,
+        playbackController: PlaybackController,
+        targetRegistry: TargetRegistry,
+        stepHandlers: Set<@JvmSuppressWildcards NavigationStepHandler>,
+    ) : this(
+        registry = registry,
+        playbackController = playbackController,
+        targetRegistry = targetRegistry,
+        stepHandlers = stepHandlers,
+        uiDispatcher = AndroidUiDispatcher.Main,
+    )
+
+    private val stepExecutor = AppUiAutomationStepExecutor(registry, playbackController, stepHandlers, uiDispatcher)
+    private val scrollExecutor = AppUiAutomationScrollExecutor(registry, playbackController)
+    private val actionExecutor = AppUiAutomationActionExecutor(
+        registry = registry,
+        targetRegistry = targetRegistry,
+        stepExecutor = stepExecutor,
+        scrollExecutor = scrollExecutor,
+        uiDispatcher = uiDispatcher,
+    )
     private val childrenProvider = AppUiAutomationChildrenProvider(playbackController)
 
     override fun currentSnapshot(): UiHostSnapshot {
@@ -229,6 +253,7 @@ class AppUiAutomationHostBridge @Inject constructor(
                 label = target.label,
                 entryId = target.entryId,
                 boundsDp = rect?.toUiRectDp(density),
+                properties = target.value?.let { mapOf("value" to it) }.orEmpty(),
             )
         }
 
@@ -251,112 +276,7 @@ class AppUiAutomationHostBridge @Inject constructor(
         targetId: String,
         action: String,
         params: Map<String, String>,
-    ): UiActionExecutionOutcome {
-        val bindings = registry.bindings ?: return UiActionExecutionOutcome(
-            ok = false,
-            errorCode = UiNavErrorCodes.BRIDGE_UNAVAILABLE,
-            message = "UI shell is not attached",
-        )
-        return withContext(AndroidUiDispatcher.Main) {
-            val normalizedId = targetId.trim()
-            val normalizedAction = action.trim().lowercase(Locale.ROOT)
-            val density = bindings.densityProvider()
-
-            if (normalizedId == "navigation.back" || normalizedAction == UiNavActions.BACK) {
-                val res = stepExecutor.executeStep(UiNavStepSpec(1, UiNavigationPlanner.STEP_NAVIGATE_BACK, "", ""))
-                return@withContext UiActionExecutionOutcome(
-                    ok = res.ok,
-                    actionExecuted = res.ok,
-                    executionMode = UiExecutionMode.SEMANTIC_CALLBACK,
-                    errorCode = res.errorCode,
-                    message = res.message,
-                )
-            }
-
-            if (normalizedId == "library.playlist.track.more.cache") {
-                val menuState = resolveActiveContextMenu(bindings)
-                if (menuState == null || !menuState.isSettledOpen) {
-                    return@withContext UiActionExecutionOutcome(
-                        ok = false,
-                        errorCode = UiNavErrorCodes.TARGET_NOT_FOUND,
-                        message = "Track context menu is not open",
-                    )
-                }
-                val owner = menuState.activeAnchorId
-                val invoked = menuState.invokeActionById(MENU_ACTION_ID_DOWNLOAD)
-                return@withContext UiActionExecutionOutcome(
-                    ok = invoked,
-                    actionExecuted = invoked,
-                    executionMode = UiExecutionMode.SEMANTIC_CALLBACK,
-                    menuOwner = owner,
-                    mutationCommitted = invoked,
-                    committedTargetKind = if (invoked) "offline_download" else null,
-                    errorCode = if (invoked) null else UiNavErrorCodes.TARGET_NOT_FOUND,
-                    message = if (invoked) null else "Cache action '$MENU_ACTION_ID_DOWNLOAD' not found in open menu",
-                )
-            }
-
-            if (normalizedId == "search.input" && normalizedAction == UiNavActions.INPUT_TEXT) {
-                val text = params["text"] ?: params["query"] ?: ""
-                bindings.navState.activateSearchInput()
-                bindings.libraryBrowseViewModel.updateSearchQuery(text)
-                return@withContext UiActionExecutionOutcome(ok = true, actionExecuted = true)
-            }
-
-            val matches = filterRegisteredTargets(registry.findTargetsById(normalizedId), params)
-            if (matches.size > 1) {
-                val candidates = matches.mapIndexed { idx, target ->
-                    UiCandidateItem(
-                        entryId = target.entryId,
-                        occurrence = target.occurrence ?: (idx + 1),
-                        title = target.label ?: target.dataId ?: target.targetId,
-                        index = idx,
-                    )
-                }
-                return@withContext UiActionExecutionOutcome(
-                    ok = false,
-                    candidates = candidates,
-                    errorCode = UiNavErrorCodes.AMBIGUOUS_TARGET,
-                    message = "Multiple targets match '$normalizedId'",
-                )
-            }
-            val target = matches.firstOrNull() ?: return@withContext UiActionExecutionOutcome(
-                ok = false,
-                errorCode = UiNavErrorCodes.TARGET_NOT_FOUND,
-                message = "Target '$normalizedId' is not visible or registered",
-            )
-            if (!target.enabled) {
-                return@withContext UiActionExecutionOutcome(
-                    ok = false,
-                    errorCode = UiNavErrorCodes.STEP_FAILED,
-                    message = "Target '$normalizedId' is disabled",
-                )
-            }
-            val invoked = when (normalizedAction) {
-                UiNavActions.CLICK -> target.onClick?.let { it(); true } ?: false
-                UiNavActions.LONG_CLICK -> target.onLongClick?.let { it(); true } ?: false
-                UiNavActions.INPUT_TEXT -> {
-                    val value = params["text"] ?: params["value"] ?: params["query"] ?: ""
-                    target.onInputText?.let { it(value); true } ?: false
-                }
-                UiNavActions.SET_SLIDER -> {
-                    val value = params["value"]?.trim()?.toFloatOrNull()
-                    if (value != null && target.onSetSlider != null) { target.onSetSlider.invoke(value); true } else false
-                }
-                else -> false
-            }
-            UiActionExecutionOutcome(
-                ok = invoked,
-                actionExecuted = invoked,
-                executionMode = UiExecutionMode.SEMANTIC_CALLBACK,
-                boundsDp = target.boundsPx?.toUiRectDp(density),
-                entryId = target.entryId,
-                mutationCommitted = invoked,
-                errorCode = if (invoked) null else UiNavErrorCodes.UNSUPPORTED_ACTION,
-                message = if (invoked) null else "Action '$normalizedAction' is not supported on '$normalizedId'",
-            )
-        }
-    }
+    ): UiActionExecutionOutcome = actionExecutor.executeAction(targetId, action, params)
 
     private fun inspectLibraryStickyHeader(
         bindings: AppShellAutomationBindings,

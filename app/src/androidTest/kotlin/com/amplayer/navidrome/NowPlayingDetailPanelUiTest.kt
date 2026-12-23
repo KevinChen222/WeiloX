@@ -1,5 +1,6 @@
 package com.amplayer.navidrome
 
+import android.content.Context
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
@@ -35,6 +36,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.AppleMusicTheme
@@ -458,10 +460,12 @@ class NowPlayingDetailPanelUiTest {
         }
 
         // Custom accessibility remove action on q-next-2 -> also fires exactly once.
+        val expectedRemoveLabel = ApplicationProvider.getApplicationContext<Context>()
+            .getString(R.string.player_queue_remove)
         val removeAction = composeRule.onNodeWithTag("queue_item_q-next-2")
             .fetchSemanticsNode()
             .config[SemanticsActions.CustomActions]
-            .single { it.label == "从待播清单移除" }
+            .single { it.label == expectedRemoveLabel }
         composeRule.runOnIdle {
             assertTrue(removeAction.action())
             assertEquals(listOf("q-next-1", "q-next-2"), removedIds)

@@ -197,7 +197,8 @@ class AdbAutomationSessionManagerTest {
         assertNotNull(token1)
         assertEquals(AdbAutomationSessionManager.MCP_TOKEN_ENTROPY_BYTES * 2, token1!!.length)
         assertTrue(manager.verifyMcpBearerToken(token1))
-        assertFalse(manager.verifyMcpBearerToken("${token1.dropLast(1)}0"))
+        val tamperedToken = token1.dropLast(1) + if (token1.last() == '0') '1' else '0'
+        assertFalse(manager.verifyMcpBearerToken(tamperedToken))
         assertFalse(manager.verifyMcpBearerToken(""))
         assertFalse(manager.verifyMcpBearerToken(null))
 

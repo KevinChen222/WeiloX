@@ -4,6 +4,7 @@ import androidx.compose.ui.platform.AndroidUiDispatcher
 import com.amplayer.navidrome.core.automation.navigation.UiNavErrorCodes
 import com.amplayer.navidrome.core.automation.navigation.UiNavStepSpec
 import com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner
+import com.amplayer.navidrome.core.automation.registry.NavigationStepHandler
 import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.model.ArtistRef
@@ -15,20 +16,28 @@ import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.player.NowPlayingSubView
 import com.amplayer.navidrome.ui.settings.SettingsSubPage
 import java.util.Locale
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.withContext
 
 internal class AppUiAutomationStepExecutor(
     private val registry: UiAutomationRegistry,
     private val playbackController: PlaybackController,
+    stepHandlers: Set<NavigationStepHandler> = emptySet(),
+    private val uiDispatcher: CoroutineContext = AndroidUiDispatcher.Main,
 ) {
+    private val orderedStepHandlers: List<NavigationStepHandler> = stepHandlers.sortedBy { it.handlerId }
     private val scrollExecutor = AppUiAutomationScrollExecutor(registry, playbackController)
 
     suspend fun executeStep(step: UiNavStepSpec): UiStepExecutionOutcome {
+        val customHandler = orderedStepHandlers.firstOrNull { it.supports(step) }
+        if (customHandler != null) {
+            return withContext(uiDispatcher) { customHandler.execute(step) }
+        }
         val bindings = registry.bindings ?: return fail(
             UiNavErrorCodes.BRIDGE_UNAVAILABLE,
             "UI shell is not attached",
         )
-        return withContext(AndroidUiDispatcher.Main) {
+        return withContext(uiDispatcher) {
             when (step.action) {
                 UiNavigationPlanner.STEP_CLOSE_LYRICS_SHARE -> {
                     bindings.nowPlayingUiController.dismissLyricsShareSheet()

@@ -1,10 +1,12 @@
 package com.amplayer.navidrome.core.automation.registry
 
+import com.amplayer.navidrome.core.automation.navigation.UiNavStepSpec
 import com.amplayer.navidrome.core.automation.navigation.UiTargetDescriptor
 import com.amplayer.navidrome.core.automation.navigation.UiTargetParamSpec
 import com.amplayer.navidrome.core.automation.protocol.AUTOMATION_PROTOCOL_VERSION
 import com.amplayer.navidrome.core.automation.spi.UiActionExecutionOutcome
 import com.amplayer.navidrome.core.automation.spi.UiSourceKind
+import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
 import java.util.Locale
 import kotlinx.serialization.Serializable
 
@@ -76,7 +78,8 @@ interface AutomationActionAdapter {
         targetId: String,
         targetType: AutomationTargetType,
         action: String,
-    ): Boolean = action == descriptor.action
+    ): Boolean = action.equals(descriptor.action, ignoreCase = true) &&
+        (descriptor.targetTypes.isEmpty() || targetType.wireName in descriptor.targetTypes)
 
     suspend fun execute(
         targetId: String,
@@ -114,6 +117,16 @@ data class NavigationNodeEdge(
 interface NavigationNodeContributor {
     val contributorId: String
     fun edges(): List<NavigationNodeEdge>
+}
+
+/**
+ * Multibound SPI (`@IntoSet`) allowing feature modules to execute custom navigation steps
+ * declared by [NavigationNodeContributor] without modifying central step executors.
+ */
+interface NavigationStepHandler {
+    val handlerId: String
+    fun supports(step: UiNavStepSpec): Boolean
+    suspend fun execute(step: UiNavStepSpec): UiStepExecutionOutcome
 }
 
 /**

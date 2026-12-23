@@ -346,6 +346,22 @@ class LoopbackMcpServerTest {
         assertConnectionRefused(port)
     }
 
+    @Test
+    fun replacingActiveSessionRebindsCleanlyAndRotatesToken() = runBlocking {
+        val (firstPort, firstToken) = startMcpSession(setOf(AdbAutomationScope.UI_READ_NAV))
+        val (secondPort, secondToken) = startMcpSession(setOf(AdbAutomationScope.UI_READ_NAV, AdbAutomationScope.PLAYLIST_READ))
+        assertTrue(firstToken != secondToken)
+        if (firstPort != secondPort) {
+            assertConnectionRefused(firstPort)
+        }
+        val okResp = sendRawPost(
+            port = secondPort,
+            body = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""",
+            authHeader = "Bearer $secondToken",
+        )
+        assertEquals(200, okResp.statusCode)
+    }
+
     private suspend fun startMcpSession(scopes: Set<AdbAutomationScope>): Pair<Int, String> {
         sessionManager.startSession(scopes = scopes, enableMcpBridge = true)
         val runningState = withTimeout(3_000L) {

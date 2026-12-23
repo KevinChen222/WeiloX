@@ -157,11 +157,16 @@ class DebugToolInvokeHandler @Inject constructor(
             } else {
                 MutationStatus.NONE
             }
+            val targetKind = when {
+                !toolResult.mutationCommitted -> null
+                toolId in AgentPlaylistToolNames.WRITE_TOOLS -> "playlist"
+                else -> "tool"
+            }
             requestRegistry.completeSuccess(
                 requestId = requestId,
                 resultJson = toolResult.payloadJson,
                 mutationStatus = mutationStatus,
-                committedTargetKind = if (toolResult.mutationCommitted) "playlist" else null,
+                committedTargetKind = targetKind,
                 committedSanitizedSummary = if (toolResult.mutationCommitted) toolId else null,
             )
         } else {

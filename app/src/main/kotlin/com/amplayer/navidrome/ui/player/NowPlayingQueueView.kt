@@ -976,15 +976,11 @@ private fun QueueTrackRow(
     val rowInteraction = remember { MutableInteractionSource() }
     val pressIndication = amTrackRowPressIndication(tint = Color.White, alpha = 0.12f)
     var rowWidthPx by remember(item.queueItemId) { mutableFloatStateOf(0f) }
-    val autoDeleteThresholdPx = QueueSwipeRevealMath.resolveAutoDeleteThresholdPx(
-        rowWidthPx = rowWidthPx,
-        minThresholdPx = minAutoDeleteThresholdPx,
-    )
-    val swipeRowState = rememberQueueSwipeRowState(
-        itemKey = item.queueItemId,
-        isSwipeOpen = isSwipeOpen,
-        revealWidthPx = revealWidthPx,
-    )
+    val autoDeleteThresholdPx = QueueSwipeRevealMath.resolveAutoDeleteThresholdPx(rowWidthPx, minAutoDeleteThresholdPx)
+    val swipeRowState = rememberQueueSwipeRowState(item.queueItemId, isSwipeOpen, revealWidthPx)
+    var removeDispatched by remember(item.queueItemId) { mutableStateOf(false) }
+    val latestOnRemove by rememberUpdatedState(onRemove)
+    val dispatchRemoveOnce: () -> Unit = { if (!removeDispatched) { removeDispatched = true; latestOnRemove() } }
 
     val latestOnBumpUp by rememberUpdatedState(onBumpUp)
     val latestOnDragStart by rememberUpdatedState(onDragStart)
@@ -1024,7 +1020,7 @@ private fun QueueTrackRow(
                 maxOverswipePx = maxOverswipePx,
                 autoDeleteThresholdPx = autoDeleteThresholdPx,
                 offsetProvider = { swipeRowState.currentOffsetPx() },
-                onDelete = onRemove,
+                onDelete = dispatchRemoveOnce,
                 modifier = Modifier.matchParentSize(),
             )
 
@@ -1048,10 +1044,7 @@ private fun QueueTrackRow(
                     .testTag(rowTestTag)
                     .semantics {
                         customActions = listOf(
-                            CustomAccessibilityAction(label = removeFromQueueLabel) {
-                                onRemove()
-                                true
-                            },
+                            CustomAccessibilityAction(label = removeFromQueueLabel) { dispatchRemoveOnce(); true },
                         )
                     }
                     .clip(AmHardwareShapes.SearchField)
@@ -1090,7 +1083,7 @@ private fun QueueTrackRow(
                         rowState = swipeRowState,
                         onSwipeStart = onSwipeStart,
                         onAutoDeleteThresholdChanged = onAutoDeleteThresholdChanged,
-                        onAutoDeleteTriggered = onRemove,
+                        onAutoDeleteTriggered = dispatchRemoveOnce,
                         onSwipeSettled = onSwipeSettled,
                     )
                     .padding(horizontal = 4.dp, vertical = 7.dp),

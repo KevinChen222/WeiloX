@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.automation.protocol.CommittedMutationRecorder
 import com.amplayer.navidrome.core.automation.registry.AutomationActionAdapter
 import com.amplayer.navidrome.core.automation.registry.AutomationToolContributor
 import com.amplayer.navidrome.core.automation.registry.NavigationNodeContributor
+import com.amplayer.navidrome.core.automation.registry.NavigationStepHandler
 import com.amplayer.navidrome.core.automation.registry.TargetCatalogContributor
 import com.amplayer.navidrome.core.automation.session.AdbPreAuthStore
 import com.amplayer.navidrome.core.automation.session.MonotonicClock
@@ -88,6 +89,9 @@ abstract class AutomationModule {
 
     @Multibinds
     abstract fun bindNavigationNodeContributors(): Set<NavigationNodeContributor>
+
+    @Multibinds
+    abstract fun bindNavigationStepHandlers(): Set<NavigationStepHandler>
 
     @Multibinds
     abstract fun bindAutomationActionAdapters(): Set<AutomationActionAdapter>

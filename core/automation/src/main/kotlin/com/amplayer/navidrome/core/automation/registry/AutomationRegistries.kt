@@ -1,10 +1,14 @@
 package com.amplayer.navidrome.core.automation.registry
 
+import com.amplayer.navidrome.core.automation.navigation.UiNavActions
 import com.amplayer.navidrome.core.automation.navigation.UiNavErrorCodes
+import com.amplayer.navidrome.core.automation.navigation.UiNavStepSpec
 import com.amplayer.navidrome.core.automation.navigation.UiTargetCatalogSpec
 import com.amplayer.navidrome.core.automation.navigation.UiTargetDescriptor
 import com.amplayer.navidrome.core.automation.navigation.UiTargetPage
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
+import com.amplayer.navidrome.core.automation.protocol.AutomationErrorResponse
+import com.amplayer.navidrome.core.automation.protocol.AutomationJson
 import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
 import com.amplayer.navidrome.core.automation.session.SelfElevationGuard
 import com.amplayer.navidrome.core.automation.spi.AutomationDiagnosticsCatalog
@@ -15,6 +19,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.serialization.encodeToString
 
 /**
  * Merges built-in [UiTargetCatalogSpec] targets with all multibound [TargetCatalogContributor]s,
@@ -119,6 +124,16 @@ class ActionRegistry @Inject constructor(
         action: String,
     ): AutomationActionAdapter? = orderedAdapters.firstOrNull { it.supports(targetId, targetType, action) }
 
+    fun isActionSupported(
+        targetId: String,
+        targetType: AutomationTargetType,
+        action: String,
+    ): Boolean {
+        val normalized = action.trim().lowercase(Locale.ROOT)
+        if (normalized.isEmpty()) return false
+        return normalized in BUILT_IN_ACTIONS || findAdapter(targetId, targetType, normalized) != null
+    }
+
     fun toCatalogResponse(): ActionsCatalogResponse = ActionsCatalogResponse(
         targetTypeDefaults = defaultActionsByType(),
         customAdapters = orderedAdapters.map { adapter ->
@@ -134,6 +149,9 @@ class ActionRegistry @Inject constructor(
     )
 
     companion object {
+        val BUILT_IN_ACTIONS: Set<String> =
+            AutomationTargetType.entries.flatMapTo(LinkedHashSet()) { it.defaultActions } + UiNavActions.ALL
+
         val Empty: ActionRegistry = ActionRegistry(emptySet())
 
         fun createForTesting(adapters: Set<AutomationActionAdapter> = emptySet()): ActionRegistry =
@@ -159,7 +177,12 @@ internal data class DynamicNavigationChain(
 @Singleton
 class NavigationRegistry @Inject constructor(
     contributors: Set<@JvmSuppressWildcards NavigationNodeContributor>,
+    stepHandlers: Set<@JvmSuppressWildcards NavigationStepHandler>,
 ) {
+    constructor(
+        contributors: Set<NavigationNodeContributor>,
+    ) : this(contributors, emptySet())
+
     private val edgesByNodeId: Map<String, NavigationNodeEdge> = buildMap {
         contributors.sortedBy { it.contributorId }.forEach { contributor ->
             contributor.edges().forEach { edge ->
@@ -170,9 +193,16 @@ class NavigationRegistry @Inject constructor(
         }
     }
 
+    private val orderedStepHandlers: List<NavigationStepHandler> = stepHandlers.sortedBy { it.handlerId }
+
     fun findEdge(nodeId: String): NavigationNodeEdge? = edgesByNodeId[nodeId.trim()]
 
     fun hasEdge(nodeId: String): Boolean = nodeId.trim() in edgesByNodeId
+
+    fun listStepHandlers(): List<NavigationStepHandler> = orderedStepHandlers
+
+    fun findStepHandler(step: UiNavStepSpec): NavigationStepHandler? =
+        orderedStepHandlers.firstOrNull { it.supports(step) }
 
     internal fun resolveChain(
         targetId: String,
@@ -235,10 +265,12 @@ class NavigationRegistry @Inject constructor(
 
     companion object {
         private const val MAX_CHAIN_DEPTH: Int = 16
-        val Empty: NavigationRegistry = NavigationRegistry(emptySet())
+        val Empty: NavigationRegistry = NavigationRegistry(emptySet(), emptySet())
 
-        fun createForTesting(contributors: Set<NavigationNodeContributor> = emptySet()): NavigationRegistry =
-            NavigationRegistry(contributors)
+        fun createForTesting(
+            contributors: Set<NavigationNodeContributor> = emptySet(),
+            stepHandlers: Set<NavigationStepHandler> = emptySet(),
+        ): NavigationRegistry = NavigationRegistry(contributors, stepHandlers)
     }
 }
 
@@ -315,38 +347,58 @@ class ToolRegistry @Inject constructor(
             arguments = request.arguments,
         )
         if (!check.allowed) {
-            return AutomationToolResult(
-                ok = false,
-                payloadJson = "{}",
-                errorCode = check.errorCode ?: AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN,
-                message = check.reason ?: "Tool invocation violates self-elevation boundary",
-            )
+            val code = check.errorCode ?: AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN
+            val msg = check.reason ?: "Tool invocation violates self-elevation boundary"
+            return errorToolResult(request.requestId, code, msg)
         }
-        val tool = findTool(request.toolId) ?: return AutomationToolResult(
-            ok = false,
-            payloadJson = "{}",
-            errorCode = AutomationErrorCodes.NOT_FOUND,
-            message = "Unknown automation tool '${request.toolId}'",
+        val tool = findTool(request.toolId) ?: return errorToolResult(
+            request.requestId,
+            AutomationErrorCodes.NOT_FOUND,
+            "Unknown automation tool '${request.toolId}'",
         )
-        val required = tool.descriptor.requiredScopes.mapNotNull(AdbAutomationScope::fromWireName).toSet()
+        val required = LinkedHashSet<AdbAutomationScope>(tool.descriptor.requiredScopes.size)
+        for (rawScope in tool.descriptor.requiredScopes) {
+            val parsed = AdbAutomationScope.fromWireName(rawScope)
+                ?: return errorToolResult(
+                    request.requestId,
+                    AutomationErrorCodes.SCOPE_DENIED,
+                    "Unrecognized required scope '$rawScope' on tool '${request.toolId}'",
+                )
+            required += parsed
+        }
         val missing = required - grantedScopes
         if (missing.isNotEmpty()) {
-            return AutomationToolResult(
-                ok = false,
-                payloadJson = "{}",
-                errorCode = AutomationErrorCodes.SCOPE_DENIED,
-                message = "Missing required scope(s): ${missing.joinToString(",") { it.wireName }}",
+            return errorToolResult(
+                request.requestId,
+                AutomationErrorCodes.SCOPE_DENIED,
+                "Missing required scope(s): ${missing.joinToString(",") { it.wireName }}",
             )
         }
         return runSuspendCatching { tool.invoke(request) }.getOrElse { err ->
-            AutomationToolResult(
-                ok = false,
-                payloadJson = "{}",
-                errorCode = AutomationErrorCodes.EXECUTION_FAILED,
-                message = err.message ?: "Automation tool '${request.toolId}' failed",
+            errorToolResult(
+                request.requestId,
+                AutomationErrorCodes.EXECUTION_FAILED,
+                err.message ?: "Automation tool '${request.toolId}' failed",
             )
         }
     }
+
+    private fun errorToolResult(
+        requestId: String,
+        errorCode: String,
+        message: String,
+    ): AutomationToolResult = AutomationToolResult(
+        ok = false,
+        payloadJson = AutomationJson.encodeToString(
+            AutomationErrorResponse(
+                errorCode = errorCode,
+                message = message,
+                requestId = requestId,
+            ),
+        ),
+        errorCode = errorCode,
+        message = message,
+    )
 
     companion object {
         val Empty: ToolRegistry = ToolRegistry(emptySet())

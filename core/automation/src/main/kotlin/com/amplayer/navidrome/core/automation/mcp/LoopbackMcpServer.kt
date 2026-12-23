@@ -82,6 +82,7 @@ class LoopbackMcpServer private constructor(
         if (!observing.compareAndSet(false, true)) return
         unsubscribeRevocation = sessionManager.addRevocationListener {
             stopServer()
+            reconcileSessionState(sessionManager.currentSnapshot())
         }
         reconcileSessionState(sessionManager.currentSnapshot())
         observerJob = coroutineScope.launch {
@@ -116,7 +117,8 @@ class LoopbackMcpServer private constructor(
         synchronized(stateLock) {
             if (serverSocket != null) return
             val boundSocket = try {
-                ServerSocket(0, SERVER_SOCKET_BACKLOG, InetAddress.getLoopbackAddress())
+                // Bind explicitly to IPv4 loopback so Android localhost HTTP clients and adb forward connect reliably.
+                ServerSocket(0, SERVER_SOCKET_BACKLOG, ipv4LoopbackAddress())
             } catch (_: IOException) {
                 _serverState.value = LoopbackMcpServerState(isRunning = false, port = null, activeConnections = 0)
                 return
@@ -276,6 +278,9 @@ class LoopbackMcpServer private constructor(
     private fun writeQuietly(socket: Socket, response: McpHttpResponse) {
         try {
             LoopbackMcpHttpParser.writeResponse(socket.getOutputStream(), response)
+            if (!socket.isClosed && !socket.isOutputShutdown) {
+                socket.shutdownOutput()
+            }
         } catch (_: IOException) {
             // Peer closed or server teardown interrupted write; nothing further to send.
         }
@@ -301,6 +306,9 @@ class LoopbackMcpServer private constructor(
         const val MAX_CONCURRENT_CONNECTIONS: Int = 4
         private const val SERVER_SOCKET_BACKLOG: Int = 8
         private const val OVERLOAD_TIMEOUT_MS: Int = 500
+
+        private fun ipv4LoopbackAddress(): InetAddress =
+            InetAddress.getByAddress("localhost", byteArrayOf(127, 0, 0, 1))
 
         fun createForTesting(
             sessionManager: AdbAutomationSessionManager,

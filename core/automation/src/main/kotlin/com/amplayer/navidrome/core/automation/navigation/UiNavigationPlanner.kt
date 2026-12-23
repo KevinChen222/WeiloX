@@ -131,7 +131,8 @@ object UiNavigationPlanner {
         via: String?,
         navigationRegistry: NavigationRegistry,
     ): UiPlanResponse {
-        val cleanOfBlockingOverlays = !s.isPlayerExpanded && s.openMenuOwner.isNullOrBlank()
+        val cleanOfBlockingOverlays = (target == "player" || target.startsWith("player.") || !s.isPlayerExpanded) &&
+            s.openMenuOwner.isNullOrBlank()
         if (cleanOfBlockingOverlays && s.currentPage == target) {
             return UiPlanResponse(ok = true, revision = rawSnapshot.revision, from = from, targetId = target, reachable = true)
         }
