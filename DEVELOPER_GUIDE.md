@@ -2,7 +2,7 @@
 
 > 面向参与 **WeiloX**（原生 Android Navidrome / OpenSubsonic、本地无损与隔离插件音源客户端）的开发者与 AI 代理。
 > - **唯一可信源（SSOT）**：版本号见 [app/build.gradle.kts](app/build.gradle.kts)，依赖锁定见 [gradle/libs.versions.toml](gradle/libs.versions.toml)，21 模块依赖白名单见 [ModuleBoundaryRules.kt](build-logic/convention/src/main/kotlin/com/amplayer/navidrome/buildlogic/ModuleBoundaryRules.kt)。
-> - **按需专题文档**：端到端数据流与 120Hz/液态玻璃/转场深水区见 [docs/ARCHITECTURE_INVARIANTS.md](docs/ARCHITECTURE_INVARIANTS.md)；插件契约与 SDK 见 [docs/PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md)、[docs/PLUGIN_DEVELOPMENT_GUIDE.en.md](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md) 与 [docs/plugin-sdk/plugin.manifest.schema.json](docs/plugin-sdk/plugin.manifest.schema.json)；ADB 自动化见 [docs/ADB_AUTOMATION_GUIDE.md](docs/ADB_AUTOMATION_GUIDE.md)。
+> - **按需专题文档**：架构与 120Hz/玻璃/转场见 [docs/ARCHITECTURE_INVARIANTS.md](docs/ARCHITECTURE_INVARIANTS.md)；插件开发见 [docs/PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md) 与 [plugin.manifest.schema.json](docs/plugin-sdk/plugin.manifest.schema.json)；ADB 自动化与插件测试见 [docs/ADB_AUTOMATION_GUIDE.md](docs/ADB_AUTOMATION_GUIDE.md) 与 [docs/PLUGIN_TESTING_GUIDE.md](docs/PLUGIN_TESTING_GUIDE.md)。
 > - 若本机存在未入库的私有 `DEVELOPER_GUIDE.local.md`，开发与交付须一并遵守；严禁将本机路径、端口、凭据或私有工作流写回任何 Git 跟踪文件。
 
 ---
@@ -82,11 +82,11 @@
    - 形变与转场保持连续液态玻璃不降级白闪，靠安全钳位、空 `lensEffect` 回退与防递归守卫防崩。
 
 ### 3.2 高频扩展检查点
-- **插件契约/运行时/流/UI 变动**：先改 `:core:source` 与单测 → 同步中英 [PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md) / [PLUGIN_DEVELOPMENT_GUIDE.en.md](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md)、`docs/plugin-sdk`（Schema、`weilox-plugin.d.ts`、demo）→ 跑 `verifyPluginScript` 与 `packPluginZip`。
+- **插件契约/运行时/流/UI 变动**：改 `:core:source` 与单测 → 同步中英插件指南与 `docs/plugin-sdk` → 跑 `verifyPluginScript`、`testPluginContract` 与 `packPluginZip`。
 - **Room 数据库升级**：Entity/DAO 按 `serverId` 隔离 → 升版本 → `core/database/src/main/kotlin/com/amplayer/navidrome/core/database/migration/DatabaseMigrations.kt` 写显式 SQL → 同步 `clearServerData()` → 校验 `core/database/schemas` 导出与迁移单测。
 - **新增 OpenSubsonic 接口**：`SubsonicDtos`（全字段默认值）→ `SubsonicMappers` → `SubsonicApiClient` → `DefaultSubsonicApiClient`（经 `httpExecutor.execute` 走 4 并发预算）→ `MockWebServer` 单测。
 - **新增 `@IntoSet` 歌词源或状态栏歌词 Sink**：歌词源注册于 `core/lyrics/src/main/kotlin/com/amplayer/navidrome/core/lyrics/provider`（外部源加开关门控）；状态栏 Sink 注册于 `core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/lyrics/StatusBarLyricsSinks.kt`，IPC 必容错包裹且默认关闭。
-- **新增自动化页面/控件**：在所属域 `*Automation.kt` 实现 `@IntoSet` 贡献器并按 [ADB_AUTOMATION_GUIDE.md](docs/ADB_AUTOMATION_GUIDE.md) 6 项清单接入。
+- **新增自动化页面/控件/插件测试**：在所属域 `*Automation.kt` 实现 `@IntoSet` 贡献器，按 [ADB_AUTOMATION_GUIDE.md](docs/ADB_AUTOMATION_GUIDE.md) / [PLUGIN_TESTING_GUIDE.md](docs/PLUGIN_TESTING_GUIDE.md) 接入。
 
 ### 3.3 高风险改动与实机验收规范
 高风险范围：**插件认证/会话隔离/并发分页、跨音源与播客断点隔离、播放队列/Media3/DSP/Direct Bypass、歌词时钟与 NowPlaying/分享弹层手势、AlbumZoom/AnchorCard/IosParallaxNavTransition/预测性返回、液态玻璃与 120Hz 渲染、缓存清理与永久下载保护、Room 迁移与 Backup v5、跨模块公开 API 与 Gradle 依赖**（`:core:playback`/`:core:database` 下载模型与 `:core:designsystem-am`/`:core:subsonic` 封面契约保持共享边界，改动跨模块公开 API 须先评估全部调用方与 ABI）。
