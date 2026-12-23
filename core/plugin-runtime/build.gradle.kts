@@ -332,3 +332,64 @@ tasks.register<JavaExec>("packPluginZip") {
         args = cliArgs
     }
 }
+
+tasks.register<JavaExec>("testPluginContract") {
+    group = "verification"
+    description = "Runs offline JVM contract tests on a WeiloX plugin and emits a shared PluginTestRunReport JSON."
+    dependsOn(extractQuickJsHostNative, assembleSandboxBootstrap, "compileDebugUnitTestKotlin", "processDebugJavaRes")
+    mainClass.set("com.amplayer.navidrome.core.pluginruntime.verifier.PluginContractTestCli")
+
+    val unitTestTask = tasks.named<Test>("testDebugUnitTest")
+    classpath = files(
+        unitTestTask.map { it.classpath },
+        layout.projectDirectory.dir("src/main/resources"),
+        assembleSandboxBootstrap.map { it.outputDir },
+    )
+    systemProperty(
+        "com.dokar.quickjs.library.path",
+        extractedQuickJsNativeDir.get().asFile.absolutePath,
+    )
+    systemProperty("com.dokar.quickjs.library.name", hostNativeLibFileName)
+
+    doFirst {
+        val rawPath = project.findProperty("pluginFile")?.toString()?.trim().orEmpty()
+        if (rawPath.isEmpty()) {
+            throw GradleException(
+                "Missing -PpluginFile=<path>. Example: ./gradlew :core:plugin-runtime:testPluginContract -PpluginFile=docs/plugin-sdk/demo-plugin-pkg",
+            )
+        }
+        val resolved = File(rawPath).let { candidate ->
+            when {
+                candidate.isAbsolute -> candidate
+                rootProject.file(rawPath).exists() -> rootProject.file(rawPath)
+                else -> project.file(rawPath)
+            }
+        }
+        if (!resolved.exists()) {
+            throw GradleException("Plugin file or directory not found: ${resolved.absolutePath}")
+        }
+        val cliArgs = mutableListOf(resolved.absolutePath)
+        val effectiveHostVersion = project.findProperty("hostVersion")
+            ?.toString()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: extractHostVersionFromAppGradle(appBuildGradleKtsFile)
+        cliArgs.add("--host-version")
+        cliArgs.add(effectiveHostVersion)
+        project.findProperty("lang")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            cliArgs.add("--lang")
+            cliArgs.add(it)
+        }
+        project.findProperty("outputReport")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { rawOut ->
+            val resolvedOut = File(rawOut).let { candidate ->
+                if (candidate.isAbsolute) candidate else rootProject.file(rawOut)
+            }
+            cliArgs.add("--output-report")
+            cliArgs.add(resolvedOut.absolutePath)
+        }
+        if (project.findProperty("json")?.toString()?.trim()?.equals("true", ignoreCase = true) == true) {
+            cliArgs.add("--json")
+        }
+        args = cliArgs
+    }
+}

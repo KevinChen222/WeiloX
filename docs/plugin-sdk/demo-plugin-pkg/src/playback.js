@@ -100,7 +100,18 @@ async function getAvailableQualities(musicItem) {
   return ["hires", "lossless", "high", "standard"];
 }
 
+async function acquireDrmLicense(request) {
+  if (!request || !request.keyRequestBase64) {
+    throw auth.createPluginError("INVALID_RESPONSE", "Missing DRM keyRequestBase64 payload");
+  }
+  // Clean-room synthetic ClearKey license payload encoded as Base64 for SDK contract testing.
+  return {
+    licenseBase64: "eyJrZXlzIjpbXSwidHlwZSI6InRlbXBvcmFyeSJ9"
+  };
+}
+
 module.exports = {
   getMediaSource: getMediaSource,
-  getAvailableQualities: getAvailableQualities
+  getAvailableQualities: getAvailableQualities,
+  acquireDrmLicense: acquireDrmLicense
 };

@@ -276,6 +276,77 @@ async function reorderPlaylistTracks(sheetItem, fromIndex, toIndex) {
   return { ok: true };
 }
 
+async function setSongRating(musicItem, rating) {
+  const id = String((musicItem && musicItem.id) || "");
+  if (!id) return { ok: false, message: "Track id is required" };
+  const store = auth.safeEnv().storage;
+  const rawRatings = store.get("songRatings");
+  const ratings = rawRatings && typeof rawRatings === "object" ? Object.assign({}, rawRatings) : {};
+  if (rating === null || rating === undefined) {
+    delete ratings[id];
+  } else {
+    const clamped = Math.max(1, Math.min(5, Math.round(Number(rating) || 1)));
+    ratings[id] = clamped;
+  }
+  store.set("songRatings", ratings);
+  return { ok: true, rating: ratings[id] || null };
+}
+
+async function getPlayQueue() {
+  const store = auth.safeEnv().storage;
+  const saved = store.get("playQueue");
+  if (saved && typeof saved === "object" && Array.isArray(saved.songIds)) {
+    const entries = saved.songIds.map(findTrackById).filter(Boolean);
+    return {
+      entries: entries,
+      currentIndex: typeof saved.currentIndex === "number" ? saved.currentIndex : 0,
+      currentSongId: saved.currentSongId || (entries[0] ? entries[0].id : null),
+      positionMs: Number(saved.positionMs || 0),
+      changedEpochMs: Number(saved.changedEpochMs || 0),
+      changedBy: "WeiloX Demo"
+    };
+  }
+  const defaults = data.tracks.slice(0, 2);
+  return {
+    entries: defaults,
+    currentIndex: 0,
+    currentSongId: defaults[0] ? defaults[0].id : null,
+    positionMs: 0,
+    changedEpochMs: 1700000000000,
+    changedBy: "WeiloX Demo"
+  };
+}
+
+async function savePlayQueue(payload) {
+  const rawIds = payload && Array.isArray(payload.songIds)
+    ? payload.songIds.map(String)
+    : (payload && Array.isArray(payload.songs) ? payload.songs.map(function (s) { return String(s.id); }) : []);
+  const snapshot = {
+    songIds: rawIds,
+    currentIndex: payload && typeof payload.currentIndex === "number" ? payload.currentIndex : 0,
+    currentSongId: payload && payload.currentSongId ? String(payload.currentSongId) : (rawIds[0] || null),
+    positionMs: Math.max(0, Number((payload && payload.positionMs) || 0)),
+    changedEpochMs: Date.now()
+  };
+  saveStateKey("playQueue", snapshot);
+  return { ok: true };
+}
+
+async function getLibrarySections() {
+  return [
+    {
+      id: "cloud_vault",
+      title: auth.tr("section.cloudVault.title"),
+      subtitle: auth.tr("section.cloudVault.subtitle"),
+      icon: "cloud",
+      itemType: "song",
+      requiresAuth: false,
+      showInFavorites: false,
+      supportsPlayAll: true
+    }
+  ];
+}
+
 module.exports = {
   loadState: loadState,
   findTrackById: findTrackById,
@@ -291,6 +362,7 @@ module.exports = {
   getDailyRecommendPlaylists: getDailyRecommendPlaylists,
   getPersonalFm: getPersonalFm,
   setSongLiked: setSongLiked,
+  setSongRating: setSongRating,
   checkCollectionSaved: checkCollectionSaved,
   setCollectionSaved: setCollectionSaved,
   createPlaylist: createPlaylist,
@@ -299,6 +371,9 @@ module.exports = {
   removeSongsFromPlaylist: removeSongsFromPlaylist,
   renamePlaylist: renamePlaylist,
   reorderPlaylistTracks: reorderPlaylistTracks,
+  getPlayQueue: getPlayQueue,
+  savePlayQueue: savePlayQueue,
+  getLibrarySections: getLibrarySections,
   getLibrarySectionItems: getLibrarySectionItems,
   getHomeSections: getHomeSections
 };

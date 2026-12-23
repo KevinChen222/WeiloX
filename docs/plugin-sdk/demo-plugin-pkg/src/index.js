@@ -4,7 +4,7 @@
  * Static metadata (`name`, `version`, `minHostVersion`, `icon`, `networkPolicy`,
  * `requestPolicy`, `requestHeaders`, `userVariables`, `webAuth`, `qrAuth` config,
  * `librarySections`, `customSearchTypes`) lives declaratively in `../plugin.json`, and
- * localized strings live in `../locales/*.json`. This entry wires 40 runtime hooks across
+ * localized strings live in `../locales/*.json`. This entry wires all 49 runtime hooks across
  * focused CommonJS modules via relative `require()`.
  *
  * Verify locally inside WeiloX's real JVM QuickJS sandbox:
@@ -34,7 +34,7 @@ module.exports = {
   getAuthStatus: auth.getAuthStatus,
   logout: auth.logout,
 
-  // Search, discovery, charts, details & multi-page pagination
+  // Search, discovery, charts, details, share & multi-page pagination
   search: catalog.search,
   getSearchSuggestions: catalog.getSearchSuggestions,
   getRecommendSheetTags: catalog.getRecommendSheetTags,
@@ -44,15 +44,18 @@ module.exports = {
   getAlbumInfo: catalog.getAlbumInfo,
   getMusicSheetInfo: catalog.getMusicSheetInfo,
   getArtistWorks: catalog.getArtistWorks,
+  getArtistInfo: catalog.getArtistInfo,
   importMusicSheet: catalog.importMusicSheet,
   importMusicItem: catalog.importMusicItem,
+  getShareLink: catalog.getShareLink,
 
-  // Playback stream resolution & structured word-timed lyrics
+  // Playback stream resolution, DRM license hook & structured word-timed lyrics
   getMediaSource: playback.getMediaSource,
+  acquireDrmLicense: playback.acquireDrmLicense,
   getAvailableQualities: playback.getAvailableQualities,
   getLyric: lyrics.getLyric,
 
-  // Account library, official daily recommendations & bidirectional mutations
+  // Account library, official daily recommendations, cloud play queue & bidirectional mutations
   getUserPlaylists: library.getUserPlaylists,
   getUserLikedSongIds: library.getUserLikedSongIds,
   getUserLikedSongs: library.getUserLikedSongs,
@@ -62,7 +65,10 @@ module.exports = {
   getDailyRecommendSongs: library.getDailyRecommendSongs,
   getDailyRecommendPlaylists: library.getDailyRecommendPlaylists,
   getPersonalFm: library.getPersonalFm,
+  getPlayQueue: library.getPlayQueue,
+  savePlayQueue: library.savePlayQueue,
   setSongLiked: library.setSongLiked,
+  setSongRating: library.setSongRating,
   checkCollectionSaved: library.checkCollectionSaved,
   setCollectionSaved: library.setCollectionSaved,
   createPlaylist: library.createPlaylist,
@@ -79,6 +85,7 @@ module.exports = {
   getRecommendPodcasts: podcast.getRecommendPodcasts,
 
   // Flexible Declarative Library & Home Extensions (v2.0.36+)
+  getLibrarySections: library.getLibrarySections,
   getLibrarySectionItems: library.getLibrarySectionItems,
   getHomeSections: library.getHomeSections
 };

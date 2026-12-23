@@ -50,7 +50,8 @@
     "minRequestIntervalMs": 100,
     "respectRetryAfter": true,
     "allowPreload": true,
-    "allowDownload": true
+    "allowDownload": true,
+    "maxPlaylistBatchSize": 25
   },
   "requestHeaders": [
     {

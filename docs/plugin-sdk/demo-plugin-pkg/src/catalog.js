@@ -143,6 +143,19 @@ async function getArtistWorks(artistItem, page, type) {
   return library.paginate(tracks, page, 4);
 }
 
+async function getArtistInfo(artistItem) {
+  const artistId = String((artistItem && artistItem.id) || "ar_aurora");
+  const found = data.artists.find(function (a) { return a.id === artistId; }) || data.artists[0];
+  const similar = data.artists.filter(function (a) { return a.id !== found.id; });
+  return {
+    biography: found.description || (found.name + " clean-room SDK reference artist profile."),
+    portraitUrl: found.avatar || (data.hosts.imgBase + "/artists/" + encodeURIComponent(found.id) + ".jpg?w={size}&h={size}"),
+    similarArtists: similar,
+    aliasNames: [found.name],
+    externalUrl: data.hosts.apiBase + "/artists/" + encodeURIComponent(found.id)
+  };
+}
+
 async function importMusicSheet(urlLike) {
   const first = data.sheets[0];
   return {
@@ -155,6 +168,17 @@ async function importMusicItem(urlLike) {
   return data.tracks[0];
 }
 
+async function getShareLink(targetType, item) {
+  const type = String(targetType || "song").trim() || "song";
+  const id = String((item && item.id) || "tr_101").trim() || "tr_101";
+  const title = (item && (item.title || item.name)) || id;
+  return {
+    url: data.hosts.apiBase + "/share/" + encodeURIComponent(type) + "/" + encodeURIComponent(id),
+    title: String(title),
+    text: "Share " + String(title) + " on WeiloX Demo"
+  };
+}
+
 module.exports = {
   search: search,
   getSearchSuggestions: getSearchSuggestions,
@@ -165,6 +189,8 @@ module.exports = {
   getAlbumInfo: getAlbumInfo,
   getMusicSheetInfo: getMusicSheetInfo,
   getArtistWorks: getArtistWorks,
+  getArtistInfo: getArtistInfo,
   importMusicSheet: importMusicSheet,
-  importMusicItem: importMusicItem
+  importMusicItem: importMusicItem,
+  getShareLink: getShareLink
 };
