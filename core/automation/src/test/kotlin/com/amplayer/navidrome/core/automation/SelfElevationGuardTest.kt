@@ -106,4 +106,42 @@ class SelfElevationGuardTest {
             ).allowed,
         )
     }
+
+    @Test
+    fun `plugin test preauth controls are protected while plugin test tool names are permitted`() {
+        val forbiddenPluginTestControls = listOf(
+            "allowed_plugin_test",
+            "plugin_test_preauth",
+            "plugin_test_allowlist",
+            "grant_plugin_test",
+            "enable_plugin_test",
+            "set_plugin_test",
+        )
+        for (token in forbiddenPluginTestControls) {
+            val result = SelfElevationGuard.checkAction(action = "click", target = "settings.$token")
+            assertFalse("Expected '$token' to be denied", result.allowed)
+            assertEquals(SelfElevationGuard.ERROR_CODE_SELF_ELEVATION_FORBIDDEN, result.errorCode)
+        }
+
+        val allowedTools = listOf(
+            "plugin.list",
+            "plugin.inspect",
+            "plugin.capabilities",
+            "plugin.test.catalog",
+            "plugin.test.schema",
+            "plugin.test.run",
+            "plugin.test.suite",
+            "plugin.test.status",
+            "plugin.test.result",
+            "plugin.test.cancel",
+            "plugin.test.report",
+            "plugin.logs",
+        )
+        for (toolId in allowedTools) {
+            assertTrue(
+                "Expected tool '$toolId' to pass SelfElevationGuard",
+                SelfElevationGuard.checkAction(action = toolId, target = toolId, arguments = mapOf("pluginId" to "mf_demo")).allowed,
+            )
+        }
+    }
 }

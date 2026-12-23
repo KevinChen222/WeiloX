@@ -173,6 +173,37 @@ class AdbPreAuthStoreTest {
         assertFalse(reloaded.enabled)
         assertNull(reloaded.expiresAtEpochMs)
         assertTrue(reloaded.allowedPluginIds.isEmpty())
+        assertTrue(reloaded.allowedPluginTestIds.isEmpty())
         assertTrue(reloaded.allowedPlaylistReadAccounts.isEmpty())
+    }
+
+    @Test
+    fun `plugin_test_read is allowed with allowedPluginTestIds while plugin_test_playback is always stripped`() {
+        val nowMs = 80_000L
+        val file = File(tempFolder.root, AdbPreAuthStore.FILE_NAME)
+        val store = AdbPreAuthStore(storageFile = file, wallClockMs = { nowMs })
+
+        assertTrue(AdbAutomationScope.PLUGIN_TEST_PLAYBACK in PREAUTH_FORBIDDEN_SCOPES)
+        assertFalse(AdbAutomationScope.PLUGIN_TEST_READ in PREAUTH_FORBIDDEN_SCOPES)
+        assertFalse(AdbAutomationScope.PLUGIN_TEST_READ.wireName in store.currentConfig().allowedScopes)
+
+        store.setAllowedScopes(
+            setOf(
+                AdbAutomationScope.UI_READ_NAV,
+                AdbAutomationScope.PLUGIN_TEST_READ,
+                AdbAutomationScope.PLUGIN_TEST_PLAYBACK,
+            ),
+        )
+        store.addAllowedPluginTestId("  mf_demo  ")
+        store.addAllowedPluginTestId("mf_second")
+        store.removeAllowedPluginTestId("mf_second")
+        store.setEnabled(true)
+
+        val reloaded = AdbPreAuthStore(storageFile = file, wallClockMs = { nowMs }).currentConfig()
+        assertEquals(setOf("plugin_test_read", "ui_read_nav"), reloaded.allowedScopes)
+        assertEquals(setOf("mf_demo"), reloaded.allowedPluginTestIds)
+
+        val revoked = store.revokeAll()
+        assertTrue(revoked.allowedPluginTestIds.isEmpty())
     }
 }

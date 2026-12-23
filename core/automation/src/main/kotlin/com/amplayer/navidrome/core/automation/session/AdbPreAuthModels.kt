@@ -13,6 +13,7 @@ val PREAUTH_FORBIDDEN_SCOPES: Set<AdbAutomationScope> = setOf(
     AdbAutomationScope.PLAYLIST_WRITE,
     AdbAutomationScope.PLAYLIST_NAV,
     AdbAutomationScope.MCP_LOOPBACK,
+    AdbAutomationScope.PLUGIN_TEST_PLAYBACK,
 )
 
 private const val MILLIS_PER_DAY: Long = 24L * 60L * 60_000L
@@ -89,6 +90,7 @@ data class AdbPreAuthConfig(
     val allowAutoRenew: Boolean = false,
     val allowedScopes: Set<String> = DEFAULT_ALLOWED_SCOPES,
     val allowedPluginIds: Set<String> = emptySet(),
+    val allowedPluginTestIds: Set<String> = emptySet(),
     val allowedPlaylistReadAccounts: Set<String> = emptySet(),
 ) {
     /**
@@ -105,6 +107,12 @@ data class AdbPreAuthConfig(
             .toCollection(LinkedHashSet())
 
         val cleanPlugins = allowedPluginIds.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .sorted()
+            .toCollection(LinkedHashSet())
+
+        val cleanPluginTestIds = allowedPluginTestIds.asSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .sorted()
@@ -127,6 +135,7 @@ data class AdbPreAuthConfig(
             expiresAtEpochMs = cleanExpiresAt,
             allowedScopes = cleanScopes,
             allowedPluginIds = cleanPlugins,
+            allowedPluginTestIds = cleanPluginTestIds,
             allowedPlaylistReadAccounts = cleanPlaylistReadAccounts,
         )
     }
@@ -198,6 +207,7 @@ data class AdbSessionStatusSnapshot(
     val sessionDurationMinutes: Int,
     val allowedScopes: List<String>,
     val allowedPluginIdsCount: Int,
+    val allowedPluginTestIdsCount: Int = 0,
     val allowedPlaylistReadAccountsCount: Int = 0,
     val isForeground: Boolean = false,
     val isKeyguardLocked: Boolean = false,

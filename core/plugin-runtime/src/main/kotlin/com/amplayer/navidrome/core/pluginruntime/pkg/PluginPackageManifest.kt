@@ -38,6 +38,7 @@ data class ManifestRequestPolicy(
     val respectRetryAfter: Boolean? = null,
     val allowPreload: Boolean? = null,
     val allowDownload: Boolean? = null,
+    val maxPlaylistBatchSize: Int? = null,
 ) {
     fun toDomain(): PluginRequestPolicy = PluginRequestPolicy.createClamped(
         maxConcurrentRequests = maxConcurrentRequests,
@@ -45,6 +46,7 @@ data class ManifestRequestPolicy(
         respectRetryAfter = respectRetryAfter,
         allowPreload = allowPreload,
         allowDownload = allowDownload,
+        maxPlaylistBatchSize = maxPlaylistBatchSize,
     )
 }
 

@@ -109,6 +109,26 @@ class AdbPreAuthStore(
         }
     }
 
+    fun addAllowedPluginTestId(pluginId: String): AdbPreAuthConfig {
+        val normalizedId = pluginId.trim()
+        require(normalizedId.isNotEmpty()) { "pluginId must not be blank" }
+        return updateConfig { current ->
+            current.copy(allowedPluginTestIds = current.allowedPluginTestIds + normalizedId)
+        }
+    }
+
+    fun removeAllowedPluginTestId(pluginId: String): AdbPreAuthConfig {
+        val normalizedId = pluginId.trim()
+        if (normalizedId.isEmpty()) return currentConfig()
+        return updateConfig { current ->
+            current.copy(allowedPluginTestIds = current.allowedPluginTestIds - normalizedId)
+        }
+    }
+
+    fun setAllowedPluginTestIds(pluginIds: Set<String>): AdbPreAuthConfig = updateConfig { current ->
+        current.copy(allowedPluginTestIds = pluginIds)
+    }
+
     fun setAllowedPlaylistReadAccounts(accounts: Set<String>): AdbPreAuthConfig = updateConfig { current ->
         current.copy(allowedPlaylistReadAccounts = accounts)
     }
@@ -118,6 +138,7 @@ class AdbPreAuthStore(
             enabled = false,
             expiresAtEpochMs = null,
             allowedPluginIds = emptySet(),
+            allowedPluginTestIds = emptySet(),
             allowedPlaylistReadAccounts = emptySet(),
         )
     }

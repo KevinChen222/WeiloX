@@ -247,4 +247,37 @@ class AdbPreAuthSessionControllerTest {
         assertTrue(fx.controller.isPluginAutoUpdatePreAuthorized("com.example.manual"))
         assertFalse(fx.controller.isPluginAutoUpdatePreAuthorized("com.example.other"))
     }
+
+    @Test
+    fun `preauth forbids plugin_test_playback and bounds plugin_test_read to allowedPluginTestIds`() {
+        val fx = Fixture(tempFolder.root)
+        fx.setForegroundUnlocked()
+        fx.store.setAllowedScopes(setOf(AdbAutomationScope.UI_READ_NAV, AdbAutomationScope.PLUGIN_TEST_READ))
+        fx.controller.addPreAuthorizedPluginTestId("mf_allowed")
+        fx.store.setEnabled(true)
+
+        val playbackDenied = fx.controller.startSessionViaAdb(
+            requestedScopes = setOf(AdbAutomationScope.PLUGIN_TEST_PLAYBACK),
+        )
+        assertEquals(
+            AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN,
+            (playbackDenied as AdbSessionControlResult.Denied).errorCode,
+        )
+
+        val started = fx.controller.startSessionViaAdb(
+            requestedScopes = setOf(AdbAutomationScope.PLUGIN_TEST_READ),
+        )
+        assertTrue(started is AdbSessionControlResult.Success)
+        assertEquals(1, (started as AdbSessionControlResult.Success).status.allowedPluginTestIdsCount)
+        assertTrue(fx.controller.isPluginTestReadAuthorized("mf_allowed"))
+        assertFalse(fx.controller.isPluginTestReadAuthorized("mf_other"))
+
+        // Live removal takes effect immediately.
+        fx.controller.removePreAuthorizedPluginTestId("mf_allowed")
+        assertFalse(fx.controller.isPluginTestReadAuthorized("mf_allowed"))
+
+        // Manual human session in Settings is not bounded by pre-auth plugin allowlist.
+        fx.sessionManager.startSession(setOf(AdbAutomationScope.PLUGIN_TEST_READ), ttlMs = 120_000L)
+        assertTrue(fx.controller.isPluginTestReadAuthorized("mf_any_plugin"))
+    }
 }

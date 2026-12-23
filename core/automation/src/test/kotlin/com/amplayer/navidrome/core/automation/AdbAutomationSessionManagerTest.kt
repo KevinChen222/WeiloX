@@ -44,12 +44,16 @@ class AdbAutomationSessionManagerTest {
             "playlist_write",
             "playlist_nav",
             "mcp_loopback",
+            "plugin_test_read",
+            "plugin_test_playback",
         )
-        assertEquals(10, AdbAutomationScope.entries.size)
+        assertEquals(12, AdbAutomationScope.entries.size)
         assertEquals(expectedWireNames, AdbAutomationScope.entries.map { it.wireName }.toSet())
         for (wire in expectedWireNames) {
             assertNotNull(AdbAutomationScope.fromWireName(wire))
         }
+        assertFalse(manager.isScopeGranted(AdbAutomationScope.PLUGIN_TEST_READ))
+        assertFalse(manager.isScopeGranted(AdbAutomationScope.PLUGIN_TEST_PLAYBACK))
     }
 
     @Test

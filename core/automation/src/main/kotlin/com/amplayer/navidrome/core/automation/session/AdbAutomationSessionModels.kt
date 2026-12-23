@@ -24,6 +24,8 @@ enum class AdbAutomationScope(val wireName: String) {
     PLAYLIST_WRITE("playlist_write"),
     PLAYLIST_NAV("playlist_nav"),
     MCP_LOOPBACK("mcp_loopback"),
+    PLUGIN_TEST_READ("plugin_test_read"),
+    PLUGIN_TEST_PLAYBACK("plugin_test_playback"),
     ;
 
     companion object {
@@ -245,7 +247,9 @@ object SelfElevationGuard {
         "rotate_mcp", "set_mcp", "read_mcp_token", "get_mcp_token", "copy_mcp_token",
         "export_mcp_token", "reveal_mcp_token",
         "preauth", "pre_auth", "auto_start", "autostart", "auto_renew", "autorenew",
-        "allowed_plugin", "revoke_preauth", "preauth_expiry",
+        "allowed_plugin", "allowed_plugin_test", "revoke_preauth", "preauth_expiry",
+        "plugin_test_preauth", "plugin_test_allowlist", "grant_plugin_test",
+        "enable_plugin_test", "set_plugin_test",
     )
 
     private val protectedTargetPrefixes: List<String> = listOf(
@@ -254,6 +258,8 @@ object SelfElevationGuard {
         "plugin.permission.confirm", "plugin_permission_confirm", "mcp.bridge", "mcp_bridge",
         "preauth", "pre_auth", "pre.auth", "auto_start", "autostart", "auto.start",
         "auto_renew", "autorenew", "auto.renew", "allowed_plugin", "allowed.plugin",
+        "allowed_plugin_test", "allowed.plugin.test", "plugin_test_preauth", "plugin.test.preauth",
+        "plugin_test_allowlist", "plugin.test.allowlist",
         "revoke_preauth", "revoke.preauth", "preauth_expiry", "preauth.expiry",
         "allowed_playlist_read", "allowed.playlist.read",
     )

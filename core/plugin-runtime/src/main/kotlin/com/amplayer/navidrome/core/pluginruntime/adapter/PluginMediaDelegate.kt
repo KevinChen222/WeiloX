@@ -82,22 +82,22 @@ internal class PluginMediaDelegate(
                         put(
                             "deviceAudioCapabilities",
                             buildJsonObject {
-                                put(
-                                    "supportedMimeTypes",
-                                    buildJsonArray {
-                                        effectiveCapabilities.supportedMimeTypes.forEach { add(JsonPrimitive(it)) }
-                                    },
-                                )
+                                put("supportedMimeTypes", buildJsonArray {
+                                    effectiveCapabilities.supportedMimeTypes.forEach { add(JsonPrimitive(it)) }
+                                })
                                 put("supportsDolbyAtmos", JsonPrimitive(effectiveCapabilities.supportsDolbyAtmos))
                                 put("supportsAc3", JsonPrimitive(effectiveCapabilities.supportsAc3))
                                 put("supportsEac3", JsonPrimitive(effectiveCapabilities.supportsEac3))
                                 put("supportsAlac", JsonPrimitive(effectiveCapabilities.supportsAlac))
-                                put(
-                                    "drmSchemes",
-                                    buildJsonArray {
-                                        effectiveCapabilities.drmSchemes.forEach { add(JsonPrimitive(it)) }
-                                    },
-                                )
+                                put("drmSchemes", buildJsonArray {
+                                    effectiveCapabilities.drmSchemes.forEach { add(JsonPrimitive(it)) }
+                                })
+                                effectiveCapabilities.supportedSabrVersion?.let {
+                                    put("supportedSabrVersion", JsonPrimitive(it))
+                                }
+                                put("sabrAudioContainers", buildJsonArray {
+                                    effectiveCapabilities.sabrAudioContainers.forEach { add(JsonPrimitive(it)) }
+                                })
                             },
                         )
                         put(

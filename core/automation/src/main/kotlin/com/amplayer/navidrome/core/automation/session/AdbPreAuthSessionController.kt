@@ -28,6 +28,19 @@ class AdbPreAuthSessionController private constructor(
         wallClockMs = { System.currentTimeMillis() },
     )
 
+    private val pluginTestLock = Any()
+    private var preAuthSessionId: String? = null
+    private var preAuthPluginTestAllowlist: Set<String> = emptySet()
+
+    init {
+        sessionManager.addRevocationListener {
+            synchronized(pluginTestLock) {
+                preAuthSessionId = null
+                preAuthPluginTestAllowlist = emptySet()
+            }
+        }
+    }
+
     fun sessionStatus(): AdbSessionStatusSnapshot {
         val session = sessionManager.currentSnapshot()
         val preAuth = preAuthStore.currentConfig()
@@ -49,6 +62,7 @@ class AdbPreAuthSessionController private constructor(
             sessionDurationMinutes = preAuth.sessionDurationMinutes,
             allowedScopes = preAuth.allowedScopes.sorted(),
             allowedPluginIdsCount = preAuth.allowedPluginIds.size,
+            allowedPluginTestIdsCount = preAuth.allowedPluginTestIds.size,
             allowedPlaylistReadAccountsCount = preAuth.allowedPlaylistReadAccounts.size,
             isForeground = lifecycle.isForeground,
             isKeyguardLocked = lifecycle.isKeyguardLocked,
@@ -98,11 +112,19 @@ class AdbPreAuthSessionController private constructor(
 
         val effectiveDurationMin = clampRequestedDuration(requestedDurationMin, preAuth.sessionDurationMinutes)
         val ttlMs = effectiveDurationMin.toLong() * MILLIS_PER_MINUTE
-        sessionManager.startSession(
+        val started = sessionManager.startSession(
             scopes = targetScopes,
             ttlMs = ttlMs,
             enableMcpBridge = false,
         )
+        synchronized(pluginTestLock) {
+            preAuthSessionId = started.sessionId
+            preAuthPluginTestAllowlist = if (AdbAutomationScope.PLUGIN_TEST_READ in targetScopes) {
+                preAuth.allowedPluginTestIds.toSet()
+            } else {
+                emptySet()
+            }
+        }
         syncPreAuthorizedGrantsIntoSession(preAuth, targetScopes)
 
         return AdbSessionControlResult.Success(
@@ -184,6 +206,61 @@ class AdbPreAuthSessionController private constructor(
             sessionManager.setPluginDevAutoUpdateAllowed(normalized, false)
         }
         return updated
+    }
+
+    fun addPreAuthorizedPluginTestId(pluginId: String): AdbPreAuthConfig {
+        val updated = preAuthStore.addAllowedPluginTestId(pluginId)
+        synchronized(pluginTestLock) {
+            val session = sessionManager.currentSnapshot()
+            if (session.isActive && session.sessionId == preAuthSessionId &&
+                AdbAutomationScope.PLUGIN_TEST_READ in session.grantedScopes
+            ) {
+                preAuthPluginTestAllowlist = updated.allowedPluginTestIds.toSet()
+            }
+        }
+        return updated
+    }
+
+    fun removePreAuthorizedPluginTestId(pluginId: String): AdbPreAuthConfig {
+        val normalized = pluginId.trim()
+        val updated = preAuthStore.removeAllowedPluginTestId(normalized)
+        synchronized(pluginTestLock) {
+            if (normalized.isNotEmpty()) {
+                preAuthPluginTestAllowlist = preAuthPluginTestAllowlist - normalized
+            }
+        }
+        return updated
+    }
+
+    /**
+     * Returns the pre-authorized `pluginId` ceiling when the active session was started via ADB
+     * pre-authorization, or `null` when the session was explicitly started by a human in Settings.
+     */
+    fun activePreAuthPluginTestCeiling(): Set<String>? {
+        val session = sessionManager.currentSnapshot()
+        if (!session.isActive) return emptySet()
+        val (matchedPreAuthSession, snapshotAllowlist) = synchronized(pluginTestLock) {
+            (session.sessionId != null && session.sessionId == preAuthSessionId) to preAuthPluginTestAllowlist
+        }
+        if (!matchedPreAuthSession) return null
+        val preAuth = preAuthStore.currentConfig()
+        if (!preAuth.isEffective(wallClockMs())) return emptySet()
+        return snapshotAllowlist.intersect(preAuth.allowedPluginTestIds)
+    }
+
+    /**
+     * Checks whether read/contract testing is authorized for [pluginId] in the active session,
+     * enforcing per-`pluginId` bounds whenever the session originated from ADB pre-authorization.
+     */
+    fun isPluginTestReadAuthorized(pluginId: String): Boolean {
+        val normalizedId = pluginId.trim()
+        if (normalizedId.isEmpty()) return false
+        val session = sessionManager.currentSnapshot()
+        if (!session.isActive || AdbAutomationScope.PLUGIN_TEST_READ !in session.grantedScopes) {
+            return false
+        }
+        val ceiling = activePreAuthPluginTestCeiling() ?: return true
+        return normalizedId in ceiling
     }
 
     private fun validatePreAuthActive(preAuth: AdbPreAuthConfig): AdbSessionControlResult.Denied? {

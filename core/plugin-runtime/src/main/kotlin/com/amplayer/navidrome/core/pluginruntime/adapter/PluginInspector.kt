@@ -117,11 +117,8 @@ internal class PluginInspector(
             val name = lxHeader.name?.takeIf { it.isNotBlank() } ?: "LX Enhancer (${sha256.take(6)})"
             val pluginId = PluginPayloadCodec.buildDeterministicPluginId(prefix = "lx", rawName = name)
             val inited = root["lxInited"] as? JsonObject
-            val minHostVersion = (inited?.str("minHostVersion")
-                ?: inited?.str("minAppVersion")
-                ?: lxHeader.minHostVersion)
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
+            val minHostVersion = (inited?.str("minHostVersion") ?: inited?.str("minAppVersion") ?: lxHeader.minHostVersion)
+                ?.trim()?.takeIf { it.isNotEmpty() }
             if (enforceMinHostVersion) {
                 assertHostVersionCompatible(minHostVersion, activeLanguage)
             }
@@ -143,8 +140,8 @@ internal class PluginInspector(
                 networkPolicy = parseNetworkPolicy(inited?.get("networkPolicy") as? JsonObject),
                 rawHeaderRules = parseRawRequestHeaders(inited?.get("requestHeaders") as? JsonArray),
                 authSpec = PluginAuthSpec(),
-                defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(inited?.str("audioByteCachePolicy"))
-                    ?: StreamCachePolicy.ALLOW,
+                defaultAudioByteCachePolicy = resolveAudioByteCachePolicy(null, inited?.str("audioByteCachePolicy")),
+                defaultUrlCachePolicy = resolveUrlCachePolicy(null, inited?.str("cacheControl")),
                 existingPluginIds = existingPluginIds,
                 activeLanguage = activeLanguage,
                 consoleLogs = evalResult.consoleLogs,
@@ -173,9 +170,8 @@ internal class PluginInspector(
             networkPolicy = networkPolicy,
             language = activeLanguage,
         )
-        val defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(
-            root.str("audioByteCachePolicy"),
-        ) ?: StreamCachePolicy.ALLOW
+        val defaultAudioByteCachePolicy = resolveAudioByteCachePolicy(null, root.str("audioByteCachePolicy"))
+        val defaultUrlCachePolicy = resolveUrlCachePolicy(null, root.str("cacheControl"))
         val parsedExtensions = parseExtensionSpecs(
             rawLibrarySections = parseRawLibrarySections(root["librarySections"] as? JsonArray),
             rawHiddenCategories = root.strList("hiddenLibraryCategories"),
@@ -211,6 +207,7 @@ internal class PluginInspector(
                 authSpec = authSpec,
                 requestPolicy = requestPolicy,
                 defaultAudioByteCachePolicy = defaultAudioByteCachePolicy,
+                defaultUrlCachePolicy = defaultUrlCachePolicy,
                 networkPolicy = networkPolicy,
                 requestHeaders = validatedRequestHeaders.rules,
                 minHostVersion = minHostVersion,
@@ -314,16 +311,13 @@ internal class PluginInspector(
                 extractedDomains = extractedDomains,
                 root = root,
                 inited = inited,
-                requestPolicy = manifest.requestPolicy?.toDomain()
-                    ?: parseRequestPolicy(inited?.get("requestPolicy") as? JsonObject),
-                networkPolicy = manifest.networkPolicy?.toDomain()
-                    ?: parseNetworkPolicy(inited?.get("networkPolicy") as? JsonObject),
+                requestPolicy = manifest.requestPolicy?.toDomain() ?: parseRequestPolicy(inited?.get("requestPolicy") as? JsonObject),
+                networkPolicy = manifest.networkPolicy?.toDomain() ?: parseNetworkPolicy(inited?.get("networkPolicy") as? JsonObject),
                 rawHeaderRules = manifest.requestHeaders?.map { it.toDomain() }
                     ?: parseRawRequestHeaders(inited?.get("requestHeaders") as? JsonArray),
                 authSpec = PluginAuthSpec(userVariables = lxUserVariables),
-                defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(manifest.audioByteCachePolicy)
-                    ?: StreamCachePolicy.fromWireKey(inited?.str("audioByteCachePolicy"))
-                    ?: StreamCachePolicy.ALLOW,
+                defaultAudioByteCachePolicy = resolveAudioByteCachePolicy(manifest.audioByteCachePolicy, inited?.str("audioByteCachePolicy")),
+                defaultUrlCachePolicy = resolveUrlCachePolicy(manifest.cacheControl, inited?.str("cacheControl")),
                 existingPluginIds = existingPluginIds,
                 packageFormat = PluginPackageFormat.ZIP_PACKAGE,
                 iconBase64 = iconBase64,
@@ -374,9 +368,8 @@ internal class PluginInspector(
             networkPolicy = networkPolicy,
             language = activeLanguage,
         )
-        val defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(manifest.audioByteCachePolicy)
-            ?: StreamCachePolicy.fromWireKey(root.str("audioByteCachePolicy"))
-            ?: StreamCachePolicy.ALLOW
+        val defaultAudioByteCachePolicy = resolveAudioByteCachePolicy(manifest.audioByteCachePolicy, root.str("audioByteCachePolicy"))
+        val defaultUrlCachePolicy = resolveUrlCachePolicy(manifest.cacheControl, root.str("cacheControl"))
 
         val parsedExtensions = parseExtensionSpecs(
             rawLibrarySections = manifest.librarySections
@@ -429,6 +422,7 @@ internal class PluginInspector(
                 authSpec = authSpec,
                 requestPolicy = requestPolicy,
                 defaultAudioByteCachePolicy = defaultAudioByteCachePolicy,
+                defaultUrlCachePolicy = defaultUrlCachePolicy,
                 networkPolicy = networkPolicy,
                 requestHeaders = validatedRequestHeaders.rules,
                 minHostVersion = minHostVersion,
@@ -539,6 +533,7 @@ internal class PluginInspector(
         rawHeaderRules: List<PluginRequestHeaderRule>,
         authSpec: PluginAuthSpec,
         defaultAudioByteCachePolicy: StreamCachePolicy,
+        defaultUrlCachePolicy: StreamCachePolicy,
         existingPluginIds: Set<String>,
         packageFormat: PluginPackageFormat = PluginPackageFormat.SINGLE_JS,
         iconBase64: String? = null,
@@ -604,6 +599,7 @@ internal class PluginInspector(
                 replacesExistingPluginId = pluginId.takeIf { it in existingPluginIds },
                 requestPolicy = requestPolicy,
                 defaultAudioByteCachePolicy = defaultAudioByteCachePolicy,
+                defaultUrlCachePolicy = defaultUrlCachePolicy,
                 networkPolicy = networkPolicy,
                 requestHeaders = validatedRequestHeaders.rules,
                 minHostVersion = minHostVersion,
@@ -654,10 +650,7 @@ internal class PluginInspector(
     )
 
     private fun parseExportedMethods(root: JsonObject): Set<String> =
-        (root["methods"] as? JsonArray)
-            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
-            ?.toSet()
-            .orEmpty()
+        (root["methods"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet().orEmpty()
 
     private fun parseSearchTypes(
         manifestTypes: List<String>?,
@@ -788,8 +781,15 @@ internal class PluginInspector(
             respectRetryAfter = obj.bool("respectRetryAfter"),
             allowPreload = obj.bool("allowPreload"),
             allowDownload = obj.bool("allowDownload"),
+            maxPlaylistBatchSize = obj.int("maxPlaylistBatchSize"),
         )
     }
+
+    private fun resolveAudioByteCachePolicy(manifestValue: String?, jsValue: String?): StreamCachePolicy =
+        StreamCachePolicy.fromWireKey(manifestValue) ?: StreamCachePolicy.fromWireKey(jsValue) ?: StreamCachePolicy.ALLOW
+
+    private fun resolveUrlCachePolicy(manifestValue: String?, jsValue: String?): StreamCachePolicy =
+        StreamCachePolicy.fromWireKey(manifestValue) ?: StreamCachePolicy.fromWireKey(jsValue) ?: StreamCachePolicy.NO_STORE
 
     private fun parseNetworkPolicy(obj: JsonObject?): PluginNetworkPolicy {
         if (obj == null) return PluginNetworkPolicy.UNRESTRICTED
