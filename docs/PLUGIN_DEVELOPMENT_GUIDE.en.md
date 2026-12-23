@@ -1,6 +1,8 @@
 # WeiloX Audio Source Plugin Development Guide (Current Host Contract)
 
 > **Language / 语言**: English (Current) · [简体中文完整规范 (`PLUGIN_DEVELOPMENT_GUIDE.md`)](./PLUGIN_DEVELOPMENT_GUIDE.md)
+>
+> **For plugin authors, the official standalone toolkit and documentation now live at [`KevinChen222/WeiloX-Plugin-SDK`](https://github.com/KevinChen222/WeiloX-Plugin-SDK)** (6 starter templates, offline QuickJS `verify`/`contract`/`pack` CLI, and native ADB debugging without cloning this Android host repository). This file is retained as the upstream host contract reference synced to the SDK.
 
 > [!IMPORTANT]
 > **Scope & Clean-Room Notice**

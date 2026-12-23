@@ -12,7 +12,6 @@
 ![Media3](https://img.shields.io/badge/Media3-ExoPlayer%201.11.1-0F9D58?style=flat-square)
 ![License](https://img.shields.io/badge/License-GPLv3%2B-blue?style=flat-square)
 [![Plugin SDK](https://img.shields.io/badge/Plugin%20SDK-WeiloX--Plugin--SDK-FF2D55?style=flat-square&logo=github&logoColor=white)](https://github.com/KevinChen222/WeiloX-Plugin-SDK)
-[![插件开发指南](https://img.shields.io/badge/%E6%8F%92%E4%BB%B6%E5%BC%80%E5%8F%91%E6%8C%87%E5%8D%97-Plugin%20Guide-FA243C?style=flat-square)](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)
 [![ADB 自动化](https://img.shields.io/badge/ADB%20Automation-Diagnostics%20%26%20Testing-5856D6?style=flat-square)](./docs/ADB_AUTOMATION_GUIDE.md)
 
 </div>
@@ -24,7 +23,7 @@
 > [!NOTE]
 > **项目说明、净室宿主定位与灵感来源**
 > - 本项目旨在原生 Android 平台上还原高质感、流畅细腻的 **Apple Music 风格**界面排版、转场动效与播放体验；部分视觉与交互细节灵感亦来源于 **MeiloX**，在此向 MeiloX 致敬。
-> - **纯开源播放器宿主定位**：**WeiloX 仅作为纯开源播放器宿主，不内置、不提供、不托管任何第三方平台脚本或音源接口；所有音源插件均由社区或用户自主开发并按需导入。** 插件开发推荐使用独立工具包 [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK)（无需克隆宿主工程），完整宿主契约见 [《WeiloX 音源插件开发指南》](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)。
+> - **纯开源播放器宿主定位**：**WeiloX 仅作为纯开源播放器宿主，不内置、不提供、不托管任何第三方平台脚本或音源接口；所有音源插件均由社区或用户自主开发并按需导入。** 插件开发、模板、校验打包工具与真机联调文档请直接前往独立仓库 [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK)（无需克隆 Android 宿主工程）。
 > - **WeiloX** 是完全独立的开源个人娱乐向作品（Just for fun），**与 Apple Inc. 或 Apple Music 无任何官方关联、授权或隶属关系**；非商业产品，随缘更新、不提供任何 SLA 承诺，欢迎各位同好交流体验与二次探索。
 
 ---
@@ -59,6 +58,34 @@
     <td align="center"><img src="docs/screenshots/player.png" width="200" alt="流体背景播放页" /><br /><sub><b>流体背景正在播放页</b></sub></td>
   </tr>
 </table>
+
+---
+
+## 插件开发 SDK 与原生 ADB 自动化
+
+### 1. 官方独立插件工具包：[`WeiloX-Plugin-SDK`](https://github.com/KevinChen222/WeiloX-Plugin-SDK)
+
+> [!IMPORTANT]
+> **WeiloX 仅作为纯开源播放器宿主与隔离脚本运行时，不内置、不提供、不托管任何第三方平台脚本或音源接口；所有插件均由社区或用户自主开发并按需导入。**
+
+面向社区开发者与 AI Agent 的插件开发文档、模板、Schema、类型声明、离线 QuickJS 校验打包工具及真机联调手册已独立迁移至 **[`KevinChen222/WeiloX-Plugin-SDK`](https://github.com/KevinChen222/WeiloX-Plugin-SDK)**，**无需克隆整个 WeiloX Android 工程**：
+
+- **开箱模板与完整规范**：内置 6 套模板（`standard` / `minimal` / `advanced` / `typescript` / `podcast` / `lx-enhancer`）、全量 49 项主音源钩子 + 2 项 LX 增强器动作契约、专项示例（`examples/recipes`）、JSON Schema、TypeScript 声明与 AI Agent 协作手册（`AGENTS.md`）。
+- **离线 QuickJS 校验、契约测试与一键打包**：从 [WeiloX-Plugin-SDK Releases](https://github.com/KevinChen222/WeiloX-Plugin-SDK/releases) 下载带运行库的发行包（需 Python 3.10+ 与 JDK 17），即可完成全流程离线开发与原生 ADB 真机热更新联调：
+  ```bash
+  python3 tools/sdk.py new standard ../my-plugin --id org.example.myplugin
+  python3 tools/sdk.py verify ../my-plugin/plugin
+  python3 tools/sdk.py contract ../my-plugin/plugin --json
+  python3 tools/sdk.py pack ../my-plugin/plugin ../my-plugin/my-plugin.zip
+  ```
+
+### 2. 原生 ADB 自动化、可观测性诊断与插件自测框架（`:core:automation`）
+
+WeiloX 内置面向开发者与电脑端 AI Agent 的原生 ADB 自动化与可观测性框架，**无需在电脑端安装专用 CLI**：
+
+- **默认关闭、正式版直接可用、零静置开销**：在应用内「设置 → 系统 → ADB 测试会话」中按需开启，仅允许 `adb shell`（UID `2000`）调用；内置 12 项细粒度权限、私密 `noBackupFilesDir` 按需预授权、防自提权守卫（`SelfElevationGuard`，禁止自动化自行扩大权限或预授权高危写/播放/桥接作用域）以及关闭期零帧回调。
+- **页面自发现、语义导航与多维诊断包**：提供 `/v1/capabilities`、`/v1/targets`、`/v1/actions`、`/v1/tools`、`/v1/diagnostics/sources` 能力自描述接口与 `plan` / `goto` / `act` / `wait` / `assert` 语义控制；支持 `trace`（增量帧耗时/转场/日志时间轴）、`shots`（关键节点无损截图）与 `video`（无弹窗 `screenrecord` + `MediaExtractor` 零解码 PTS 对齐）流式诊断 ZIP 导出。
+- **插件开发热更新与接口测试闭环**：支持原生 ADB 二进制干跑预览与同版本热更新安装，提供 12 项 `plugin.*` 测试工具（`contract` / `runtime` / `integration` 三层分离、覆盖全量 49 主钩子 + 2 LX 动作、9 套内置套件、不透明 `entityRef` 串联、宿主歌词解析核对、带自动上下文恢复的真实 Media3 起播/Seek 测试与限流熔断）及可选本地 Loopback MCP 桥接。详见 [《ADB 自动化与诊断指南》](./docs/ADB_AUTOMATION_GUIDE.md) 与 [《插件自动化测试指南》](./docs/PLUGIN_TESTING_GUIDE.md)。
 
 ---
 
@@ -98,57 +125,10 @@
 - **多文件模块化 `.zip` / `.wlxplugin` 插件包与单文件脚本双兼容**：原生支持模块化 `.zip` / `.wlxplugin` 插件包（含 `plugin.json` 声明式清单、`icon.png` 自定义光栅图标、`locales/*.json` 外置多语言与**零构建原生相对 `require('./...')`**，支持从旧单文件 `.js` 同名原地无损升级并 100% 保留登录态），同时完全向后兼容存量单文件 MusicFree `.js` 与 LX Music v2.0+ 脚本。
 - **系统级进程隔离、强制网络白名单与流控保护**：用户按需导入的插件运行于独立 `isolatedProcess`（`:source_sandbox`）QuickJS 沙箱进程（按模块内容 SHA-256 预编译字节码 LRU 缓存，仍保持每次调用纯净隔离 VM），内核剥离网络与文件权限；受单次 3 秒 / 总计 20 秒双看门狗、32 MiB 堆 / 1 MiB 栈、`.zip` 解压安全红线（`<= 4 MiB` / `64` 文件 / 禁二进制与 Zip Slip / 图标 `<= 128 KiB`）、强制 `networkPolicy` 域名白名单与逐跳重定向/SSRF 防护、跨主机敏感头剥离、更新增权差异确认、按插件并发与 HTTP 429 `Retry-After` 退避、匿名请求 Cookie 隔离及同曲单飞去重保护。
 - **全功能曲库同步、一级播客与灵活声明式扩展**：兼容 MusicFree CommonJS 一级音源插件（含无损 `sourcePayloadJson` 透传、声明式 `requestHeaders` 与 `{size}` 封面缩放、HTTP 403/410 自动刷新、结构化逐字歌词 JSON / YRC、`fetch` / `AbortController` 与 `locales/*.json` / 内联 `i18n`）、可选 LX Music v2.0+ 高音质增强器挂载与原生 Mochi 三态登录（匿名扫码与相册保存 / 隔离 WebView / 类型化 `userVariables` 表单与 `SETUP_REQUIRED` 一键跳转）；支持纯内存零 Room 污染的账号资料库同步（我喜欢的音乐 / 自建与收藏歌单 / 收藏专辑 / 关注艺人 / 最近播放）、艺人详情多页全量专辑分页、主页首卡官方每日推荐、搜索联想与双向收藏/歌单重命名/曲目排序；**原生支持一级播客（Podcast & Episode）**——覆盖播客/单集搜索、播客详情与最新/最早排序、双向订阅与资料库/收藏同步、单集断点续播、`-15s / +30s` 跳跃、最高 `3.0×` 倍速、无歌词自动展示 **Show Notes 单集简介**，并自动绕过 LX 增强器与音乐推荐隔离；提供**灵活插件扩展框架**，允许插件通过声明式清单与钩子自由扩展自定义资料库栏目（17 枚安全策划 Mochi 图标、最多 12 栏、支持挂入「收藏」）、隐藏多余内置资料库分类、追加自定义搜索标签（最多 6 栏）及组合声明式主页货架；支持 24 小时节流检查更新与确认式 `weilox://install-plugin` Deep Link，并在正在播放页「信号路径」顶置**液态玻璃音质上限菜单**（`Hi-Res` / 无损 / 极高 / 标准 / 流畅，与设置页 1:1 双向同步并支持原位无缝切流）。
-- **零泄漏安全存储与版本化原子安装**：插件安装包采用版本化目录原子切换与启动期未完成事务恢复；插件 Cookie（自动去重与父域收敛）、`userVariables` 与加密 KV `env.storage`（`kv_storage.enc`）按插件隔离并经 Android Keystore AES-256-GCM 加密存放于 `noBackupFilesDir`，绝不纳入云同步或 Backup v5 备份。完整规范与工具见独立仓库 [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK)、[《WeiloX 音源插件开发指南》](./docs/PLUGIN_DEVELOPMENT_GUIDE.md) 与 [`docs/plugin-sdk/demo-plugin-pkg/`](./docs/plugin-sdk/demo-plugin-pkg/plugin.json)。
+- **零泄漏安全存储与版本化原子安装**：插件安装包采用版本化目录原子切换与启动期未完成事务恢复；插件 Cookie（自动去重与父域收敛）、`userVariables` 与加密 KV `env.storage`（`kv_storage.enc`）按插件隔离并经 Android Keystore AES-256-GCM 加密存放于 `noBackupFilesDir`，绝不纳入云同步或 Backup v5 备份。插件开发模板、契约与工具请前往 [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK)。
 
 ### 8. 桌面小组件、四款图标切换与可选分项备份 v5
 - 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的**六大分类可选备份与恢复（v5）**：导出与恢复均支持按需勾选「外观与界面偏好 / 音频、音质与 Hi-Fi / 音乐服务器配置 / 本地曲库目录 / 已安装插件清单（可选包含无凭据本地 `.zip` / `.js` 插件包，默认关闭） / 每日推荐与听歌画像」，完整兼容 v1–v4，且绝不导出任何插件 Cookie、Token 或变量凭据。
-
-### 9. 原生 ADB 自动化、可观测性诊断与插件接口测试框架（`:core:automation`）
-- **默认关闭、正式版可用、零额外静置开销**：通过应用内「设置 → 系统 → ADB 测试会话」显式开启，仅接受 `adb shell`（UID `2000`）调用，支持 12 项独立细粒度权限、私密 `noBackupFilesDir` 按需预授权、防自提权守卫（`SelfElevationGuard`，禁止自动化自行扩大权限或预授权高危写/播放/桥接作用域）及关闭期零帧回调。
-- **UI 自动发现、导航与多维诊断采集**：提供 `/v1/capabilities`、`/v1/targets`、`/v1/actions`、`/v1/tools`、`/v1/diagnostics/sources` 能力自描述发现接口（电脑端无需安装专用 CLI），支持 `plan` / `goto` / `act` / `wait` / `assert` 语义化操作，以及 `trace`（结构化增量帧/步骤/日志时间轴）、`shots`（关键节点无损截图）与 `video`（无弹窗 `screenrecord` + `MediaExtractor` 零解码 PTS 对齐）64 KiB 流式诊断 ZIP 打包。
-- **面向插件开发者与 AI Agent 的插件自测闭环**：内置二进制 `ContentProvider` 干跑预览与同版本热重载安装，提供 12 项 `plugin.*` 自动化测试工具（`contract` / `runtime` / `integration` 三层严格分离、覆盖全量 49 项主钩子 + 2 项 LX 动作、9 套内置套件、不透明 `entityRef` 链式实体流转、宿主歌词解析核对、带自动队列/进度恢复的真实 Media3 起播/Seek 测试、限流熔断与脱敏报告导出），以及可选本地 Loopback MCP 协议桥接。详见 [《ADB 自动化与诊断指南》](./docs/ADB_AUTOMATION_GUIDE.md) 与 [《插件自动化测试指南》](./docs/PLUGIN_TESTING_GUIDE.md)。
-
----
-
-## 音源插件扩展与社区开发
-
-> [!IMPORTANT]
-> **WeiloX 仅作为纯开源播放器宿主与隔离脚本运行时，不内置、不提供、不托管任何第三方平台脚本或音源接口；所有插件均由社区或用户自主开发并按需导入。**
-
-如果你希望为自建音频服务、开源曲库或自定义数据源编写适配插件，**强烈建议直接使用官方独立插件工具包（无需克隆整个 Android 宿主工程）**：
-
-### 官方独立插件 SDK（推荐）
-
-- **[WeiloX-Plugin-SDK（`KevinChen222/WeiloX-Plugin-SDK`）](https://github.com/KevinChen222/WeiloX-Plugin-SDK)** — 面向插件开发者与 AI Agent 的独立插件开发、校验、打包与真机测试工具包：
-  - **6 套开箱即用模板**：`standard`（标准 ZIP）、`minimal`（精简搜索）、`advanced`（认证与分页）、`typescript`、`podcast`（一级播客）与 `lx-enhancer`（LX 增强器），配专项示例（`examples/recipes`）、JSON Schema、TypeScript 声明与 AI Agent 协作检查点手册（`AGENTS.md`）。
-  - **一键脚手架、离线 QuickJS 校验、契约测试与打包**：从 [WeiloX-Plugin-SDK Releases](https://github.com/KevinChen222/WeiloX-Plugin-SDK/releases) 下载带运行库的发行包（需 Python 3.10+ 与 JDK 17），即可完成全流程离线开发与原生 ADB 真机热更新联调：
-    ```bash
-    python3 tools/sdk.py new standard ../my-plugin --id org.example.myplugin
-    python3 tools/sdk.py verify ../my-plugin/plugin
-    python3 tools/sdk.py contract ../my-plugin/plugin --json
-    python3 tools/sdk.py pack ../my-plugin/plugin ../my-plugin/my-plugin.zip
-    ```
-
-### 宿主仓库内置规范与开发工具
-
-- **[WeiloX 音源插件开发指南（`docs/PLUGIN_DEVELOPMENT_GUIDE.md`）](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)** · **[English Guide](./docs/PLUGIN_DEVELOPMENT_GUIDE.en.md)**（100% 独立自包含宿主契约规范）：
-  - **模块化 `.zip` / `.wlxplugin` 插件包（推荐）**：`plugin.json` 清单规范、自定义 `icon.png`、`locales/*.json` 外置多语言、零构建原生相对 `require('./...')`（`.js`/`.cjs`/`.json` 与循环引用）、`4 MiB / 64 文件 / 禁二进制` 安全红线，以及单文件 `.js` 同名无损原地升级保留登录态。
-  - **沙箱边界与网络安全**：`:source_sandbox` 隔离进程、按模块 QuickJS 字节码缓存与双看门狗、强制 `networkPolicy` 逐跳重定向/SSRF 校验、更新增权确认、Keystore AES-256-GCM 凭据与 `env.storage` 加密 KV 隔离。
-  - **全量 49 项主音源钩子 + 2 项 LX 增强器动作**：涵盖搜索、歌单/专辑/艺人多页分页、`getMediaSource`（progressive / HLS / DASH / SABR v1 点播音频 + MediaDrm `acquireDrmLicense`）、`audioByteCachePolicy` 与 URL `cacheControl` 解耦、结构化逐字歌词 JSON / YRC、一级播客与声明式资料库/搜索/主页扩展、账号资料库与三态认证（`userVariables` / `webAuth` / `qrAuth`）、完整沙箱 Shims 及 10 项标准 `PluginErrorCode`。
-- **[插件自动化测试指南（`docs/PLUGIN_TESTING_GUIDE.md`）](./docs/PLUGIN_TESTING_GUIDE.md)** 与 **[ADB 自动化与诊断指南（`docs/ADB_AUTOMATION_GUIDE.md`）](./docs/ADB_AUTOMATION_GUIDE.md)**：原生 ADB 干跑预览、同版本热更新、12 项 `plugin.*` 接口测试、不透明 `entityRef` 串联、脱敏日志/诊断包与 Loopback MCP 完整协议。
-- **仓内净室契约与 Gradle 校验 CLI（`docs/plugin-sdk/`）**：
-  - **[`plugin.manifest.schema.json`](./docs/plugin-sdk/plugin.manifest.schema.json)** & **[`weilox-plugin.d.ts`](./docs/plugin-sdk/weilox-plugin.d.ts)**：Draft-07 清单 Schema 与完整 TypeScript / JSDoc 类型声明。
-  - **[`demo-plugin-pkg/`](./docs/plugin-sdk/demo-plugin-pkg/plugin.json)**（`v1.2.0`，12 文件，完整导出全部 49 项主钩子）及 **[`demo-plugin.js`](./docs/plugin-sdk/demo-plugin.js)**：100% 合成数据、零网络依赖，支持宿主仓库内直接运行真实 JVM QuickJS 校验、离线契约测试与打包：
-    ```bash
-    # 离线 QuickJS 静态与沙箱校验（支持目录、.zip/.wlxplugin 或单文件 .js）
-    ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg --no-daemon
-
-    # 离线 JVM 契约测试（输出与设备端共享的 PluginTestRunReport JSON）
-    ./gradlew :core:plugin-runtime:testPluginContract -PpluginFile=docs/plugin-sdk/demo-plugin-pkg --no-daemon
-
-    # 校验并一键打包为干净的 .zip 插件包
-    ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
-    ```
 
 ---
 

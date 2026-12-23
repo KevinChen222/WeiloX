@@ -1,6 +1,8 @@
 # WeiloX 音源插件开发指南（现行宿主契约完整规范）
 
 > **Language / 语言**：简体中文（当前） · [English Guide (`PLUGIN_DEVELOPMENT_GUIDE.en.md`)](./PLUGIN_DEVELOPMENT_GUIDE.en.md)
+>
+> **面向插件开发者的正式入口已迁至独立仓库 [`KevinChen222/WeiloX-Plugin-SDK`](https://github.com/KevinChen222/WeiloX-Plugin-SDK)**（含 6 套模板、本地 QuickJS 校验/契约/打包 CLI 与原生 ADB 联调手册，无需克隆本 Android 宿主仓）。本文件仅作为宿主契约上游参考源保留并同步至 SDK。
 
 > [!IMPORTANT]
 > **净室声明与配套 SDK**
