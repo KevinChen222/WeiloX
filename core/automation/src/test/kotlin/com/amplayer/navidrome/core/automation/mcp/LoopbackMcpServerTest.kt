@@ -29,6 +29,7 @@ import com.amplayer.navidrome.core.automation.session.MonotonicClock
 import com.amplayer.navidrome.core.automation.transport.DebugToolInvokeHandler
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.InetAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -385,12 +386,20 @@ class LoopbackMcpServerTest {
     }
 
     private fun assertConnectionRefused(port: Int) {
-        try {
-            Socket("localhost", port).use {
-                fail("Expected connection refusal after loopback MCP shutdown on port $port")
+        val loopback = InetAddress.getByAddress("localhost", byteArrayOf(127, 0, 0, 1))
+        val deadlineNanos = System.nanoTime() + 1_000_000_000L
+        while (true) {
+            try {
+                Socket(loopback, port).use {
+                    if (System.nanoTime() >= deadlineNanos) {
+                        fail("Expected connection refusal after loopback MCP shutdown on port $port")
+                    }
+                }
+            } catch (_: IOException) {
+                // Expected once ServerSocket is closed and its accept thread releases the kernel fd.
+                return
             }
-        } catch (_: IOException) {
-            // Expected once ServerSocket is closed.
+            Thread.sleep(10L)
         }
     }
 
@@ -423,7 +432,8 @@ class LoopbackMcpServerTest {
     }
 
     private fun sendRawHttp(port: Int, requestBytes: ByteArray): RawHttpResponse {
-        Socket("localhost", port).use { socket ->
+        val loopback = InetAddress.getByAddress("localhost", byteArrayOf(127, 0, 0, 1))
+        Socket(loopback, port).use { socket ->
             socket.soTimeout = 5_000
             socket.getOutputStream().use { out ->
                 out.write(requestBytes)
