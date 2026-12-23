@@ -53,10 +53,12 @@ Reference guide for the `:core:automation` engine, debug-only ADB `ContentProvid
 | `/v1/requests` | Active session + any granted scope | Lists recent tracked automation requests (optional `?limit=<n>`). |
 | `/v1/result/<id>` | Active session + any granted scope | Returns completed JSON result for `<id>` (optional `?waitMs=<ms>`). Returns HTTP `202` (`result_not_ready`, retryable) while pending or `404` (`request_not_found`) if unknown. |
 | `/v1/diagnostics/sources` | `diagnostics` | Returns `activeGateMask` and metadata for every registered `@IntoSet DiagnosticsSource` (including `nav.transition` and `ui.frame_timing`). |
-| `/v1/ready/<requestId>` | `diagnostics` or `screenshots` | Plain-text LF readiness check (`ready\n` or `not_ready:<reason>\n`) for a prepared diagnostics session. |
+| `/v1/ready/<requestId>` | `diagnostics`, `screenshots`, or `screenrecord` | Plain-text LF readiness check (`ready\n` or `not_ready:<reason>\n`, including `not_ready:screenrecord_unavailable\n` when `screenrecord`/encoder support is absent). |
 | `/v1/next-shot/<requestId>` | `screenshots` | Blocking plain-text LF checkpoint feed emitting `<node>\n` for each requested screenshot and `done\n` when capture finishes. |
-| `/v1/artifacts/<requestId>` | `diagnostics` or `screenshots` | Streams the finalized binary ZIP bundle (`application/zip`) directly over the provider pipe (`adb -s <SERIAL> exec-out ... > diag.zip`) with zero text framing. |
+| `/v1/done/<id>` | `screenrecord` | Blocking plain-text LF completion signal for `video` mode: emits `done\n` only after `preRollMs` -> navigation -> `postRollMs` completes, or immediately emits `aborted:<reason>\n` on cancel, navigation failure, sensitive screen, background, window focus loss, lock, or session revocation. |
+| `/v1/artifacts/<requestId>` | `diagnostics`, `screenshots`, or `screenrecord` | Streams the finalized binary ZIP bundle (`application/zip`) directly over the provider pipe (`adb -s <SERIAL> exec-out ... > diag.zip`) with zero text framing. Awaits any registered `/v1/recording/<id>` ingestion + PTS extraction barrier before streaming. |
 | `/v1/shots/<requestId>/<node>` (`content write`, mode `w`) | `screenshots` | Accepts a raw PNG stream (`screencap -p`) for the requested positive integer `<node>`, validates PNG signature/IHDR/size/CRC32, and stores it into the session bundle. |
+| `/v1/recording/<id>` (`content write`, mode `w`) | `screenrecord` | Single-use binary MP4 upload stream (up to `100 MiB`, never accepts local file paths). Registers an ingestion barrier before returning the write FD, validates `ftyp` header + zero-decode `MediaExtractor` `moov`/PTS timestamps, computes streaming `CRC32`, and packages `screen.mp4` (`STORED`) + `video-index.jsonl` into the bundle. |
 | `/v1/targets` | `ui_read_nav` | Lists canonical UI targets with live reachability (`?q=<filter>&cursor=<c>&limit=<n>`). |
 | `/v1/targets/<targetId>` | `ui_read_nav` | Returns full parameter spec, supported actions, and live availability for a single canonical target. |
 | `/v1/visible` | `ui_read_nav` | Returns currently visible targets and open context-menu items with dp bounds, `entryId`, `occurrence`, and `menuOwner`. |
@@ -74,8 +76,8 @@ Reference guide for the `:core:automation` engine, debug-only ADB `ContentProvid
 | `stop_session` | Shell UID `2000` | Optional `--arg <reason>` or `--extra reason:s:<text>` (defaults to `stopped_by_adb`). Ends the active in-memory session immediately while **preserving** pre-authorization. |
 | `act` | `ui_act` (+ extension `requiredScopes`) | Dispatches an action (`click`, `long_click`, `scroll`, `back`, `input_text`, `set_slider`) on a visible non-protected target (`--arg <targetId>`, `--extra action:s:<verb>`, optional `--extra inputMode:s:coords_only`, `--extra entryId:s:<id>`, `--extra occurrence:s:<1-based>`). All arguments pass through `SelfElevationGuard.checkAction`. |
 | `plan` | `ui_read_nav` | Computes the deterministic normal-path step sequence to `--arg <targetId>` without mutating UI state (checks `expectedRevision`, `via`, `blockingDialogTag`, `requires_login`, `unavailable_for_source`, `missing_required_param`). |
-| `goto` | `ui_read_nav` (+ `diagnostics` / `screenshots` when capture enabled) | Executes the planned normal-path transitions to `--arg <targetId>` and waits for layout/animation settle. Strictly read-only (`actionExecuted = false`); never clicks a destructive or download item. Supports `--extra align:s:start\|center\|end\|nearest`, `--extra offsetDp:s:<dp>`, `--extra stickyState:s:before\|after`, `--extra entryId:s:<id>`, `--extra occurrence:s:<1-based>`, plus one-shot diagnostics extras (`--extra diagnose:s:true`, `--extra capture:s:trace\|shots`, `--extra checkpoints:s:<csv>`, `--extra preRollMs:s:<ms>`, `--extra postRollMs:s:<ms>`, `--extra requestId:s:<id>`). |
-| `prepare` | `diagnostics` (`trace`) or `screenshots` (`shots`), plus `ui_read_nav` when target set | Prepares a diagnostics capture session (`--arg <targetId>` optional, `--extra capture:s:trace\|shots`, optional `--extra sources:s:<csv>`, `--extra checkpoints:s:<csv>`, `--extra preRollMs:s:<ms>`, `--extra postRollMs:s:<ms>`, `--extra requestId:s:<id>`). Returns `requestId`, `readyUri`, `artifactUri`, and (for `shots`) `nextShotUri` and `uploadShotUriPrefix`. |
+| `goto` | `ui_read_nav` (+ `diagnostics` / `screenshots` / `screenrecord` when capture enabled) | Executes the planned normal-path transitions to `--arg <targetId>` and waits for layout/animation settle. Strictly read-only (`actionExecuted = false`); never clicks a destructive or download item. Supports `--extra align:s:start\|center\|end\|nearest`, `--extra offsetDp:s:<dp>`, `--extra stickyState:s:before\|after`, `--extra entryId:s:<id>`, `--extra occurrence:s:<1-based>`, plus one-shot diagnostics extras (`--extra diagnose:s:true`, `--extra capture:s:trace\|shots\|video`, `--extra syncMarker:s:true`, `--extra checkpoints:s:<csv>`, `--extra preRollMs:s:<ms>`, `--extra postRollMs:s:<ms>`, `--extra requestId:s:<id>`). |
+| `prepare` | `diagnostics` (`trace`), `screenshots` (`shots`), or `screenrecord` (`video`), plus `ui_read_nav` when target set | Prepares a diagnostics capture session (`--arg <targetId>` optional, `--extra capture:s:trace\|shots\|video`, optional `--extra syncMarker:s:true`, `--extra sources:s:<csv>`, `--extra checkpoints:s:<csv>`, `--extra preRollMs:s:<ms>`, `--extra postRollMs:s:<ms>`, `--extra requestId:s:<id>`). Returns `requestId`, `readyUri`, `artifactUri`, `nextShotUri`/`uploadShotUriPrefix` (for `shots`), or `doneUri`/`uploadRecordingUri` (for `video`). |
 | `start` | Active prepared session | Executes a prepared diagnostics session identified by `--arg <requestId>` (or `--extra requestId:s:<id>`), collects frame/step/log telemetry (and `shots` checkpoints), commits the streaming ZIP bundle, and returns `DiagnosticsStartResponse` with `summary` and `artifactUri`. |
 | `wait` | `ui_read_nav` | Polls until a condition (`visible`, `gone`, `enabled`, `settled`, `page`, `menu_open`, `menu_closed`, `checked`, `selected`) holds on optional `--arg <targetId>` within `--extra timeoutMs:s:<ms>`. |
 | `assert` | `ui_read_nav` | Evaluates one or more property expectations (`visible`, `enabled`, `checked`, `selected`, `occluded`, `settled`, `label`, `page`, `menuOwner`, `entryId`, `stickyPinned`) on `--arg <targetId>` and returns structured per-check pass/fail records. |
@@ -255,7 +257,7 @@ adb -s <SERIAL> forward tcp:<LOCAL_PORT> tcp:<DEVICE_LOCALHOST_PORT>
 
 ---
 
-## 8. Diagnostics Capture Modes (`trace` & `shots`) and ZIP Bundle Layout
+## 8. Diagnostics Capture Modes (`trace`, `shots`, & `video`) and ZIP Bundle Layout
 
 Diagnostics collection is strictly opt-in and gated by `DiagnosticsGate`. When no capture session is active, `NavTransitionDiagnosticSource` (`nav.transition`) and `FrameTimingDiagnosticSource` (`ui.frame_timing`) unregister their `Choreographer` and `Window.OnFrameMetricsAvailableListener` callbacks so idle 120Hz rendering incurs zero overhead.
 
@@ -266,6 +268,7 @@ Diagnostics collection is strictly opt-in and gated by `DiagnosticsGate`. When n
 | `off` | None | Default. Normal navigation without diagnostics overhead. |
 | `trace` | `diagnostics` (+ `ui_read_nav` if navigating) | Monotonic clock anchor, navigation step timeline (`steps.jsonl`), delta-encoded frame telemetry (`frames.jsonl` from `nav.transition` and `ui.frame_timing`), live redacted plugin & source logs (`logs.jsonl`), and rule-based `summary.json`. |
 | `shots` | `screenshots` (+ `ui_read_nav` if navigating; optional `diagnostics` for source snapshots) | Everything in `trace` plus checkpoint-synchronized PNG screenshots (`start`, `stickyBefore`, `pageStable`, `stickyAfter`, `targetStable`, `failure`, or custom `--extra checkpoints:s:<csv>`) streamed via `screencap -p` into `/v1/shots/<requestId>/<node>`. Aborts and purges staged screenshots if a sensitive screen activates. |
+| `video` | `screenrecord` (+ `ui_read_nav` if navigating; optional `diagnostics` for source snapshots) | Everything in `trace` plus coordinated `screenrecord` MP4 recording uploaded once via `/v1/recording/<id>` and indexed by zero-decode `MediaExtractor` PTS scanning (`video-index.jsonl`). Pre-checks unlocked state, foreground, `>= 120 MiB` free cache, and `screenrecord`/encoder availability — returns `captureStatus = "unavailable"` / `not_ready:screenrecord_unavailable` if unsupported and **never** silently falls back to `MediaProjection`. Default `preRollMs = 300`, `postRollMs = 500`. **Privacy warning**: `screenrecord` captures the entire visible display, including system notifications and overlays; entering a sensitive screen immediately releases `aborted:aborted_sensitive\n` on `/v1/done/<id>`, drops `screen.mp4`, and records `videoRedactedDropped = true` in `manifest.json`. |
 
 ### ZIP Bundle Layout (`/v1/artifacts/<requestId>`)
 
@@ -273,13 +276,20 @@ Bundles are cached under private `context.cacheDir/adb_diag` (LRU eviction, TTL,
 
 | Entry | Compression | Contents |
 | :--- | :--- | :--- |
-| `manifest.json` | `DEFLATED` | Schema version, `requestId`, `captureMode`, separate `navigationStatus` and `captureStatus`, clock anchor (`t0MonoNanos`, `t0BootNanos`, `t0WallEpochMs`, `wallClockJumped`), start/end routes, counts, and file inventory. |
+| `manifest.json` | `DEFLATED` | Schema version, `requestId`, `captureMode`, separate `navigationStatus` and `captureStatus`, clock anchor (`t0MonoNanos`, `t0BootNanos`, `t0WallEpochMs`, `wallClockJumped`), start/end routes, counts, `hasVideo`, `videoRedactedDropped`, and file inventory. |
 | `steps.jsonl` | `DEFLATED` | One compact JSON object per navigation step (`step`, `action`, `from`, `to`, `tStartMs`, `tEndMs`, `durationMs`, `ok`, `checkpoint`, `errorCode`). |
 | `frames.jsonl` | `DEFLATED` | Field-level delta records with periodic self-healing keyframes (`seq`, `tMs`, `keyframe`, `gap`, `droppedFrames`, `stepIndex`, `janky`, `frameDurationMs`, `changed`, `removed`) covering `library.title.overlay.alpha`, `library.title.inline.alpha`, `library.title.large.alpha`, `album.zoom.progress`, and `frame.*` metrics. |
 | `logs.jsonl` | `DEFLATED` | Live redacted `PluginDiagnosticLogger` events emitted during the session (correlated by `requestId`) plus `DiagnosticsSource` start/finish snapshots and lifecycle abort records. |
 | `summary.json` | `DEFLATED` | Rule-based `DiagnosticsSummary` separating measured `observations` from visual `inferences` (`dual_title_overlap_suspect`, `jank_burst_suspect`, `telemetry_sampling_gap` with `requiresPixelVerification = true`) and optional `suggestedNextCaptureMode`. |
 | `shots/<node>_<checkpoint>.png` | `STORED` | Validated PNG screenshots captured during `shots` mode, stored uncompressed with precomputed `CRC32` and byte length. |
 | `shot-index.jsonl` | `DEFLATED` | Per-shot metadata (`node`, `checkpoint`, `fileName`, `stepIndex`, `tRequestedMs`, `tCapturedMs`, `width`, `height`, `sizeBytes`, `crc32`, `alignmentUncertain`, `status`). |
+| `screen.mp4` | `STORED` | Single-use uploaded `screenrecord` MP4 (`<= 100 MiB`, `ftyp` + `moov` verified) stored uncompressed with precomputed `CRC32` and exact byte length (zero double compression). Omitted with `videoRedactedDropped = true` if a sensitive screen activated. |
+| `video-index.jsonl` | `DEFLATED` | Zero-decode `MediaExtractor` PTS summary (`frameCount`, `keyFrameCount`, `durationMs`, `avgFrameIntervalMs`), per-step alignment records (`stepIndex`, `action`, `tStartMs`, `tEndMs`, `frameRange`, `syncMethod`, `syncUncertain`, `syncErrorMs`), and per-frame sample timestamps (`ptsMs`, `frameIntervalMs`, `isKeyFrame`). |
+
+#### Sync Alignment Honesty (`coarse_window` vs. `syncMarker`)
+
+- **Default (`coarse_window`)**: Zero-decode PTS scanning does not decode pixels to locate a visual start marker, so `video-index.jsonl` honestly reports `syncMethod = "coarse_window"`, `syncUncertain = true`, and a bounded `syncErrorMs` reflecting window slack and frame quantization.
+- **Optional 8x8 px Corner Sync Marker (`--extra syncMarker:s:true`)**: When explicitly enabled during a `video` run, `DiagnosticsSyncMarkerOverlay` renders a non-touchable 8x8 px high-contrast corner dot above the shell (outside liquid-glass backdrop sources, rendering zero nodes and zero frames when inactive) strictly while the run is executing. Offline visual tooling or a verified marker detector can align the dot onset to `t0` (`syncMethod = "sync_marker"`, `syncUncertain = false`); without visual marker verification, the index remains honest as `coarse_window`.
 
 ### Wireless ADB Diagnostics Workflows (Bash / zsh)
 
@@ -370,6 +380,70 @@ unzip -l "${REQ_ID}.zip"
 
 ```bash
 REQ_ID=shots-001; adb -s <SERIAL> shell content call --uri content://com.amplayer.navidrome.debug --method prepare --arg library.header.title --extra capture:s:shots --extra stickyState:s:after --extra requestId:s:$REQ_ID && (while NODE=$(adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/next-shot/$REQ_ID | tr -d '\r\n') && [ -n "$NODE" ] && [ "$NODE" != "done" ]; do adb -s <SERIAL> shell "screencap -p | content write --uri content://com.amplayer.navidrome.debug/v1/shots/$REQ_ID/$NODE"; done) & PID=$!; adb -s <SERIAL> shell content call --uri content://com.amplayer.navidrome.debug --method start --arg $REQ_ID; wait $PID; adb -s <SERIAL> exec-out "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/$REQ_ID" > ${REQ_ID}.zip
+```
+
+#### E. Multi-line `video` Capture (`prepare` -> `ready` -> `screenrecord` + `/v1/done` + `SIGINT` + `/v1/recording` -> Pull ZIP)
+
+> **Privacy Warning (`screenrecord` scope)**: `screenrecord` records the entire visible Android screen, including system notifications, heads-up alerts, and overlays. Always keep the cleanup `trap` so `screenrecord` receives `SIGINT` and temporary device files are removed on exit or interrupt.
+
+```bash
+SERIAL="<DEVICE_IP>:<DEBUG_PORT>"
+REQ_ID="video-lib-001"
+
+# 1. Prepare video session (optional --extra syncMarker:s:true enables 8x8 px corner dot)
+adb -s "$SERIAL" shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method prepare \
+  --arg library.header.title \
+  --extra capture:s:video \
+  --extra stickyState:s:after \
+  --extra preRollMs:s:300 \
+  --extra postRollMs:s:500 \
+  --extra syncMarker:s:true \
+  --extra requestId:s:"$REQ_ID"
+
+# 2. Verify readiness (expects "ready"; fails with "not_ready:screenrecord_unavailable" if unsupported)
+adb -s "$SERIAL" shell content read \
+  --uri "content://com.amplayer.navidrome.debug/v1/ready/$REQ_ID"
+
+# 3. Record inside an on-device shell with mandatory SIGINT + temp-dir cleanup trap,
+#    await /v1/done/<id> so SIGINT flushes the MP4 moov atom cleanly, then upload to /v1/recording/<id>
+adb -s "$SERIAL" shell '
+  REQ_ID="'"$REQ_ID"'"
+  d="/data/local/tmp/weilox_vid_${REQ_ID}_$$"
+  mkdir -p "$d"
+  rec=""
+  trap '\''kill -INT "$rec" 2>/dev/null; wait "$rec" 2>/dev/null; rm -rf "$d"'\'' EXIT INT TERM HUP
+
+  screenrecord --time-limit 60 "$d/screen.mp4" &
+  rec=$!
+
+  content call --uri content://com.amplayer.navidrome.debug --method start --arg "$REQ_ID" &
+  start_pid=$!
+
+  DONE_LINE=$(content read --uri "content://com.amplayer.navidrome.debug/v1/done/$REQ_ID" | tr -d "\r\n")
+  kill -INT "$rec" 2>/dev/null
+  wait "$rec" 2>/dev/null
+  rec=""
+  wait "$start_pid"
+
+  if [ "$DONE_LINE" = "done" ] && [ -s "$d/screen.mp4" ]; then
+    content write --uri "content://com.amplayer.navidrome.debug/v1/recording/$REQ_ID" < "$d/screen.mp4"
+  fi
+'
+
+# 4. Pull finalized ZIP (awaits /v1/recording ingestion + PTS extraction barrier automatically)
+adb -s "$SERIAL" exec-out \
+  "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/$REQ_ID" \
+  > "${REQ_ID}.zip"
+
+unzip -l "${REQ_ID}.zip"
+```
+
+#### F. Single-line `video` Capture + Pull ZIP (with Mandatory Cleanup `trap`)
+
+```bash
+REQ_ID=video-001; adb -s <SERIAL> shell content call --uri content://com.amplayer.navidrome.debug --method prepare --arg library.header.title --extra capture:s:video --extra stickyState:s:after --extra preRollMs:s:300 --extra postRollMs:s:500 --extra requestId:s:$REQ_ID && [ "$(adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/ready/$REQ_ID | tr -d '\r\n')" = "ready" ] && adb -s <SERIAL> shell "d=/data/local/tmp/weilox_vid_${REQ_ID}_\$\$; mkdir -p \"\$d\"; rec=\"\"; trap 'kill -INT \"\$rec\" 2>/dev/null; wait \"\$rec\" 2>/dev/null; rm -rf \"\$d\"' EXIT INT TERM HUP; screenrecord --time-limit 60 \"\$d/screen.mp4\" & rec=\$!; content call --uri content://com.amplayer.navidrome.debug --method start --arg $REQ_ID & sp=\$!; done_line=\$(content read --uri content://com.amplayer.navidrome.debug/v1/done/$REQ_ID | tr -d '\r\n'); kill -INT \"\$rec\" 2>/dev/null; wait \"\$rec\" 2>/dev/null; rec=\"\"; wait \"\$sp\"; [ \"\$done_line\" = \"done\" ] && [ -s \"\$d/screen.mp4\" ] && content write --uri content://com.amplayer.navidrome.debug/v1/recording/$REQ_ID < \"\$d/screen.mp4\"" && adb -s <SERIAL> exec-out "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/$REQ_ID" > ${REQ_ID}.zip
 ```
 
 ---

@@ -4,9 +4,12 @@ import com.amplayer.navidrome.core.automation.capture.ArtifactStreamOutcome
 import com.amplayer.navidrome.core.automation.capture.DiagnosticsPrepareOutcome
 import com.amplayer.navidrome.core.automation.capture.DiagnosticsSessionCoordinator
 import com.amplayer.navidrome.core.automation.capture.DiagnosticsStartOutcome
+import com.amplayer.navidrome.core.automation.capture.RecordingUploadRegistration
 import com.amplayer.navidrome.core.automation.capture.ShotIngestResult
+import com.amplayer.navidrome.core.automation.capture.VideoIngestResult
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsCaptureMode
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsErrorCodes
+import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsRecordingUploadResponse
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsShotUploadResponse
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
 import com.amplayer.navidrome.core.automation.protocol.AutomationJson
@@ -39,6 +42,7 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
     fun handlesReadPath(path: String): Boolean =
         path.startsWith(PATH_READY_PREFIX) ||
             path.startsWith(PATH_NEXT_SHOT_PREFIX) ||
+            path.startsWith(PATH_DONE_PREFIX) ||
             path.startsWith(PATH_ARTIFACTS_PREFIX)
 
     fun isArtifactStreamPath(path: String): Boolean = path.startsWith(PATH_ARTIFACTS_PREFIX)
@@ -62,6 +66,13 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
         return ShotWriteTarget(requestId = requestId, node = node)
     }
 
+    fun parseRecordingWritePath(path: String): String? {
+        if (!path.startsWith(PATH_RECORDING_PREFIX)) return null
+        val requestId = path.removePrefix(PATH_RECORDING_PREFIX).trim()
+        if ('/' in requestId || !AdbCallerGuard.isValidRequestId(requestId)) return null
+        return requestId
+    }
+
     fun handlesCallMethod(normalizedMethod: String, extras: Map<String, String>): Boolean = when (normalizedMethod) {
         METHOD_PREPARE, METHOD_START -> true
         DebugNavigationRouteHandler.METHOD_GOTO -> shouldInterceptGoto(extras)
@@ -74,6 +85,7 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
     ): DispatchResult = when {
         path.startsWith(PATH_READY_PREFIX) -> handleReady(path.removePrefix(PATH_READY_PREFIX).trim())
         path.startsWith(PATH_NEXT_SHOT_PREFIX) -> handleNextShot(path.removePrefix(PATH_NEXT_SHOT_PREFIX).trim())
+        path.startsWith(PATH_DONE_PREFIX) -> handleDone(path.removePrefix(PATH_DONE_PREFIX).trim())
         path.startsWith(PATH_ARTIFACTS_PREFIX) -> handleArtifactDescriptor(path.removePrefix(PATH_ARTIFACTS_PREFIX).trim())
         else -> DebugProviderResponses.error(
             DebugProviderResponses.HTTP_NOT_FOUND,
@@ -146,6 +158,68 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
         }
     }
 
+    fun registerRecordingUpload(requestId: String): RecordingUploadRegistration {
+        checkScope(AdbAutomationScope.SCREENRECORD, requestId)?.let { err ->
+            return RecordingUploadRegistration.Rejected(
+                statusCode = err.statusCode,
+                errorCode = err.errorCode ?: AutomationErrorCodes.SCOPE_DENIED,
+                message = "Missing required scope: ${AdbAutomationScope.SCREENRECORD.wireName}",
+            )
+        }
+        val idCheck = AdbCallerGuard.validateRequestId(requestId)
+        if (idCheck is RequestIdValidationResult.Invalid) {
+            return RecordingUploadRegistration.Rejected(
+                statusCode = DebugProviderResponses.HTTP_BAD_REQUEST,
+                errorCode = idCheck.errorCode,
+                message = idCheck.reason,
+            )
+        }
+        return coordinator.registerRecordingUpload(requestId)
+    }
+
+    suspend fun handleWriteRecording(
+        requestId: String,
+        inputStream: InputStream,
+    ): DispatchResult {
+        checkScope(AdbAutomationScope.SCREENRECORD, requestId)?.let { return it }
+        val idCheck = AdbCallerGuard.validateRequestId(requestId)
+        if (idCheck is RequestIdValidationResult.Invalid) {
+            return DebugProviderResponses.error(
+                DebugProviderResponses.HTTP_BAD_REQUEST, idCheck.errorCode, idCheck.reason,
+            )
+        }
+        return when (val res = coordinator.ingestRecordingStream(requestId, inputStream)) {
+            is VideoIngestResult.Accepted -> DebugProviderResponses.ok(
+                AutomationJson.encodeToString(
+                    DiagnosticsRecordingUploadResponse(
+                        ok = true,
+                        requestId = requestId,
+                        status = "ok",
+                        sizeBytes = res.asset.sizeBytes,
+                        crc32 = res.asset.crc32,
+                        frameCount = res.summary.frameCount,
+                        durationMs = res.summary.durationMs,
+                        width = res.summary.width,
+                        height = res.summary.height,
+                        syncMethod = res.summary.syncMethod,
+                        syncUncertain = res.summary.syncUncertain,
+                        syncErrorMs = res.summary.syncErrorMs,
+                    ),
+                ),
+            )
+            is VideoIngestResult.Rejected -> {
+                val status = when (res.errorCode) {
+                    DiagnosticsErrorCodes.VIDEO_UPLOAD_REPLAY,
+                    DiagnosticsErrorCodes.CAPTURE_ABORTED,
+                    -> DebugProviderResponses.HTTP_CONFLICT
+                    DiagnosticsErrorCodes.SESSION_NOT_FOUND -> DebugProviderResponses.HTTP_NOT_FOUND
+                    else -> DebugProviderResponses.HTTP_BAD_REQUEST
+                }
+                DebugProviderResponses.error(status, res.errorCode, res.message, requestId)
+            }
+        }
+    }
+
     suspend fun streamArtifactZip(
         requestId: String,
         outputStream: OutputStream,
@@ -195,6 +269,18 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
         return DebugProviderResponses.plainText(line)
     }
 
+    private suspend fun handleDone(requestId: String): DispatchResult {
+        checkScope(AdbAutomationScope.SCREENRECORD, requestId)?.let { return it }
+        val idCheck = AdbCallerGuard.validateRequestId(requestId)
+        if (idCheck is RequestIdValidationResult.Invalid) {
+            return DebugProviderResponses.error(
+                DebugProviderResponses.HTTP_BAD_REQUEST, idCheck.errorCode, idCheck.reason,
+            )
+        }
+        val line = coordinator.awaitDoneLine(requestId)
+        return DebugProviderResponses.plainText(line)
+    }
+
     private fun handleArtifactDescriptor(requestId: String): DispatchResult {
         checkAnyDiagnosticsScope(requestId)?.let { return it }
         val idCheck = AdbCallerGuard.validateRequestId(requestId)
@@ -222,6 +308,12 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
         return when (val outcome = coordinator.prepare(targetId, extras)) {
             is DiagnosticsPrepareOutcome.Ready -> DebugProviderResponses.ok(
                 AutomationJson.encodeToString(outcome.response),
+            )
+            is DiagnosticsPrepareOutcome.Unavailable -> DispatchResult(
+                ok = false,
+                statusCode = outcome.statusCode,
+                json = AutomationJson.encodeToString(outcome.response),
+                errorCode = outcome.errorCode,
             )
             is DiagnosticsPrepareOutcome.Denied -> DebugProviderResponses.error(
                 outcome.statusCode, outcome.errorCode, outcome.message, outcome.requestId,
@@ -314,7 +406,7 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
             return DebugProviderResponses.error(
                 DebugProviderResponses.HTTP_FORBIDDEN,
                 AutomationErrorCodes.SCOPE_DENIED,
-                "Missing required scope: diagnostics or screenshots",
+                "Missing required scope: diagnostics, screenshots, or screenrecord",
                 requestId,
             )
         }
@@ -324,8 +416,10 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
     companion object {
         const val PATH_READY_PREFIX: String = "/v1/ready/"
         const val PATH_NEXT_SHOT_PREFIX: String = "/v1/next-shot/"
+        const val PATH_DONE_PREFIX: String = "/v1/done/"
         const val PATH_ARTIFACTS_PREFIX: String = "/v1/artifacts/"
         const val PATH_SHOTS_PREFIX: String = "/v1/shots/"
+        const val PATH_RECORDING_PREFIX: String = "/v1/recording/"
 
         const val METHOD_PREPARE: String = "prepare"
         const val METHOD_START: String = "start"

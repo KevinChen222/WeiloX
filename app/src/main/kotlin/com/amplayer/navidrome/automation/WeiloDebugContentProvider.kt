@@ -9,6 +9,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import com.amplayer.navidrome.core.automation.capture.RecordingUploadRegistration
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorResponse
 import com.amplayer.navidrome.core.automation.protocol.AutomationJson
@@ -45,7 +46,8 @@ class WeiloDebugContentProvider : ContentProvider() {
             normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_ARTIFACTS_PREFIX) ->
                 DispatchResult.CONTENT_TYPE_ZIP
             normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_READY_PREFIX) ||
-                normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_NEXT_SHOT_PREFIX) ->
+                normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_NEXT_SHOT_PREFIX) ||
+                normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_DONE_PREFIX) ->
                 DispatchResult.CONTENT_TYPE_TEXT_PLAIN
             else -> MIME_TYPE_JSON
         }
@@ -108,15 +110,13 @@ class WeiloDebugContentProvider : ContentProvider() {
                     )
                 }
                 MODE_WRITE_ONLY -> {
-                    val target = dispatcher.parseShotWritePath(normalizedPath)
-                        ?: throw UnsupportedOperationException(
-                            "Unsupported write URI path: $normalizedPath",
-                        )
-                    openAsyncShotWritePipe(
-                        dispatcher = dispatcher,
-                        requestId = target.requestId,
-                        node = target.node,
-                    )
+                    val shotTarget = dispatcher.parseShotWritePath(normalizedPath)
+                    val recordingId = if (shotTarget == null) dispatcher.parseRecordingWritePath(normalizedPath) else null
+                    when {
+                        shotTarget != null -> openAsyncShotWritePipe(dispatcher, shotTarget.requestId, shotTarget.node)
+                        recordingId != null -> openAsyncRecordingWritePipe(dispatcher, recordingId)
+                        else -> throw UnsupportedOperationException("Unsupported write URI path: $normalizedPath")
+                    }
                 }
                 else -> throw UnsupportedOperationException("Unsupported openFile mode '$mode'")
             }
@@ -218,6 +218,35 @@ class WeiloDebugContentProvider : ContentProvider() {
         dispatcher: DebugProviderDispatcher,
         requestId: String,
         node: Int,
+    ): ParcelFileDescriptor = openAsyncWritePipe(
+        timeoutMs = SHOT_WRITE_TIMEOUT_MS,
+        onStream = { input -> dispatcher.handleWriteShot(requestId, node, input) },
+    )
+
+    private fun openAsyncRecordingWritePipe(
+        dispatcher: DebugProviderDispatcher,
+        requestId: String,
+    ): ParcelFileDescriptor {
+        // Register ingestion barrier BEFORE returning the write FD so /v1/artifacts awaits upload completion.
+        val accepted = when (val reg = dispatcher.registerRecordingUpload(requestId)) {
+            is RecordingUploadRegistration.Accepted -> reg
+            is RecordingUploadRegistration.Rejected -> if (reg.statusCode == HTTP_FORBIDDEN) {
+                throw SecurityException("${reg.errorCode}: ${reg.message}")
+            } else {
+                throw IllegalStateException("${reg.errorCode}: ${reg.message}")
+            }
+        }
+        return openAsyncWritePipe(
+            timeoutMs = RECORDING_WRITE_TIMEOUT_MS,
+            onStream = { input -> dispatcher.handleWriteRecording(requestId, input) },
+            onFinished = { accepted.ingestionBarrier.complete(Unit) },
+        )
+    }
+
+    private fun openAsyncWritePipe(
+        timeoutMs: Long,
+        onStream: suspend (java.io.InputStream) -> Unit,
+        onFinished: () -> Unit = {},
     ): ParcelFileDescriptor {
         val pipe = ParcelFileDescriptor.createPipe()
         val readEnd = pipe[0]
@@ -227,22 +256,12 @@ class WeiloDebugContentProvider : ContentProvider() {
             try {
                 ParcelFileDescriptor.AutoCloseInputStream(readEnd).use { input ->
                     streamClosed = true
-                    runSuspendCatching {
-                        withTimeoutOrNull(SHOT_WRITE_TIMEOUT_MS) {
-                            dispatcher.handleWriteShot(
-                                requestId = requestId,
-                                node = node,
-                                inputStream = input,
-                            )
-                        }
-                    }
+                    runSuspendCatching { withTimeoutOrNull(timeoutMs) { onStream(input) } }
                 }
             } catch (_: IOException) {
-                // Peer aborted or closed the write side before upload completed.
             } finally {
-                if (!streamClosed) {
-                    closeQuietly(readEnd)
-                }
+                if (!streamClosed) closeQuietly(readEnd)
+                onFinished()
             }
         }
         return writeEnd
@@ -283,7 +302,10 @@ class WeiloDebugContentProvider : ContentProvider() {
         normalizedPath: String,
         queryParams: Map<String, String>,
     ): String {
-        val timeoutMs = if (normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_NEXT_SHOT_PREFIX)) {
+        val timeoutMs = if (
+            normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_NEXT_SHOT_PREFIX) ||
+            normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_DONE_PREFIX)
+        ) {
             NEXT_SHOT_READ_TIMEOUT_MS
         } else {
             READ_DISPATCH_TIMEOUT_MS
@@ -357,8 +379,10 @@ class WeiloDebugContentProvider : ContentProvider() {
         private const val NEXT_SHOT_READ_TIMEOUT_MS: Long = 65_000L
         private const val ARTIFACT_STREAM_TIMEOUT_MS: Long = 60_000L
         private const val SHOT_WRITE_TIMEOUT_MS: Long = 30_000L
+        private const val RECORDING_WRITE_TIMEOUT_MS: Long = 60_000L
         private const val CALL_DISPATCH_TIMEOUT_MS: Long = 15_000L
         private const val LONG_CALL_DISPATCH_TIMEOUT_MS: Long = 65_000L
+        private const val HTTP_FORBIDDEN: Int = 403
         private const val HTTP_INTERNAL_ERROR: Int = 500
         private const val HTTP_GATEWAY_TIMEOUT: Int = 504
     }

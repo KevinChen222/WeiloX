@@ -72,6 +72,7 @@ class StreamingDiagnosticsZipPackager private constructor(
     private val maxBundles: Int,
     private val maxTotalBytes: Long,
     private val bundleTtlMs: Long,
+    private val freeSpaceProvider: (() -> Long)? = null,
 ) {
     @Inject
     constructor(
@@ -125,7 +126,7 @@ class StreamingDiagnosticsZipPackager private constructor(
 
     fun hasSufficientStorage(minFreeBytes: Long = DEFAULT_MIN_FREE_STORAGE_BYTES): Boolean {
         cacheRootDir.mkdirs()
-        val usable = cacheRootDir.usableSpace
+        val usable = freeSpaceProvider?.invoke() ?: cacheRootDir.usableSpace
         return usable <= 0L || usable >= minFreeBytes
     }
 
@@ -444,12 +445,14 @@ class StreamingDiagnosticsZipPackager private constructor(
             maxBundles: Int = DEFAULT_MAX_BUNDLES,
             maxTotalBytes: Long = DEFAULT_MAX_TOTAL_BYTES,
             bundleTtlMs: Long = DEFAULT_BUNDLE_TTL_MS,
+            freeSpaceProvider: (() -> Long)? = null,
         ): StreamingDiagnosticsZipPackager = StreamingDiagnosticsZipPackager(
             cacheRootDir = cacheRootDir,
             clock = clock,
             maxBundles = maxBundles,
             maxTotalBytes = maxTotalBytes,
             bundleTtlMs = bundleTtlMs,
+            freeSpaceProvider = freeSpaceProvider,
         )
     }
 }

@@ -42,6 +42,11 @@ import kotlinx.serialization.encodeToString
 
 sealed interface DiagnosticsPrepareOutcome {
     data class Ready(val response: DiagnosticsPrepareResponse) : DiagnosticsPrepareOutcome
+    data class Unavailable(
+        val response: DiagnosticsPrepareResponse,
+        val statusCode: Int = DebugProviderResponses.HTTP_CONFLICT,
+        val errorCode: String = DiagnosticsErrorCodes.SCREENRECORD_UNAVAILABLE,
+    ) : DiagnosticsPrepareOutcome
     data class Denied(
         val statusCode: Int,
         val errorCode: String,
@@ -84,6 +89,8 @@ internal class ActiveDiagnosticsSession(
     val deltaEncoder: DiagnosticsFrameDeltaEncoder,
     val stagingDir: File?,
     val shotCoordinator: ShotCaptureCoordinator?,
+    val videoCoordinator: VideoCaptureCoordinator? = null,
+    val syncMarkerEnabled: Boolean = false,
     val appRouteStart: String?,
     val steps: MutableList<DiagnosticsStepEntry> = mutableListOf(),
     val logs: MutableList<DiagnosticsLogLine> = mutableListOf(),
@@ -94,6 +101,8 @@ internal class ActiveDiagnosticsSession(
     var visualCaptureRegistered: Boolean = false,
     var pluginLogTapHandle: PluginDiagnosticTapHandle? = null,
     var logSeq: Long = 0L,
+    var committedBasePayload: DiagnosticsBundlePayload? = null,
+    var sessionDurationMs: Long = 0L,
 )
 
 internal object DiagnosticsSessionSupport {
@@ -269,20 +278,21 @@ internal object DiagnosticsSessionSupport {
         sampleNow: (stepIndex: Int) -> Unit,
     ): UiNavigationStepObserver {
         val stepStartMs = LinkedHashMap<Int, Long>()
+        val issuedCheckpoints = LinkedHashSet<String>()
         val stickyState = extras["stickyState"]?.trim()?.lowercase(Locale.ROOT)
         val customCheckpoints = parseCustomCheckpoints(extras)
+        suspend fun requestShotOnce(checkpoint: String, stepIndex: Int?, revision: Long) {
+            if (session.captureMode != DiagnosticsCaptureMode.SHOTS) return
+            if (issuedCheckpoints.add(checkpoint)) {
+                session.shotCoordinator?.requestCheckpoint(checkpoint, stepIndex, revision)
+            }
+        }
         return object : UiNavigationStepObserver {
             override suspend fun onBeforeNavigation(requestId: String, targetId: String, snapshot: UiHostSnapshot) {
                 sampleNow(0)
-                if (session.captureMode == DiagnosticsCaptureMode.SHOTS) {
-                    session.shotCoordinator?.requestCheckpoint(
-                        DiagnosticsShotCheckpoints.START, stepIndex = 0, layoutRevisionBefore = snapshot.revision,
-                    )
-                    if (stickyState == "before") {
-                        session.shotCoordinator?.requestCheckpoint(
-                            DiagnosticsShotCheckpoints.STICKY_BEFORE, stepIndex = 0, layoutRevisionBefore = snapshot.revision,
-                        )
-                    }
+                requestShotOnce(DiagnosticsShotCheckpoints.START, stepIndex = 0, revision = snapshot.revision)
+                if (stickyState == "before") {
+                    requestShotOnce(DiagnosticsShotCheckpoints.STICKY_BEFORE, stepIndex = 0, revision = snapshot.revision)
                 }
             }
 
@@ -314,6 +324,7 @@ internal object DiagnosticsSessionSupport {
                 }
                 sampleNow(record.step)
                 if (session.captureMode == DiagnosticsCaptureMode.SHOTS && checkpoint != null) {
+                    issuedCheckpoints += checkpoint
                     session.shotCoordinator?.requestCheckpoint(checkpoint, record.step, snapshot.revision)
                 }
             }
@@ -333,11 +344,7 @@ internal object DiagnosticsSessionSupport {
                         ok = false, checkpoint = DiagnosticsShotCheckpoints.FAILURE, errorCode = errorCode,
                     )
                 }
-                if (session.captureMode == DiagnosticsCaptureMode.SHOTS) {
-                    session.shotCoordinator?.requestCheckpoint(
-                        DiagnosticsShotCheckpoints.FAILURE, step.step, snapshot.revision,
-                    )
-                }
+                requestShotOnce(DiagnosticsShotCheckpoints.FAILURE, step.step, snapshot.revision)
             }
 
             override suspend fun onNavigationTargetStable(
@@ -347,18 +354,12 @@ internal object DiagnosticsSessionSupport {
                 extras: Map<String, String>,
             ) {
                 sampleNow(-1)
-                if (session.captureMode == DiagnosticsCaptureMode.SHOTS) {
-                    if (stickyState == "after") {
-                        session.shotCoordinator?.requestCheckpoint(
-                            DiagnosticsShotCheckpoints.STICKY_AFTER, stepIndex = null, layoutRevisionBefore = snapshot.revision,
-                        )
-                    }
-                    session.shotCoordinator?.requestCheckpoint(
-                        DiagnosticsShotCheckpoints.TARGET_STABLE, stepIndex = null, layoutRevisionBefore = snapshot.revision,
-                    )
-                    for (cp in customCheckpoints) {
-                        session.shotCoordinator?.requestCheckpoint(cp, stepIndex = null, layoutRevisionBefore = snapshot.revision)
-                    }
+                if (stickyState == "after") {
+                    requestShotOnce(DiagnosticsShotCheckpoints.STICKY_AFTER, stepIndex = null, revision = snapshot.revision)
+                }
+                requestShotOnce(DiagnosticsShotCheckpoints.TARGET_STABLE, stepIndex = null, revision = snapshot.revision)
+                for (cp in customCheckpoints) {
+                    requestShotOnce(cp, stepIndex = null, revision = snapshot.revision)
                 }
             }
         }
@@ -380,8 +381,11 @@ internal object DiagnosticsSessionSupport {
         val navStatus = navResult?.navigationStatus ?: UiNavStatuses.IDLE
         val captureStatus = synchronized(lock) { session.abortStatus }
             ?: session.shotCoordinator?.currentCaptureStatus()
+            ?: session.videoCoordinator?.currentCaptureStatus()
             ?: DiagnosticsCaptureStatuses.COMPLETE
+        val videoRedactedDropped = session.videoCoordinator?.isRedactedDropped() == true
         val storedShots = session.shotCoordinator?.snapshotStoredShots().orEmpty()
+        val storedVideo = if (videoRedactedDropped) null else session.videoCoordinator?.snapshotStoredVideo()
         val stepsSnapshot = synchronized(lock) { session.steps.toList() }
         val framesSnapshot = synchronized(lock) { session.frames.toList() }
         val logsSnapshot = synchronized(lock) { session.logs.toList() }
@@ -417,18 +421,25 @@ internal object DiagnosticsSessionSupport {
             metricsCallbacksDropped = summary.metricsCallbacksDropped,
             logCount = logsSnapshot.size,
             shotCount = storedShots.size,
+            hasVideo = storedVideo != null,
+            videoRedactedDropped = videoRedactedDropped,
             errorCode = navResult?.errorCode,
             message = navResult?.message,
         )
 
-        val commitResult = runSuspendCatching {
-            zipPackager.commitBundle(
-                DiagnosticsBundlePayload(
-                    requestId, manifest, stepsSnapshot, framesSnapshot, logsSnapshot, summary, storedShots,
-                ),
-            )
+        val basePayload = DiagnosticsBundlePayload(
+            requestId, manifest, stepsSnapshot, framesSnapshot, logsSnapshot, summary, storedShots, storedVideo,
+        )
+        synchronized(lock) {
+            session.committedBasePayload = basePayload
+            session.sessionDurationMs = durationMs
         }
-        session.stagingDir?.let(zipPackager::cleanupTempSessionDir)
+        val commitResult = runSuspendCatching { zipPackager.commitBundle(basePayload) }
+        val keepStagingForRecording = session.captureMode == DiagnosticsCaptureMode.VIDEO &&
+            !videoRedactedDropped && storedVideo == null
+        if (!keepStagingForRecording) {
+            session.stagingDir?.let(zipPackager::cleanupTempSessionDir)
+        }
         session.finalizationDeferred.complete(Unit)
 
         val artifactReady = commitResult.isSuccess

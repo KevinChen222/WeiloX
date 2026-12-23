@@ -55,6 +55,7 @@ object DiagnosticsCaptureStatuses {
     const val CAPTURING: String = "capturing"
     const val COMPLETE: String = "complete"
     const val PARTIAL: String = "partial"
+    const val UNAVAILABLE: String = "unavailable"
     const val FAILED: String = "failed"
     const val ABORTED_SENSITIVE: String = "aborted_sensitive"
     const val ABORTED_BACKGROUND: String = "aborted_background"
@@ -78,6 +79,10 @@ object DiagnosticsErrorCodes {
     const val SHOT_LIMIT_EXCEEDED: String = "shot_limit_exceeded"
     const val ARTIFACT_NOT_FOUND: String = "artifact_not_found"
     const val ARTIFACT_NOT_READY: String = "artifact_not_ready"
+    const val SCREENRECORD_UNAVAILABLE: String = "screenrecord_unavailable"
+    const val VIDEO_UPLOAD_REPLAY: String = "video_upload_replay"
+    const val INVALID_MP4: String = "invalid_mp4"
+    const val VIDEO_SIZE_EXCEEDED: String = "video_size_exceeded"
 }
 
 /**
@@ -123,6 +128,7 @@ data class DiagnosticsManifest(
     val logCount: Int = 0,
     val shotCount: Int = 0,
     val hasVideo: Boolean = false,
+    val videoRedactedDropped: Boolean = false,
     val files: List<String> = emptyList(),
     val errorCode: String? = null,
     val message: String? = null,
@@ -241,6 +247,9 @@ data class DiagnosticsPrepareResponse(
     val readyUri: String,
     val nextShotUri: String? = null,
     val uploadShotUriPrefix: String? = null,
+    val doneUri: String? = null,
+    val uploadRecordingUri: String? = null,
+    val syncMarkerEnabled: Boolean = false,
 )
 
 @Serializable
@@ -272,6 +281,25 @@ data class DiagnosticsShotUploadResponse(
     val height: Int = 0,
     val crc32: Long = 0L,
     val alignmentUncertain: Boolean = false,
+    val errorCode: String? = null,
+    val message: String? = null,
+)
+
+@Serializable
+data class DiagnosticsRecordingUploadResponse(
+    val ok: Boolean,
+    val protocolVersion: Int = AUTOMATION_PROTOCOL_VERSION,
+    val requestId: String,
+    val status: String,
+    val sizeBytes: Long = 0L,
+    val crc32: Long = 0L,
+    val frameCount: Int = 0,
+    val durationMs: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val syncMethod: String? = null,
+    val syncUncertain: Boolean = true,
+    val syncErrorMs: Long = 0L,
     val errorCode: String? = null,
     val message: String? = null,
 )

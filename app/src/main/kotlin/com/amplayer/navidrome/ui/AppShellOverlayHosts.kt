@@ -21,6 +21,7 @@ import com.amplayer.navidrome.core.miniplayer.MiniPlayerUiData
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.automation.diagnostics.DiagnosticsSyncMarkerOverlay
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
 import com.amplayer.navidrome.ui.common.SongRatingDialog
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
@@ -223,6 +224,7 @@ internal fun AppShellGlobalDialogsHost(
     }
 
     AdbPluginInstallConfirmHost()
+    DiagnosticsSyncMarkerOverlay()
 }
 
 /**

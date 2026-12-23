@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.automation.transport
 
 import com.amplayer.navidrome.core.automation.capture.ArtifactStreamOutcome
+import com.amplayer.navidrome.core.automation.capture.RecordingUploadRegistration
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
 import com.amplayer.navidrome.core.automation.protocol.AutomationJson
 import com.amplayer.navidrome.core.automation.protocol.AutomationRequestRegistry
@@ -101,6 +102,21 @@ class DebugProviderDispatcher private constructor(
 
     fun parseShotWritePath(rawPath: String): ShotWriteTarget? =
         diagnosticsRouteHandler?.parseShotWritePath(normalizePath(rawPath))
+
+    fun parseRecordingWritePath(rawPath: String): String? =
+        diagnosticsRouteHandler?.parseRecordingWritePath(normalizePath(rawPath))
+
+    fun registerRecordingUpload(requestId: String): RecordingUploadRegistration =
+        diagnosticsRouteHandler?.registerRecordingUpload(requestId) ?: RecordingUploadRegistration.Rejected(
+            DebugProviderResponses.HTTP_NOT_IMPLEMENTED, AutomationErrorCodes.NOT_IMPLEMENTED,
+            "Diagnostics recording upload handler is unavailable",
+        )
+
+    suspend fun handleWriteRecording(requestId: String, inputStream: InputStream): DispatchResult =
+        diagnosticsRouteHandler?.handleWriteRecording(requestId, inputStream) ?: DebugProviderResponses.error(
+            DebugProviderResponses.HTTP_NOT_IMPLEMENTED, AutomationErrorCodes.NOT_IMPLEMENTED,
+            "Diagnostics recording upload handler is unavailable", requestId,
+        )
 
     suspend fun streamArtifactZip(rawPath: String, outputStream: OutputStream): ArtifactStreamOutcome {
         val handler = diagnosticsRouteHandler ?: return ArtifactStreamOutcome.Error(
@@ -427,7 +443,8 @@ class DebugProviderDispatcher private constructor(
 
         val SUPPORTED_ENDPOINTS: List<String> = listOf(
             PATH_CAPABILITIES, PATH_STATE, PATH_REQUESTS, "/v1/result/<id>", PATH_DIAGNOSTICS_SOURCES,
-            "/v1/ready/<requestId>", "/v1/next-shot/<requestId>", "/v1/artifacts/<requestId>", "/v1/shots/<requestId>/<node>",
+            "/v1/ready/<requestId>", "/v1/next-shot/<requestId>", "/v1/done/<id>",
+            "/v1/artifacts/<requestId>", "/v1/shots/<requestId>/<node>", "/v1/recording/<id>",
             DebugNavigationRouteHandler.PATH_TARGETS, "/v1/targets/<targetId>",
             DebugNavigationRouteHandler.PATH_VISIBLE, "/v1/children/<parentId>",
             DebugNavigationRouteHandler.PATH_ACTIONS, DebugNavigationRouteHandler.PATH_TOOLS,

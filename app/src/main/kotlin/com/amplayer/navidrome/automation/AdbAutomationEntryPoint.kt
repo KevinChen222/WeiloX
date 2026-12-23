@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.automation
 
+import com.amplayer.navidrome.core.automation.capture.DiagnosticsSessionCoordinator
 import com.amplayer.navidrome.core.automation.plugins.AdbPluginInstallCoordinator
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
 import com.amplayer.navidrome.core.automation.session.AdbPreAuthSessionController
@@ -19,4 +20,5 @@ interface AdbAutomationEntryPoint {
     fun adbPluginInstallCoordinator(): AdbPluginInstallCoordinator
     fun adbPreAuthSessionController(): AdbPreAuthSessionController
     fun adbPreAuthStore(): AdbPreAuthStore
+    fun diagnosticsSessionCoordinator(): DiagnosticsSessionCoordinator
 }
