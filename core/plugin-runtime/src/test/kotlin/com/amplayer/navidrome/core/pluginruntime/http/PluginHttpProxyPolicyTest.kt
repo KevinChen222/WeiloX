@@ -3,7 +3,9 @@ package com.amplayer.navidrome.core.pluginruntime.http
 import com.amplayer.navidrome.core.pluginruntime.security.AesGcmJvmPluginSecretCipher
 import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistry
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileStore
+import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
+import com.amplayer.navidrome.core.source.PluginSourceException
 import java.io.File
 import java.nio.file.Files
 import java.util.Collections
@@ -154,11 +156,21 @@ class PluginHttpProxyPolicyTest {
         assertEquals(200, proxy.execute(PluginHttpRequest(pluginId = "p_a", url = server.url("/rate-3s").toString())).status)
         assertEquals(listOf(3_000L), recordedDelays)
 
-        // Huge Retry-After (999s) is safely capped to DEFAULT_MAX_RETRY_AFTER_MS (10_000ms).
+        // Huge Retry-After (999s) preserves the full cooldown window without truncation and fails fast
+        // when the cooldown exceeds the per-request wait cap.
         recordedDelays.clear()
         assertEquals(429, proxy.execute(PluginHttpRequest(pluginId = "p_a", url = server.url("/rate-huge").toString())).status)
+        val failFast = runCatching {
+            proxy.execute(PluginHttpRequest(pluginId = "p_a", url = server.url("/ok").toString()))
+        }.exceptionOrNull() as? PluginSourceException
+        assertEquals(PluginErrorCode.RATE_LIMITED, failFast?.code)
+        assertEquals(999_000L, failFast?.retryAfterMs)
+        assertTrue(recordedDelays.isEmpty())
+        assertTrue(proxy.isCoolingDown("p_a"))
+
+        // Once the full 999s cooldown elapses, follow-up requests succeed again.
+        virtualNow.addAndGet(999_000L)
         assertEquals(200, proxy.execute(PluginHttpRequest(pluginId = "p_a", url = server.url("/ok").toString())).status)
-        assertEquals(listOf(PluginRequestPolicy.DEFAULT_MAX_RETRY_AFTER_MS), recordedDelays)
 
         // Plugin with respectRetryAfter = false does not sleep after HTTP 429.
         recordedDelays.clear()

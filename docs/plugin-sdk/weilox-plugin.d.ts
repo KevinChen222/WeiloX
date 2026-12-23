@@ -136,13 +136,17 @@ export type PluginErrorCode =
 
 /**
  * Structured error recognized by WeiloX's sandbox bridge (`__hostRejectResult`).
- * Throw an `Error` with `err.code = "AUTH_EXPIRED"`, `"VERIFICATION_REQUIRED"`, or `"SETUP_REQUIRED"`
- * so host UI (including Now Playing) surfaces one-tap sign-in, session verification, or parameter setup.
+ * Throw an `Error` with `err.code = "AUTH_EXPIRED"`, `"VERIFICATION_REQUIRED"`, `"RATE_LIMITED"`,
+ * or `"SETUP_REQUIRED"` so host UI and automation preserve the exact failure classification.
  */
 export interface PluginError extends Error {
   code: PluginErrorCode;
+  /** Optional upstream HTTP status code (e.g. `429`, `401`, `403`). */
   httpStatus?: number;
+  /** Optional server-provided cooldown duration in milliseconds (`>= 0`); enforced in full by the host without truncation. */
   retryAfterMs?: number;
+  /** Set `true` when rate-limited without a known recovery window so host automatic retries halt immediately. */
+  unknownRecovery?: boolean;
 }
 
 /**
@@ -183,14 +187,16 @@ export interface PluginRequestHeaderRule {
 export interface PluginRequestPolicy {
   /** Clamped by host to `1..8` (default `3`). */
   maxConcurrentRequests?: number;
-  /** Clamped by host to `0..5000` ms (default `0`). */
+  /** Minimum pacing interval in ms (`0..5000` default interactive range; stricter values are honored without downward truncation). */
   minRequestIntervalMs?: number;
-  /** Honors HTTP 429 `Retry-After` up to `10,000 ms` (default `true`). */
+  /** Enforces full HTTP 429 `Retry-After` cooldowns without truncation; fails fast when remaining cooldown exceeds the caller's wait budget (default `true`). */
   respectRetryAfter?: boolean;
   /** Explicitly overrides `SourceCapabilities.supportsPreload` (next-track progressive preload and adaptive/DRM RAM-only pre-warming). */
   allowPreload?: boolean | null;
   /** Explicitly overrides `SourceCapabilities.supportsDownload` (offline downloads). */
   allowDownload?: boolean | null;
+  /** Maximum tracks per sequential playlist write batch, clamped by host to `1..100` (default `25`). */
+  maxPlaylistBatchSize?: number | null;
 }
 
 /**

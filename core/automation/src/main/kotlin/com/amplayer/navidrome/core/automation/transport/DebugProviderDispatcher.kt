@@ -54,6 +54,7 @@ class DebugProviderDispatcher private constructor(
     private val sessionCallHandler: DebugSessionCallHandler?,
     private val navigationRouteHandler: DebugNavigationRouteHandler?,
     private val diagnosticsRouteHandler: DebugDiagnosticsRouteHandler?,
+    private val toolInvokeHandler: DebugToolInvokeHandler?,
 ) {
     @Inject
     constructor(
@@ -66,10 +67,11 @@ class DebugProviderDispatcher private constructor(
         sessionCallHandler: DebugSessionCallHandler,
         navigationRouteHandler: DebugNavigationRouteHandler,
         diagnosticsRouteHandler: DebugDiagnosticsRouteHandler,
+        toolInvokeHandler: DebugToolInvokeHandler,
     ) : this(
         sessionManager, lifecycleGuard, requestRegistry, diagnosticsCatalog,
         optionalHostStateProvider.orElse(EmptyAutomationHostStateProvider),
-        commandExtensions, sessionCallHandler, navigationRouteHandler, diagnosticsRouteHandler,
+        commandExtensions, sessionCallHandler, navigationRouteHandler, diagnosticsRouteHandler, toolInvokeHandler,
     )
 
     private val generatedRequestSeq = AtomicLong(0L)
@@ -156,6 +158,10 @@ class DebugProviderDispatcher private constructor(
         return when {
             normalizedMethod == METHOD_CANCEL -> handleCancelCall(arg, extras)
             normalizedMethod == METHOD_ACT -> handleActCall(session, arg, extras)
+            normalizedMethod == METHOD_INVOKE -> toolInvokeHandler?.handleInvoke(session, arg, extras)
+                ?: DebugProviderResponses.error(
+                    DebugProviderResponses.HTTP_NOT_IMPLEMENTED, AutomationErrorCodes.NOT_IMPLEMENTED, "Tool invoke handler is unavailable",
+                )
             diagnosticsRouteHandler?.handlesCallMethod(normalizedMethod, extras) == true ->
                 diagnosticsRouteHandler.handleCall(normalizedMethod, arg, extras)
             navigationRouteHandler?.handlesCallMethod(normalizedMethod) == true ->
@@ -200,10 +206,11 @@ class DebugProviderDispatcher private constructor(
                 DebugProviderResponses.HTTP_ACCEPTED, AutomationErrorCodes.RESULT_NOT_READY,
                 "Request '$requestId' is currently ${outcome.summary.state.name.lowercase(Locale.ROOT)}", requestId, retryable = true,
             )
-            AwaitResultOutcome.NotFound -> DebugProviderResponses.error(
-                DebugProviderResponses.HTTP_NOT_FOUND, AutomationErrorCodes.REQUEST_NOT_FOUND,
-                "No automation request found for id '$requestId'", requestId,
-            )
+            AwaitResultOutcome.NotFound -> toolInvokeHandler?.lookupLedgerResult(requestId)
+                ?: DebugProviderResponses.error(
+                    DebugProviderResponses.HTTP_NOT_FOUND, AutomationErrorCodes.REQUEST_NOT_FOUND,
+                    "No automation request found for id '$requestId'", requestId,
+                )
         }
     }
 
@@ -424,6 +431,7 @@ class DebugProviderDispatcher private constructor(
 
         const val METHOD_ACT: String = "act"
         const val METHOD_CANCEL: String = "cancel"
+        const val METHOD_INVOKE: String = "invoke"
         const val METHOD_SESSION_STATUS: String = "session_status"
         const val METHOD_START_SESSION: String = "start_session"
         const val METHOD_RENEW_SESSION: String = "renew_session"
@@ -451,7 +459,7 @@ class DebugProviderDispatcher private constructor(
         )
 
         val SUPPORTED_METHODS: List<String> = listOf(
-            METHOD_ACT, METHOD_CANCEL,
+            METHOD_ACT, METHOD_CANCEL, METHOD_INVOKE,
             DebugDiagnosticsRouteHandler.METHOD_PREPARE, DebugDiagnosticsRouteHandler.METHOD_START,
             DebugNavigationRouteHandler.METHOD_PLAN, DebugNavigationRouteHandler.METHOD_GOTO,
             DebugNavigationRouteHandler.METHOD_WAIT, DebugNavigationRouteHandler.METHOD_ASSERT,
@@ -477,9 +485,10 @@ class DebugProviderDispatcher private constructor(
             sessionCallHandler: DebugSessionCallHandler? = null,
             navigationRouteHandler: DebugNavigationRouteHandler? = null,
             diagnosticsRouteHandler: DebugDiagnosticsRouteHandler? = null,
+            toolInvokeHandler: DebugToolInvokeHandler? = null,
         ): DebugProviderDispatcher = DebugProviderDispatcher(
             sessionManager, lifecycleGuard, requestRegistry, diagnosticsCatalog,
-            hostStateProvider, commandExtensions, sessionCallHandler, navigationRouteHandler, diagnosticsRouteHandler,
+            hostStateProvider, commandExtensions, sessionCallHandler, navigationRouteHandler, diagnosticsRouteHandler, toolInvokeHandler,
         )
     }
 }

@@ -41,6 +41,7 @@ import com.amplayer.navidrome.core.source.PluginCustomSearchTab
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginPodcastDetail
+import com.amplayer.navidrome.core.source.PluginRateLimitInspector
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.SourceCapabilities
@@ -299,6 +300,7 @@ class LibraryBrowseViewModel internal constructor(
         { song, rating -> registry.setSongRating(song.serverId, song, rating) }
     },
     private val shareMediaCoordinator: ShareMediaCoordinator? = null,
+    private val rateLimitInspector: PluginRateLimitInspector? = null,
 ) : ViewModel() {
 
     @Inject
@@ -315,31 +317,22 @@ class LibraryBrowseViewModel internal constructor(
         dailyRecommendationStore: DailyRecommendationStore,
         optionalSourceRegistry: Optional<SourceRegistry>,
         optionalPluginManager: Optional<PluginManager>,
+        optionalPluginRateLimitInspector: Optional<PluginRateLimitInspector>,
         shareMediaCoordinator: ShareMediaCoordinator,
         @ApplicationContext context: Context,
     ) : this(
-        serverRepository = serverRepository,
-        subsonicApiClient = subsonicApiClient,
-        libraryRepository = libraryRepository,
-        playbackPersistenceRepository = playbackPersistenceRepository,
+        serverRepository = serverRepository, subsonicApiClient = subsonicApiClient,
+        libraryRepository = libraryRepository, playbackPersistenceRepository = playbackPersistenceRepository,
         playbackController = playbackController,
         localFolderLibraryManager = DefaultLocalFolderSessionBridge(localFolderLibraryManager),
-        sessionCoordinator = sessionCoordinator,
-        scopeOverride = null,
-        otherCacheRepository = otherCacheRepository,
-        uiPreferencesRepository = uiPreferencesRepository,
+        sessionCoordinator = sessionCoordinator, scopeOverride = null,
+        otherCacheRepository = otherCacheRepository, uiPreferencesRepository = uiPreferencesRepository,
         dailyRecommendationStore = dailyRecommendationStore,
         getString = { id, args -> context.getString(id, *args) },
-        sourceRegistry = optionalSourceRegistry.orElse(null),
-        pluginManager = optionalPluginManager.orElse(null),
-        pluginRatingCapabilityProvider = { srvId ->
-            optionalSourceRegistry.orElse(null)?.getSource(srvId)?.capabilities?.supportsSongRating == true
-        },
-        pluginRatingHandler = { song, rating ->
-            optionalSourceRegistry.orElse(null)?.setSongRating(song.serverId, song, rating)
-                ?: Result.failure(UnsupportedOperationException("SourceRegistry unavailable"))
-        },
-        shareMediaCoordinator = shareMediaCoordinator,
+        sourceRegistry = optionalSourceRegistry.orElse(null), pluginManager = optionalPluginManager.orElse(null),
+        pluginRatingCapabilityProvider = { srvId -> optionalSourceRegistry.orElse(null)?.getSource(srvId)?.capabilities?.supportsSongRating == true },
+        pluginRatingHandler = { song, rating -> optionalSourceRegistry.orElse(null)?.setSongRating(song.serverId, song, rating) ?: Result.failure(UnsupportedOperationException("SourceRegistry unavailable")) },
+        shareMediaCoordinator = shareMediaCoordinator, rateLimitInspector = optionalPluginRateLimitInspector.orElse(null),
     )
 
     private data class ServerSessionKey(
@@ -505,6 +498,7 @@ class LibraryBrowseViewModel internal constructor(
         subsonicApiClient = subsonicApiClient,
         pluginRatingCapabilityProvider = pluginRatingCapabilityProvider,
         pluginRatingHandler = pluginRatingHandler,
+        rateLimitInspector = rateLimitInspector,
     )
     val pluginMutationNotices: Flow<PluginMutationNotice> = mutationCoordinator.pluginMutationNotices
 

@@ -1,12 +1,15 @@
 package com.amplayer.navidrome.core.pluginruntime.adapter
 
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
+import com.amplayer.navidrome.core.pluginruntime.http.PluginRateLimitStateStore
 import com.amplayer.navidrome.core.pluginruntime.http.PluginTrafficPriority
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginBundleDigest
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginEvalMode
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalRequest
+import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalResult
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginScriptException
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogLimits
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
@@ -15,7 +18,11 @@ import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
+import com.amplayer.navidrome.core.source.PluginRateLimitInspector
 import com.amplayer.navidrome.core.source.PluginSourceException
+import com.amplayer.navidrome.core.source.RetryAfterResolution
+import com.amplayer.navidrome.core.source.pluginTrafficContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -37,6 +44,8 @@ internal class PluginMethodInvoker(
     private val languageProvider: () -> String,
     val json: Json,
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val httpProxy: PluginHttpProxy? = null,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     fun currentLanguage(): String = languageProvider()
 
@@ -57,11 +66,18 @@ internal class PluginMethodInvoker(
                 entryModulePath = null,
                 packageModules = emptyMap(),
             )
-        val priority = if (methodPath in HIGH_PRIORITY_METHODS) {
+        val trafficCtx = coroutineContext.pluginTrafficContext()
+        val defaultPriority = if (methodPath in HIGH_PRIORITY_METHODS) {
             PluginTrafficPriority.HIGH
         } else {
             PluginTrafficPriority.NORMAL
         }
+        val priority = when {
+            trafficCtx?.isAgentRequest == true -> trafficCtx.priority
+            trafficCtx != null && trafficCtx.priority != PluginTrafficPriority.NORMAL -> trafficCtx.priority
+            else -> defaultPriority
+        }
+        val effectiveEndpointTag = trafficCtx?.endpointTag ?: methodPath
         val startNanos = System.nanoTime()
         val eval = try {
             jsEngine.evaluate(
@@ -80,6 +96,10 @@ internal class PluginMethodInvoker(
                     limits = limits,
                     codeSha256 = codeSha256,
                     priority = priority,
+                    accountScopeKey = trafficCtx?.accountScopeKey,
+                    endpointTag = effectiveEndpointTag,
+                    isAgentRequest = trafficCtx?.isAgentRequest == true,
+                    maxTotalWaitMs = trafficCtx?.maxTotalWaitMs,
                 ),
             )
         } catch (t: Throwable) {
@@ -133,9 +153,61 @@ internal class PluginMethodInvoker(
                     }
                 },
             )
+            if (eval.errorCode == PluginJsEvalResult.ERROR_BUDGET_EXHAUSTED) {
+                throw PluginSourceException(
+                    code = PluginErrorCode.RATE_LIMITED,
+                    message = msg,
+                    httpStatus = eval.errorHttpStatus,
+                    retryAfterMs = eval.errorRetryAfterMs,
+                    unknownRecovery = false,
+                )
+            }
             val structuredCode = PluginErrorCode.fromWireKey(eval.errorCode)
             if (structuredCode != null) {
-                throw PluginSourceException(code = structuredCode, message = msg)
+                var resolvedRetryAfterMs = eval.errorRetryAfterMs
+                var resolvedUnknownRecovery = eval.errorUnknownRecovery
+                if (structuredCode == PluginErrorCode.RATE_LIMITED) {
+                    val resolution = when {
+                        resolvedRetryAfterMs != null -> RetryAfterResolution.Known(resolvedRetryAfterMs.coerceAtLeast(0L))
+                        !eval.errorRetryAfterHeader.isNullOrBlank() ->
+                            PluginRateLimitStateStore.parseRetryAfter(eval.errorRetryAfterHeader, clockMs())
+                        else -> RetryAfterResolution.Unknown
+                    }
+                    val endpointKey = PluginRateLimitStateStore.buildEndpointKey(
+                        accountScopeKey = trafficCtx?.accountScopeKey,
+                        host = null,
+                        encodedPath = null,
+                        endpointTag = effectiveEndpointTag,
+                    )
+                    httpProxy?.recordPluginRateLimited(
+                        pluginId = pluginId,
+                        endpointKey = endpointKey,
+                        resolution = resolution,
+                        reason = msg,
+                    )
+                    val snapshot = (httpProxy as? PluginRateLimitInspector)?.rateLimitSnapshot(pluginId, endpointKey)
+                    when {
+                        resolution is RetryAfterResolution.Known -> {
+                            resolvedRetryAfterMs = resolution.durationMs
+                            resolvedUnknownRecovery = false
+                        }
+                        snapshot != null && snapshot.isCoolingDown && !snapshot.unknownRecovery && snapshot.remainingCooldownMs > 0L -> {
+                            resolvedRetryAfterMs = snapshot.remainingCooldownMs
+                            resolvedUnknownRecovery = false
+                        }
+                        else -> {
+                            resolvedRetryAfterMs = null
+                            resolvedUnknownRecovery = true
+                        }
+                    }
+                }
+                throw PluginSourceException(
+                    code = structuredCode,
+                    message = msg,
+                    httpStatus = eval.errorHttpStatus,
+                    retryAfterMs = resolvedRetryAfterMs,
+                    unknownRecovery = resolvedUnknownRecovery,
+                )
             }
             throw PluginScriptException(
                 message = msg,

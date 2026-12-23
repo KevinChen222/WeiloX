@@ -181,6 +181,10 @@ class QuickJsScriptExecutor(
                     pluginId = request.pluginId,
                     evalId = request.evalId,
                     priority = request.priority,
+                    accountScopeKey = request.accountScopeKey,
+                    endpointTag = request.endpointTag,
+                    isAgentRequest = request.isAgentRequest,
+                    maxTotalWaitMs = request.maxTotalWaitMs,
                     envInitJson = envInitJson,
                     runnerConfigJson = runnerConfigJson,
                     httpBridge = httpBridge,
@@ -294,6 +298,10 @@ class QuickJsScriptExecutor(
                 errorCode = settlement.errorCode.get() ?: "JS_ERROR",
                 storagePatchJson = storagePatch,
                 consoleLogs = logs,
+                errorHttpStatus = settlement.errorHttpStatus.get(),
+                errorRetryAfterMs = settlement.errorRetryAfterMs.get(),
+                errorRetryAfterHeader = settlement.errorRetryAfterHeader.get(),
+                errorUnknownRecovery = settlement.errorUnknownRecovery.get(),
             )
         } else {
             PluginJsEvalResult(

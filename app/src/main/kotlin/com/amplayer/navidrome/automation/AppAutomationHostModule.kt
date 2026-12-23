@@ -1,8 +1,10 @@
 package com.amplayer.navidrome.automation
 
+import com.amplayer.navidrome.automation.agent.AppAgentPlaylistBackend
 import com.amplayer.navidrome.automation.diagnostics.FrameTimingDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.NavTransitionDiagnosticSource
 import com.amplayer.navidrome.automation.ui.AppUiAutomationHostBridge
+import com.amplayer.navidrome.core.automation.agent.AgentPlaylistBackend
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsFrameSourceSampler
 import com.amplayer.navidrome.core.automation.registry.NavigationNodeContributor
 import com.amplayer.navidrome.core.automation.registry.TargetCatalogContributor
@@ -35,6 +37,12 @@ abstract class AppAutomationHostModule {
     abstract fun bindUiAutomationHostBridge(
         impl: AppUiAutomationHostBridge,
     ): UiAutomationHostBridge
+
+    @Binds
+    @Singleton
+    abstract fun bindAgentPlaylistBackend(
+        impl: AppAgentPlaylistBackend,
+    ): AgentPlaylistBackend
 
     @Binds
     @IntoSet

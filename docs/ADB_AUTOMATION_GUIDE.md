@@ -81,6 +81,7 @@ Reference guide for the `:core:automation` engine, debug-only ADB `ContentProvid
 | `start` | Active prepared session | Executes a prepared diagnostics session identified by `--arg <requestId>` (or `--extra requestId:s:<id>`), collects frame/step/log telemetry (and `shots` checkpoints), commits the streaming ZIP bundle, and returns `DiagnosticsStartResponse` with `summary` and `artifactUri`. |
 | `wait` | `ui_read_nav` | Polls until a condition (`visible`, `gone`, `enabled`, `settled`, `page`, `menu_open`, `menu_closed`, `checked`, `selected`) holds on optional `--arg <targetId>` within `--extra timeoutMs:s:<ms>`. |
 | `assert` | `ui_read_nav` | Evaluates one or more property expectations (`visible`, `enabled`, `checked`, `selected`, `occluded`, `settled`, `label`, `page`, `menuOwner`, `entryId`, `stickyPinned`) on `--arg <targetId>` and returns structured per-check pass/fail records. |
+| `invoke` | Tool's `requiredScopes` (+ per-account playlist grant for playlist tools) | Invokes a host-audited business tool registered in `/v1/tools` (`--arg <toolId>`, `--extra requestId:s:<id>`, plus tool-specific `--extra <key>:s:<val>`). Supports all six playlist tools (`list_sources`, `search_catalog`, `list_user_playlists`, `get_playlist_tracks`, `create_playlist`, `modify_playlist_tracks`) with identical semantics over ADB and loopback MCP. |
 | `cancel` | Active session | Cancels an in-flight request identified by `--arg <requestId>` or `--extra requestId:s:<id>` (optional `--extra reason:s:<text>`). Preserves committed mutations and pending user confirmations. |
 
 ### Plugin Dev Endpoints (`content://com.amplayer.navidrome.plugins`, `${applicationId}.plugins`)
@@ -253,6 +254,109 @@ adb -s <SERIAL> shell content call \
 # 10. Optional local loopback forwarding for localhost MCP bridge (never expose on 0.0.0.0)
 adb -s <SERIAL> forward tcp:<LOCAL_PORT> tcp:<DEVICE_LOCALHOST_PORT>
 # Connect client strictly to http://localhost:<LOCAL_PORT> with the in-memory bearer token
+```
+
+---
+
+## 7.5 Host-Audited Agent Playlist Tools (`--method invoke` & `/v1/tools`)
+
+Discover all six playlist tools and their parameter/return schemas via `/v1/tools` (requires an active session with any granted scope). All six tools run through `AgentPluginToolDispatcher` with identical validation, budget accounting, and redaction over ADB `--method invoke` and the optional loopback MCP bridge.
+
+### Per-`(serverId, accountRef)` Authorization & Isolation
+
+- **Independent memory-only grants**: In **Settings -> System -> ADB Test Session -> Per-Account Playlist Grants**, the user toggles **Read (`playlist_read`)**, **Write (`playlist_write`)**, and **Open After Write (`playlist_nav`)** independently for each signed-in plugin `(serverId, accountRef)`.
+- **Never pre-authorized for writes/nav**: Per-account grants live strictly in memory for the active session, are decoupled from testing/plugin-install scopes, and are immediately invalidated on session revocation, TTL expiry, logout, or account switch (`onServerAccountChanged`).
+- **Silent background writes**: Playlist reads and writes target any authorized `serverId` via `SourceRegistry` without switching the active source or interrupting playback. Post-write UI navigation (`openAfterWrite`, default `true`) runs only when `playlist_nav` is granted, the device is unlocked, WeiloX is in the foreground, and no blocking dialog is open; if the target source is inactive and `allowServerSwitch` is `false` (default), `navigationStatus` reports `skipped_server_switch_disallowed` while `mutationStatus` remains committed (`created` / `completed`).
+
+### Sanitized Idempotency Ledger (`noBackupFilesDir/adb_mutation_ledger.json`)
+
+- Write tools (`create_playlist`, `modify_playlist_tracks`) require a caller-supplied `requestId` and persist sanitized transaction summaries (hashed `accountRef`, `argsFingerprint`, `createdPlaylistId`, `mutationStatus`, and per-song ID lists — never cookies, tokens, or plugin opaque payloads) in private `context.noBackupFilesDir/adb_mutation_ledger.json` (excluded from Android Auto Backup and WeiloX Backup v5).
+- Replaying the same `requestId` with identical arguments returns the preserved outcome (`already_completed`, `partial`, or `unverified`) without duplicating playlists or writes; reusing a `requestId` with different arguments returns `request_id_conflict`.
+- `/v1/result/<requestId>` can also recover finalized mutation summaries locally from the ledger after transient disconnects.
+
+### Full `Retry-After` Cooldown vs. Task Wait Decoupling
+
+- Automated playlist calls execute on the `LOW` priority traffic lane with per-task HTTP request and wait-time budgets (`budgetUsed`).
+- Upstream `429` / plugin `RATE_LIMITED` signals record the **full** server-provided `Retry-After` cooldown window in `PluginRateLimitStateStore` (never truncated by the host). When the remaining cooldown exceeds the task's wait budget, the tool fails fast with `mutationStatus = "rate_limited"`, `errorCode = "rate_limited"`, and exact `retryAfterMs` (or `unknownRecovery = true` when the server provides no recovery window).
+- While a plugin is cooling down, `CatalogMutationCoordinator` updates local in-memory state only and skips forced remote auto-refreshes so zero stealth requests are emitted during `Retry-After`.
+
+### Copyable `--method invoke` Examples (All 6 Playlist Tools)
+
+```bash
+SERIAL="<DEVICE_IP>:<DEBUG_PORT>"
+SERVER_ID="plugin:<PLUGIN_ID>"
+ACCOUNT_REF="<ACCOUNT_REF>"
+
+# 0. Discover tool schemas
+adb -s "$SERIAL" shell content read --uri content://com.amplayer.navidrome.debug/v1/tools
+
+# 1. list_sources (requires playlist_read)
+adb -s "$SERIAL" shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method invoke \
+  --arg list_sources \
+  --extra requestId:s:pl-sources-001
+
+# 2. search_catalog (requires playlist_read + per-account read grant)
+adb -s "$SERIAL" shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method invoke \
+  --arg search_catalog \
+  --extra requestId:s:pl-search-001 \
+  --extra serverId:s:"$SERVER_ID" \
+  --extra accountRef:s:"$ACCOUNT_REF" \
+  --extra query:s:"Nocturne" \
+  --extra page:s:1 \
+  --extra limit:s:10
+
+# 3. list_user_playlists (requires playlist_read + per-account read grant)
+adb -s "$SERIAL" shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method invoke \
+  --arg list_user_playlists \
+  --extra requestId:s:pl-list-001 \
+  --extra serverId:s:"$SERVER_ID" \
+  --extra accountRef:s:"$ACCOUNT_REF" \
+  --extra page:s:1 \
+  --extra limit:s:20
+
+# 4. get_playlist_tracks (requires playlist_read + per-account read grant)
+adb -s "$SERIAL" shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method invoke \
+  --arg get_playlist_tracks \
+  --extra requestId:s:pl-tracks-001 \
+  --extra serverId:s:"$SERVER_ID" \
+  --extra accountRef:s:"$ACCOUNT_REF" \
+  --extra playlistId:s:"<PLAYLIST_ID>" \
+  --extra page:s:1 \
+  --extra limit:s:50
+
+# 5. create_playlist (requires playlist_write + per-account write grant; songIds must come from session cache)
+adb -s "$SERIAL" shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method invoke \
+  --arg create_playlist \
+  --extra requestId:s:pl-create-001 \
+  --extra serverId:s:"$SERVER_ID" \
+  --extra accountRef:s:"$ACCOUNT_REF" \
+  --extra name:s:"Late Night Mix" \
+  --extra songIds:s:"<SONG_ID_1>,<SONG_ID_2>" \
+  --extra openAfterWrite:s:true \
+  --extra allowServerSwitch:s:false
+
+# 6. modify_playlist_tracks (requires playlist_write + per-account write grant)
+adb -s "$SERIAL" shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method invoke \
+  --arg modify_playlist_tracks \
+  --extra requestId:s:pl-modify-001 \
+  --extra serverId:s:"$SERVER_ID" \
+  --extra accountRef:s:"$ACCOUNT_REF" \
+  --extra playlistId:s:"<PLAYLIST_ID>" \
+  --extra addSongIds:s:"<SONG_ID_3>" \
+  --extra removeSongIds:s:"<SONG_ID_1>" \
+  --extra openAfterWrite:s:false
 ```
 
 ---

@@ -4,7 +4,9 @@ import com.amplayer.navidrome.core.pluginruntime.bridge.PluginCheerioBridge
 import com.amplayer.navidrome.core.pluginruntime.bridge.PluginCryptoBridge
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpResponse
+import com.amplayer.navidrome.core.pluginruntime.http.PluginTrafficBudgetExceededException
 import com.amplayer.navidrome.core.pluginruntime.http.PluginTrafficPriority
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
@@ -15,6 +17,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -46,11 +49,35 @@ internal data class SandboxRunnerConfigPayload(
     val lxInfoJson: String? = null,
 )
 
+@Serializable
+internal data class JsErrorMetaPayload(
+    val httpStatus: Int? = null,
+    val retryAfterMs: Long? = null,
+    val retryAfterHeader: String? = null,
+    val unknownRecovery: Boolean = false,
+)
+
+internal fun PluginSourceException.toPluginHttpErrorResponse(): PluginHttpResponse = PluginHttpResponse(
+    status = httpStatus ?: 0,
+    error = message ?: code.name,
+    errorCode = if (this is PluginTrafficBudgetExceededException) {
+        PluginJsEvalResult.ERROR_BUDGET_EXHAUSTED
+    } else {
+        code.name
+    },
+    retryAfterMs = retryAfterMs,
+    unknownRecovery = unknownRecovery,
+)
+
 internal class QuickJsEvalSettlement {
     val settled = AtomicBoolean(false)
     val resultJson = AtomicReference<String?>(null)
     val errorMessage = AtomicReference<String?>(null)
     val errorCode = AtomicReference<String?>(null)
+    val errorHttpStatus = AtomicReference<Int?>(null)
+    val errorRetryAfterMs = AtomicReference<Long?>(null)
+    val errorRetryAfterHeader = AtomicReference<String?>(null)
+    val errorUnknownRecovery = AtomicBoolean(false)
     val storagePatchJson = AtomicReference<String?>(null)
     val consoleLogs = AtomicReference<List<String>>(emptyList())
 }
@@ -71,6 +98,10 @@ internal class QuickJsHostBindings(
         pluginId: String,
         evalId: String = "",
         priority: PluginTrafficPriority = PluginTrafficPriority.NORMAL,
+        accountScopeKey: String? = null,
+        endpointTag: String? = null,
+        isAgentRequest: Boolean = false,
+        maxTotalWaitMs: Long? = null,
         envInitJson: String,
         runnerConfigJson: String,
         httpBridge: SandboxHttpBridge,
@@ -87,13 +118,24 @@ internal class QuickJsHostBindings(
         qjs.asyncFunction("__hostHttpRequest") { args ->
             if (isCancelled()) throw CancellationException("Sandbox evaluation cancelled")
             val rawReqJson = args.getOrNull(0)?.toString().orEmpty()
-            val parsedReq = json.decodeFromString(PluginHttpRequest.serializer(), rawReqJson)
-                .copy(pluginId = pluginId, evalId = evalId, priority = priority)
+            val parsedReq = json.decodeFromString(PluginHttpRequest.serializer(), rawReqJson).copy(
+                pluginId = pluginId,
+                evalId = evalId,
+                priority = priority,
+                accountScopeKey = accountScopeKey,
+                endpointTag = endpointTag,
+                isAgentRequest = isAgentRequest,
+                maxTotalWaitMs = maxTotalWaitMs,
+            )
             val reqId = parsedReq.requestId
             if (reqId.isNotEmpty()) activeRequestIds.add(reqId)
             activeHostIo.incrementAndGet()
             try {
-                val resp = httpBridge.executeHttp(parsedReq)
+                val resp = try {
+                    httpBridge.executeHttp(parsedReq)
+                } catch (ex: PluginSourceException) {
+                    ex.toPluginHttpErrorResponse()
+                }
                 if (isCancelled()) throw CancellationException("Sandbox evaluation cancelled")
                 json.encodeToString(PluginHttpResponse.serializer(), resp)
             } finally {
@@ -215,8 +257,25 @@ internal class QuickJsHostBindings(
                     args.getOrNull(2)?.toString()?.takeIf { it.isNotBlank() && it != "null" },
                 )
                 settlement.consoleLogs.set(parseConsoleLogsJson(args.getOrNull(3)?.toString()))
+                parseErrorMetaJson(args.getOrNull(4)?.toString())?.let { meta ->
+                    settlement.errorHttpStatus.set(meta.httpStatus)
+                    settlement.errorRetryAfterMs.set(meta.retryAfterMs)
+                    settlement.errorRetryAfterHeader.set(meta.retryAfterHeader?.trim()?.takeIf { it.isNotEmpty() })
+                    settlement.errorUnknownRecovery.set(meta.unknownRecovery)
+                }
             }
             Unit
+        }
+    }
+
+    private fun parseErrorMetaJson(raw: String?): JsErrorMetaPayload? {
+        if (raw.isNullOrBlank() || raw == "null") return null
+        return try {
+            json.decodeFromString(JsErrorMetaPayload.serializer(), raw)
+        } catch (_: SerializationException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
         }
     }
 

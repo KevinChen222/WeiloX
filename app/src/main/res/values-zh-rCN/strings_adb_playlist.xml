@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_adb_playlist_grants_header">按账号歌单授权</string>
+    <string name="settings_adb_playlist_grants_footer">仅在当前活跃会话内按已登录插件账号独立授予歌单权限；永不写入自动启动预授权，结束会话、退出登录或切换账号后立即清空。</string>
+    <string name="settings_adb_playlist_grants_empty_title">暂无已登录插件音源</string>
+    <string name="settings_adb_playlist_grants_empty_subtitle">请先登录主音源插件，再为对应账号单独配置歌单自动化权限。</string>
+    <string name="settings_adb_playlist_grants_account_subtitle">当前账号：%1$s</string>
+    <string name="settings_adb_playlist_grants_badge_active">当前活跃</string>
+    <string name="settings_adb_playlist_grants_badge_signed_in">已登录</string>
+    <string name="settings_adb_playlist_grant_read_title">读取曲库与歌单</string>
+    <string name="settings_adb_playlist_grant_read_subtitle">允许在该账号下搜索曲目、列出歌单并读取歌单曲目</string>
+    <string name="settings_adb_playlist_grant_write_title">创建与编辑歌单</string>
+    <string name="settings_adb_playlist_grant_write_subtitle">允许在该账号下新建歌单以及添加或移除歌单曲目</string>
+    <string name="settings_adb_playlist_grant_write_unsupported_subtitle">当前插件未声明歌单写入能力</string>
+    <string name="settings_adb_playlist_grant_nav_title">写入后打开歌单</string>
+    <string name="settings_adb_playlist_grant_nav_subtitle">允许在设备解锁且应用位于前台时自动打开刚修改的歌单</string>
+</resources>

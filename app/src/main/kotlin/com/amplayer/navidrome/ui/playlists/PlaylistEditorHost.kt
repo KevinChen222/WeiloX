@@ -62,6 +62,7 @@ class PlaylistEditorViewModel @Inject constructor(
     private val dailyRecommendationStore: DailyRecommendationStore,
     optionalSourceRegistry: Optional<SourceRegistry>,
     optionalPluginManager: Optional<PluginManager>,
+    pluginMutationService: PluginPlaylistMutationService,
 ) : ViewModel() {
     private val pluginManager: PluginManager? = optionalPluginManager.orElse(null)
     internal val editor = PlaylistEditor(
@@ -75,6 +76,7 @@ class PlaylistEditorViewModel @Inject constructor(
                 ?.authState?.loggedIn == true
         },
         appContext = context,
+        pluginMutationService = pluginMutationService,
     )
     internal fun writablePlaylists(id: ServerId) = library.observeWritablePlaylists(id)
     internal fun writablePlaylistIds(id: ServerId): Flow<Set<String>> =

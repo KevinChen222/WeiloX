@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.model.PodcastEpisodeSortOrder
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.GeneratedPluginHostBuildInfo
+import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.pkg.ExtractedPluginPackage
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
@@ -74,11 +75,12 @@ class MusicFreePluginAdapter(
     languageProvider: () -> String = { currentHostLanguageTag() },
     deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
     diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    httpProxy: PluginHttpProxy? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val payloadCodec = PluginPayloadCodec(json)
     private val entityMapper = PluginEntityMapper(payloadCodec)
-    private val methodInvoker = PluginMethodInvoker(jsEngine, limits, encryptedStorage, languageProvider, json, diagnosticLogger)
+    private val methodInvoker = PluginMethodInvoker(jsEngine, limits, encryptedStorage, languageProvider, json, diagnosticLogger, httpProxy, clockMs)
     private val inspector = PluginInspector(jsEngine, limits, hostVersionProvider, languageProvider, json)
     private val catalogDelegate = PluginCatalogDelegate(methodInvoker, entityMapper, payloadCodec)
     private val accountDelegate = PluginAccountLibraryDelegate(methodInvoker, entityMapper, payloadCodec, clockMs)

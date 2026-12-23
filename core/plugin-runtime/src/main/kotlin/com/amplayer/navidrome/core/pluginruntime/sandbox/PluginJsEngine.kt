@@ -81,6 +81,14 @@ data class PluginJsEvalRequest(
     val clientUserAgent: String? = null,
     /** Effective host HTTP `Accept-Language` exposed read-only via `env.acceptLanguage`. */
     val clientAcceptLanguage: String? = null,
+    /** Optional account scope key propagated from [PluginTrafficContext]. */
+    val accountScopeKey: String? = null,
+    /** Optional logical endpoint tag propagated from [PluginTrafficContext]. */
+    val endpointTag: String? = null,
+    /** Marks automated Agent evaluations for strict rate-limit and pacing enforcement. */
+    val isAgentRequest: Boolean = false,
+    /** Optional per-task maximum wait duration in milliseconds before failing fast. */
+    val maxTotalWaitMs: Long? = null,
 )
 
 @Serializable
@@ -93,6 +101,14 @@ data class PluginJsEvalResult(
     val storagePatchJson: String? = null,
     /** Bounded diagnostic `console.*` lines captured during evaluation (max 64 entries). */
     val consoleLogs: List<String> = emptyList(),
+    /** Optional HTTP status code propagated from JS error objects. */
+    val errorHttpStatus: Int? = null,
+    /** Optional retry-after duration in milliseconds propagated from JS error objects. */
+    val errorRetryAfterMs: Long? = null,
+    /** Optional raw `Retry-After` header propagated from JS error objects. */
+    val errorRetryAfterHeader: String? = null,
+    /** True when the failure indicates a rate limit without a known recovery window. */
+    val errorUnknownRecovery: Boolean = false,
 ) {
     companion object {
         const val ERROR_BUNDLE_CACHE_MISS: String = "BUNDLE_CACHE_MISS"
@@ -100,6 +116,7 @@ data class PluginJsEvalResult(
         const val ERROR_EVAL_CANCELLED: String = "EVAL_CANCELLED"
         const val ERROR_WATCHDOG_SINGLE_CALL: String = "WATCHDOG_SINGLE_CALL_TIMEOUT"
         const val ERROR_WATCHDOG_TOTAL: String = "WATCHDOG_TOTAL_TIMEOUT"
+        const val ERROR_BUDGET_EXHAUSTED: String = "BUDGET_EXHAUSTED"
     }
 }
 

@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.source.PluginCollectionType
+import com.amplayer.navidrome.core.source.PluginRateLimitInspector
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
@@ -54,6 +55,7 @@ internal class CatalogMutationCoordinator(
     private val subsonicApiClient: SubsonicApiClient? = null,
     private val pluginRatingCapabilityProvider: ((ServerId) -> Boolean)? = null,
     private val pluginRatingHandler: (suspend (Song, Int) -> Result<Boolean>)? = null,
+    private val rateLimitInspector: PluginRateLimitInspector? = null,
 ) {
     private val _pluginMutationNotices = Channel<PluginMutationNotice>(Channel.BUFFERED)
     val pluginMutationNotices: Flow<PluginMutationNotice> = _pluginMutationNotices.receiveAsFlow()
@@ -437,11 +439,7 @@ internal class CatalogMutationCoordinator(
 
         detailCoordinator.savedCheckCache.invalidate(playlist.serverId, PluginCollectionType.PLAYLIST, playlist.id)
         pluginCoordinator.updateState { state ->
-            if (state.serverId == playlist.serverId) {
-                state.withPlaylistSubscribedOptimistic(playlist, nextSubscribed)
-            } else {
-                state
-            }
+            if (state.serverId == playlist.serverId) state.withPlaylistSubscribedOptimistic(playlist, nextSubscribed) else state
         }
         scope.launch {
             val result = runSuspendCatching {
@@ -451,11 +449,7 @@ internal class CatalogMutationCoordinator(
             result.onSuccess { confirmed ->
                 if (confirmed != nextSubscribed) {
                     pluginCoordinator.updateState { state ->
-                        if (state.serverId == playlist.serverId) {
-                            state.withPlaylistSubscribedOptimistic(playlist, confirmed)
-                        } else {
-                            state
-                        }
+                        if (state.serverId == playlist.serverId) state.withPlaylistSubscribedOptimistic(playlist, confirmed) else state
                     }
                 }
                 pluginCoordinator.persistPlaylistsMutation(playlist.serverId) { existing ->
@@ -475,11 +469,7 @@ internal class CatalogMutationCoordinator(
                 )
             }.onFailure { err ->
                 pluginCoordinator.updateState { state ->
-                    if (state.serverId == playlist.serverId) {
-                        state.withPlaylistSubscribedOptimistic(playlist, currentlySubscribed)
-                    } else {
-                        state
-                    }
+                    if (state.serverId == playlist.serverId) state.withPlaylistSubscribedOptimistic(playlist, currentlySubscribed) else state
                 }
                 emitPluginMutationFailure(err, fallback = str(R.string.bm_mutation_playlist_sub_failed))
             }
@@ -674,6 +664,10 @@ internal class CatalogMutationCoordinator(
                     isComplete = true,
                 )
             }
+        }
+        val pluginId = serverId.pluginIdOrNull
+        if (pluginId != null && rateLimitInspector?.isCoolingDown(pluginId) == true) {
+            return
         }
         detailCoordinator.invalidateDetailFreshness(DetailRefreshEngine.DetailType.PLAYLIST, key)
         detailCoordinator.launchPlaylistRefresh(key, force = true)

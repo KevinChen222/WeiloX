@@ -245,10 +245,14 @@
     }
     var resp = JSON.parse(rawRespJson);
 
-    if (resp.error && resp.status === 0) {
+    if (resp.error && (resp.status === 0 || resp.errorCode)) {
       var netErr = new Error(resp.error);
       netErr.isAxiosError = true;
       netErr.config = cfg;
+      if (typeof resp.errorCode === 'string' && resp.errorCode) netErr.code = resp.errorCode;
+      if (typeof resp.status === 'number' && resp.status > 0) netErr.httpStatus = resp.status;
+      if (typeof resp.retryAfterMs === 'number' && isFinite(resp.retryAfterMs)) netErr.retryAfterMs = resp.retryAfterMs;
+      if (resp.unknownRecovery === true) netErr.unknownRecovery = true;
       throw netErr;
     }
 
@@ -706,8 +710,13 @@
         if (settled) return;
         settled = true;
         var resp = JSON.parse(rawJson);
-        if (resp.error && resp.status === 0) {
-          reject(new TypeError(resp.error));
+        if (resp.error && (resp.status === 0 || resp.errorCode)) {
+          var fetchErr = new TypeError(resp.error);
+          if (typeof resp.errorCode === 'string' && resp.errorCode) fetchErr.code = resp.errorCode;
+          if (typeof resp.status === 'number' && resp.status > 0) fetchErr.httpStatus = resp.status;
+          if (typeof resp.retryAfterMs === 'number' && isFinite(resp.retryAfterMs)) fetchErr.retryAfterMs = resp.retryAfterMs;
+          if (resp.unknownRecovery === true) fetchErr.unknownRecovery = true;
+          reject(fetchErr);
           return;
         }
         if (redirectMode === 'error' && resp.status >= 300 && resp.status < 400) {

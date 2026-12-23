@@ -3,16 +3,10 @@ package com.amplayer.navidrome.core.pluginruntime.http
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedCookieJar
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
+import com.amplayer.navidrome.core.source.RetryAfterResolution
 import kotlinx.serialization.Serializable
 
-@Serializable
-enum class PluginTrafficPriority {
-    /** High-priority interactive playback operations (e.g. `getMediaSource`, DRM license). */
-    HIGH,
-
-    /** Default priority for lyrics, catalog browsing, search, and background work. */
-    NORMAL,
-}
+typealias PluginTrafficPriority = com.amplayer.navidrome.core.source.PluginTrafficPriority
 
 @Serializable
 data class PluginHttpRequest(
@@ -30,6 +24,10 @@ data class PluginHttpRequest(
     val sendCookies: Boolean = true,
     val saveResponseCookies: Boolean? = null,
     val priority: PluginTrafficPriority = PluginTrafficPriority.NORMAL,
+    val accountScopeKey: String? = null,
+    val endpointTag: String? = null,
+    val isAgentRequest: Boolean = false,
+    val maxTotalWaitMs: Long? = null,
 ) {
     companion object {
         const val DEFAULT_TIMEOUT_MS: Long = 10_000L
@@ -48,6 +46,9 @@ data class PluginHttpResponse(
     val bodyText: String? = null,
     val bodyBase64: String? = null,
     val error: String? = null,
+    val errorCode: String? = null,
+    val retryAfterMs: Long? = null,
+    val unknownRecovery: Boolean = false,
 )
 
 /**
@@ -66,6 +67,12 @@ interface PluginHttpProxy {
     fun resolveClientUserAgent(pluginId: String): String = OkHttpPluginHttpProxy.DEFAULT_USER_AGENT
     fun resolveClientAcceptLanguage(pluginId: String): String = OkHttpPluginHttpProxy.DEFAULT_ACCEPT_LANGUAGE
     fun getCookiesForUrl(pluginId: String, url: String): Map<String, String> = emptyMap()
+    fun recordPluginRateLimited(
+        pluginId: String,
+        endpointKey: String? = null,
+        resolution: RetryAfterResolution = RetryAfterResolution.Unknown,
+        reason: String? = null,
+    ) {}
     fun cancelRequest(requestId: String)
     fun cancelEval(evalId: String) {}
     fun cancelPlugin(pluginId: String)

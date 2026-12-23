@@ -2,6 +2,7 @@ package com.amplayer.navidrome.di
 
 import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
 import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.PluginRateLimitInspector
 import com.amplayer.navidrome.core.source.PluginSessionIsolator
 import com.amplayer.navidrome.core.source.SourceRegistry
 import dagger.BindsOptionalOf
@@ -28,4 +29,7 @@ abstract class PluginSourceAppModule {
 
     @BindsOptionalOf
     abstract fun optionalPluginDrmLicenseResolver(): PluginDrmLicenseResolver
+
+    @BindsOptionalOf
+    abstract fun optionalPluginRateLimitInspector(): PluginRateLimitInspector
 }

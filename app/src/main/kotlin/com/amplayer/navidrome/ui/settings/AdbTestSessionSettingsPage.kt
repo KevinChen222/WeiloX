@@ -63,8 +63,10 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
+import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.DetailCornerCircleButton
+import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.SettingsChip
 import com.amplayer.navidrome.ui.SettingsToggleRow
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
@@ -74,6 +76,7 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import java.util.Optional
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -93,6 +96,8 @@ internal interface AdbTestSessionEntryPoint {
     fun adbAutomationSessionManager(): AdbAutomationSessionManager
     fun adbPreAuthStore(): AdbPreAuthStore
     fun adbPreAuthSessionController(): AdbPreAuthSessionController
+    fun optionalPluginManager(): Optional<PluginManager>
+    fun serverSessionCoordinator(): ServerSessionCoordinator
 }
 
 @Composable
@@ -101,10 +106,7 @@ internal fun rememberAdbTestSessionEntryPoint(): AdbTestSessionEntryPoint? {
     return remember(context) {
         val appContext = context.applicationContext ?: context
         try {
-            EntryPointAccessors.fromApplication(
-                appContext,
-                AdbTestSessionEntryPoint::class.java,
-            )
+            EntryPointAccessors.fromApplication(appContext, AdbTestSessionEntryPoint::class.java)
         } catch (_: IllegalStateException) {
             null
         }
@@ -181,22 +183,11 @@ internal fun AdbTestSessionSettingsPage(
         LazyColumn(
             state = listState,
             overscrollEffect = pageOverscroll,
-            modifier = Modifier
-                .fillMaxSize()
-                .liquidGlassSource(
-                    backdrop = topBarBackdrop,
-                    enabled = topBarBackdropEnabled,
-                    freezeRecording = freezeTopBlur,
-                    maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
-                )
+            modifier = Modifier.fillMaxSize()
+                .liquidGlassSource(backdrop = topBarBackdrop, enabled = topBarBackdropEnabled, freezeRecording = freezeTopBlur, maxRecordHeightPxProvider = topBarMaxRecordHeightProvider)
                 .mochiContainedScroll(pageOverscroll)
                 .testTag("settings_adb_test_session_list"),
-            contentPadding = PaddingValues(
-                start = SettingsSubPageMetrics.HorizontalPadding,
-                end = SettingsSubPageMetrics.HorizontalPadding,
-                top = 74.dp,
-                bottom = navBottomPadding + SettingsSubPageMetrics.BottomClearanceExtra,
-            ),
+            contentPadding = PaddingValues(start = SettingsSubPageMetrics.HorizontalPadding, end = SettingsSubPageMetrics.HorizontalPadding, top = 74.dp, bottom = navBottomPadding + SettingsSubPageMetrics.BottomClearanceExtra),
             verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
         ) {
             item(key = "adb_session_control") {
@@ -255,6 +246,14 @@ internal fun AdbTestSessionSettingsPage(
                         },
                     )
                 }
+            }
+            item(key = "adb_session_playlist_grants") {
+                AdbPlaylistGrantsCard(
+                    sessionManager = sessionManager,
+                    pluginManager = entryPoint?.optionalPluginManager()?.orElse(null),
+                    sessionCoordinator = entryPoint?.serverSessionCoordinator(),
+                    snapshot = snapshot,
+                )
             }
             item(key = "adb_session_security_notice") {
                 AdbSecurityNoticeSection()

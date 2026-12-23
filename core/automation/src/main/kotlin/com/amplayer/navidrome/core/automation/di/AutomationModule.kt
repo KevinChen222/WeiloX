@@ -2,6 +2,10 @@ package com.amplayer.navidrome.core.automation.di
 
 import android.content.Context
 import android.os.SystemClock
+import com.amplayer.navidrome.core.automation.agent.AgentMutationLedgerStore
+import com.amplayer.navidrome.core.automation.agent.AgentPlaylistBackend
+import com.amplayer.navidrome.core.automation.agent.AgentPlaylistToolContributors
+import com.amplayer.navidrome.core.automation.agent.AgentPluginToolDispatcher
 import com.amplayer.navidrome.core.automation.capture.StreamingDiagnosticsZipPackager
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsFrameSourceSampler
 import com.amplayer.navidrome.core.automation.protocol.CommittedMutationRecorder
@@ -25,6 +29,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoSet
 import dagger.multibindings.Multibinds
 import java.io.File
 import javax.inject.Qualifier
@@ -36,6 +41,13 @@ import javax.inject.Singleton
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class DiagnosticsCacheDir
+
+/**
+ * Qualifier identifying the short-term sanitized mutation ledger file under `context.noBackupFilesDir`.
+ */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class MutationLedgerFile
 
 /**
  * Hilt DI module wiring `:core:automation` clock, pre-auth store, and optional/multibound host SPI contracts.
@@ -61,6 +73,9 @@ abstract class AutomationModule {
 
     @BindsOptionalOf
     abstract fun bindOptionalPluginDiagnosticLogger(): PluginDiagnosticLogger
+
+    @BindsOptionalOf
+    abstract fun bindOptionalAgentPlaylistBackend(): AgentPlaylistBackend
 
     @Multibinds
     abstract fun bindDiagnosticsSources(): Set<DiagnosticsSource>
@@ -104,5 +119,42 @@ abstract class AutomationModule {
         ): AdbPreAuthStore = AdbPreAuthStore(
             storageFile = File(context.noBackupFilesDir, AdbPreAuthStore.FILE_NAME),
         )
+
+        @Provides
+        @Singleton
+        @MutationLedgerFile
+        fun provideMutationLedgerFile(
+            @ApplicationContext context: Context,
+        ): File = File(context.noBackupFilesDir, AgentMutationLedgerStore.FILE_NAME)
+
+        @Provides
+        @IntoSet
+        fun provideListSourcesTool(dispatcher: AgentPluginToolDispatcher): AutomationToolContributor =
+            AgentPlaylistToolContributors.listSources(dispatcher)
+
+        @Provides
+        @IntoSet
+        fun provideSearchCatalogTool(dispatcher: AgentPluginToolDispatcher): AutomationToolContributor =
+            AgentPlaylistToolContributors.searchCatalog(dispatcher)
+
+        @Provides
+        @IntoSet
+        fun provideListUserPlaylistsTool(dispatcher: AgentPluginToolDispatcher): AutomationToolContributor =
+            AgentPlaylistToolContributors.listUserPlaylists(dispatcher)
+
+        @Provides
+        @IntoSet
+        fun provideGetPlaylistTracksTool(dispatcher: AgentPluginToolDispatcher): AutomationToolContributor =
+            AgentPlaylistToolContributors.getPlaylistTracks(dispatcher)
+
+        @Provides
+        @IntoSet
+        fun provideCreatePlaylistTool(dispatcher: AgentPluginToolDispatcher): AutomationToolContributor =
+            AgentPlaylistToolContributors.createPlaylist(dispatcher)
+
+        @Provides
+        @IntoSet
+        fun provideModifyPlaylistTracksTool(dispatcher: AgentPluginToolDispatcher): AutomationToolContributor =
+            AgentPlaylistToolContributors.modifyPlaylistTracks(dispatcher)
     }
 }

@@ -262,10 +262,11 @@ enum class PluginErrorCode {
 /**
  * Structured exception carrying a normalized [PluginErrorCode] across module boundaries.
  */
-class PluginSourceException(
+open class PluginSourceException(
     val code: PluginErrorCode,
     override val message: String? = null,
     override val cause: Throwable? = null,
     val httpStatus: Int? = null,
     val retryAfterMs: Long? = null,
+    val unknownRecovery: Boolean = false,
 ) : RuntimeException(message ?: code.name, cause)

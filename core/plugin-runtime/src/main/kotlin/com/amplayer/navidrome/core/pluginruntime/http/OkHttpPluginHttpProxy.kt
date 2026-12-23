@@ -10,14 +10,13 @@ import com.amplayer.navidrome.core.source.PluginLocalHelperUnavailableException
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
+import com.amplayer.navidrome.core.source.PluginRateLimitInspector
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
+import com.amplayer.navidrome.core.source.PluginSourceException
+import com.amplayer.navidrome.core.source.RetryAfterResolution
+import com.amplayer.navidrome.core.source.pluginTrafficContext
 import java.io.IOException
-import java.net.ConnectException
-import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.ProxySelector
-import java.net.SocketAddress
-import java.net.URI
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -45,7 +44,6 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import okio.Buffer
 
 /**
  * Production [PluginHttpProxy] backed by an isolated [OkHttpClient] connection pool, delegating
@@ -64,7 +62,8 @@ class OkHttpPluginHttpProxy(
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
     private val defaultUserAgentProvider: () -> String = { DEFAULT_USER_AGENT },
     private val defaultAcceptLanguageProvider: () -> String = { DEFAULT_ACCEPT_LANGUAGE },
-) : PluginHttpProxy {
+    private val rateLimitStateStore: PluginRateLimitStateStore = PluginRateLimitStateStore(clockMs = clockMs),
+) : PluginHttpProxy, PluginRateLimitInspector by rateLimitStateStore {
 
     private data class PluginSessionIdentity(
         val userAgent: String? = null,
@@ -77,12 +76,22 @@ class OkHttpPluginHttpProxy(
         clockMs = clockMs,
         delayFn = delayFn,
         maxRetryAfterMs = maxRetryAfterMs,
+        rateLimitStore = rateLimitStateStore,
         diagnosticLogger = diagnosticLogger,
     )
     private val redirectAndSsrfGuard = PluginRedirectAndSsrfGuard(
         baseDns = dns,
         allowLoopbackForTests = allowLoopbackForTests,
     )
+
+    override fun recordPluginRateLimited(
+        pluginId: String,
+        endpointKey: String?,
+        resolution: RetryAfterResolution,
+        reason: String?,
+    ) {
+        trafficController.recordPluginRateLimited(pluginId, endpointKey, resolution, reason)
+    }
 
     override fun updatePluginPolicy(pluginId: String, policy: PluginRequestPolicy) {
         trafficController.updatePolicy(pluginId, policy)
@@ -195,8 +204,12 @@ class OkHttpPluginHttpProxy(
             )
         }
 
-        trafficController.withPermitAndPacing(request.pluginId, request.priority) { gate ->
-            executeGuarded(request, parsedUrl, gate)
+        trafficController.executeWithTrafficControl(
+            request = request,
+            parsedUrl = parsedUrl,
+            context = coroutineContext.pluginTrafficContext(),
+        ) { gate, spec ->
+            executeGuarded(request, parsedUrl, gate, spec)
         }
     }
 
@@ -204,6 +217,7 @@ class OkHttpPluginHttpProxy(
         request: PluginHttpRequest,
         parsedUrl: HttpUrl,
         gate: PluginTrafficController.PluginTrafficGate,
+        spec: TrafficExecutionSpec,
     ): PluginHttpResponse {
         val normalizedMethod = request.method.trim().uppercase(Locale.ROOT).ifEmpty { "GET" }
         val cookieJar = cookieJarRegistry.cookieJarFor(request.pluginId)
@@ -314,6 +328,11 @@ class OkHttpPluginHttpProxy(
                     )
                 }
 
+                val hopEndpointKey = PluginRateLimitStateStore.buildEndpointKey(
+                    spec.accountScopeKey, currentUrl.host, currentUrl.encodedPath, request.endpointTag,
+                )
+                trafficController.assertNotCoolingDownBeforeSend(request.pluginId, hopEndpointKey, gate, spec)
+                trafficController.consumeBudgetBeforeSend(spec)
                 val hopClient = if (crossedOrigin) crossHostClient else initialClient
                 val response = hopClient.newCall(currentRequest).awaitResponse()
                 if (!crossedOrigin && effectiveSaveResponseCookies) {
@@ -417,14 +436,19 @@ class OkHttpPluginHttpProxy(
                 }
 
                 return response.use { res ->
+                    val responseEndpointKey = PluginRateLimitStateStore.buildEndpointKey(
+                        spec.accountScopeKey, res.request.url.host, res.request.url.encodedPath, request.endpointTag,
+                    )
                     trafficController.recordRetryAfterIfApplicable(
                         pluginId = request.pluginId,
+                        endpointKey = responseEndpointKey,
                         gate = gate,
                         statusCode = res.code,
                         retryAfterHeader = res.header("Retry-After"),
+                        isAgentRequest = spec.isAgentRequest,
                     )
 
-                    val rawBytes = readBoundedResponseBytes(res)
+                    val rawBytes = PluginHttpProxySupport.readBoundedResponseBytes(res)
                     val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
                     val multiMap = LinkedHashMap<String, MutableList<String>>()
                     val singleMap = LinkedHashMap<String, String>()
@@ -469,16 +493,15 @@ class OkHttpPluginHttpProxy(
                     )
                 }
             }
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PluginSourceException) {
+            throw e
+        } catch (t: Exception) {
             val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
             val isLoopback = HostAllowlistMatcher.isLoopbackHost(currentUrl.host)
-            val safeUrl = if (isLoopback) {
-                "${currentUrl.scheme}://${currentUrl.host}:${currentUrl.port}"
-            } else {
-                currentUrl.toString()
-            }
-            val safeError = if (isLoopback && hasConnectException(t)) {
+            val safeUrl = if (isLoopback) "${currentUrl.scheme}://${currentUrl.host}:${currentUrl.port}" else currentUrl.toString()
+            val safeError = if (isLoopback && PluginHttpProxySupport.hasConnectException(t)) {
                 PluginLocalHelperUnavailableException.localizedMessage()
             } else if (isLoopback) {
                 t::class.java.simpleName
@@ -612,7 +635,7 @@ class OkHttpPluginHttpProxy(
         val mediaType = explicitContentType?.toMediaTypeOrNull()
         val requestBody: RequestBody? = when {
             request.bodyBase64 != null ->
-                decodeBase64Flexible(request.bodyBase64).toRequestBody(mediaType)
+                PluginHttpProxySupport.decodeBase64Flexible(request.bodyBase64).toRequestBody(mediaType)
             request.bodyText != null ->
                 request.bodyText.toRequestBody(mediaType)
             method in METHODS_REQUIRING_BODY ->
@@ -641,21 +664,6 @@ class OkHttpPluginHttpProxy(
         return merged.entries.joinToString("; ") { (k, v) -> "$k=$v" }
     }
 
-    private fun readBoundedResponseBytes(response: Response): ByteArray {
-        val source = response.body.source()
-        val buffer = Buffer()
-        var total = 0L
-        while (true) {
-            val read = source.read(buffer, 16_384L)
-            if (read == -1L) break
-            total += read
-            if (total > MAX_RESPONSE_BYTES) {
-                throw IOException("Plugin HTTP response exceeded ${MAX_RESPONSE_BYTES / (1024 * 1024)} MiB limit")
-            }
-        }
-        return buffer.readByteArray()
-    }
-
     private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
         cont.invokeOnCancellation { cancel() }
         enqueue(
@@ -674,83 +682,25 @@ class OkHttpPluginHttpProxy(
     companion object {
         private const val HEADER_REPLACE_COOKIE: String = "X-WeiloX-Replace-Cookie"
         private const val HEADER_REPLACE_COOKIE_LOWER: String = "x-weilox-replace-cookie"
-        private const val MAX_RESPONSE_BYTES: Long = 8L * 1024L * 1024L
         internal const val DEFAULT_USER_AGENT: String =
             "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36"
         internal const val DEFAULT_ACCEPT_LANGUAGE: String = "en-US,en;q=0.9"
-        private val WHITESPACE_REGEX = Regex("\\s+")
         private val METHODS_REQUIRING_BODY = setOf("POST", "PUT", "PATCH")
 
-        internal fun sanitizeHeaderValue(raw: String?): String? {
-            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            if (trimmed.any { ch -> ch == '\r' || ch == '\n' || ch == '\u0000' }) return null
-            return trimmed
-        }
+        internal fun sanitizeHeaderValue(raw: String?): String? =
+            PluginHttpProxySupport.sanitizeHeaderValue(raw)
 
-        internal fun formatAcceptLanguageHeader(languageTag: String): String {
-            val norm = languageTag.trim().replace('_', '-')
-            return when {
-                norm.startsWith("zh-TW", ignoreCase = true) || norm.startsWith("zh-HK", ignoreCase = true) ->
-                    "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7"
-                norm.startsWith("zh", ignoreCase = true) ->
-                    "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7"
-                norm.equals("en", ignoreCase = true) || norm.isEmpty() ->
-                    DEFAULT_ACCEPT_LANGUAGE
-                else -> "$norm,en;q=0.8"
-            }
-        }
+        internal fun formatAcceptLanguageHeader(languageTag: String): String =
+            PluginHttpProxySupport.formatAcceptLanguageHeader(languageTag, DEFAULT_ACCEPT_LANGUAGE)
 
-        internal fun stripWebViewMarkerFromUserAgent(rawUa: String): String = rawUa
-            .replace("; wv)", ")")
-            .replace("; wv;", ";")
-            .replace(WEBVIEW_VERSION_MARKER_REGEX, " ")
-            .trim()
+        internal fun stripWebViewMarkerFromUserAgent(rawUa: String): String =
+            PluginHttpProxySupport.stripWebViewMarkerFromUserAgent(rawUa)
 
-        private fun decodeBase64Flexible(raw: String): ByteArray {
-            val cleaned = raw.replace(WHITESPACE_REGEX, "")
-            if (cleaned.isEmpty()) return ByteArray(0)
-            val standard = cleaned.replace('-', '+').replace('_', '/')
-            val padded = when (standard.length % 4) {
-                2 -> "$standard=="
-                3 -> "$standard="
-                else -> standard
-            }
-            return Base64.getDecoder().decode(padded)
-        }
-        private val WEBVIEW_VERSION_MARKER_REGEX = Regex("""\s+Version/\d+(?:\.\d+)*\s+""")
-        private val TEXT_MANIFEST_CONTENT_TYPES = setOf(
-            "application/vnd.apple.mpegurl",
-            "application/x-mpegurl",
-            "audio/mpegurl",
-            "audio/x-mpegurl",
-            "application/dash+xml",
-        )
+        internal fun isBinaryContentType(rawContentType: String?): Boolean =
+            PluginHttpProxySupport.isBinaryContentType(rawContentType)
 
-        internal fun isBinaryContentType(rawContentType: String?): Boolean {
-            val ct = rawContentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
-                ?.takeIf { it.isNotEmpty() } ?: return false
-            if (ct.startsWith("text/")) return false
-            if (ct == "application/json" || ct.endsWith("+json")) return false
-            if (ct == "application/xml" || ct.endsWith("+xml")) return false
-            if (ct == "application/javascript" || ct == "application/x-javascript") return false
-            if (ct == "application/x-www-form-urlencoded") return false
-            if (ct in TEXT_MANIFEST_CONTENT_TYPES) return false
-            return true
-        }
-
-        internal fun parseRetryAfterMs(headerValue: String?, nowMs: Long): Long =
-            PluginTrafficController.parseRetryAfterMs(headerValue, nowMs)
-
-        private fun hasConnectException(error: Throwable): Boolean {
-            var cur: Throwable? = error
-            var depth = 0
-            while (cur != null && depth < 12) {
-                if (cur is ConnectException) return true
-                cur = cur.cause
-                depth++
-            }
-            return false
-        }
+        internal fun parseRetryAfter(headerValue: String?, nowMs: Long): RetryAfterResolution =
+            PluginTrafficController.parseRetryAfter(headerValue, nowMs)
 
         internal fun createLoopbackBypassProxySelector(
             delegateProvider: () -> ProxySelector? = ProxySelector::getDefault,
@@ -762,35 +712,10 @@ class OkHttpPluginHttpProxy(
         internal fun createLoopbackBypassProxySelector(
             delegateProvider: () -> ProxySelector?,
             onProxiesSelected: (Set<String>) -> Unit,
-        ): ProxySelector = object : ProxySelector() {
-            override fun select(uri: URI?): List<Proxy> {
-                val host = uri?.host
-                if (host != null && HostAllowlistMatcher.isLoopbackHost(host)) {
-                    onProxiesSelected(emptySet())
-                    return listOf(Proxy.NO_PROXY)
-                }
-                val selected = runCatching { delegateProvider()?.select(uri) }
-                    .getOrNull()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: listOf(Proxy.NO_PROXY)
-                var proxyHosts: MutableSet<String>? = null
-                for (proxy in selected) {
-                    if (proxy.type() == Proxy.Type.DIRECT) continue
-                    val addr = proxy.address() as? InetSocketAddress ?: continue
-                    val normalized = HostAllowlistMatcher.normalizeHost(addr.hostString) ?: continue
-                    if (proxyHosts == null) proxyHosts = HashSet(2)
-                    proxyHosts.add(normalized)
-                }
-                onProxiesSelected(proxyHosts ?: emptySet())
-                return selected
-            }
-
-            override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
-                val host = uri?.host
-                if (host != null && HostAllowlistMatcher.isLoopbackHost(host)) return
-                runCatching { delegateProvider()?.connectFailed(uri, sa, ioe) }
-            }
-        }
+        ): ProxySelector = PluginHttpProxySupport.createLoopbackBypassProxySelector(
+            delegateProvider = delegateProvider,
+            onProxiesSelected = onProxiesSelected,
+        )
 
         fun createDefaultPluginOkHttpClient(): OkHttpClient {
             val dispatcher = Dispatcher().apply {

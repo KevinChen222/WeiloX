@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_adb_playlist_grants_header">Per-Account Playlist Grants</string>
+    <string name="settings_adb_playlist_grants_footer">Grant playlist access individually per signed-in plugin account for the active session only. Grants are never saved in auto-start pre-authorization and clear automatically on session end, logout, or account switch.</string>
+    <string name="settings_adb_playlist_grants_empty_title">No Signed-In Plugin Sources</string>
+    <string name="settings_adb_playlist_grants_empty_subtitle">Sign in to a primary music plugin first to configure per-account playlist automation grants.</string>
+    <string name="settings_adb_playlist_grants_account_subtitle">Account: %1$s</string>
+    <string name="settings_adb_playlist_grants_badge_active">Active</string>
+    <string name="settings_adb_playlist_grants_badge_signed_in">Signed In</string>
+    <string name="settings_adb_playlist_grant_read_title">Read Catalog &amp; Playlists</string>
+    <string name="settings_adb_playlist_grant_read_subtitle">Allow searching tracks, listing playlists, and reading playlist tracks for this account</string>
+    <string name="settings_adb_playlist_grant_write_title">Create &amp; Modify Playlists</string>
+    <string name="settings_adb_playlist_grant_write_subtitle">Allow creating playlists and adding or removing tracks for this account</string>
+    <string name="settings_adb_playlist_grant_write_unsupported_subtitle">This plugin does not declare playlist write capabilities</string>
+    <string name="settings_adb_playlist_grant_nav_title">Open Playlist After Write</string>
+    <string name="settings_adb_playlist_grant_nav_subtitle">Allow opening the modified playlist when WeiloX is unlocked and in the foreground</string>
+</resources>

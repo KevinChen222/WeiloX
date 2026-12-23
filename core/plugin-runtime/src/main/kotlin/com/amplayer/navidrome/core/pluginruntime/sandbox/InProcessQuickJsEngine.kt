@@ -7,6 +7,8 @@ import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpResponse
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginTrafficContext
+import com.amplayer.navidrome.core.source.pluginTrafficContext
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -14,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 
 /**
  * In-process [PluginJsEngine] running the exact same [QuickJsScriptExecutor], [SandboxBundleCache],
@@ -32,10 +35,17 @@ class InProcessQuickJsEngine(
     )
     private val bundleCache = SandboxBundleCache(maxEntries = bundleCacheCapacity)
     private val activeJobsByPlugin = ConcurrentHashMap<String, MutableSet<Job>>()
+    private val trafficContextByEvalId = ConcurrentHashMap<String, PluginTrafficContext>()
 
     private val httpBridge = object : SandboxHttpBridge {
-        override suspend fun executeHttp(request: PluginHttpRequest): PluginHttpResponse =
-            httpProxy.execute(request)
+        override suspend fun executeHttp(request: PluginHttpRequest): PluginHttpResponse {
+            val ctx = request.evalId.takeIf { it.isNotEmpty() }?.let { trafficContextByEvalId[it] }
+            return if (ctx != null) {
+                withContext(ctx) { httpProxy.execute(request) }
+            } else {
+                httpProxy.execute(request)
+            }
+        }
 
         override fun cancelHttp(requestId: String) = httpProxy.cancelRequest(requestId)
 
@@ -52,6 +62,10 @@ class InProcessQuickJsEngine(
             )
 
         val evalId = hydrated.evalId.ifBlank { UUID.randomUUID().toString() }
+        val trafficCtx = coroutineContext.pluginTrafficContext()
+        if (trafficCtx != null) {
+            trafficContextByEvalId[evalId] = trafficCtx
+        }
         val effectiveUa = hydrated.clientUserAgent?.takeIf { it.isNotBlank() }
             ?: httpProxy.resolveClientUserAgent(hydrated.pluginId)
         val effectiveAcceptLang = hydrated.clientAcceptLanguage?.takeIf { it.isNotBlank() }
@@ -60,6 +74,10 @@ class InProcessQuickJsEngine(
             evalId = evalId,
             clientUserAgent = effectiveUa,
             clientAcceptLanguage = effectiveAcceptLang,
+            accountScopeKey = hydrated.accountScopeKey ?: trafficCtx?.accountScopeKey,
+            endpointTag = hydrated.endpointTag ?: trafficCtx?.endpointTag,
+            isAgentRequest = hydrated.isAgentRequest || (trafficCtx?.isAgentRequest == true),
+            maxTotalWaitMs = hydrated.maxTotalWaitMs ?: trafficCtx?.maxTotalWaitMs,
         )
         val jobs = activeJobsByPlugin.computeIfAbsent(evalRequest.pluginId) {
             java.util.Collections.synchronizedSet(HashSet())
@@ -90,6 +108,7 @@ class InProcessQuickJsEngine(
             httpProxy.cancelEval(evalId)
             throw t
         } finally {
+            trafficContextByEvalId.remove(evalId)
             if (currentJob != null) jobs.remove(currentJob)
         }
     }

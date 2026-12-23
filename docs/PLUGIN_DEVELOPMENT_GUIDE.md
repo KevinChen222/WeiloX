@@ -51,7 +51,7 @@ my-plugin-pkg/
 | `supportedSearchType` | `string[]` | 否 | `["music"]` | 合法枚举：`"music"`, `"album"`, `"artist"`, `"sheet"`, `"podcast"`, `"podcast_episode"` |
 | `primaryKey` | `string[]` | 否 | — | 可选 MusicFree 主键列表（如 `["id"]`） |
 | `networkPolicy` | `object` | 否 | 公网（拦私网） | `{ allowedHosts?: string[], allowPrivateNetwork?: boolean }`（见 §2.2） |
-| `requestPolicy` | `object` | 否 | 并发3/间隔0/429开 | `{ maxConcurrentRequests?: 1..8, minRequestIntervalMs?: 0..5000, respectRetryAfter?: boolean, allowPreload?: bool\|null, allowDownload?: bool\|null }` |
+| `requestPolicy` | `object` | 否 | 并发3/间隔0/429开/批25 | `{ maxConcurrentRequests?: 1..8, minRequestIntervalMs?: 0..5000, respectRetryAfter?: boolean, allowPreload?: bool\|null, allowDownload?: bool\|null, maxPlaylistBatchSize?: 1..100 }` |
 | `requestHeaders` | `array` | 否 | `[]` | `[{ hosts: string[], kinds: ("image"\|"audio")[], headers: Record<string,string> }]`（见 §2.3） |
 | `userVariables` | `array` | 否 | `[]` | `[{ key, name?, hint?, secret?, type?, options?, helpUrl? }]`（见 §4.1） |
 | `webAuth` / `qrAuth` | `object` | 否 | — | 网页登录与二维码静态配置（见 §4.2–4.3） |
@@ -185,7 +185,8 @@ my-plugin-pkg/
 
 ### 3.7 标准结构化错误码（14 项 `PluginErrorCode`）
 
-抛出带 `err.code`（及可选 `err.httpStatus` / `err.retryAfterMs`）的 `Error`（大小写不敏感，`-` 转 `_`，内置常见同义别名自动归一），在主页、搜索、详情与**全屏播放页错误栏**均完整透传，绝不塌陷为泛化错误：
+抛出带 `err.code`（及可选 `err.httpStatus` / `err.retryAfterMs` / `err.unknownRecovery`）的 `Error`（大小写不敏感，`-` 转 `_`，内置常见同义别名自动归一），在主页、搜索、详情、自动化工具与**全屏播放页错误栏**均完整透传，绝不塌陷为泛化错误：
+- **限流上报约定**：上游返回 HTTP `429` 或业务风控限流时，抛出 `err.code = "RATE_LIMITED"` 并附带 `err.httpStatus` 与 `err.retryAfterMs`（毫秒）；若上游未给出明确恢复时间，设 `err.unknownRecovery = true`（省略 `retryAfterMs`），宿主会立即进入进程级冷却并停止自动重试。
 - **可一键引导修复**：`AUTH_REQUIRED`（未登录 → 一键登录） · `AUTH_EXPIRED`（凭据过期 → 一键重登） · `VERIFICATION_REQUIRED`（需二次验证/风控挑战 → 一键打开网页验证） · `STREAM_PROTECTION_REQUIRED`（上游流保护/完整性校验拒播 → 引导重验会话或更新插件） · `SETUP_REQUIRED`（缺必填参数 → 直拉参数页）。
 - **明确分类提示**：`SUBSCRIPTION_REQUIRED`（需会员/订阅） · `GEO_RESTRICTED`（地区受限） · `RATE_LIMITED`（429/风控限流） · `UNAVAILABLE`（版权/锁集/下架不可用） · `UNSUPPORTED`（不支持的格式/直播/宿主版本不足） · `NETWORK`（网络或白名单拦截） · `TIMEOUT`（超时） · `INVALID_RESPONSE`（响应或 SABR 配置无效） · `SCRIPT_ERROR`（脚本内部错误）。
 
@@ -215,7 +216,7 @@ my-plugin-pkg/
 
 ## 6. 并发控制、高优先通道与防风控（`requestPolicy`）
 
-宿主内置多层防护与调度：每插件独立并发信号量（默认 3，钳位 `1..8`）、**播放高优先通道**（`getMediaSource`、`acquireDrmLicense` 与 LX `musicUrl` 优先于后台 `getLyric` / 目录请求并保留专属高优槽位）、**引用计数取消传播的宿主级单飞去重**（同曲同档取流/取歌词合并，全部等待者取消时级联取消在途执行）与 HTTP 429 `Retry-After` 自动冷却（上限 `10,000 ms`）。可通过 `requestPolicy` 细调 `maxConcurrentRequests`、`minRequestIntervalMs`（`0..5000`）、`respectRetryAfter`、`allowPreload`、`allowDownload`。列表页严禁 `Promise.all` 批量预调 `getMediaSource`。
+宿主内置多层防护与调度：每插件独立并发信号量（默认 3，钳位 `1..8`）、**三级优先通道**（`HIGH` 播放/鉴权 > `NORMAL` 交互浏览/歌词 > `LOW` 后台自动化，保留专属高优槽位）、**引用计数取消传播的宿主级单飞去重**（同曲同档取流/取歌词合并，全部等待者取消时级联取消在途执行）以及**完整 `Retry-After` 冷却执行**——宿主完整尊重上游 HTTP 429 或插件上报的 `Retry-After` 冷却时长（绝不截断缩短），当剩余冷却时间超过单次任务等待上限时立即快速失败并回传 `retryAfterMs`，无恢复时间（`unknownRecovery: true`）时立即停止自动重试并阻止冷却期内隐式刷新。可通过 `requestPolicy` 细调 `maxConcurrentRequests`、`minRequestIntervalMs`（交互基线 `0..5000`，更严格声明按原值生效；后台自动化额外叠加保守间隔下限）、`respectRetryAfter`、`allowPreload`、`allowDownload` 与 `maxPlaylistBatchSize`（歌单批量写入单批曲目上限，钳位 `1..100`，默认 `25`）。列表页严禁 `Promise.all` 批量预调 `getMediaSource`。
 
 ---
 

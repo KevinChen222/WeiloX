@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.pluginruntime.cache.PluginSnapshotCacheStore
 import com.amplayer.navidrome.core.pluginruntime.diagnostics.PluginDiagnosticLogStore
 import com.amplayer.navidrome.core.pluginruntime.http.OkHttpPluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
+import com.amplayer.navidrome.core.pluginruntime.http.PluginRateLimitStateStore
 import com.amplayer.navidrome.core.pluginruntime.manager.DefaultPluginManager
 import com.amplayer.navidrome.core.pluginruntime.media.AndroidDeviceAudioCapabilitiesProvider
 import com.amplayer.navidrome.core.pluginruntime.media.DeviceAudioCapabilitiesProvider
@@ -27,6 +28,7 @@ import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
+import com.amplayer.navidrome.core.source.PluginRateLimitInspector
 import com.amplayer.navidrome.core.source.PluginSandboxKeepAlive
 import com.amplayer.navidrome.core.source.PluginSessionIsolator
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
@@ -107,10 +109,21 @@ internal object PluginRuntimeModule {
 
     @Provides
     @Singleton
+    fun providePluginRateLimitStateStore(): PluginRateLimitStateStore = PluginRateLimitStateStore()
+
+    @Provides
+    @Singleton
+    fun providePluginRateLimitInspector(
+        store: PluginRateLimitStateStore,
+    ): PluginRateLimitInspector = store
+
+    @Provides
+    @Singleton
     fun providePluginHttpProxy(
         @ApplicationContext context: Context,
         cookieJarRegistry: PluginCookieJarRegistry,
         diagnosticLogger: PluginDiagnosticLogger,
+        rateLimitStateStore: PluginRateLimitStateStore,
     ): PluginHttpProxy {
         val defaultUserAgent = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
             runCatching { WebSettings.getDefaultUserAgent(context) }
@@ -126,6 +139,7 @@ internal object PluginRuntimeModule {
             defaultAcceptLanguageProvider = {
                 OkHttpPluginHttpProxy.formatAcceptLanguageHeader(resolveHostLocaleTag(context))
             },
+            rateLimitStateStore = rateLimitStateStore,
         )
     }
 
@@ -157,6 +171,7 @@ internal object PluginRuntimeModule {
     fun provideMusicFreePluginAdapter(
         @ApplicationContext context: Context,
         jsEngine: PluginJsEngine,
+        httpProxy: PluginHttpProxy,
         encryptedStorage: PluginEncryptedStorage,
         deviceAudioCapabilitiesProvider: DeviceAudioCapabilitiesProvider,
         diagnosticLogger: PluginDiagnosticLogger,
@@ -167,6 +182,7 @@ internal object PluginRuntimeModule {
         languageProvider = { resolveHostLanguageTag(context) },
         deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider::invoke,
         diagnosticLogger = diagnosticLogger,
+        httpProxy = httpProxy,
     )
 
     @Provides

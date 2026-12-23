@@ -10,7 +10,6 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.PlaylistPrivacyException
@@ -50,33 +49,6 @@ internal data class PlaylistEditorNotice(
     val message: String,
     val tone: PlaylistNoticeTone,
 )
-
-internal fun canonicalPlaylistSongKey(song: Song): String = song.id.trim()
-
-internal fun canonicalPlaylistSongId(songId: String): String = songId.trim()
-
-internal fun deduplicatePlaylistSongs(songs: List<Song>): List<Song> {
-    if (songs.size <= 1) return songs
-    val seen = LinkedHashSet<String>(songs.size)
-    return buildList(songs.size) {
-        for (song in songs) {
-            val key = canonicalPlaylistSongKey(song)
-            if (key.isNotEmpty() && seen.add(key)) {
-                add(song)
-            }
-        }
-    }
-}
-
-internal fun filterMissingPlaylistSongs(
-    requested: List<Song>,
-    existingSongIds: Set<String>,
-): List<Song> {
-    val existingKeys = existingSongIds.mapTo(HashSet(existingSongIds.size), ::canonicalPlaylistSongId)
-    return deduplicatePlaylistSongs(requested).filter { song ->
-        canonicalPlaylistSongKey(song) !in existingKeys
-    }
-}
 
 @Immutable
 internal data class PlaylistMultiSelectDiff(
@@ -137,6 +109,9 @@ internal class PlaylistEditor(
     private val onEnsurePluginPlaylistsLoaded: (ServerId, Boolean) -> Unit = { _, _ -> },
     private val cachedPluginPlaylistSongs: (ServerId, String) -> Pair<List<Song>, Boolean>? = { _, _ -> null },
     private val appContext: Context? = null,
+    private val pluginMutationService: PluginPlaylistMutationService? = sourceRegistry?.let {
+        PluginPlaylistMutationService(sourceRegistry = it)
+    },
 ) : PlaylistActions {
     private val mutableDraft = MutableStateFlow<PlaylistDraft?>(null)
     val draft = mutableDraft.asStateFlow()
@@ -154,7 +129,6 @@ internal class PlaylistEditor(
     private var playlistRefreshToken: Long = 0L
     private var membershipResolveJob: Job? = null
     private var membershipResolveToken: Long = 0L
-    private val pluginPlaylistMembersCache = HashMap<Pair<ServerId, String>, MutableSet<String>>()
     internal var onPluginCreatedCallback: (Playlist) -> Unit = onPluginPlaylistCreated
     internal var onPluginTracksMutatedCallback: (ServerId, String, String?) -> Unit = onPluginPlaylistTracksMutated
     internal var onPluginTracksRemovedCallback: (ServerId, String, Set<String>) -> Unit = { srv, plId, removedIds ->
@@ -203,7 +177,7 @@ internal class PlaylistEditor(
         if (pluginLoginOverride?.first != id) {
             pluginLoginOverride = null
         }
-        pluginPlaylistMembersCache.clear()
+        pluginMutationService?.clearMemberCache()
         cancelPlaylistRefresh()
         cancelMembershipResolution()
         mutableDraft.value = null
@@ -399,88 +373,34 @@ internal class PlaylistEditor(
     private fun readCachedPluginPlaylistMemberIds(
         serverId: ServerId,
         playlistId: String,
-    ): Set<String>? {
-        val cacheKey = serverId to playlistId
-        pluginPlaylistMembersCache[cacheKey]?.let { return it }
-        val snapshot = cachedPluginPlaylistSongsProvider(serverId, playlistId)
-        if (snapshot != null && snapshot.second) {
-            val memberIds = snapshot.first.mapTo(LinkedHashSet(snapshot.first.size), ::canonicalPlaylistSongKey)
-            pluginPlaylistMembersCache[cacheKey] = memberIds
-            return memberIds
-        }
-        return null
-    }
+    ): Set<String>? = pluginMutationService?.readCachedMemberIds(
+        serverId = serverId,
+        playlistId = playlistId,
+        fallbackSnapshot = { cachedPluginPlaylistSongsProvider(serverId, playlistId) },
+    )
 
     private suspend fun fetchAndCachePluginPlaylistMemberIds(
         serverId: ServerId,
         playlist: Playlist,
-    ): Set<String>? {
-        val registry = sourceRegistry ?: return null
-        val firstPage = try {
-            registry.getPlaylistDetail(serverId, playlist, page = 1).getOrThrow()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            return null
-        }
-        val initialPagination = PluginTrackListPaginationState.fromInitialPlaylistDetail(firstPage)
-        val expanded = collectBoundedPluginSongs(
-            initialSongs = firstPage.songs,
-            initialPagination = initialPagination,
-            fetchPage = { page -> registry.getPlaylistSongs(serverId, firstPage.playlist, page = page) },
-        )
-        val memberIds = expanded.songs.mapTo(LinkedHashSet(expanded.songs.size), ::canonicalPlaylistSongKey)
-        if (expanded.pagination.songsIsEnd) {
-            pluginPlaylistMembersCache[serverId to playlist.id] = memberIds
-        }
-        return memberIds
-    }
-
-    private fun recordPluginPlaylistMembersAdded(
-        serverId: ServerId,
-        playlistId: String,
-        songs: List<Song>,
-    ) {
-        val existing = pluginPlaylistMembersCache[serverId to playlistId] ?: return
-        songs.forEach { existing.add(canonicalPlaylistSongKey(it)) }
-    }
-
-    private fun recordPluginPlaylistMembersRemoved(
-        serverId: ServerId,
-        playlistId: String,
-        songIds: Collection<String>,
-    ) {
-        val existing = pluginPlaylistMembersCache[serverId to playlistId] ?: return
-        songIds.forEach { existing.remove(canonicalPlaylistSongId(it)) }
-    }
+    ): Set<String>? = pluginMutationService?.fetchAndCacheMemberIds(serverId, playlist)
 
     private suspend fun addMissingSongsToPluginPlaylist(
         serverId: ServerId,
         playlist: Playlist,
         songs: List<Song>,
     ): com.amplayer.navidrome.core.database.PlaylistAddResult {
-        val registry = sourceRegistry ?: error("Plugin runtime unavailable")
-        val uniqueRequested = deduplicatePlaylistSongs(songs)
-        val existingMemberIds = readCachedPluginPlaylistMemberIds(serverId, playlist.id)
-            ?: fetchAndCachePluginPlaylistMemberIds(serverId, playlist)
-            ?: cachedPluginPlaylistSongsProvider(serverId, playlist.id)
-                ?.first
-                ?.mapTo(HashSet(), ::canonicalPlaylistSongKey)
-            ?: emptySet()
-        val missing = filterMissingPlaylistSongs(uniqueRequested, existingMemberIds)
-        val skippedCount = songs.size - missing.size
-        if (missing.isEmpty()) {
-            return com.amplayer.navidrome.core.database.PlaylistAddResult(
-                addedCount = 0,
-                skippedCount = skippedCount.coerceAtLeast(0),
-            )
-        }
-        registry.addSongsToPlaylist(serverId, playlist, missing).getOrThrow()
-        recordPluginPlaylistMembersAdded(serverId, playlist.id, missing)
-        onPluginTracksMutatedCallback(serverId, playlist.id, null)
+        val service = pluginMutationService ?: error("Plugin runtime unavailable")
+        val outcome = service.addSongsToPlaylist(
+            serverId = serverId,
+            playlist = playlist,
+            songs = songs,
+            fallbackSnapshot = { cachedPluginPlaylistSongsProvider(serverId, playlist.id) },
+            onTracksMutated = { srv, plId, _ -> onPluginTracksMutatedCallback(srv, plId, null) },
+        )
+        outcome.failure?.let { throw it }
         return com.amplayer.navidrome.core.database.PlaylistAddResult(
-            addedCount = missing.size,
-            skippedCount = skippedCount.coerceAtLeast(0),
+            addedCount = outcome.addedSongIds.size,
+            skippedCount = outcome.skippedSongIds.size.coerceAtLeast(0),
         )
     }
 
@@ -489,14 +409,15 @@ internal class PlaylistEditor(
         playlist: Playlist,
         songs: List<Song>,
     ): Int {
-        val registry = sourceRegistry ?: error("Plugin runtime unavailable")
-        val uniqueTarget = deduplicatePlaylistSongs(songs)
-        if (uniqueTarget.isEmpty()) return 0
-        registry.removeSongsFromPlaylist(serverId, playlist, uniqueTarget).getOrThrow()
-        val removedIds = uniqueTarget.mapTo(LinkedHashSet(uniqueTarget.size), ::canonicalPlaylistSongKey)
-        recordPluginPlaylistMembersRemoved(serverId, playlist.id, removedIds)
-        onPluginTracksRemovedCallback(serverId, playlist.id, removedIds)
-        return uniqueTarget.size
+        val service = pluginMutationService ?: error("Plugin runtime unavailable")
+        val outcome = service.removeSongsFromPlaylist(
+            serverId = serverId,
+            playlist = playlist,
+            songs = songs,
+            onTracksRemoved = onPluginTracksRemovedCallback,
+        )
+        outcome.failure?.let { throw it }
+        return outcome.removedSongIds.size
     }
 
     override fun create(serverId: ServerId) {
@@ -615,10 +536,14 @@ internal class PlaylistEditor(
             }
             scope.launch {
                 try {
-                    sourceRegistry?.removeSongsFromPlaylist(playlist.serverId, playlist, listOf(song))?.getOrThrow()
-                        ?: error("Plugin runtime unavailable")
-                    recordPluginPlaylistMembersRemoved(playlist.serverId, playlist.id, listOf(song.id))
-                    onPluginTracksMutatedCallback(playlist.serverId, playlist.id, song.id)
+                    val service = pluginMutationService ?: error("Plugin runtime unavailable")
+                    val outcome = service.removeSongsFromPlaylist(
+                        serverId = playlist.serverId,
+                        playlist = playlist,
+                        songs = listOf(song),
+                        onTracksRemoved = { srv, plId, _ -> onPluginTracksMutatedCallback(srv, plId, song.id) },
+                    )
+                    outcome.failure?.let { throw it }
                     notify(
                         str(R.string.playlist_editor_removed, "Removed from \"${playlist.name}\"", playlist.name),
                         PlaylistNoticeTone.SUCCESS,
@@ -771,22 +696,28 @@ internal class PlaylistEditor(
             },
         ) {
             if (current.serverId.isPluginId && !effectiveDeviceOnly) {
-                val registry = sourceRegistry ?: error("Plugin runtime unavailable")
-                val created = createdForRetry ?: registry.createPlaylist(
-                    current.serverId,
-                    PluginPlaylistCreateRequest(title = name),
-                ).getOrThrow().also { newlyCreated ->
-                    createdForRetry = newlyCreated
-                    onPluginCreatedCallback(newlyCreated)
+                val service = pluginMutationService ?: error("Plugin runtime unavailable")
+                val outcome = service.createPlaylistWithSongs(
+                    serverId = current.serverId,
+                    title = name,
+                    songs = current.songs,
+                    existingCreatedPlaylist = createdForRetry,
+                    onPlaylistCreated = { newlyCreated ->
+                        createdForRetry = newlyCreated
+                        onPluginCreatedCallback(newlyCreated)
+                    },
+                    onTracksMutated = { srv, plId, _ -> onPluginTracksMutatedCallback(srv, plId, null) },
+                )
+                outcome.createdPlaylist?.let { createdForRetry = it }
+                if (outcome.addedSongIds.isNotEmpty()) {
+                    val addedSet = outcome.addedSongIds.toHashSet()
+                    onSongsAddedToPlaylist(
+                        current.serverId,
+                        current.songs.filter { canonicalPlaylistSongKey(it) in addedSet },
+                    )
                 }
-                if (current.songs.isNotEmpty()) {
-                    val uniqueSongs = deduplicatePlaylistSongs(current.songs)
-                    registry.addSongsToPlaylist(current.serverId, created, uniqueSongs).getOrThrow()
-                    pluginPlaylistMembersCache[current.serverId to created.id] =
-                        uniqueSongs.mapTo(LinkedHashSet(uniqueSongs.size), ::canonicalPlaylistSongKey)
-                    onPluginTracksMutatedCallback(current.serverId, created.id, null)
-                    onSongsAddedToPlaylist(current.serverId, uniqueSongs)
-                }
+                outcome.failure?.let { throw it }
+                val created = outcome.createdPlaylist ?: error("Created playlist missing")
                 return@submit PlaylistEditorNotice(
                     str(R.string.playlist_editor_created, "Created playlist \"${created.name}\"", created.name),
                     PlaylistNoticeTone.SUCCESS,

@@ -131,7 +131,8 @@
         minRequestIntervalMs: typeof p.requestPolicy.minRequestIntervalMs === 'number' ? p.requestPolicy.minRequestIntervalMs : null,
         respectRetryAfter: typeof p.requestPolicy.respectRetryAfter === 'boolean' ? p.requestPolicy.respectRetryAfter : null,
         allowPreload: typeof p.requestPolicy.allowPreload === 'boolean' ? p.requestPolicy.allowPreload : null,
-        allowDownload: typeof p.requestPolicy.allowDownload === 'boolean' ? p.requestPolicy.allowDownload : null
+        allowDownload: typeof p.requestPolicy.allowDownload === 'boolean' ? p.requestPolicy.allowDownload : null,
+        maxPlaylistBatchSize: typeof p.requestPolicy.maxPlaylistBatchSize === 'number' ? p.requestPolicy.maxPlaylistBatchSize : null
       };
     }
 
@@ -249,6 +250,50 @@
     }
   };
 
+  function extractErrorMetaJson(err) {
+    if (!err || typeof err !== 'object') return null;
+    var httpStatus = null;
+    if (typeof err.httpStatus === 'number' && isFinite(err.httpStatus) && err.httpStatus > 0) {
+      httpStatus = Math.floor(err.httpStatus);
+    } else if (typeof err.status === 'number' && isFinite(err.status) && err.status > 0) {
+      httpStatus = Math.floor(err.status);
+    } else if (typeof err.statusCode === 'number' && isFinite(err.statusCode) && err.statusCode > 0) {
+      httpStatus = Math.floor(err.statusCode);
+    } else if (err.response && typeof err.response.status === 'number' && isFinite(err.response.status) && err.response.status > 0) {
+      httpStatus = Math.floor(err.response.status);
+    }
+
+    var retryAfterMs = null;
+    if (typeof err.retryAfterMs === 'number' && isFinite(err.retryAfterMs) && err.retryAfterMs >= 0) {
+      retryAfterMs = Math.floor(err.retryAfterMs);
+    } else if (typeof err.retryAfterSec === 'number' && isFinite(err.retryAfterSec) && err.retryAfterSec >= 0) {
+      retryAfterMs = Math.floor(err.retryAfterSec * 1000);
+    } else if (typeof err.retryAfter === 'number' && isFinite(err.retryAfter) && err.retryAfter >= 0) {
+      retryAfterMs = Math.floor(err.retryAfter * 1000);
+    }
+
+    var retryAfterHeader = null;
+    if (typeof err.retryAfterHeader === 'string' && err.retryAfterHeader.trim()) {
+      retryAfterHeader = err.retryAfterHeader.trim();
+    } else if (typeof err.retryAfter === 'string' && err.retryAfter.trim()) {
+      retryAfterHeader = err.retryAfter.trim();
+    } else if (err.response && err.response.headers && typeof err.response.headers === 'object') {
+      var hdr = err.response.headers['retry-after'] || err.response.headers['Retry-After'];
+      if (typeof hdr === 'string' && hdr.trim()) retryAfterHeader = hdr.trim();
+    }
+
+    var unknownRecovery = err.unknownRecovery === true;
+    if (httpStatus === null && retryAfterMs === null && retryAfterHeader === null && !unknownRecovery) {
+      return null;
+    }
+    return JSON.stringify({
+      httpStatus: httpStatus,
+      retryAfterMs: retryAfterMs,
+      retryAfterHeader: retryAfterHeader,
+      unknownRecovery: unknownRecovery
+    });
+  }
+
   global.__executeSandboxRunner = function () {
     var cfg = JSON.parse(__hostGetRunnerConfig());
     var mode = cfg.mode;
@@ -277,7 +322,7 @@
           var cleanStack = global.__recordUncaughtErrorStack(err);
           var msg = err && err.stack ? String(err.message || err) + '\n' + (cleanStack || String(err.stack)) : String(err);
           var code = err && typeof err === 'object' && typeof err.code === 'string' && err.code.trim() ? err.code.trim() : '';
-          __hostRejectResult(msg, code, global.__drainStoragePatch(), global.__drainConsoleLogs());
+          __hostRejectResult(msg, code, global.__drainStoragePatch(), global.__drainConsoleLogs(), extractErrorMetaJson(err));
         });
       return;
     }
@@ -297,7 +342,8 @@
             err && err.message ? String(err.message) : String(err),
             '',
             null,
-            global.__drainConsoleLogs()
+            global.__drainConsoleLogs(),
+            extractErrorMetaJson(err)
           );
         });
       return;
@@ -357,7 +403,7 @@
             else if (st === 0) code = 'NETWORK';
           }
           var msg = err && typeof err === 'object' && err.message ? String(err.message) : (code ? code : String(err));
-          __hostRejectResult(msg, code, global.__drainStoragePatch(), global.__drainConsoleLogs());
+          __hostRejectResult(msg, code, global.__drainStoragePatch(), global.__drainConsoleLogs(), extractErrorMetaJson(err));
         });
       return;
     }
@@ -387,7 +433,7 @@
             else if (st === 0) code = 'NETWORK';
           }
           var msg = err && typeof err === 'object' && err.message ? String(err.message) : (code ? code : String(err));
-          __hostRejectResult(msg, code, global.__drainStoragePatch(), global.__drainConsoleLogs());
+          __hostRejectResult(msg, code, global.__drainStoragePatch(), global.__drainConsoleLogs(), extractErrorMetaJson(err));
         });
     }
   };

@@ -19,6 +19,8 @@ import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginSandboxKeepAlive
+import com.amplayer.navidrome.core.source.PluginSourceException
+import com.amplayer.navidrome.core.source.pluginTrafficContext
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -79,36 +81,31 @@ internal object AidlPipeSandboxRpcTransport : SandboxRpcTransport {
         activeHttpCount: AtomicInteger,
         json: Json,
     ): PluginJsEvalResult = withContext(Dispatchers.IO) {
-        val reqBytes = json.encodeToString(PluginJsEvalRequest.serializer(), request)
-            .toByteArray(Charsets.UTF_8)
+        val trafficCtx = coroutineContext.pluginTrafficContext()
+        val reqBytes = json.encodeToString(PluginJsEvalRequest.serializer(), request).toByteArray(Charsets.UTF_8)
         val reqReadFd = PipePayloadCodec.createReadablePipe(reqBytes)
         val respPipe = ParcelFileDescriptor.createPipe()
         val respReadFd = respPipe[0]
         val respWriteFd = respPipe[1]
-
         val hostBridge = object : IPluginHostBridge.Stub() {
             override fun executeHttp(requestReadFd: ParcelFileDescriptor): ParcelFileDescriptor {
                 activeHttpCount.incrementAndGet()
                 return try {
                     val rawReq = PipePayloadCodec.readFramedBytes(requestReadFd)
-                    val httpReq = json.decodeFromString(
-                        PluginHttpRequest.serializer(),
-                        rawReq.toString(Charsets.UTF_8),
-                    ).copy(pluginId = request.pluginId, evalId = request.evalId, priority = request.priority)
-                    val httpResp = runBlocking(Dispatchers.IO) {
-                        httpProxy.execute(httpReq)
-                    }
-                    val respBytes = json.encodeToString(PluginHttpResponse.serializer(), httpResp)
-                        .toByteArray(Charsets.UTF_8)
-                    PipePayloadCodec.createReadablePipe(respBytes)
-                } catch (t: Throwable) {
-                    val errResp = PluginHttpResponse(
-                        status = 0,
-                        error = t.message ?: "Host HTTP execution error",
+                    val httpReq = json.decodeFromString(PluginHttpRequest.serializer(), rawReq.toString(Charsets.UTF_8)).copy(
+                        pluginId = request.pluginId, evalId = request.evalId, priority = request.priority,
+                        accountScopeKey = request.accountScopeKey ?: trafficCtx?.accountScopeKey,
+                        endpointTag = request.endpointTag ?: trafficCtx?.endpointTag,
+                        isAgentRequest = request.isAgentRequest || (trafficCtx?.isAgentRequest == true),
+                        maxTotalWaitMs = request.maxTotalWaitMs ?: trafficCtx?.maxTotalWaitMs,
                     )
-                    val respBytes = json.encodeToString(PluginHttpResponse.serializer(), errResp)
-                        .toByteArray(Charsets.UTF_8)
-                    PipePayloadCodec.createReadablePipe(respBytes)
+                    val runCtx = if (trafficCtx != null) Dispatchers.IO + trafficCtx else Dispatchers.IO
+                    val httpResp = runBlocking(runCtx) { httpProxy.execute(httpReq) }
+                    PipePayloadCodec.createReadablePipe(json.encodeToString(PluginHttpResponse.serializer(), httpResp).toByteArray(Charsets.UTF_8))
+                } catch (t: Throwable) {
+                    val errResp = (t as? PluginSourceException)?.toPluginHttpErrorResponse()
+                        ?: PluginHttpResponse(status = 0, error = t.message ?: "Host HTTP execution error")
+                    PipePayloadCodec.createReadablePipe(json.encodeToString(PluginHttpResponse.serializer(), errResp).toByteArray(Charsets.UTF_8))
                 } finally {
                     activeHttpCount.decrementAndGet()
                 }

@@ -112,8 +112,13 @@
       Promise.resolve(__hostHttpRequest(JSON.stringify(payload))).then(function (rawJson) {
         if (cancelled || typeof cb !== 'function') return;
         var resp = JSON.parse(rawJson);
-        if (resp.error && resp.status === 0) {
-          cb(new Error(resp.error), null, null);
+        if (resp.error && (resp.status === 0 || resp.errorCode)) {
+          var lxErr = new Error(resp.error);
+          if (typeof resp.errorCode === 'string' && resp.errorCode) lxErr.code = resp.errorCode;
+          if (typeof resp.status === 'number' && resp.status > 0) lxErr.httpStatus = resp.status;
+          if (typeof resp.retryAfterMs === 'number' && isFinite(resp.retryAfterMs)) lxErr.retryAfterMs = resp.retryAfterMs;
+          if (resp.unknownRecovery === true) lxErr.unknownRecovery = true;
+          cb(lxErr, null, null);
           return;
         }
         var rawBody = resp.bodyText != null ? resp.bodyText : '';
