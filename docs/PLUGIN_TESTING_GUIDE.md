@@ -3,6 +3,7 @@
 End-to-end reference for WeiloX's automated plugin testing framework covering offline JVM contract testing (`:core:plugin-runtime:testPluginContract`), on-device ADB & Loopback MCP plugin testing (`12` host-audited `plugin.*` tools), strict 3-layer execution (`contract` / `runtime` / `integration`), opaque `entityRef` chaining, real playback context restoration, host lyrics parser inspection, and zero-central-edit test extensibility.
 
 Related guides:
+- [WeiloX-Plugin-SDK](https://github.com/KevinChen222/WeiloX-Plugin-SDK) — Standalone plugin development toolkit (templates, offline QuickJS `verify`/`contract`/`pack` CLI, and native ADB device debugging without cloning the Android host repo).
 - [ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md) — ADB session lifecycle, pre-authorization, 12 scopes, diagnostics capture, and Loopback MCP setup.
 - [PLUGIN_DEVELOPMENT_GUIDE.en.md](./PLUGIN_DEVELOPMENT_GUIDE.en.md) / [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md) — Plugin authoring, manifest schema, binary hot-reload install, and runtime contracts.
 - [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md) — Repository module boundaries and architecture rules.
