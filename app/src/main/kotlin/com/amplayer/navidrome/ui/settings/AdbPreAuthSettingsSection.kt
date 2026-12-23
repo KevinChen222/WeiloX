@@ -233,6 +233,7 @@ private fun AdbPreAuthMasterCard(
     val canRevoke = controlsAvailable && (
         config.enabled ||
             config.allowedPluginIds.isNotEmpty() ||
+            config.allowedPluginTestIds.isNotEmpty() ||
             config.allowedPlaylistReadAccounts.isNotEmpty() ||
             sessionActive
         )

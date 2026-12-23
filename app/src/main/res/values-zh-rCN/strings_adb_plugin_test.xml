@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_adb_plugin_test_section_header">插件测试权限</string>
+    <string name="settings_adb_plugin_test_section_footer">实时会话测试开关默认关闭。PLUGIN_TEST_PLAYBACK 在每次测试结束后会自动恢复原有的播放队列与进度。</string>
+    <string name="settings_adb_scope_plugin_test_read_title">插件只读与契约测试</string>
+    <string name="settings_adb_scope_plugin_test_read_subtitle">检查已安装插件、读取脱敏日志并执行非破坏性契约与运行时测试（默认关闭）</string>
+    <string name="settings_adb_scope_plugin_test_playback_title">插件真实播放测试</string>
+    <string name="settings_adb_scope_plugin_test_playback_subtitle">执行真实播放、跳转与歌词解析验证，并在结束后自动恢复播放现场（仅限活跃会话，默认关闭）</string>
+
+    <string name="settings_adb_plugin_test_preauth_header">插件测试预授权</string>
+    <string name="settings_adb_plugin_test_preauth_footer">仅允许对显式加入白名单的插件预授权非破坏性 PLUGIN_TEST_READ。PLUGIN_TEST_PLAYBACK 与所有写入类权限严禁预授权。</string>
+    <string name="settings_adb_preauth_scope_plugin_test_read_title">预授权插件只读测试</string>
+    <string name="settings_adb_preauth_scope_plugin_test_read_subtitle">允许 ADB 自动启动会话对白名单插件执行非破坏性只读与契约测试</string>
+    <string name="settings_adb_preauth_scope_plugin_test_read_count">允许对已加入白名单的 %1$d 个插件执行非破坏性只读与契约测试</string>
+    <string name="settings_adb_preauth_plugin_test_allowlist_title">预授权测试插件白名单（%1$d）</string>
+    <string name="settings_adb_preauth_plugin_test_allowlist_empty">暂无预授权测试插件白名单。点击下方已安装插件即可允许非破坏性只读与契约测试。</string>
+    <string name="settings_adb_preauth_plugin_test_allowlist_hint">点击已预授权的插件标签即可一键撤销该插件的测试预授权。</string>
+    <string name="settings_adb_preauth_plugin_test_add_title">添加已安装插件</string>
+    <string name="settings_adb_preauth_plugin_test_add_hint">点击已安装插件即可允许其在预授权会话中执行非破坏性只读与契约测试。</string>
+    <string name="settings_adb_preauth_plugin_test_no_installed">当前尚未安装任何插件。</string>
+    <string name="settings_adb_preauth_plugin_test_added_toast">已将 %1$s 加入插件测试预授权白名单</string>
+    <string name="settings_adb_preauth_plugin_test_removed_toast">已撤销 %1$s 的插件测试预授权</string>
+    <string name="settings_adb_preauth_plugin_test_live_only_title">仅限活跃会话的高危权限</string>
+    <string name="settings_adb_preauth_plugin_test_live_only_subtitle">PLUGIN_TEST_PLAYBACK 与写入类权限（PLAYLIST_WRITE、PLAYLIST_NAV、MCP_LOOPBACK）严禁预授权，始终需要在活跃会话中由人工单独开启。</string>
+</resources>

@@ -405,6 +405,8 @@ class PluginSnapshotCacheStore(
 
     fun getSnapshotCacheUsageByServer(): Map<ServerId, Long> = engine.getUsageByServer()
 
+    fun countEntriesForPlugin(pluginId: String): Int = engine.countEntriesForPlugin(pluginId)
+
     fun clearSnapshotCache(serverId: ServerId? = null): Long =
         if (serverId == null) engine.clearAll() else (serverId.pluginIdOrNull?.let(::clearPlugin) ?: 0L)
 

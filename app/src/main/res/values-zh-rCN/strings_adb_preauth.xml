@@ -29,11 +29,11 @@
     <string name="settings_adb_preauth_auto_renew_title">允许自动续期</string>
     <string name="settings_adb_preauth_auto_renew_subtitle">允许 adb shell 在设备解锁且应用位于前台时按单次时长上限续期当前会话</string>
     <string name="settings_adb_preauth_revoke_button">撤销自动启动授权</string>
-    <string name="settings_adb_preauth_revoke_hint">立即结束当前活跃会话、关闭自动启动预授权，并清空已记录的开发插件白名单。</string>
+    <string name="settings_adb_preauth_revoke_hint">立即结束当前活跃会话、关闭自动启动预授权，并清空已记录的开发与测试插件白名单。</string>
     <string name="settings_adb_preauth_revoked_toast">已撤销自动启动授权并结束当前会话</string>
 
     <string name="settings_adb_preauth_scopes_header">预授权权限范围</string>
-    <string name="settings_adb_preauth_scopes_footer">PLAYLIST_WRITE、PLAYLIST_NAV 与 MCP_LOOPBACK 严禁预授权，始终需要在单次会话中由人工单独开启。</string>
+    <string name="settings_adb_preauth_scopes_footer">PLUGIN_TEST_PLAYBACK、PLAYLIST_WRITE、PLAYLIST_NAV 与 MCP_LOOPBACK 严禁预授权，始终需要在单次会话中由人工单独开启。</string>
     <string name="settings_adb_preauth_scope_playlist_read_subtitle">仅允许读取已显式绑定服务器与账号授权范围内的歌单</string>
     <string name="settings_adb_preauth_scope_playlist_read_accounts_count">仅在已绑定账号授权范围内读取歌单（已配置 %1$d 项）</string>
     <string name="settings_adb_preauth_plugins_title">自动更新开发插件（%1$d）</string>
@@ -41,7 +41,7 @@
     <string name="settings_adb_preauth_plugins_hint">点击插件标签即可单独撤销该开发插件的持久自动更新授权。</string>
     <string name="settings_adb_preauth_plugin_removed_toast">已撤销 %1$s 的自动更新授权</string>
     <string name="settings_adb_preauth_forbidden_title">严禁预授权的高危权限</string>
-    <string name="settings_adb_preauth_forbidden_subtitle">PLAYLIST_WRITE、PLAYLIST_NAV 与 MCP_LOOPBACK 始终需要在活跃会话中由人工单独授权。</string>
+    <string name="settings_adb_preauth_forbidden_subtitle">PLUGIN_TEST_PLAYBACK、PLAYLIST_WRITE、PLAYLIST_NAV 与 MCP_LOOPBACK 始终需要在活跃会话中由人工单独授权。</string>
 
     <string name="settings_adb_preauth_warning_title">ADB Shell UID 2000 与仅限本机存储</string>
     <string name="settings_adb_preauth_warning_message">Android 通过 Binder.getCallingUid() 仅能识别 ADB Shell（UID 2000），无法区分具体已配对电脑。预授权仅保存在应用私有 noBackupFilesDir（排除在 Android 自动备份与 WeiloX 备份 v5 之外），且自动化指令永远无法修改预授权设置。</string>

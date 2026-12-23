@@ -382,6 +382,27 @@ internal class PluginSnapshotEngine(
         return total
     }
 
+    fun countEntriesForPlugin(pluginId: String): Int {
+        val safePluginId = sanitizeSegmentOrNull(pluginId) ?: return 0
+        val keys = HashSet<String>()
+        memorySlots.keys.forEach { key ->
+            if (key.pluginId == safePluginId) keys.add("${key.scopeKey}/${key.slot.fileName}")
+        }
+        globalLock.read {
+            val pluginDir = File(rootDir, safePluginId)
+            if (pluginDir.isDirectory) {
+                pluginDir.listFiles().orEmpty().filter { it.isDirectory }.forEach { scopeDir ->
+                    scopeDir.listFiles().orEmpty().forEach { file ->
+                        if (file.isFile && file.name.endsWith(".json") && !file.name.contains(".tmp.")) {
+                            keys.add("${scopeDir.name}/${file.name}")
+                        }
+                    }
+                }
+            }
+        }
+        return keys.size
+    }
+
     private fun latestModifiedMs(dir: File): Long {
         var latest = dir.lastModified()
         dir.listFiles()?.forEach { child ->

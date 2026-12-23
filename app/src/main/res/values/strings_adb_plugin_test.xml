@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_adb_plugin_test_section_header">Plugin Testing Scopes</string>
+    <string name="settings_adb_plugin_test_section_footer">Live-session testing toggles default to off. PLUGIN_TEST_PLAYBACK restores your prior playback queue and position automatically after each run.</string>
+    <string name="settings_adb_scope_plugin_test_read_title">Plugin Test (Read &amp; Contract)</string>
+    <string name="settings_adb_scope_plugin_test_read_subtitle">Inspect installed plugins, read redacted logs, and run non-destructive contract/runtime tests (off by default)</string>
+    <string name="settings_adb_scope_plugin_test_playback_title">Plugin Test (Real Playback)</string>
+    <string name="settings_adb_scope_plugin_test_playback_subtitle">Run real playback, seek, and lyrics parse checks with automatic playback context restore (live session only, off by default)</string>
+
+    <string name="settings_adb_plugin_test_preauth_header">Plugin Test Pre-Authorization</string>
+    <string name="settings_adb_plugin_test_preauth_footer">Only non-destructive PLUGIN_TEST_READ for explicitly allowlisted plugins can be pre-authorized. PLUGIN_TEST_PLAYBACK and write scopes can never be pre-authorized.</string>
+    <string name="settings_adb_preauth_scope_plugin_test_read_title">Pre-Authorize Plugin Read Testing</string>
+    <string name="settings_adb_preauth_scope_plugin_test_read_subtitle">Allow ADB auto-start sessions to run non-destructive read/contract tests for allowlisted plugins</string>
+    <string name="settings_adb_preauth_scope_plugin_test_read_count">Allow non-destructive read/contract tests for %1$d allowlisted plugin(s)</string>
+    <string name="settings_adb_preauth_plugin_test_allowlist_title">Pre-Authorized Test Plugins (%1$d)</string>
+    <string name="settings_adb_preauth_plugin_test_allowlist_empty">No plugins are allowlisted for pre-authorized testing yet. Select installed plugins below to enable read/contract testing.</string>
+    <string name="settings_adb_preauth_plugin_test_allowlist_hint">Tap a pre-authorized plugin chip to revoke test pre-authorization with one tap.</string>
+    <string name="settings_adb_preauth_plugin_test_add_title">Add Installed Plugins</string>
+    <string name="settings_adb_preauth_plugin_test_add_hint">Tap an installed plugin to allow non-destructive read/contract testing under pre-authorization.</string>
+    <string name="settings_adb_preauth_plugin_test_no_installed">No plugins are currently installed.</string>
+    <string name="settings_adb_preauth_plugin_test_added_toast">Added %1$s to plugin test pre-authorization</string>
+    <string name="settings_adb_preauth_plugin_test_removed_toast">Revoked plugin test pre-authorization for %1$s</string>
+    <string name="settings_adb_preauth_plugin_test_live_only_title">Live-Session-Only Scopes</string>
+    <string name="settings_adb_preauth_plugin_test_live_only_subtitle">PLUGIN_TEST_PLAYBACK and write scopes (PLAYLIST_WRITE, PLAYLIST_NAV, MCP_LOOPBACK) are never pre-authorized and always require manual approval in an active session.</string>
+</resources>

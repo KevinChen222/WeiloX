@@ -230,6 +230,7 @@ internal fun AdbTestSessionSettingsPage(
                     AdbScopeToggleRows(ADB_CORE_SCOPE_SPECS, snapshot, onToggleScope)
                 }
             }
+            item(key = "adb_session_plugin_test_scopes") { AdbPluginTestScopeSection(entryPoint, snapshot) }
             item(key = "adb_session_playlist_bridge_scopes") {
                 WeiloMochiListSection(
                     header = stringResource(R.string.settings_adb_scopes_playlist_bridge_header),

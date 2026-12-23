@@ -318,4 +318,24 @@ internal object PluginRuntimeModule {
     @Provides
     @Singleton
     fun providePluginDrmLicenseResolver(impl: DefaultPluginManager): com.amplayer.navidrome.core.source.PluginDrmLicenseResolver = impl
+
+    @Provides
+    @Singleton
+    fun providePluginRuntimeTestBridge(
+        @ApplicationContext context: Context,
+        fileStore: PluginEncryptedFileStore,
+        jsEngine: PluginJsEngine,
+        lxEnhancerAdapter: LxEnhancerAdapter,
+        userVariablesStore: PluginUserVariablesStore,
+        snapshotCacheStore: PluginSnapshotCacheStore,
+    ): com.amplayer.navidrome.core.pluginruntime.testing.PluginRuntimeTestBridge =
+        com.amplayer.navidrome.core.pluginruntime.testing.DefaultPluginRuntimeTestBridge(
+            fileStore = fileStore,
+            jsEngine = jsEngine,
+            lxEnhancerAdapter = lxEnhancerAdapter,
+            userVariablesStore = userVariablesStore,
+            snapshotCacheStore = snapshotCacheStore,
+            hostVersionProvider = { resolveHostVersionName(context) },
+            languageProvider = { resolveHostLanguageTag(context) },
+        )
 }

@@ -29,11 +29,11 @@
     <string name="settings_adb_preauth_auto_renew_title">Allow Auto-Renew</string>
     <string name="settings_adb_preauth_auto_renew_subtitle">Permit adb shell to extend an active session within the duration cap while unlocked and in foreground</string>
     <string name="settings_adb_preauth_revoke_button">Revoke Auto-Start Authorization</string>
-    <string name="settings_adb_preauth_revoke_hint">Immediately ends any active session, disables auto-start pre-authorization, and clears allowlisted dev plugins.</string>
+    <string name="settings_adb_preauth_revoke_hint">Immediately ends any active session, disables auto-start pre-authorization, and clears allowlisted dev and test plugins.</string>
     <string name="settings_adb_preauth_revoked_toast">Auto-start authorization revoked and active session ended</string>
 
     <string name="settings_adb_preauth_scopes_header">Pre-Authorized Scopes</string>
-    <string name="settings_adb_preauth_scopes_footer">PLAYLIST_WRITE, PLAYLIST_NAV, and MCP_LOOPBACK cannot be pre-authorized and always require separate human authorization per session.</string>
+    <string name="settings_adb_preauth_scopes_footer">PLUGIN_TEST_PLAYBACK, PLAYLIST_WRITE, PLAYLIST_NAV, and MCP_LOOPBACK cannot be pre-authorized and always require separate human authorization per session.</string>
     <string name="settings_adb_preauth_scope_playlist_read_subtitle">Read playlists only for explicitly scoped server accounts</string>
     <string name="settings_adb_preauth_scope_playlist_read_accounts_count">Read playlists within scoped account grants (%1$d configured)</string>
     <string name="settings_adb_preauth_plugins_title">Auto-Update Dev Plugins (%1$d)</string>
@@ -41,7 +41,7 @@
     <string name="settings_adb_preauth_plugins_hint">Tap a plugin chip to revoke persistent automatic dev updates.</string>
     <string name="settings_adb_preauth_plugin_removed_toast">Revoked auto-update for %1$s</string>
     <string name="settings_adb_preauth_forbidden_title">Never Pre-Authorized</string>
-    <string name="settings_adb_preauth_forbidden_subtitle">PLAYLIST_WRITE, PLAYLIST_NAV, and MCP_LOOPBACK always require separate human authorization inside an active session.</string>
+    <string name="settings_adb_preauth_forbidden_subtitle">PLUGIN_TEST_PLAYBACK, PLAYLIST_WRITE, PLAYLIST_NAV, and MCP_LOOPBACK always require separate human authorization inside an active session.</string>
 
     <string name="settings_adb_preauth_warning_title">ADB Shell UID 2000 &amp; Local-Only Storage</string>
     <string name="settings_adb_preauth_warning_message">Android identifies callers via Binder.getCallingUid() as ADB Shell UID 2000 rather than a specific paired PC. Pre-authorization is stored only in private noBackupFilesDir (excluded from Android Auto Backup and WeiloX Backup v5), and automation can never modify these settings.</string>
