@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -24,6 +25,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
+import com.amplayer.navidrome.core.automation.session.AutomationLifecycleGuard
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
@@ -49,6 +51,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var playbackController: PlaybackController
+
+    @Inject
+    lateinit var automationLifecycleGuard: AutomationLifecycleGuard
 
     private val playlistEditorViewModel: PlaylistEditorViewModel by viewModels()
     private val serverSessionViewModel: ServerSessionViewModel by viewModels()
@@ -145,6 +150,24 @@ class MainActivity : ComponentActivity() {
                     },
                 )
             }
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (
+            ev?.actionMasked == MotionEvent.ACTION_DOWN &&
+            ::automationLifecycleGuard.isInitialized &&
+            !automationLifecycleGuard.isFastPathIdle()
+        ) {
+            automationLifecycleGuard.onUserTouchDown()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (::automationLifecycleGuard.isInitialized) {
+            automationLifecycleGuard.onWindowFocusChanged(hasFocus)
         }
     }
 

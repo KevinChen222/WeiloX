@@ -1,8 +1,8 @@
 # WeiloX — 架构与开发指南
 
 > 面向参与 **WeiloX**（原生 Android Navidrome / OpenSubsonic、本地无损与隔离插件音源客户端）的开发者与 AI 代理。
-> - **唯一可信源（SSOT）**：版本号见 [app/build.gradle.kts](app/build.gradle.kts)，依赖锁定见 [gradle/libs.versions.toml](gradle/libs.versions.toml)，20 模块依赖白名单见 [ModuleBoundaryRules.kt](build-logic/convention/src/main/kotlin/com/amplayer/navidrome/buildlogic/ModuleBoundaryRules.kt)。
-> - **按需专题文档**：端到端数据流与 120Hz/液态玻璃/转场深水区见 [docs/ARCHITECTURE_INVARIANTS.md](docs/ARCHITECTURE_INVARIANTS.md)；插件契约与 SDK 见 [docs/PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md)、[docs/PLUGIN_DEVELOPMENT_GUIDE.en.md](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md) 与 [docs/plugin-sdk/plugin.manifest.schema.json](docs/plugin-sdk/plugin.manifest.schema.json)。
+> - **唯一可信源（SSOT）**：版本号见 [app/build.gradle.kts](app/build.gradle.kts)，依赖锁定见 [gradle/libs.versions.toml](gradle/libs.versions.toml)，21 模块依赖白名单见 [ModuleBoundaryRules.kt](build-logic/convention/src/main/kotlin/com/amplayer/navidrome/buildlogic/ModuleBoundaryRules.kt)。
+> - **按需专题文档**：端到端数据流与 120Hz/液态玻璃/转场深水区见 [docs/ARCHITECTURE_INVARIANTS.md](docs/ARCHITECTURE_INVARIANTS.md)；插件契约与 SDK 见 [docs/PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md)、[docs/PLUGIN_DEVELOPMENT_GUIDE.en.md](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md) 与 [docs/plugin-sdk/plugin.manifest.schema.json](docs/plugin-sdk/plugin.manifest.schema.json)；ADB 自动化见 [docs/ADB_AUTOMATION_GUIDE.md](docs/ADB_AUTOMATION_GUIDE.md)。
 > - 若本机存在未入库的私有 `DEVELOPER_GUIDE.local.md`，开发与交付须一并遵守；严禁将本机路径、端口、凭据或私有工作流写回任何 Git 跟踪文件。
 
 ---
@@ -44,14 +44,14 @@
 
 ---
 
-## 2. 模块分层与落位速查（20 模块）
+## 2. 模块分层与落位速查（21 模块）
 
-> 全部 20 模块的依赖白名单、纯 JVM / 0-Compose / 0-Hilt、唯一 `io.github.kyant0:backdrop` 隔离及零循环约束由 `verifyModuleBoundaries`（SSOT：[ModuleBoundaryRules.kt](build-logic/convention/src/main/kotlin/com/amplayer/navidrome/buildlogic/ModuleBoundaryRules.kt)）随 `verifyJvm` 构建期硬校验。
+> 全部 21 模块的依赖白名单、纯 JVM / 0-Compose / 0-Hilt、唯一 `io.github.kyant0:backdrop` 隔离及零循环约束由 `verifyModuleBoundaries`（SSOT：[ModuleBoundaryRules.kt](build-logic/convention/src/main/kotlin/com/amplayer/navidrome/buildlogic/ModuleBoundaryRules.kt)）随 `verifyJvm` 构建期硬校验。
 
 | 分层 | 模块 | 职责与新代码落位 | 核心隔离约束 |
 | :--- | :--- | :--- | :--- |
 | **L0 纯 JVM 底座** | `:core:model`, `:core:source`, `:core:media-container`, `:core:recommendations` | 领域模型、音源与插件契约、容器/二进制解析、每日推荐纯函数排序器 | **纯 JVM（0 Android/Compose/OkHttp/Room/Media3）**；`:core:model` 同步登记 `compose_stability_config.conf` |
-| **L1 0-Compose 引擎层** | `:core:common`, `:core:plugin-runtime`, `:core:subsonic`, `:core:database`, `:core:playback`, `:core:lyrics`, `:core:local-scanner` | 协程限定符与 `runSuspendCatching`、`isolatedProcess` QuickJS 沙箱、OpenSubsonic 客户端、Room SSOT/Paging/FTS4、Media3 播放/DSP/离线、歌词解析与 `@IntoSet` 源、本地扫描 | **全部 0 Compose**；`:core:plugin-runtime` 与 `:core:subsonic` 禁 Room/Media3；在线服与本地库按 `serverId` 严格隔离 |
+| **L1 0-Compose 引擎层** | `:core:common`, `:core:automation`, `:core:plugin-runtime`, `:core:subsonic`, `:core:database`, `:core:playback`, `:core:lyrics`, `:core:local-scanner` | 协程与诊断门控、ADB 调试自动化、`isolatedProcess` QuickJS 沙箱、OpenSubsonic、Room SSOT/Paging/FTS4、Media3 播放/DSP/离线、歌词 `@IntoSet` 源、本地扫描 | **全部 0 Compose**；`:core:automation` 禁 Room/Media3/OkHttp；`:core:plugin-runtime`/`:core:subsonic` 禁 Room/Media3；按 `serverId` 隔离 |
 | **L2 光学与 UI 组件层** | `:core:jelly`, `:core:liquidglass`, `:core:liquidmenu`, `:core:designsystem-am`, `:core:miniplayer`, `:core:contextmenu`, `:core:lyrics-ui` | Layer-0 纯物理、液态玻璃光学与模糊池、独立液态菜单、Mochi iOS 26 主题/底栏/流体/封面、迷你播放器形变、上下文菜单适配、120Hz 动态歌词 UI | **仅 `:core:liquidglass` 允许直接依赖 `io.github.kyant0:backdrop`**；除 `:core:designsystem-am` 外全部 0 Hilt；全部 0 Room/Media3 |
 | **L3 应用壳与基准层** | `:app`, `:benchmark` | 薄壳组装、导航转场状态机、协调器化 ViewModel、插件/设置/播放页 UI、Glance、备份 v5、Debug 工具（Release 空桩）；Macrobenchmark 与 Baseline Profile | `ui/browse`+`ui/plugin`（浏览/插件/播客）、`ui/settings`（设置/存储）、`ui/player`（播放/弹层）、`ui/navigation`（转场状态机）；`:benchmark` 不打入正式 APK |
 

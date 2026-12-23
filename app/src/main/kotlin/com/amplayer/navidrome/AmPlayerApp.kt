@@ -6,6 +6,8 @@ import android.os.Process
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import com.amplayer.navidrome.automation.AppAutomationLifecycleObserver
+import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
 import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkProcessor
@@ -47,6 +49,8 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         fun optionalPluginManager(): Optional<PluginManager>
         fun optionalPluginSessionIsolator(): Optional<PluginSessionIsolator>
         fun adaptivePrefetchCache(): InMemoryAdaptivePrefetchCache
+        fun automationLifecycleObserver(): AppAutomationLifecycleObserver
+        fun adbAutomationSessionManager(): AdbAutomationSessionManager
     }
 
     private val appIoScope by lazy(LazyThreadSafetyMode.NONE) {
@@ -68,8 +72,17 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         DebugEventRecorder.install(this)
         LauncherIconSwitcher.reconcileAliasesIfNeeded(this)
         val deps = entryPoint()
+        registerActivityLifecycleCallbacks(deps.automationLifecycleObserver())
         deps.serverSessionCoordinator().registerIsolationListener { nextServerId ->
             deps.optionalPluginSessionIsolator().ifPresent { it.onActiveSourceSwitched(nextServerId) }
+            val sessionManager = deps.adbAutomationSessionManager()
+            val grants = sessionManager.sessionState.value.playlistGrants
+            if (grants.isNotEmpty()) {
+                val affectedServers = grants.keys.mapTo(LinkedHashSet()) { it.serverId }
+                for (serverId in affectedServers) {
+                    sessionManager.onServerAccountChanged(serverId = serverId, newAccountRef = null)
+                }
+            }
         }
         deps.pluginServerSyncBridge().start()
         deps.offlineSyncScheduler().startRecovery()

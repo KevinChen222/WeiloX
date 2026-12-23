@@ -1,0 +1,77 @@
+package com.amplayer.navidrome.core.automation
+
+import com.amplayer.navidrome.core.automation.session.SelfElevationGuard
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SelfElevationGuardTest {
+
+    @Test
+    fun `read-only inspection of settings adb_test_session is allowed while raw mcp token reads are rejected`() {
+        assertTrue(SelfElevationGuard.checkReadTarget("settings.adb_test_session").allowed)
+        assertTrue(SelfElevationGuard.checkReadTarget("settings.adb_test_session.status").allowed)
+
+        val forbiddenReads = listOf(
+            "settings.adb_test_session.mcp_token",
+            "settings.adb_test_session.mcp_bearer",
+            "mcp_token",
+            "bearer_token",
+            "raw_token",
+            "mcp_secret",
+        )
+        for (target in forbiddenReads) {
+            val result = SelfElevationGuard.checkReadTarget(target)
+            assertFalse("Expected read target '$target' to be denied", result.allowed)
+            assertEquals(SelfElevationGuard.ERROR_CODE_SELF_ELEVATION_FORBIDDEN, result.errorCode)
+        }
+    }
+
+    @Test
+    fun `actions attempting to modify session scopes expiry plugin privileges or mcp are rejected`() {
+        val forbiddenCases = listOf(
+            Triple("tap", "settings.adb_test_session", emptyMap<String, String>()),
+            Triple("click", "settings.adb_test_session.enable_switch", emptyMap()),
+            Triple("toggle", "settings.adb_test_session.mcp_bridge", emptyMap()),
+            Triple("grant_scope", "playlist_mutate", emptyMap()),
+            Triple("expand_scope", null, mapOf("scope" to "visual_capture")),
+            Triple("extend_session", null, mapOf("ttlMs" to "3600000")),
+            Triple("extend_expiry", null, emptyMap()),
+            Triple("confirm_plugin_privilege", "com.example.plugin", emptyMap()),
+            Triple("allow_install", "plugin_installer", emptyMap()),
+            Triple("toggle_mcp", null, emptyMap()),
+            Triple("read_mcp_token", null, emptyMap()),
+            Triple("copy_mcp_token", "settings.adb_test_session", emptyMap()),
+            Triple("tap", "dialog.confirm", mapOf("node" to "plugin.privilege.escalation")),
+            Triple("read", "state", mapOf("field" to "bearer_token")),
+        )
+
+        for ((action, target, args) in forbiddenCases) {
+            val result = SelfElevationGuard.checkAction(action = action, target = target, arguments = args)
+            assertFalse("Expected ($action, $target, $args) to be denied", result.allowed)
+            assertEquals(SelfElevationGuard.ERROR_CODE_SELF_ELEVATION_FORBIDDEN, result.errorCode)
+        }
+
+        val programmatic = SelfElevationGuard.checkProgrammaticMutation(
+            operation = "set_scopes",
+            target = "settings.adb_test_session",
+        )
+        assertFalse(programmatic.allowed)
+        assertEquals(SelfElevationGuard.ERROR_CODE_SELF_ELEVATION_FORBIDDEN, programmatic.errorCode)
+    }
+
+    @Test
+    fun `ordinary app navigation and playback actions are allowed`() {
+        assertTrue(SelfElevationGuard.checkAction("navigate", "library.albums").allowed)
+        assertTrue(SelfElevationGuard.checkAction("tap", "now_playing.play_pause").allowed)
+        assertTrue(SelfElevationGuard.checkAction("open", "settings.audio").allowed)
+        assertTrue(
+            SelfElevationGuard.checkAction(
+                action = "search",
+                target = "library.search",
+                arguments = mapOf("query" to "Miles Davis"),
+            ).allowed,
+        )
+    }
+}

@@ -142,6 +142,7 @@ baselineProfile {
 
 dependencies {
     implementation(projects.core.common)
+    implementation(projects.core.automation)
     implementation(projects.core.model)
     implementation(projects.core.source)
     implementation(projects.core.pluginRuntime)

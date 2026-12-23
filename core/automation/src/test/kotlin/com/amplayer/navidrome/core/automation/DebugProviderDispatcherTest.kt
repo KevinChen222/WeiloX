@@ -1,0 +1,279 @@
+package com.amplayer.navidrome.core.automation
+
+import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
+import com.amplayer.navidrome.core.automation.protocol.AutomationErrorResponse
+import com.amplayer.navidrome.core.automation.protocol.AutomationJson
+import com.amplayer.navidrome.core.automation.protocol.AutomationRequestRegistry
+import com.amplayer.navidrome.core.automation.protocol.CancelRequestResponse
+import com.amplayer.navidrome.core.automation.protocol.CapabilitiesResponse
+import com.amplayer.navidrome.core.automation.protocol.DiagnosticsSourcesResponse
+import com.amplayer.navidrome.core.automation.protocol.MutationStatus
+import com.amplayer.navidrome.core.automation.protocol.RequestsListResponse
+import com.amplayer.navidrome.core.automation.protocol.StateResponse
+import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
+import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
+import com.amplayer.navidrome.core.automation.session.AutomationLifecycleGuard
+import com.amplayer.navidrome.core.automation.session.MonotonicClock
+import com.amplayer.navidrome.core.automation.spi.AutomationCommandExtension
+import com.amplayer.navidrome.core.automation.spi.AutomationCommandRequest
+import com.amplayer.navidrome.core.automation.spi.AutomationCommandResult
+import com.amplayer.navidrome.core.automation.spi.AutomationDiagnosticsCatalog
+import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
+import com.amplayer.navidrome.core.automation.spi.AutomationHostStateSnapshot
+import com.amplayer.navidrome.core.automation.transport.DebugProviderDispatcher
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSourceDescriptor
+import com.amplayer.navidrome.core.common.diagnostics.diagnosticsCorrelation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class DebugProviderDispatcherTest {
+
+    private class FakeClock(var nowMs: Long = 10_000L) : MonotonicClock {
+        override fun elapsedRealtimeMillis(): Long = nowMs
+    }
+
+    @Before
+    fun setUp() {
+        DiagnosticsGate.reset()
+    }
+
+    @After
+    fun tearDown() {
+        DiagnosticsGate.reset()
+    }
+
+    @Test
+    fun `inactive session returns capabilities inactive and session_inactive on protected routes`() = runTest {
+        val clock = FakeClock()
+        val sessionManager = AdbAutomationSessionManager(clock)
+        val guard = AutomationLifecycleGuard(sessionManager, clock)
+        val registry = AutomationRequestRegistry.createForTesting(clock, sessionManager)
+        val dispatcher = DebugProviderDispatcher.createForTesting(sessionManager, guard, registry)
+
+        val capsResult = dispatcher.dispatchReadUri("/v1/capabilities")
+        assertTrue(capsResult.ok)
+        val caps = AutomationJson.decodeFromString<CapabilitiesResponse>(capsResult.json)
+        assertFalse(caps.sessionActive)
+        assertTrue(caps.grantedScopes.isEmpty())
+
+        for (path in listOf("/v1/state", "/v1/requests", "/v1/result/req-1", "/v1/diagnostics/sources")) {
+            val res = dispatcher.dispatchReadUri(path)
+            assertFalse("Expected $path to fail when inactive", res.ok)
+            assertEquals(AutomationErrorCodes.SESSION_INACTIVE, res.errorCode)
+        }
+
+        val callRes = dispatcher.dispatchCall("act", "navigation.back")
+        assertFalse(callRes.ok)
+        assertEquals(AutomationErrorCodes.SESSION_INACTIVE, callRes.errorCode)
+    }
+
+    @Test
+    fun `enforces independent scopes across state diagnostics requests result and act`() = runTest {
+        val clock = FakeClock()
+        val sessionManager = AdbAutomationSessionManager(clock)
+        // Diagnostics-only session: can query /v1/diagnostics/sources, /v1/requests, /v1/result/<id>,
+        // but NOT /v1/state (needs UI_READ_NAV) or act (needs UI_ACT).
+        sessionManager.startSession(setOf(AdbAutomationScope.DIAGNOSTICS))
+        val guard = AutomationLifecycleGuard(sessionManager, clock)
+        guard.onForegroundChanged(true)
+        guard.onWindowFocusChanged(true)
+        val registry = AutomationRequestRegistry.createForTesting(clock, sessionManager)
+        registry.register("diag-req-1", "diagnostics:snapshot")
+        registry.completeSuccess("diag-req-1", """{"ok":true,"source":"playback.core"}""")
+
+        val source = object : DiagnosticsSource {
+            override val descriptor = DiagnosticsSourceDescriptor(
+                id = "playback.core",
+                domain = "playback",
+                gateBit = DiagnosticsGate.BIT_PLAYBACK,
+                summary = "Playback state diagnostics",
+            )
+
+            override suspend fun collectSnapshotJson(correlationId: String?, maxBytes: Int): String = "{}"
+        }
+        val dispatcher = DebugProviderDispatcher.createForTesting(
+            sessionManager = sessionManager,
+            lifecycleGuard = guard,
+            requestRegistry = registry,
+            diagnosticsCatalog = object : AutomationDiagnosticsCatalog {
+                override fun listSources(): List<DiagnosticsSource> = listOf(source)
+            },
+            hostStateProvider = object : AutomationHostStateProvider {
+                override fun currentHostState() = AutomationHostStateSnapshot(
+                    currentRoute = "library.albums",
+                    activeServerId = "srv-1",
+                    playbackState = "PLAYING",
+                )
+            },
+        )
+
+        // /v1/requests and /v1/result/<id> succeed under diagnostics-only session.
+        val reqList = dispatcher.dispatchReadUri("/v1/requests")
+        assertTrue(reqList.ok)
+        assertEquals(1, AutomationJson.decodeFromString<RequestsListResponse>(reqList.json).totalCount)
+        val reqResult = dispatcher.dispatchReadUri("/v1/result/diag-req-1")
+        assertTrue(reqResult.ok)
+
+        // /v1/state requires UI_READ_NAV.
+        val stateDenied = dispatcher.dispatchReadUri("/v1/state")
+        assertFalse(stateDenied.ok)
+        assertEquals(AutomationErrorCodes.SCOPE_DENIED, stateDenied.errorCode)
+
+        // Grant UI_READ_NAV -> /v1/state works (including read-only settings.adb_test_session).
+        sessionManager.setScopeEnabled(AdbAutomationScope.UI_READ_NAV, true)
+        val stateRes = dispatcher.dispatchReadUri(
+            "/v1/state",
+            mapOf("target" to "settings.adb_test_session"),
+        )
+        assertTrue(stateRes.ok)
+        val state = AutomationJson.decodeFromString<StateResponse>(stateRes.json)
+        assertEquals("library.albums", state.currentRoute)
+        assertEquals("srv-1", state.activeServerId)
+        assertTrue(state.isForeground)
+
+        // Reading raw MCP token via /v1/state?target=... is forbidden.
+        val tokenRead = dispatcher.dispatchReadUri(
+            "/v1/state",
+            mapOf("target" to "settings.adb_test_session.mcp_token"),
+        )
+        assertFalse(tokenRead.ok)
+        assertEquals(AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN, tokenRead.errorCode)
+
+        // Diagnostics sources reflect gate state.
+        DiagnosticsGate.enable(DiagnosticsGate.BIT_PLAYBACK)
+        val diagOk = dispatcher.dispatchReadUri("/v1/diagnostics/sources")
+        assertTrue(diagOk.ok)
+        val diagDto = AutomationJson.decodeFromString<DiagnosticsSourcesResponse>(diagOk.json)
+        assertEquals(DiagnosticsGate.BIT_PLAYBACK, diagDto.activeGateMask)
+        assertEquals(1, diagDto.sources.size)
+        assertTrue(diagDto.sources.single().active)
+
+        // UI_ACT missing -> act returns scope_denied even when UI_READ_NAV is granted; once granted -> not_implemented.
+        val actDenied = dispatcher.dispatchCall("act", "navigation.back")
+        assertFalse(actDenied.ok)
+        assertEquals(AutomationErrorCodes.SCOPE_DENIED, actDenied.errorCode)
+
+        sessionManager.setScopeEnabled(AdbAutomationScope.UI_ACT, true)
+        val actNotImpl = dispatcher.dispatchCall("act", "navigation.back")
+        assertFalse(actNotImpl.ok)
+        assertEquals(AutomationErrorCodes.NOT_IMPLEMENTED, actNotImpl.errorCode)
+
+        // Active session with zero scopes rejects /v1/requests and /v1/result/<id>.
+        sessionManager.setScopes(emptySet())
+        val noScopeRequests = dispatcher.dispatchReadUri("/v1/requests")
+        assertFalse(noScopeRequests.ok)
+        assertEquals(AutomationErrorCodes.SCOPE_DENIED, noScopeRequests.errorCode)
+    }
+
+    @Test
+    fun `act uses arg as targetId defaults action to click enforces SelfElevationGuard and delegates to extensions`() = runTest {
+        val clock = FakeClock()
+        val sessionManager = AdbAutomationSessionManager(clock)
+        sessionManager.startSession(setOf(AdbAutomationScope.UI_READ_NAV, AdbAutomationScope.UI_ACT))
+        val guard = AutomationLifecycleGuard(sessionManager, clock)
+        val registry = AutomationRequestRegistry.createForTesting(clock, sessionManager)
+
+        var seenCorrelationId: String? = null
+        var seenRequest: AutomationCommandRequest? = null
+        val uiActExtension = object : AutomationCommandExtension {
+            override val extensionId: String = "ui.act"
+            override val supportedActions: Set<String> = setOf("click", "set_slider")
+            override val requiredScopes: Set<AdbAutomationScope> = setOf(AdbAutomationScope.UI_ACT)
+
+            override suspend fun execute(request: AutomationCommandRequest): AutomationCommandResult {
+                seenCorrelationId = currentCoroutineContext().diagnosticsCorrelation()?.correlationId
+                seenRequest = request
+                return AutomationCommandResult(
+                    ok = true,
+                    payloadJson = """{"ok":true,"action":"${request.action}","target":"${request.target}"}""",
+                    mutationCommitted = true,
+                    committedTargetKind = "ui_control",
+                    committedSanitizedSummary = "clicked ${request.target}",
+                )
+            }
+        }
+        val dispatcher = DebugProviderDispatcher.createForTesting(
+            sessionManager = sessionManager,
+            lifecycleGuard = guard,
+            requestRegistry = registry,
+            commandExtensions = setOf(uiActExtension),
+        )
+
+        // Both wire forms targeting settings.adb_test_session must fail with self_elevation_forbidden.
+        val elevationArgTarget = dispatcher.dispatchCall(
+            method = "act",
+            arg = "settings.adb_test_session",
+        )
+        assertFalse(elevationArgTarget.ok)
+        assertEquals(AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN, elevationArgTarget.errorCode)
+        assertEquals(
+            AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN,
+            AutomationJson.decodeFromString<AutomationErrorResponse>(elevationArgTarget.json).errorCode,
+        )
+
+        val elevationExtraTarget = dispatcher.dispatchCall(
+            method = "act",
+            arg = "click",
+            extras = mapOf("target" to "settings.adb_test_session"),
+        )
+        assertFalse(elevationExtraTarget.ok)
+        assertEquals(AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN, elevationExtraTarget.errorCode)
+
+        // Wire contract: arg = targetId, omitted action defaults to "click".
+        val defaultClickRes = dispatcher.dispatchCall(
+            method = "act",
+            arg = "now_playing.play_pause",
+            extras = mapOf("requestId" to "req-play-1"),
+        )
+        assertTrue(defaultClickRes.ok)
+        assertEquals("req-play-1", seenCorrelationId)
+        assertEquals("click", seenRequest?.action)
+        assertEquals("now_playing.play_pause", seenRequest?.target)
+        assertEquals(MutationStatus.COMMITTED, registry.getSummary("req-play-1")?.mutationStatus)
+
+        // Explicit action in extras overrides default "click".
+        val sliderRes = dispatcher.dispatchCall(
+            method = "act",
+            arg = "now_playing.seek_slider",
+            extras = mapOf("action" to "set_slider", "value" to "0.5", "requestId" to "req-slider-1"),
+        )
+        assertTrue(sliderRes.ok)
+        assertEquals("set_slider", seenRequest?.action)
+        assertEquals("now_playing.seek_slider", seenRequest?.target)
+
+        // /v1/result/req-play-1 returns the recorded payload.
+        val readResult = dispatcher.dispatchReadUri("/v1/result/req-play-1")
+        assertTrue(readResult.ok)
+        assertEquals("""{"ok":true,"action":"click","target":"now_playing.play_pause"}""", readResult.json)
+
+        // Cancel on committed request preserves it (cancelled = false).
+        val cancelCommitted = dispatcher.dispatchCall("cancel", "req-play-1")
+        assertTrue(cancelCommitted.ok)
+        assertFalse(AutomationJson.decodeFromString<CancelRequestResponse>(cancelCommitted.json).cancelled)
+
+        // Cancel on running request cancels cleanly.
+        registry.register("req-run-2", "act:click")
+        registry.markRunning("req-run-2")
+        val cancelRunning = dispatcher.dispatchCall("cancel", "req-run-2")
+        assertTrue(cancelRunning.ok)
+        assertTrue(AutomationJson.decodeFromString<CancelRequestResponse>(cancelRunning.json).cancelled)
+
+        // Invalid requestId on /v1/result/<id> returns invalid_request_id.
+        val badId = dispatcher.dispatchReadUri("/v1/result/bad id!")
+        assertFalse(badId.ok)
+        assertEquals(AutomationErrorCodes.INVALID_REQUEST_ID, badId.errorCode)
+
+        // Unknown call method returns not_implemented.
+        val unknownMethod = dispatcher.dispatchCall("unknown_op")
+        assertFalse(unknownMethod.ok)
+        assertEquals(AutomationErrorCodes.NOT_IMPLEMENTED, unknownMethod.errorCode)
+    }
+}

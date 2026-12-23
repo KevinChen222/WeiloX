@@ -85,6 +85,7 @@ internal object ModuleBoundaryRules {
 
     private val ALL_CORE_MODULES: Set<String> = setOf(
         ":core:common",
+        ":core:automation",
         ":core:model",
         ":core:source",
         ":core:plugin-runtime",
@@ -148,6 +149,17 @@ internal object ModuleBoundaryRules {
             requiredPlugins = setOf("com.android.library"),
             forbiddenPlugins = COMPOSE_PLUGINS,
             allowedProjectDeps = emptySet(),
+            forbiddenExternalPrefixes = NO_COMPOSE_FORBIDDEN_EXTERNAL + setOf(
+                "androidx.room:",
+                "androidx.media3:",
+                "com.squareup.okhttp3:",
+            ),
+        ),
+        ModuleBoundaryRule(
+            modulePath = ":core:automation",
+            requiredPlugins = setOf("com.android.library"),
+            forbiddenPlugins = COMPOSE_PLUGINS,
+            allowedProjectDeps = setOf(":core:model", ":core:source", ":core:common"),
             forbiddenExternalPrefixes = NO_COMPOSE_FORBIDDEN_EXTERNAL + setOf(
                 "androidx.room:",
                 "androidx.media3:",

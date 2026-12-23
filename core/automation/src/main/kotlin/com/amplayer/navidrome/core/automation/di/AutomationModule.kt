@@ -1,0 +1,52 @@
+package com.amplayer.navidrome.core.automation.di
+
+import android.os.SystemClock
+import com.amplayer.navidrome.core.automation.protocol.CommittedMutationRecorder
+import com.amplayer.navidrome.core.automation.session.MonotonicClock
+import com.amplayer.navidrome.core.automation.spi.AutomationCommandExtension
+import com.amplayer.navidrome.core.automation.spi.AutomationDiagnosticsCatalog
+import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
+import com.amplayer.navidrome.core.automation.spi.DefaultAutomationDiagnosticsCatalog
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
+import dagger.Binds
+import dagger.BindsOptionalOf
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.Multibinds
+import javax.inject.Singleton
+
+/**
+ * Hilt DI module wiring `:core:automation` clock and optional/multibound host SPI contracts.
+ */
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class AutomationModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindDiagnosticsCatalog(
+        impl: DefaultAutomationDiagnosticsCatalog,
+    ): AutomationDiagnosticsCatalog
+
+    @BindsOptionalOf
+    abstract fun bindOptionalHostStateProvider(): AutomationHostStateProvider
+
+    @BindsOptionalOf
+    abstract fun bindOptionalCommittedMutationRecorder(): CommittedMutationRecorder
+
+    @Multibinds
+    abstract fun bindDiagnosticsSources(): Set<DiagnosticsSource>
+
+    @Multibinds
+    abstract fun bindCommandExtensions(): Set<AutomationCommandExtension>
+
+    companion object {
+        @Provides
+        @Singleton
+        fun provideMonotonicClock(): MonotonicClock = MonotonicClock {
+            SystemClock.elapsedRealtime()
+        }
+    }
+}

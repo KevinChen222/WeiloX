@@ -1,0 +1,485 @@
+package com.amplayer.navidrome.core.automation.transport
+
+import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
+import com.amplayer.navidrome.core.automation.protocol.AutomationJson
+import com.amplayer.navidrome.core.automation.protocol.AutomationRequestRegistry
+import com.amplayer.navidrome.core.automation.protocol.AwaitResultOutcome
+import com.amplayer.navidrome.core.automation.protocol.CancelRequestOutcome
+import com.amplayer.navidrome.core.automation.protocol.DiagnosticsSourcesResponse
+import com.amplayer.navidrome.core.automation.protocol.MutationStatus
+import com.amplayer.navidrome.core.automation.protocol.RequestLifecycleState
+import com.amplayer.navidrome.core.automation.protocol.RequestRegistrationResult
+import com.amplayer.navidrome.core.automation.protocol.RequestsListResponse
+import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
+import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
+import com.amplayer.navidrome.core.automation.session.AdbSessionSnapshot
+import com.amplayer.navidrome.core.automation.session.AutomationLifecycleGuard
+import com.amplayer.navidrome.core.automation.session.SelfElevationGuard
+import com.amplayer.navidrome.core.automation.spi.AutomationCommandExtension
+import com.amplayer.navidrome.core.automation.spi.AutomationCommandRequest
+import com.amplayer.navidrome.core.automation.spi.AutomationCommandResult
+import com.amplayer.navidrome.core.automation.spi.AutomationDiagnosticsCatalog
+import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
+import com.amplayer.navidrome.core.automation.spi.EmptyAutomationHostStateProvider
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsCorrelationContext
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
+import java.util.Locale
+import java.util.Optional
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+
+/**
+ * Pure, JVM-testable URI and `call` method router for the debug ADB ContentProvider.
+ *
+ * Enforces session liveness, independent scope checks, [SelfElevationGuard], and request
+ * ID validation before delegating to host SPI extensions.
+ */
+@Singleton
+class DebugProviderDispatcher private constructor(
+    private val sessionManager: AdbAutomationSessionManager,
+    private val lifecycleGuard: AutomationLifecycleGuard,
+    private val requestRegistry: AutomationRequestRegistry,
+    private val diagnosticsCatalog: AutomationDiagnosticsCatalog,
+    private val hostStateProvider: AutomationHostStateProvider,
+    private val commandExtensions: Set<AutomationCommandExtension>,
+) {
+    @Inject
+    constructor(
+        sessionManager: AdbAutomationSessionManager,
+        lifecycleGuard: AutomationLifecycleGuard,
+        requestRegistry: AutomationRequestRegistry,
+        diagnosticsCatalog: AutomationDiagnosticsCatalog,
+        optionalHostStateProvider: Optional<AutomationHostStateProvider>,
+        commandExtensions: Set<@JvmSuppressWildcards AutomationCommandExtension>,
+    ) : this(
+        sessionManager = sessionManager,
+        lifecycleGuard = lifecycleGuard,
+        requestRegistry = requestRegistry,
+        diagnosticsCatalog = diagnosticsCatalog,
+        hostStateProvider = optionalHostStateProvider.orElse(EmptyAutomationHostStateProvider),
+        commandExtensions = commandExtensions,
+    )
+
+    private val generatedRequestSeq = AtomicLong(0L)
+
+    suspend fun dispatchReadUri(
+        rawPath: String,
+        queryParams: Map<String, String> = emptyMap(),
+    ): DispatchResult {
+        val path = normalizePath(rawPath)
+        return when {
+            path == PATH_CAPABILITIES -> DebugProviderResponses.capabilities(
+                session = sessionManager.currentSnapshot(),
+                catalog = diagnosticsCatalog,
+                extensions = commandExtensions,
+            )
+            path == PATH_STATE -> handleState(queryParams)
+            path == PATH_REQUESTS -> handleRequests(queryParams)
+            path == PATH_DIAGNOSTICS_SOURCES -> handleDiagnosticsSources()
+            path.startsWith(PATH_RESULT_PREFIX) -> handleResult(path.removePrefix(PATH_RESULT_PREFIX), queryParams)
+            else -> DebugProviderResponses.error(
+                statusCode = DebugProviderResponses.HTTP_NOT_FOUND,
+                errorCode = AutomationErrorCodes.NOT_FOUND,
+                message = "Unknown automation read endpoint: $path",
+            )
+        }
+    }
+
+    suspend fun dispatchCall(
+        method: String,
+        arg: String? = null,
+        extras: Map<String, String> = emptyMap(),
+    ): DispatchResult {
+        val session = sessionManager.currentSnapshot()
+        if (!session.isActive) {
+            return DebugProviderResponses.error(
+                statusCode = DebugProviderResponses.HTTP_FORBIDDEN,
+                errorCode = AutomationErrorCodes.SESSION_INACTIVE,
+                message = "ADB automation session is inactive or expired",
+            )
+        }
+        return when (method.trim().lowercase(Locale.ROOT)) {
+            METHOD_CANCEL -> handleCancelCall(arg, extras)
+            METHOD_ACT -> handleActCall(session, arg, extras)
+            else -> DebugProviderResponses.error(
+                statusCode = DebugProviderResponses.HTTP_NOT_IMPLEMENTED,
+                errorCode = AutomationErrorCodes.NOT_IMPLEMENTED,
+                message = "Unsupported automation call method: $method",
+            )
+        }
+    }
+
+    private fun handleState(queryParams: Map<String, String>): DispatchResult {
+        val session = requireActiveScope(AdbAutomationScope.UI_READ_NAV)
+            ?: return sessionOrScopeError(AdbAutomationScope.UI_READ_NAV)
+        val requestedTarget = queryParams[PARAM_TARGET]?.trim()?.takeIf { it.isNotEmpty() }
+        if (requestedTarget != null) {
+            val check = SelfElevationGuard.checkReadTarget(requestedTarget)
+            if (!check.allowed) {
+                return forbiddenError(
+                    check.errorCode ?: AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN,
+                    check.reason ?: "Target read is forbidden",
+                )
+            }
+        }
+        return DebugProviderResponses.state(
+            session = session,
+            lifecycle = lifecycleGuard.state.value,
+            host = hostStateProvider.currentHostState(),
+            activeRequestCount = requestRegistry.activeCount(),
+        )
+    }
+
+    private fun handleRequests(queryParams: Map<String, String>): DispatchResult {
+        requireActiveWithAnyScope() ?: return sessionOrScopeError(requiredScope = null)
+        val limit = queryParams[PARAM_LIMIT]?.toIntOrNull() ?: AutomationRequestRegistry.DEFAULT_LIST_LIMIT
+        val list = requestRegistry.listRequests(limit)
+        return DebugProviderResponses.ok(
+            AutomationJson.encodeToString(RequestsListResponse(totalCount = list.size, requests = list)),
+        )
+    }
+
+    private suspend fun handleResult(requestId: String, queryParams: Map<String, String>): DispatchResult {
+        requireActiveWithAnyScope() ?: return sessionOrScopeError(requiredScope = null)
+        val idCheck = AdbCallerGuard.validateRequestId(requestId)
+        if (idCheck is RequestIdValidationResult.Invalid) {
+            return DebugProviderResponses.error(
+                statusCode = DebugProviderResponses.HTTP_BAD_REQUEST,
+                errorCode = idCheck.errorCode,
+                message = idCheck.reason,
+            )
+        }
+        val waitMs = queryParams[PARAM_WAIT_MS]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        return when (val outcome = requestRegistry.awaitResultJson(requestId, waitMs)) {
+            is AwaitResultOutcome.Ready -> DebugProviderResponses.ok(outcome.resultJson)
+            is AwaitResultOutcome.Pending -> DebugProviderResponses.error(
+                statusCode = DebugProviderResponses.HTTP_ACCEPTED,
+                errorCode = AutomationErrorCodes.RESULT_NOT_READY,
+                message = "Request '$requestId' is currently ${outcome.summary.state.name.lowercase(Locale.ROOT)}",
+                requestId = requestId,
+                retryable = true,
+            )
+            AwaitResultOutcome.NotFound -> DebugProviderResponses.error(
+                statusCode = DebugProviderResponses.HTTP_NOT_FOUND,
+                errorCode = AutomationErrorCodes.REQUEST_NOT_FOUND,
+                message = "No automation request found for id '$requestId'",
+                requestId = requestId,
+            )
+        }
+    }
+
+    private fun handleDiagnosticsSources(): DispatchResult {
+        requireActiveScope(AdbAutomationScope.DIAGNOSTICS)
+            ?: return sessionOrScopeError(AdbAutomationScope.DIAGNOSTICS)
+        val response = DiagnosticsSourcesResponse(
+            activeGateMask = DiagnosticsGate.activeMask,
+            sources = DebugProviderResponses.diagnosticsSourceDtos(diagnosticsCatalog),
+        )
+        return DebugProviderResponses.ok(AutomationJson.encodeToString(response))
+    }
+
+    private fun handleCancelCall(arg: String?, extras: Map<String, String>): DispatchResult {
+        val rawId = arg?.trim()?.takeIf { it.isNotEmpty() } ?: extras[PARAM_REQUEST_ID]?.trim()
+        val idCheck = AdbCallerGuard.validateRequestId(rawId)
+        if (idCheck is RequestIdValidationResult.Invalid) {
+            return DebugProviderResponses.error(
+                statusCode = DebugProviderResponses.HTTP_BAD_REQUEST,
+                errorCode = idCheck.errorCode,
+                message = idCheck.reason,
+            )
+        }
+        val validId = (idCheck as RequestIdValidationResult.Valid).requestId
+        val reason = extras[PARAM_REASON]?.trim()?.takeIf { it.isNotEmpty() } ?: "cancelled_by_caller"
+        return when (val outcome = requestRegistry.cancel(validId, reason = reason)) {
+            CancelRequestOutcome.NotFound -> DebugProviderResponses.error(
+                statusCode = DebugProviderResponses.HTTP_NOT_FOUND,
+                errorCode = AutomationErrorCodes.REQUEST_NOT_FOUND,
+                message = "No automation request found for id '$validId'",
+                requestId = validId,
+            )
+            is CancelRequestOutcome.Cancelled -> {
+                lifecycleGuard.endNavigation(validId)
+                lifecycleGuard.endVisualCapture(validId)
+                DebugProviderResponses.cancel(validId, cancelled = true, state = outcome.summary.state, message = reason)
+            }
+            is CancelRequestOutcome.PreservedCommitted -> DebugProviderResponses.cancel(
+                validId, cancelled = false, state = outcome.summary.state, message = "Committed mutation result preserved",
+            )
+            is CancelRequestOutcome.AwaitingConfirmationPreserved -> DebugProviderResponses.cancel(
+                validId, cancelled = false, state = outcome.summary.state, message = "Pending user confirmation preserved",
+            )
+            is CancelRequestOutcome.AlreadyTerminal -> DebugProviderResponses.cancel(
+                validId, cancelled = false, state = outcome.summary.state, message = "Request already in terminal state",
+            )
+        }
+    }
+
+    private suspend fun handleActCall(
+        session: AdbSessionSnapshot,
+        arg: String?,
+        extras: Map<String, String>,
+    ): DispatchResult {
+        val rawArg = arg?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitTarget = extras[PARAM_TARGET]?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitAction = extras[PARAM_ACTION]?.trim()?.takeIf { it.isNotEmpty() }
+        val target = explicitTarget ?: rawArg
+        val action = when {
+            explicitAction != null -> explicitAction
+            rawArg != null && explicitTarget != null -> rawArg
+            rawArg != null -> DEFAULT_ACT_ACTION
+            else -> ""
+        }
+        if (action.isEmpty() && target == null) {
+            return DebugProviderResponses.error(
+                statusCode = DebugProviderResponses.HTTP_BAD_REQUEST,
+                errorCode = AutomationErrorCodes.BAD_REQUEST,
+                message = "Automation 'act' call requires a target or action",
+            )
+        }
+        val elevationCheck = SelfElevationGuard.checkAction(action = action, target = target, arguments = extras)
+        if (!elevationCheck.allowed) {
+            return forbiddenError(
+                elevationCheck.errorCode ?: AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN,
+                elevationCheck.reason ?: "Self-elevation action forbidden",
+            )
+        }
+        if (rawArg != null && rawArg != target && rawArg != action) {
+            val argCheck = SelfElevationGuard.checkAction(action = rawArg, target = rawArg, arguments = extras)
+            if (!argCheck.allowed) {
+                return forbiddenError(
+                    argCheck.errorCode ?: AutomationErrorCodes.SELF_ELEVATION_FORBIDDEN,
+                    argCheck.reason ?: "Self-elevation action forbidden",
+                )
+            }
+        }
+
+        val callerRequestId = extras[PARAM_REQUEST_ID]?.trim()?.takeIf { it.isNotEmpty() }
+        if (callerRequestId != null) {
+            val idCheck = AdbCallerGuard.validateRequestId(callerRequestId)
+            if (idCheck is RequestIdValidationResult.Invalid) {
+                return DebugProviderResponses.error(
+                    statusCode = DebugProviderResponses.HTTP_BAD_REQUEST,
+                    errorCode = idCheck.errorCode,
+                    message = idCheck.reason,
+                )
+            }
+        }
+
+        if (AdbAutomationScope.UI_ACT !in session.grantedScopes) {
+            return forbiddenError(
+                AutomationErrorCodes.SCOPE_DENIED,
+                "Missing required scope: ${AdbAutomationScope.UI_ACT.wireName}",
+                callerRequestId,
+            )
+        }
+
+        val extension = commandExtensions.firstOrNull { action in it.supportedActions }
+            ?: return DebugProviderResponses.error(
+                statusCode = DebugProviderResponses.HTTP_NOT_IMPLEMENTED,
+                errorCode = AutomationErrorCodes.NOT_IMPLEMENTED,
+                message = "No automation command extension handles action '$action'",
+                requestId = callerRequestId,
+            )
+
+        val missingScopes = (extension.requiredScopes + AdbAutomationScope.UI_ACT) - session.grantedScopes
+        if (missingScopes.isNotEmpty()) {
+            return forbiddenError(
+                AutomationErrorCodes.SCOPE_DENIED,
+                "Missing required scope(s): ${missingScopes.joinToString(",") { it.wireName }}",
+                callerRequestId,
+            )
+        }
+        return executeExtension(extension, action, target, callerRequestId, extras)
+    }
+
+    private suspend fun executeExtension(
+        extension: AutomationCommandExtension,
+        action: String,
+        target: String?,
+        callerRequestId: String?,
+        extras: Map<String, String>,
+    ): DispatchResult {
+        val requestId = callerRequestId ?: "act-${generatedRequestSeq.incrementAndGet()}"
+        when (requestRegistry.register(requestId, operation = "$METHOD_ACT:$action")) {
+            is RequestRegistrationResult.Conflict -> return DebugProviderResponses.error(
+                statusCode = DebugProviderResponses.HTTP_CONFLICT,
+                errorCode = AutomationErrorCodes.REQUEST_CONFLICT,
+                message = "Duplicate requestId '$requestId'",
+                requestId = requestId,
+            )
+            is RequestRegistrationResult.CapacityExceeded -> return DebugProviderResponses.error(
+                statusCode = DebugProviderResponses.HTTP_TOO_MANY_REQUESTS,
+                errorCode = AutomationErrorCodes.REGISTRY_FULL,
+                message = "Automation request registry is full",
+                requestId = requestId,
+                retryable = true,
+            )
+            is RequestRegistrationResult.Registered -> Unit
+        }
+
+        requestRegistry.markRunning(requestId)
+        val request = AutomationCommandRequest(
+            requestId = requestId,
+            method = METHOD_ACT,
+            action = action,
+            target = target,
+            arguments = extras,
+        )
+        val result = withContext(DiagnosticsCorrelationContext(requestId)) {
+            runSuspendCatching { extension.execute(request) }
+        }
+        return result.fold(
+            onSuccess = { recordCommandOutcome(requestId, it) },
+            onFailure = { err ->
+                val msg = err.message ?: "Automation command execution failed"
+                requestRegistry.completeFailure(
+                    requestId = requestId,
+                    errorCode = AutomationErrorCodes.EXECUTION_FAILED,
+                    message = msg,
+                    state = RequestLifecycleState.FAILED,
+                )
+                DebugProviderResponses.error(
+                    statusCode = DebugProviderResponses.HTTP_INTERNAL_ERROR,
+                    errorCode = AutomationErrorCodes.EXECUTION_FAILED,
+                    message = msg,
+                    requestId = requestId,
+                )
+            },
+        )
+    }
+
+    private fun recordCommandOutcome(requestId: String, outcome: AutomationCommandResult): DispatchResult = when {
+        outcome.awaitingUserConfirmation -> {
+            lifecycleGuard.beginAwaitingUserConfirmation(requestId)
+            requestRegistry.markAwaitingUserConfirmation(requestId = requestId, message = outcome.message)
+            DispatchResult(
+                ok = outcome.ok,
+                statusCode = DebugProviderResponses.HTTP_ACCEPTED,
+                json = outcome.payloadJson,
+                errorCode = outcome.errorCode,
+            )
+        }
+        outcome.ok -> {
+            val mutationStatus = if (outcome.mutationCommitted) {
+                lifecycleGuard.recordCommittedMutation(requestId)
+                MutationStatus.COMMITTED
+            } else {
+                MutationStatus.NONE
+            }
+            requestRegistry.completeSuccess(
+                requestId = requestId,
+                resultJson = outcome.payloadJson,
+                mutationStatus = mutationStatus,
+                committedTargetKind = outcome.committedTargetKind,
+                committedSanitizedSummary = outcome.committedSanitizedSummary,
+            )
+            DebugProviderResponses.ok(outcome.payloadJson)
+        }
+        else -> {
+            val code = outcome.errorCode ?: AutomationErrorCodes.EXECUTION_FAILED
+            requestRegistry.completeFailure(
+                requestId = requestId,
+                errorCode = code,
+                message = outcome.message ?: "Automation command failed",
+                resultJson = outcome.payloadJson,
+            )
+            DispatchResult(
+                ok = false,
+                statusCode = DebugProviderResponses.HTTP_BAD_REQUEST,
+                json = outcome.payloadJson,
+                errorCode = code,
+            )
+        }
+    }
+
+    private fun requireActiveScope(scope: AdbAutomationScope): AdbSessionSnapshot? {
+        val session = sessionManager.currentSnapshot()
+        return if (session.isActive && scope in session.grantedScopes) session else null
+    }
+
+    private fun requireActiveWithAnyScope(): AdbSessionSnapshot? {
+        val session = sessionManager.currentSnapshot()
+        return if (session.isActive && session.grantedScopes.isNotEmpty()) session else null
+    }
+
+    private fun sessionOrScopeError(requiredScope: AdbAutomationScope?): DispatchResult {
+        val session = sessionManager.currentSnapshot()
+        return if (!session.isActive) {
+            forbiddenError(AutomationErrorCodes.SESSION_INACTIVE, "ADB automation session is inactive or expired")
+        } else {
+            val msg = requiredScope?.let { "Missing required scope: ${it.wireName}" }
+                ?: "Active session has no granted scopes"
+            forbiddenError(AutomationErrorCodes.SCOPE_DENIED, msg)
+        }
+    }
+
+    private fun forbiddenError(
+        errorCode: String,
+        message: String,
+        requestId: String? = null,
+    ): DispatchResult = DebugProviderResponses.error(
+        statusCode = DebugProviderResponses.HTTP_FORBIDDEN,
+        errorCode = errorCode,
+        message = message,
+        requestId = requestId,
+    )
+
+    companion object {
+        const val PATH_CAPABILITIES: String = "/v1/capabilities"
+        const val PATH_STATE: String = "/v1/state"
+        const val PATH_REQUESTS: String = "/v1/requests"
+        const val PATH_RESULT_PREFIX: String = "/v1/result/"
+        const val PATH_DIAGNOSTICS_SOURCES: String = "/v1/diagnostics/sources"
+
+        const val METHOD_ACT: String = "act"
+        const val METHOD_CANCEL: String = "cancel"
+        const val DEFAULT_ACT_ACTION: String = "click"
+
+        const val PARAM_TARGET: String = "target"
+        const val PARAM_ACTION: String = "action"
+        const val PARAM_REQUEST_ID: String = "requestId"
+        const val PARAM_REASON: String = "reason"
+        const val PARAM_LIMIT: String = "limit"
+        const val PARAM_WAIT_MS: String = "waitMs"
+
+        val SUPPORTED_ENDPOINTS: List<String> = listOf(
+            PATH_CAPABILITIES,
+            PATH_STATE,
+            PATH_REQUESTS,
+            "/v1/result/<id>",
+            PATH_DIAGNOSTICS_SOURCES,
+        )
+
+        val SUPPORTED_METHODS: List<String> = listOf(METHOD_ACT, METHOD_CANCEL)
+
+        fun normalizePath(rawPath: String?): String {
+            val trimmed = rawPath?.trim().orEmpty()
+            if (trimmed.isEmpty()) return "/"
+            val withLeading = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+            return if (withLeading.length > 1 && withLeading.endsWith("/")) withLeading.trimEnd('/') else withLeading
+        }
+
+        fun createForTesting(
+            sessionManager: AdbAutomationSessionManager,
+            lifecycleGuard: AutomationLifecycleGuard,
+            requestRegistry: AutomationRequestRegistry,
+            diagnosticsCatalog: AutomationDiagnosticsCatalog = object : AutomationDiagnosticsCatalog {
+                override fun listSources(): List<DiagnosticsSource> = emptyList()
+            },
+            hostStateProvider: AutomationHostStateProvider = EmptyAutomationHostStateProvider,
+            commandExtensions: Set<AutomationCommandExtension> = emptySet(),
+        ): DebugProviderDispatcher = DebugProviderDispatcher(
+            sessionManager = sessionManager,
+            lifecycleGuard = lifecycleGuard,
+            requestRegistry = requestRegistry,
+            diagnosticsCatalog = diagnosticsCatalog,
+            hostStateProvider = hostStateProvider,
+            commandExtensions = commandExtensions,
+        )
+    }
+}

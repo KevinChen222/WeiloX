@@ -128,6 +128,14 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <provider
+            android:name=".automation.WeiloDebugContentProvider"
+            android:authorities="${applicationId}.debug"
+            android:exported="true"
+            android:grantUriPermissions="false"
+            android:multiprocess="false"
+            tools:ignore="ExportedContentProvider" />
+
         <receiver
             android:name=".widget.AmCompactWidgetReceiver"
             android:exported="true"

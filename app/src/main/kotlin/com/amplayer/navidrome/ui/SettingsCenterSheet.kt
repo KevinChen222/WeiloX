@@ -91,7 +91,7 @@ import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.plugin.PluginDiagnosticLogExporter
-import com.amplayer.navidrome.ui.settings.ColorOsKeepAliveHelper
+import com.amplayer.navidrome.ui.settings.AdbTestSessionSettingsPage
 import com.amplayer.navidrome.ui.settings.HifiDspSettingsPage
 import com.amplayer.navidrome.ui.settings.HifiOutputSection
 import com.amplayer.navidrome.ui.settings.LocalSettingsPopoverBackdropTracker
@@ -114,6 +114,7 @@ import com.amplayer.navidrome.ui.settings.SettingsStorageRefreshEffect
 import com.amplayer.navidrome.ui.settings.SettingsStorageState
 import com.amplayer.navidrome.ui.settings.SettingsSubPage
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
+import com.amplayer.navidrome.ui.settings.SettingsSystemSection
 import com.amplayer.navidrome.ui.settings.openSettingsSubPage
 import com.amplayer.navidrome.ui.settings.popSettingsSubPageToRoot
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
@@ -206,6 +207,7 @@ fun SettingsCenterScreen(
     var subPageNavForward by remember { mutableStateOf(true) }
     val hifiDspListState = rememberLazyListState()
     val personalizationListState = rememberLazyListState()
+    val adbTestSessionListState = rememberLazyListState()
     val settingsContextMenuState = rememberAmContextMenuState()
     val settingsMenuBackdrop = rememberLiquidBackdrop()
     val rootTopBarBackdrop = rememberLiquidBackdrop()
@@ -539,31 +541,17 @@ fun SettingsCenterScreen(
 
                                             // System Integration
                                             item(key = "settings_system_compat") {
-                                                WeiloMochiListSection(header = stringResource(R.string.settings_section_system)) {
-                                                    SettingsNavigationRow(
-                                                        title = stringResource(R.string.settings_system_keepalive_title),
-                                                        titleColor = colors.labelPrimary,
-                                                        testTag = "settings_coloros_keepalive",
-                                                        onClick = {
-                                                            DebugEventRecorder.log("SETTINGS", "Open ColorOS keep-alive guide")
-                                                            if (!ColorOsKeepAliveHelper.openBatteryKeepAliveSettings(context)) {
-                                                                toastController.showInfo(
-                                                                    context.getString(R.string.settings_system_keepalive_fallback_toast),
-                                                                )
-                                                            }
-                                                        },
-                                                    )
-                                                    if (pluginDiagnostics.isAvailable) {
-                                                        WeiloMochiListRow(
-                                                            title = stringResource(R.string.plugin_diag_settings_row_title),
-                                                            subtitle = stringResource(R.string.plugin_diag_settings_row_subtitle),
-                                                            value = stringResource(R.string.plugin_diag_entries_count, allPluginLogCount),
-                                                            chevron = true,
-                                                            onClick = { showPluginDiagnosticsDialog = true },
-                                                            modifier = Modifier.testTag("settings_export_plugin_logs"),
-                                                        )
-                                                    }
-                                                }
+                                                SettingsSystemSection(
+                                                    pluginDiagnosticsAvailable = pluginDiagnostics.isAvailable,
+                                                    allPluginLogCount = allPluginLogCount,
+                                                    onOpenPluginDiagnostics = { showPluginDiagnosticsDialog = true },
+                                                    onOpenAdbTestSession = {
+                                                        dragScope.launch { dragOffsetPx.snapTo(0f) }
+                                                        val transition = openSettingsSubPage(SettingsSubPage.ADB_TEST_SESSION)
+                                                        subPageNavForward = transition.isForward
+                                                        activeSubPage = transition.activeSubPage
+                                                    },
+                                                )
                                             }
 
                                             // About
@@ -731,6 +719,18 @@ fun SettingsCenterScreen(
                                         },
                                         onCloseSettings = onBack,
                                         listState = personalizationListState,
+                                    )
+                                }
+
+                                SettingsSubPage.ADB_TEST_SESSION -> {
+                                    AdbTestSessionSettingsPage(
+                                        onBack = {
+                                            val transition = popSettingsSubPageToRoot()
+                                            subPageNavForward = transition.isForward
+                                            activeSubPage = transition.activeSubPage
+                                        },
+                                        onCloseSettings = onBack,
+                                        listState = adbTestSessionListState,
                                     )
                                 }
                             }

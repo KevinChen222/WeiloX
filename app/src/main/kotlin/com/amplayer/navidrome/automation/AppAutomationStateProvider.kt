@@ -1,0 +1,93 @@
+package com.amplayer.navidrome.automation
+
+import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
+import com.amplayer.navidrome.core.automation.spi.AutomationHostStateSnapshot
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.ui.ServerSessionCoordinator
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class AppAutomationStateProvider internal constructor(
+    private val activeServerIdProvider: () -> ServerId?,
+    private val sessionEpochProvider: () -> Long,
+    private val playbackStateProvider: () -> PlaybackUiState,
+    private val currentRouteProvider: () -> String?,
+) : AutomationHostStateProvider {
+
+    @Inject
+    constructor(
+        serverSessionCoordinator: ServerSessionCoordinator,
+        playbackController: PlaybackController,
+        lifecycleObserver: AppAutomationLifecycleObserver,
+    ) : this(
+        activeServerIdProvider = serverSessionCoordinator::currentServerId,
+        sessionEpochProvider = serverSessionCoordinator::currentEpoch,
+        playbackStateProvider = { playbackController.playbackState.value },
+        currentRouteProvider = lifecycleObserver::currentResumedActivityName,
+    )
+
+    override fun currentHostState(): AutomationHostStateSnapshot {
+        val serverId = activeServerIdProvider()
+        val playback = playbackStateProvider()
+        val currentSong = playback.currentSong
+        val extras = buildMap {
+            put(EXTRA_SESSION_EPOCH, sessionEpochProvider().toString())
+            put(EXTRA_SERVER_KIND, classifyServerKind(serverId))
+            put(EXTRA_PLAYBACK_CONNECTED, playback.isConnected.toString())
+            put(EXTRA_HAS_CURRENT_SONG, (currentSong != null).toString())
+            put(EXTRA_QUEUE_SIZE, playback.queueSnapshot.items.size.toString())
+            put(EXTRA_OFFLINE_MODE, playback.offlineMode.toString())
+            put(EXTRA_HAS_PLAYBACK_ERROR, (playback.errorMessage != null).toString())
+            if (currentSong != null) {
+                put(EXTRA_CURRENT_SONG_ID, currentSong.id)
+            }
+        }
+        return AutomationHostStateSnapshot(
+            currentRoute = currentRouteProvider(),
+            activeServerId = serverId?.value,
+            activeAccountRef = null,
+            playbackState = resolvePlaybackState(playback),
+            extras = extras,
+        )
+    }
+
+    private fun classifyServerKind(serverId: ServerId?): String = when {
+        serverId == null -> SERVER_KIND_NONE
+        serverId.isLocalFolderId -> SERVER_KIND_LOCAL_FOLDER
+        serverId.isPluginId -> SERVER_KIND_PLUGIN
+        else -> SERVER_KIND_SUBSONIC
+    }
+
+    private fun resolvePlaybackState(playback: PlaybackUiState): String = when {
+        playback.errorMessage != null -> PLAYBACK_STATE_ERROR
+        playback.isBuffering -> PLAYBACK_STATE_BUFFERING
+        playback.isPlaying -> PLAYBACK_STATE_PLAYING
+        playback.currentSong != null || playback.hasQueue -> PLAYBACK_STATE_PAUSED
+        else -> PLAYBACK_STATE_IDLE
+    }
+
+    companion object {
+        const val PLAYBACK_STATE_IDLE: String = "idle"
+        const val PLAYBACK_STATE_PLAYING: String = "playing"
+        const val PLAYBACK_STATE_PAUSED: String = "paused"
+        const val PLAYBACK_STATE_BUFFERING: String = "buffering"
+        const val PLAYBACK_STATE_ERROR: String = "error"
+
+        const val SERVER_KIND_NONE: String = "none"
+        const val SERVER_KIND_SUBSONIC: String = "subsonic"
+        const val SERVER_KIND_LOCAL_FOLDER: String = "local_folder"
+        const val SERVER_KIND_PLUGIN: String = "plugin"
+
+        const val EXTRA_SESSION_EPOCH: String = "sessionEpoch"
+        const val EXTRA_SERVER_KIND: String = "serverKind"
+        const val EXTRA_PLAYBACK_CONNECTED: String = "playbackConnected"
+        const val EXTRA_HAS_CURRENT_SONG: String = "hasCurrentSong"
+        const val EXTRA_QUEUE_SIZE: String = "queueSize"
+        const val EXTRA_OFFLINE_MODE: String = "offlineMode"
+        const val EXTRA_HAS_PLAYBACK_ERROR: String = "hasPlaybackError"
+        const val EXTRA_CURRENT_SONG_ID: String = "currentSongId"
+    }
+}

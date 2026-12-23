@@ -29,6 +29,7 @@ internal enum class SettingsSubPage {
     ROOT,
     HIFI_DSP,
     CUSTOMIZATION,
+    ADB_TEST_SESSION,
 }
 
 internal data class SettingsSubPageTransition(
