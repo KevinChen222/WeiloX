@@ -27,10 +27,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.compose.asPainter
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.designsystem.diagnostics.ArtworkDiagnosticsBridge
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.cachedMochiRoundedRectangle
 import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
+import com.amplayer.navidrome.core.subsonic.diagnostics.CoverCacheDiagnosticsHook
 
 @Stable
 private class CoverRetentionHolder {
@@ -195,6 +198,13 @@ fun AmCoverArtwork(
         deferColdLoad = deferColdLoad,
         alreadyInitiatedLoad = hasInitiatedLoad,
     )
+    if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_COVER)) {
+        ArtworkDiagnosticsBridge.recordCoverLoadState(
+            deferColdLoad = deferColdLoad,
+            coverKey = stableKey,
+            tier = request?.tier?.name?.lowercase() ?: ArtworkDiagnosticsBridge.TIER_UNKNOWN,
+        )
+    }
     val hasBackingVisual = backingPainter != null
     val fallbackPlaceholderKey = initialCacheHit
         ?.takeUnless { it.isExactTier }
@@ -279,6 +289,13 @@ fun AmCoverArtwork(
                     onSuccess = { state ->
                         loadedPainterForKey = state.painter
                         retention.record(artworkIdentity, state.painter)
+                        if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_COVER)) {
+                            CoverCacheDiagnosticsHook.recordFirstPainted(
+                                firstPaintedMs = 0L,
+                                tier = request?.tier?.name?.lowercase(),
+                                coverKey = stableKey,
+                            )
+                        }
                         if (onPainterLoaded != null && retention.lastReportedPainter !== state.painter) {
                             retention.hasReportedOnce = true
                             retention.lastReportedPainter = state.painter

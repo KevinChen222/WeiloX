@@ -40,6 +40,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.liquidglass.diagnostics.LiquidGlassDiagnosticsBridge
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -818,11 +820,7 @@ private class SharedBlurredBackdropNode(
                     }
                     if (blurScale < 0.99f) {
                         val invBlurScale = 1f / blurScale
-                        withTransform({
-                            scale(scaleX = invBlurScale, scaleY = invBlurScale, pivot = Offset.Zero)
-                        }) {
-                            drawLayer(halfBlurSrc)
-                        }
+                        withTransform({ scale(invBlurScale, invBlurScale, Offset.Zero) }) { drawLayer(halfBlurSrc) }
                     }
                 }
                 baked.record(size = layerSize) {
@@ -846,6 +844,7 @@ private class SharedBlurredBackdropNode(
             sharedBackdrop.extraMarginPx = marginPx
             sharedBackdrop.scaledPadPx = scaledPad
             sharedBackdrop.hasRecorded = true
+            if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordSharedBake(LiquidGlassDiagnosticsBridge.backdropIdFor(rawSource.recordingToken), lastBakedLayer0DrawEpoch, blurPx, samplingScale)
         } else {
             lastLayerSize = IntSize.Zero
             lastHalfLayerSize = IntSize.Zero

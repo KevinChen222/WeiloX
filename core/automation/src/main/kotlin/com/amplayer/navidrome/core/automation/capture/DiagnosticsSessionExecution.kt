@@ -216,6 +216,20 @@ internal object DiagnosticsSessionExecution {
         requestRegistry: AutomationRequestRegistry,
     ): Boolean = requestId in sessions || requestRegistry.getSummary(requestId) != null
 
+    fun parseRequestedSourceIds(extras: Map<String, String>): Set<String>? {
+        val raw = extras["sources"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val ids = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toCollection(LinkedHashSet())
+        return ids.takeIf { it.isNotEmpty() }
+    }
+
+    fun resolveActiveSamplers(
+        frameSamplers: Set<DiagnosticsFrameSourceSampler>,
+        requestedSourceIds: Set<String>?,
+    ): Set<DiagnosticsFrameSourceSampler> {
+        if (requestedSourceIds == null) return frameSamplers
+        return frameSamplers.filterTo(LinkedHashSet()) { it.samplerId in requestedSourceIds }
+    }
+
     fun createSession(
         valid: PrepareValidationResult.Valid,
         extras: Map<String, String>,
@@ -230,6 +244,8 @@ internal object DiagnosticsSessionExecution {
         shotUploadTimeoutMs: Long,
     ): ActiveDiagnosticsSession {
         val clockAnchor = DiagnosticsClockAnchor.capture(clockSource)
+        val requestedSourceIds = parseRequestedSourceIds(extras)
+        val activeSamplers = resolveActiveSamplers(frameSamplers, requestedSourceIds)
         val stagingDir = if (isVisualMode(valid.mode)) zipPackager.createTempSessionDir(valid.requestId) else null
         val shotCoordinator = if (valid.mode == DiagnosticsCaptureMode.SHOTS && stagingDir != null) {
             ShotCaptureCoordinator(valid.requestId, stagingDir, clockAnchor, shotUploadTimeoutMs)
@@ -244,12 +260,14 @@ internal object DiagnosticsSessionExecution {
         return ActiveDiagnosticsSession(
             requestId = valid.requestId, captureMode = valid.mode, targetId = valid.targetId, extras = extras,
             clockAnchor = clockAnchor, startedAtElapsedMs = clock.elapsedRealtimeMillis(),
-            gateMask = computeGateMask(valid.mode, sessionManager, diagnosticsCatalog, frameSamplers),
+            gateMask = computeGateMask(valid.mode, sessionManager, diagnosticsCatalog, activeSamplers, requestedSourceIds),
             ringBuffer = DiagnosticsFrameRingBuffer(),
             deltaEncoder = DiagnosticsFrameDeltaEncoder(clockAnchor.t0MonoNanos),
             stagingDir = stagingDir, shotCoordinator = shotCoordinator, videoCoordinator = videoCoordinator,
             syncMarkerEnabled = valid.syncMarkerEnabled,
             appRouteStart = hostStateProvider.currentHostState().currentRoute,
+            requestedSourceIds = requestedSourceIds,
+            activeSamplers = activeSamplers,
         )
     }
 
@@ -258,7 +276,24 @@ internal object DiagnosticsSessionExecution {
         sessionManager: AdbAutomationSessionManager,
         diagnosticsCatalog: AutomationDiagnosticsCatalog,
         frameSamplers: Set<DiagnosticsFrameSourceSampler>,
+        requestedSourceIds: Set<String>? = null,
     ): Long {
+        if (requestedSourceIds != null) {
+            var mask = if (isVisualMode(mode)) DiagnosticsGate.BIT_VISUAL_CAPTURE else DiagnosticsGate.BIT_NONE
+            for (sampler in frameSamplers) {
+                if (sampler.samplerId in requestedSourceIds) {
+                    mask = mask or sampler.requiredGateBits
+                }
+            }
+            if (sessionManager.hasScope(AdbAutomationScope.DIAGNOSTICS)) {
+                for (source in diagnosticsCatalog.listSources()) {
+                    if (source.descriptor.id in requestedSourceIds) {
+                        mask = mask or source.descriptor.gateBit
+                    }
+                }
+            }
+            return mask
+        }
         var mask = DiagnosticsGate.BIT_UI_STATE or DiagnosticsGate.BIT_NAVIGATION or
             DiagnosticsGate.BIT_RENDER_METRICS or DiagnosticsGate.BIT_AUTOMATION_IPC
         if (isVisualMode(mode)) mask = mask or DiagnosticsGate.BIT_VISUAL_CAPTURE

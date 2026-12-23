@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.core.designsystem.theme
 
 import androidx.compose.ui.graphics.toArgb
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.designsystem.diagnostics.ArtworkDiagnosticsBridge
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.max
@@ -358,11 +360,7 @@ internal object ArtworkPalettePipelines {
             else -> rawTone
         }
 
-        val backgroundColor = HctColorMath.hctToColor(
-            hue = rawHue,
-            chroma = refinedChroma,
-            tone = refinedTone,
-        )
+        val backgroundColor = HctColorMath.hctToColor(hue = rawHue, chroma = refinedChroma, tone = refinedTone)
         val finalHct = HctColorMath.argbToHct(backgroundColor.toArgb())
         val isLightBackdrop = isLightAlbumBackdrop(
             backgroundColor = backgroundColor,
@@ -543,11 +541,7 @@ internal object ArtworkPalettePipelines {
             else -> 38.5 + ((rawTone - 42.0) / 58.0) * (ARTIST_TONE_MAX - 38.5)
         }.coerceIn(ARTIST_TONE_MIN, ARTIST_TONE_MAX)
 
-        val backgroundColor = HctColorMath.hctToColor(
-            hue = rawHue,
-            chroma = refinedChroma,
-            tone = refinedTone,
-        )
+        val backgroundColor = HctColorMath.hctToColor(hue = rawHue, chroma = refinedChroma, tone = refinedTone)
         val finalHct = HctColorMath.argbToHct(backgroundColor.toArgb())
 
         return ArtistBackdropPalette(
@@ -710,7 +704,7 @@ internal object ArtworkPalettePipelines {
                 fluidWeights = fluidWeights,
                 isDarkTheme = effectiveDark,
                 albumBackdrop = albumBackdrop,
-            )
+            ).also { if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID)) ArtworkDiagnosticsBridge.recordPaletteComputed(coverArtId, it.fluidAnchors.firstOrNull()?.toArgb() ?: 0, it.isAchromatic) }
         }
 
         // 3. Score chromatic clusters by hue-neighborhood area + chroma vitality so both dominant
@@ -898,7 +892,7 @@ internal object ArtworkPalettePipelines {
             fluidWeights = fluidWeights,
             isDarkTheme = effectiveDark,
             albumBackdrop = albumBackdrop,
-        )
+        ).also { if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID)) ArtworkDiagnosticsBridge.recordPaletteComputed(coverArtId, it.fluidAnchors.firstOrNull()?.toArgb() ?: 0, it.isAchromatic) }
     }
 
     /**

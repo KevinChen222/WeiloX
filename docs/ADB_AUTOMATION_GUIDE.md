@@ -52,7 +52,7 @@ Reference guide for the `:core:automation` engine, debug-only ADB `ContentProvid
 | `/v1/state` | `ui_read_nav` | Reports session status, lifecycle flags (`isForeground`, `hasWindowFocus`, `isKeyguardLocked`, `isInteractive`, `sensitiveScreenActive`, `awaitingUserConfirmationCount`), `navigationStatus`, `captureStatus`, `mutationStatus`, `currentRoute`, `activeServerId`, `playbackState`, and `activeRequestCount`. Optional `?target=<id>` is checked against `SelfElevationGuard.checkReadTarget`. |
 | `/v1/requests` | Active session + any granted scope | Lists recent tracked automation requests (optional `?limit=<n>`). |
 | `/v1/result/<id>` | Active session + any granted scope | Returns completed JSON result for `<id>` (optional `?waitMs=<ms>`). Returns HTTP `202` (`result_not_ready`, retryable) while pending or `404` (`request_not_found`) if unknown. |
-| `/v1/diagnostics/sources` | `diagnostics` | Returns `activeGateMask` and metadata for every registered `@IntoSet DiagnosticsSource` (including `nav.transition` and `ui.frame_timing`). |
+| `/v1/diagnostics/sources` | `diagnostics` | Returns `activeGateMask` and metadata for every registered `@IntoSet DiagnosticsSource` (all 9 built-in sources across navigation, rendering, artwork, liquid glass, gestures, playback, plugins, and runtime performance). |
 | `/v1/ready/<requestId>` | `diagnostics`, `screenshots`, or `screenrecord` | Plain-text LF readiness check (`ready\n` or `not_ready:<reason>\n`, including `not_ready:screenrecord_unavailable\n` when `screenrecord`/encoder support is absent). |
 | `/v1/next-shot/<requestId>` | `screenshots` | Blocking plain-text LF checkpoint feed emitting `<node>\n` for each requested screenshot and `done\n` when capture finishes. |
 | `/v1/done/<id>` | `screenrecord` | Blocking plain-text LF completion signal for `video` mode: emits `done\n` only after `preRollMs` -> navigation -> `postRollMs` completes, or immediately emits `aborted:<reason>\n` on cancel, navigation failure, sensitive screen, background, window focus loss, lock, or session revocation. |
@@ -363,7 +363,35 @@ adb -s "$SERIAL" shell content call \
 
 ## 8. Diagnostics Capture Modes (`trace`, `shots`, & `video`) and ZIP Bundle Layout
 
-Diagnostics collection is strictly opt-in and gated by `DiagnosticsGate`. When no capture session is active, `NavTransitionDiagnosticSource` (`nav.transition`) and `FrameTimingDiagnosticSource` (`ui.frame_timing`) unregister their `Choreographer` and `Window.OnFrameMetricsAvailableListener` callbacks so idle 120Hz rendering incurs zero overhead.
+Diagnostics collection is strictly opt-in and gated by `DiagnosticsGate`. When no capture session is active, all 9 diagnostic sources stay idle (`activeGateMask == 0`): `NavTransitionDiagnosticSource` (`nav.transition`) and `FrameTimingDiagnosticSource` (`ui.frame_timing`) unregister their `Choreographer` and `Window.OnFrameMetricsAvailableListener` callbacks, core bridges short-circuit on their first line, and `RuntimePerfDiagnosticSource` (`perf.runtime`) samples memory/GC strictly at step boundaries (`sampleNow`) so idle 120Hz rendering incurs zero overhead.
+
+### Discoverable Diagnostic Sources & Selective Gate Isolation (`/v1/diagnostics/sources`)
+
+All 9 sources are multibound via `@IntoSet` into both `DiagnosticsSource` and `DiagnosticsFrameSourceSampler`. Passing `--extra sources:s:<csv>` on `prepare` or `goto` activates **only** the requested source(s) and enables **only** their corresponding `DiagnosticsGate` bits while keeping every unrelated subsystem gate bit at `0`.
+
+| Source ID | Domain | Gate Bit | Sampling Trigger | Captured Telemetry |
+| :--- | :--- | :--- | :--- | :--- |
+| `nav.transition` | `navigation` | `BIT_NAVIGATION` | Choreographer + step boundary | Route, library scroll collapse, title overlay/inline/large alphas, title zoom, album zoom, player sheet progress, back-stack depth. |
+| `ui.frame_timing` | `render` | `BIT_RENDER_METRICS` | `Window.OnFrameMetricsAvailableListener` (off-UI `HandlerThread`) | Display refresh Hz, deadline budget ms, frame duration breakdown (layout/draw/sync/GPU), jank counts, dropped callbacks. |
+| `artwork.cover` | `artwork` | `BIT_ARTWORK_COVER` | Step boundary (`CoverCacheDiagnosticsHook` + `ArtworkDiagnosticsBridge`) | Cover cache `requestGen`, tier, hit/miss classification and counts, decode & first-painted latency ms, `deferColdLoad`, `animatedVideoCoverStatus`. |
+| `artwork.fluid` | `artwork` | `BIT_ARTWORK_FLUID` | Step boundary (`ArtworkDiagnosticsBridge`) | Fluid ping-pong `activeSlot`, `incomingProgress`, `paletteRevision`, `seedArgb`, active pipeline, `isAchromatic`. |
+| `glass.backdrop` | `render` | `BIT_GLASS_BACKDROP` | Step boundary (`LiquidGlassDiagnosticsBridge`) | Tracked backdrop count, total freeze count, active `layer0DrawEpoch` / `lastBakedDrawEpoch`, freeze state/duration, `blurRadiusPx`, `samplingScale`, luminance trigger/tone. |
+| `gesture.nav` | `navigation` | `BIT_GESTURE_NAV` | Step boundary (`UiAutomationRegistry`) | `predictiveBackEnabled`, `backStackDepth`, `activeOverlay` (`none`/`context_menu`/`player_sheet`/modal), `inTransition`, `canPopBrowseRoute`. |
+| `playback.core` | `playback` | `BIT_PLAYBACK` | Step boundary (`PlaybackDiagnosticsBridge` + `PlaybackController`) | `queueItemId`, `queueIndex`, `queueSize`, `isPlaying`, `isBuffering`, `decoderMode`, `xRunCount`, `resolvedQualityTier`, `errorCode`, `hasError`. |
+| `plugin.runtime` | `plugin` | `BIT_PLUGIN_SANDBOX` | Step boundary (`PluginManager` + `PluginRateLimitInspector`) | Installed/enabled plugin counts, active rate-limit cooldown counts & max remaining ms, `authRevision`, correlated `stepId` (redacted; zero secrets/cookies). |
+| `perf.runtime` | `performance` | `BIT_PERF_RUNTIME` | Step boundary only (`sampleNow`, never UI-thread loop) | `Debug.MemoryInfo` (`pssTotalKb`, `dalvikKb`, `nativeKb`, `graphicsKb`), ART GC deltas (`gc-count`, `gc-time`, `blocking-gc-count`), and `collectorOverheadUs`. |
+
+Example selective capture activating only `perf.runtime` and `playback.core` (all other `DiagnosticsGate` bits stay `0`):
+
+```bash
+adb -s <SERIAL> shell content call \
+  --uri content://com.amplayer.navidrome.debug \
+  --method goto \
+  --arg player.controls \
+  --extra capture:s:trace \
+  --extra sources:s:perf.runtime,playback.core \
+  --extra requestId:s:trace-perf-playback-001
+```
 
 ### Capture Modes
 

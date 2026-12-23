@@ -51,6 +51,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.designsystem.diagnostics.ArtworkDiagnosticsBridge
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.designsystem.theme.rememberPowerSaveModeState
 import com.amplayer.navidrome.core.designsystem.theme.rememberSystemAnimatorScaleState
@@ -225,6 +227,7 @@ fun FluidArtworkBackground(
         lastAppliedBitmap = artworkBitmap
         lastAppliedDark = effectiveDark
         lastAppliedOled = isOledMode
+        if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID)) ArtworkDiagnosticsBridge.recordFluidPipelineState(pipeline.name.lowercase(), crossfade.value, (palette.fluidAnchors.firstOrNull() ?: Color.Transparent).toArgb(), coverArtId)
 
         val motionScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
         if (!hadPrevious || motionScale <= 0f || systemAnimatorScale <= 0f) {
@@ -239,6 +242,7 @@ fun FluidArtworkBackground(
                 ),
             )
         }
+        if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID)) ArtworkDiagnosticsBridge.recordFluidPipelineState(pipeline.name.lowercase(), crossfade.value, (palette.fluidAnchors.firstOrNull() ?: Color.Transparent).toArgb(), coverArtId)
     }
 
     // Smooth 60fps fluid clock with zero-idle gating (pauses automatically behind modals/menus).
@@ -511,13 +515,7 @@ private fun AgslFluidCanvas(
 
                 shader.setFloatUniform("uInvResolution", 1f / size.width, 1f / size.height)
                 shader.setFloatUniform("uCrossfade", cf)
-                shader.setFloatUniform(
-                    "uLobeWeights",
-                    0.65f + wn0 * 1.10f,
-                    0.58f + wn1 * 1.05f,
-                    0.52f + wn2 * 1.00f,
-                    0.50f + wn3 * 0.90f,
-                )
+                shader.setFloatUniform("uLobeWeights", 0.65f + wn0 * 1.10f, 0.58f + wn1 * 1.05f, 0.52f + wn2 * 1.00f, 0.50f + wn3 * 0.90f)
                 shader.setFloatUniform("uLobeDecays", decay0, decay1, decay2, decay3)
                 shader.setFloatUniform("uHiLoParams", LOBE_DECAY_HI, 0.48f, LOBE_DECAY_LO, 0.46f)
                 shader.setFloatUniform("uColor0", c0.red, c0.green, c0.blue)

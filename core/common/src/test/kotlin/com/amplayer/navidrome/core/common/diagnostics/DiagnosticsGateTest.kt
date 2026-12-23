@@ -82,4 +82,43 @@ class DiagnosticsGateTest {
         }
         assertNull(coroutineContext.diagnosticsCorrelation())
     }
+
+    @Test
+    fun `selective high bits are single-bit non-overlapping and isolated`() {
+        val allBits = listOf(
+            DiagnosticsGate.BIT_UI_STATE,
+            DiagnosticsGate.BIT_NAVIGATION,
+            DiagnosticsGate.BIT_VISUAL_CAPTURE,
+            DiagnosticsGate.BIT_PLAYBACK,
+            DiagnosticsGate.BIT_NETWORK,
+            DiagnosticsGate.BIT_PLUGIN_SANDBOX,
+            DiagnosticsGate.BIT_RENDER_METRICS,
+            DiagnosticsGate.BIT_AUTOMATION_IPC,
+            DiagnosticsGate.BIT_ARTWORK_COVER,
+            DiagnosticsGate.BIT_ARTWORK_FLUID,
+            DiagnosticsGate.BIT_GLASS_BACKDROP,
+            DiagnosticsGate.BIT_GESTURE_NAV,
+            DiagnosticsGate.BIT_PERF_RUNTIME,
+        )
+
+        var union = 0L
+        for (bit in allBits) {
+            assertEquals("Expected single bit for $bit", 1, java.lang.Long.bitCount(bit))
+            assertEquals("Expected disjoint bit for $bit", 0L, union and bit)
+            union = union or bit
+        }
+        assertEquals(DiagnosticsGate.BIT_ALL, union)
+
+        DiagnosticsGate.enable(DiagnosticsGate.BIT_ARTWORK_COVER)
+        assertTrue(DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_COVER))
+        assertFalse(DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID))
+        assertFalse(DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP))
+        assertFalse(DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GESTURE_NAV))
+        assertFalse(DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_PERF_RUNTIME))
+
+        DiagnosticsGate.setMask(DiagnosticsGate.BIT_ALL)
+        for (bit in allBits) {
+            assertTrue("Expected BIT_ALL to include $bit", DiagnosticsGate.isEnabled(bit))
+        }
+    }
 }

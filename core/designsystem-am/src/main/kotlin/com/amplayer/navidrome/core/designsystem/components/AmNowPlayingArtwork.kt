@@ -45,10 +45,12 @@ import androidx.compose.ui.zIndex
 import coil3.Image as CoilImage
 import coil3.compose.AsyncImage
 import coil3.compose.asPainter
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
+import com.amplayer.navidrome.core.designsystem.diagnostics.ArtworkDiagnosticsBridge
 import com.amplayer.navidrome.core.designsystem.theme.AmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -202,6 +204,7 @@ fun AmNowPlayingArtwork(
         incomingProgress.snapTo(0f)
         transitioningToSlot = targetSlot
         transitionEpoch += 1
+        if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID)) ArtworkDiagnosticsBridge.recordFluidPingPongState(activeSlot, incomingProgress.value, coverArtId = coverRequest?.coverArtId)
     }
 
     LaunchedEffect(transitioningToSlot, incomingReady, transitionEpoch, motion.slowMotionFactor) {
@@ -217,6 +220,7 @@ fun AmNowPlayingArtwork(
         activeSlot = targetSlot
         transitioningToSlot = null
         incomingReady = false
+        if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID)) ArtworkDiagnosticsBridge.recordFluidPingPongState(activeSlot, incomingProgress.value, coverArtId = coverRequest?.coverArtId)
     }
 
     val targetAspectRatio = when {
@@ -339,14 +343,7 @@ fun AmNowPlayingArtwork(
                     )
                     val effectiveAlpha = (params.alpha * handoffAlpha).coerceIn(0f, 1f)
                     if (effectiveAlpha <= 0.002f) return@drawBehind
-                    gaussianShadowPainter.draw(
-                        drawScope = this,
-                        rect = Rect(0f, 0f, size.width, size.height),
-                        cornerRadiusPx = cornerRadius.toPx().coerceIn(0f, size.minDimension * 0.5f),
-                        blurRadiusPx = params.spreadDp.dp.toPx(),
-                        offsetYPx = params.offsetYDp.dp.toPx(),
-                        alpha = effectiveAlpha,
-                    )
+                    gaussianShadowPainter.draw(this, Rect(0f, 0f, size.width, size.height), cornerRadius.toPx().coerceIn(0f, size.minDimension * 0.5f), params.spreadDp.dp.toPx(), params.offsetYDp.dp.toPx(), effectiveAlpha)
                 },
         )
 

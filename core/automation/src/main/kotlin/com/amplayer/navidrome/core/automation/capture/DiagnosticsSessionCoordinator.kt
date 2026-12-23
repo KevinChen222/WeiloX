@@ -143,7 +143,7 @@ class DiagnosticsSessionCoordinator private constructor(
             sessions[valid.requestId] = session
             refreshDiagnosticsGateLocked()
         }
-        for (sampler in frameSamplers) sampler.start(session.ringBuffer)
+        for (sampler in session.activeSamplers) sampler.start(session.ringBuffer)
         DiagnosticsSessionSupport.attachPluginLogTap(pluginDiagnosticLogger, session, lock)
         DiagnosticsSessionSupport.tapDiagnosticsSources(sessionManager, diagnosticsCatalog, session, lock, "prepare")
         return DiagnosticsSessionExecution.buildPreparedResponse(session)
@@ -402,15 +402,19 @@ class DiagnosticsSessionCoordinator private constructor(
     }
 
     private fun stopSamplersIfIdle(endingSession: ActiveDiagnosticsSession) {
-        val otherActive = synchronized(lock) {
-            sessions.values.any { it !== endingSession && it.stage != DiagnosticsSessionStage.FINALIZED && it.abortStatus == null }
+        val stillNeeded = synchronized(lock) {
+            sessions.values
+                .filter { it !== endingSession && it.stage != DiagnosticsSessionStage.FINALIZED && it.abortStatus == null }
+                .flatMapTo(LinkedHashSet()) { it.activeSamplers }
         }
-        if (!otherActive) for (sampler in frameSamplers) sampler.stop()
+        for (sampler in endingSession.activeSamplers) {
+            if (sampler !in stillNeeded) sampler.stop()
+        }
     }
 
     private fun sampleAllSamplersNow(session: ActiveDiagnosticsSession, stepIndex: Int) {
         val nowMono = clockSource.monoNanos()
-        for (sampler in frameSamplers) sampler.sampleNow(session.ringBuffer, nowMono, stepIndex)
+        for (sampler in session.activeSamplers) sampler.sampleNow(session.ringBuffer, nowMono, stepIndex)
     }
 
     private fun onLifecycleEvent(event: AutomationLifecycleEvent) {

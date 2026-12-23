@@ -10,7 +10,9 @@ import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.drm.UnsupportedDrmException
 import androidx.media3.exoplayer.source.BehindLiveWindowException
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import com.amplayer.navidrome.core.playback.R
+import com.amplayer.navidrome.core.playback.diagnostics.PlaybackDiagnosticsBridge
 import com.amplayer.navidrome.core.playback.download.OfflineModeUnavailableException
 import com.amplayer.navidrome.core.playback.stream.drm.DrmNativeStageException
 import com.amplayer.navidrome.core.playback.stream.drm.DrmOperationStage
@@ -40,6 +42,7 @@ internal typealias PlaybackStringResolver = (resId: Int, formatArgs: Array<out A
 
 @UnstableApi
 internal fun logPlaybackFailure(stage: String, error: Throwable, format: Format? = null) {
+    if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_PLAYBACK)) PlaybackDiagnosticsBridge.recordFailureThrowable(error)
     Log.w("PlaybackEngine", playbackFailureDetails(stage, error, format))
 }
 
@@ -157,7 +160,7 @@ internal fun buildPlaybackFailureDiagnosticSummary(
         mediaDrmIsTransient = mediaDrmState?.isTransient ?: carryOver?.mediaDrmIsTransient,
         redactedStackFrames = frames,
         summaryMessage = summaryMessage,
-    )
+    ).also { if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_PLAYBACK)) PlaybackDiagnosticsBridge.recordFailureSummary(it) }
 }
 
 internal enum class PlaybackFailurePhase {
@@ -571,19 +574,10 @@ internal fun PlaybackException.safePlaybackMessage(
 }
 
 private fun hasTimeoutCause(chain: List<Throwable>): Boolean =
-    chain.any {
-        it is SocketTimeoutException ||
-            it is InterruptedIOException ||
-            it is TimeoutCancellationException
-    }
+    chain.any { it is SocketTimeoutException || it is InterruptedIOException || it is TimeoutCancellationException }
 
 private fun hasNetworkUnreachableCause(chain: List<Throwable>): Boolean =
-    chain.any {
-        it is UnknownHostException ||
-            it is ConnectException ||
-            it is NoRouteToHostException ||
-            it is SocketException
-    }
+    chain.any { it is UnknownHostException || it is ConnectException || it is NoRouteToHostException || it is SocketException }
 
 private fun hasTlsCertificateCause(chain: List<Throwable>): Boolean {
     if (chain.any {

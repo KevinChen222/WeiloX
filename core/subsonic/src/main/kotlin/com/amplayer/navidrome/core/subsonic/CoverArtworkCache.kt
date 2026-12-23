@@ -2,11 +2,13 @@ package com.amplayer.navidrome.core.subsonic
 
 import android.content.Context
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.isCacheTimestampFresh
+import com.amplayer.navidrome.core.subsonic.diagnostics.CoverCacheDiagnosticsHook
 import com.amplayer.navidrome.core.subsonic.network.newSubsonicCall
 import java.io.Closeable
 import java.io.IOException
@@ -165,6 +167,7 @@ class CoverArtworkCache internal constructor(
                 null
             }
             if (cached != null) {
+                if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_COVER)) CoverCacheDiagnosticsHook.recordCacheOutcome(CoverCacheDiagnosticsHook.tierForSizePx(cacheKey.sizePx), if (cached.artwork.fromMemory) { if (cached.targetKey == cacheKey) CoverCacheDiagnosticsHook.CACHE_HIT_MEMORY_EXACT else CoverCacheDiagnosticsHook.CACHE_HIT_MEMORY_FALLBACK } else CoverCacheDiagnosticsHook.CACHE_HIT_DISK, coverKey = cacheKey.stableCacheKey)
                 maybeLaunchRevalidation(cached, policy, client, effectivePluginClient, urlProvider, onRevalidatedUpdated)
                 return cached.artwork
             }
@@ -280,6 +283,7 @@ class CoverArtworkCache internal constructor(
         val policy = request.policy
         val album = request.group?.album
         readCached(request, explicitTags, fetchCoverArtId)?.let { hit ->
+            if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_COVER)) CoverCacheDiagnosticsHook.recordCacheOutcome(CoverCacheDiagnosticsHook.tierForSizePx(key.sizePx), if (hit.artwork.fromMemory) CoverCacheDiagnosticsHook.CACHE_HIT_MEMORY_EXACT else CoverCacheDiagnosticsHook.CACHE_HIT_DISK, coverKey = key.stableCacheKey)
             maybeLaunchRevalidation(hit, policy, client, pluginClient, urlProvider, onRevalidatedUpdated)
             return hit.artwork
         }
@@ -311,10 +315,12 @@ class CoverArtworkCache internal constructor(
                 )
                 rememberExact(key, album, explicitTags, policy, result.artwork, meta, writePayload = true)
                 synchronized(lock) { failures.remove(key) }
+                if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_COVER)) CoverCacheDiagnosticsHook.recordCacheOutcome(CoverCacheDiagnosticsHook.tierForSizePx(key.sizePx), CoverCacheDiagnosticsHook.CACHE_HIT_NETWORK, coverKey = key.stableCacheKey)
                 result.artwork
             }
             is Download.NotModified -> null
             is Download.Failure -> {
+                if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_COVER)) CoverCacheDiagnosticsHook.recordCacheOutcome(CoverCacheDiagnosticsHook.tierForSizePx(key.sizePx), CoverCacheDiagnosticsHook.CACHE_HIT_MISS, coverKey = key.stableCacheKey)
                 recordFailure(key, result)
                 null
             }
@@ -630,15 +636,7 @@ class CoverArtworkCache internal constructor(
         } ?: return null
         val (artwork, meta) = pair
         if (album != null) {
-            rememberExact(
-                key = key,
-                album = album,
-                explicitTags = explicitTags,
-                policy = policy.copy(writeDisk = false),
-                artwork = artwork,
-                meta = meta,
-                writePayload = false,
-            )
+            rememberExact(key, album, explicitTags, policy.copy(writeDisk = false), artwork, meta, writePayload = false)
         }
         return CachedHit(
             artwork = artwork,

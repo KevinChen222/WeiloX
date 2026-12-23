@@ -17,6 +17,11 @@ object DiagnosticsGate {
     const val BIT_PLUGIN_SANDBOX: Long = 1L shl 5
     const val BIT_RENDER_METRICS: Long = 1L shl 6
     const val BIT_AUTOMATION_IPC: Long = 1L shl 7
+    const val BIT_ARTWORK_COVER: Long = 1L shl 8
+    const val BIT_ARTWORK_FLUID: Long = 1L shl 9
+    const val BIT_GLASS_BACKDROP: Long = 1L shl 10
+    const val BIT_GESTURE_NAV: Long = 1L shl 11
+    const val BIT_PERF_RUNTIME: Long = 1L shl 12
 
     const val BIT_ALL: Long =
         BIT_UI_STATE or
@@ -26,7 +31,12 @@ object DiagnosticsGate {
             BIT_NETWORK or
             BIT_PLUGIN_SANDBOX or
             BIT_RENDER_METRICS or
-            BIT_AUTOMATION_IPC
+            BIT_AUTOMATION_IPC or
+            BIT_ARTWORK_COVER or
+            BIT_ARTWORK_FLUID or
+            BIT_GLASS_BACKDROP or
+            BIT_GESTURE_NAV or
+            BIT_PERF_RUNTIME
 
     @Volatile
     var activeMask: Long = BIT_NONE

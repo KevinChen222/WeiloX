@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.liquidglass.diagnostics.LiquidGlassDiagnosticsBridge
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import kotlin.math.max
 import kotlin.math.min
@@ -560,6 +562,7 @@ fun rememberAdaptiveDockBackdropState(
             targetBrightness = tracker.smoothedBrightness
             targetRichness = if (currentPalette != null) 0.75f else 0f
         }
+        if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordLuminanceSample(currentBackdrop?.let { LiquidGlassDiagnosticsBridge.backdropIdFor(it.recordingToken) } ?: "dock", schedule.reason?.name?.lowercase(), currentTone.name.lowercase())
     }
 
     val targetDarkness = when {
@@ -758,13 +761,7 @@ private suspend fun captureSettledBackdropSample(
                 emptyList()
             } else {
                 sampleRegions.map { r ->
-                    BackdropSampleRegion(
-                        left = r.left,
-                        top = 0f,
-                        right = r.right,
-                        bottom = 1f,
-                        weight = r.weight,
-                    )
+                    BackdropSampleRegion(left = r.left, top = 0f, right = r.right, bottom = 1f, weight = r.weight)
                 }
             }
             return pixelCopyResources.sampleWindowRect(

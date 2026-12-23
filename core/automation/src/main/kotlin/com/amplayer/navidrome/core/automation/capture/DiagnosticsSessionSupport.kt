@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsErrorCodes
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsFrameDeltaEncoder
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsFrameDeltaRecord
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsFrameRingBuffer
+import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsFrameSourceSampler
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsLogLine
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsManifest
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsPrepareResponse
@@ -33,6 +34,7 @@ import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
 import com.amplayer.navidrome.core.automation.spi.UiHostSnapshot
 import com.amplayer.navidrome.core.automation.transport.DebugProviderResponses
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticTapHandle
 import java.io.File
@@ -92,6 +94,8 @@ internal class ActiveDiagnosticsSession(
     val videoCoordinator: VideoCaptureCoordinator? = null,
     val syncMarkerEnabled: Boolean = false,
     val appRouteStart: String?,
+    val requestedSourceIds: Set<String>? = null,
+    val activeSamplers: Set<DiagnosticsFrameSourceSampler> = emptySet(),
     val steps: MutableList<DiagnosticsStepEntry> = mutableListOf(),
     val logs: MutableList<DiagnosticsLogLine> = mutableListOf(),
     val frames: MutableList<DiagnosticsFrameDeltaRecord> = mutableListOf(),
@@ -115,6 +119,11 @@ internal object DiagnosticsSessionSupport {
         lock: Any,
     ) {
         if (logger == null) return
+        if (session.requestedSourceIds != null &&
+            (session.gateMask and DiagnosticsGate.BIT_PLUGIN_SANDBOX) == DiagnosticsGate.BIT_NONE
+        ) {
+            return
+        }
         val handle = logger.registerTap { entry ->
             synchronized(lock) {
                 if (session.stage == DiagnosticsSessionStage.FINALIZED || session.abortStatus != null) return@synchronized
@@ -253,6 +262,7 @@ internal object DiagnosticsSessionSupport {
     ) {
         if (!sessionManager.hasScope(AdbAutomationScope.DIAGNOSTICS)) return
         for (source in diagnosticsCatalog.listSources()) {
+            if (session.requestedSourceIds != null && source.descriptor.id !in session.requestedSourceIds) continue
             if (!source.isActive()) continue
             val snapshot = runSuspendCatching {
                 source.collectSnapshotJson(correlationId = session.requestId)

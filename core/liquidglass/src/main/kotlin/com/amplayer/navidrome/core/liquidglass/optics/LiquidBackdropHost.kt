@@ -49,6 +49,8 @@ import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.liquidglass.diagnostics.LiquidGlassDiagnosticsBridge
 import com.kyant.backdrop.Backdrop
 import kotlin.math.abs
 import kotlin.math.max
@@ -152,6 +154,7 @@ internal class FreezableLayerBackdrop(
     internal fun markLayer0Draw(nowNs: Long = System.nanoTime()) {
         layer0DrawEpoch += 1L
         layer0ActiveUntilNs = max(layer0ActiveUntilNs, nowNs + LAYER0_DRAW_ACTIVITY_GRACE_NS)
+        if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordLayer0Draw(LiquidGlassDiagnosticsBridge.backdropIdFor(recordingToken), layer0DrawEpoch, nowNs)
     }
 
     internal fun markLayer0Active(
@@ -443,6 +446,7 @@ internal class FreezableLayerBackdropNode(
         }
         val isFrozen = freezeRecording?.invoke() == true
         lastFreezeState = isFrozen
+        if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordFreezeState(LiquidGlassDiagnosticsBridge.backdropIdFor(activeBackdrop.recordingToken), isFrozen)
         if (
             shouldSkipBackdropRecord(
                 isFrozen = isFrozen,
@@ -504,12 +508,7 @@ internal class FreezableLayerBackdropNode(
             try {
                 LiquidBackdropRecordingGuard.whileRecording(activeBackdrop.recordingToken) {
                     if (isHeightCapped) {
-                        clipRect(
-                            left = 0f,
-                            top = 0f,
-                            right = widthPx.toFloat(),
-                            bottom = recordHeightPx.toFloat(),
-                        ) {
+                        clipRect(0f, 0f, widthPx.toFloat(), recordHeightPx.toFloat()) {
                             this@draw.drawContent()
                             overlay?.invoke(this, backdropOrigin)
                         }

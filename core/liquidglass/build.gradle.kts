@@ -9,6 +9,7 @@ android {
 
 dependencies {
     api(projects.core.jelly)
+    implementation(projects.core.common)
     api(libs.androidx.compose.ui)
     api(libs.androidx.compose.ui.graphics)
     api(libs.androidx.compose.foundation)
