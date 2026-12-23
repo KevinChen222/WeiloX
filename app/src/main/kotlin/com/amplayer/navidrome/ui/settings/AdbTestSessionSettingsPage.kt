@@ -45,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.uiAutomationTarget
+import com.amplayer.navidrome.core.automation.mcp.LoopbackMcpServer
 import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
 import com.amplayer.navidrome.core.automation.session.AdbPreAuthSessionController
@@ -98,6 +99,7 @@ internal interface AdbTestSessionEntryPoint {
     fun adbPreAuthSessionController(): AdbPreAuthSessionController
     fun optionalPluginManager(): Optional<PluginManager>
     fun serverSessionCoordinator(): ServerSessionCoordinator
+    fun loopbackMcpServer(): LoopbackMcpServer
 }
 
 @Composable
@@ -246,6 +248,9 @@ internal fun AdbTestSessionSettingsPage(
                         },
                     )
                 }
+            }
+            item(key = "adb_session_mcp_bridge") {
+                AdbMcpBridgeCard(sessionManager, entryPoint?.loopbackMcpServer(), snapshot)
             }
             item(key = "adb_session_playlist_grants") {
                 AdbPlaylistGrantsCard(

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_adb_mcp_card_header">Loopback MCP Bridge</string>
+    <string name="settings_adb_mcp_card_footer">Bound strictly to localhost with Bearer token, Host, and Origin checks. Stops immediately when disabled, expired, or revoked.</string>
+    <string name="settings_adb_mcp_endpoint_title">Loopback Endpoint</string>
+    <string name="settings_adb_mcp_endpoint_value">http://localhost:%1$d/mcp</string>
+    <string name="settings_adb_mcp_status_running">Running</string>
+    <string name="settings_adb_mcp_status_starting">Starting...</string>
+    <string name="settings_adb_mcp_forward_title">ADB Port Forward Command</string>
+    <string name="settings_adb_mcp_copy_forward_button">Copy Forward Command</string>
+    <string name="settings_adb_mcp_forward_copied_toast">ADB forward command copied</string>
+    <string name="settings_adb_mcp_token_title">Bearer Token</string>
+    <string name="settings_adb_mcp_token_masked">****...%1$s</string>
+    <string name="settings_adb_mcp_copy_token_button">Copy Token</string>
+    <string name="settings_adb_mcp_rotate_token_button">Rotate Token</string>
+    <string name="settings_adb_mcp_token_copied_toast">MCP bearer token copied</string>
+    <string name="settings_adb_mcp_token_rotated_toast">MCP bearer token rotated</string>
+</resources>

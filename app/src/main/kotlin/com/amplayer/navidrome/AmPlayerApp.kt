@@ -8,6 +8,7 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.amplayer.navidrome.automation.AppAutomationLifecycleObserver
 import com.amplayer.navidrome.core.automation.capture.StreamingDiagnosticsZipPackager
+import com.amplayer.navidrome.core.automation.mcp.LoopbackMcpServer
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
@@ -52,6 +53,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         fun adaptivePrefetchCache(): InMemoryAdaptivePrefetchCache
         fun automationLifecycleObserver(): AppAutomationLifecycleObserver
         fun adbAutomationSessionManager(): AdbAutomationSessionManager
+        fun loopbackMcpServer(): LoopbackMcpServer
         fun streamingDiagnosticsZipPackager(): StreamingDiagnosticsZipPackager
     }
 
@@ -75,6 +77,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         LauncherIconSwitcher.reconcileAliasesIfNeeded(this)
         val deps = entryPoint()
         registerActivityLifecycleCallbacks(deps.automationLifecycleObserver())
+        deps.loopbackMcpServer().startObservingSession()
         deps.serverSessionCoordinator().registerIsolationListener { nextServerId ->
             deps.optionalPluginSessionIsolator().ifPresent { it.onActiveSourceSwitched(nextServerId) }
             val sessionManager = deps.adbAutomationSessionManager()

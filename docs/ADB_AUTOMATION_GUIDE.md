@@ -598,3 +598,64 @@ REQ_ID=video-001; adb -s <SERIAL> shell content call --uri content://com.amplaye
 4. **Readable state**: pass live `enabled`, `checked`, `selected`, `entryId`, and `occurrence` state so `/v1/visible`, `wait`, and `assert` report deterministic truth.
 5. **Permissions & side-effects**: classify tools with `requiredScopes` and `ToolSideEffectLevel`, and mark human-only security/auth controls `protectedFromMutation = true` (`SelfElevationGuard`).
 6. **Optional diagnostics**: register an `@IntoSet DiagnosticsSource` (gated by `DiagnosticsGate`) if the feature produces runtime telemetry useful for debugging.
+
+---
+
+## 10. Optional Loopback MCP Adapter
+
+WeiloX includes an optional, zero-dependency loopback MCP Streamable HTTP adapter (`LoopbackMcpServer`) built on pure JDK `ServerSocket` bound strictly to `localhost` on an ephemeral port (never `0.0.0.0`).
+
+### Enabling & Forwarding
+
+1. Open **Settings -> System -> ADB Test Session**, start an active session, and enable **MCP Loopback Bridge** (`mcp_loopback`). Because `mcp_loopback` is in `PREAUTH_FORBIDDEN_SCOPES`, it is always OFF by default and can never be auto-started via ADB pre-authorization.
+2. In the **Loopback MCP Bridge** card, copy the port-forward command and Bearer token (the UI shows only the masked fingerprint `****...<fingerprint>`; raw tokens are kept strictly in memory and read only on explicit human button press):
+
+```bash
+adb -s <SERIAL> forward tcp:<PORT> tcp:<PORT>
+```
+
+### MCP Streamable HTTP Protocol (`POST http://localhost:<PORT>/mcp`)
+
+All requests must use `POST http://localhost:<PORT>/mcp` with `Host: localhost:<PORT>` and `Authorization: Bearer <TOKEN>`.
+
+- **`initialize`**: Returns `protocolVersion` (`2025-03-26`), `capabilities: {"tools": {}}`, and `serverInfo: {"name": "WeiloX", "version": "1"}`.
+- **`notifications/initialized`**: Returns HTTP `202 Accepted` with an empty body.
+- **`tools/list`**: Dynamically enumerates tools from `ToolRegistry` (including all six playlist tools) plus safe read/navigation tools (`get_state`, `list_targets`, `plan_navigation`, `goto_target`), strictly filtered by the active session's `grantedScopes`.
+- **`tools/call`**: Enforces `SelfElevationGuard` and dispatches directly to the shared `@Singleton` `ToolRegistry` / `AgentPluginToolDispatcher` / `UiAutomationEngine`, sharing 100% of `AdbAutomationSessionManager`, `PluginTrafficController` rate-limit cooldowns, per-account playlist grants, and `AgentMutationLedgerStore` idempotency.
+
+```bash
+TOKEN="<COPIED_IN_MEMORY_TOKEN>"
+PORT="<BOUND_PORT>"
+
+# 1. Initialize MCP session
+curl -sS -X POST "http://localhost:${PORT}/mcp" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+
+# 2. Send initialized notification (expects HTTP 202)
+curl -i -sS -X POST "http://localhost:${PORT}/mcp" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+# 3. Discover scope-filtered tools
+curl -sS -X POST "http://localhost:${PORT}/mcp" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+
+# 4. Invoke a tool (e.g. list_sources when playlist_read is granted)
+curl -sS -X POST "http://localhost:${PORT}/mcp" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_sources","arguments":{"requestId":"mcp-sources-001"}}}'
+```
+
+### Security Guards & Lifecycle Teardown
+
+- **Loopback-only `Host` check (DNS rebinding defense)**: Requests with any non-loopback `Host` header are rejected with `403 Forbidden`.
+- **Browser CSRF defense**: Requests with any non-empty `Origin` header are rejected with `403 Forbidden`.
+- **Constant-time Bearer authentication**: Missing or invalid `Authorization: Bearer <token>` headers fail with `401 Unauthorized` via SHA-256 + `MessageDigest.isEqual`; raw tokens are never logged.
+- **Framing & concurrency ceilings**: `5s` socket read timeout, `<= 8 KiB` headers (`431`), `<= 256 KiB` body (`413`), `POST /mcp` only (`404`/`405`), and max `4` concurrent connections (`503`).
+- **Immediate teardown**: Turning off `mcp_loopback`, rotating/revoking the session, or reaching TTL expiry immediately closes the listening `ServerSocket` and all active client sockets.

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_adb_mcp_card_header">本地回环 MCP 桥接</string>
+    <string name="settings_adb_mcp_card_footer">仅绑定 localhost，并校验 Bearer 令牌、Host 与 Origin；关闭开关、会话过期或撤销时立即停止监听。</string>
+    <string name="settings_adb_mcp_endpoint_title">回环端点</string>
+    <string name="settings_adb_mcp_endpoint_value">http://localhost:%1$d/mcp</string>
+    <string name="settings_adb_mcp_status_running">运行中</string>
+    <string name="settings_adb_mcp_status_starting">启动中…</string>
+    <string name="settings_adb_mcp_forward_title">ADB 端口转发命令</string>
+    <string name="settings_adb_mcp_copy_forward_button">复制转发命令</string>
+    <string name="settings_adb_mcp_forward_copied_toast">已复制 ADB 端口转发命令</string>
+    <string name="settings_adb_mcp_token_title">Bearer 令牌</string>
+    <string name="settings_adb_mcp_token_masked">****...%1$s</string>
+    <string name="settings_adb_mcp_copy_token_button">复制令牌</string>
+    <string name="settings_adb_mcp_rotate_token_button">轮换令牌</string>
+    <string name="settings_adb_mcp_token_copied_toast">已复制 MCP Bearer 令牌</string>
+    <string name="settings_adb_mcp_token_rotated_toast">已轮换 MCP Bearer 令牌</string>
+</resources>
