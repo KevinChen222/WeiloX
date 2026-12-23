@@ -5,8 +5,8 @@
 > [!IMPORTANT]
 > **Scope & Clean-Room Notice**
 > - **Open-Source Host Only**: WeiloX is an open-source audio player host and isolated QuickJS sandbox runtime. It does **not** bundle, host, or ship any third-party platform scripts or streaming endpoints; all plugins are authored and imported independently by developers or users. All `*.example.com` hosts in this guide are fictional placeholders.
-> - **Self-Contained Specification (Host version SSOT: [`app/build.gradle.kts`](../app/build.gradle.kts) / `DEFAULT_HOST_VERSION`)**: Covers modular `.zip` / `.wlxplugin` packages, `plugin.json` (`schemaVersion = 1`), live zero-reinstall bilingual i18n (`zh-CN` / `en`), all **47 runtime hooks**, first-class Podcasts & Episodes, declarative Library/Search/Home extensions, HLS/DASH/**SABR v1 VoD audio**, bounded chunked Range streaming, Android MediaDrm + `acquireDrmLicense`, native-grade authenticated HTTP/WebView/CookieJar parity (`env.userAgent`, `env.acceptLanguage`, `env.cookies`), redacted runtime diagnostic log export, 3-mode native authentication, LX Music v2.0+ enhancers, sandbox security policies, shims, and CLI verification.
-> - **Official Clean-Room SDK Artifacts**: Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · Types [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · Modular Starter [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · Single-File Starter [`demo-plugin.js`](./plugin-sdk/demo-plugin.js).
+> - **Self-Contained Specification (Host version SSOT: [`app/build.gradle.kts`](../app/build.gradle.kts) / `DEFAULT_HOST_VERSION`)**: Covers modular `.zip` / `.wlxplugin` packages, `plugin.json` (`schemaVersion = 1`), live zero-reinstall bilingual i18n (`zh-CN` / `en`), all **49 primary hooks** (`47` top-level hooks + `qrAuth.createQr` & `qrAuth.pollQr`) and **2 LX enhancer actions** (`musicUrl`, `lyric`), first-class Podcasts & Episodes, declarative Library/Search/Home extensions, HLS/DASH/**SABR v1 VoD audio**, bounded chunked Range streaming, Android MediaDrm + `acquireDrmLicense`, native-grade authenticated HTTP/WebView/CookieJar parity (`env.userAgent`, `env.acceptLanguage`, `env.cookies`), redacted runtime diagnostic log export, 3-mode native authentication, LX Music v2.0+ enhancers, sandbox security policies, shims, and offline/on-device automated testing.
+> - **Official Clean-Room SDK Artifacts**: Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · Types [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · Full 49-Hook Modular Starter [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · Single-File Starter [`demo-plugin.js`](./plugin-sdk/demo-plugin.js) · Automated Testing Guide [`PLUGIN_TESTING_GUIDE.md`](./PLUGIN_TESTING_GUIDE.md).
 
 ---
 
@@ -17,8 +17,8 @@
 | Format | Recommended Use | Metadata Location | Key Capabilities |
 | :--- | :--- | :--- | :--- |
 | **Modular `.zip` / `.wlxplugin`** (Recommended) | Production sources with icons, podcasts, extensions & multi-file `require('./...')` | `plugin.json` + `locales/*.json` | Zero-build relative `require` (`.js`/`.cjs`/`.json`), live relocalization, `primary` or `lx_enhancer` |
-| **Single-File `.js`** | Lightweight or legacy MusicFree-compatible scripts | `module.exports` + inline `i18n` | All 47 hooks, live relocalization, 3-mode auth |
-| **LX Enhancer `.js` / `.zip`** | High-res stream URL / lyric resolver attached to a primary source | JSDoc `@name` header or `plugin.json` (`kind: "lx_enhancer"`) | Seamless fallback to primary source; auto-skipped for podcasts |
+| **Single-File `.js`** | Lightweight or legacy MusicFree-compatible scripts | `module.exports` + inline `i18n` | All 49 primary hooks (`47` top-level + `qrAuth.{createQr,pollQr}`), live relocalization, 3-mode auth |
+| **LX Enhancer `.js` / `.zip`** | High-res stream URL / lyric resolver attached to a primary source | JSDoc `@name` header or `plugin.json` (`kind: "lx_enhancer"`) | `musicUrl` & `lyric` actions; seamless fallback to primary source; auto-skipped for podcasts |
 
 **Directory Layout** (unique top-level wrapper folder is auto-stripped; `__MACOSX/`, `.DS_Store`, `Thumbs.db` ignored):
 ```text
@@ -161,12 +161,15 @@ Throw `Error` with `err.code` (plus optional `err.httpStatus` / `err.retryAfterM
 - **Globals**: `env` (`os`, `language`, `userAgent`, `acceptLanguage`, `getUserVariables`, `storage`, `cookies.{get,getHeader}`, `t`), `fetch` (HLS/DASH MIME decoded as UTF-8 text; binary `body` & `bytes()`/`arrayBuffer()`), `Headers` (`getSetCookie()`), `Response`, `AbortController`/`AbortSignal`, `URL` (lowercase `hostname`)/`URLSearchParams`, `TextEncoder`/`TextDecoder`, `atob`/`btoa`, `Buffer`, `setTimeout`/`clearTimeout` (`0..5000 ms`, max 64), `process`, `console` (`log`/`info`/`warn`/`error`/`debug`, last 64 entries/eval, **1024 chars**/line, auto-captured into the host diagnostic log), `__filename`, `__dirname`, `lx` (incl. `lx.utils.zlib.{inflate,deflate}`).
 - **Runtime Diagnostic Log Export & Automatic Redaction**: WeiloX records a bounded rolling log (`1,500` entries, ~`1 MiB` persisted in app cache across restarts/sandbox resets, with an aligned `768 KiB` `.log` export timeline budget and all-category error-anchored windowing) covering JS `console.*`, sandbox lifecycle/timeouts, HTTP status/latency/SSRF & allowlist blocks/429 backoff, auth events, resolved stream & correlation-ID SABR session summaries, DRM stages, and ExoPlayer/codec-fallback errors, along with device/ABI/`DeviceAudioCapabilities` (Widevine/ClearKey, `SabrSupport: v1`, Atmos/EAC3/AC3/ALAC/FLAC) and installed plugin metadata. Sensitive headers (`Authorization`, `Cookie`, `Set-Cookie`, `Media-User-Token`, `Music-User-Token`, `X-API-Key`, auth/token/session/visitor headers), secret query parameters, `Bearer`/`Basic` tokens, JWTs, cookie pairs, and SABR opaque fields (`ustreamerConfig`, `poToken`, `playbackCookie`, `reloadContext`, `reloadToken`, `sabrContext`) are automatically redacted to `[REDACTED len=N]`, and `userVariables` report key names & `SET`/`EMPTY` presence only. Users can export or one-tap share `.log` reports from **Plugin Detail → Diagnostic Logs** (single plugin) or **Settings → System → Export All Plugin Runtime Logs** (all plugins).
 - **Forbidden / Absent**: `fs`, `path`, `os`, `child_process`, `cluster`, `vm`, `worker_threads`, `stream`, `events`, `zlib` (`require('zlib')` unavailable; use `lx.utils.zlib` or pure JS), `net`, `tls`, `http`, `https`, `dns`, `dgram`, Node `crypto`, `XMLHttpRequest`, `WebSocket`, `ReadableStream`, `window`, `document`, `localStorage`, `sessionStorage`, `navigator`, `crypto.subtle`, `setInterval`.
-- **CLI Verification & Packing**:
+- **CLI Verification, Offline Contract Testing & Packing**:
   ```bash
   # Host version defaults to app/build.gradle.kts (override with -PhostVersion=<semver>)
   ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -Plang=en --no-daemon
+  # Offline JVM contract test emitting the shared PluginTestRunReport JSON schema (optional -PoutputReport=<file> -Pjson=true)
+  ./gradlew :core:plugin-runtime:testPluginContract -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -Plang=en --no-daemon
   ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
   ```
+- **On-Device Automated Plugin Testing (ADB & Loopback MCP)**: After offline checks pass, run on-device contract, runtime, and integration tests across all 49 primary hooks + 2 LX enhancer actions using the 12 `plugin.*` tools (`PLUGIN_TEST_READ` / `PLUGIN_TEST_PLAYBACK` scopes, opaque `entityRef` chaining, automatic playback context restore, and `PluginLyricsParseInspector` host lyrics parse comparison). See **[Plugin Testing Guide (`PLUGIN_TESTING_GUIDE.md`)](./PLUGIN_TESTING_GUIDE.md)**.
 
 ---
 
@@ -253,4 +256,4 @@ adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.plugin
 - [ ] Both `locales/en.json` and `locales/zh-CN.json` cover every manifest and runtime `env.t(...)` string.
 - [ ] `networkPolicy.allowedHosts` covers every API, CDN, artwork, redirect, and DRM license domain (no bare `"*"`, `allowPrivateNetwork: false` for public services).
 - [ ] Pagination is 1-based with accurate `isEnd: true`; `duration` is in seconds; `getMediaSource` honors `options.qualityTier` ceiling & marks trials `isPreview: true`; SABR v1 returns HTTPS URL + explicit `expiresInSec >= 10` + valid `sabr` launch config (no cookies/tokens/scripts); errors use the 14 standard `PluginErrorCode`s.
-- [ ] `verifyPluginScript` passes for both `en` and `zh-CN` with zero errors, zero warnings, and zero top-level network calls.
+- [ ] Both `verifyPluginScript` and `testPluginContract` pass for `en` and `zh-CN` with zero errors, zero warnings, and zero top-level network calls.

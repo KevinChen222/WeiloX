@@ -21,6 +21,9 @@
  * Verify any plugin script, `.zip`/`.wlxplugin` archive, or unpacked package folder locally:
  *   ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg
  *
+ * Run offline JVM contract tests (emitting the shared `PluginTestRunReport` JSON schema):
+ *   ./gradlew :core:plugin-runtime:testPluginContract -PpluginFile=docs/plugin-sdk/demo-plugin-pkg
+ *
  * Pack a modular plugin folder into a distributable `.zip`:
  *   ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip
  */

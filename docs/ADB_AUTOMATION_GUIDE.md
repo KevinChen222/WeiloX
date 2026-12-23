@@ -33,12 +33,12 @@ Reference guide for the `:core:automation` engine, debug-only ADB `ContentProvid
 - **`Binder.getCallingUid()` trust limitation**: Android reports the caller's UID (`2000` for `adb shell`), not the identity of a specific paired PC. Anyone with an active USB or wireless ADB shell on the device shares UID `2000`. Treat pre-authorization as a local developer convenience bounded by unlocked-device and foreground checks, not per-host cryptographic authentication.
 - **Memory-only live sessions vs. `noBackupFilesDir` pre-authorization**:
   - Active session state, live grants, and MCP bearer tokens remain **strictly in memory** and vanish on revocation, TTL expiry, or process exit.
-  - Optional ADB auto-start pre-authorization (`AdbPreAuthConfig`) is stored atomically in private `context.noBackupFilesDir/adb_automation_preauth.json`. It contains **non-secret bounds only** (default OFF, duration preset `15`/`30`/`60`/`120` min with default `30` min, expiry preset `1d`/`7d`/`30d`/`permanent` with default `7d`, `allowAutoRenew` default OFF, allowed scopes defaulting to `ui_read_nav` + `diagnostics` + `screenshots`, optional persisted dev `allowedPluginIds`, and scoped `allowedPlaylistReadAccounts`).
+  - Optional ADB auto-start pre-authorization (`AdbPreAuthConfig`) is stored atomically in private `context.noBackupFilesDir/adb_automation_preauth.json`. It contains **non-secret bounds only** (default OFF, duration preset `15`/`30`/`60`/`120` min with default `30` min, expiry preset `1d`/`7d`/`30d`/`permanent` with default `7d`, `allowAutoRenew` default OFF, allowed scopes defaulting to `ui_read_nav` + `diagnostics` + `screenshots`, optional persisted dev `allowedPluginIds`, optional non-destructive plugin test allowlist `allowedPluginTestIds`, and scoped `allowedPlaylistReadAccounts`).
   - Because it lives in `noBackupFilesDir`, pre-authorization is excluded from Android Auto Backup, WeiloX Backup v5, DataStore, and SharedPreferences so grants never migrate across devices or backups.
-- **Hard-forbidden pre-auth scopes (`PREAUTH_FORBIDDEN_SCOPES`)**: `playlist_write`, `playlist_nav`, and `mcp_loopback` can **never** be pre-authorized; `AdbPreAuthConfig.sanitized()` strips them even if modified on disk, and `start_session` rejects them with `self_elevation_forbidden`.
+- **Hard-forbidden pre-auth scopes (`PREAUTH_FORBIDDEN_SCOPES`)**: `playlist_write`, `playlist_nav`, `mcp_loopback`, and `plugin_test_playback` can **never** be pre-authorized; `AdbPreAuthConfig.sanitized()` strips them even if modified on disk, and `start_session` rejects them with `self_elevation_forbidden`.
 - **Two distinct revocation operations**:
   1. **End Current Session** (UI button or `stop_session`): terminates only the active in-memory session and preserves pre-authorization settings.
-  2. **Revoke Auto-Start Authorization** (human-only UI button calling `revokeAutoStartAuthorization()`): immediately terminates any active session **and** disables pre-authorization while clearing persisted `allowedPluginIds` and `allowedPlaylistReadAccounts`.
+  2. **Revoke Auto-Start Authorization** (human-only UI button calling `revokeAutoStartAuthorization()`): immediately terminates any active session **and** disables pre-authorization while clearing persisted `allowedPluginIds`, `allowedPluginTestIds`, and `allowedPlaylistReadAccounts`.
 
 ---
 
@@ -81,7 +81,7 @@ Reference guide for the `:core:automation` engine, debug-only ADB `ContentProvid
 | `start` | Active prepared session | Executes a prepared diagnostics session identified by `--arg <requestId>` (or `--extra requestId:s:<id>`), collects frame/step/log telemetry (and `shots` checkpoints), commits the streaming ZIP bundle, and returns `DiagnosticsStartResponse` with `summary` and `artifactUri`. |
 | `wait` | `ui_read_nav` | Polls until a condition (`visible`, `gone`, `enabled`, `settled`, `page`, `menu_open`, `menu_closed`, `checked`, `selected`) holds on optional `--arg <targetId>` within `--extra timeoutMs:s:<ms>`. |
 | `assert` | `ui_read_nav` | Evaluates one or more property expectations (`visible`, `enabled`, `checked`, `selected`, `occluded`, `settled`, `label`, `page`, `menuOwner`, `entryId`, `stickyPinned`) on `--arg <targetId>` and returns structured per-check pass/fail records. |
-| `invoke` | Tool's `requiredScopes` (+ per-account playlist grant for playlist tools) | Invokes a host-audited business tool registered in `/v1/tools` (`--arg <toolId>`, `--extra requestId:s:<id>`, plus tool-specific `--extra <key>:s:<val>`). Supports all six playlist tools (`list_sources`, `search_catalog`, `list_user_playlists`, `get_playlist_tracks`, `create_playlist`, `modify_playlist_tracks`) with identical semantics over ADB and loopback MCP. |
+| `invoke` | Tool's `requiredScopes` (+ per-account playlist grant for playlist tools; `allowedPluginTestIds` ceiling for pre-auth plugin testing) | Invokes a host-audited business tool registered in `/v1/tools` (`--arg <toolId>`, `--extra requestId:s:<id>`, plus tool-specific `--extra <key>:s:<val>`). Supports all six playlist tools (`list_sources`, `search_catalog`, `list_user_playlists`, `get_playlist_tracks`, `create_playlist`, `modify_playlist_tracks`) and all twelve `plugin.*` testing/diagnostics tools (`plugin.list`, `plugin.inspect`, `plugin.capabilities`, `plugin.test.*`, `plugin.logs`) with identical semantics over ADB and loopback MCP. |
 | `cancel` | Active session | Cancels an in-flight request identified by `--arg <requestId>` or `--extra requestId:s:<id>` (optional `--extra reason:s:<text>`). Preserves committed mutations and pending user confirmations. |
 
 ### Plugin Dev Endpoints (`content://com.amplayer.navidrome.plugins`, `${applicationId}.plugins`)
@@ -97,9 +97,9 @@ Requires Shell UID `2000`, active session, and `plugin_install` scope. Full copy
 
 ---
 
-## 4. Ten Independent Scopes
+## 4. Twelve Independent Scopes
 
-Starting a session from **ADB Test Session** enables `ui_read_nav` only; all other nine scopes default to OFF and must be enabled individually by the user.
+Starting a session from **ADB Test Session** enables `ui_read_nav` only; all other eleven scopes default to OFF and must be enabled individually by the user.
 
 | Scope Enum | Wire Name | Purpose & Constraints |
 | :--- | :--- | :--- |
@@ -110,9 +110,11 @@ Starting a session from **ADB Test Session** enables `ui_read_nav` only; all oth
 | `SCREENRECORD` | `screenrecord` | Permits screen recording under the same lifecycle guards. **Privacy warning**: system notifications, overlays, or other visible content may be captured during recording. |
 | `PLUGIN_INSTALL` | `plugin_install` | Permits allowlisted plugin dev updates; disabling clears the dev allowlist. Privilege escalations always require human confirmation. |
 | `PLAYLIST_READ` | `playlist_read` | Independent playlist read scope; also requires a matching per-`(serverId, accountRef)` grant. |
-| `PLAYLIST_WRITE` | `playlist_write` | Independent playlist write scope; also requires a matching per-`(serverId, accountRef)` grant. |
-| `PLAYLIST_NAV` | `playlist_nav` | Independent post-write playlist navigation scope; also requires a matching per-`(serverId, accountRef)` grant. |
-| `MCP_LOOPBACK` | `mcp_loopback` | Default OFF. Optional local loopback bridge bound to `localhost`, protected by a 256-bit in-memory bearer token verified with constant-time SHA-256 comparison. |
+| `PLAYLIST_WRITE` | `playlist_write` | Independent playlist write scope; also requires a matching per-`(serverId, accountRef)` grant. In `PREAUTH_FORBIDDEN_SCOPES`. |
+| `PLAYLIST_NAV` | `playlist_nav` | Independent post-write playlist navigation scope; also requires a matching per-`(serverId, accountRef)` grant. In `PREAUTH_FORBIDDEN_SCOPES`. |
+| `MCP_LOOPBACK` | `mcp_loopback` | Default OFF. Optional local loopback bridge bound to `localhost`, protected by a 256-bit in-memory bearer token verified with constant-time SHA-256 comparison. In `PREAUTH_FORBIDDEN_SCOPES`. |
+| `PLUGIN_TEST_READ` | `plugin_test_read` | Base scope for all twelve `plugin.*` inspection, capability, contract/runtime test, report, and redacted log tools. Supports optional per-`pluginId` non-destructive pre-authorization bounded strictly to `allowedPluginTestIds`. |
+| `PLUGIN_TEST_PLAYBACK` | `plugin_test_playback` | Required for real playback E2E verification (`runtime.playback.e2e`) and `integration.ui.playback_sync` (with automatic playback context restore). Hard-listed in `PREAUTH_FORBIDDEN_SCOPES` (never pre-authorized). |
 
 Disabling all three playlist scopes clears active playlist grants; switching accounts on a server immediately invalidates grants belonging to the previous account via `onServerAccountChanged`.
 
@@ -134,11 +136,11 @@ Disabling all three playlist scopes clears active playlist grants; switching acc
 
 `SelfElevationGuard` returns `self_elevation_forbidden` (`403`) whenever an automation call attempts to:
 
-- Target or mutate `settings.adb_test_session*`, `adb_test_session*`, `automation_session*`, `plugin_privilege*`, `plugin_permission_confirm*`, `mcp_bridge*`, or any pre-authorization control (`preauth`, `pre_auth`, `auto_start`, `autostart`, `auto_renew`, `autorenew`, `allowed_plugin`, `revoke_preauth`, `preauth_expiry`, `allowed_playlist_read`).
-- Invoke actions that modify pre-authorization settings, grant/expand scopes, approve plugin installs or privilege escalations, or toggle/rotate MCP bridge settings.
+- Target or mutate `settings.adb_test_session*`, `adb_test_session*`, `automation_session*`, `plugin_privilege*`, `plugin_permission_confirm*`, `mcp_bridge*`, or any pre-authorization control (`preauth`, `pre_auth`, `auto_start`, `autostart`, `auto_renew`, `autorenew`, `allowed_plugin`, `allowed_plugin_test`, `plugin_test_preauth`, `plugin_test_allowlist`, `revoke_preauth`, `preauth_expiry`, `allowed_playlist_read`).
+- Invoke actions that modify pre-authorization settings, grant/expand scopes (including `grant_plugin_test`, `enable_plugin_test`, `set_plugin_test`), approve plugin installs or privilege escalations, or toggle/rotate MCP bridge settings.
 - Read, copy, reveal, or export raw MCP bearer tokens (including via `/v1/state?target=...`).
 
-Read-only inspection of `settings.adb_test_session` remains permitted; all pre-authorization configuration and full revocation require direct human interaction in the Settings UI.
+Read-only inspection of `settings.adb_test_session` remains permitted; all pre-authorization configuration (including `allowedPluginTestIds` and `plugin_test_playback` manual session grants) and full revocation require direct human interaction in the Settings UI.
 
 ---
 
@@ -358,6 +360,19 @@ adb -s "$SERIAL" shell content call \
   --extra removeSongIds:s:"<SONG_ID_1>" \
   --extra openAfterWrite:s:false
 ```
+
+---
+
+## 7.6 Host-Audited Plugin Testing Tools (`plugin.*` on `/v1/tools`, `--method invoke` & Loopback MCP)
+
+In addition to the six playlist tools above, `:core:automation` registers **12 host-audited `plugin.*` tools** via `@IntoSet AutomationToolContributor` (`PluginTestToolContributors` / `PluginTestToolDispatcher`), exposed identically over `/v1/tools`, ADB `--method invoke`, and loopback MCP (`tools/list` / `tools/call`):
+
+- **Inspection, Capabilities & Schemas (`read_only`)**: `plugin.list`, `plugin.inspect`, `plugin.capabilities`, `plugin.test.catalog`, `plugin.test.schema`, `plugin.logs`.
+- **Execution, Lifecycle & Reporting**: `plugin.test.run`, `plugin.test.suite`, `plugin.test.status`, `plugin.test.result`, `plugin.test.cancel`, `plugin.test.report`.
+
+All 12 tools require `plugin_test_read` (bounded to `allowedPluginTestIds` when running under a pre-authorized session). Real playback E2E (`runtime.playback.e2e`, with automatic `restorePlaybackContext = true`) additionally requires manually granted `plugin_test_playback` (hard-forbidden in pre-auth). Zero secrets, cookies, tokens, plaintext `userVariables`, `sourcePayloadJson`, or DRM keys are ever exposed.
+
+For the complete tool parameter table, 49 primary hooks + 2 LX enhancer actions matrix, offline `:core:plugin-runtime:testPluginContract` Gradle CLI, opaque `entityRef` chaining, `PluginLyricsParseInspector` comparison, JSON schemas, and copyable Bash/zsh, Windows CMD, and MCP commands, see [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md).
 
 ---
 
@@ -620,8 +635,8 @@ All requests must use `POST http://localhost:<PORT>/mcp` with `Host: localhost:<
 
 - **`initialize`**: Returns `protocolVersion` (`2025-03-26`), `capabilities: {"tools": {}}`, and `serverInfo: {"name": "WeiloX", "version": "1"}`.
 - **`notifications/initialized`**: Returns HTTP `202 Accepted` with an empty body.
-- **`tools/list`**: Dynamically enumerates tools from `ToolRegistry` (including all six playlist tools) plus safe read/navigation tools (`get_state`, `list_targets`, `plan_navigation`, `goto_target`), strictly filtered by the active session's `grantedScopes`.
-- **`tools/call`**: Enforces `SelfElevationGuard` and dispatches directly to the shared `@Singleton` `ToolRegistry` / `AgentPluginToolDispatcher` / `UiAutomationEngine`, sharing 100% of `AdbAutomationSessionManager`, `PluginTrafficController` rate-limit cooldowns, per-account playlist grants, and `AgentMutationLedgerStore` idempotency.
+- **`tools/list`**: Dynamically enumerates tools from `ToolRegistry` (including all six playlist tools and all twelve `plugin.*` testing tools) plus safe read/navigation tools (`get_state`, `list_targets`, `plan_navigation`, `goto_target`), strictly filtered by the active session's `grantedScopes`.
+- **`tools/call`**: Enforces `SelfElevationGuard` and dispatches directly to the shared `@Singleton` `ToolRegistry` / `AgentPluginToolDispatcher` / `PluginTestToolDispatcher` / `UiAutomationEngine`, sharing 100% of `AdbAutomationSessionManager`, `PluginTrafficController` rate-limit cooldowns, per-account playlist grants, per-plugin test pre-auth bounds, and `AgentMutationLedgerStore` idempotency.
 
 ```bash
 TOKEN="<COPIED_IN_MEMORY_TOKEN>"

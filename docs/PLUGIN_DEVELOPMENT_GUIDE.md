@@ -5,8 +5,8 @@
 > [!IMPORTANT]
 > **净室声明与配套 SDK**
 > - **纯开源播放器宿主**：WeiloX 仅提供开源播放器宿主与隔离脚本运行时，不内置、不托管任何第三方平台脚本或音源接口；所有插件均由开发者或用户自主编写导入。文档中 `*.example.com` 均为虚构占位域名。
-> - **100% 独立自包含规范（当前宿主版本以 [`app/build.gradle.kts`](../app/build.gradle.kts) / `DEFAULT_HOST_VERSION` 为准）**：涵盖模块化 `.zip`/`.wlxplugin` 包、`plugin.json`、`locales/*.json` 零重装双语、**47 项运行时钩子**、播客与灵活扩展、HLS/DASH/**SABR v1 点播音频**与 MediaDrm、分段 `Range` 读取、原生级登录态请求一致性（`env.userAgent`/`env.acceptLanguage`/`env.cookies`）、运行诊断日志导出与自动脱敏、三态认证、LX 增强器、沙箱垫片及本地 CLI 校验。
-> - **官方净室配套**：Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · 类型 [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · 模块化示例 [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · 单文件示例 [`demo-plugin.js`](./plugin-sdk/demo-plugin.js)。
+> - **100% 独立自包含规范（当前宿主版本以 [`app/build.gradle.kts`](../app/build.gradle.kts) / `DEFAULT_HOST_VERSION` 为准）**：涵盖模块化 `.zip`/`.wlxplugin` 包、`plugin.json`、`locales/*.json` 零重装双语、**49 项一级音源钩子**（47 项顶层钩子 + `qrAuth.createQr` / `qrAuth.pollQr`）与 **2 项 LX 增强器动作**（`musicUrl` / `lyric`）、播客与灵活扩展、HLS/DASH/**SABR v1 点播音频**与 MediaDrm、分段 `Range` 读取、原生级登录态请求一致性（`env.userAgent`/`env.acceptLanguage`/`env.cookies`）、运行诊断日志导出与自动脱敏、三态认证、LX 增强器、沙箱垫片及本地/真机自动化测试。
+> - **官方净室配套**：Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · 类型 [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · 全 49 钩子模块化示例 [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · 单文件示例 [`demo-plugin.js`](./plugin-sdk/demo-plugin.js) · 自动化测试指南 [`PLUGIN_TESTING_GUIDE.md`](./PLUGIN_TESTING_GUIDE.md)。
 
 ---
 
@@ -17,8 +17,8 @@
 | 形态 | 后缀 | 适用场景 | 特色能力 |
 | :--- | :--- | :--- | :--- |
 | **模块化插件包（推荐）** | `.zip` / `.wlxplugin` | 中大型插件、自定义图标、播客与灵活扩展 | `plugin.json` 声明式清单、`icon.png`、`locales/*.json`、零构建相对 `require('./...')`（`.js`/`.cjs`/`.json`）、支持 `primary` 与 `lx_enhancer` |
-| **单文件一级音源** | `.js` | 轻量插件、兼容 MusicFree 社区脚本 | `module.exports = { platform, ... }`，支持全部 47 项钩子、内联 `i18n` 与三态认证 |
-| **LX 高音质增强器** | `.js` / `.zip` | 挂载至任意主音源补充高音质流或歌词 | `kind: "lx_enhancer"` 或 `globalThis.lx`，失败自动回退主音源（播客自动跳过） |
+| **单文件一级音源** | `.js` | 轻量插件、兼容 MusicFree 社区脚本 | `module.exports = { platform, ... }`，支持全部 49 项一级钩子（47 顶层 + `qrAuth.{createQr,pollQr}`）、内联 `i18n` 与三态认证 |
+| **LX 高音质增强器** | `.js` / `.zip` | 挂载至任意主音源补充高音质流或歌词 | `kind: "lx_enhancer"` 或 `globalThis.lx`（`musicUrl` / `lyric` 2 项动作），失败自动回退主音源（播客自动跳过） |
 
 **模块化包目录布局**（自动剥离唯一顶层包装目录并忽略 `__MACOSX/`、`.DS_Store`、`Thumbs.db`）：
 ```text
@@ -247,15 +247,21 @@ node -e 'JSON.parse(require("fs").readFileSync("my-plugin-pkg/plugin.json","utf8
 # 3. WeiloX 真实 JVM QuickJS 沙箱离线校验（支持目录、.zip/.wlxplugin、.js；默认读取 app/build.gradle.kts 宿主版本，可用 -PhostVersion=<semver> 覆盖）
 ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -Plang=zh-CN --no-daemon
 
-# 4. 校验并确定性打包 .zip（有错误自动拒绝打包）
+# 4. 离线 JVM 契约测试（与设备端共享 PluginTestRunReport JSON 契约，校验真实导出钩子与策略边界；支持 -PoutputReport=<file> 与 -Pjson=true）
+./gradlew :core:plugin-runtime:testPluginContract -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -Plang=zh-CN --no-daemon
+
+# 5. 校验并确定性打包 .zip（有错误自动拒绝打包）
 ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
 
-# 5. 可选 TypeScript / 第三方纯 JS 库 esbuild 打包（保持内置垫片 external）
+# 6. 可选 TypeScript / 第三方纯 JS 库 esbuild 打包（保持内置垫片 external）
 npx esbuild src/index.ts --bundle --platform=neutral --format=cjs --target=es2020 \
   --external:axios --external:crypto-js --external:cheerio --external:qs --external:querystring \
   --external:he --external:dayjs --external:big-integer --external:buffer --external:url \
   --outfile=dist/src/index.js
 ```
+
+> [!TIP]
+> **真机自动化插件测试（ADB / Loopback MCP）**：完成离线 `verifyPluginScript` / `testPluginContract` 后，可直接通过 `plugin.*` 工具（`plugin.list`、`plugin.inspect`、`plugin.capabilities`、`plugin.test.run`、`plugin.test.suite`、`plugin.test.report`、`plugin.logs` 等）在 Release APK 真机上执行全 49 项主音源钩子 + 2 项 LX 动作的契约/运行期/集成自动化测试、不透明 `entityRef` 链式实体流转、带自动上下文恢复的真实播放验证以及 `PluginLyricsParseInspector` 宿主歌词解析核对。详见 **[插件自动化测试指南 (`PLUGIN_TESTING_GUIDE.md`)](./PLUGIN_TESTING_GUIDE.md)**。
 
 ### 8.2 原生无线 / USB ADB 插件安装、校验与同版本热重载
 
@@ -374,4 +380,4 @@ adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.plugin
 - [ ] `locales/zh-CN.json` 与 `locales/en.json` 键完整对齐；运行期文案全部走 `env.t(...)`，无硬编码单语种。
 - [ ] `networkPolicy.allowedHosts` 完整覆盖所有 API/CDN/封面/DRM/重定向域名（无裸 `"*"`，公网保持 `allowPrivateNetwork: false`）；`requestHeaders` 无禁用传输头。
 - [ ] 全部分页 1-based、末页返回 `isEnd: true` 不重复上一页；试听流标 `isPreview: true`；错误均带标准 `PluginErrorCode`。
-- [ ] 本地运行 `verifyPluginScript`（`zh-CN` 与 `en`）零错误零警告，未硬编码任何个人凭据。
+- [ ] 本地运行 `verifyPluginScript` 与 `testPluginContract`（`zh-CN` 与 `en`）零错误零警告，未硬编码任何个人凭据。
