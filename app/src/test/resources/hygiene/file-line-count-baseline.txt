@@ -167,7 +167,7 @@ core/lyrics-ui/src/main/kotlin/com/amplayer/navidrome/core/lyrics/share/LyricsSh
 core/lyrics-ui/src/main/kotlin/com/amplayer/navidrome/core/lyrics/ui/AppleMusicLyricsView.kt=1319
 core/lyrics-ui/src/main/kotlin/com/amplayer/navidrome/core/lyrics/ui/KaraokeWordText.kt=1105
 core/lyrics-ui/src/main/kotlin/com/amplayer/navidrome/core/lyrics/ui/KaraokeWordWrapping.kt=712
-core/lyrics-ui/src/main/kotlin/com/amplayer/navidrome/core/lyrics/ui/LyricsControlsSheet.kt=626
+core/lyrics-ui/src/main/kotlin/com/amplayer/navidrome/core/lyrics/ui/LyricsControlsSheet.kt=576
 core/lyrics-ui/src/main/kotlin/com/amplayer/navidrome/core/lyrics/ui/LyricsFloatingActionControls.kt=656
 core/lyrics-ui/src/main/kotlin/com/amplayer/navidrome/core/lyrics/ui/LyricsLineRow.kt=719
 core/lyrics/src/main/kotlin/com/amplayer/navidrome/core/lyrics/provider/EmbeddedAudioLyricsExtractor.kt=979

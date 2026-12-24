@@ -437,7 +437,7 @@ internal fun GlassBody(
             this.alpha = if (a >= 0.999f) 1f else a.coerceIn(0f, 1f)
         },
         onDrawBackdrop = { drawBg ->
-            if (GlassDrawSuppression.depth == 0 && size.width >= 1f && size.height >= 1f) {
+            if (shouldDrawGlassBackdrop(alpha(), GlassDrawSuppression.depth, size.width, size.height)) {
                 drawBg()
             }
         },
@@ -498,6 +498,19 @@ internal fun GlassBody(
         Box(glassModifier, content = content)
     }
 }
+
+internal fun shouldDrawGlassBackdrop(
+    alpha: Float,
+    suppressionDepth: Int,
+    widthPx: Float,
+    heightPx: Float,
+): Boolean = suppressionDepth == 0 &&
+    alpha.isFinite() &&
+    alpha > 0.001f &&
+    widthPx.isFinite() &&
+    heightPx.isFinite() &&
+    widthPx >= 1f &&
+    heightPx >= 1f
 
 /**
  * Pure gate deciding whether [GlassBody] routes to [LiveScreenSpaceGlassBody]:

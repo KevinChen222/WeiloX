@@ -1,11 +1,6 @@
 package com.amplayer.navidrome.core.lyrics.ui
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,9 +28,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
@@ -61,21 +56,15 @@ import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.amConcentricInnerRadius
 import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupportedShape
-import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
-import ui.feice.mochi.anim.MochiMotionTokens
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonGroup
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.effect.content.MochiBlurVisibility
 import ui.feice.mochi.effect.content.MochiCounterText
 import ui.feice.mochi.shape.MochiRoundedRectangle
-import ui.feice.mochi.shape.mochiBorder
 import ui.feice.mochi.theme.LocalContentColor
 import ui.feice.mochi.utils.rememberMochiHaptics
 
@@ -139,99 +128,61 @@ fun LyricsControlsSheet(
     val hasTrack = track != null && !track.isEmpty
     val isSynced = track?.isSynced == true
 
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(animationSpec = MochiMotionTokens.Fade),
-        exit = fadeOut(animationSpec = MochiMotionTokens.FadeOut),
-        modifier = modifier.fillMaxSize(),
-    ) {
-        val scrimInteraction = remember { MutableInteractionSource() }
-        val cardInteraction = remember { MutableInteractionSource() }
-        val liveFill = remember { LyricsControlsSheetColors.resolveFillColor(isLiveGlass = true) }
-        val fallbackFill = remember { LyricsControlsSheetColors.resolveFillColor(isLiveGlass = false) }
-        val lensShapeSupported = remember { isLiquidGlassLensSupportedShape(SheetCardShape) }
+    val motion = rememberLyricsControlsSheetMotion(visible = visible)
+    if (!motion.isMountedProvider()) return
 
+    val scrimInteraction = remember { MutableInteractionSource() }
+    val cardInteraction = remember { MutableInteractionSource() }
+    val liveFill = remember { LyricsControlsSheetColors.resolveFillColor(isLiveGlass = true) }
+    val fallbackFill = remember { LyricsControlsSheetColors.resolveFillColor(isLiveGlass = false) }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawBehind {
+                val a = computeLyricsControlsSheetAlpha(motion.progress.value)
+                if (a > 0.001f) {
+                    drawRect(LyricsControlsSheetColors.ScrimColor, alpha = a)
+                }
+            }
+            .then(
+                if (visible) {
+                    Modifier.clickable(
+                        interactionSource = scrimInteraction,
+                        indication = null,
+                        onClick = onDismiss,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
+        contentAlignment = Alignment.TopEnd,
+    ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .background(LyricsControlsSheetColors.ScrimColor)
+                .statusBarsPadding()
+                .padding(top = 74.dp, start = 16.dp, end = 16.dp)
+                .widthIn(min = 268.dp, max = 312.dp)
+                .testTag("lyrics_controls_sheet")
+                .lyricsControlsGlassCard(
+                    motion = motion,
+                    backdrop = liquidBackdrop,
+                    shape = SheetCardShape,
+                    glassTier = glassTier,
+                    surfaceOptics = surfaceOptics,
+                    liveFill = liveFill,
+                    fallbackFill = fallbackFill,
+                )
                 .clickable(
-                    interactionSource = scrimInteraction,
+                    interactionSource = cardInteraction,
                     indication = null,
-                    onClick = onDismiss,
+                    onClick = {},
+                )
+                .padding(
+                    horizontal = LyricsControlsSheetTokens.ContentPaddingHorizontal,
+                    vertical = LyricsControlsSheetTokens.ContentPaddingVertical,
                 ),
-            contentAlignment = Alignment.TopEnd,
         ) {
-            Box(
-                modifier = Modifier
-                    .statusBarsPadding()
-                    .padding(top = 74.dp, start = 16.dp, end = 16.dp)
-                    .widthIn(min = 268.dp, max = 312.dp)
-                    .animateEnterExit(
-                        enter = scaleIn(
-                            initialScale = 0.92f,
-                            transformOrigin = TransformOrigin(0.92f, 0f),
-                            animationSpec = MochiMotionTokens.Pop,
-                        ),
-                        exit = scaleOut(
-                            targetScale = 0.94f,
-                            transformOrigin = TransformOrigin(0.92f, 0f),
-                            animationSpec = MochiMotionTokens.Settle,
-                        ),
-                    )
-                    .testTag("lyrics_controls_sheet")
-                    .liquidBackdropSurface(
-                        backdrop = liquidBackdrop,
-                        shape = { SheetCardShape },
-                        glassTier = glassTier,
-                        effects = { _ ->
-                            LiquidBackdropEffects(
-                                blurRadiusPx = surfaceOptics.blurRadius.toPx(),
-                                refractionHeightPx = surfaceOptics.refractionHeight.toPx(),
-                                refractionAmountPx = surfaceOptics.refractionAmount.toPx(),
-                                depthEffect = surfaceOptics.depthEffect,
-                                chromaticAberration = surfaceOptics.chromaticAberration,
-                                applyVibrancy = surfaceOptics.vibrancy,
-                            )
-                        },
-                        highlight = {
-                            if (lensShapeSupported) {
-                                LiquidBackdropHighlight(
-                                    width = tuning.optics.surfaceHighlightWidth,
-                                    blurRadius = tuning.optics.surfaceHighlightBlur,
-                                    alpha = tuning.optics.surfaceHighlightAlpha,
-                                    color = Color.White.copy(alpha = tuning.optics.surfaceHighlightColorAlpha),
-                                    angle = 45f,
-                                    falloff = tuning.optics.surfaceHighlightFalloff,
-                                )
-                            } else {
-                                null
-                            }
-                        },
-                        onDrawSurface = {
-                            drawRect(color = liveFill)
-                        },
-                        fallback = {
-                            this
-                                .clip(SheetCardShape)
-                                .background(color = fallbackFill, shape = SheetCardShape)
-                                .mochiBorder(
-                                    width = 0.5.dp,
-                                    color = LyricsControlsSheetColors.BorderTopColor,
-                                    shape = SheetCardShape,
-                                )
-                        },
-                    )
-                    .clickable(
-                        interactionSource = cardInteraction,
-                        indication = null,
-                        onClick = {},
-                    )
-                    .padding(
-                        horizontal = LyricsControlsSheetTokens.ContentPaddingHorizontal,
-                        vertical = LyricsControlsSheetTokens.ContentPaddingVertical,
-                    ),
-            ) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -348,7 +299,6 @@ fun LyricsControlsSheet(
                 }
             }
         }
-    }
 }
 
 @Composable

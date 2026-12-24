@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ui.feice.mochi.effect.glass.engine.shouldDrawGlassBackdrop
 import ui.feice.mochi.effect.glass.engine.shouldUseLiveScreenSpaceGlass
 
 class MochiDialogGlassTransformTest {
@@ -69,5 +70,16 @@ class MochiDialogGlassTransformTest {
                 isTransformAnimated = true,
             ),
         )
+    }
+
+    @Test
+    fun drawBackdropSkipsInvisibleSuppressedOrDegenerateFrames() {
+        assertFalse(shouldDrawGlassBackdrop(alpha = 0f, suppressionDepth = 0, widthPx = 300f, heightPx = 400f))
+        assertFalse(shouldDrawGlassBackdrop(alpha = 0.001f, suppressionDepth = 0, widthPx = 300f, heightPx = 400f))
+        assertFalse(shouldDrawGlassBackdrop(alpha = Float.NaN, suppressionDepth = 0, widthPx = 300f, heightPx = 400f))
+        assertFalse(shouldDrawGlassBackdrop(alpha = 1f, suppressionDepth = 1, widthPx = 300f, heightPx = 400f))
+        assertFalse(shouldDrawGlassBackdrop(alpha = 1f, suppressionDepth = 0, widthPx = 0.5f, heightPx = 400f))
+        assertTrue(shouldDrawGlassBackdrop(alpha = 0.05f, suppressionDepth = 0, widthPx = 300f, heightPx = 400f))
+        assertTrue(shouldDrawGlassBackdrop(alpha = 1f, suppressionDepth = 0, widthPx = 300f, heightPx = 400f))
     }
 }

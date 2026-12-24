@@ -99,6 +99,10 @@ fun OpenSourceLicensesScreen(
     val topContentClearance = computeSettingsSubPageTopClearance(statusBarTop)
     val listColors = weiloMochiListColors()
     var selectedLibrary by remember { mutableStateOf<Library?>(null) }
+    var lastSelectedLibrary by remember { mutableStateOf<Library?>(null) }
+    if (selectedLibrary != null) {
+        lastSelectedLibrary = selectedLibrary
+    }
 
     BackHandler(enabled = selectedLibrary == null, onBack = onBack)
 
@@ -229,16 +233,16 @@ fun OpenSourceLicensesScreen(
         )
     }
 
-    val activeLibrary = selectedLibrary
+    val shownLibrary = selectedLibrary ?: lastSelectedLibrary
     CompositionLocalProvider(
         LocalLiquidBackdrop provides dialogBackdrop,
         LocalModalBackdropDemandTracker provides dialogBackdropTracker,
     ) {
         ProvideWeiloMochiBackdrop(dialogBackdrop) {
             WeiloMochiDialog(
-                visible = activeLibrary != null,
+                visible = selectedLibrary != null,
                 onDismissRequest = { selectedLibrary = null },
-                title = activeLibrary?.name.orEmpty(),
+                title = shownLibrary?.name.orEmpty(),
                 modifier = Modifier.testTag("license_detail_dialog"),
                 actions = listOf(
                     weiloDialogAction(
@@ -248,8 +252,8 @@ fun OpenSourceLicensesScreen(
                     ),
                 ),
             ) {
-                if (activeLibrary != null) {
-                    OpenSourceLibraryDialogContent(library = activeLibrary)
+                if (shownLibrary != null) {
+                    OpenSourceLibraryDialogContent(library = shownLibrary)
                 }
             }
         }

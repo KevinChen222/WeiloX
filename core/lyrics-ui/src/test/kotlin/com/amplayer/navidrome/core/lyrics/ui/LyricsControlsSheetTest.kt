@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.liquidglass.tuning.LiquidOpticsPresets
 import kotlin.math.max
 import kotlin.math.min
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -68,6 +69,28 @@ class LyricsControlsSheetTest {
             LyricsControlsSheetTokens.ActionButtonCornerRadius,
         )
         assertEquals(12.dp, LyricsControlsSheetTokens.ActionButtonCornerRadius)
+    }
+
+    @Test
+    fun `lyrics controls sheet open and close transforms stay continuous and gate backdrop sampling`() {
+        assertEquals(0.92f, computeLyricsControlsSheetScale(progress = 0f, closing = false), 1e-4f)
+        assertEquals(0.96f, computeLyricsControlsSheetScale(progress = 0.5f, closing = false), 1e-4f)
+        assertEquals(1f, computeLyricsControlsSheetScale(progress = 1f, closing = false), 1e-4f)
+        assertEquals(0.94f, computeLyricsControlsSheetScale(progress = 0f, closing = true), 1e-4f)
+        assertEquals(0.97f, computeLyricsControlsSheetScale(progress = 0.5f, closing = true), 1e-4f)
+
+        assertEquals(0f, computeLyricsControlsSheetAlpha(progress = 0f), 1e-4f)
+        assertEquals(0.5f, computeLyricsControlsSheetAlpha(progress = 0.5f), 1e-4f)
+        assertEquals(1f, computeLyricsControlsSheetAlpha(progress = 1.2f), 1e-4f)
+
+        assertFalse(shouldSampleLyricsControlsBackdrop(progress = 0f))
+        assertFalse(shouldSampleLyricsControlsBackdrop(progress = 0.01f))
+        assertFalse(shouldSampleLyricsControlsBackdrop(progress = Float.NaN))
+        assertTrue(shouldSampleLyricsControlsBackdrop(progress = 0.05f))
+        assertTrue(shouldSampleLyricsControlsBackdrop(progress = 1f))
+
+        assertTrue(computeLyricsControlsSheetScale(progress = Float.NaN, closing = false).isFinite())
+        assertEquals(0f, computeLyricsControlsSheetAlpha(progress = Float.NaN), 1e-4f)
     }
 
     private fun alphaBlendOver(foreground: Color, background: Color): Color {
