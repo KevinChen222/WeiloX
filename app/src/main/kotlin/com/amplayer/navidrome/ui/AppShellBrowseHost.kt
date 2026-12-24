@@ -1065,7 +1065,7 @@ private fun SignedInBrowseHost(
                                 detailScrollStates = detailScrollStates,
                                 libraryBrowseViewModel = libraryBrowseViewModel,
                                 uiSettingsViewModel = uiSettingsViewModel,
-                                navState = navState,
+                                navState = navState, playerSheetState = playerSheetState,
                                 navigator = navigator,
                                 onOpenAlbumWithZoom = openAlbumWithZoom,
                             )

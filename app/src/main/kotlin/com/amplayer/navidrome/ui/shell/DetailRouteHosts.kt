@@ -22,6 +22,7 @@ import com.amplayer.navidrome.core.source.PluginArtistFollowCapability
 import com.amplayer.navidrome.ui.AlbumDetailScreen
 import com.amplayer.navidrome.ui.ArtistDetailScreen
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
+import com.amplayer.navidrome.ui.PlayerSheetState
 import com.amplayer.navidrome.ui.PlaylistDetailScreen
 import com.amplayer.navidrome.ui.PodcastDetailScreen
 import com.amplayer.navidrome.ui.UiSettingsViewModel
@@ -151,7 +152,7 @@ internal fun ArtistDetailRouteHost(
     detailScrollStates: BrowseDetailScrollStates,
     libraryBrowseViewModel: LibraryBrowseViewModel,
     uiSettingsViewModel: UiSettingsViewModel,
-    navState: AppShellNavigationState,
+    navState: AppShellNavigationState, playerSheetState: PlayerSheetState,
     navigator: BrowseNavigator,
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
 ) {
@@ -197,10 +198,8 @@ internal fun ArtistDetailRouteHost(
     val listState = remember(entryId) { detailScrollStates.listStateFor(entryId) }
     val persistedSortOrder by libraryBrowseViewModel.selectedArtistAlbumSortOrder.collectAsStateWithLifecycle()
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
-
-    DisposableEffect(entryId) {
-        onDispose { if (navState.backStack.none { it.id == entryId }) detailScrollStates.remove(entryId) }
-    }
+    val isOuterBackBlocked = remember(navState, playerSheetState, entryId) { { navState.currentEntry.id != entryId || navState.isModalOpen || playerSheetState.isExpanded } }
+    DisposableEffect(entryId) { onDispose { if (navState.backStack.none { it.id == entryId }) detailScrollStates.remove(entryId) } }
 
     ArtistDetailScreen(
         contentState = ArtistDetailContentState(
@@ -269,7 +268,7 @@ internal fun ArtistDetailRouteHost(
             },
             onScrollMinimizedChanged = navState::updateDockMinimized,
         ),
-        listState = listState, handleSystemBack = false,
+        listState = listState, handleSystemBack = false, isOuterBackBlocked = isOuterBackBlocked,
     )
 }
 

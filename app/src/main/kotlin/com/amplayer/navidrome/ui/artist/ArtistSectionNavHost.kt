@@ -14,8 +14,10 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.IosParallaxSlideConfig
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 
 internal const val ARTIST_ROOT_ROUTE: String = "artist:root"
 
@@ -45,11 +47,28 @@ internal fun ArtistSectionAutomationAndBackGuard(
     }
 }
 
+internal fun shouldEnableArtistSectionSystemBack(
+    isSectionAllOpen: Boolean,
+    isTopRoute: Boolean = true,
+    showFullBiographyDialog: Boolean = false,
+    isContextMenuVisible: Boolean = false,
+    isAlbumZoomBlockingBack: Boolean = false,
+    isPlayerExpanded: Boolean = false,
+    isModalOpen: Boolean = false,
+): Boolean = isSectionAllOpen &&
+    isTopRoute &&
+    !showFullBiographyDialog &&
+    !isContextMenuVisible &&
+    !isAlbumZoomBlockingBack &&
+    !isPlayerExpanded &&
+    !isModalOpen
+
 @Composable
 internal fun ArtistSectionNavStage(
     activeSectionRouteKeyState: MutableState<String?>,
     destinationRegistry: SnapshotStateMap<String, ArtistFullListDestination>,
-    handleSystemBack: Boolean,
+    showFullBiographyDialog: Boolean,
+    isOuterBackBlocked: () -> Boolean,
     sectionNavHolder: ArtistSectionNavHolder,
     bgCanvas: Color,
     resolvedPage: ArtistResolvedPageData,
@@ -58,15 +77,29 @@ internal fun ArtistSectionNavStage(
     sectionBodyContent: @Composable (ArtistFullListDestination, Boolean) -> Unit,
 ) {
     val activeSectionKey = activeSectionRouteKeyState.value
+    val isSectionAllOpen = activeSectionKey != null
     val activeRoute = activeSectionKey ?: ARTIST_ROOT_ROUTE
-    val slideConfig = remember(sectionNavHolder, handleSystemBack, onPopSection) {
+    val contextMenuState = LocalAmContextMenuState.current
+    val albumZoomController = LocalAlbumZoomController.current
+    val allowSectionSystemBack = if (isSectionAllOpen) {
+        shouldEnableArtistSectionSystemBack(
+            isSectionAllOpen = true,
+            isTopRoute = !isOuterBackBlocked(),
+            showFullBiographyDialog = showFullBiographyDialog,
+            isContextMenuVisible = contextMenuState?.isVisible == true,
+            isAlbumZoomBlockingBack = albumZoomController?.isBlockingBackNavigation == true,
+        )
+    } else {
+        false
+    }
+    val slideConfig = remember(sectionNavHolder, allowSectionSystemBack, onPopSection) {
         IosParallaxSlideConfig(
             retainKey = ARTIST_ROOT_ROUTE,
             retainState = ARTIST_ROOT_ROUTE,
             onTransitioningChanged = { transitioning -> sectionNavHolder.isTransitioning = transitioning },
             onSlideCoverProviderReady = { provider -> sectionNavHolder.slideCoverProvider = provider },
             enableInteractiveSlideBack = true,
-            enablePredictiveBack = handleSystemBack,
+            enablePredictiveBack = allowSectionSystemBack,
             onInteractiveSlideBackPop = onPopSection,
         )
     }

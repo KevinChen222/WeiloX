@@ -79,6 +79,7 @@ fun ArtistDetailScreen(
     actions: ArtistDetailActions,
     listState: LazyListState = rememberLazyListState(),
     handleSystemBack: Boolean = true,
+    isOuterBackBlocked: () -> Boolean = { false },
     modifier: Modifier = Modifier,
 ) {
     val amColors = AmTheme.colors
@@ -425,7 +426,8 @@ fun ArtistDetailScreen(
                     ArtistSectionNavStage(
                         activeSectionRouteKeyState = activeSectionRouteKeyState,
                         destinationRegistry = destinationRegistry,
-                        handleSystemBack = handleSystemBack,
+                        showFullBiographyDialog = showFullBiographyDialog,
+                        isOuterBackBlocked = isOuterBackBlocked,
                         sectionNavHolder = sectionNavHolder,
                         bgCanvas = amColors.bgCanvas,
                         resolvedPage = resolvedPage,

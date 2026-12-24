@@ -944,23 +944,14 @@ fun <T> IosParallaxNavHost(
     }
 
     val showContainerBackground = !isSuppressingOutgoing && containerColor.alpha > 0.001f
-    val currentCanFullSwipe by rememberUpdatedState(
-        canInteractiveSlideBack && !reduceMotion && !isTransitioning && !isPredictivePreview && !slideBackState.isPredictiveBack,
+    val fullSwipeModifier = rememberIosParallaxFullSwipeModifier(
+        enabled = slideConfig?.enableInteractiveSlideBack == true,
+        canStart = canInteractiveSlideBack && !reduceMotion && !isTransitioning && !parentNavTransitioning && !isPredictivePreview && !slideBackState.isPredictiveBack,
+        slideBackState = slideBackState,
+        scope = slideBackScope,
+        cancelSpringSpec = cancelSlideBackSpring,
+        onCommitPop = { currentSlideBackPop?.invoke() },
     )
-    val currentCancelSpring by rememberUpdatedState(cancelSlideBackSpring)
-    val fullSwipeModifier = if (slideConfig?.enableInteractiveSlideBack == true) {
-        Modifier.pointerInput(slideBackState) {
-            detectInteractiveSlideBackGesture(
-                slideBackState = slideBackState,
-                scope = slideBackScope,
-                canStart = { currentCanFullSwipe },
-                cancelSpringSpec = { currentCancelSpring() },
-                onCommitPop = { currentSlideBackPop?.invoke() },
-            )
-        }
-    } else {
-        Modifier
-    }
 
     CompositionLocalProvider(
         LocalIsNavTransitioning provides (parentNavTransitioning || effectiveTransitioning || isPredictivePreview),

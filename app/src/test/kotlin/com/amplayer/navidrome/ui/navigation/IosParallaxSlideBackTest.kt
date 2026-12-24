@@ -2,6 +2,10 @@ package com.amplayer.navidrome.ui.navigation
 
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.runtime.MonotonicFrameClock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
@@ -256,5 +260,118 @@ class IosParallaxSlideBackTest {
         assertFalse(state.isActive)
         assertFalse(state.isDragging)
         assertEquals(0f, state.currentDragFraction, 1e-4f)
+    }
+
+    @Test
+    fun systemBackHandlerRoutingCoversPredictiveOnOffAndReduceMotionMutuallyExclusively() {
+        // Disabled -> neither handler active
+        assertFalse(shouldUseIosParallaxPredictiveBackHandler(enabled = false, predictiveBackEnabled = true, reduceMotion = false))
+        assertFalse(shouldUseIosParallaxPlainBackHandler(enabled = false, predictiveBackEnabled = true, reduceMotion = false))
+        assertFalse(shouldUseIosParallaxPredictiveBackHandler(enabled = false, predictiveBackEnabled = false, reduceMotion = false))
+        assertFalse(shouldUseIosParallaxPlainBackHandler(enabled = false, predictiveBackEnabled = false, reduceMotion = false))
+
+        // Enabled + Predictive Back OFF (default) -> plain BackHandler active, PredictiveBackHandler disabled
+        assertFalse(shouldUseIosParallaxPredictiveBackHandler(enabled = true, predictiveBackEnabled = false, reduceMotion = false))
+        assertTrue(shouldUseIosParallaxPlainBackHandler(enabled = true, predictiveBackEnabled = false, reduceMotion = false))
+
+        // Enabled + Predictive Back ON + normal motion -> PredictiveBackHandler active, plain BackHandler disabled
+        assertTrue(shouldUseIosParallaxPredictiveBackHandler(enabled = true, predictiveBackEnabled = true, reduceMotion = false))
+        assertFalse(shouldUseIosParallaxPlainBackHandler(enabled = true, predictiveBackEnabled = true, reduceMotion = false))
+
+        // Enabled + Predictive Back ON + reduceMotion -> falls back to plain BackHandler without drag preview
+        assertFalse(shouldUseIosParallaxPredictiveBackHandler(enabled = true, predictiveBackEnabled = true, reduceMotion = true))
+        assertTrue(shouldUseIosParallaxPlainBackHandler(enabled = true, predictiveBackEnabled = true, reduceMotion = true))
+    }
+
+    @Test
+    fun predictiveBackEventsHandlePlainBackZeroProgressCommitPredictiveSeedAndCancel() = runTest {
+        val state = IosInteractiveSlideBackState()
+        val fastSpring = SpringSpec<Float>(dampingRatio = 1f, stiffness = 1_000f)
+
+        // 1. Plain KEYCODE_BACK / non-predictive swipe (0 events): clears stale seed, instant POP, zero drag flicker
+        state.latchCommit(startProgress = 0.72f, initialVelocity = 1.5f)
+        var popCount = 0
+        handleIosParallaxPredictiveBackEvents(
+            events = emptyFlow(),
+            reduceMotion = false,
+            slideBackState = state,
+            cancelScope = this,
+            cancelSpringSpec = { fastSpring },
+            onCommitPop = { popCount += 1 },
+        )
+        assertEquals(1, popCount)
+        assertFalse(state.isActive)
+        assertNull(state.consumeCommitSeed())
+
+        // 2. Predictive swipe emitting only 0f progress: clears stale seed, no commit seed latched
+        state.latchCommit(startProgress = 0.60f, initialVelocity = 0.9f)
+        handleIosParallaxPredictiveBackEvents(
+            events = flowOf(0f),
+            reduceMotion = false,
+            slideBackState = state,
+            cancelScope = this,
+            cancelSpringSpec = { fastSpring },
+            onCommitPop = { popCount += 1 },
+        )
+        assertEquals(2, popCount)
+        assertFalse(state.isActive)
+        assertNull(state.consumeCommitSeed())
+
+        // 3. Predictive swipe emitting 0..1 progress and committing: latches C0 commit seed for POP handoff
+        handleIosParallaxPredictiveBackEvents(
+            events = flowOf(0.08f, 0.29f, 0.54f),
+            reduceMotion = false,
+            slideBackState = state,
+            cancelScope = this,
+            cancelSpringSpec = { fastSpring },
+            onCommitPop = { popCount += 1 },
+        )
+        assertEquals(3, popCount)
+        assertFalse(state.isActive)
+        val seed = state.consumeCommitSeed()
+        assertNotNull(seed)
+        assertEquals(0.54f, seed!!.startProgress, 1e-4f)
+        assertEquals(0f, seed.initialVelocity, 1e-4f)
+
+        // 4. Predictive swipe with reduceMotion = true: skips live drag and commits cleanly without seed
+        state.latchCommit(startProgress = 0.50f, initialVelocity = 0.5f)
+        handleIosParallaxPredictiveBackEvents(
+            events = flowOf(0.15f, 0.40f),
+            reduceMotion = true,
+            slideBackState = state,
+            cancelScope = this,
+            cancelSpringSpec = { fastSpring },
+            onCommitPop = { popCount += 1 },
+        )
+        assertEquals(4, popCount)
+        assertFalse(state.isActive)
+        assertNull(state.consumeCommitSeed())
+
+        // 5. Cancelled predictive swipe: rethrows CancellationException, springs back to 0f, never pops
+        var caughtCancel = false
+        withContext(SteppingFrameClock()) {
+            try {
+                handleIosParallaxPredictiveBackEvents(
+                    events = flow {
+                        emit(0.12f)
+                        emit(0.35f)
+                        throw CancellationException("user_cancelled_edge_back")
+                    },
+                    reduceMotion = false,
+                    slideBackState = state,
+                    cancelScope = this,
+                    cancelSpringSpec = { fastSpring },
+                    onCommitPop = { popCount += 1 },
+                )
+            } catch (_: CancellationException) {
+                caughtCancel = true
+            }
+        }
+        assertTrue(caughtCancel)
+        assertEquals(4, popCount)
+        assertFalse(state.isActive)
+        assertFalse(state.isDragging)
+        assertEquals(0f, state.currentDragFraction, 1e-4f)
+        assertNull(state.consumeCommitSeed())
     }
 }

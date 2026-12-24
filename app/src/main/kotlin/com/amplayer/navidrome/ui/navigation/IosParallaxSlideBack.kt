@@ -1,13 +1,17 @@
 package com.amplayer.navidrome.ui.navigation
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -15,17 +19,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import ui.feice.mochi.navigation.LocalMochiPredictiveBack
 
 internal const val SLIDE_BACK_PARALLAX_FACTOR: Float = 0.24f
 internal const val SLIDE_BACK_MAX_UNDERLAY_SCRIM_ALPHA: Float = 0.16f
@@ -124,8 +135,7 @@ internal class IosInteractiveSlideBackState {
         liveDragFraction = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
     }
 
-    fun finishCommit(epoch: Int) {
-        if (gestureEpoch != epoch) return
+    private fun resetActiveState() {
         cancelJob?.cancel()
         cancelJob = null
         resetDragAnimIfNeeded()
@@ -133,6 +143,10 @@ internal class IosInteractiveSlideBackState {
         isPredictiveBack = false
         isActive = false
         liveDragFraction = 0f
+    }
+
+    fun finishCommit(epoch: Int) {
+        if (gestureEpoch == epoch) resetActiveState()
     }
 
     fun scheduleCancel(
@@ -147,11 +161,7 @@ internal class IosInteractiveSlideBackState {
             cancelWithSpring(epoch = epoch, initialVelocity = initialVelocity, springSpec = springSpec)
         }
         cancelJob = job
-        job.invokeOnCompletion {
-            if (cancelJob === job) {
-                cancelJob = null
-            }
-        }
+        job.invokeOnCompletion { if (cancelJob === job) cancelJob = null }
     }
 
     suspend fun cancelWithSpring(
@@ -169,11 +179,7 @@ internal class IosInteractiveSlideBackState {
         isDragging = false
         isPredictiveBack = false
         if (safeStart > 0.001f) {
-            anim.animateTo(
-                targetValue = 0f,
-                animationSpec = springSpec,
-                initialVelocity = safeVel,
-            )
+            anim.animateTo(targetValue = 0f, animationSpec = springSpec, initialVelocity = safeVel)
         }
         if (gestureEpoch == epoch) {
             anim.snapTo(0f)
@@ -184,13 +190,7 @@ internal class IosInteractiveSlideBackState {
 
     fun clearImmediately() {
         gestureEpoch += 1
-        cancelJob?.cancel()
-        cancelJob = null
-        resetDragAnimIfNeeded()
-        isDragging = false
-        isPredictiveBack = false
-        isActive = false
-        liveDragFraction = 0f
+        resetActiveState()
     }
 }
 
@@ -290,6 +290,7 @@ internal suspend fun PointerInputScope.detectInteractiveSlideBackGesture(
     canStart: () -> Boolean,
     cancelSpringSpec: () -> SpringSpec<Float>,
     onCommitPop: () -> Unit,
+    leftEdgeExclusionPx: () -> Float = { 0f },
 ) {
     val tracker = VelocityTracker()
     val commitVelocityPxPerSec = SLIDE_BACK_COMMIT_VELOCITY_DP_PER_SEC.toPx()
@@ -297,6 +298,8 @@ internal suspend fun PointerInputScope.detectInteractiveSlideBackGesture(
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
         if (!canStart()) return@awaitEachGesture
+        val exclusionPx = leftEdgeExclusionPx()
+        if (exclusionPx > 0f && down.position.x < exclusionPx) return@awaitEachGesture
         val slop = viewConfiguration.touchSlop
         val widthPx = size.width.toFloat().coerceAtLeast(1f)
         tracker.resetTracking()
@@ -374,6 +377,88 @@ internal suspend fun PointerInputScope.detectInteractiveSlideBackGesture(
     }
 }
 
+internal fun shouldUseIosParallaxPredictiveBackHandler(
+    enabled: Boolean,
+    predictiveBackEnabled: Boolean,
+    reduceMotion: Boolean,
+): Boolean = enabled && predictiveBackEnabled && !reduceMotion
+
+internal fun shouldUseIosParallaxPlainBackHandler(
+    enabled: Boolean,
+    predictiveBackEnabled: Boolean,
+    reduceMotion: Boolean,
+): Boolean = enabled && !shouldUseIosParallaxPredictiveBackHandler(enabled, predictiveBackEnabled, reduceMotion)
+
+internal suspend fun handleIosParallaxPredictiveBackEvents(
+    events: Flow<Float>,
+    reduceMotion: Boolean,
+    slideBackState: IosInteractiveSlideBackState,
+    cancelScope: CoroutineScope,
+    cancelSpringSpec: () -> SpringSpec<Float>,
+    onCommitPop: () -> Unit,
+) {
+    var epoch = -1
+    var maxProgress = 0f
+    try {
+        events.collect { rawProgress ->
+            val p = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
+            maxProgress = maxOf(maxProgress, p)
+            if (!reduceMotion) {
+                if (epoch < 0) epoch = slideBackState.beginDrag(predictive = true)
+                slideBackState.updateDrag(epoch = epoch, fraction = p)
+            }
+        }
+        if (epoch >= 0) {
+            val finalFraction = slideBackState.currentDragFraction
+            if (maxProgress > 0.001f && finalFraction > 0.001f) {
+                slideBackState.latchCommit(startProgress = finalFraction, initialVelocity = 0f)
+            } else {
+                slideBackState.clearPendingCommitSeed()
+            }
+            slideBackState.finishCommit(epoch)
+        } else {
+            slideBackState.clearPendingCommitSeed()
+            slideBackState.clearImmediately()
+        }
+        onCommitPop()
+    } catch (e: CancellationException) {
+        if (epoch >= 0) {
+            slideBackState.scheduleCancel(cancelScope, epoch, initialVelocity = 0f, springSpec = cancelSpringSpec())
+        }
+        throw e
+    }
+}
+
+@Composable
+internal fun rememberIosParallaxFullSwipeModifier(
+    enabled: Boolean,
+    canStart: Boolean,
+    slideBackState: IosInteractiveSlideBackState,
+    scope: CoroutineScope,
+    cancelSpringSpec: () -> SpringSpec<Float>,
+    onCommitPop: () -> Unit,
+): Modifier {
+    if (!enabled) return Modifier
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val currentCanStart by rememberUpdatedState(canStart)
+    val currentCancelSpring by rememberUpdatedState(cancelSpringSpec)
+    val currentOnCommitPop by rememberUpdatedState(onCommitPop)
+    val currentLeftExclusionPx by rememberUpdatedState(
+        WindowInsets.systemGestures.getLeft(density, layoutDirection).toFloat(),
+    )
+    return Modifier.pointerInput(slideBackState) {
+        detectInteractiveSlideBackGesture(
+            slideBackState = slideBackState,
+            scope = scope,
+            canStart = { currentCanStart },
+            cancelSpringSpec = { currentCancelSpring() },
+            onCommitPop = { currentOnCommitPop() },
+            leftEdgeExclusionPx = { currentLeftExclusionPx },
+        )
+    }
+}
+
 @Composable
 internal fun IosParallaxPredictiveSlideBackHandler(
     enabled: Boolean,
@@ -381,41 +466,35 @@ internal fun IosParallaxPredictiveSlideBackHandler(
     slideBackState: IosInteractiveSlideBackState,
     cancelSpringSpec: () -> SpringSpec<Float>,
     onCommitPop: () -> Unit,
+    predictiveBackEnabled: Boolean = LocalMochiPredictiveBack.current,
 ) {
     val scope = rememberCoroutineScope()
     val currentReduceMotion by rememberUpdatedState(reduceMotion)
     val currentCancelSpringSpec by rememberUpdatedState(cancelSpringSpec)
     val currentOnCommitPop by rememberUpdatedState(onCommitPop)
+    val usePredictive = shouldUseIosParallaxPredictiveBackHandler(enabled, predictiveBackEnabled, reduceMotion)
+    val usePlainBack = shouldUseIosParallaxPlainBackHandler(enabled, predictiveBackEnabled, reduceMotion)
 
-    PredictiveBackHandler(enabled = enabled) { events ->
-        val epoch = if (!currentReduceMotion) slideBackState.beginDrag(predictive = true) else -1
-        var maxProgress = 0f
-        try {
-            events.collect { ev ->
-                val p = ev.progress.coerceIn(0f, 1f)
-                maxProgress = maxOf(maxProgress, p)
-                if (epoch >= 0) {
-                    slideBackState.updateDrag(epoch = epoch, fraction = p)
-                }
-            }
-            if (epoch >= 0) {
-                val finalFraction = slideBackState.currentDragFraction
-                if (maxProgress > 0.001f && finalFraction > 0.001f) {
-                    slideBackState.latchCommit(startProgress = finalFraction, initialVelocity = 0f)
-                }
-                slideBackState.finishCommit(epoch)
-            }
-            currentOnCommitPop()
-        } catch (e: CancellationException) {
-            if (epoch >= 0) {
-                slideBackState.scheduleCancel(
-                    scope = scope,
-                    epoch = epoch,
-                    initialVelocity = 0f,
-                    springSpec = currentCancelSpringSpec(),
-                )
-            }
-            throw e
+    LaunchedEffect(enabled, usePredictive) {
+        if ((!enabled || !usePredictive) && slideBackState.isPredictiveBack) {
+            slideBackState.clearImmediately()
         }
+    }
+
+    BackHandler(enabled = usePlainBack) {
+        slideBackState.clearPendingCommitSeed()
+        slideBackState.clearImmediately()
+        currentOnCommitPop()
+    }
+
+    PredictiveBackHandler(enabled = usePredictive) { events ->
+        handleIosParallaxPredictiveBackEvents(
+            events = events.map { it.progress },
+            reduceMotion = currentReduceMotion,
+            slideBackState = slideBackState,
+            cancelScope = scope,
+            cancelSpringSpec = { currentCancelSpringSpec() },
+            onCommitPop = { currentOnCommitPop() },
+        )
     }
 }

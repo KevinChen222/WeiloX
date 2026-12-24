@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.data.ArtistPageStyle
+import com.amplayer.navidrome.ui.artist.shouldEnableArtistSectionSystemBack
 import com.amplayer.navidrome.ui.library.LibraryAutomationContributor
 import com.amplayer.navidrome.ui.settings.SettingsAutomationContributor
 import java.lang.reflect.Proxy
@@ -424,5 +425,22 @@ class ArtistAutomationFixesTest {
         )
         val state = stateProvider.currentHostState()
         assertEquals("ios27", state.extras[AppAutomationStateProvider.EXTRA_ARTIST_PAGE_STYLE])
+    }
+
+    @Test
+    fun `artist section system back stays enabled independent of root handleSystemBack and yields to higher overlays`() {
+        // Active SectionAll intercepts system back (even inside signed-in shell where ArtistDetailScreen receives handleSystemBack = false)
+        assertTrue(shouldEnableArtistSectionSystemBack(isSectionAllOpen = true))
+
+        // Settled Artist root yields to SignedInBrowseBackHandler / root BackHandler
+        assertFalse(shouldEnableArtistSectionSystemBack(isSectionAllOpen = false))
+
+        // Higher-priority overlays and non-top browse routes always win over SectionAll back
+        assertFalse(shouldEnableArtistSectionSystemBack(isSectionAllOpen = true, isTopRoute = false))
+        assertFalse(shouldEnableArtistSectionSystemBack(isSectionAllOpen = true, showFullBiographyDialog = true))
+        assertFalse(shouldEnableArtistSectionSystemBack(isSectionAllOpen = true, isContextMenuVisible = true))
+        assertFalse(shouldEnableArtistSectionSystemBack(isSectionAllOpen = true, isAlbumZoomBlockingBack = true))
+        assertFalse(shouldEnableArtistSectionSystemBack(isSectionAllOpen = true, isPlayerExpanded = true))
+        assertFalse(shouldEnableArtistSectionSystemBack(isSectionAllOpen = true, isModalOpen = true))
     }
 }
