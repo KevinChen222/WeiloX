@@ -98,8 +98,15 @@ internal suspend fun progressiveScrollScanForTarget(
         }
     }
 
-    val foundBounds = findTargetBoundsPx()
-        ?: return ProgressiveScrollScanOutcome(found = false, aligned = false, stepsTaken = steps, wrappedToTop = wrappedToTop)
+    var foundBounds = findTargetBoundsPx()
+    if (foundBounds == null) {
+        coroutineContext.ensureActive()
+        awaitFrame()
+        foundBounds = findTargetBoundsPx()
+    }
+    if (foundBounds == null) {
+        return ProgressiveScrollScanOutcome(found = false, aligned = false, stepsTaken = steps, wrappedToTop = wrappedToTop)
+    }
 
     val effectiveAlign = align ?: UiAlignMode.CENTER
     val itemHeightPx = (foundBounds.bottom - foundBounds.top).coerceAtLeast(0f)

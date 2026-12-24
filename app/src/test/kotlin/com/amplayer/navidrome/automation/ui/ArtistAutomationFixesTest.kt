@@ -239,6 +239,63 @@ class ArtistAutomationFixesTest {
     }
 
     @Test
+    fun `progressiveScrollScanForTarget awaits final layout settle before concluding target_not_found on cold entry`() = runTest {
+        var scrollY = 0f
+        val maxScroll = 750f
+        var framesAfterBottom = 0
+        var layoutCommitted = false
+
+        val coldBottom = progressiveScrollScanForTarget(
+            findTargetBoundsPx = {
+                if (layoutCommitted) Rect(0f, 400f, 400f, 520f) else null
+            },
+            viewportHeightPx = 1000f,
+            topInsetPx = 0f,
+            bottomInsetPx = 0f,
+            imeInsetPx = 0f,
+            density = 2f,
+            align = UiAlignMode.CENTER,
+            offsetPx = 0f,
+            canScrollForward = { scrollY < maxScroll },
+            isAtTop = { scrollY <= 0f },
+            scrollByPx = { delta ->
+                val next = (scrollY + delta).coerceIn(0f, maxScroll)
+                val consumed = next - scrollY
+                scrollY = next
+                consumed
+            },
+            scrollToTop = { scrollY = 0f },
+            awaitFrame = {
+                if (scrollY >= maxScroll) {
+                    framesAfterBottom += 1
+                    if (framesAfterBottom >= 2) layoutCommitted = true
+                }
+            },
+        )
+        assertTrue(coldBottom.found)
+        assertEquals(1, coldBottom.stepsTaken)
+
+        var coldNoScrollFrames = 0
+        val coldNonScrolling = progressiveScrollScanForTarget(
+            findTargetBoundsPx = { if (coldNoScrollFrames >= 1) Rect(0f, 200f, 400f, 300f) else null },
+            viewportHeightPx = 1000f,
+            topInsetPx = 0f,
+            bottomInsetPx = 0f,
+            imeInsetPx = 0f,
+            density = 2f,
+            align = null,
+            offsetPx = 0f,
+            canScrollForward = { false },
+            isAtTop = { true },
+            scrollByPx = { 0f },
+            scrollToTop = {},
+            awaitFrame = { coldNoScrollFrames += 1 },
+        )
+        assertTrue(coldNonScrolling.found)
+        assertEquals(0, coldNonScrolling.stepsTaken)
+    }
+
+    @Test
     fun `local overlay occludes underlying artist targets blocks click-through and intercepts navigation back`() = runTest {
         val registry = UiAutomationRegistry()
         val playback = fakePlaybackController()

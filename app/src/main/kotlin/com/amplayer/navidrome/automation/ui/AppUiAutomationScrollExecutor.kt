@@ -32,9 +32,9 @@ internal class AppUiAutomationScrollExecutor(
         val align = UiAlignMode.fromWireName(step.params["align"])
         val offsetPx = (step.params["offsetDp"]?.trim()?.toFloatOrNull() ?: 0f) * density
         val findBounds: () -> Rect? = {
-            registry.findTargetsById(targetId)
-                .firstOrNull { it.boundsPx != null && !it.boundsPx!!.isEmpty }
-                ?.boundsPx
+            registry.findTargetsById(targetId).firstNotNullOfOrNull { target ->
+                target.boundsPx?.takeUnless { it.isEmpty }
+            }
         }
         val existingBounds = findBounds()
         val alreadyVisible = existingBounds != null &&
@@ -44,15 +44,24 @@ internal class AppUiAutomationScrollExecutor(
         }
 
         val currentPage = resolveHostPage(bindings).currentPage
-        val container = resolveOwningScrollContainer(targetId, currentPage, registry.snapshotScrollContainers())
-        val listState = container?.listState
+        var container = awaitOwningScrollContainer(bindings, targetId, currentPage, findBounds)
+        var listState = container?.listState
             ?: bindings.settingsSheetController.personalizationListState.takeIf { currentPage == "settings.personalization" }
-        val scrollState = container?.scrollState
+        var scrollState = container?.scrollState
 
         if (listState == null && scrollState == null) {
+            awaitLayoutSettleFrames()
+            container = resolveOwningScrollContainer(targetId, currentPage, registry.snapshotScrollContainers())
+            listState = container?.listState
+                ?: bindings.settingsSheetController.personalizationListState.takeIf { currentPage == "settings.personalization" }
+            scrollState = container?.scrollState
+        }
+
+        if (listState == null && scrollState == null) {
+            val located = findBounds()
             val registered = registry.findTargetsById(targetId).firstOrNull()
-            return if (registered != null) {
-                ok(bindings, boundsDp = registered.boundsPx?.toUiRectDp(density))
+            return if (located != null || registered != null) {
+                ok(bindings, boundsDp = (located ?: registered?.boundsPx)?.toUiRectDp(density))
             } else {
                 fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Target '$targetId' is not registered in active tree")
             }
@@ -90,7 +99,7 @@ internal class AppUiAutomationScrollExecutor(
                         scrollState != null -> scrollState.scrollTo(0)
                     }
                 },
-                awaitFrame = { withFrameNanos { } },
+                awaitFrame = ::awaitLayoutSettleFrames,
             )
         } finally {
             if (listState != null && anchor != null) {
@@ -109,6 +118,30 @@ internal class AppUiAutomationScrollExecutor(
             actualAlignErrorDp = scanOutcome.actualAlignErrorDp,
             boundsDp = locatedBounds?.toUiRectDp(density),
         )
+    }
+
+    private suspend fun awaitOwningScrollContainer(
+        bindings: AppShellAutomationBindings,
+        targetId: String,
+        currentPage: String,
+        findBounds: () -> Rect?,
+    ): RegisteredScrollContainer? {
+        repeat(CONTAINER_MOUNT_SETTLE_FRAMES) { attempt ->
+            val container = resolveOwningScrollContainer(targetId, currentPage, registry.snapshotScrollContainers())
+            if (container != null || findBounds() != null) return container
+            val hasFallbackPersonalization = currentPage == "settings.personalization" &&
+                bindings.settingsSheetController.personalizationListState.layoutInfo.totalItemsCount > 0
+            if (hasFallbackPersonalization) return null
+            if (attempt + 1 < CONTAINER_MOUNT_SETTLE_FRAMES) {
+                withFrameNanos { }
+            }
+        }
+        return resolveOwningScrollContainer(targetId, currentPage, registry.snapshotScrollContainers())
+    }
+
+    private suspend fun awaitLayoutSettleFrames() {
+        withFrameNanos { }
+        withFrameNanos { }
     }
 
     suspend fun executeScrollToSection(
@@ -380,5 +413,6 @@ internal class AppUiAutomationScrollExecutor(
 
     private companion object {
         const val MENU_SETTLE_TIMEOUT_MS: Long = 1_500L
+        const val CONTAINER_MOUNT_SETTLE_FRAMES: Int = 4
     }
 }
