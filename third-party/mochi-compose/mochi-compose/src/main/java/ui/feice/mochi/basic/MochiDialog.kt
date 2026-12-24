@@ -96,6 +96,36 @@ import ui.feice.mochi.utils.lerp
 import ui.feice.mochi.utils.rememberMochiHaptics
 import ui.feice.mochi.utils.smoothstep
 
+internal fun computeMochiDialogScale(
+    presence: Float,
+    closing: Boolean,
+    backProgress: Float,
+): Float {
+    val p = if (presence.isFinite()) presence else 0f
+    val b = if (backProgress.isFinite()) backProgress else 0f
+    val enter = if (closing) lerp(0.94f, 1f, p) else lerp(1.12f, 1f, p)
+    return (enter * (1f - 0.1f * b)).coerceAtLeast(0.05f)
+}
+
+internal fun computeMochiDialogAlpha(
+    presence: Float,
+    closing: Boolean,
+): Float {
+    val p = if (presence.isFinite()) presence else 0f
+    return (if (closing) smoothstep(0.3f, 1f, p) else smoothstep(0f, 0.35f, p)).coerceIn(0f, 1f)
+}
+
+internal fun computeMochiDialogTranslationXPx(
+    backProgress: Float,
+    edge: Int,
+    densityPx: Float,
+): Float {
+    val b = if (backProgress.isFinite()) backProgress else 0f
+    val d = if (densityPx.isFinite() && densityPx > 0f) densityPx else 1f
+    val dir = if (edge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+    return dir * 12f * d * b
+}
+
 /** 对话框按钮的角色（决定配色） */
 public enum class MochiDialogActionRole {
     /** 普通：灰色胶囊 */
@@ -365,6 +395,27 @@ public fun MochiDialog(
                 } else {
                     colors
                 }
+                val densityPx = density.density
+                val cardScale: () -> Float = {
+                    computeMochiDialogScale(presence.value, closing, back.value)
+                }
+                val cardAlpha: () -> Float = {
+                    computeMochiDialogAlpha(presence.value, closing)
+                }
+                val cardTranslationX: () -> Float = {
+                    computeMochiDialogTranslationXPx(back.value, edge, densityPx)
+                }
+                val cardTransformModifier = Modifier.graphicsLayer {
+                    val s = computeMochiDialogScale(presence.value, closing, back.value)
+                    scaleX = s
+                    scaleY = s
+                    alpha = computeMochiDialogAlpha(presence.value, closing)
+                    translationX = computeMochiDialogTranslationXPx(back.value, edge, densityPx)
+                    transformOrigin = TransformOrigin.Center
+                    // 不裁切：按钮按下放大时可以探出卡片一点（和别处的按钮一样）
+                    this.shape = shape
+                    clip = false
+                }
                 Box(
                     modifier
                         .padding(horizontal = 36.dp)
@@ -377,25 +428,10 @@ public fun MochiDialog(
                             card[2] = b.right
                             card[3] = b.bottom
                         }
-                        // 卡片不跟手形变：底部按钮是滑选，手指在按钮间滑动时卡片保持不动
-                        .graphicsLayer {
-                            val p = presence.value
-                            val b = back.value
-                            // 出现：1.12 → 1；消失：1 → 0.94；预见式返回：最多缩到 0.9，朝手势那侧偏 12dp
-                            val enter = if (closing) lerp(0.94f, 1f, p) else lerp(1.12f, 1f, p)
-                            val s = enter * (1f - 0.1f * b)
-                            scaleX = s
-                            scaleY = s
-                            // 透明度只取进度的一段，不跟弹簧走：出现时前 35% 就显出来，消失时前段就退掉
-                            // （编排规则：透明度独立且短）
-                            alpha = if (closing) smoothstep(0.3f, 1f, p) else smoothstep(0f, 0.35f, p)
-                            val dir = if (edge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-                            translationX = dir * 12.dp.toPx() * b
-                            transformOrigin = TransformOrigin.Center
-                            // 不裁切：按钮按下放大时可以探出卡片一点（和别处的按钮一样）
-                            this.shape = shape
-                            clip = false
-                        }
+                        // 卡片不跟手形变：底部按钮是滑选，手指在按钮间滑动时卡片保持不动。
+                        // 玻璃模式下把变换下沉到 GlassSurface.layerBlock，让 drawBackdrop 反向抵消缩放以保持 1:1 屏幕采样；
+                        // 非玻璃模式仍直接作用在外层容器。
+                        .then(if (glass == null) cardTransformModifier else Modifier)
                         // 柔和投影（和菜单同一套），不用系统按光源算的阴影：那个底边一道实影，又硬又重。玻璃自己带外阴影
                         .then(
                             if (glass == null) {
@@ -422,20 +458,13 @@ public fun MochiDialog(
                             corner,
                             null,
                             Modifier.matchParentSize(),
-                            hold = {
-                                if (card[2] <= card[0] || card[3] <= card[1]) {
-                                    null
-                                } else {
-                                    Rect(0f, 0f, card[2] - card[0], card[3] - card[1])
-                                }
-                            },
-                            freezeBackdrop = {
-                                val measured = card[2] > card[0] && card[3] > card[1]
-                                measured && !settled
-                            },
+                            scaleX = cardScale,
+                            scaleY = cardScale,
+                            translationX = cardTranslationX,
+                            alpha = cardAlpha,
                         )
                     }
-                    Column {
+                    Column(modifier = if (glass != null) cardTransformModifier else Modifier) {
                         Column(
                             Modifier
                                 .weight(1f, fill = false)
