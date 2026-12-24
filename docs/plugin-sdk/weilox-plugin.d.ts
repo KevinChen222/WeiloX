@@ -333,6 +333,10 @@ export interface MusicItem {
   duration?: number;
   trackNumber?: number;
   year?: number;
+  /** Precision-preserving ISO release date (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`). */
+  date?: string;
+  releaseDate?: string;
+  originalReleaseDate?: string;
   /** Optional 1..5 star rating (`0` or out-of-range values are treated as unrated). */
   userRating?: number;
   /** Optional external `http(s)://` share URL (aliases: `webUrl`, `externalUrl`, `shareLink`). */
@@ -359,7 +363,10 @@ export interface AlbumItem {
   artwork?: string;
   coverImg?: string;
   picUrl?: string;
+  /** Precision-preserving ISO release date (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`). */
   date?: string;
+  releaseDate?: string;
+  originalReleaseDate?: string;
   year?: number;
   worksNum?: number;
   songCount?: number;
@@ -654,6 +661,37 @@ export interface ArtistWorksResult<T = MusicItem | AlbumItem> extends PaginatedR
   artist?: Partial<ArtistItem>;
 }
 
+export interface PluginNormalizedPoint {
+  x: number;
+  y: number;
+}
+
+export interface PluginNormalizedRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface PluginArtistHeroImage {
+  url: string;
+  width?: number;
+  height?: number;
+  aspectRatio?: number;
+  focalPoint?: PluginNormalizedPoint;
+  safeBox?: PluginNormalizedRect;
+}
+
+export type PluginArtistFollowCapability = "unspecified" | "readOnly" | "readWrite" | "none";
+
+export interface PluginArtistActionCapabilities {
+  canPlay?: boolean;
+  canShare?: boolean;
+  followCapability?: PluginArtistFollowCapability;
+  isFollowed?: boolean;
+  requiresAuthToFollow?: boolean;
+}
+
 export interface ArtistInfoResult {
   biography?: string;
   bio?: string;
@@ -662,13 +700,99 @@ export interface ArtistInfoResult {
   /** Validated `http://` or `https://` artist page URL (alias: `lastFmUrl`). */
   externalUrl?: string;
   lastFmUrl?: string;
-  /** Optional artist portrait URL (`//` normalized to `https:`; aliases: `artwork`, `picUrl`). */
+  /** Optional artist portrait URL (`//` normalized to `https:`; aliases: `portraitUrl`, `artwork`, `picUrl`). */
   avatar?: string;
+  portraitUrl?: string;
   artwork?: string;
   picUrl?: string;
   /** Optional artist object fallback supplying `avatar`/`artwork`/`picUrl` (alias: `artist`). */
   artistItem?: Partial<ArtistItem>;
   artist?: Partial<ArtistItem>;
+  /** Optional high-resolution hero image candidates (`heroImage` singular alias also supported). */
+  heroImages?: Array<PluginArtistHeroImage | string>;
+  heroImage?: PluginArtistHeroImage | string;
+  /** Optional alternate artist names (alias: `aliasNames`). */
+  aliases?: string[];
+  aliasNames?: string[];
+  region?: string;
+  genres?: string[];
+  genre?: string;
+  origin?: string;
+  /** ISO birth/formation date (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`). */
+  birthDate?: string;
+  /** Explicit latest release overriding heuristic date inference. */
+  latestRelease?: AlbumItem | null;
+  /** Editorial featured release distinct from latest release. */
+  featuredRelease?: AlbumItem | null;
+  /** Ranked top songs for the artist. */
+  topSongs?: MusicItem[];
+  /** Explicit per-artist action capabilities. */
+  actions?: PluginArtistActionCapabilities;
+}
+
+export type PluginArtistSectionKind =
+  | "topSongs"
+  | "latestRelease"
+  | "albums"
+  | "singlesAndEps"
+  | "singles"
+  | "eps"
+  | "compilations"
+  | "live"
+  | "remixes"
+  | "mixtapes"
+  | "appearsOn"
+  | "essentialAlbums"
+  | "playlists"
+  | "editorial"
+  | "similarArtists"
+  | "custom";
+
+export type PluginArtistPaginationMode = "page" | "cursor";
+
+export type PluginArtistSectionItem =
+  | MusicItem
+  | AlbumItem
+  | ArtistItem
+  | SheetItem
+  | PodcastItem
+  | PodcastEpisodeItem;
+
+export interface PluginArtistSectionSpec {
+  id: string;
+  kind?: PluginArtistSectionKind | string;
+  title: string;
+  subtitle?: string;
+  itemType: PluginItemType;
+  items?: PluginArtistSectionItem[];
+  data?: PluginArtistSectionItem[];
+  isEnd?: boolean;
+  hasMore?: boolean;
+  paginationMode?: PluginArtistPaginationMode;
+  nextPage?: number | null;
+  nextCursor?: string | null;
+}
+
+export interface PluginArtistSectionsResult {
+  sections?: PluginArtistSectionSpec[];
+  data?: PluginArtistSectionSpec[];
+  latestRelease?: AlbumItem | null;
+  featuredRelease?: AlbumItem | null;
+  heroImages?: Array<PluginArtistHeroImage | string>;
+  heroImage?: PluginArtistHeroImage | string;
+}
+
+export interface PluginArtistSectionPage {
+  sectionId?: string;
+  itemType?: PluginItemType;
+  items?: PluginArtistSectionItem[];
+  data?: PluginArtistSectionItem[];
+  musicList?: MusicItem[];
+  page?: number | null;
+  nextPage?: number | null;
+  nextCursor?: string | null;
+  isEnd?: boolean;
+  hasMore?: boolean;
 }
 
 export interface MusicSheetInfoResult {
@@ -1194,6 +1318,32 @@ export interface WeiloXPlugin {
   getArtistInfo?(
     artistItem: ArtistItem
   ): Promise<ArtistInfoResult | null | undefined> | ArtistInfoResult | null | undefined;
+  /**
+   * Optional declarative artist page sections hook returning ordered shelves (e.g. `topSongs`,
+   * `editorial`, `playlists`, `albums`, `singlesAndEps`, `similarArtists`) plus optional
+   * `latestRelease`, `featuredRelease`, and `heroImages`.
+   */
+  getArtistSections?(
+    artistItem: ArtistItem
+  ): Promise<PluginArtistSectionsResult | PluginArtistSectionSpec[] | null | undefined>
+    | PluginArtistSectionsResult
+    | PluginArtistSectionSpec[]
+    | null
+    | undefined;
+  /**
+   * Optional per-section pagination hook for a declarative section returned by `getArtistSections`.
+   * Receives either a 1-based `page` number or an opaque `cursor` string depending on the section's
+   * `paginationMode`.
+   */
+  getArtistSectionItems?(
+    artistItem: ArtistItem,
+    sectionId: string,
+    pageOrCursor: number | string
+  ): Promise<PluginArtistSectionPage | PluginArtistSectionItem[] | null | undefined>
+    | PluginArtistSectionPage
+    | PluginArtistSectionItem[]
+    | null
+    | undefined;
   importMusicSheet?(
     urlLike: string
   ): Promise<MusicItem[] | MusicSheetInfoResult> | MusicItem[] | MusicSheetInfoResult;

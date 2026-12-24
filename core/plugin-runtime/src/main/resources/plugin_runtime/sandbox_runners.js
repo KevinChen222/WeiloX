@@ -4,7 +4,8 @@
 
   var MUSICFREE_HOOK_CANDIDATES = [
     'search', 'getMediaSource', 'getLyric', 'getAlbumInfo', 'getMusicSheetInfo',
-    'getArtistWorks', 'getArtistInfo', 'getTopLists', 'getTopListDetail', 'getRecommendSheetTags',
+    'getArtistWorks', 'getArtistInfo', 'getArtistSections', 'getArtistSectionItems',
+    'getTopLists', 'getTopListDetail', 'getRecommendSheetTags',
     'getRecommendSheetsByTag', 'importMusicSheet', 'importMusicItem',
     'getAuthStatus', 'logout',
     'getUserPlaylists', 'getUserLikedSongs', 'getUserLikedSongIds',

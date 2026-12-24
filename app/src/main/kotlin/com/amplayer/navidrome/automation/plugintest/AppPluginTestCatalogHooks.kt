@@ -35,7 +35,7 @@ import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityKind
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRootCauseCategory
 
 /**
- * Executes the 24 catalog, discovery, playback-read, lyrics, podcast, and declarative extension
+ * Executes the 26 catalog, discovery, playback-read, lyrics, podcast, and declarative extension
  * primary plugin hooks against real host [MusicSource] and media resolvers.
  */
 internal object AppPluginTestCatalogHooks {
@@ -51,6 +51,8 @@ internal object AppPluginTestCatalogHooks {
         "getMusicSheetInfo",
         "getArtistWorks",
         "getArtistInfo",
+        "getArtistSections",
+        "getArtistSectionItems",
         "importMusicSheet",
         "importMusicItem",
         "getShareLink",
@@ -141,6 +143,35 @@ internal object AppPluginTestCatalogHooks {
                 val info = source.getArtistInfo(artist).getOrThrow()
                 val emitted = info?.similarArtists.orEmpty().map { it.toProducedEntity() }
                 okOutcome(budgetTracker, elapsed(), "hasInfo=${info != null}, similar=${emitted.size}", emitted.size, emitted)
+            }
+            "getArtistSections" -> {
+                val artist = reconstructArtist(serverId, request.resolvedEntity, request.params)
+                    ?: return missingSeedOutcome("getArtistSections", "artistId")
+                val res = source.getArtistSections(artist).getOrThrow()
+                val emitted = res?.sections.orEmpty().flatMap { sec -> sec.items.map(::shelfItemToProduced) }
+                okOutcome(
+                    budgetTracker = budgetTracker,
+                    durationMs = elapsed(),
+                    actual = "sections=${res?.sections?.size ?: 0}, items=${emitted.size}",
+                    entityCount = emitted.size,
+                    emitted = emitted,
+                )
+            }
+            "getArtistSectionItems" -> {
+                val artist = reconstructArtist(serverId, request.resolvedEntity, request.params)
+                    ?: return missingSeedOutcome("getArtistSectionItems", "artistId")
+                val sectionId = request.params["sectionId"]?.trim()?.takeIf { it.isNotEmpty() } ?: "top"
+                val itemType = PluginItemType.fromWireValue(request.params["itemType"]) ?: PluginItemType.SONG
+                val cursor = request.params["cursor"]?.trim()?.takeIf { it.isNotEmpty() }
+                val res = source.getArtistSectionItems(artist, sectionId, itemType, page, cursor).getOrThrow()
+                val emitted = res.items.map(::shelfItemToProduced)
+                okOutcome(
+                    budgetTracker = budgetTracker,
+                    durationMs = elapsed(),
+                    actual = "section=$sectionId, items=${emitted.size}, isEnd=${res.isEnd}",
+                    entityCount = emitted.size,
+                    emitted = emitted,
+                )
             }
             "importMusicSheet" -> {
                 val urlLike = request.params["url"]?.trim()?.takeIf { it.isNotEmpty() }

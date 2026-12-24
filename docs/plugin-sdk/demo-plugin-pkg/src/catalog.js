@@ -147,12 +147,108 @@ async function getArtistInfo(artistItem) {
   const artistId = String((artistItem && artistItem.id) || "ar_aurora");
   const found = data.artists.find(function (a) { return a.id === artistId; }) || data.artists[0];
   const similar = data.artists.filter(function (a) { return a.id !== found.id; });
+  const artistAlbums = data.albums.filter(function (a) { return a.artistId === found.id; });
+  const artistTracks = data.tracks.filter(function (t) { return t.artistId === found.id; });
+  const heroUrl = data.hosts.imgBase + "/artists/" + encodeURIComponent(found.id) + "-hero.jpg?w={size}&h={size}";
   return {
     biography: found.description || (found.name + " clean-room SDK reference artist profile."),
     portraitUrl: found.avatar || (data.hosts.imgBase + "/artists/" + encodeURIComponent(found.id) + ".jpg?w={size}&h={size}"),
+    heroImages: [
+      {
+        url: heroUrl,
+        width: 1600,
+        height: 1200,
+        aspectRatio: 1.3333,
+        focalPoint: { x: 0.5, y: 0.28 },
+        safeBox: { left: 0.15, top: 0.08, right: 0.85, bottom: 0.72 }
+      }
+    ],
     similarArtists: similar,
-    aliasNames: [found.name],
+    aliases: [found.name],
+    region: "Global",
+    genres: ["Electronic", "Ambient"],
+    latestRelease: artistAlbums[0] || null,
+    topSongs: artistTracks.slice(0, 5),
+    actions: {
+      canPlay: true,
+      canShare: true,
+      followCapability: "readWrite",
+      isFollowed: false,
+      requiresAuthToFollow: true
+    },
     externalUrl: data.hosts.apiBase + "/artists/" + encodeURIComponent(found.id)
+  };
+}
+
+async function getArtistSections(artistItem) {
+  const artistId = String((artistItem && artistItem.id) || "ar_aurora");
+  const found = data.artists.find(function (a) { return a.id === artistId; }) || data.artists[0];
+  const artistTracks = data.tracks.filter(function (t) { return t.artistId === found.id; });
+  const artistAlbums = data.albums.filter(function (a) { return a.artistId === found.id; });
+  const topPage1 = artistTracks.slice(0, 3);
+  const hasMoreTop = artistTracks.length > topPage1.length;
+  return {
+    latestRelease: artistAlbums[0] || null,
+    heroImages: [
+      {
+        url: data.hosts.imgBase + "/artists/" + encodeURIComponent(found.id) + "-hero.jpg?w={size}&h={size}",
+        width: 1600,
+        height: 1200,
+        focalPoint: { x: 0.5, y: 0.28 }
+      }
+    ],
+    sections: [
+      {
+        id: "top",
+        kind: "topSongs",
+        title: "Top Songs",
+        itemType: "song",
+        items: topPage1,
+        isEnd: !hasMoreTop,
+        hasMore: hasMoreTop,
+        paginationMode: "cursor",
+        nextCursor: hasMoreTop ? "page2" : null
+      },
+      {
+        id: "picks",
+        kind: "editorial",
+        title: "Artist Picks",
+        itemType: "playlist",
+        items: data.sheets.map(library.toPublicSheet),
+        isEnd: true,
+        hasMore: false
+      }
+    ]
+  };
+}
+
+async function getArtistSectionItems(artistItem, sectionId, pageOrCursor) {
+  const artistId = String((artistItem && artistItem.id) || "ar_aurora");
+  const found = data.artists.find(function (a) { return a.id === artistId; }) || data.artists[0];
+  const artistTracks = data.tracks.filter(function (t) { return t.artistId === found.id; });
+  if (sectionId === "top") {
+    if (pageOrCursor === "page2" || pageOrCursor === 2) {
+      return {
+        sectionId: sectionId,
+        itemType: "song",
+        items: artistTracks.slice(3),
+        isEnd: true,
+        nextCursor: null
+      };
+    }
+    return {
+      sectionId: sectionId,
+      itemType: "song",
+      items: artistTracks.slice(0, 3),
+      isEnd: artistTracks.length <= 3,
+      nextCursor: artistTracks.length > 3 ? "page2" : null
+    };
+  }
+  return {
+    sectionId: sectionId,
+    itemType: "playlist",
+    items: [],
+    isEnd: true
   };
 }
 
@@ -190,6 +286,8 @@ module.exports = {
   getMusicSheetInfo: getMusicSheetInfo,
   getArtistWorks: getArtistWorks,
   getArtistInfo: getArtistInfo,
+  getArtistSections: getArtistSections,
+  getArtistSectionItems: getArtistSectionItems,
   importMusicSheet: importMusicSheet,
   importMusicItem: importMusicItem,
   getShareLink: getShareLink

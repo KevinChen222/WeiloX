@@ -140,21 +140,6 @@ enum class LibraryAlbumViewMode(
     }
 }
 
-enum class NowPlayingBadgeMode {
-    QUALITY_LABEL,
-    CODEC_FORMAT,
-    ;
-
-    companion object {
-        val Default: NowPlayingBadgeMode = QUALITY_LABEL
-
-        fun fromNameOrDefault(raw: String?): NowPlayingBadgeMode {
-            val trimmed = raw?.trim() ?: return Default
-            return entries.firstOrNull { it.name.equals(trimmed, ignoreCase = true) } ?: Default
-        }
-    }
-}
-
 enum class TrackSwipeAction(
     val wireKey: String,
 ) {
@@ -283,6 +268,7 @@ data class AppUiPrefsSnapshot(
     val predictiveBackEnabled: Boolean = DEFAULT_PREDICTIVE_BACK_ENABLED,
     val pinnedBottomBarTabs: ImmutableList<AmTabDestination> = persistentListOf(),
     val includePrereleaseUpdates: Boolean = DEFAULT_INCLUDE_PRERELEASE_UPDATES,
+    val artistPageStyle: ArtistPageStyle = ArtistPageStyle.Default,
 ) {
     /** Backward-compatible alias pointing to [otherCacheLimitMb]. */
     val imageCacheLimitMb: Int
@@ -437,6 +423,7 @@ class AppUiPreferencesRepository internal constructor(
             )
             val includePrereleaseUpdates = prefs[KEY_INCLUDE_PRERELEASE_UPDATES]
                 ?: AppUiPrefsSnapshot.DEFAULT_INCLUDE_PRERELEASE_UPDATES
+            val artistPageStyle = ArtistPageStyle.fromWireKey(prefs[KEY_ARTIST_PAGE_STYLE])
             val searches = (prefs[KEY_RECENT_SEARCHES] ?: "")
                 .split(SEARCH_SEPARATOR)
                 .map { it.trim() }
@@ -488,6 +475,7 @@ class AppUiPreferencesRepository internal constructor(
                 predictiveBackEnabled = predictiveBackEnabled,
                 pinnedBottomBarTabs = pinnedBottomBarTabs,
                 includePrereleaseUpdates = includePrereleaseUpdates,
+                artistPageStyle = artistPageStyle,
             )
         }
 
@@ -847,6 +835,12 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
+    suspend fun setArtistPageStyle(style: ArtistPageStyle) {
+        dataStore.edit { prefs ->
+            prefs[KEY_ARTIST_PAGE_STYLE] = style.wireKey
+        }
+    }
+
     suspend fun recordRecentSearch(query: String) {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return
@@ -889,6 +883,7 @@ class AppUiPreferencesRepository internal constructor(
         internal val KEY_PREDICTIVE_BACK_ENABLED = booleanPreferencesKey("predictive_back_enabled")
         internal val KEY_PINNED_BOTTOM_BAR_TABS = stringPreferencesKey("pinned_bottom_bar_tabs")
         internal val KEY_INCLUDE_PRERELEASE_UPDATES = booleanPreferencesKey("include_prerelease_updates")
+        internal val KEY_ARTIST_PAGE_STYLE = stringPreferencesKey("artist_page_style")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         private val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")

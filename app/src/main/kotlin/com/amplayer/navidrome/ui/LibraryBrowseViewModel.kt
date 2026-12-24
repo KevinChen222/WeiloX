@@ -63,6 +63,7 @@ import com.amplayer.navidrome.ui.browse.CatalogBrowseFlows
 import com.amplayer.navidrome.ui.browse.CatalogMutationCoordinator
 import com.amplayer.navidrome.ui.browse.CatalogSyncAndLocalCoordinator
 import com.amplayer.navidrome.ui.browse.DetailRouteCoordinator
+import com.amplayer.navidrome.ui.browse.PluginArtistSectionsLoadState
 import com.amplayer.navidrome.ui.browse.PluginContentRefreshPolicy
 import com.amplayer.navidrome.ui.browse.PluginLibraryCoordinator
 import com.amplayer.navidrome.ui.browse.QuickPlayQueueCoordinator
@@ -648,6 +649,12 @@ class LibraryBrowseViewModel internal constructor(
                 }
         }
 
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            pluginLibraryState.map { Triple(it.serverId, it.authRevision, it.isLoggedIn) }
+                .distinctUntilChanged().drop(1).collect { (sid, _, _) ->
+                    if (sid != null && sid.isPluginId) detailCoordinator.onPluginAuthStateChanged(sid)
+                }
+        }
         pluginCoordinator.startObservers()
         searchCoordinator.startObservers()
         syncAndLocalCoordinator.startObservers()
@@ -785,12 +792,20 @@ class LibraryBrowseViewModel internal constructor(
         detailCoordinator.observeArtistAppearsOnAlbums(serverId, artistId)
 
     fun ensureArtistExtrasLoaded(
-        serverId: ServerId,
-        artistId: String,
-        artistName: String?,
-        artistSeed: Artist? = null,
-        force: Boolean = false,
+        serverId: ServerId, artistId: String, artistName: String?, artistSeed: Artist? = null, force: Boolean = false,
     ) = detailCoordinator.ensureArtistExtrasLoaded(serverId, artistId, artistName, artistSeed, force)
+
+    fun observePluginArtistSections(serverId: ServerId, artistId: String): StateFlow<PluginArtistSectionsLoadState> =
+        detailCoordinator.observePluginArtistSections(serverId, artistId)
+
+    fun ensurePluginArtistSectionsLoaded(serverId: ServerId, artist: Artist, force: Boolean = false) =
+        detailCoordinator.ensurePluginArtistSectionsLoaded(serverId, artist, force)
+
+    fun loadMorePluginArtistSection(serverId: ServerId, artist: Artist, sectionId: String) =
+        detailCoordinator.loadMorePluginArtistSection(serverId, artist, sectionId)
+
+    fun retryPluginArtistSection(serverId: ServerId, artist: Artist, sectionId: String) =
+        detailCoordinator.retryPluginArtistSection(serverId, artist, sectionId)
 
     fun observePlaylistRouteState(serverId: ServerId, playlistId: String): StateFlow<RouteScopedDetailState<Playlist, PlaylistWithSongs>> =
         detailCoordinator.observePlaylistRouteState(serverId, playlistId)
@@ -942,64 +957,26 @@ class LibraryBrowseViewModel internal constructor(
     fun toggleSubscribePluginPlaylist(playlist: Playlist) = mutationCoordinator.toggleSubscribePluginPlaylist(playlist)
     fun deletePluginPlaylist(playlist: Playlist) = mutationCoordinator.deletePluginPlaylist(playlist)
 
-    fun shareSong(
-        context: Context,
-        song: Song,
-        toastController: WeiloToastController? = AppToastBridge.current,
-    ) {
-        val coordinator = shareMediaCoordinator
-        if (coordinator == null) {
-            ShareMediaHelper.shareSong(context, song)
-            return
-        }
-        scope.launch {
-            coordinator.shareSong(
-                context = context,
-                song = song,
-                isOfflineMode = playbackState.value.offlineMode,
-                toastController = toastController,
-            )
-        }
+    fun shareSong(context: Context, song: Song, toastController: WeiloToastController? = AppToastBridge.current) {
+        val coordinator = shareMediaCoordinator ?: return Unit.also { ShareMediaHelper.shareSong(context, song) }
+        scope.launch { coordinator.shareSong(context, song, playbackState.value.offlineMode, toastController) }
     }
 
-    fun shareAlbum(
-        context: Context,
-        album: Album,
-        toastController: WeiloToastController? = AppToastBridge.current,
-    ) {
-        val coordinator = shareMediaCoordinator
-        if (coordinator == null) {
-            ShareMediaHelper.shareAlbum(context, album)
-            return
-        }
-        scope.launch {
-            coordinator.shareAlbum(
-                context = context,
-                album = album,
-                isOfflineMode = playbackState.value.offlineMode,
-                toastController = toastController,
-            )
-        }
+    fun shareAlbum(context: Context, album: Album, toastController: WeiloToastController? = AppToastBridge.current) {
+        val coordinator = shareMediaCoordinator ?: return Unit.also { ShareMediaHelper.shareAlbum(context, album) }
+        scope.launch { coordinator.shareAlbum(context, album, playbackState.value.offlineMode, toastController) }
     }
 
-    fun sharePlaylist(
-        context: Context,
-        playlist: Playlist,
-        toastController: WeiloToastController? = AppToastBridge.current,
+    fun sharePlaylist(context: Context, playlist: Playlist, toastController: WeiloToastController? = AppToastBridge.current) {
+        val coordinator = shareMediaCoordinator ?: return Unit.also { ShareMediaHelper.sharePlaylist(context, playlist) }
+        scope.launch { coordinator.sharePlaylist(context, playlist, playbackState.value.offlineMode, toastController) }
+    }
+
+    fun shareArtist(
+        context: Context, artist: Artist, externalUrl: String? = null, toastController: WeiloToastController? = AppToastBridge.current,
     ) {
-        val coordinator = shareMediaCoordinator
-        if (coordinator == null) {
-            ShareMediaHelper.sharePlaylist(context, playlist)
-            return
-        }
-        scope.launch {
-            coordinator.sharePlaylist(
-                context = context,
-                playlist = playlist,
-                isOfflineMode = playbackState.value.offlineMode,
-                toastController = toastController,
-            )
-        }
+        val coordinator = shareMediaCoordinator ?: return Unit.also { ShareMediaHelper.shareArtist(context, artist) }
+        scope.launch { coordinator.shareArtist(context, artist, playbackState.value.offlineMode, externalUrl, toastController) }
     }
     fun renamePluginPlaylist(playlist: Playlist, newTitle: String) = mutationCoordinator.renamePluginPlaylist(playlist, newTitle)
     fun reorderPluginPlaylistTrack(playlist: Playlist, fromIndex: Int, toIndex: Int) =

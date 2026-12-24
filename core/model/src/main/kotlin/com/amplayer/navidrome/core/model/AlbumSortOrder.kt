@@ -200,18 +200,14 @@ object SongSortComparators {
 object AlbumSortComparators {
 
     val ReleaseYearDescending: Comparator<Album> = Comparator { a, b ->
-        val missingCmp = yearMissingRank(a.year).compareTo(yearMissingRank(b.year))
-        if (missingCmp != 0) return@Comparator missingCmp
-        val yearCmp = effectiveYear(b.year).compareTo(effectiveYear(a.year))
-        if (yearCmp != 0) return@Comparator yearCmp
+        val dateCmp = ReleaseDateUtils.compareAlbumsReleaseDateDesc(a, b)
+        if (dateCmp != 0) return@Comparator dateCmp
         compareTitleAndId(a, b)
     }
 
     val ReleaseYearAscending: Comparator<Album> = Comparator { a, b ->
-        val missingCmp = yearMissingRank(a.year).compareTo(yearMissingRank(b.year))
-        if (missingCmp != 0) return@Comparator missingCmp
-        val yearCmp = effectiveYear(a.year).compareTo(effectiveYear(b.year))
-        if (yearCmp != 0) return@Comparator yearCmp
+        val dateCmp = ReleaseDateUtils.compareAlbumsReleaseDateAsc(a, b)
+        if (dateCmp != 0) return@Comparator dateCmp
         compareTitleAndId(a, b)
     }
 
@@ -258,12 +254,6 @@ object AlbumSortComparators {
         val comparator = if (descending) ReleaseYearDescending else ReleaseYearAscending
         return albums.sortedWith(comparator)
     }
-
-    private fun yearMissingRank(year: Int?): Int =
-        if (year != null && year > 0) 0 else 1
-
-    private fun effectiveYear(year: Int?): Int =
-        if (year != null && year > 0) year else 0
 
     private fun timestampMissingRank(epochMs: Long?): Int =
         if (epochMs != null && epochMs > 0L) 0 else 1

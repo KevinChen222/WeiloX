@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.data.ArtistPageStyle
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.PluginHomeSectionOrderCodec
 import com.amplayer.navidrome.data.TrackSwipeAction
@@ -61,6 +62,7 @@ internal object BackupArchiveCodec {
         "predictiveBackEnabled",
         "pinnedBottomBarTabs",
         "includePrereleaseUpdates",
+        "artistPageStyle",
     )
 
     private val json = Json {
@@ -228,6 +230,13 @@ internal fun encodeBackupTrackSwipeAction(action: TrackSwipeAction): String = ac
 internal fun decodeBackupTrackSwipeAction(raw: String, fieldName: String): TrackSwipeAction =
     requireNotNull(TrackSwipeAction.fromWireKeyOrNull(raw)) {
         "Unsupported backup $fieldName"
+    }
+
+internal fun encodeBackupArtistPageStyle(style: ArtistPageStyle): String = style.wireKey
+
+internal fun decodeBackupArtistPageStyle(raw: String): ArtistPageStyle =
+    requireNotNull(ArtistPageStyle.fromWireKeyOrNull(raw)) {
+        "Unsupported backup artistPageStyle"
     }
 
 internal fun encodeBackupHomeSectionKeys(keys: Collection<HomeSectionKey>): List<String> =

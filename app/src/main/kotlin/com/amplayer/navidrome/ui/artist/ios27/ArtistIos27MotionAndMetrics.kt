@@ -1,0 +1,294 @@
+package com.amplayer.navidrome.ui.artist.ios27
+
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.ReleaseDateUtils
+import com.amplayer.navidrome.core.source.PluginArtistHeroImage
+import com.amplayer.navidrome.core.source.PluginArtistSectionKind
+import com.amplayer.navidrome.core.source.PluginNormalizedPoint
+import com.amplayer.navidrome.ui.artist.ArtistLayoutMetrics
+import com.amplayer.navidrome.ui.artist.ArtistResolvedPluginSection
+import com.amplayer.navidrome.ui.artist.ArtistUiDiscographySection
+import com.amplayer.navidrome.ui.artist.ArtistUiSectionKind
+import com.amplayer.navidrome.ui.artist.resolveHeroImageAlignment
+import kotlin.math.roundToInt
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
+
+internal const val ARTIST_IOS27_HERO_PARALLAX_RATIO = 0.40f
+private const val HERO_PARALLAX_SPEED_RATIO = ARTIST_IOS27_HERO_PARALLAX_RATIO
+private const val HERO_BLUR_START_WIDTH_FRACTION = 0.45f
+private const val HERO_BLUR_END_WIDTH_FRACTION = 0.53f
+private const val HERO_SCRIM_START_WIDTH_FRACTION = 0.45f
+private const val HERO_SCRIM_END_WIDTH_FRACTION = 0.85f
+private const val BACKDROP_DEPTH_START_WIDTH_FRACTION = 0.50f
+private const val BACKDROP_DEPTH_END_WIDTH_FRACTION = 3.00f
+private const val OVERSCROLL_MAX_SHIFT_DP = 72f
+private const val OVERSCROLL_INITIAL_DAMPING = 0.55f
+private const val OVERSCROLL_SCALE_PER_DP = 0.00202f
+
+internal val IOS27_HERO_MAX_BLUR_DP: Dp = 24.dp
+internal val IOS27_ACTION_SIDE_BUTTON_SIZE: Dp = 48.dp
+internal val IOS27_ACTION_PLAY_BUTTON_SIZE: Dp = 72.dp
+internal val IOS27_ACTION_ROW_SPACING: Dp = 24.dp
+internal const val IOS27_TOP_SONGS_PREVIEW_LIMIT: Int = 5
+
+@Immutable
+internal data class ArtistIos27LayoutMetrics(
+    val screenWidth: Dp,
+    val horizontalPadding: Dp,
+    val cardSpacing: Dp,
+    val thirdItemStart: Dp,
+    val squareCardSize: Dp,
+    val similarAvatarSize: Dp,
+    val heroHeight: Dp,
+    val heroTitleTopOffset: Dp,
+) {
+    val latestCardCoverSize: Dp = 96.dp
+    val latestCardCornerRadius: Dp = 24.dp
+    val latestCardCoverRadius: Dp = 9.dp
+    val latestCardMinHeight: Dp = 120.dp
+    val songCoverSize: Dp = 46.dp
+    val songCoverRadius: Dp = 5.dp
+    val songRowMinHeight: Dp = 54.dp
+    val songTextGap: Dp = 12.dp
+    val cardCornerRadius: Dp = 6.dp
+    val sectionInterGroupGap: Dp = 36.dp
+    val sectionHeaderToContentGap: Dp = 15.dp
+
+    fun toSharedArtistLayoutMetrics(): ArtistLayoutMetrics = ArtistLayoutMetrics(
+        horizontalPadding = horizontalPadding,
+        cardSpacing = cardSpacing,
+        nextPeekWidth = (screenWidth - thirdItemStart).coerceAtLeast(24.dp),
+        largeColumnWidth = (screenWidth - horizontalPadding * 2).coerceAtLeast(240.dp),
+        regularCardWidth = squareCardSize,
+        heroHeight = heroHeight,
+    )
+}
+
+internal fun resolveArtistIos27LayoutMetrics(screenWidthDp: Float): ArtistIos27LayoutMetrics {
+    val safeWidth = if (screenWidthDp.isFinite()) screenWidthDp.coerceAtLeast(320f) else 402f
+    val horizontalPadding = (safeWidth * 0.05f).roundToInt().toFloat().coerceIn(16f, 28f)
+    val cardSpacing = (safeWidth * 0.03f).roundToInt().toFloat().coerceIn(10f, 16f)
+    val thirdItemStart = safeWidth * 0.883f
+    val squareCardSize = ((thirdItemStart - horizontalPadding - 2f * cardSpacing) / 2f)
+        .coerceIn(136f, 210f)
+    val similarAvatarSize = ((thirdItemStart - horizontalPadding - 3f * cardSpacing) / 3f)
+        .coerceIn(84f, 124f)
+    val heroHeight = (safeWidth * 1.16f).coerceIn(380f, 520f)
+    val heroTitleTopOffset = (heroHeight - 108f).coerceAtLeast(220f)
+    return ArtistIos27LayoutMetrics(
+        screenWidth = safeWidth.dp,
+        horizontalPadding = horizontalPadding.dp,
+        cardSpacing = cardSpacing.dp,
+        thirdItemStart = thirdItemStart.dp,
+        squareCardSize = squareCardSize.dp,
+        similarAvatarSize = similarAvatarSize.dp,
+        heroHeight = heroHeight.dp,
+        heroTitleTopOffset = heroTitleTopOffset.dp,
+    )
+}
+
+@Immutable
+internal data class Ios27OverscrollState(
+    val foregroundShiftPx: Float,
+    val heroScale: Float,
+) {
+    companion object {
+        val Rest: Ios27OverscrollState = Ios27OverscrollState(foregroundShiftPx = 0f, heroScale = 1f)
+    }
+}
+
+private fun smoothstep(edge0: Float, edge1: Float, value: Float): Float {
+    if (!value.isFinite() || !edge0.isFinite() || !edge1.isFinite() || edge1 <= edge0) return 0f
+    val t = ((value - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+internal fun computeIos27HeroParallaxTranslationPx(scrollOffsetPx: Float): Float {
+    if (!scrollOffsetPx.isFinite()) return 0f
+    val clamped = scrollOffsetPx.coerceAtLeast(0f)
+    return if (clamped == 0f) 0f else -(clamped * HERO_PARALLAX_SPEED_RATIO)
+}
+
+internal fun computeIos27HeroBlurProgress(
+    scrollOffsetPx: Float,
+    screenWidthPx: Float,
+): Float {
+    if (!scrollOffsetPx.isFinite() || !screenWidthPx.isFinite() || screenWidthPx <= 0f) return 0f
+    return smoothstep(
+        edge0 = screenWidthPx * HERO_BLUR_START_WIDTH_FRACTION,
+        edge1 = screenWidthPx * HERO_BLUR_END_WIDTH_FRACTION,
+        value = scrollOffsetPx.coerceAtLeast(0f),
+    )
+}
+
+internal fun computeIos27HeroScrimProgress(
+    scrollOffsetPx: Float,
+    screenWidthPx: Float,
+): Float {
+    if (!scrollOffsetPx.isFinite() || !screenWidthPx.isFinite() || screenWidthPx <= 0f) return 0f
+    return smoothstep(
+        edge0 = screenWidthPx * HERO_SCRIM_START_WIDTH_FRACTION,
+        edge1 = screenWidthPx * HERO_SCRIM_END_WIDTH_FRACTION,
+        value = scrollOffsetPx.coerceAtLeast(0f),
+    )
+}
+
+internal fun computeIos27BackdropDepthDarkening(
+    scrollOffsetPx: Float,
+    screenWidthPx: Float,
+): Float {
+    if (!scrollOffsetPx.isFinite() || !screenWidthPx.isFinite() || screenWidthPx <= 0f) return 0f
+    return smoothstep(
+        edge0 = screenWidthPx * BACKDROP_DEPTH_START_WIDTH_FRACTION,
+        edge1 = screenWidthPx * BACKDROP_DEPTH_END_WIDTH_FRACTION,
+        value = scrollOffsetPx.coerceAtLeast(0f),
+    )
+}
+
+internal fun computeIos27HeroOverscrollScale(shiftDp: Float): Float {
+    if (!shiftDp.isFinite() || shiftDp <= 0f) return 1f
+    return 1f + shiftDp * OVERSCROLL_SCALE_PER_DP
+}
+
+internal fun computeIos27OverscrollPull(
+    rawPullPx: Float,
+    density: Float,
+): Ios27OverscrollState {
+    if (!rawPullPx.isFinite() || rawPullPx <= 0f || !density.isFinite() || density <= 0f) {
+        return Ios27OverscrollState.Rest
+    }
+    val rawPullDp = rawPullPx / density
+    val linear = rawPullDp * OVERSCROLL_INITIAL_DAMPING
+    val shiftDp = (linear * OVERSCROLL_MAX_SHIFT_DP) / (linear + OVERSCROLL_MAX_SHIFT_DP)
+    return Ios27OverscrollState(
+        foregroundShiftPx = shiftDp * density,
+        heroScale = computeIos27HeroOverscrollScale(shiftDp),
+    )
+}
+
+internal fun computeIos27ScrollOffsetPx(
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffsetPx: Int,
+    heroForegroundHeightPx: Float,
+    averageSectionHeightPx: Float,
+): Float {
+    val safeIndex = firstVisibleItemIndex.coerceAtLeast(0)
+    val safeOffset = firstVisibleItemScrollOffsetPx.coerceAtLeast(0).toFloat()
+    if (safeIndex == 0) return safeOffset
+    val safeHero = heroForegroundHeightPx.coerceAtLeast(0f)
+    val safeAvg = averageSectionHeightPx.coerceAtLeast(0f)
+    return safeHero + (safeIndex - 1) * safeAvg + safeOffset
+}
+
+internal fun resolveIos27HeroAlignment(heroImage: PluginArtistHeroImage?): Alignment {
+    if (heroImage == null) return Alignment.Center
+    heroImage.focalPoint?.let { return resolveHeroImageAlignment(it) }
+    heroImage.safeBox?.let { box ->
+        val centerX = ((box.left + box.right) * 0.5f).coerceIn(0f, 1f)
+        val centerY = ((box.top + box.bottom) * 0.5f).coerceIn(0f, 1f)
+        return resolveHeroImageAlignment(PluginNormalizedPoint(centerX, centerY))
+    }
+    return Alignment.Center
+}
+
+@Immutable
+internal data class Ios27SpotlightRelease(
+    val album: Album,
+    val isFeatured: Boolean,
+)
+
+internal fun resolveIos27SpotlightRelease(
+    explicitLatest: Album?,
+    explicitFeatured: Album?,
+    primaryAlbums: List<Album>,
+    hasMoreAlbums: Boolean,
+): Ios27SpotlightRelease? {
+    val safeLatest = ReleaseDateUtils.selectSafeLatestRelease(
+        albums = primaryAlbums,
+        explicitLatest = explicitLatest,
+        hasMoreAlbums = hasMoreAlbums,
+    )
+    if (explicitLatest != null) {
+        return Ios27SpotlightRelease(album = explicitLatest, isFeatured = false)
+    }
+    if (explicitFeatured != null && explicitFeatured.id != safeLatest?.id) {
+        return Ios27SpotlightRelease(album = explicitFeatured, isFeatured = true)
+    }
+    return safeLatest?.let { Ios27SpotlightRelease(album = it, isFeatured = false) }
+}
+
+private val IOS27_DISCOGRAPHY_ORDER: List<ArtistUiSectionKind> = listOf(
+    ArtistUiSectionKind.ALBUMS,
+    ArtistUiSectionKind.SINGLES_AND_EPS,
+    ArtistUiSectionKind.COMPILATIONS,
+    ArtistUiSectionKind.LIVE,
+    ArtistUiSectionKind.REMIXES,
+    ArtistUiSectionKind.MIXTAPES,
+    ArtistUiSectionKind.APPEARS_ON,
+    ArtistUiSectionKind.OTHER,
+)
+
+@Immutable
+internal sealed interface Ios27ContentRailItem {
+    val stableKey: String
+
+    @Immutable
+    data class Discography(val section: ArtistUiDiscographySection) : Ios27ContentRailItem {
+        override val stableKey: String get() = "ios27_discography_${section.kind.name}"
+    }
+
+    @Immutable
+    data class Plugin(val section: ArtistResolvedPluginSection) : Ios27ContentRailItem {
+        override val stableKey: String get() = "ios27_plugin_${section.id}"
+    }
+}
+
+private fun PluginArtistSectionKind.toIos27CanonicalKind(): ArtistUiSectionKind? = when (this) {
+    PluginArtistSectionKind.ALBUMS -> ArtistUiSectionKind.ALBUMS
+    PluginArtistSectionKind.SINGLES_AND_EPS,
+    PluginArtistSectionKind.SINGLES,
+    PluginArtistSectionKind.EPS,
+    -> ArtistUiSectionKind.SINGLES_AND_EPS
+    PluginArtistSectionKind.COMPILATIONS -> ArtistUiSectionKind.COMPILATIONS
+    PluginArtistSectionKind.LIVE -> ArtistUiSectionKind.LIVE
+    PluginArtistSectionKind.REMIXES -> ArtistUiSectionKind.REMIXES
+    PluginArtistSectionKind.MIXTAPES -> ArtistUiSectionKind.MIXTAPES
+    PluginArtistSectionKind.APPEARS_ON -> ArtistUiSectionKind.APPEARS_ON
+    else -> null
+}
+
+internal fun mergeIos27DiscographyAndPluginRails(
+    discographySections: List<ArtistUiDiscographySection>,
+    pluginSections: List<ArtistResolvedPluginSection>,
+): ImmutableList<Ios27ContentRailItem> {
+    val discographyByKind = discographySections
+        .filter { it.albums.isNotEmpty() }
+        .associateBy { it.kind }
+    val pluginByKind = HashMap<ArtistUiSectionKind, MutableList<ArtistResolvedPluginSection>>()
+    val trailingPluginRails = ArrayList<ArtistResolvedPluginSection>()
+    for (section in pluginSections) {
+        if (section.items.isEmpty() && !section.isLoadingMore && section.loadMoreError == null) continue
+        val canonical = section.kind.toIos27CanonicalKind()
+        if (canonical != null) {
+            pluginByKind.getOrPut(canonical) { ArrayList() } += section
+        } else {
+            trailingPluginRails += section
+        }
+    }
+    return buildList {
+        for (kind in IOS27_DISCOGRAPHY_ORDER) {
+            val pluginOverrides = pluginByKind[kind]
+            if (!pluginOverrides.isNullOrEmpty()) {
+                pluginOverrides.forEach { add(Ios27ContentRailItem.Plugin(it)) }
+            } else {
+                discographyByKind[kind]?.let { add(Ios27ContentRailItem.Discography(it)) }
+            }
+        }
+        trailingPluginRails.forEach { add(Ios27ContentRailItem.Plugin(it)) }
+    }.toImmutableList()
+}

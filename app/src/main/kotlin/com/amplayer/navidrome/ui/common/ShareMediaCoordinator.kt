@@ -161,6 +161,32 @@ class ShareMediaCoordinator @Inject constructor(
         )
     }
 
+    suspend fun shareArtist(
+        context: Context,
+        artist: com.amplayer.navidrome.core.model.Artist,
+        isOfflineMode: Boolean,
+        externalUrl: String? = null,
+        toastController: WeiloToastController? = null,
+    ): Boolean {
+        val fallbackText = ShareMediaHelper.formatArtistShareText(artist.name)
+        val chooserTitle = context.getString(R.string.share_artist_chooser)
+        val decision = ArtistShareSupport.resolveArtistShareDecision(
+            artist = artist,
+            externalUrl = externalUrl,
+            isOfflineMode = isOfflineMode,
+            sourceRegistry = sourceRegistry,
+        )
+        return executeDecision(
+            context = context,
+            decision = decision,
+            defaultTitle = artist.name,
+            fallbackText = fallbackText,
+            chooserTitle = chooserTitle,
+            toastController = toastController,
+            textShareAction = { ShareMediaHelper.shareArtist(context, artist, chooserTitle) },
+        )
+    }
+
     internal suspend fun resolveShareDecision(
         serverId: ServerId,
         targetType: PluginShareTargetType,

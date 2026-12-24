@@ -346,7 +346,7 @@ class AppPluginTestRuntimeSpiTest {
             "toIndex" to "1",
         )
 
-        assertEquals(49, PluginTestHookCatalog.PRIMARY_HOOKS.size)
+        assertEquals(51, PluginTestHookCatalog.PRIMARY_HOOKS.size)
         for (descriptor in PluginTestHookCatalog.PRIMARY_HOOKS) {
             val isPlaylistTrackEdit = descriptor.hookName == "addSongsToPlaylist" || descriptor.hookName == "removeSongsFromPlaylist"
             val outcome = spi.executeHook(

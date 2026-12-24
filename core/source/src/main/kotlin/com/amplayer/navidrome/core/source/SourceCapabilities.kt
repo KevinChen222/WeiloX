@@ -40,6 +40,8 @@ data class DiscoveryCapabilities(
     val supportsShareLink: Boolean = false,
     val supportsArtistInfo: Boolean = false,
     val supportsArtistAppearsOn: Boolean = false,
+    val supportsArtistSections: Boolean = false,
+    val supportsArtistSectionItems: Boolean = false,
 )
 
 data class AccountLibraryCapabilities(
@@ -133,9 +135,11 @@ data class SourceCapabilities(
     val supportsShareLink: Boolean = false,
     val supportsSongRating: Boolean = false,
     val supportsRemotePlayQueue: Boolean = false,
-    // Artist biography / similar-artists & guest appearance capabilities
+    // Artist biography / similar-artists, guest appearances & declarative artist sections
     val supportsArtistInfo: Boolean = false,
     val supportsArtistAppearsOn: Boolean = false,
+    val supportsArtistSections: Boolean = false,
+    val supportsArtistSectionItems: Boolean = false,
 ) {
     val isDelegatedDrm: Boolean
         get() = playbackBackendMode == PlaybackBackendMode.DELEGATED_DRM
@@ -180,6 +184,8 @@ data class SourceCapabilities(
             supportsShareLink = supportsShareLink,
             supportsArtistInfo = supportsArtistInfo,
             supportsArtistAppearsOn = supportsArtistAppearsOn,
+            supportsArtistSections = supportsArtistSections,
+            supportsArtistSectionItems = supportsArtistSectionItems,
         )
 
     val accountLibrary: AccountLibraryCapabilities

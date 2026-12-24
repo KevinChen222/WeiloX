@@ -48,7 +48,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
-import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.debug.DebugEventRecorder
@@ -60,9 +59,6 @@ import com.amplayer.navidrome.ui.home.HomeSectionEditorSheet
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvider
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
-import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.ImmutableSet
-import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
@@ -77,29 +73,12 @@ import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
  */
 @Composable
 internal fun PersonalizationSettingsPage(
-    swipeRightAction: TrackSwipeAction,
-    swipeLeftAction: TrackSwipeAction,
-    onSelectSwipeRightAction: (TrackSwipeAction) -> Unit,
-    onSelectSwipeLeftAction: (TrackSwipeAction) -> Unit,
+    personalizationState: SettingsPersonalizationState,
+    personalizationActions: SettingsPersonalizationActions,
     onBack: () -> Unit,
     onCloseSettings: () -> Unit,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
-    homeSectionOrder: ImmutableList<HomeSectionKey> = HomeSectionKey.DefaultOrder,
-    hiddenHomeSections: ImmutableSet<HomeSectionKey> = HomeSectionKey.DefaultHidden,
-    onToggleHomeSection: (HomeSectionKey) -> Unit = {},
-    onSetHomeSectionOrder: (List<HomeSectionKey>) -> Unit = {},
-    onResetHomeSectionsToDefault: () -> Unit = {},
-    cloudQueueSyncEnabled: Boolean = AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_SYNC_ENABLED,
-    cloudQueueAutoResumeEnabled: Boolean = AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED,
-    onSetCloudQueueSyncEnabled: (Boolean) -> Unit = {},
-    onSetCloudQueueAutoResumeEnabled: (Boolean) -> Unit = {},
-    predictiveBackEnabled: Boolean = AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED,
-    onSetPredictiveBackEnabled: (Boolean) -> Unit = {},
-    pinnedBottomBarTabs: ImmutableList<AmTabDestination> = persistentListOf(),
-    onTogglePinnedBottomBarTab: (AmTabDestination) -> Unit = {},
-    onSetPinnedBottomBarTabs: (List<AmTabDestination>) -> Unit = {},
-    onResetPinnedBottomBarTabs: () -> Unit = {},
 ) {
     val colors = AmTheme.colors
     val density = LocalDensity.current
@@ -161,23 +140,23 @@ internal fun PersonalizationSettingsPage(
         ) {
             item(key = "personalization_track_swipe_gestures") {
                 TrackSwipeGesturesSettingsSection(
-                    swipeRightAction = swipeRightAction,
-                    swipeLeftAction = swipeLeftAction,
-                    onSelectSwipeRightAction = onSelectSwipeRightAction,
-                    onSelectSwipeLeftAction = onSelectSwipeLeftAction,
+                    swipeRightAction = personalizationState.swipeRightAction,
+                    swipeLeftAction = personalizationState.swipeLeftAction,
+                    onSelectSwipeRightAction = personalizationActions.onSelectSwipeRightAction,
+                    onSelectSwipeLeftAction = personalizationActions.onSelectSwipeLeftAction,
                 )
             }
 
             item(key = "personalization_predictive_back") {
                 PredictiveBackSettingsSection(
-                    predictiveBackEnabled = predictiveBackEnabled,
-                    onSetPredictiveBackEnabled = onSetPredictiveBackEnabled,
+                    predictiveBackEnabled = personalizationState.predictiveBackEnabled,
+                    onSetPredictiveBackEnabled = personalizationActions.onSetPredictiveBackEnabled,
                 )
             }
 
             item(key = "personalization_home_sections") {
-                val enabledCount = remember(hiddenHomeSections) {
-                    HomeSectionKey.entries.count { it !in hiddenHomeSections }
+                val enabledCount = remember(personalizationState.hiddenHomeSections) {
+                    HomeSectionKey.entries.count { it !in personalizationState.hiddenHomeSections }
                 }
                 HomeScreenSettingsSection(
                     enabledCount = enabledCount,
@@ -188,18 +167,25 @@ internal fun PersonalizationSettingsPage(
 
             item(key = "personalization_bottom_bar") {
                 BottomBarSettingsSection(
-                    pinnedCount = pinnedBottomBarTabs.size,
+                    pinnedCount = personalizationState.pinnedBottomBarTabs.size,
                     maxExtraCount = AmTabDestination.MAX_EXTRA_PINNED_TABS,
                     onOpenBottomBarEditor = { showBottomBarEditor = true },
                 )
             }
 
+            item(key = "personalization_artist_page_style") {
+                ArtistPageStyleSettingsSection(
+                    artistPageStyle = personalizationState.artistPageStyle,
+                    onSetArtistPageStyle = personalizationActions.onSetArtistPageStyle,
+                )
+            }
+
             item(key = "personalization_cloud_queue") {
                 CloudPlayQueueSettingsSection(
-                    cloudQueueSyncEnabled = cloudQueueSyncEnabled,
-                    cloudQueueAutoResumeEnabled = cloudQueueAutoResumeEnabled,
-                    onSetCloudQueueSyncEnabled = onSetCloudQueueSyncEnabled,
-                    onSetCloudQueueAutoResumeEnabled = onSetCloudQueueAutoResumeEnabled,
+                    cloudQueueSyncEnabled = personalizationState.cloudQueueSyncEnabled,
+                    cloudQueueAutoResumeEnabled = personalizationState.cloudQueueAutoResumeEnabled,
+                    onSetCloudQueueSyncEnabled = personalizationActions.onSetCloudQueueSyncEnabled,
+                    onSetCloudQueueAutoResumeEnabled = personalizationActions.onSetCloudQueueAutoResumeEnabled,
                 )
             }
         }
@@ -297,20 +283,20 @@ internal fun PersonalizationSettingsPage(
 
         HomeSectionEditorSheet(
             visible = showHomeSectionEditor,
-            sectionOrder = homeSectionOrder,
-            hiddenSections = hiddenHomeSections,
-            onToggleSection = onToggleHomeSection,
-            onReorderSections = onSetHomeSectionOrder,
-            onResetToDefault = onResetHomeSectionsToDefault,
+            sectionOrder = personalizationState.homeSectionOrder,
+            hiddenSections = personalizationState.hiddenHomeSections,
+            onToggleSection = personalizationActions.onToggleHomeSection,
+            onReorderSections = personalizationActions.onSetHomeSectionOrder,
+            onResetToDefault = personalizationActions.onResetHomeSectionsToDefault,
             onDismiss = { showHomeSectionEditor = false },
         )
 
         BottomBarTabEditorSheet(
             visible = showBottomBarEditor,
-            pinnedTabs = pinnedBottomBarTabs,
-            onToggleTab = onTogglePinnedBottomBarTab,
-            onSetPinnedTabs = onSetPinnedBottomBarTabs,
-            onResetToDefault = onResetPinnedBottomBarTabs,
+            pinnedTabs = personalizationState.pinnedBottomBarTabs,
+            onToggleTab = personalizationActions.onTogglePinnedBottomBarTab,
+            onSetPinnedTabs = personalizationActions.onSetPinnedBottomBarTabs,
+            onResetToDefault = personalizationActions.onResetPinnedBottomBarTabs,
             onDismiss = { showBottomBarEditor = false },
         )
     }

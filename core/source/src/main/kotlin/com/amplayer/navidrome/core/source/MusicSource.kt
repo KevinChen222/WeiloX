@@ -106,6 +106,30 @@ interface SourceRegistry : PluginSessionIsolator {
     suspend fun getArtistInfo(serverId: ServerId, artist: Artist): Result<PluginArtistInfo?> =
         withSource(serverId) { it.getArtistInfo(artist = artist) }
 
+    suspend fun getArtistSections(
+        serverId: ServerId,
+        artist: Artist,
+    ): Result<PluginArtistSectionsResult?> =
+        withSource(serverId) { it.getArtistSections(artist = artist) }
+
+    suspend fun getArtistSectionItems(
+        serverId: ServerId,
+        artist: Artist,
+        sectionId: String,
+        itemType: PluginItemType = PluginItemType.SONG,
+        page: Int = 1,
+        cursor: String? = null,
+    ): Result<PluginArtistSectionPage> =
+        withSource(serverId) {
+            it.getArtistSectionItems(
+                artist = artist,
+                sectionId = sectionId,
+                itemType = itemType,
+                page = page,
+                cursor = cursor,
+            )
+        }
+
     suspend fun getArtistWorks(
         serverId: ServerId,
         artist: Artist,

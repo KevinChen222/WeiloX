@@ -8,6 +8,8 @@ import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistBiographySanitizer
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.PluginArtistActionCapabilities
+import com.amplayer.navidrome.core.source.PluginArtistHeroImage
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.ui.DetailRouteKey
@@ -28,7 +30,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Route-scoped auxiliary artist data (Top Songs, sanitized biography, and similar artists).
+ * Route-scoped auxiliary artist data (Top Songs, sanitized biography, similar artists, hero artwork
+ * candidates, biographical facts, curated highlights, and action capabilities).
  * Cached in a bounded LRU map (`<= 16` entries) inside [ArtistExtrasCoordinator].
  */
 @Immutable
@@ -38,6 +41,17 @@ data class ArtistExtrasState(
     val biography: String? = null,
     val similarArtists: ImmutableList<Artist> = persistentListOf(),
     val artistAvatarUrl: String? = null,
+    val heroImages: ImmutableList<PluginArtistHeroImage> = persistentListOf(),
+    val aliases: ImmutableList<String> = persistentListOf(),
+    val region: String? = null,
+    val genres: ImmutableList<String> = persistentListOf(),
+    val origin: String? = null,
+    val birthDate: String? = null,
+    val externalUrl: String? = null,
+    val latestRelease: Album? = null,
+    val featuredRelease: Album? = null,
+    val pluginInfoTopSongs: ImmutableList<Song> = persistentListOf(),
+    val actionCapabilities: PluginArtistActionCapabilities? = null,
     val isLoadingInfo: Boolean = false,
     val hasLoaded: Boolean = false,
     internal val loadedArtistName: String? = null,
@@ -72,6 +86,7 @@ internal class ArtistExtrasCoordinator(
 
     private val extrasStates = MutableStateFlow<Map<DetailRouteKey, ArtistExtrasState>>(emptyMap())
     private val inFlightJobs = mutableMapOf<DetailRouteKey, InFlightRequest>()
+    private val authRevisions = mutableMapOf<ServerId, Long>()
 
     internal val cacheSizeForTest: Int
         get() = extrasStates.value.size
@@ -108,6 +123,7 @@ internal class ArtistExtrasCoordinator(
         val key = DetailRouteKey(serverId = serverId, entityId = artistId)
         val normalizedName = artistName?.trim().orEmpty()
         val offlineNow = isOfflineMode()
+        val authRevision = authRevisions[serverId] ?: 0L
 
         if (!force) {
             val existingFlight = inFlightJobs[key]
@@ -153,6 +169,7 @@ internal class ArtistExtrasCoordinator(
                             name = normalizedName.ifEmpty { artistId },
                         ),
                         epoch = epoch,
+                        authRevision = authRevision,
                         offlineNow = offlineNow,
                     )
 
@@ -220,6 +237,7 @@ internal class ArtistExtrasCoordinator(
         artistId: String,
         artistSeed: Artist,
         epoch: Long,
+        authRevision: Long,
         offlineNow: Boolean,
     ) {
         val registry = sourceRegistry
@@ -241,7 +259,9 @@ internal class ArtistExtrasCoordinator(
         val info = runSuspendCatching {
             registry.getArtistInfo(serverId, artistSeed).getOrNull()
         }.getOrNull()
-        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        if (!sessionCoordinator.isSessionCurrent(epoch, serverId) || (authRevisions[serverId] ?: 0L) != authRevision) {
+            return
+        }
 
         val sanitizedBio = ArtistBiographySanitizer.sanitize(info?.biography)
         val resolvedAvatarUrl = info?.avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
@@ -252,12 +272,24 @@ internal class ArtistExtrasCoordinator(
             .distinctBy { it.id }
             .take(SIMILAR_ARTISTS_LIMIT)
             .toImmutableList()
+        val resolvedTopSongs = info?.topSongs.orEmpty().distinctBy { it.id }.toImmutableList()
 
         updateState(key) { existing ->
             existing.copy(
                 biography = sanitizedBio ?: existing.biography,
                 similarArtists = if (filteredSimilar.isNotEmpty()) filteredSimilar else existing.similarArtists,
                 artistAvatarUrl = resolvedAvatarUrl ?: existing.artistAvatarUrl,
+                heroImages = if (!info?.heroImages.isNullOrEmpty()) info!!.heroImages else existing.heroImages,
+                aliases = if (!info?.aliases.isNullOrEmpty()) info!!.aliases else existing.aliases,
+                region = info?.region?.trim()?.takeIf { it.isNotEmpty() } ?: existing.region,
+                genres = if (!info?.genres.isNullOrEmpty()) info!!.genres else existing.genres,
+                origin = info?.origin?.trim()?.takeIf { it.isNotEmpty() } ?: existing.origin,
+                birthDate = info?.birthDate?.trim()?.takeIf { it.isNotEmpty() } ?: existing.birthDate,
+                externalUrl = info?.externalUrl?.trim()?.takeIf { it.isNotEmpty() } ?: existing.externalUrl,
+                latestRelease = info?.latestRelease ?: existing.latestRelease,
+                featuredRelease = info?.featuredRelease ?: existing.featuredRelease,
+                pluginInfoTopSongs = if (resolvedTopSongs.isNotEmpty()) resolvedTopSongs else existing.pluginInfoTopSongs,
+                actionCapabilities = info?.actions ?: existing.actionCapabilities,
                 isLoadingInfo = false,
                 hasLoaded = true,
                 loadedArtistName = artistSeed.name,
@@ -299,7 +331,7 @@ internal class ArtistExtrasCoordinator(
         updateState(key) { it.copy(isLoadingTopSongs = true, isLoadingInfo = true) }
 
         // Strictly bounded to 2 concurrent Subsonic requests (well within the 4-slot server budget).
-        val (resolvedTopSongs, resolvedBio, resolvedSimilar) = coroutineScope {
+        val (resolvedTopSongs, resolvedInfo) = coroutineScope {
             val topSongsDeferred = async {
                 val remoteSongs = if (artistName.isNotEmpty()) {
                     runSuspendCatching {
@@ -337,20 +369,20 @@ internal class ArtistExtrasCoordinator(
                 }.getOrNull()
             }
 
-            val topSongs = topSongsDeferred.await()
-            val info = artistInfoDeferred.await()
-            val bio = ArtistBiographySanitizer.sanitize(info?.biography)
-            val similar = info?.similarArtists
-                .orEmpty()
-                .asSequence()
-                .filter { candidate -> candidate.id.isNotBlank() && candidate.id != artistId }
-                .distinctBy { it.id }
-                .take(SIMILAR_ARTISTS_LIMIT)
-                .toImmutableList()
-            Triple(topSongs, bio, similar)
+            topSongsDeferred.await() to artistInfoDeferred.await()
         }
 
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+
+        val resolvedBio = ArtistBiographySanitizer.sanitize(resolvedInfo?.biography)
+        val resolvedExternalUrl = resolvedInfo?.lastFmUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedSimilar = resolvedInfo?.similarArtists
+            .orEmpty()
+            .asSequence()
+            .filter { candidate -> candidate.id.isNotBlank() && candidate.id != artistId }
+            .distinctBy { it.id }
+            .take(SIMILAR_ARTISTS_LIMIT)
+            .toImmutableList()
 
         updateState(key) { existing ->
             existing.copy(
@@ -358,6 +390,7 @@ internal class ArtistExtrasCoordinator(
                 isLoadingTopSongs = false,
                 biography = resolvedBio ?: existing.biography,
                 similarArtists = if (resolvedSimilar.isNotEmpty()) resolvedSimilar else existing.similarArtists,
+                externalUrl = resolvedExternalUrl ?: existing.externalUrl,
                 isLoadingInfo = false,
                 hasLoaded = true,
                 loadedArtistName = artistName.ifEmpty { null },
@@ -380,6 +413,13 @@ internal class ArtistExtrasCoordinator(
         inFlightJobs.values.map { it.job }.forEach { it.join() }
     }
 
+    fun onAuthStateChanged(serverId: ServerId) {
+        authRevisions[serverId] = (authRevisions[serverId] ?: 0L) + 1L
+        val keysToCancel = inFlightJobs.keys.filter { it.serverId == serverId }
+        keysToCancel.forEach { key -> inFlightJobs.remove(key)?.job?.cancel() }
+        extrasStates.update { map -> map.filterKeys { it.serverId != serverId } }
+    }
+
     fun cancelAll() {
         inFlightJobs.values.forEach { it.job.cancel() }
         inFlightJobs.clear()
@@ -387,6 +427,7 @@ internal class ArtistExtrasCoordinator(
 
     fun clearAll() {
         cancelAll()
+        authRevisions.clear()
         extrasStates.value = emptyMap()
     }
 

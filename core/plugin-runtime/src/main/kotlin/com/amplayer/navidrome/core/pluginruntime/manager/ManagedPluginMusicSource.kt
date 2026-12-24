@@ -15,7 +15,6 @@ import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.adapter.PluginShareUrlExtractor
 import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
 import com.amplayer.navidrome.core.pluginruntime.cache.PluginSnapshotCacheStore
-import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginScriptException
@@ -28,6 +27,8 @@ import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
 import com.amplayer.navidrome.core.source.PluginArtistDetail
 import com.amplayer.navidrome.core.source.PluginArtistInfo
+import com.amplayer.navidrome.core.source.PluginArtistSectionPage
+import com.amplayer.navidrome.core.source.PluginArtistSectionsResult
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.PluginCustomSearchTab
@@ -35,6 +36,7 @@ import com.amplayer.navidrome.core.source.PluginCustomSectionPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
+import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
@@ -44,7 +46,6 @@ import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
 import com.amplayer.navidrome.core.source.PluginRemotePlayQueue
-import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginSavePlayQueueRequest
@@ -60,15 +61,11 @@ import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 import com.amplayer.navidrome.core.source.StreamResolutionHints
-import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 internal data class ResolvedEnhancerContext(
     val info: PluginLxEnhancerInfo,
@@ -230,22 +227,58 @@ internal class ManagedPluginMusicSource(
 
     override suspend fun getArtistInfo(artist: Artist): Result<PluginArtistInfo?> {
         if (!capabilities.supportsArtistInfo) return super.getArtistInfo(artist)
-        return try {
+        return runSuspendCatching {
             val bundle = bundleProvider()
-            Result.success(
-                musicFreeAdapter.getArtistInfo(
-                    pluginId = pluginSnapshot.pluginId,
-                    serverId = serverId,
-                    scriptCode = bundle.entryCode,
-                    userVariables = vars(),
-                    artist = artist,
-                    codeBundle = bundle,
-                ),
+            musicFreeAdapter.getArtistInfo(
+                pluginId = pluginSnapshot.pluginId,
+                serverId = serverId,
+                scriptCode = bundle.entryCode,
+                userVariables = vars(),
+                artist = artist,
+                codeBundle = bundle,
             )
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (t: Throwable) {
-            Result.failure(t)
+        }
+    }
+
+    override suspend fun getArtistSections(artist: Artist): Result<PluginArtistSectionsResult?> {
+        if (!capabilities.supportsArtistSections) return super.getArtistSections(artist)
+        return runSuspendCatching {
+            val bundle = bundleProvider()
+            musicFreeAdapter.getArtistSections(
+                pluginId = pluginSnapshot.pluginId,
+                serverId = serverId,
+                scriptCode = bundle.entryCode,
+                userVariables = vars(),
+                artist = artist,
+                codeBundle = bundle,
+            )
+        }
+    }
+
+    override suspend fun getArtistSectionItems(
+        artist: Artist,
+        sectionId: String,
+        itemType: PluginItemType,
+        page: Int,
+        cursor: String?,
+    ): Result<PluginArtistSectionPage> {
+        if (!capabilities.supportsArtistSectionItems) {
+            return super.getArtistSectionItems(artist, sectionId, itemType, page, cursor)
+        }
+        return runSuspendCatching {
+            val bundle = bundleProvider()
+            musicFreeAdapter.getArtistSectionItems(
+                pluginId = pluginSnapshot.pluginId,
+                serverId = serverId,
+                scriptCode = bundle.entryCode,
+                userVariables = vars(),
+                artist = artist,
+                sectionId = sectionId,
+                itemType = itemType,
+                page = page,
+                cursor = cursor,
+                codeBundle = bundle,
+            )
         }
     }
 
@@ -1181,88 +1214,39 @@ internal class ManagedPluginMusicSource(
     private fun mergeStreamRequestHeaders(
         stream: ResolvedStreamMedia,
         rules: List<PluginRequestHeaderRule>,
-    ): ResolvedStreamMedia {
-        if (rules.isEmpty()) return stream
-        val declarative = PluginRequestHeadersMatcher.resolveHeaders(
-            url = stream.uri,
-            kind = PluginRequestHeaderKind.AUDIO,
-            rules = rules,
-            userVariables = vars(),
-            storageLookup = { key -> encryptedStorage?.getString(pluginSnapshot.pluginId, key) },
-        )
-        if (declarative.isEmpty()) return stream
-        val merged = PluginRequestHeadersMatcher.mergeHeaders(
-            defaults = declarative,
-            overrides = stream.headers,
-        )
-        return stream.copy(headers = merged)
-    }
+    ): ResolvedStreamMedia = ManagedPluginStreamSupport.mergeStreamRequestHeaders(
+        stream = stream,
+        pluginId = pluginSnapshot.pluginId,
+        rules = rules,
+        userVariables = vars(),
+        encryptedStorage = encryptedStorage,
+    )
 
     private fun mergeEnhancedStreamRequestHeaders(
         stream: ResolvedStreamMedia,
         primaryRules: List<PluginRequestHeaderRule>,
         enhancerPluginId: String,
         enhancerRules: List<PluginRequestHeaderRule>,
-    ): ResolvedStreamMedia {
-        if (primaryRules.isEmpty() && enhancerRules.isEmpty()) return stream
-        val primaryDeclarative = if (primaryRules.isNotEmpty()) {
-            PluginRequestHeadersMatcher.resolveHeaders(
-                url = stream.uri,
-                kind = PluginRequestHeaderKind.AUDIO,
-                rules = primaryRules,
-                userVariables = vars(),
-                storageLookup = { key -> encryptedStorage?.getString(pluginSnapshot.pluginId, key) },
-            )
-        } else {
-            emptyMap()
-        }
-        val enhancerDeclarative = if (enhancerRules.isNotEmpty()) {
-            PluginRequestHeadersMatcher.resolveHeaders(
-                url = stream.uri,
-                kind = PluginRequestHeaderKind.AUDIO,
-                rules = enhancerRules,
-                userVariables = authCoordinator.getUserVariables(enhancerPluginId),
-                storageLookup = { key -> encryptedStorage?.getString(enhancerPluginId, key) },
-            )
-        } else {
-            emptyMap()
-        }
-        val combinedDeclarative = PluginRequestHeadersMatcher.mergeHeaders(
-            defaults = primaryDeclarative,
-            overrides = enhancerDeclarative,
-        )
-        if (combinedDeclarative.isEmpty()) return stream
-        val merged = PluginRequestHeadersMatcher.mergeHeaders(
-            defaults = combinedDeclarative,
-            overrides = stream.headers,
-        )
-        return stream.copy(headers = merged)
-    }
+    ): ResolvedStreamMedia = ManagedPluginStreamSupport.mergeEnhancedStreamRequestHeaders(
+        stream = stream,
+        primaryPluginId = pluginSnapshot.pluginId,
+        primaryRules = primaryRules,
+        primaryUserVariables = vars(),
+        enhancerPluginId = enhancerPluginId,
+        enhancerRules = enhancerRules,
+        authCoordinator = authCoordinator,
+        encryptedStorage = encryptedStorage,
+    )
 
     companion object {
         internal fun resolveEnhancerQualitiesForSong(
             enhancerInfo: PluginLxEnhancerInfo,
             song: Song,
             json: Json,
-        ): List<AudioQualityTier> {
-            if (enhancerInfo.supportedQualitiesBySource.isEmpty()) return emptyList()
-            val payloadObj = song.sourcePayloadJson
-                ?.takeIf { it.isNotBlank() }
-                ?.let { raw -> runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() }
-            val explicitHint = ((payloadObj?.get("lxSource") as? JsonPrimitive)?.contentOrNull
-                ?: (payloadObj?.get("source") as? JsonPrimitive)?.contentOrNull)
-                ?.trim()
-                ?.lowercase(Locale.ROOT)
-            val supported = enhancerInfo.supportedSourceKeys
-            if (!explicitHint.isNullOrEmpty() && supported.isNotEmpty() && explicitHint !in supported) {
-                return emptyList()
-            }
-            val sourceKey = if (!explicitHint.isNullOrEmpty() && (supported.isEmpty() || explicitHint in supported)) {
-                explicitHint
-            } else {
-                supported.firstOrNull { it != "local" } ?: supported.firstOrNull() ?: "local"
-            }
-            return enhancerInfo.supportedQualitiesBySource[sourceKey].orEmpty()
-        }
+        ): List<AudioQualityTier> = ManagedPluginStreamSupport.resolveEnhancerQualitiesForSong(
+            enhancerInfo = enhancerInfo,
+            song = song,
+            json = json,
+        )
     }
 }

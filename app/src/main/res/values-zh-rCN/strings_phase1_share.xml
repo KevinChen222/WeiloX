@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="share_playlist_chooser">分享歌单</string>
+    <string name="share_artist_chooser">分享艺人</string>
     <string name="share_link_created_copied">已创建并复制分享链接</string>
     <string name="share_link_copied">已复制链接</string>
     <string name="share_link_server_disabled_fallback">服务器未开启分享功能，已改为分享文本</string>

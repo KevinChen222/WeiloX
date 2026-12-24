@@ -198,9 +198,11 @@ object UiNavigationPlanner {
     private fun planSettingsTarget(b: StepBuilder, s: UiHostSnapshot, target: String, args: Map<String, String>) {
         exitPlayerAndMenu(b, s)
         if (s.isServersOpen) b.add(STEP_CLOSE_SERVERS, s.currentTab)
-        val desiredSubpage = when (target) {
-            "settings" -> null
-            "settings.gestures.predictive_back" -> "settings.personalization"
+        val isPersonalizationChild = target == "settings.gestures.predictive_back" ||
+            target == "settings.personalization.artist_page_style"
+        val desiredSubpage = when {
+            target == "settings" -> null
+            isPersonalizationChild -> "settings.personalization"
             else -> target
         }
         if (!s.isSettingsOpen) {
@@ -212,9 +214,7 @@ object UiNavigationPlanner {
             b.add(STEP_OPEN_SETTINGS_SUBPAGE, desiredSubpage, desiredSubpage,
                 mapOf("subPage" to desiredSubpage.removePrefix("settings.")))
         }
-        if (target == "settings.gestures.predictive_back" &&
-            (s.currentPage != target || alignSubset(args).isNotEmpty())
-        ) {
+        if (isPersonalizationChild && (s.currentPage != target || alignSubset(args).isNotEmpty())) {
             b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args))
         }
     }
@@ -297,7 +297,10 @@ object UiNavigationPlanner {
             target in LIBRARY_SIMPLE_SUBPAGES -> ensureLibrarySubpage(b, s, target)
             target.startsWith("library.playlist.") -> planPlaylistTarget(b, s, target, args, via, keepMenu)
             target == "library.album.detail" -> planDetailVia(b, s, target, "library.albums", "albumId", args, via)
-            target == "library.artist.detail" -> planDetailVia(b, s, target, "library.artists", "artistId", args, via)
+            target == "library.artist.detail" || target.startsWith("library.artist.detail.") -> {
+                planDetailVia(b, s, "library.artist.detail", "library.artists", "artistId", args, via?.takeUnless { it == "library.artist.detail" })
+                if (target != "library.artist.detail") b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args))
+            }
             target == "library.genre.detail" -> planDetailVia(b, s, target, "library.genres", "genreId", args, via)
             target == "library.podcast.detail" -> planDetailVia(b, s, target, "library.podcasts", "podcastId", args, via)
             target.startsWith("plugin.library.section") -> planPluginLibraryTarget(b, s, target, args)
@@ -424,7 +427,7 @@ object UiNavigationPlanner {
         val queue = s.isQueueOpen || p == "player.queue" || p.startsWith("player.queue.")
         val player = s.isPlayerExpanded || lyrics || queue || p == "player" || p.startsWith("player.")
         val settingsSub = s.settingsSubPage ?: when {
-            p == "settings.gestures.predictive_back" -> "settings.personalization"
+            p == "settings.gestures.predictive_back" || p == "settings.personalization.artist_page_style" -> "settings.personalization"
             p.startsWith("settings.") -> p
             else -> null
         }
@@ -458,7 +461,9 @@ object UiNavigationPlanner {
             "home.section.item", "plugin.library.section.item", "plugin.library.section.item.more", "search.result.item" ->
                 if (hasAny(args, "itemId", "entryId", "title", "index")) emptyList() else listOf("itemId")
             "player.queue.item" -> if (hasAny(args, "entryId", "trackId", "title", "index")) emptyList() else listOf("trackId")
-            else -> emptyList()
+            else -> if (target.startsWith("library.artist.detail.") &&
+                s.currentPage != "library.artist.detail" && !hasAny(args, "artistId", "id", "name", "title", "index")
+            ) listOf("artistId") else emptyList()
         }
 
     private fun hasAny(args: Map<String, String>, vararg keys: String): Boolean = keys.any { !args[it].isNullOrBlank() }

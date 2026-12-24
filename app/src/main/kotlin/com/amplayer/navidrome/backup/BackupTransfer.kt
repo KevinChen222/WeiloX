@@ -266,6 +266,7 @@ internal class BackupTransfer internal constructor(
             predictiveBackEnabled = ui?.predictiveBackEnabled,
             pinnedBottomBarTabs = ui?.pinnedBottomBarTabs?.let(::encodeBackupPinnedBottomBarTabs),
             includePrereleaseUpdates = ui?.includePrereleaseUpdates,
+            artistPageStyle = ui?.artistPageStyle?.let(::encodeBackupArtistPageStyle),
             servers = backupServerProfiles,
             localScannerConfig = scannerConfig,
             listeningProfiles = listeningProfiles,
@@ -318,6 +319,7 @@ internal class BackupTransfer internal constructor(
                 plan.predictiveBackEnabled?.let { uiPreferences.setPredictiveBackEnabled(it) }
                 plan.pinnedBottomBarTabs?.let { uiPreferences.setPinnedBottomBarTabs(it) }
                 plan.includePrereleaseUpdates?.let { uiPreferences.setIncludePrereleaseUpdates(it) }
+                plan.artistPageStyle?.let { uiPreferences.setArtistPageStyle(it) }
                 plan.audioCacheLimitMb?.let { playback.updateCacheSizeLimitMb(it) }
             }
             applied += BackupRestoreStage.APPEARANCE

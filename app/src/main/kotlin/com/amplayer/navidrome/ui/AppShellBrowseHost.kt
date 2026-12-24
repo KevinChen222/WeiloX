@@ -1058,18 +1058,17 @@ private fun SignedInBrowseHost(
                                 )
                             }
 
-                            is BrowseRoute.ArtistDetail -> {
-                                ArtistDetailRouteHost(
-                                    entryId = entry.id,
-                                    serverId = route.serverId,
-                                    artistId = route.artistId,
-                                    detailScrollStates = detailScrollStates,
-                                    libraryBrowseViewModel = libraryBrowseViewModel,
-                                    navState = navState,
-                                    navigator = navigator,
-                                    onOpenAlbumWithZoom = openAlbumWithZoom,
-                                )
-                            }
+                            is BrowseRoute.ArtistDetail -> ArtistDetailRouteHost(
+                                entryId = entry.id,
+                                serverId = route.serverId,
+                                artistId = route.artistId,
+                                detailScrollStates = detailScrollStates,
+                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                uiSettingsViewModel = uiSettingsViewModel,
+                                navState = navState,
+                                navigator = navigator,
+                                onOpenAlbumWithZoom = openAlbumWithZoom,
+                            )
 
                             is BrowseRoute.PlaylistDetail -> PlaylistDetailRouteHost(
                                 entryId = entry.id,

@@ -395,6 +395,54 @@ class ArtistExtrasCoordinatorTest {
     }
 
     @Test
+    fun `plugin artist extras clear cached auth capabilities on auth state change and reload cleanly`() = runTest {
+        val repo = FakeLibraryRepository()
+        val api = FakeSubsonicApiClient()
+        var loggedIn = true
+        val pluginSource = FakePluginMusicSource(
+            serverId = pluginServerId,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsArtistInfo = true),
+            artistInfoHandler = {
+                PluginArtistInfo(
+                    biography = if (loggedIn) "Authed bio" else "Guest bio",
+                    actions = com.amplayer.navidrome.core.source.PluginArtistActionCapabilities(
+                        canPlay = loggedIn,
+                        canShare = true,
+                        followCapability = com.amplayer.navidrome.core.source.PluginArtistFollowCapability.READ_ONLY,
+                        isFollowed = loggedIn,
+                    ),
+                )
+            },
+        )
+        val coordinator = ArtistExtrasCoordinator(
+            scope = backgroundScope,
+            libraryRepository = repo,
+            subsonicApiClient = api,
+            sessionCoordinator = newSessionCoordinator(pluginServerId),
+            sourceRegistry = SingleSourceRegistry(pluginSource),
+            isOfflineMode = { false },
+        )
+
+        coordinator.ensureLoaded(pluginServerId, artistId = "ar-auth", artistName = "Band Auth")
+        coordinator.awaitPendingForTest()
+        val before = coordinator.observeArtistExtras(pluginServerId, "ar-auth").value
+        assertEquals("Authed bio", before.biography)
+        assertEquals(true, before.actionCapabilities?.canPlay)
+        assertEquals(true, before.actionCapabilities?.isFollowed)
+
+        loggedIn = false
+        coordinator.onAuthStateChanged(pluginServerId)
+        assertFalse(coordinator.observeArtistExtras(pluginServerId, "ar-auth").value.hasLoaded)
+
+        coordinator.ensureLoaded(pluginServerId, artistId = "ar-auth", artistName = "Band Auth", force = false)
+        coordinator.awaitPendingForTest()
+        val after = coordinator.observeArtistExtras(pluginServerId, "ar-auth").value
+        assertEquals("Guest bio", after.biography)
+        assertEquals(false, after.actionCapabilities?.canPlay)
+        assertEquals(false, after.actionCapabilities?.isFollowed)
+    }
+
+    @Test
     fun `plugin artist avatar hydrates from getArtistInfo, openArtist upgrade, and followedArtists without race loss`() = runTest {
         val repo = FakeLibraryRepository()
         val api = FakeSubsonicApiClient()

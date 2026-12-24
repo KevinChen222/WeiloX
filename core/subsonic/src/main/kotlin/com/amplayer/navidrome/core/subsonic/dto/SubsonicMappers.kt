@@ -131,6 +131,7 @@ internal object SubsonicMappers {
         }
         val explicitAlbumCopyright = cleanCopyrightText(dto.copyright)
 
+        val resolvedDate = resolveSubsonicReleaseDate(dto.releaseDate, dto.originalReleaseDate)
         return Album(
             id = id,
             serverId = serverId,
@@ -141,7 +142,7 @@ internal object SubsonicMappers {
             artists = artists,
             albumArtists = albumArtists,
             coverArtId = dto.coverArt.stringOrNull(),
-            year = dto.year?.takeIf { it > 0 },
+            year = dto.year?.takeIf { it > 0 } ?: resolvedDate?.year,
             genres = genres,
             songCount = (dto.songCount ?: dto.song.size).coerceAtLeast(0),
             durationSec = (dto.duration ?: 0).coerceAtLeast(0),
@@ -157,33 +158,22 @@ internal object SubsonicMappers {
                 songCopyrights = if (dto.song.isEmpty()) emptyList() else dto.song.map { it.copyright },
                 recordLabels = dto.recordLabels,
             ),
+            originalReleaseDate = resolvedDate?.toIsoString(),
             releaseTypes = resolveReleaseTypes(dto.releaseTypes),
         )
     }
 
-    fun toAlbumWithSongs(
-        dto: AlbumId3Dto,
-        serverId: ServerId,
-        requestedAlbumId: String? = null,
-    ): AlbumWithSongs {
-        val rawAlbum = toAlbum(dto, serverId)
-            ?: throw IllegalStateException("Album response missing required id")
+    fun toAlbumWithSongs(dto: AlbumId3Dto, serverId: ServerId, requestedAlbumId: String? = null): AlbumWithSongs {
+        val rawAlbum = toAlbum(dto, serverId) ?: throw IllegalStateException("Album response missing required id")
         val targetAlbumId = requestedAlbumId?.takeIf { it.isNotBlank() } ?: rawAlbum.id
         val normalizedSongs = dto.song.mapNotNull { toSong(it, serverId) }
             .map { song ->
-                val resolvedAlbumId = targetAlbumId
                 val resolvedAlbumTitle = song.albumTitle ?: rawAlbum.title
-                if (song.albumId == resolvedAlbumId && song.albumTitle == resolvedAlbumTitle) {
-                    song
-                } else {
-                    song.copy(albumId = resolvedAlbumId, albumTitle = resolvedAlbumTitle)
-                }
+                if (song.albumId == targetAlbumId && song.albumTitle == resolvedAlbumTitle) song
+                else song.copy(albumId = targetAlbumId, albumTitle = resolvedAlbumTitle)
             }
             .toImmutableList()
-        val resolvedAlbum = rawAlbum.copy(
-            id = targetAlbumId,
-            songCount = maxOf(rawAlbum.songCount, normalizedSongs.size),
-        )
+        val resolvedAlbum = rawAlbum.copy(id = targetAlbumId, songCount = maxOf(rawAlbum.songCount, normalizedSongs.size))
         return AlbumWithSongs(album = resolvedAlbum, songs = normalizedSongs)
     }
 
@@ -193,9 +183,7 @@ internal object SubsonicMappers {
         requestedAlbumId: String,
         fallbackAlbum: Album? = null,
     ): AlbumWithSongs? {
-        val tracks = dto.child
-            .filter { it.isDir != true }
-            .mapNotNull { toSong(it, serverId) }
+        val tracks = dto.child.filter { it.isDir != true }.mapNotNull { toSong(it, serverId) }
         if (tracks.isEmpty()) return null
         val firstTrack = tracks.first()
         val albumTitle = fallbackAlbum?.title?.takeIf { it.isNotBlank() && it != "Unknown Album" }
@@ -204,11 +192,8 @@ internal object SubsonicMappers {
             ?: "Unknown Album"
         val normalizedSongs = tracks.map { song ->
             val resolvedAlbumTitle = song.albumTitle ?: albumTitle
-            if (song.albumId == requestedAlbumId && song.albumTitle == resolvedAlbumTitle) {
-                song
-            } else {
-                song.copy(albumId = requestedAlbumId, albumTitle = resolvedAlbumTitle)
-            }
+            if (song.albumId == requestedAlbumId && song.albumTitle == resolvedAlbumTitle) song
+            else song.copy(albumId = requestedAlbumId, albumTitle = resolvedAlbumTitle)
         }.toImmutableList()
         val album = if (fallbackAlbum != null) {
             fallbackAlbum.copy(
@@ -217,6 +202,7 @@ internal object SubsonicMappers {
                 songCount = maxOf(fallbackAlbum.songCount, normalizedSongs.size),
                 durationSec = fallbackAlbum.durationSec.takeIf { it > 0 }
                     ?: (normalizedSongs.sumOf { it.durationMs } / 1_000L).toInt(),
+                originalReleaseDate = fallbackAlbum.originalReleaseDate ?: firstTrack.originalReleaseDate,
             )
         } else {
             Album(
@@ -234,6 +220,7 @@ internal object SubsonicMappers {
                 songCount = normalizedSongs.size,
                 durationSec = (normalizedSongs.sumOf { it.durationMs } / 1_000L).toInt(),
                 musicFolderId = firstTrack.musicFolderId,
+                originalReleaseDate = firstTrack.originalReleaseDate,
                 releaseTypes = resolveReleaseTypes(
                     dto.child.firstOrNull { it.isDir != true }?.releaseTypes.orEmpty(),
                 ),
@@ -252,6 +239,7 @@ internal object SubsonicMappers {
             ?: artists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() }
             ?: albumArtists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() }
             ?: "Unknown Artist"
+        val resolvedDate = resolveSubsonicReleaseDate(dto.releaseDate, dto.originalReleaseDate)
 
         return Song(
             id = id,
@@ -268,7 +256,7 @@ internal object SubsonicMappers {
             coverArtId = dto.coverArt.stringOrNull(),
             trackNumber = dto.track?.takeIf { it > 0 },
             discNumber = (dto.discNumber ?: 1).coerceAtLeast(1),
-            year = dto.year?.takeIf { it > 0 },
+            year = dto.year?.takeIf { it > 0 } ?: resolvedDate?.year,
             durationMs = (dto.duration ?: 0L).coerceAtLeast(0L) * 1_000L,
             sizeBytes = (dto.size ?: 0L).coerceAtLeast(0L),
             suffix = dto.suffix?.takeIf { it.isNotBlank() },
@@ -289,6 +277,7 @@ internal object SubsonicMappers {
             // Only strings or numeric IDs are membership evidence. A coerced boolean is not an ID.
             musicFolderId = dto.musicFolderId?.takeIf { it.isString || it.content.toLongOrNull() != null }.stringOrNull(),
             isExplicit = dto.explicitStatus.equals("explicit", ignoreCase = true),
+            originalReleaseDate = resolvedDate?.toIsoString(),
             bpm = dto.bpm?.takeIf { it in 20..300 },
             playedAtEpochMs = parseIsoTimestampMs(dto.played),
         )

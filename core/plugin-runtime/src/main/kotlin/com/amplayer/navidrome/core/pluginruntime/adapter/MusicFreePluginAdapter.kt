@@ -21,6 +21,8 @@ import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
 import com.amplayer.navidrome.core.source.PluginArtistDetail
 import com.amplayer.navidrome.core.source.PluginArtistInfo
+import com.amplayer.navidrome.core.source.PluginArtistSectionPage
+import com.amplayer.navidrome.core.source.PluginArtistSectionsResult
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.PluginCustomSearchTab
@@ -29,6 +31,7 @@ import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
+import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
@@ -83,6 +86,7 @@ class MusicFreePluginAdapter(
     private val methodInvoker = PluginMethodInvoker(jsEngine, limits, encryptedStorage, languageProvider, json, diagnosticLogger, httpProxy, clockMs)
     private val inspector = PluginInspector(jsEngine, limits, hostVersionProvider, languageProvider, json)
     private val catalogDelegate = PluginCatalogDelegate(methodInvoker, entityMapper, payloadCodec)
+    private val artistExtensionDelegate = PluginArtistExtensionDelegate(methodInvoker, entityMapper, payloadCodec)
     private val accountDelegate = PluginAccountLibraryDelegate(methodInvoker, entityMapper, payloadCodec, clockMs)
     private val podcastAndExtDelegate = PluginPodcastAndExtensionsDelegate(
         invoker = methodInvoker,
@@ -201,7 +205,20 @@ class MusicFreePluginAdapter(
     suspend fun getArtistInfo(
         pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>,
         artist: Artist, codeBundle: PluginCodeBundle? = null,
-    ): PluginArtistInfo? = catalogDelegate.getArtistInfo(pluginId, serverId, scriptCode, userVariables, artist, codeBundle)
+    ): PluginArtistInfo? = artistExtensionDelegate.getArtistInfo(pluginId, serverId, scriptCode, userVariables, artist, codeBundle)
+
+    suspend fun getArtistSections(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>,
+        artist: Artist, codeBundle: PluginCodeBundle? = null,
+    ): PluginArtistSectionsResult? = artistExtensionDelegate.getArtistSections(pluginId, serverId, scriptCode, userVariables, artist, codeBundle)
+
+    suspend fun getArtistSectionItems(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>,
+        artist: Artist, sectionId: String, itemType: PluginItemType = PluginItemType.SONG,
+        page: Int = 1, cursor: String? = null, codeBundle: PluginCodeBundle? = null,
+    ): PluginArtistSectionPage = artistExtensionDelegate.getArtistSectionItems(
+        pluginId, serverId, scriptCode, userVariables, artist, sectionId, itemType, page, cursor, codeBundle,
+    )
 
     suspend fun getRecommendSheetTags(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>, codeBundle: PluginCodeBundle? = null,

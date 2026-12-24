@@ -45,6 +45,14 @@ class SettingsAutomationContributor @Inject constructor() :
             type = AutomationTargetType.SWITCH.wireName,
         ),
         UiTargetDescriptor(
+            id = "settings.personalization.artist_page_style",
+            category = "settings",
+            description = "Artist page layout style selector (iOS 26 / iOS 27) inside personalization settings",
+            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.personalization"),
+            type = AutomationTargetType.BUTTON.wireName,
+        ),
+        UiTargetDescriptor(
             id = "settings.hifi_dsp",
             category = "settings",
             description = "Hi-Fi audio and DSP settings subpage",

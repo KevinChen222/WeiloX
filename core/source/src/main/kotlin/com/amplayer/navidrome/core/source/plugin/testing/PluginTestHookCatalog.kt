@@ -5,7 +5,7 @@ import com.amplayer.navidrome.core.source.PluginKind
 import java.util.Locale
 
 /**
- * Pure-JVM canonical catalog covering all 49 primary plugin hooks (47 top-level hooks plus
+ * Pure-JVM canonical catalog covering all 51 primary plugin hooks (49 top-level hooks plus
  * `qrAuth.createQr` and `qrAuth.pollQr`) and both LX Music v2.0+ enhancer actions (`lx.musicUrl`
  * and `lx.lyric`), together with export-based capability availability and root-cause classifiers.
  */
@@ -26,11 +26,13 @@ object PluginTestHookCatalog {
         hook("getRecommendSheetsByTag", "discovery", requiresSeedData = true, suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.FULL), desc = "List recommended playlists for a tag"),
         hook("getTopLists", "discovery", suites = listOf(PluginTestSuiteId.SMOKE, PluginTestSuiteId.SEARCH, PluginTestSuiteId.FULL), desc = "Fetch top chart groups"),
         hook("getTopListDetail", "discovery", requiresSeedData = true, suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.FULL), desc = "Fetch tracks inside a chart entry"),
-        // Catalog details, import & share (7)
+        // Catalog details, import & share (9)
         hook("getAlbumInfo", "catalog", requiresSeedData = true, suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.REGRESSION, PluginTestSuiteId.FULL), desc = "Fetch album metadata and tracks"),
         hook("getMusicSheetInfo", "catalog", requiresSeedData = true, suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "Fetch playlist metadata and tracks"),
         hook("getArtistWorks", "catalog", requiresSeedData = true, suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.REGRESSION, PluginTestSuiteId.FULL), desc = "Paginate artist songs and albums"),
-        hook("getArtistInfo", "catalog", requiresSeedData = true, suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.FULL), desc = "Fetch artist biography, portrait, and similar artists"),
+        hook("getArtistInfo", "catalog", requiresSeedData = true, suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.FULL), desc = "Fetch artist biography, portrait, hero images, and similar artists"),
+        hook("getArtistSections", "catalog", requiresSeedData = true, suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.COMPATIBILITY, PluginTestSuiteId.FULL), desc = "Fetch declarative artist page sections and curated highlights"),
+        hook("getArtistSectionItems", "catalog", requiresSeedData = true, suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.FULL), desc = "Paginate items inside a declarative artist page section"),
         hook("importMusicSheet", "import", requiresSeedData = true, suites = listOf(PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "Import playlist from share URL or identifier"),
         hook("importMusicItem", "import", requiresSeedData = true, suites = listOf(PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "Import single track from share URL or identifier"),
         hook("getShareLink", "share", requiresSeedData = true, aliases = listOf("getShareUrl"), suites = listOf(PluginTestSuiteId.COMPATIBILITY, PluginTestSuiteId.FULL), desc = "Resolve external HTTP(S) share link"),

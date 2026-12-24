@@ -227,4 +227,21 @@ object ShareMediaHelper {
             subject = playlist.name,
         )
     }
+
+    fun formatArtistShareText(artistName: String): String =
+        ArtistShareSupport.formatArtistShareText(artistName)
+
+    fun shareArtist(
+        context: Context,
+        artist: com.amplayer.navidrome.core.model.Artist,
+        chooserTitle: String = context.getString(R.string.share_artist_chooser),
+    ): Boolean {
+        val text = formatArtistShareText(artist.name)
+        return shareMediaText(
+            context = context,
+            text = text,
+            chooserTitle = chooserTitle,
+            subject = artist.name,
+        )
+    }
 }

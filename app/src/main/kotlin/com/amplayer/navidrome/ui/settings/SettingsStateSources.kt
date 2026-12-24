@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.data.AppLanguagePreference
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
+import com.amplayer.navidrome.data.ArtistPageStyle
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.debug.DebugEventRecorder
@@ -25,6 +26,7 @@ data class SettingsPersonalizationOverrides(
     val predictiveBackEnabled: Boolean? = null,
     val pinnedBottomBarTabs: ImmutableList<AmTabDestination>? = null,
     val includePrereleaseUpdates: Boolean? = null,
+    val artistPageStyle: ArtistPageStyle? = null,
 )
 
 @Immutable
@@ -39,6 +41,7 @@ data class SettingsPersonalizationState(
     val predictiveBackEnabled: Boolean = AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED,
     val pinnedBottomBarTabs: ImmutableList<AmTabDestination> = persistentListOf(),
     val includePrereleaseUpdates: Boolean = AppUiPrefsSnapshot.DEFAULT_INCLUDE_PRERELEASE_UPDATES,
+    val artistPageStyle: ArtistPageStyle = ArtistPageStyle.Default,
 )
 
 @Immutable
@@ -56,6 +59,7 @@ data class SettingsPersonalizationActions(
     val onSetPinnedBottomBarTabs: (List<AmTabDestination>) -> Unit = {},
     val onResetPinnedBottomBarTabs: () -> Unit = {},
     val onSetIncludePrereleaseUpdates: (Boolean) -> Unit = {},
+    val onSetArtistPageStyle: (ArtistPageStyle) -> Unit = {},
 )
 
 @Immutable
@@ -102,6 +106,9 @@ internal fun resolveSettingsPersonalizationState(
     includePrereleaseUpdates = explicit.includePrereleaseUpdates
         ?: vmSnapshot?.includePrereleaseUpdates
         ?: AppUiPrefsSnapshot.DEFAULT_INCLUDE_PRERELEASE_UPDATES,
+    artistPageStyle = explicit.artistPageStyle
+        ?: vmSnapshot?.artistPageStyle
+        ?: ArtistPageStyle.Default,
 )
 
 internal fun resolveAppLanguageSelectionHandler(
@@ -133,6 +140,7 @@ internal fun bindSettingsPersonalizationState(
     predictiveBackEnabled = uiPrefs.predictiveBackEnabled,
     pinnedBottomBarTabs = uiPrefs.pinnedBottomBarTabs,
     includePrereleaseUpdates = uiPrefs.includePrereleaseUpdates,
+    artistPageStyle = uiPrefs.artistPageStyle,
 )
 
 internal fun bindSettingsPersonalizationActions(
@@ -157,6 +165,7 @@ internal fun bindSettingsPersonalizationActions(
     onSetPinnedBottomBarTabs = uiSettingsViewModel::setPinnedBottomBarTabs,
     onResetPinnedBottomBarTabs = uiSettingsViewModel::resetPinnedBottomBarTabs,
     onSetIncludePrereleaseUpdates = uiSettingsViewModel::setIncludePrereleaseUpdates,
+    onSetArtistPageStyle = uiSettingsViewModel::setArtistPageStyle,
 )
 
 internal fun bindSettingsPluginDiagnosticsActions(

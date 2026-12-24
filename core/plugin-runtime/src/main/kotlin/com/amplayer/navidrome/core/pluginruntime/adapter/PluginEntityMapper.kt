@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.model.PODCAST_EPISODE_ID_PREFIX
 import com.amplayer.navidrome.core.model.PODCAST_EPISODE_MEDIA_TYPE
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Podcast
+import com.amplayer.navidrome.core.model.ReleaseDateUtils
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
@@ -58,6 +59,9 @@ internal class PluginEntityMapper(
             !artistId.isNullOrBlank() -> persistentListOf(ArtistRef(id = artistId, name = artistName))
             else -> persistentListOf()
         }
+        val parsedDate = parseRawReleaseDate(raw)
+        val year = raw.int("year")?.takeIf { it > 0 } ?: parsedDate?.year ?: defaultAlbum?.year
+        val originalReleaseDate = parsedDate?.toIsoString() ?: defaultAlbum?.originalReleaseDate
 
         return Song(
             id = id,
@@ -71,8 +75,9 @@ internal class PluginEntityMapper(
             coverArtId = artwork,
             trackNumber = raw.int("trackNumber") ?: defaultTrackNumber,
             durationMs = durationMs.coerceAtLeast(0L),
-            year = raw.int("year"),
+            year = year,
             userRating = raw.int("userRating")?.takeIf { it in 1..5 },
+            originalReleaseDate = originalReleaseDate,
             sourcePayloadJson = payloadCodec.encodePayloadSafely(raw),
         )
     }
@@ -99,7 +104,9 @@ internal class PluginEntityMapper(
         }
         val artwork = PluginPayloadCodec.normalizeHttpUrl(raw.str("artwork") ?: raw.str("coverImg") ?: raw.str("picUrl"))
             ?: fallback?.coverArtId
-        val year = raw.str("date")?.take(4)?.toIntOrNull() ?: raw.int("year") ?: fallback?.year
+        val parsedDate = parseRawReleaseDate(raw)
+        val year = parsedDate?.year ?: raw.int("year")?.takeIf { it > 0 } ?: fallback?.year
+        val originalReleaseDate = parsedDate?.toIsoString() ?: fallback?.originalReleaseDate
         val songCount = (raw.int("worksNum") ?: raw.int("songCount") ?: raw.int("trackCount") ?: fallback?.songCount ?: 0)
             .coerceAtLeast(0)
         val parsedReleaseTypes = parseReleaseTypes(raw["releaseTypes"])
@@ -115,10 +122,16 @@ internal class PluginEntityMapper(
             coverArtId = artwork,
             year = year,
             songCount = songCount,
+            originalReleaseDate = originalReleaseDate,
             sourcePayloadJson = payloadCodec.mergePayloadJson(raw, fallback?.sourcePayloadJson),
             releaseTypes = releaseTypes,
         )
     }
+
+    private fun parseRawReleaseDate(raw: JsonObject) =
+        ReleaseDateUtils.parse(raw.str("originalReleaseDate"))
+            ?: ReleaseDateUtils.parse(raw.str("releaseDate"))
+            ?: ReleaseDateUtils.parse(raw.str("date"))
 
     fun extractArtistArtwork(raw: JsonObject): String? =
         PluginPayloadCodec.normalizeHttpUrl(raw.str("avatar"))

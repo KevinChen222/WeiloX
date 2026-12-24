@@ -1,10 +1,12 @@
 package com.amplayer.navidrome.ui.artist
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,16 +19,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.Artist
@@ -34,12 +40,11 @@ import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.basic.Text
 
-private val SIMILAR_ARTIST_AVATAR_SIZE = 88.dp
-private val SIMILAR_ARTIST_ITEM_WIDTH = 96.dp
+private val DEFAULT_SIMILAR_ARTIST_AVATAR_SIZE = 88.dp
 
 /**
- * Horizontal Apple Music-style Similar Artists rail (`88dp` circular avatars with subtle border
- * ring and centered 2-line artist name, zero idle animations).
+ * Horizontal Apple Music-style Similar Artists rail supporting both iOS 26 (`88dp` avatar) and
+ * iOS 27 (`100dp` avatar with header chevron) metrics without idle animations.
  */
 @Composable
 internal fun ArtistSimilarArtistsSection(
@@ -50,29 +55,64 @@ internal fun ArtistSimilarArtistsSection(
     secondaryCircleFill: Color,
     onOpenSimilarArtist: (Artist) -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = ARTIST_CONTENT_HORIZONTAL_PADDING,
+    avatarSize: Dp = DEFAULT_SIMILAR_ARTIST_AVATAR_SIZE,
+    itemSpacing: Dp = 12.dp,
+    showChevron: Boolean = false,
+    onHeaderClick: (() -> Unit)? = null,
+    headerTopPadding: Dp = 38.dp,
+    titleOverride: String? = null,
 ) {
     if (similarArtists.isEmpty()) return
+    val canClickHeader = showChevron && onHeaderClick != null
+    val chevronTint = AmTheme.colors.labelSecondary
+    val sectionTitle = titleOverride?.takeIf { it.isNotBlank() }
+        ?: stringResource(R.string.artist_similar_artists_section)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 18.dp, bottom = 6.dp)
+            .padding(top = headerTopPadding, bottom = 6.dp)
             .testTag("artist_similar_artists_section"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(15.dp),
     ) {
-        Text(
-            text = stringResource(R.string.artist_similar_artists_section),
-            style = AmTheme.typography.title2.copy(
-                fontSize = 21.sp,
-                lineHeight = 26.sp,
-                fontWeight = FontWeight.Bold,
-            ),
-            color = primaryInk,
-            modifier = Modifier.padding(horizontal = ARTIST_CONTENT_HORIZONTAL_PADDING),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding)
+                .then(
+                    if (canClickHeader) {
+                        Modifier.clickable(role = Role.Button, onClick = onHeaderClick)
+                    } else {
+                        Modifier
+                    },
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = sectionTitle,
+                style = AmTheme.typography.title2.copy(
+                    fontSize = 20.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = primaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (canClickHeader) {
+                Image(
+                    painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
+                    contentDescription = null,
+                    modifier = Modifier.padding(start = 4.dp).size(16.dp),
+                    colorFilter = ColorFilter.tint(chevronTint),
+                )
+            }
+        }
         LazyRow(
-            contentPadding = PaddingValues(horizontal = ARTIST_CONTENT_HORIZONTAL_PADDING),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("artist_similar_artists_row"),
@@ -84,6 +124,7 @@ internal fun ArtistSimilarArtistsSection(
             ) { similar ->
                 SimilarArtistAvatarTile(
                     artist = similar,
+                    avatarSize = avatarSize,
                     isNavTransitioning = isNavTransitioning,
                     primaryInk = primaryInk,
                     artworkBorder = artworkBorder,
@@ -96,18 +137,20 @@ internal fun ArtistSimilarArtistsSection(
 }
 
 @Composable
-private fun SimilarArtistAvatarTile(
+internal fun SimilarArtistAvatarTile(
     artist: Artist,
+    avatarSize: Dp,
     isNavTransitioning: Boolean,
     primaryInk: Color,
     artworkBorder: Color,
     secondaryCircleFill: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     Column(
-        modifier = Modifier
-            .width(SIMILAR_ARTIST_ITEM_WIDTH)
+        modifier = modifier
+            .width(avatarSize + 8.dp)
             .testTag("artist_similar_item_${artist.id}")
             .clickable(
                 interactionSource = interactionSource,
@@ -127,7 +170,7 @@ private fun SimilarArtistAvatarTile(
             borderColor = artworkBorder,
             deferColdLoad = isNavTransitioning,
             modifier = Modifier
-                .size(SIMILAR_ARTIST_AVATAR_SIZE)
+                .size(avatarSize)
                 .weiloCardPressFeedback(shape = CircleShape),
             placeholderContent = {
                 Text(

@@ -28,7 +28,7 @@ class Stage2SourceContractsSplitTest {
     }
 
     @Test
-    fun `SourceCapabilities serializes flat 43 fields and exposes cohesive grouped views without extra json keys`() {
+    fun `SourceCapabilities serializes flat 45 fields and exposes cohesive grouped views without extra json keys`() {
         val caps = SourceCapabilities(
             playbackBackendMode = PlaybackBackendMode.MEDIA3_URL,
             supportsDownload = true,
@@ -43,6 +43,8 @@ class Stage2SourceContractsSplitTest {
             supportsShareLink = true,
             supportsArtistInfo = true,
             supportsArtistAppearsOn = true,
+            supportsArtistSections = true,
+            supportsArtistSectionItems = true,
             supportsUserAuth = true,
             supportsUserPlaylists = true,
             supportsSongLikeMutation = true,
@@ -58,7 +60,7 @@ class Stage2SourceContractsSplitTest {
 
         val rawJson = json.encodeToString(caps)
         val parsedObj = json.parseToJsonElement(rawJson).jsonObject
-        assertEquals(43, parsedObj.size)
+        assertEquals(45, parsedObj.size)
         assertFalse("playback" in parsedObj)
         assertFalse("discovery" in parsedObj)
         assertFalse("accountLibrary" in parsedObj)
@@ -73,6 +75,8 @@ class Stage2SourceContractsSplitTest {
         assertTrue(decoded.discovery.supportsShareLink)
         assertTrue(decoded.discovery.supportsArtistInfo)
         assertTrue(decoded.discovery.supportsArtistAppearsOn)
+        assertTrue(decoded.discovery.supportsArtistSections)
+        assertTrue(decoded.discovery.supportsArtistSectionItems)
         assertTrue(decoded.accountLibrary.supportsUserPlaylists)
         assertTrue(decoded.accountLibrary.supportsSongLikeMutation)
         assertTrue(decoded.accountLibrary.supportsSongRating)

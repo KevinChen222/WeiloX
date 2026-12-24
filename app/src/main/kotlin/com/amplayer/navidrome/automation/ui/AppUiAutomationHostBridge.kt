@@ -365,7 +365,8 @@ class AppUiAutomationHostBridge internal constructor(
         return when (val route = bindings.navState.currentRoute) {
             is BrowseRoute.PlaylistDetail -> vm.observePlaylistRouteState(route.serverId, route.playlistId).value.isLoading
             is BrowseRoute.AlbumDetail -> vm.observeAlbumRouteState(route.serverId, route.albumId).value.isLoading
-            is BrowseRoute.ArtistDetail -> vm.observeArtistRouteState(route.serverId, route.artistId).value.isLoading
+            is BrowseRoute.ArtistDetail -> vm.observeArtistRouteState(route.serverId, route.artistId).value.isLoading ||
+                (route.serverId.isPluginId && vm.observePluginArtistSections(route.serverId, route.artistId).value is com.amplayer.navidrome.ui.browse.PluginArtistSectionsLoadState.Loading)
             is BrowseRoute.PodcastDetail -> vm.observePodcastRouteState(route.serverId, route.podcastId).value.isLoading
             is BrowseRoute.LibrarySub -> when (val sub = route.page) {
                 is LibrarySubPage.CUSTOM_SECTION ->

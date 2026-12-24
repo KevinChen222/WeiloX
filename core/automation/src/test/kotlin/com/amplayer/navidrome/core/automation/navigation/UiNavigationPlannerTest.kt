@@ -207,4 +207,94 @@ class UiNavigationPlannerTest {
         assertEquals(UiNavErrorCodes.INVALID_ARGUMENT, badVia.blockerCode)
         assertNull(badVia.steps.firstOrNull())
     }
+
+    @Test
+    fun `plans settings artist_page_style and library artist detail sub-targets cleanly`() {
+        val newTargetIds = listOf(
+            "settings.personalization.artist_page_style",
+            "library.artist.detail.back",
+            "library.artist.detail.play",
+            "library.artist.detail.favorite",
+            "library.artist.detail.more",
+            "library.artist.detail.share",
+            "library.artist.detail.info",
+            "library.artist.detail.latest_release",
+            "library.artist.detail.top_songs",
+            "library.artist.detail.bio",
+            "library.artist.detail.section_all",
+        )
+        for (id in newTargetIds) {
+            assertNotNull("Expected target '$id' in catalog", UiTargetCatalogSpec.findTarget(id))
+            assertTrue(
+                "Expected target '$id' in feature coverage manifest",
+                UiFeatureCoverageManifest.entries.any { it.targetId == id },
+            )
+        }
+
+        val styleFromHome = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "home", currentTab = "home"),
+            "settings.personalization.artist_page_style",
+        )
+        assertTrue(styleFromHome.reachable)
+        assertEquals(
+            listOf(
+                UiNavigationPlanner.STEP_OPEN_SETTINGS,
+                UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE,
+                UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            styleFromHome.steps.map { it.action },
+        )
+        assertEquals("settings.personalization", styleFromHome.steps[1].to)
+        assertEquals("settings.personalization.artist_page_style", styleFromHome.steps.last().to)
+
+        val styleFromPersonalization = UiNavigationPlanner.plan(
+            UiHostSnapshot(
+                currentPage = "settings.personalization",
+                isSettingsOpen = true,
+                settingsSubPage = "settings.personalization",
+            ),
+            "settings.personalization.artist_page_style",
+        )
+        assertTrue(styleFromPersonalization.reachable)
+        assertEquals(listOf(UiNavigationPlanner.STEP_SCROLL_TO_TARGET), styleFromPersonalization.steps.map { it.action })
+
+        val missingArtistId = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "home", currentTab = "home"),
+            "library.artist.detail.play",
+        )
+        assertFalse(missingArtistId.reachable)
+        assertEquals(UiNavErrorCodes.MISSING_REQUIRED_PARAM, missingArtistId.blockerCode)
+        assertEquals(listOf("artistId"), missingArtistId.missingParams)
+
+        val artistChildFromHome = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "home", currentTab = "home"),
+            "library.artist.detail.top_songs",
+            args = mapOf("artistId" to "artist-42"),
+            via = "library.artist.detail",
+        )
+        assertTrue(artistChildFromHome.reachable)
+        assertEquals(
+            listOf(
+                UiNavigationPlanner.STEP_SELECT_TAB,
+                UiNavigationPlanner.STEP_OPEN_SUBPAGE,
+                UiNavigationPlanner.STEP_OPEN_ITEM,
+                UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            artistChildFromHome.steps.map { it.action },
+        )
+        assertEquals("library.artist.detail", artistChildFromHome.steps[2].to)
+        assertEquals("library.artist.detail.top_songs", artistChildFromHome.steps.last().to)
+
+        val artistChildAlreadyOnPage = UiNavigationPlanner.plan(
+            UiHostSnapshot(
+                currentPage = "library.artist.detail",
+                currentTab = "library",
+                currentEntityId = "artist-42",
+            ),
+            "library.artist.detail.bio",
+        )
+        assertTrue(artistChildAlreadyOnPage.reachable)
+        assertEquals(listOf(UiNavigationPlanner.STEP_SCROLL_TO_TARGET), artistChildAlreadyOnPage.steps.map { it.action })
+        assertEquals("library.artist.detail.bio", artistChildAlreadyOnPage.steps.single().to)
+    }
 }

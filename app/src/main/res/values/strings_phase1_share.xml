@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="share_playlist_chooser">Share Playlist</string>
+    <string name="share_artist_chooser">Share Artist</string>
     <string name="share_link_created_copied">Share link copied</string>
     <string name="share_link_copied">Link copied</string>
     <string name="share_link_server_disabled_fallback">Server sharing is disabled; shared text instead</string>

@@ -1,20 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Top Songs section -->
-    <string name="artist_top_songs_section">热门歌曲</string>
+    <string name="artist_top_songs_section">歌曲排行</string>
     <string name="artist_top_songs_see_all">查看全部</string>
     <string name="artist_top_songs_show_less">收起</string>
+    <string name="artist_songs_plain_section">歌曲</string>
 
     <!-- Discography release type sections -->
     <string name="artist_category_albums">专辑</string>
     <string name="artist_category_eps">EP</string>
     <string name="artist_category_singles">单曲</string>
+    <string name="artist_category_singles_and_eps">单曲与 EP</string>
     <string name="artist_category_live">现场</string>
     <string name="artist_category_compilations">精选集</string>
     <string name="artist_category_remixes">混音</string>
     <string name="artist_category_mixtapes">混音带</string>
     <string name="artist_category_appears_on">参与的专辑</string>
     <string name="artist_category_other">其他</string>
+    <string name="artist_featured_release_section">精选推荐</string>
+    <string name="artist_essential_albums_section">代表专辑</string>
+    <string name="artist_section_retry">重试</string>
 
     <!-- Similar Artists section -->
     <string name="artist_similar_artists_section">相似艺人</string>
@@ -22,6 +27,16 @@
     <!-- About Artist / Biography section -->
     <string name="artist_about_section">关于艺人</string>
     <string name="artist_about_title_format">关于 %1$s</string>
+    <string name="artist_biography_title_format">%1$s 简介</string>
     <string name="artist_about_more">更多</string>
     <string name="artist_about_close">关闭</string>
+    <string name="artist_bio_origin">来自</string>
+    <string name="artist_bio_birth_date">出生日期</string>
+    <string name="artist_bio_aliases">别名</string>
+    <string name="artist_bio_region">地区</string>
+    <string name="artist_bio_genres">流派</string>
+
+    <!-- Artist actions -->
+    <string name="artist_action_info">艺人资料</string>
+    <string name="artist_action_share">分享</string>
 </resources>

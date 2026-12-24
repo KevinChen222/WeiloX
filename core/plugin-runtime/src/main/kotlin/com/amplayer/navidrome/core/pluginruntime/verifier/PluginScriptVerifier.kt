@@ -362,6 +362,8 @@ object PluginScriptVerifier {
         if (caps.supportsSongRating) add("songRating")
         if (caps.supportsRemotePlayQueue) add("remotePlayQueue")
         if (caps.supportsArtistInfo) add("artistInfo")
+        if (caps.supportsArtistSections) add("artistSections")
+        if (caps.supportsArtistSectionItems) add("artistSectionItems")
     }
 
     private class OfflineInspectHttpProxy : PluginHttpProxy {

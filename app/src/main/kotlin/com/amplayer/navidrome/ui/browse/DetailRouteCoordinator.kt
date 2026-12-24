@@ -88,14 +88,17 @@ internal class DetailRouteCoordinator(
     val savedCheckCache = PluginCollectionSavedCheckCache(clockMs = clockMs)
 
     private val artistExtrasCoordinator = ArtistExtrasCoordinator(
-        scope = scope,
-        libraryRepository = libraryRepository,
-        subsonicApiClient = subsonicApiClient,
-        sessionCoordinator = sessionCoordinator,
-        sourceRegistry = sourceRegistry,
-        isOfflineMode = isOfflineMode,
-        cacheLimit = BROWSE_DETAIL_CACHE_LIMIT,
+        scope = scope, libraryRepository = libraryRepository, subsonicApiClient = subsonicApiClient,
+        sessionCoordinator = sessionCoordinator, sourceRegistry = sourceRegistry,
+        isOfflineMode = isOfflineMode, cacheLimit = BROWSE_DETAIL_CACHE_LIMIT,
         onPluginArtistAvatarResolved = ::hydrateArtistAvatar,
+    )
+    private val pluginArtistSectionsCoordinator = PluginArtistSectionsCoordinator(
+        scope = scope, sessionCoordinator = sessionCoordinator, sourceRegistry = sourceRegistry,
+        isOfflineMode = isOfflineMode,
+        currentAuthScope = { sid -> currentPluginLibraryState().takeIf { it.serverId == sid }?.let { it.authRevision to it.isLoggedIn } ?: (0L to false) },
+        formatError = { error -> ErrorMessages.formatDetailLoadError(error, getString) },
+        cacheLimit = BROWSE_DETAIL_CACHE_LIMIT,
     )
 
     private val detailRefreshEngine = DetailRefreshEngine(
@@ -224,29 +227,30 @@ internal class DetailRouteCoordinator(
         return artistPaginationStates.mapBrowseState { it[key] ?: PluginArtistPaginationState() }
     }
 
-    fun observeArtistExtras(
-        serverId: ServerId,
-        artistId: String,
-    ): StateFlow<ArtistExtrasState> = artistExtrasCoordinator.observeArtistExtras(serverId, artistId)
+    fun observeArtistExtras(serverId: ServerId, artistId: String): StateFlow<ArtistExtrasState> =
+        artistExtrasCoordinator.observeArtistExtras(serverId, artistId)
 
-    fun observeArtistAppearsOnAlbums(
-        serverId: ServerId,
-        artistId: String,
-    ): Flow<ImmutableList<Album>> = artistExtrasCoordinator.observeAppearsOnAlbums(serverId, artistId)
+    fun observeArtistAppearsOnAlbums(serverId: ServerId, artistId: String): Flow<ImmutableList<Album>> =
+        artistExtrasCoordinator.observeAppearsOnAlbums(serverId, artistId)
 
     fun ensureArtistExtrasLoaded(
-        serverId: ServerId,
-        artistId: String,
-        artistName: String?,
-        artistSeed: Artist? = null,
-        force: Boolean = false,
-    ) = artistExtrasCoordinator.ensureLoaded(
-        serverId = serverId,
-        artistId = artistId,
-        artistName = artistName,
-        artistSeed = artistSeed,
-        force = force,
-    )
+        serverId: ServerId, artistId: String, artistName: String?, artistSeed: Artist? = null, force: Boolean = false,
+    ) = artistExtrasCoordinator.ensureLoaded(serverId, artistId, artistName, artistSeed, force)
+
+    fun observePluginArtistSections(serverId: ServerId, artistId: String): StateFlow<PluginArtistSectionsLoadState> =
+        pluginArtistSectionsCoordinator.observeArtistSections(serverId, artistId)
+
+    fun ensurePluginArtistSectionsLoaded(serverId: ServerId, artist: Artist, force: Boolean = false) =
+        pluginArtistSectionsCoordinator.ensureLoaded(serverId, artist, force)
+
+    fun loadMorePluginArtistSection(serverId: ServerId, artist: Artist, sectionId: String) =
+        pluginArtistSectionsCoordinator.loadMoreSection(serverId, artist, sectionId)
+
+    fun retryPluginArtistSection(serverId: ServerId, artist: Artist, sectionId: String) =
+        pluginArtistSectionsCoordinator.retrySection(serverId, artist, sectionId)
+
+    fun onPluginAuthStateChanged(serverId: ServerId) = pluginArtistSectionsCoordinator.onAuthStateChanged(serverId)
+        .also { artistExtrasCoordinator.onAuthStateChanged(serverId) }
 
     fun loadMorePluginArtistAlbums(serverId: ServerId, artistId: String) {
         if (!serverId.isPluginId) return
@@ -570,55 +574,35 @@ internal class DetailRouteCoordinator(
         launchAlbumRefresh(DetailRouteKey(serverId, albumId), force = true)
     }
 
+    private fun ensureArtistAuxiliaryData(serverId: ServerId, artist: Artist, force: Boolean = false) {
+        artistExtrasCoordinator.ensureLoaded(serverId, artist.id, artist.name, artist, force)
+        if (serverId.isPluginId) pluginArtistSectionsCoordinator.ensureLoaded(serverId, artist, force)
+    }
+
     fun openArtist(artist: Artist) {
         val key = DetailRouteKey(serverId = artist.serverId, entityId = artist.id)
         val mergedArtist = seedArtistCache(key = key, incoming = artist)
         launchArtistRefresh(key = key)
-        artistExtrasCoordinator.ensureLoaded(
-            serverId = artist.serverId,
-            artistId = artist.id,
-            artistName = mergedArtist.name,
-            artistSeed = mergedArtist,
-        )
+        ensureArtistAuxiliaryData(artist.serverId, mergedArtist)
     }
 
     fun prepareArtistByRef(serverId: ServerId, artistRef: ArtistRef) {
         val key = DetailRouteKey(serverId = serverId, entityId = artistRef.id)
-        val baseSeed = Artist(
-            id = artistRef.id,
-            serverId = serverId,
-            name = artistRef.name,
-        )
+        val baseSeed = Artist(id = artistRef.id, serverId = serverId, name = artistRef.name)
         val enrichedSeed = resolveKnownFollowedArtist(serverId, artistRef.id)
-            ?.let { mergeArtistSummary(existing = baseSeed, incoming = it) }
-            ?: baseSeed
+            ?.let { mergeArtistSummary(existing = baseSeed, incoming = it) } ?: baseSeed
         val mergedArtist = seedArtistCache(key = key, incoming = enrichedSeed)
         launchArtistRefresh(key = key)
-        artistExtrasCoordinator.ensureLoaded(
-            serverId = serverId,
-            artistId = artistRef.id,
-            artistName = mergedArtist.name,
-            artistSeed = mergedArtist,
-        )
+        ensureArtistAuxiliaryData(serverId, mergedArtist)
     }
 
     fun ensureArtistPrepared(serverId: ServerId, artistRef: ArtistRef) {
         val key = DetailRouteKey(serverId = serverId, entityId = artistRef.id)
-        val baseSeed = Artist(
-            id = artistRef.id,
-            serverId = serverId,
-            name = artistRef.name,
-        )
+        val baseSeed = Artist(id = artistRef.id, serverId = serverId, name = artistRef.name)
         val enrichedSeed = resolveKnownFollowedArtist(serverId, artistRef.id)
-            ?.let { mergeArtistSummary(existing = baseSeed, incoming = it) }
-            ?: baseSeed
+            ?.let { mergeArtistSummary(existing = baseSeed, incoming = it) } ?: baseSeed
         val resolvedArtist = seedArtistCache(key = key, incoming = enrichedSeed)
-        artistExtrasCoordinator.ensureLoaded(
-            serverId = serverId,
-            artistId = artistRef.id,
-            artistName = resolvedArtist.name,
-            artistSeed = resolvedArtist,
-        )
+        ensureArtistAuxiliaryData(serverId, resolvedArtist)
         if (serverId.isPluginId && artistDetailCache.snapshot(key, ArtistWithAlbums::artist).detail?.albums?.isNotEmpty() == true) {
             return
         }
@@ -707,13 +691,8 @@ internal class DetailRouteCoordinator(
         launchArtistRefresh(key, force = true)
         val existing = artistDetailCache.snapshot(key, ArtistWithAlbums::artist)
         val resolvedArtist = existing.detail?.artist ?: existing.summary
-        artistExtrasCoordinator.ensureLoaded(
-            serverId = serverId,
-            artistId = artistId,
-            artistName = resolvedArtist?.name,
-            artistSeed = resolvedArtist,
-            force = true,
-        )
+            ?: Artist(id = artistId, serverId = serverId, name = artistId)
+        ensureArtistAuxiliaryData(serverId, resolvedArtist, force = true)
     }
 
     fun openPlaylist(playlist: Playlist) {
@@ -1253,21 +1232,18 @@ internal class DetailRouteCoordinator(
     fun cancelDetailRefreshJobs() {
         detailRefreshEngine.cancelAll()
         artistExtrasCoordinator.cancelAll()
-        artistAlbumsLoadMoreJobs.values.forEach { it.cancel() }
-        artistAlbumsLoadMoreJobs.clear()
-        artistSongsLoadMoreJobs.values.forEach { it.cancel() }
-        artistSongsLoadMoreJobs.clear()
-        playlistSongsLoadMoreJobs.values.forEach { it.cancel() }
-        playlistSongsLoadMoreJobs.clear()
-        albumSongsLoadMoreJobs.values.forEach { it.cancel() }
-        albumSongsLoadMoreJobs.clear()
-        podcastEpisodesLoadMoreJobs.values.forEach { it.cancel() }
-        podcastEpisodesLoadMoreJobs.clear()
+        pluginArtistSectionsCoordinator.cancelAll()
+        artistAlbumsLoadMoreJobs.values.forEach { it.cancel() }; artistAlbumsLoadMoreJobs.clear()
+        artistSongsLoadMoreJobs.values.forEach { it.cancel() }; artistSongsLoadMoreJobs.clear()
+        playlistSongsLoadMoreJobs.values.forEach { it.cancel() }; playlistSongsLoadMoreJobs.clear()
+        albumSongsLoadMoreJobs.values.forEach { it.cancel() }; albumSongsLoadMoreJobs.clear()
+        podcastEpisodesLoadMoreJobs.values.forEach { it.cancel() }; podcastEpisodesLoadMoreJobs.clear()
     }
 
     fun clearAllCachesAndPagination() {
         cancelDetailRefreshJobs()
         artistExtrasCoordinator.clearAll()
+        pluginArtistSectionsCoordinator.clearAll()
         savedCheckCache.clear()
         albumDetailCache.clear()
         artistDetailCache.clear()
@@ -1283,6 +1259,7 @@ internal class DetailRouteCoordinator(
     fun clearCatalogCachesOnly() {
         cancelDetailRefreshJobs()
         artistExtrasCoordinator.clearAll()
+        pluginArtistSectionsCoordinator.clearAll()
         albumDetailCache.clear()
         artistDetailCache.clear()
         playlistDetailCache.clear()

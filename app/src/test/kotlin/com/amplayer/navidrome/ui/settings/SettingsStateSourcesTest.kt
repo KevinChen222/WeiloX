@@ -20,6 +20,7 @@ import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.data.AppLanguagePreference
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
+import com.amplayer.navidrome.data.ArtistPageStyle
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
@@ -68,6 +69,7 @@ class SettingsStateSourcesTest {
             predictiveBackEnabled = true,
             pinnedBottomBarTabs = persistentListOf(AmTabDestination.LIBRARY),
             includePrereleaseUpdates = true,
+            artistPageStyle = ArtistPageStyle.IOS_27,
         )
         val explicit = SettingsPersonalizationOverrides(
             appLanguage = AppLanguagePreference.EN,
@@ -80,6 +82,7 @@ class SettingsStateSourcesTest {
             predictiveBackEnabled = false,
             pinnedBottomBarTabs = persistentListOf(),
             includePrereleaseUpdates = false,
+            artistPageStyle = ArtistPageStyle.IOS_26,
         )
 
         val resolved = resolveSettingsPersonalizationState(
@@ -98,6 +101,7 @@ class SettingsStateSourcesTest {
         assertFalse(resolved.predictiveBackEnabled)
         assertEquals(persistentListOf<AmTabDestination>(), resolved.pinnedBottomBarTabs)
         assertFalse(resolved.includePrereleaseUpdates)
+        assertEquals(ArtistPageStyle.IOS_26, resolved.artistPageStyle)
     }
 
     @Test
@@ -113,6 +117,7 @@ class SettingsStateSourcesTest {
             predictiveBackEnabled = false,
             pinnedBottomBarTabs = persistentListOf(AmTabDestination.LIBRARY),
             includePrereleaseUpdates = true,
+            artistPageStyle = ArtistPageStyle.IOS_27,
         )
 
         val fromVm = resolveSettingsPersonalizationState(
@@ -130,6 +135,7 @@ class SettingsStateSourcesTest {
         assertFalse(fromVm.predictiveBackEnabled)
         assertEquals(persistentListOf(AmTabDestination.LIBRARY), fromVm.pinnedBottomBarTabs)
         assertTrue(fromVm.includePrereleaseUpdates)
+        assertEquals(ArtistPageStyle.IOS_27, fromVm.artistPageStyle)
 
         val noHost = resolveSettingsPersonalizationState(
             explicit = SettingsPersonalizationOverrides(),
@@ -146,6 +152,7 @@ class SettingsStateSourcesTest {
         assertEquals(AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED, noHost.predictiveBackEnabled)
         assertEquals(persistentListOf<AmTabDestination>(), noHost.pinnedBottomBarTabs)
         assertEquals(AppUiPrefsSnapshot.DEFAULT_INCLUDE_PRERELEASE_UPDATES, noHost.includePrereleaseUpdates)
+        assertEquals(ArtistPageStyle.IOS_26, noHost.artistPageStyle)
     }
 
     @Test
@@ -209,6 +216,7 @@ class SettingsStateSourcesTest {
                 actions.onSetCloudQueueAutoResumeEnabled(false)
                 actions.onSetPredictiveBackEnabled(false)
                 actions.onSetIncludePrereleaseUpdates(true)
+                actions.onSetArtistPageStyle(ArtistPageStyle.IOS_27)
 
                 val persisted = uiPrefsRepo.preferences.first { snap ->
                     snap.appLanguage == AppLanguagePreference.EN &&
@@ -217,7 +225,8 @@ class SettingsStateSourcesTest {
                         !snap.cloudQueueSyncEnabled &&
                         !snap.cloudQueueAutoResumeEnabled &&
                         !snap.predictiveBackEnabled &&
-                        snap.includePrereleaseUpdates
+                        snap.includePrereleaseUpdates &&
+                        snap.artistPageStyle == ArtistPageStyle.IOS_27
                 }
 
                 // Simulates re-entering Settings and binding fresh state from persisted prefs.
@@ -229,6 +238,8 @@ class SettingsStateSourcesTest {
                 assertFalse(restored.cloudQueueAutoResumeEnabled)
                 assertFalse(restored.predictiveBackEnabled)
                 assertTrue(restored.includePrereleaseUpdates)
+                assertEquals(ArtistPageStyle.IOS_27, restored.artistPageStyle)
+                assertEquals(ArtistPageStyle.IOS_27, vm.artistPageStyle.first { it == ArtistPageStyle.IOS_27 })
             } finally {
                 scope.cancel()
             }

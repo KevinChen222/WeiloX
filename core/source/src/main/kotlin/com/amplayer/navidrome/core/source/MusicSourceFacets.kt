@@ -76,6 +76,25 @@ interface MusicCatalogSource : MusicSourceIdentity {
     suspend fun getArtistInfo(artist: Artist): Result<PluginArtistInfo?> =
         Result.success(null)
 
+    suspend fun getArtistSections(artist: Artist): Result<PluginArtistSectionsResult?> =
+        Result.success(null)
+
+    suspend fun getArtistSectionItems(
+        artist: Artist,
+        sectionId: String,
+        itemType: PluginItemType = PluginItemType.SONG,
+        page: Int = 1,
+        cursor: String? = null,
+    ): Result<PluginArtistSectionPage> = Result.success(
+        PluginArtistSectionPage(
+            sectionId = sectionId,
+            itemType = itemType,
+            items = persistentListOf(),
+            page = if (cursor == null) page.coerceAtLeast(1) else null,
+            isEnd = true,
+        ),
+    )
+
     suspend fun getArtistWorks(
         artist: Artist,
         type: PluginSearchType = PluginSearchType.SONG,

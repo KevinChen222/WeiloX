@@ -46,6 +46,7 @@ object UiTargetCatalogSpec {
         via: List<String> = emptyList(),
         requiresLogin: Boolean = false,
         protectedFromMutation: Boolean = false,
+        type: String = "custom",
     ): UiTargetDescriptor = UiTargetDescriptor(
         id = id,
         category = category,
@@ -55,6 +56,7 @@ object UiTargetCatalogSpec {
         supportedVia = via,
         requiresLogin = requiresLogin,
         protectedFromMutation = protectedFromMutation,
+        type = type,
     )
 
     private val alignParams: List<UiTargetParamSpec> = listOf(
@@ -67,6 +69,14 @@ object UiTargetCatalogSpec {
         p("occurrence", "int", false, "1-based occurrence among duplicate items"),
         p("index", "int", false, "0-based fallback list index"),
     )
+
+    private val artistDetailParams: List<UiTargetParamSpec> = listOf(
+        p("artistId", desc = "Artist ID"),
+        p("name", desc = "Artist name"),
+        p("index", "int"),
+    )
+
+    private val artistSubTargetVia: List<String> = listOf("library.artist.detail")
 
     val ALL_TARGETS: List<UiTargetDescriptor> = listOf(
         // Top-level tabs and shell navigation
@@ -116,9 +126,29 @@ object UiTargetCatalogSpec {
             via = listOf("library.albums", "search", "home", "library.artist.detail")),
         t("library.artists", "library", "Library artists list", actions = ACT_CLICK_SCROLL),
         t("library.artist.detail", "library", "Artist detail page",
-            params = listOf(p("artistId", desc = "Artist ID"), p("name", desc = "Artist name"), p("index", "int")),
+            params = artistDetailParams,
             actions = ACT_CLICK_SCROLL,
             via = listOf("library.artists", "search")),
+        t("library.artist.detail.back", "library", "Back navigation button on artist detail page",
+            params = artistDetailParams, actions = ACT_CLICK, via = artistSubTargetVia, type = "button"),
+        t("library.artist.detail.play", "library", "Primary play button on artist detail page",
+            params = artistDetailParams, actions = ACT_CLICK, via = artistSubTargetVia, type = "button"),
+        t("library.artist.detail.favorite", "library", "Favorite or follow button on artist detail page",
+            params = artistDetailParams, actions = ACT_CLICK, via = artistSubTargetVia, type = "button"),
+        t("library.artist.detail.more", "library", "More options menu trigger on artist detail page",
+            params = artistDetailParams, actions = ACT_CLICK, via = artistSubTargetVia, type = "button"),
+        t("library.artist.detail.share", "library", "Share action button on artist detail page",
+            params = artistDetailParams, actions = ACT_CLICK, via = artistSubTargetVia, type = "button"),
+        t("library.artist.detail.info", "library", "Artist info button on artist detail page",
+            params = artistDetailParams, actions = ACT_CLICK, via = artistSubTargetVia, type = "button"),
+        t("library.artist.detail.latest_release", "library", "Latest release spotlight card on artist detail page",
+            params = artistDetailParams + alignParams, actions = ACT_ITEM, via = artistSubTargetVia, type = "album_card"),
+        t("library.artist.detail.top_songs", "library", "Top songs section on artist detail page",
+            params = artistDetailParams + alignParams, actions = ACT_CLICK_SCROLL, via = artistSubTargetVia, type = "section"),
+        t("library.artist.detail.bio", "library", "Artist biography section on artist detail page",
+            params = artistDetailParams + alignParams, actions = ACT_CLICK_SCROLL, via = artistSubTargetVia, type = "section"),
+        t("library.artist.detail.section_all", "library", "Expanded section-all overlay on artist detail page",
+            params = artistDetailParams + alignParams, actions = ACT_CLICK_SCROLL, via = artistSubTargetVia, type = "dialog"),
         t("library.songs", "library", "Library all songs list", actions = ACT_CLICK_SCROLL),
         t("library.genres", "library", "Library genres directory", actions = ACT_CLICK_SCROLL),
         t("library.genre.detail", "library", "Genre detail page",
@@ -180,6 +210,8 @@ object UiTargetCatalogSpec {
             actions = ACT_CLICK_SCROLL, via = listOf("settings")),
         t("settings.gestures.predictive_back", "settings", "Predictive back gesture toggle inside personalization settings",
             params = alignParams, actions = ACT_CLICK_SCROLL, via = listOf("settings", "settings.personalization")),
+        t("settings.personalization.artist_page_style", "settings", "Artist page layout style selector (iOS 26 / iOS 27) inside personalization settings",
+            params = alignParams, actions = ACT_CLICK_SCROLL, via = listOf("settings", "settings.personalization"), type = "button"),
         t("settings.hifi_dsp", "settings", "Hi-Fi audio and DSP settings subpage",
             actions = ACT_CLICK_SCROLL, via = listOf("settings")),
         t("settings.adb_test_session", "settings", "ADB Test Session read-only status screen",
@@ -327,6 +359,16 @@ object UiFeatureCoverageManifest {
         cov("library.detail.album", "library.album.detail", notes = "Album detail view"),
         cov("library.subpage.artists", "library.artists", notes = "Artists list"),
         cov("library.detail.artist", "library.artist.detail", notes = "Artist detail view"),
+        cov("library.detail.artist.back", "library.artist.detail.back", notes = "Artist detail back button"),
+        cov("library.detail.artist.play", "library.artist.detail.play", notes = "Artist detail play action"),
+        cov("library.detail.artist.favorite", "library.artist.detail.favorite", notes = "Artist detail favorite/follow action"),
+        cov("library.detail.artist.more", "library.artist.detail.more", notes = "Artist detail more menu trigger"),
+        cov("library.detail.artist.share", "library.artist.detail.share", notes = "Artist detail share action"),
+        cov("library.detail.artist.info", "library.artist.detail.info", notes = "Artist detail info button"),
+        cov("library.detail.artist.latest_release", "library.artist.detail.latest_release", notes = "Artist detail latest release card"),
+        cov("library.detail.artist.top_songs", "library.artist.detail.top_songs", notes = "Artist detail top songs section"),
+        cov("library.detail.artist.bio", "library.artist.detail.bio", notes = "Artist detail biography section"),
+        cov("library.detail.artist.section_all", "library.artist.detail.section_all", notes = "Artist detail expanded section overlay"),
         cov("library.subpage.songs", "library.songs", notes = "All songs list"),
         cov("library.subpage.genres", "library.genres", notes = "Genres list"),
         cov("library.detail.genre", "library.genre.detail", notes = "Genre detail view"),
@@ -352,6 +394,7 @@ object UiFeatureCoverageManifest {
         cov("settings.root", "settings", notes = "Settings root page"),
         cov("settings.personalization", "settings.personalization", notes = "Personalization subpage"),
         cov("settings.gestures.predictive_back", "settings.gestures.predictive_back", notes = "Predictive back gesture toggle"),
+        cov("settings.personalization.artist_page_style", "settings.personalization.artist_page_style", notes = "Artist page layout style selector"),
         cov("settings.hifi_dsp", "settings.hifi_dsp", notes = "Hi-Fi audio and DSP subpage"),
         cov("settings.adb_test_session", "settings.adb_test_session", actionable = false, notes = "Read-only inspection; mutations blocked by SelfElevationGuard"),
         cov("servers.root", "servers", notes = "Servers and source manager"),

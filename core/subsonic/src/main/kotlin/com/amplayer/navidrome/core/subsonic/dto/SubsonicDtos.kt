@@ -109,6 +109,13 @@ internal data class MusicDirectoryDto(
 )
 
 @Serializable
+internal data class ItemDateDto(
+    val year: Int? = null,
+    val month: Int? = null,
+    val day: Int? = null,
+)
+
+@Serializable
 internal data class AlbumId3Dto(
     val id: JsonPrimitive? = null,
     val name: String? = null,
@@ -126,6 +133,8 @@ internal data class AlbumId3Dto(
     val created: String? = null,
     val starred: String? = null,
     val year: Int? = null,
+    val releaseDate: ItemDateDto? = null,
+    val originalReleaseDate: ItemDateDto? = null,
     val genre: String? = null,
     val genres: List<ItemGenreDto> = emptyList(),
     val isCompilation: Boolean? = null,
@@ -156,6 +165,8 @@ internal data class ChildDto(
     val track: Int? = null,
     val discNumber: Int? = null,
     val year: Int? = null,
+    val releaseDate: ItemDateDto? = null,
+    val originalReleaseDate: ItemDateDto? = null,
     val duration: Long? = null,
     val size: Long? = null,
     val suffix: String? = null,
@@ -330,3 +341,19 @@ internal data class PlayQueueByIndexDto(
 
 internal fun JsonPrimitive?.stringOrNull(): String? =
     this?.contentOrNull?.takeIf { it.isNotBlank() }
+
+internal fun ItemDateDto?.toNormalizedReleaseDate(): com.amplayer.navidrome.core.model.NormalizedReleaseDate? =
+    this?.let { com.amplayer.navidrome.core.model.ReleaseDateUtils.fromParts(it.year, it.month, it.day) }
+
+internal fun resolveSubsonicReleaseDate(
+    releaseDate: ItemDateDto?,
+    originalReleaseDate: ItemDateDto?,
+): com.amplayer.navidrome.core.model.NormalizedReleaseDate? {
+    val primary = releaseDate.toNormalizedReleaseDate()
+    val original = originalReleaseDate.toNormalizedReleaseDate()
+    if (primary == null) return original
+    if (original != null && original.year == primary.year && original.precision > primary.precision) {
+        return original
+    }
+    return primary
+}

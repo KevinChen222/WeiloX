@@ -40,6 +40,7 @@ import com.amplayer.navidrome.data.AppLanguagePreference
 import com.amplayer.navidrome.data.AppLocaleController
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
+import com.amplayer.navidrome.data.ArtistPageStyle
 import com.amplayer.navidrome.data.CustomArtworkKey
 import com.amplayer.navidrome.data.CustomArtworkKind
 import com.amplayer.navidrome.data.CustomArtworkManager
@@ -58,9 +59,7 @@ import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
 import com.amplayer.navidrome.ui.browse.mapBrowseState
-import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
-import com.amplayer.navidrome.ui.settings.SourceCacheUsageItem
 import com.amplayer.navidrome.widget.GlanceWidgetSync
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -69,7 +68,6 @@ import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
-import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -255,6 +253,9 @@ class UiSettingsViewModel internal constructor(
     val includePrereleaseUpdates: StateFlow<Boolean> = uiPrefs
         .mapBrowseState { it.includePrereleaseUpdates }
 
+    val artistPageStyle: StateFlow<ArtistPageStyle> = uiPrefs
+        .mapBrowseState { it.artistPageStyle }
+
     val recentSearches: StateFlow<ImmutableList<String>> = uiPrefs
         .mapBrowseState { it.recentSearches }
 
@@ -391,6 +392,12 @@ class UiSettingsViewModel internal constructor(
     fun setIncludePrereleaseUpdates(enabled: Boolean) {
         scope.launch {
             uiPreferencesRepository.setIncludePrereleaseUpdates(enabled)
+        }
+    }
+
+    fun setArtistPageStyle(style: ArtistPageStyle) {
+        scope.launch {
+            uiPreferencesRepository.setArtistPageStyle(style)
         }
     }
 
@@ -675,67 +682,6 @@ private class DefaultPerSourceStorageDataSource(
     override fun clearImageMemoryCache() {
         runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
     }
-}
-
-internal fun mergeOtherCacheUsageByServer(
-    coverByServer: Map<ServerId, Long>,
-    dbOtherByServerKey: Map<String, Long>,
-    snapshotByServer: Map<ServerId, Long>,
-): Map<ServerId, Long> {
-    val merged = LinkedHashMap<ServerId, Long>()
-    fun addBytes(id: ServerId, delta: Long) {
-        if (delta <= 0L) return
-        merged[id] = (merged[id] ?: 0L) + delta
-    }
-    coverByServer.forEach { (id, bytes) -> addBytes(id, bytes) }
-    dbOtherByServerKey.forEach { (rawId, bytes) ->
-        val trimmed = rawId.trim()
-        if (trimmed.isNotEmpty()) addBytes(ServerId(trimmed), bytes)
-    }
-    snapshotByServer.forEach { (id, bytes) -> addBytes(id, bytes) }
-    return merged
-}
-
-internal fun buildSourceCacheUsageItems(
-    bytesByServer: Map<ServerId, Long>,
-    servers: List<ServerConfig>,
-    plugins: List<InstalledPlugin>,
-    activeServerId: ServerId?,
-    unknownPluginName: (pluginId: String) -> String = { id -> "Plugin Source ($id)" },
-    localFallbackName: String = "Local Music Library",
-    serverName: (ServerConfig) -> String = { it.name },
-): ImmutableList<SourceCacheUsageItem> {
-    val nameByServerId = HashMap<ServerId, String>(servers.size + plugins.size)
-    plugins.forEach { plugin ->
-        if (plugin.name.isNotBlank()) nameByServerId[plugin.serverId] = plugin.name
-    }
-    servers.forEach { server ->
-        val label = serverName(server)
-        if (label.isNotBlank()) nameByServerId[server.id] = label
-    }
-    return bytesByServer.entries
-        .asSequence()
-        .filter { (_, bytes) -> bytes > 0L }
-        .map { (serverId, bytes) ->
-            val displayName = nameByServerId[serverId] ?: when {
-                serverId.isPluginId -> unknownPluginName(serverId.pluginIdOrNull ?: serverId.value)
-                serverId.isLocalFolderId -> localFallbackName
-                else -> serverId.value
-            }
-            SourceCacheUsageItem(
-                serverId = serverId,
-                displayName = displayName,
-                isActive = serverId == activeServerId,
-                isPlugin = serverId.isPluginId,
-                bytes = bytes,
-            )
-        }
-        .sortedWith(
-            compareByDescending<SourceCacheUsageItem> { it.bytes }
-                .thenByDescending { it.isActive }
-                .thenBy { it.displayName },
-        )
-        .toImmutableList()
 }
 
 internal enum class AvatarOperation { IMPORT, RESET }

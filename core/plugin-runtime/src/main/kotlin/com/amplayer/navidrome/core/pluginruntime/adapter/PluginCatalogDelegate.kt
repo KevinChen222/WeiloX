@@ -2,7 +2,6 @@ package com.amplayer.navidrome.core.pluginruntime.adapter
 
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
-import com.amplayer.navidrome.core.model.ArtistBiographySanitizer
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.ServerId
@@ -11,7 +10,6 @@ import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginScriptException
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
 import com.amplayer.navidrome.core.source.PluginArtistDetail
-import com.amplayer.navidrome.core.source.PluginArtistInfo
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginCustomSearchTab
 import com.amplayer.navidrome.core.source.PluginItemType
@@ -595,48 +593,6 @@ internal class PluginCatalogDelegate(
             artistImageUrl = artwork,
             sourcePayloadJson = payload,
         )
-    }
-
-    suspend fun getArtistInfo(
-        pluginId: String,
-        serverId: ServerId,
-        scriptCode: String,
-        userVariables: Map<String, String>,
-        artist: Artist,
-        codeBundle: PluginCodeBundle? = null,
-    ): PluginArtistInfo? {
-        val raw = invoker.callMethod(
-            pluginId = pluginId,
-            scriptCode = scriptCode,
-            userVariables = userVariables,
-            methodPath = PluginHookRegistry.GET_ARTIST_INFO,
-            args = buildJsonArray {
-                add(payloadCodec.restoreArtistPayload(artist))
-            },
-            codeBundle = codeBundle,
-        )
-        val obj = raw as? JsonObject ?: return null
-        val biography = (obj.str("biography") ?: obj.str("bio"))
-            ?.let(ArtistBiographySanitizer::sanitize)
-        val similarArtists = (obj["similarArtists"] as? JsonArray)
-            ?.mapNotNull { (it as? JsonObject)?.let { item -> mapper.mapArtist(serverId, item) } }
-            ?.distinctBy { it.id }
-            .orEmpty()
-            .toImmutableList()
-        val musicBrainzId = obj.str("musicBrainzId")?.trim()?.takeIf { it.isNotEmpty() }
-        val rawExternalUrl = obj.str("externalUrl") ?: obj.str("lastFmUrl")
-        val externalUrl = PluginShareUrlExtractor.normalizeValidHttpShareUrl(rawExternalUrl)
-        val nestedArtistObj = (obj["artistItem"] as? JsonObject) ?: (obj["artist"] as? JsonObject)
-        val avatarUrl = mapper.extractArtistArtwork(obj)
-            ?: nestedArtistObj?.let(mapper::extractArtistArtwork)
-        val info = PluginArtistInfo(
-            biography = biography,
-            similarArtists = similarArtists,
-            musicBrainzId = musicBrainzId,
-            externalUrl = externalUrl,
-            avatarUrl = avatarUrl,
-        )
-        return info.takeUnless { it.isEmpty }
     }
 
     suspend fun getRecommendSheetTags(

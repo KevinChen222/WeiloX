@@ -7,21 +7,28 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.source.PluginArtistFollowCapability
 import com.amplayer.navidrome.ui.AlbumDetailScreen
 import com.amplayer.navidrome.ui.ArtistDetailScreen
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import com.amplayer.navidrome.ui.PlaylistDetailScreen
 import com.amplayer.navidrome.ui.PodcastDetailScreen
 import com.amplayer.navidrome.ui.UiSettingsViewModel
+import com.amplayer.navidrome.ui.artist.ArtistDetailActions
+import com.amplayer.navidrome.ui.artist.ArtistDetailAlbumsPaginationState
+import com.amplayer.navidrome.ui.artist.ArtistDetailContentState
+import com.amplayer.navidrome.ui.artist.ArtistDetailSongsState
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
@@ -143,35 +150,30 @@ internal fun ArtistDetailRouteHost(
     artistId: String,
     detailScrollStates: BrowseDetailScrollStates,
     libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
     navState: AppShellNavigationState,
     navigator: BrowseNavigator,
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
 ) {
-    val artistStateFlow = remember(libraryBrowseViewModel, serverId, artistId) {
+    val context = LocalContext.current
+    val artistRouteState by remember(libraryBrowseViewModel, serverId, artistId) {
         libraryBrowseViewModel.observeArtistRouteState(serverId, artistId)
-    }
-    val artistRouteState by artistStateFlow.collectAsStateWithLifecycle()
-    val artistPaginationFlow = remember(libraryBrowseViewModel, serverId, artistId) {
+    }.collectAsStateWithLifecycle()
+    val artistPagination by remember(libraryBrowseViewModel, serverId, artistId) {
         libraryBrowseViewModel.observePluginArtistPaginationState(serverId, artistId)
-    }
-    val artistPagination by artistPaginationFlow.collectAsStateWithLifecycle()
-    val artistExtrasFlow = remember(libraryBrowseViewModel, serverId, artistId) {
+    }.collectAsStateWithLifecycle()
+    val artistExtras by remember(libraryBrowseViewModel, serverId, artistId) {
         libraryBrowseViewModel.observeArtistExtras(serverId, artistId)
-    }
-    val artistExtras by artistExtrasFlow.collectAsStateWithLifecycle()
-    val appearsOnAlbumsFlow = remember(libraryBrowseViewModel, serverId, artistId) {
+    }.collectAsStateWithLifecycle()
+    val pluginSectionsState by remember(libraryBrowseViewModel, serverId, artistId) {
+        libraryBrowseViewModel.observePluginArtistSections(serverId, artistId)
+    }.collectAsStateWithLifecycle()
+    val appearsOnAlbums by remember(libraryBrowseViewModel, serverId, artistId) {
         libraryBrowseViewModel.observeArtistAppearsOnAlbums(serverId, artistId)
-    }
-    val appearsOnAlbums by appearsOnAlbumsFlow.collectAsStateWithLifecycle(initialValue = persistentListOf())
+    }.collectAsStateWithLifecycle(initialValue = persistentListOf())
+    val artistPageStyle by uiSettingsViewModel.artistPageStyle.collectAsStateWithLifecycle()
     val resolvedArtist = artistRouteState.detail?.artist ?: artistRouteState.summary
-    LaunchedEffect(serverId, artistId, resolvedArtist?.name) {
-        libraryBrowseViewModel.ensureArtistExtrasLoaded(
-            serverId = serverId,
-            artistId = artistId,
-            artistName = resolvedArtist?.name,
-            artistSeed = resolvedArtist,
-        )
-    }
+    val artistSeed = resolvedArtist ?: Artist(id = artistId, serverId = serverId, name = artistId)
     val pluginLibrary = if (serverId.isPluginId) {
         libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle().value
     } else {
@@ -179,107 +181,95 @@ internal fun ArtistDetailRouteHost(
     }
     val pluginAuthLauncher = LocalPluginAuthLauncher.current
     val scopedPluginLibrary = pluginLibrary?.takeIf { it.serverId == serverId }
-    val effectiveArtistSongs = remember(
-        serverId.isPluginId,
-        artistPagination.songs,
-        scopedPluginLibrary?.likedSongIds,
-    ) {
-        if (!serverId.isPluginId || artistPagination.songs.isEmpty()) {
-            persistentListOf()
-        } else {
-            val likedIds = scopedPluginLibrary?.likedSongIds
-            if (likedIds != null) {
-                artistPagination.songs.withPluginLikedOverlay(likedIds)
-            } else {
-                artistPagination.songs
-            }
-        }
+    LaunchedEffect(serverId, artistId, resolvedArtist?.name, scopedPluginLibrary?.isLoggedIn, scopedPluginLibrary?.authRevision) {
+        libraryBrowseViewModel.ensureArtistExtrasLoaded(serverId, artistId, resolvedArtist?.name, resolvedArtist)
+        if (serverId.isPluginId) libraryBrowseViewModel.ensurePluginArtistSectionsLoaded(serverId, artistSeed)
     }
-    val canFavoriteArtist = !serverId.isPluginId ||
-        (scopedPluginLibrary?.isLoggedIn == true && scopedPluginLibrary.capabilities.supportsCollectionSaveMutation)
+    val effectiveArtistSongs = remember(serverId.isPluginId, artistPagination.songs, scopedPluginLibrary?.likedSongIds) {
+        if (!serverId.isPluginId || artistPagination.songs.isEmpty()) persistentListOf()
+        else scopedPluginLibrary?.likedSongIds?.let { artistPagination.songs.withPluginLikedOverlay(it) } ?: artistPagination.songs
+    }
+    val followCap = artistExtras.actionCapabilities?.followCapability
+    val allowFollowByInfo = followCap != PluginArtistFollowCapability.NONE && followCap != PluginArtistFollowCapability.READ_ONLY
+    val canFavoriteArtist = allowFollowByInfo && (!serverId.isPluginId ||
+        (scopedPluginLibrary?.isLoggedIn == true && scopedPluginLibrary.capabilities.supportsCollectionSaveMutation))
+    val canShareArtist = resolvedArtist != null && artistExtras.actionCapabilities?.canShare != false
     val listState = remember(entryId) { detailScrollStates.listStateFor(entryId) }
     val persistedSortOrder by libraryBrowseViewModel.selectedArtistAlbumSortOrder.collectAsStateWithLifecycle()
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
 
     DisposableEffect(entryId) {
-        onDispose {
-            if (navState.backStack.none { it.id == entryId }) {
-                detailScrollStates.remove(entryId)
-            }
-        }
+        onDispose { if (navState.backStack.none { it.id == entryId }) detailScrollStates.remove(entryId) }
     }
 
     ArtistDetailScreen(
-        artistSummary = artistRouteState.summary,
-        artistDetail = artistRouteState.detail,
-        isLoading = artistRouteState.isLoading,
-        onBack = navigator::popRoute,
-        onOpenAlbum = navigator::openAlbum,
-        onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
-        onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
-        onShuffleArtist = libraryBrowseViewModel::shuffleArtistAlbums,
-        onGoToArtists = navigator::openArtists,
-        onToggleFavoriteArtist = if (canFavoriteArtist) libraryBrowseViewModel::toggleFavoriteArtist else null,
-        onScrollMinimizedChanged = navState::updateDockMinimized,
-        handleSystemBack = false,
-        listState = listState,
-        selectedSortOrderOverride = persistedSortOrder,
-        onSelectedSortOrderChange = { nextOrder ->
-            detailScrollStates.updateArtistSortOrder(entryId, nextOrder)
-            libraryBrowseViewModel.selectArtistAlbumSortOrder(nextOrder)
-        },
-        hasMoreAlbums = serverId.isPluginId && artistPagination.hasMoreAlbums,
-        isLoadingMoreAlbums = serverId.isPluginId && artistPagination.isLoadingMoreAlbums,
-        loadMoreAlbumsError = if (serverId.isPluginId) artistPagination.albumsLoadMoreError else null,
-        onLoadMoreAlbums = if (serverId.isPluginId) {
-            { libraryBrowseViewModel.loadMorePluginArtistAlbums(serverId, artistId) }
-        } else {
-            null
-        },
-        pluginSongs = effectiveArtistSongs,
-        topSongs = if (serverId.isPluginId) persistentListOf() else artistExtras.topSongs,
-        appearsOnAlbums = appearsOnAlbums,
-        similarArtists = artistExtras.similarArtists,
-        biography = artistExtras.biography,
-        onOpenSimilarArtist = navigator::openArtist,
-        hasMoreSongs = serverId.isPluginId && artistPagination.hasMoreSongs,
-        isLoadingMoreSongs = serverId.isPluginId && artistPagination.isLoadingMoreSongs,
-        loadMoreSongsError = if (serverId.isPluginId) artistPagination.songsLoadMoreError else null,
-        onLoadMoreSongs = if (serverId.isPluginId) {
-            { libraryBrowseViewModel.loadMorePluginArtistSongs(serverId, artistId) }
-        } else {
-            null
-        },
-        onPlayArtistSongs = { songs, startIndex ->
-            val artistName = resolvedArtist?.name?.trim()?.takeIf { it.isNotEmpty() }
-            libraryBrowseViewModel.playSongs(
-                songs = songs,
-                startIndex = startIndex,
-                sourceContext = artistName?.let {
-                    QueueSourceContext(
-                        title = it,
-                        type = QueueSourceType.ARTIST,
-                        sourceId = artistId,
-                    )
-                },
-            )
-        },
-        currentPlayingSongId = trackIndicator.songId,
-        isPlaying = trackIndicator.isPlaying,
-        errorMessage = artistRouteState.errorMessage,
-        errorRemediation = artistRouteState.errorRemediation,
-        onRetry = { libraryBrowseViewModel.refreshArtistRoute(serverId, artistId) },
-        onOpenPluginAuth = if (serverId.isPluginId) {
-            { tab ->
-                pluginAuthLauncher?.open(
-                    initialTab = tab,
-                    serverId = serverId,
-                    onAuthChanged = { libraryBrowseViewModel.refreshArtistRoute(serverId, artistId) },
+        contentState = ArtistDetailContentState(
+            artistSummary = artistRouteState.summary, artistDetail = artistRouteState.detail,
+            isLoading = artistRouteState.isLoading, appearsOnAlbums = appearsOnAlbums,
+            similarArtists = artistExtras.similarArtists, biography = artistExtras.biography,
+            origin = artistExtras.origin, birthDate = artistExtras.birthDate,
+            aliases = artistExtras.aliases, region = artistExtras.region, genres = artistExtras.genres,
+            externalUrl = artistExtras.externalUrl, heroImages = artistExtras.heroImages,
+            latestRelease = artistExtras.latestRelease, featuredRelease = artistExtras.featuredRelease,
+            actionCapabilities = artistExtras.actionCapabilities, artistPageStyle = artistPageStyle,
+            pluginArtistSectionsState = pluginSectionsState,
+            errorMessage = artistRouteState.errorMessage, errorRemediation = artistRouteState.errorRemediation,
+        ),
+        songsState = ArtistDetailSongsState(
+            pluginSongs = effectiveArtistSongs,
+            topSongs = if (serverId.isPluginId) artistExtras.pluginInfoTopSongs else artistExtras.topSongs,
+            hasMoreSongs = serverId.isPluginId && artistPagination.hasMoreSongs,
+            isLoadingMoreSongs = serverId.isPluginId && artistPagination.isLoadingMoreSongs,
+            loadMoreSongsError = if (serverId.isPluginId) artistPagination.songsLoadMoreError else null,
+            currentPlayingSongId = trackIndicator.songId, isPlaying = trackIndicator.isPlaying,
+        ),
+        albumsPaginationState = ArtistDetailAlbumsPaginationState(
+            hasMoreAlbums = serverId.isPluginId && artistPagination.hasMoreAlbums,
+            isLoadingMoreAlbums = serverId.isPluginId && artistPagination.isLoadingMoreAlbums,
+            loadMoreAlbumsError = if (serverId.isPluginId) artistPagination.albumsLoadMoreError else null,
+            selectedSortOrderOverride = persistedSortOrder,
+        ),
+        actions = ArtistDetailActions(
+            onBack = navigator::popRoute, onOpenAlbum = navigator::openAlbum,
+            onOpenAlbumWithAnchor = onOpenAlbumWithZoom, onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+            onShuffleArtist = libraryBrowseViewModel::shuffleArtistAlbums, onGoToArtists = navigator::openArtists,
+            onToggleFavoriteArtist = if (canFavoriteArtist) libraryBrowseViewModel::toggleFavoriteArtist else null,
+            onShareArtist = if (canShareArtist) {
+                { libraryBrowseViewModel.shareArtist(context, resolvedArtist, artistExtras.externalUrl) }
+            } else {
+                null
+            },
+            onOpenSimilarArtist = navigator::openArtist, onPlaylistClick = navigator::openPlaylist,
+            onSelectedSortOrderChange = { nextOrder ->
+                detailScrollStates.updateArtistSortOrder(entryId, nextOrder)
+                libraryBrowseViewModel.selectArtistAlbumSortOrder(nextOrder)
+            },
+            onLoadMoreAlbums = if (serverId.isPluginId) { { libraryBrowseViewModel.loadMorePluginArtistAlbums(serverId, artistId) } } else null,
+            onLoadMoreSongs = if (serverId.isPluginId) { { libraryBrowseViewModel.loadMorePluginArtistSongs(serverId, artistId) } } else null,
+            onLoadMorePluginSection = { sid -> libraryBrowseViewModel.loadMorePluginArtistSection(serverId, artistSeed, sid) },
+            onRetryPluginSection = { sid -> libraryBrowseViewModel.retryPluginArtistSection(serverId, artistSeed, sid) },
+            onRetryPluginSections = { libraryBrowseViewModel.ensurePluginArtistSectionsLoaded(serverId, artistSeed, force = true) },
+            onPlayArtistSongs = { songs, startIndex ->
+                val artistName = resolvedArtist?.name?.trim()?.takeIf { it.isNotEmpty() }
+                libraryBrowseViewModel.playSongs(
+                    songs = songs, startIndex = startIndex,
+                    sourceContext = artistName?.let { QueueSourceContext(title = it, type = QueueSourceType.ARTIST, sourceId = artistId) },
                 )
-            }
-        } else {
-            null
-        },
+            },
+            onRetry = { libraryBrowseViewModel.refreshArtistRoute(serverId, artistId) },
+            onOpenPluginAuth = if (serverId.isPluginId) {
+                { tab ->
+                    pluginAuthLauncher?.open(
+                        initialTab = tab, serverId = serverId,
+                        onAuthChanged = { libraryBrowseViewModel.refreshArtistRoute(serverId, artistId) },
+                    )
+                }
+            } else {
+                null
+            },
+            onScrollMinimizedChanged = navState::updateDockMinimized,
+        ),
+        listState = listState, handleSystemBack = false,
     )
 }
 

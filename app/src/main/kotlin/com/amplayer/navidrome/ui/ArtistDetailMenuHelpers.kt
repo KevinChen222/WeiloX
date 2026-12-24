@@ -16,6 +16,7 @@ internal const val ARTIST_DETAIL_MORE_ANCHOR_ID = "artist_detail_more_menu"
 internal const val ARTIST_MENU_ACTION_PLAY = "artist_action_play"
 internal const val ARTIST_MENU_ACTION_SHUFFLE = "artist_action_shuffle"
 internal const val ARTIST_MENU_ACTION_FAVORITE = "artist_action_favorite"
+internal const val ARTIST_MENU_ACTION_SHARE = "artist_action_share"
 internal const val ARTIST_MENU_ACTION_CUSTOM_PHOTO = "artist_action_custom_photo"
 internal const val ARTIST_MENU_ACTION_RESET_PHOTO = "artist_action_reset_photo"
 private const val ARTIST_ALBUM_SORT_ACTION_PREFIX = "artist_album_sort_"
@@ -35,6 +36,9 @@ internal fun buildArtistMoreMenuActions(
     resetPhotoIcon: ImageVector? = null,
     selectedSortIcon: ImageVector = MenuAlignmentIcons.FallbackCheckmark,
     unselectedSortIcon: ImageVector = MenuAlignmentIcons.EmptySlot,
+    canShare: Boolean = false,
+    shareLabel: String = "",
+    shareIcon: ImageVector? = null,
     context: android.content.Context? = AppContextMenuLocaleBridge.currentContext,
 ): ImmutableList<AmContextMenuAction> = buildList {
     if (hasAlbums) {
@@ -68,6 +72,17 @@ internal fun buildArtistMoreMenuActions(
                 groupId = 0,
                 isActive = isStarred,
                 activeTint = activeTint,
+            ),
+        )
+    }
+    if (canShare) {
+        add(
+            AmContextMenuAction(
+                id = ARTIST_MENU_ACTION_SHARE,
+                label = shareLabel.ifBlank { context?.getString(R.string.artist_action_share) ?: "Share" },
+                icon = shareIcon ?: AmIcons.Share,
+                groupId = 0,
+                testTag = "artist_menu_share",
             ),
         )
     }
