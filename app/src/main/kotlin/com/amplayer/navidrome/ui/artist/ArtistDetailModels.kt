@@ -3,6 +3,10 @@ package com.amplayer.navidrome.ui.artist
 import android.graphics.Bitmap
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.graphics.Color
@@ -172,10 +176,68 @@ internal fun resolveHeroImageAlignment(focalPoint: PluginNormalizedPoint?): Alig
 }
 
 @Immutable sealed interface ArtistFullListDestination {
-    @Immutable data object Songs : ArtistFullListDestination
-    @Immutable data class Discography(val kind: ArtistUiSectionKind) : ArtistFullListDestination
-    @Immutable data class PluginSection(val sectionId: String, val title: String) : ArtistFullListDestination
-    @Immutable data object SimilarArtists : ArtistFullListDestination
+    val routeKey: String
+
+    @Immutable data object Songs : ArtistFullListDestination {
+        override val routeKey: String = "section_all:songs"
+    }
+
+    @Immutable data class Discography(val kind: ArtistUiSectionKind) : ArtistFullListDestination {
+        override val routeKey: String = "section_all:disc:${kind.name}"
+    }
+
+    @Immutable data class PluginSection(val sectionId: String, val title: String) : ArtistFullListDestination {
+        override val routeKey: String = "section_all:plugin:$sectionId"
+    }
+
+    @Immutable data object SimilarArtists : ArtistFullListDestination {
+        override val routeKey: String = "section_all:similar"
+    }
+}
+
+@Stable internal class ArtistRootChromeBridge(
+    defaultSpec: DetailCornerGlassSpec,
+    defaultBaseColor: Color,
+) {
+    var rootLeftSpecProvider: () -> DetailCornerGlassSpec by mutableStateOf({ defaultSpec })
+        private set
+    var rootRightSpecProvider: () -> DetailCornerGlassSpec by mutableStateOf({ defaultSpec })
+        private set
+    var rootScrimAlphaProvider: () -> Float by mutableStateOf({ 0f })
+        private set
+    var rootScrimOverlayAlphaProvider: () -> Float by mutableStateOf({ 0f })
+        private set
+    var rootScrimBaseColorProvider: () -> Color by mutableStateOf({ defaultBaseColor })
+        private set
+    var sectionAllScrimAlphaProvider: () -> Float by mutableStateOf({ 0f })
+        private set
+    private var activeSectionAllToken: Any? = null
+
+    fun updateRoot(
+        leftSpecProvider: () -> DetailCornerGlassSpec,
+        rightSpecProvider: () -> DetailCornerGlassSpec,
+        scrimAlphaProvider: () -> Float,
+        scrimOverlayAlphaProvider: () -> Float,
+        scrimBaseColorProvider: () -> Color,
+    ) {
+        rootLeftSpecProvider = leftSpecProvider
+        rootRightSpecProvider = rightSpecProvider
+        rootScrimAlphaProvider = scrimAlphaProvider
+        rootScrimOverlayAlphaProvider = scrimOverlayAlphaProvider
+        rootScrimBaseColorProvider = scrimBaseColorProvider
+    }
+
+    fun updateSectionAllScrim(token: Any, alphaProvider: () -> Float) {
+        activeSectionAllToken = token
+        sectionAllScrimAlphaProvider = alphaProvider
+    }
+
+    fun clearSectionAllScrim(token: Any) {
+        if (activeSectionAllToken === token) {
+            activeSectionAllToken = null
+            sectionAllScrimAlphaProvider = { 0f }
+        }
+    }
 }
 
 @Immutable data class ArtistResolvedPluginSection(
@@ -289,13 +351,17 @@ internal fun resolveHeroImageAlignment(focalPoint: PluginNormalizedPoint?): Alig
     val hasCustomPhoto: Boolean = false,
     val selectedSortOrder: ArtistAlbumSortOrder = ArtistAlbumSortOrder.Default,
     val hasPlayableContent: Boolean = false,
-    val isNavTransitioning: Boolean = false,
-    val leftGlassSpec: DetailCornerGlassSpec,
-    val rightGlassSpec: DetailCornerGlassSpec,
-    val topFeatherAlphaProvider: () -> Float,
+    val isIos27Style: Boolean = false,
+    val isSectionAllOpen: Boolean = false,
+    val sectionAllTitle: String = "",
+    val chromeBridge: ArtistRootChromeBridge,
+    val staticFallbackSpec: DetailCornerGlassSpec,
+    val sectionAllCanvasSpec: DetailCornerGlassSpec,
+    val slideCoverProvider: () -> Float,
     val topChromeKey: AlbumZoomTopChromeKey,
     val backdrop: LiquidBackdrop? = null,
-    val canSampleBackdrop: (() -> Boolean)? = null,
+    val scrimCanSampleBackdrop: () -> Boolean = { true },
+    val buttonsCanSampleBackdrop: () -> Boolean = { true },
 )
 
 @Immutable data class ArtistTopChromeActions(

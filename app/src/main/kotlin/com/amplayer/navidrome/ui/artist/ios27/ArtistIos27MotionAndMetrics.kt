@@ -2,18 +2,24 @@ package com.amplayer.navidrome.ui.artist.ios27
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ReleaseDateUtils
 import com.amplayer.navidrome.core.source.PluginArtistHeroImage
 import com.amplayer.navidrome.core.source.PluginArtistSectionKind
 import com.amplayer.navidrome.core.source.PluginNormalizedPoint
+import com.amplayer.navidrome.ui.artist.ArtistHeroLuminanceGrid
 import com.amplayer.navidrome.ui.artist.ArtistLayoutMetrics
 import com.amplayer.navidrome.ui.artist.ArtistResolvedPluginSection
 import com.amplayer.navidrome.ui.artist.ArtistUiDiscographySection
 import com.amplayer.navidrome.ui.artist.ArtistUiSectionKind
+import com.amplayer.navidrome.ui.artist.mapLuminanceToLightWeight
 import com.amplayer.navidrome.ui.artist.resolveHeroImageAlignment
+import com.amplayer.navidrome.ui.artist.sampleRegionLuminanceBilinear
 import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -148,6 +154,96 @@ internal fun computeIos27BackdropDepthDarkening(
         edge1 = screenWidthPx * BACKDROP_DEPTH_END_WIDTH_FRACTION,
         value = scrollOffsetPx.coerceAtLeast(0f),
     )
+}
+
+internal fun computeIos27BackdropDarkenedColor(
+    backdropColor: Color,
+    isDarkSurface: Boolean,
+    scrollOffsetPx: Float,
+    screenWidthPx: Float,
+): Color {
+    val depth = computeIos27BackdropDepthDarkening(scrollOffsetPx, screenWidthPx)
+    val factor = if (isDarkSurface) depth * 0.30f else depth * 0.03f
+    return lerpColor(backdropColor, Color.Black, factor.coerceIn(0f, 1f))
+}
+
+internal fun computeIos27BottomMeltAlpha(yFraction: Float): Float {
+    if (!yFraction.isFinite() || yFraction <= 0.62f) return 0f
+    return when {
+        yFraction <= 0.74f -> lerp(0f, 0.24f, (yFraction - 0.62f) / 0.12f)
+        yFraction <= 0.84f -> lerp(0.24f, 0.62f, (yFraction - 0.74f) / 0.10f)
+        yFraction <= 0.93f -> lerp(0.62f, 0.90f, (yFraction - 0.84f) / 0.09f)
+        yFraction < 1.00f -> lerp(0.90f, 1.00f, (yFraction - 0.93f) / 0.07f)
+        else -> 1f
+    }.coerceIn(0f, 1f)
+}
+
+internal fun computeIos27HeroLightWeight(
+    grid: ArtistHeroLuminanceGrid?,
+    hasHeroImage: Boolean,
+    heroGridReadyFraction: Float,
+    isDarkSurface: Boolean,
+    backdropLuminance: Float,
+    scrollOffsetPx: Float,
+    heroHeightPx: Float,
+    screenWidthPx: Float,
+    topBarTopPx: Float,
+    topBarBottomPx: Float,
+    leftFraction: Float,
+    rightFraction: Float,
+): Float {
+    val canvasWeight = if (isDarkSurface) 0f else 1f
+    val defaultHeroWeight = if (hasHeroImage) 0f else canvasWeight
+    if (grid == null || !heroHeightPx.isFinite() || heroHeightPx <= 0f) return defaultHeroWeight
+    val safeScroll = if (scrollOffsetPx.isFinite()) scrollOffsetPx.coerceAtLeast(0f) else 0f
+    val safeBackdropLum = if (backdropLuminance.isFinite()) backdropLuminance.coerceIn(0f, 1f) else canvasWeight
+    val imgTop = ((ARTIST_IOS27_HERO_PARALLAX_RATIO * safeScroll + topBarTopPx) / heroHeightPx).coerceIn(0f, 1f)
+    val imgBottom = ((ARTIST_IOS27_HERO_PARALLAX_RATIO * safeScroll + topBarBottomPx) / heroHeightPx).coerceIn(0f, 1f)
+    val rawLuminance = sampleRegionLuminanceBilinear(grid, leftFraction, rightFraction, imgTop, imgBottom)
+    val meltAlpha = computeIos27BottomMeltAlpha((imgTop + imgBottom) * 0.5f)
+    val afterMelt = rawLuminance * (1f - meltAlpha) + safeBackdropLum * meltAlpha
+    val dissolveProgress = computeIos27HeroScrimProgress(safeScroll, screenWidthPx)
+    val depth = computeIos27BackdropDepthDarkening(safeScroll, screenWidthPx)
+    val darkenedCanvasLum = safeBackdropLum * (1f - depth * if (isDarkSurface) 0.30f else 0.03f)
+    val veilAlpha = (dissolveProgress * 0.92f).coerceIn(0f, 1f)
+    val effectiveLuminance = afterMelt * (1f - veilAlpha) + darkenedCanvasLum * veilAlpha
+    val sampledWeight = mapLuminanceToLightWeight(effectiveLuminance)
+    val safeReady = if (heroGridReadyFraction.isFinite()) heroGridReadyFraction.coerceIn(0f, 1f) else 1f
+    return lerp(defaultHeroWeight, sampledWeight, safeReady).coerceIn(0f, 1f)
+}
+
+internal fun computeIos27CornerLightWeight(
+    grid: ArtistHeroLuminanceGrid?,
+    hasHeroImage: Boolean,
+    heroGridReadyFraction: Float,
+    isDarkSurface: Boolean,
+    backdropLuminance: Float,
+    scrollOffsetPx: Float,
+    heroHeightPx: Float,
+    screenWidthPx: Float,
+    topBarTopPx: Float,
+    topBarBottomPx: Float,
+    leftFraction: Float,
+    rightFraction: Float,
+): Float {
+    val canvasWeight = if (isDarkSurface) 0f else 1f
+    val dissolveProgress = computeIos27HeroScrimProgress(scrollOffsetPx, screenWidthPx)
+    if (dissolveProgress >= 0.999f) return canvasWeight
+    val heroWeight = computeIos27HeroLightWeight(
+        grid = grid,
+        hasHeroImage = hasHeroImage,
+        heroGridReadyFraction = heroGridReadyFraction,
+        isDarkSurface = isDarkSurface,
+        backdropLuminance = backdropLuminance,
+        scrollOffsetPx = scrollOffsetPx,
+        heroHeightPx = heroHeightPx,
+        screenWidthPx = screenWidthPx,
+        topBarTopPx = topBarTopPx,
+        topBarBottomPx = topBarBottomPx,
+        leftFraction = leftFraction,
+        rightFraction = rightFraction,
+    )
+    return lerp(heroWeight, canvasWeight, dissolveProgress).coerceIn(0f, 1f)
 }
 
 internal fun computeIos27HeroOverscrollScale(shiftDp: Float): Float {

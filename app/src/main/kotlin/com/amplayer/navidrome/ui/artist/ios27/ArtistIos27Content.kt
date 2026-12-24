@@ -12,7 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,16 +22,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
-import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.ui.artist.ArtistAlbumCardActions
 import com.amplayer.navidrome.ui.artist.ArtistAlbumsEmptyBlock
 import com.amplayer.navidrome.ui.artist.ArtistAlbumsErrorBlock
@@ -45,17 +42,15 @@ import com.amplayer.navidrome.ui.artist.ArtistPluginSectionActions
 import com.amplayer.navidrome.ui.artist.ArtistPluginSectionRail
 import com.amplayer.navidrome.ui.artist.ArtistPluginSectionsRetryBanner
 import com.amplayer.navidrome.ui.artist.ArtistResolvedPageData
+import com.amplayer.navidrome.ui.artist.ArtistRootChromeBridge
 import com.amplayer.navidrome.ui.artist.ArtistSharedShellActions
 import com.amplayer.navidrome.ui.artist.ArtistSharedShellState
 import com.amplayer.navidrome.ui.artist.ArtistSimilarArtistsSection
 import com.amplayer.navidrome.ui.artist.ArtistSongRowActions
-import com.amplayer.navidrome.ui.artist.ArtistTopChromeActions
-import com.amplayer.navidrome.ui.artist.ArtistTopChromeUiState
 import com.amplayer.navidrome.ui.artist.ArtistTopSongsUiState
 import com.amplayer.navidrome.ui.artist.ArtistUiSectionKind
 import com.amplayer.navidrome.ui.artist.rememberPluginSectionListState
-import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
-import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
+import com.amplayer.navidrome.ui.artist.selectBestArtistHeroImage
 import kotlinx.coroutines.launch
 
 @Composable
@@ -69,12 +64,12 @@ internal fun ArtistIos27Content(
     pluginSectionActions: ArtistPluginSectionActions,
     shellState: ArtistSharedShellState,
     shellActions: ArtistSharedShellActions,
+    chromeBridge: ArtistRootChromeBridge,
     listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
-    val albumZoomController = LocalAlbumZoomController.current
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val paletteTheme = rememberArtistIos27PaletteTheme(contentState, resolvedPage, shellState)
     val overscroll = rememberArtistIos27OverscrollController(shellState.artistKey, listState)
@@ -89,7 +84,6 @@ internal fun ArtistIos27Content(
     val effectiveCanPlay = shellState.canPlay
     val effectiveCanToggleFavorite = shellState.canToggleFavorite
     val effectiveIsFavorite = shellState.isFavorite
-    val effectiveCanShare = shellState.canShare
     val hasBiography = !contentState.biography.isNullOrBlank()
     val hasBioOrProfile = hasBiography ||
         !contentState.origin.isNullOrBlank() ||
@@ -146,6 +140,21 @@ internal fun ArtistIos27Content(
         val screenWidthPx = with(density) { metrics.screenWidth.toPx().coerceAtLeast(1f) }
         val heroHeightPx = with(density) { metrics.heroHeight.toPx().coerceAtLeast(1f) }
         val avgSectionHeightPx = with(density) { 260.dp.toPx() }
+        val heroTargetAspectRatio = remember(metrics.screenWidth, metrics.heroHeight) {
+            (metrics.screenWidth.value / metrics.heroHeight.value.coerceAtLeast(1f)).coerceIn(0.6f, 1.5f)
+        }
+        val selectedHeroImage = remember(resolvedPage.heroImages, heroTargetAspectRatio) {
+            selectBestArtistHeroImage(resolvedPage.heroImages, targetAspectRatio = heroTargetAspectRatio)
+        }
+        val heroAlignment = remember(selectedHeroImage) {
+            resolveIos27HeroAlignment(selectedHeroImage)
+        }
+        val hasHeroImage = !shellState.customArtistImagePath.isNullOrBlank() ||
+            !selectedHeroImage?.url.isNullOrBlank() ||
+            !shellState.artist?.artistImageUrl.isNullOrBlank() ||
+            !shellState.artist?.coverArtId.isNullOrBlank() ||
+            !shellState.heroPlayableAlbums.firstOrNull()?.coverArtId.isNullOrBlank()
+
         val scrollOffsetProvider: () -> Float = remember(listState, heroHeightPx, avgSectionHeightPx) {
             {
                 computeIos27ScrollOffsetPx(
@@ -160,14 +169,27 @@ internal fun ArtistIos27Content(
             artistKey = shellState.artistKey,
             listState = listState,
             heroBitmap = heroBitmap,
+            hasHeroImage = hasHeroImage,
+            heroTargetAspectRatio = heroTargetAspectRatio,
+            heroAlignment = heroAlignment,
             heroHeightPx = heroHeightPx,
             screenWidthPx = screenWidthPx,
             statusBarTopDp = statusBarTopDp,
             scrollOffsetProvider = scrollOffsetProvider,
+            backdropColor = paletteTheme.backdropColor,
             isDarkSurface = paletteTheme.isDarkSurface,
             glassPalette = paletteTheme.glassPalette,
         )
-        val shouldFreezeBackdrop = shellState.isNavTransitioning && albumZoomController?.isActive != true
+        SideEffect {
+            chromeBridge.updateRoot(
+                leftSpecProvider = chromeGlass.leftSpecProvider,
+                rightSpecProvider = chromeGlass.rightSpecProvider,
+                scrimAlphaProvider = chromeGlass.scrimAlphaProvider,
+                scrimOverlayAlphaProvider = chromeGlass.scrimOverlayAlphaProvider,
+                scrimBaseColorProvider = chromeGlass.scrimBaseColorProvider,
+            )
+        }
+
         val heroVisualState = ArtistIos27HeroVisualState(
             artist = shellState.artist,
             customArtistImagePath = shellState.customArtistImagePath,
@@ -202,234 +224,183 @@ internal fun ArtistIos27Content(
             onPlayPrimary = shellActions.onPrimaryPlay,
             onToggleFavorite = shellActions.onToggleFavorite,
         )
-        val topChromeState = ArtistTopChromeUiState(
-            artist = shellState.artist,
-            isFavorite = effectiveIsFavorite,
-            canToggleFavorite = effectiveCanToggleFavorite,
-            canShare = effectiveCanShare,
-            hasCustomPhoto = !shellState.customArtistImagePath.isNullOrBlank(),
-            selectedSortOrder = shellState.selectedSortOrder,
-            hasPlayableContent = effectiveCanPlay,
-            isNavTransitioning = shellState.isNavTransitioning,
-            leftGlassSpec = chromeGlass.leftSpec,
-            rightGlassSpec = chromeGlass.rightSpec,
-            topFeatherAlphaProvider = chromeGlass.topFeatherAlphaProvider,
-            topChromeKey = shellState.artistTopChromeKey,
-            backdrop = shellState.activeGlassBackdrop,
-            canSampleBackdrop = { !shellState.isNavTransitioning && !shellState.hasActiveOverlay },
-        )
-        val topChromeActions = ArtistTopChromeActions(
-            onBack = shellActions.onBack,
-            onToggleFavorite = shellActions.onToggleFavorite,
-            onShareArtist = shellActions.onShareArtist,
-            onPlay = shellActions.onPrimaryPlay,
-            onShuffle = shellActions.onShuffle,
-            onPickCustomPhoto = shellActions.onPickCustomPhoto,
-            onResetCustomPhoto = shellActions.onResetCustomPhoto,
-            onSelectSortOrder = shellActions.onSelectSortOrder,
-        )
 
-        CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides shellState.artistTopChromeKey) {
-            Box(
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(
+                        color = computeIos27BackdropDarkenedColor(
+                            backdropColor = paletteTheme.backdropColor,
+                            isDarkSurface = paletteTheme.isDarkSurface,
+                            scrollOffsetPx = scrollOffsetProvider(),
+                            screenWidthPx = screenWidthPx,
+                        ),
+                    )
+                },
+        ) {
+            ArtistIos27HeroBackgroundLayer(
+                state = heroVisualState,
+                metrics = metrics,
+                scrollOffsetProvider = scrollOffsetProvider,
+                overscrollStateProvider = overscroll.stateProvider,
+                onHeroBitmapLoaded = { heroBitmap = it },
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+
+            LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .drawBehind {
-                        val depth = computeIos27BackdropDepthDarkening(scrollOffsetProvider(), screenWidthPx)
-                        val darkened = if (paletteTheme.isDarkSurface) {
-                            lerp(paletteTheme.backdropColor, Color.Black, depth * 0.30f)
-                        } else {
-                            lerp(paletteTheme.backdropColor, Color.Black, depth * 0.03f)
-                        }
-                        drawRect(color = darkened)
-                    }
-                    .liquidGlassSource(
-                        backdrop = shellState.activeGlassBackdrop,
-                        enabled = true,
-                        freezeRecording = { shouldFreezeBackdrop },
-                        onDrawOverlay = if (albumZoomController?.isActive == true) {
-                            { backdropOriginInRoot ->
-                                albumZoomController.drawPatchedSourceArtworkInBackdrop(
-                                    key = shellState.artistTopChromeKey,
-                                    backdropOriginInRoot = backdropOriginInRoot,
-                                    drawScope = this,
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        maxRecordHeightPxProvider = shellState.topBarMaxRecordHeightProvider,
-                    ),
+                    .nestedScroll(overscroll.connection)
+                    .graphicsLayer {
+                        translationY = overscroll.stateProvider().foregroundShiftPx
+                    },
+                contentPadding = PaddingValues(bottom = shellState.bottomClearance + 26.dp),
             ) {
-                ArtistIos27HeroBackgroundLayer(
-                    state = heroVisualState,
-                    metrics = metrics,
-                    scrollOffsetProvider = scrollOffsetProvider,
-                    overscrollStateProvider = overscroll.stateProvider,
-                    onHeroBitmapLoaded = { heroBitmap = it },
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
-
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .nestedScroll(overscroll.connection)
-                        .graphicsLayer {
-                            translationY = overscroll.stateProvider().foregroundShiftPx
-                        },
-                    contentPadding = PaddingValues(bottom = shellState.bottomClearance + 26.dp),
-                ) {
-                    item(key = "artist_ios27_hero", contentType = "artist_ios27_hero") {
-                        ArtistIos27HeroForeground(
-                            state = heroForegroundState,
+                item(key = "artist_ios27_hero", contentType = "artist_ios27_hero") {
+                    ArtistIos27HeroForeground(
+                        state = heroForegroundState,
+                        metrics = metrics,
+                        actions = heroForegroundActions,
+                    )
+                }
+                if (spotlightRelease != null) {
+                    item(key = "artist_ios27_latest_release", contentType = "artist_ios27_latest_release") {
+                        ArtistIos27LatestReleaseCard(
+                            spotlight = spotlightRelease,
+                            artistKey = shellState.artistKey,
                             metrics = metrics,
-                            actions = heroForegroundActions,
+                            style = paletteTheme.latestCardStyle,
+                            actions = albumCardActions,
                         )
                     }
-                    if (spotlightRelease != null) {
-                        item(key = "artist_ios27_latest_release", contentType = "artist_ios27_latest_release") {
-                            ArtistIos27LatestReleaseCard(
-                                spotlight = spotlightRelease,
-                                artistKey = shellState.artistKey,
-                                metrics = metrics,
-                                style = paletteTheme.latestCardStyle,
-                                actions = albumCardActions,
-                            )
-                        }
+                }
+                if (resolvedPage.topSongs.isNotEmpty()) {
+                    item(key = "artist_ios27_top_songs", contentType = "artist_ios27_top_songs") {
+                        ArtistIos27TopSongsSection(
+                            state = ios27TopSongsState,
+                            metrics = metrics,
+                            actions = songRowActions,
+                            topPadding = 25.dp,
+                            titleOverride = resolvedPage.topSongsPluginSection?.title,
+                        )
                     }
-                    if (resolvedPage.topSongs.isNotEmpty()) {
-                        item(key = "artist_ios27_top_songs", contentType = "artist_ios27_top_songs") {
-                            ArtistIos27TopSongsSection(
-                                state = ios27TopSongsState,
-                                metrics = metrics,
-                                actions = songRowActions,
-                                topPadding = 25.dp,
-                                titleOverride = resolvedPage.topSongsPluginSection?.title,
-                            )
-                        }
-                    }
-                    itemsIndexed(
-                        items = mergedRails,
-                        key = { _, rail -> rail.stableKey },
-                        contentType = { _, rail ->
-                            when (rail) {
-                                is Ios27ContentRailItem.Discography -> "ios27_discography_rail"
-                                is Ios27ContentRailItem.Plugin -> "ios27_plugin_rail"
-                            }
-                        },
-                    ) { _, rail ->
+                }
+                itemsIndexed(
+                    items = mergedRails,
+                    key = { _, rail -> rail.stableKey },
+                    contentType = { _, rail ->
                         when (rail) {
-                            is Ios27ContentRailItem.Discography -> ArtistDiscographyRail(
-                                section = rail.section,
-                                state = ios27DiscographyState,
-                                metrics = sharedMetrics,
-                                listState = sectionRailStates.getValue(rail.section.kind),
-                                actions = albumCardActions,
-                                sourceKeyPrefix = "ios27_rail_${rail.section.kind.name}",
-                                cardWidth = metrics.squareCardSize,
-                                cardCornerRadius = metrics.cardCornerRadius,
-                                horizontalPadding = metrics.horizontalPadding,
-                                cardSpacing = metrics.cardSpacing,
-                                headerTopPadding = metrics.sectionInterGroupGap,
-                                headerBottomPadding = metrics.sectionHeaderToContentGap,
-                            )
-                            is Ios27ContentRailItem.Plugin -> ArtistPluginSectionRail(
-                                section = rail.section,
-                                discographyState = ios27DiscographyState,
-                                topSongsBaseState = ios27TopSongsState,
-                                songRowActions = songRowActions,
-                                albumActions = albumCardActions,
-                                pluginActions = pluginSectionActions,
-                                metrics = sharedMetrics,
-                                listState = rememberPluginSectionListState(rail.section.id, shellState.artistKey),
-                                cardWidth = metrics.squareCardSize,
-                                cardCornerRadius = metrics.cardCornerRadius,
-                                horizontalPadding = metrics.horizontalPadding,
-                                cardSpacing = metrics.cardSpacing,
-                                headerTopPadding = metrics.sectionInterGroupGap,
-                                headerBottomPadding = metrics.sectionHeaderToContentGap,
-                            )
+                            is Ios27ContentRailItem.Discography -> "ios27_discography_rail"
+                            is Ios27ContentRailItem.Plugin -> "ios27_plugin_rail"
                         }
+                    },
+                ) { _, rail ->
+                    when (rail) {
+                        is Ios27ContentRailItem.Discography -> ArtistDiscographyRail(
+                            section = rail.section,
+                            state = ios27DiscographyState,
+                            metrics = sharedMetrics,
+                            listState = sectionRailStates.getValue(rail.section.kind),
+                            actions = albumCardActions,
+                            sourceKeyPrefix = "ios27_rail_${rail.section.kind.name}",
+                            cardWidth = metrics.squareCardSize,
+                            cardCornerRadius = metrics.cardCornerRadius,
+                            horizontalPadding = metrics.horizontalPadding,
+                            cardSpacing = metrics.cardSpacing,
+                            headerTopPadding = metrics.sectionInterGroupGap,
+                            headerBottomPadding = metrics.sectionHeaderToContentGap,
+                        )
+                        is Ios27ContentRailItem.Plugin -> ArtistPluginSectionRail(
+                            section = rail.section,
+                            discographyState = ios27DiscographyState,
+                            topSongsBaseState = ios27TopSongsState,
+                            songRowActions = songRowActions,
+                            albumActions = albumCardActions,
+                            pluginActions = pluginSectionActions,
+                            metrics = sharedMetrics,
+                            listState = rememberPluginSectionListState(rail.section.id, shellState.artistKey),
+                            cardWidth = metrics.squareCardSize,
+                            cardCornerRadius = metrics.cardCornerRadius,
+                            horizontalPadding = metrics.horizontalPadding,
+                            cardSpacing = metrics.cardSpacing,
+                            headerTopPadding = metrics.sectionInterGroupGap,
+                            headerBottomPadding = metrics.sectionHeaderToContentGap,
+                        )
                     }
-                    if (!resolvedPage.pluginSectionsError.isNullOrBlank()) {
-                        item(key = "artist_plugin_sections_error", contentType = "artist_plugin_sections_error") {
-                            ArtistPluginSectionsRetryBanner(
-                                errorMessage = resolvedPage.pluginSectionsError,
-                                onRetry = shellActions.onRetryPluginSections,
+                }
+                if (!resolvedPage.pluginSectionsError.isNullOrBlank()) {
+                    item(key = "artist_plugin_sections_error", contentType = "artist_plugin_sections_error") {
+                        ArtistPluginSectionsRetryBanner(
+                            errorMessage = resolvedPage.pluginSectionsError,
+                            onRetry = shellActions.onRetryPluginSections,
+                            primaryInk = paletteTheme.primaryInk,
+                            secondaryInk = paletteTheme.secondaryInk,
+                            secondaryCircleFill = paletteTheme.sideButtonFill,
+                            horizontalPadding = metrics.horizontalPadding,
+                        )
+                    }
+                }
+                if (mergedRails.isEmpty() && resolvedPage.topSongs.isEmpty()) {
+                    item(key = "artist_discography_fallback", contentType = "artist_discography_fallback") {
+                        when {
+                            !contentState.errorMessage.isNullOrBlank() -> ArtistAlbumsErrorBlock(
+                                errorMessage = contentState.errorMessage,
+                                errorRemediation = contentState.errorRemediation,
+                                onOpenPluginAuth = shellActions.onOpenPluginAuth,
+                                onRetry = shellActions.onRetry,
                                 primaryInk = paletteTheme.primaryInk,
                                 secondaryInk = paletteTheme.secondaryInk,
                                 secondaryCircleFill = paletteTheme.sideButtonFill,
-                                horizontalPadding = metrics.horizontalPadding,
                             )
-                        }
-                    }
-                    if (mergedRails.isEmpty() && resolvedPage.topSongs.isEmpty()) {
-                        item(key = "artist_discography_fallback", contentType = "artist_discography_fallback") {
-                            when {
-                                !contentState.errorMessage.isNullOrBlank() -> ArtistAlbumsErrorBlock(
-                                    errorMessage = contentState.errorMessage,
-                                    errorRemediation = contentState.errorRemediation,
-                                    onOpenPluginAuth = shellActions.onOpenPluginAuth,
-                                    onRetry = shellActions.onRetry,
-                                    primaryInk = paletteTheme.primaryInk,
-                                    secondaryInk = paletteTheme.secondaryInk,
-                                    secondaryCircleFill = paletteTheme.sideButtonFill,
-                                )
-                                contentState.isLoading -> ArtistDiscographySkeletonRail(
-                                    metrics = sharedMetrics,
-                                    surfaceColor = paletteTheme.sideButtonFill,
-                                )
-                                else -> ArtistAlbumsEmptyBlock(secondaryInk = paletteTheme.secondaryInk)
-                            }
-                        }
-                    }
-                    if (resolvedPage.similarArtists.isNotEmpty() && shellActions.onOpenSimilarArtist != null) {
-                        item(key = "artist_similar_artists", contentType = "artist_similar_artists") {
-                            ArtistSimilarArtistsSection(
-                                similarArtists = resolvedPage.similarArtists,
-                                isNavTransitioning = shellState.isNavTransitioning,
-                                primaryInk = paletteTheme.primaryInk,
-                                artworkBorder = paletteTheme.artworkBorder,
-                                secondaryCircleFill = paletteTheme.sideButtonFill,
-                                onOpenSimilarArtist = shellActions.onOpenSimilarArtist,
-                                horizontalPadding = metrics.horizontalPadding,
-                                avatarSize = metrics.similarAvatarSize,
-                                itemSpacing = metrics.cardSpacing,
-                                showChevron = resolvedPage.similarArtists.size > 3 ||
-                                    resolvedPage.similarArtistsPluginSection?.hasMore == true,
-                                onHeaderClick = {
-                                    shellActions.onOpenFullList(ArtistFullListDestination.SimilarArtists)
-                                },
-                                headerTopPadding = metrics.sectionInterGroupGap,
-                                titleOverride = resolvedPage.similarArtistsPluginSection?.title,
-                            )
-                        }
-                    }
-                    if (hasBioOrProfile) {
-                        item(key = "artist_biography", contentType = "artist_biography") {
-                            ArtistBiographySection(
-                                biography = contentState.biography,
+                            contentState.isLoading -> ArtistDiscographySkeletonRail(
                                 metrics = sharedMetrics,
-                                onOpenFullBiography = shellActions.onOpenFullBiography,
-                                artistName = shellState.artist?.name,
-                                origin = contentState.origin,
-                                birthDate = contentState.birthDate,
-                                aliases = contentState.aliases,
-                                region = contentState.region,
-                                genres = contentState.genres,
-                                topSpacing = metrics.sectionInterGroupGap,
+                                surfaceColor = paletteTheme.sideButtonFill,
                             )
+                            else -> ArtistAlbumsEmptyBlock(secondaryInk = paletteTheme.secondaryInk)
                         }
+                    }
+                }
+                if (resolvedPage.similarArtists.isNotEmpty() && shellActions.onOpenSimilarArtist != null) {
+                    item(key = "artist_similar_artists", contentType = "artist_similar_artists") {
+                        ArtistSimilarArtistsSection(
+                            similarArtists = resolvedPage.similarArtists,
+                            isNavTransitioning = shellState.isNavTransitioning,
+                            primaryInk = paletteTheme.primaryInk,
+                            artworkBorder = paletteTheme.artworkBorder,
+                            secondaryCircleFill = paletteTheme.sideButtonFill,
+                            onOpenSimilarArtist = shellActions.onOpenSimilarArtist,
+                            horizontalPadding = metrics.horizontalPadding,
+                            avatarSize = metrics.similarAvatarSize,
+                            itemSpacing = metrics.cardSpacing,
+                            showChevron = resolvedPage.similarArtists.size > 3 ||
+                                resolvedPage.similarArtistsPluginSection?.hasMore == true,
+                            onHeaderClick = {
+                                shellActions.onOpenFullList(ArtistFullListDestination.SimilarArtists)
+                            },
+                            headerTopPadding = metrics.sectionInterGroupGap,
+                            titleOverride = resolvedPage.similarArtistsPluginSection?.title,
+                        )
+                    }
+                }
+                if (hasBioOrProfile) {
+                    item(key = "artist_biography", contentType = "artist_biography") {
+                        ArtistBiographySection(
+                            biography = contentState.biography,
+                            metrics = sharedMetrics,
+                            onOpenFullBiography = shellActions.onOpenFullBiography,
+                            artistName = shellState.artist?.name,
+                            origin = contentState.origin,
+                            birthDate = contentState.birthDate,
+                            aliases = contentState.aliases,
+                            region = contentState.region,
+                            genres = contentState.genres,
+                            topSpacing = metrics.sectionInterGroupGap,
+                        )
                     }
                 }
             }
         }
-
-        ArtistIos27TopChrome(
-            state = topChromeState,
-            actions = topChromeActions,
-            scrimBaseColor = paletteTheme.backdropColor,
-            modifier = Modifier.align(Alignment.TopCenter),
-        )
     }
 }

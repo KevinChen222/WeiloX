@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -56,7 +56,6 @@ import coil3.toBitmap
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
-import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHit
@@ -67,11 +66,13 @@ import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffec
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.source.PluginArtistHeroImage
+import com.amplayer.navidrome.ui.artist.ArtistHeroPlayIcon
 import com.amplayer.navidrome.ui.artist.selectBestArtistHeroImage
 import java.io.File
 import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.content.mochiBounce
+import ui.feice.mochi.effect.elastic.mochiPressDeform
 
 @Immutable
 internal data class ArtistIos27HeroVisualState(
@@ -310,10 +311,21 @@ internal fun ArtistIos27HeroForeground(
     val infoIcon = WeiloMochiIcons.infoCircle(selected = false)
     val starIcon = WeiloMochiIcons.star(selected = state.isFavorite)
     val favoriteActiveTint = AmTheme.colors.brandPrimary
-    val playBorderModifier = if (state.isDarkSurface) {
-        Modifier
+    val playCircleColor = if (state.isDarkSurface) Color.White else favoriteActiveTint
+    val playCircleShadow = if (state.isDarkSurface) {
+        Modifier.shadow(
+            elevation = 6.dp,
+            shape = CircleShape,
+            ambientColor = Color.Black.copy(alpha = 0.24f),
+            spotColor = Color.Black.copy(alpha = 0.28f),
+        )
     } else {
-        Modifier.border(width = 0.5.dp, color = Color.Black.copy(alpha = 0.08f), shape = CircleShape)
+        Modifier.shadow(
+            elevation = 6.dp,
+            shape = CircleShape,
+            ambientColor = favoriteActiveTint.copy(alpha = 0.26f),
+            spotColor = favoriteActiveTint.copy(alpha = 0.34f),
+        )
     }
 
     Column(
@@ -388,10 +400,11 @@ internal fun ArtistIos27HeroForeground(
                         enabled = state.canPlay,
                         onClick = actions.onPlayPrimary,
                     )
+                    .then(if (state.canPlay) Modifier.mochiPressDeform(scale = 0.94f) else Modifier)
                     .graphicsLayer { alpha = if (state.canPlay) 1f else 0.45f }
+                    .then(playCircleShadow)
                     .clip(CircleShape)
-                    .background(Color.White, CircleShape)
-                    .then(playBorderModifier)
+                    .background(playCircleColor, CircleShape)
                     .clickable(
                         enabled = state.canPlay,
                         role = Role.Button,
@@ -401,11 +414,11 @@ internal fun ArtistIos27HeroForeground(
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
-                    painter = rememberVectorPainter(AmIcons.Play),
+                    painter = rememberVectorPainter(ArtistHeroPlayIcon),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(state.playIconTint),
                     modifier = Modifier
-                        .size(width = 26.dp, height = 30.dp)
+                        .size(39.dp)
                         .offset(x = 2.5.dp),
                 )
             }
@@ -456,6 +469,7 @@ private fun Ios27SideActionCircle(
         modifier = modifier
             .size(size)
             .testTag(testTag)
+            .then(if (enabled) Modifier.mochiPressDeform(scale = 0.94f) else Modifier)
             .graphicsLayer { alpha = if (enabled) 1f else 0.36f }
             .clip(CircleShape)
             .background(fillColor, CircleShape)

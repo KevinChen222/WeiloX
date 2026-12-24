@@ -177,6 +177,12 @@ class DetailCornerGlassControlsTest {
         val quarter = lerpDetailCornerGlassSpec(darkSpec, lightSpec, 0.25f)
         assertFalse(quarter.isLightSurface)
         assertEquals(0.25f, quarter.lightSurfaceWeight, 1e-4f)
+
+        // Icon tint interpolates continuously with zero hard-snap across t = 0.49 -> 0.51
+        val icon49 = lerpDetailCornerGlassSpec(darkSpec, lightSpec, 0.49f).iconTint
+        val icon51 = lerpDetailCornerGlassSpec(darkSpec, lightSpec, 0.51f).iconTint
+        assertTrue(kotlin.math.abs(icon49.red - icon51.red) < 0.03f)
+        assertTrue(icon49.red in 0.45f..0.55f)
     }
 
     @Test

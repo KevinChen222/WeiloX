@@ -72,4 +72,13 @@ class TopProgressiveScrimTest {
             headroomDp >= 32.dp,
         )
     }
+
+    @Test
+    fun `resolveTopProgressiveScrimOverlayAlpha decouples mist alpha from blur alpha when overridden`() {
+        assertEquals(0.75f, resolveTopProgressiveScrimOverlayAlpha(blurAlpha = 0.75f, overlayAlphaOverride = null), 1e-5f)
+        assertEquals(0f, resolveTopProgressiveScrimOverlayAlpha(blurAlpha = 1f, overlayAlphaOverride = 0f), 1e-5f)
+        assertEquals(0.42f, resolveTopProgressiveScrimOverlayAlpha(blurAlpha = 1f, overlayAlphaOverride = 0.42f), 1e-5f)
+        assertEquals(1f, resolveTopProgressiveScrimOverlayAlpha(blurAlpha = 0f, overlayAlphaOverride = 1.5f), 1e-5f)
+        assertEquals(0f, resolveTopProgressiveScrimOverlayAlpha(blurAlpha = Float.NaN, overlayAlphaOverride = null), 1e-5f)
+    }
 }

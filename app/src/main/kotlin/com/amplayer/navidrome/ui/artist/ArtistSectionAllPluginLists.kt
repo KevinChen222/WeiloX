@@ -7,11 +7,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -39,7 +42,10 @@ internal fun ArtistFullPluginSectionList(
     albumActions: ArtistAlbumCardActions,
     pluginActions: ArtistPluginSectionActions,
     metrics: ArtistLayoutMetrics,
+    topPadding: Dp,
     bottomPadding: Dp,
+    sourceKeyPrefix: String = "overlay",
+    onBindListState: (LazyListState) -> Unit = {},
 ) {
     val onLoadOrRetry: () -> Unit = {
         if (!section.loadMoreError.isNullOrBlank()) {
@@ -65,7 +71,9 @@ internal fun ArtistFullPluginSectionList(
                     onPlaySongAtIndex = { idx -> pluginActions.onPlaySongs(songs, idx) },
                     onLoadMoreSongs = onLoadOrRetry,
                 ),
+                topPadding = topPadding,
                 bottomPadding = bottomPadding,
+                onBindListState = onBindListState,
             )
         }
         PluginItemType.ARTIST -> {
@@ -80,15 +88,19 @@ internal fun ArtistFullPluginSectionList(
                     secondaryInk = discographyState.secondaryInk,
                     artworkBorder = discographyState.artworkBorder,
                     metrics = metrics,
+                    topPadding = topPadding,
                     bottomPadding = bottomPadding,
                     onOpenArtist = onOpenArtist,
                     hasMore = section.hasMore,
                     isLoadingMore = section.isLoadingMore,
                     loadMoreError = section.loadMoreError,
                     onLoadMore = onLoadOrRetry,
+                    onBindListState = onBindListState,
                 )
             } else {
-                ArtistAlbumsEmptyBlock(discographyState.secondaryInk)
+                Box(modifier = Modifier.fillMaxSize().padding(top = topPadding)) {
+                    ArtistAlbumsEmptyBlock(discographyState.secondaryInk)
+                }
             }
         }
         PluginItemType.PLAYLIST -> {
@@ -97,6 +109,7 @@ internal fun ArtistFullPluginSectionList(
             }
             val rows = remember(playlists) { playlists.chunked(2) }
             val listState = rememberLazyListState()
+            SideEffect { onBindListState(listState) }
             RegisterAutomationScrollContainer(containerId = "library.artist.detail.section_all", listState = listState)
             LaunchedEffect(listState, rows.size, section.hasMore, section.isLoadingMore, section.loadMoreError) {
                 if (!section.hasMore || section.isLoadingMore || section.loadMoreError != null || rows.isEmpty()) return@LaunchedEffect
@@ -107,7 +120,7 @@ internal fun ArtistFullPluginSectionList(
             LazyColumn(
                 modifier = Modifier.fillMaxSize().testTag("artist_full_plugin_playlists_${section.id}"),
                 state = listState,
-                contentPadding = PaddingValues(bottom = bottomPadding),
+                contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding),
             ) {
                 itemsIndexed(
                     items = rows,
@@ -161,7 +174,10 @@ internal fun ArtistFullPluginSectionList(
                 ),
                 metrics = metrics,
                 actions = albumActions.copy(onLoadMoreAlbums = onLoadOrRetry),
+                topPadding = topPadding,
                 bottomPadding = bottomPadding,
+                sourceKeyPrefix = sourceKeyPrefix,
+                onBindListState = onBindListState,
             )
         }
     }
@@ -174,15 +190,18 @@ internal fun ArtistFullSimilarArtistsList(
     secondaryInk: Color,
     artworkBorder: Color,
     metrics: ArtistLayoutMetrics,
+    topPadding: Dp,
     bottomPadding: Dp,
     onOpenArtist: (Artist) -> Unit,
     hasMore: Boolean = false,
     isLoadingMore: Boolean = false,
     loadMoreError: String? = null,
     onLoadMore: (() -> Unit)? = null,
+    onBindListState: (LazyListState) -> Unit = {},
 ) {
     val rows = remember(artists) { artists.chunked(3) }
     val listState = rememberLazyListState()
+    SideEffect { onBindListState(listState) }
     RegisterAutomationScrollContainer(containerId = "library.artist.detail.section_all", listState = listState)
     val secondaryCircleFill = primaryInk.copy(alpha = 0.10f)
     LaunchedEffect(listState, rows.size, hasMore, isLoadingMore, loadMoreError, onLoadMore) {
@@ -199,7 +218,7 @@ internal fun ArtistFullSimilarArtistsList(
         contentPadding = PaddingValues(
             start = metrics.horizontalPadding,
             end = metrics.horizontalPadding,
-            top = 8.dp,
+            top = topPadding,
             bottom = bottomPadding,
         ),
         verticalArrangement = Arrangement.spacedBy(20.dp),

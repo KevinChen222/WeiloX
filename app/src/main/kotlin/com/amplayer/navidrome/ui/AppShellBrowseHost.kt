@@ -1098,9 +1098,7 @@ private fun SignedInBrowseHost(
                 }
             }
 
-            // Shared-element Album Zoom sibling layers mounted directly inside this BoxWithConstraints
-            // (and beneath AppShellBottomDockHost) so underlying Home/Artist screens stay alive and
-            // immediately interactive during CLOSING, and ArtistDetail can slide over live AlbumDetail.
+            // Shared-element Album Zoom layers mounted beneath AppShellBottomDockHost.
             AlbumZoomTransitionHost(
                 controller = albumZoomController,
                 hostOriginInRoot = browseStageOriginInRoot,
@@ -1146,6 +1144,7 @@ private fun SignedInBrowseHost(
                     }
                 }
             }
+            BackHandler(enabled = albumZoomController.isBlockingBackNavigation && !navState.isModalOpen && !contextMenuState.isVisible && !playerSheetState.isExpanded) { albumZoomController.dismissWithSpring() }
         }
 
         if (signedInServer.isPlugin || pluginAuthLauncher.visible) {

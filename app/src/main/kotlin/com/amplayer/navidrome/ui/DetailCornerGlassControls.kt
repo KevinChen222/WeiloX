@@ -3,7 +3,6 @@ package com.amplayer.navidrome.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -39,7 +38,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -53,7 +51,6 @@ import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -510,7 +507,11 @@ internal fun DetailCornerBackButton(
     testTag: String = "detail_back",
     glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
     canSampleBackdrop: (() -> Boolean)? = null,
+    liveSpecProvider: (() -> DetailCornerGlassSpec)? = null,
 ) {
+    val fallbackAnimated = rememberAnimatedDetailCornerGlassState(spec)
+    val effectiveSpecProvider: () -> DetailCornerGlassSpec = liveSpecProvider ?: fallbackAnimated::currentSpec
+    val syncIconWithSpec = liveSpecProvider != null || iconTint == spec.iconTint
     DetailCornerCircleButton(
         onClick = onClick,
         spec = spec,
@@ -521,11 +522,14 @@ internal fun DetailCornerBackButton(
         enabled = enabled,
         glassTier = glassTier,
         canSampleBackdrop = canSampleBackdrop,
+        liveSpecProvider = effectiveSpecProvider,
     ) {
-        Image(
-            painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(if (enabled) iconTint else iconTint.copy(alpha = 0.38f)),
+        DrawPhaseTintedVectorIcon(
+            vector = WeiloMochiIcons.chevronBack(),
+            tintProvider = {
+                val baseTint = if (syncIconWithSpec) effectiveSpecProvider().iconTint else iconTint
+                if (enabled) baseTint else baseTint.copy(alpha = 0.38f)
+            },
             modifier = Modifier
                 .offset(x = DetailCornerChromeMetrics.BackIconOffsetX)
                 .size(DetailCornerChromeMetrics.BackIconSize),
@@ -533,11 +537,6 @@ internal fun DetailCornerBackButton(
     }
 }
 
-/**
- * Unified `44dp` circular Liquid Glass corner button (`<`, `+`, etc.) using live API 33+ optical
- * backdrop refraction (`optics.buttonDefault`), directional liquid stretch/rebound physics,
- * dual-contrast specular contour, draw-phase light/dark interpolation, and API 29–32 fallback.
- */
 @Composable
 internal fun DetailCornerCircleButton(
     onClick: () -> Unit,
@@ -550,6 +549,7 @@ internal fun DetailCornerCircleButton(
     enabled: Boolean = true,
     glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
     canSampleBackdrop: (() -> Boolean)? = null,
+    liveSpecProvider: (() -> DetailCornerGlassSpec)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current
@@ -563,6 +563,8 @@ internal fun DetailCornerCircleButton(
     val animatedGlass = rememberAnimatedDetailCornerGlassState(spec)
     val lensSupported = remember { isLiquidGlassLensSupportedShape(CircleShape) }
     val currentCanSample by rememberUpdatedState(canSampleBackdrop)
+    val currentLiveSpecProvider by rememberUpdatedState(liveSpecProvider)
+    val resolveLiveSpec: () -> DetailCornerGlassSpec = { currentLiveSpecProvider?.invoke() ?: animatedGlass.currentSpec() }
 
     Box(
         modifier = modifier
@@ -590,7 +592,7 @@ internal fun DetailCornerCircleButton(
                         if (currentCanSample?.invoke() == false) {
                             LiquidBackdropEffects.Disabled
                         } else {
-                            val liveSpec = animatedGlass.currentSpec()
+                            val liveSpec = resolveLiveSpec()
                             val pressBoost = buttonState.pressProgress.coerceIn(0f, 1.15f)
                             LiquidBackdropEffects(
                                 blurRadiusPx = buttonOptics.blurRadius.toPx(),
@@ -612,7 +614,7 @@ internal fun DetailCornerCircleButton(
                         if (!lensSupported || currentCanSample?.invoke() == false) {
                             null
                         } else {
-                            val liveSpec = animatedGlass.currentSpec()
+                            val liveSpec = resolveLiveSpec()
                             val boost = buttonState.pressProgress.coerceIn(0f, 1f)
                             val delta = buttonState.dragDelta
                             val dragMag = hypot(delta.x.toDouble(), delta.y.toDouble()).toFloat()
@@ -641,7 +643,7 @@ internal fun DetailCornerCircleButton(
                         }
                     },
                     shadow = {
-                        val liveSpec = animatedGlass.currentSpec()
+                        val liveSpec = resolveLiveSpec()
                         val boost = buttonState.pressProgress.coerceIn(0f, 1f)
                         LiquidBackdropShadow(
                             radius = lerp(8f, 14f, boost).dp,
@@ -664,14 +666,10 @@ internal fun DetailCornerCircleButton(
                         transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
                     },
                     onDrawSurface = {
-                        val liveSpec = animatedGlass.currentSpec()
-                        drawDetailCornerGlassFill(
-                            spec = liveSpec,
-                            useFallbackFill = false,
-                        )
+                        drawDetailCornerGlassFill(spec = resolveLiveSpec(), useFallbackFill = false)
                     },
                     onDrawFront = {
-                        val liveSpec = animatedGlass.currentSpec()
+                        val liveSpec = resolveLiveSpec()
                         val def = buttonState.currentDeformation(this.size, density, reducedMotion)
                         drawDualContrastGlassContour(
                             shape = CircleShape,
@@ -701,12 +699,9 @@ internal fun DetailCornerCircleButton(
                             }
                             .clip(CircleShape)
                             .drawWithContent {
-                                val liveSpec = animatedGlass.currentSpec()
+                                val liveSpec = resolveLiveSpec()
                                 val def = buttonState.currentDeformation(this.size, density, reducedMotion)
-                                drawDetailCornerGlassFill(
-                                    spec = liveSpec,
-                                    useFallbackFill = true,
-                                )
+                                drawDetailCornerGlassFill(spec = liveSpec, useFallbackFill = true)
                                 drawContent()
                                 drawDualContrastGlassContour(
                                     shape = CircleShape,
@@ -761,7 +756,11 @@ internal fun DetailCornerMoreButton(
     enabled: Boolean = true,
     glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
     canSampleBackdrop: (() -> Boolean)? = null,
+    liveSpecProvider: (() -> DetailCornerGlassSpec)? = null,
 ) {
+    val fallbackAnimated = rememberAnimatedDetailCornerGlassState(spec)
+    val effectiveSpecProvider: () -> DetailCornerGlassSpec = liveSpecProvider ?: fallbackAnimated::currentSpec
+    val syncIconWithSpec = liveSpecProvider != null || iconTint == spec.iconTint
     DetailCornerMenuGlassSurface(
         spec = spec,
         backdrop = backdrop,
@@ -773,12 +772,12 @@ internal fun DetailCornerMoreButton(
         enabled = enabled,
         glassTier = glassTier,
         canSampleBackdrop = canSampleBackdrop,
+        liveSpecProvider = effectiveSpecProvider,
         modifier = modifier.size(DetailCornerChromeMetrics.ControlHeight),
     ) {
-        Image(
-            painter = rememberVectorPainter(AmIcons.MoreHorizontal),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(iconTint),
+        DrawPhaseTintedVectorIcon(
+            vector = AmIcons.MoreHorizontal,
+            tintProvider = { if (syncIconWithSpec) effectiveSpecProvider().iconTint else iconTint },
             modifier = Modifier.size(DetailCornerChromeMetrics.MoreIconSize),
         )
     }
@@ -1051,6 +1050,7 @@ private fun DetailCornerMenuGlassSurface(
     glassTier: LiquidGlassTier,
     canSampleBackdrop: (() -> Boolean)?,
     modifier: Modifier = Modifier,
+    liveSpecProvider: (() -> DetailCornerGlassSpec)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val dragSession = LocalLiquidMenuDragSession.current
@@ -1061,6 +1061,8 @@ private fun DetailCornerMenuGlassSurface(
     val animatedGlass = rememberAnimatedDetailCornerGlassState(spec)
     val lensSupported = remember(shape) { isLiquidGlassLensSupportedShape(shape) }
     val currentCanSample by rememberUpdatedState(canSampleBackdrop)
+    val currentLiveSpecProvider by rememberUpdatedState(liveSpecProvider)
+    val resolveLiveSpec: () -> DetailCornerGlassSpec = { currentLiveSpecProvider?.invoke() ?: animatedGlass.currentSpec() }
 
     Box(
         modifier = modifier
@@ -1101,7 +1103,7 @@ private fun DetailCornerMenuGlassSurface(
                         if (isFullyHidden || currentCanSample?.invoke() == false) {
                             LiquidBackdropEffects.Disabled
                         } else {
-                            val liveSpec = animatedGlass.currentSpec()
+                            val liveSpec = resolveLiveSpec()
                             LiquidBackdropEffects(
                                 blurRadiusPx = buttonOptics.blurRadius.toPx(),
                                 refractionHeightPx = buttonOptics.refractionHeight.toPx(),
@@ -1122,7 +1124,7 @@ private fun DetailCornerMenuGlassSurface(
                         if (isFullyHidden || !lensSupported || currentCanSample?.invoke() == false) {
                             null
                         } else {
-                            val liveSpec = animatedGlass.currentSpec()
+                            val liveSpec = resolveLiveSpec()
                             LiquidBackdropHighlight(
                                 width = 0.65.dp,
                                 blurRadius = 0.6.dp,
@@ -1147,7 +1149,7 @@ private fun DetailCornerMenuGlassSurface(
                         if (sourceAlpha < 0.999f) {
                             return@liquidBackdropSurface null
                         }
-                        val liveSpec = animatedGlass.currentSpec()
+                        val liveSpec = resolveLiveSpec()
                         LiquidBackdropShadow(
                             radius = 8.dp,
                             color = Color.Black.copy(
@@ -1164,14 +1166,10 @@ private fun DetailCornerMenuGlassSurface(
                             (dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f) > 0.001f
                     },
                     onDrawSurface = {
-                        val liveSpec = animatedGlass.currentSpec()
-                        drawDetailCornerGlassFill(
-                            spec = liveSpec,
-                            useFallbackFill = false,
-                        )
+                        drawDetailCornerGlassFill(spec = resolveLiveSpec(), useFallbackFill = false)
                     },
                     onDrawFront = {
-                        val liveSpec = animatedGlass.currentSpec()
+                        val liveSpec = resolveLiveSpec()
                         drawDualContrastGlassContour(
                             shape = shape,
                             isLightSurface = liveSpec.isLightSurface,
@@ -1184,11 +1182,8 @@ private fun DetailCornerMenuGlassSurface(
                         this
                             .clip(shape)
                             .drawWithContent {
-                                val liveSpec = animatedGlass.currentSpec()
-                                drawDetailCornerGlassFill(
-                                    spec = liveSpec,
-                                    useFallbackFill = true,
-                                )
+                                val liveSpec = resolveLiveSpec()
+                                drawDetailCornerGlassFill(spec = liveSpec, useFallbackFill = true)
                                 drawContent()
                                 drawDualContrastGlassContour(
                                     shape = shape,
@@ -1229,6 +1224,7 @@ internal fun DetailCornerActionCapsule(
     primaryActionEnabled: Boolean = true,
     glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
     canSampleBackdrop: (() -> Boolean)? = null,
+    liveSpecProvider: (() -> DetailCornerGlassSpec)? = null,
     primaryActionIcon: @Composable BoxScope.() -> Unit,
 ) {
     val moreBloomState = rememberLiquidMenuTriggerBloomState()
@@ -1240,6 +1236,9 @@ internal fun DetailCornerActionCapsule(
     val capsuleLensSupported = remember { isLiquidGlassLensSupportedShape(ContinuousCapsule) }
     val animatedGlass = rememberAnimatedDetailCornerGlassState(spec)
     val currentCanSample by rememberUpdatedState(canSampleBackdrop)
+    val currentLiveSpecProvider by rememberUpdatedState(liveSpecProvider)
+    val resolveLiveSpec: () -> DetailCornerGlassSpec = { currentLiveSpecProvider?.invoke() ?: animatedGlass.currentSpec() }
+    val syncMoreIconWithSpec = liveSpecProvider != null || moreIconTint == spec.iconTint
     var capsuleBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
 
     val primaryInteraction = remember { MutableInteractionSource() }
@@ -1298,7 +1297,7 @@ internal fun DetailCornerActionCapsule(
                     if (isFullyHidden || currentCanSample?.invoke() == false) {
                         LiquidBackdropEffects.Disabled
                     } else {
-                        val liveSpec = animatedGlass.currentSpec()
+                        val liveSpec = resolveLiveSpec()
                         LiquidBackdropEffects(
                             blurRadiusPx = buttonOptics.blurRadius.toPx(),
                             refractionHeightPx = buttonOptics.refractionHeight.toPx(),
@@ -1322,7 +1321,7 @@ internal fun DetailCornerActionCapsule(
                     ) {
                         null
                     } else {
-                        val liveSpec = animatedGlass.currentSpec()
+                        val liveSpec = resolveLiveSpec()
                         val boost = if (sourceAlpha < 0.999f) {
                             0f
                         } else {
@@ -1355,7 +1354,7 @@ internal fun DetailCornerActionCapsule(
                     if (sourceAlpha < 0.999f) {
                         return@liquidBackdropSurface null
                     }
-                    val liveSpec = animatedGlass.currentSpec()
+                    val liveSpec = resolveLiveSpec()
                     val boost = max(
                         moreBloomState.pressProgress.coerceIn(0f, 1f),
                         primaryPressAnim.value.coerceIn(0f, 1f) * 0.65f,
@@ -1376,14 +1375,10 @@ internal fun DetailCornerActionCapsule(
                         (dragSession?.triggerVisibilityAlpha(moreAnchorId) ?: 1f) > 0.001f
                 },
                 onDrawSurface = {
-                    val liveSpec = animatedGlass.currentSpec()
-                    drawDetailCornerGlassFill(
-                        spec = liveSpec,
-                        useFallbackFill = false,
-                    )
+                    drawDetailCornerGlassFill(spec = resolveLiveSpec(), useFallbackFill = false)
                 },
                 onDrawFront = {
-                    val liveSpec = animatedGlass.currentSpec()
+                    val liveSpec = resolveLiveSpec()
                     val isHandedOff =
                         (dragSession?.triggerVisibilityAlpha(moreAnchorId) ?: 1f) < 0.999f
                     val edgeBoost = if (isHandedOff) {
@@ -1406,13 +1401,10 @@ internal fun DetailCornerActionCapsule(
                     this
                         .clip(ContinuousCapsule)
                         .drawWithContent {
-                            val liveSpec = animatedGlass.currentSpec()
+                            val liveSpec = resolveLiveSpec()
                             val isHandedOff =
                                 (dragSession?.triggerVisibilityAlpha(moreAnchorId) ?: 1f) < 0.999f
-                            drawDetailCornerGlassFill(
-                                spec = liveSpec,
-                                useFallbackFill = true,
-                            )
+                            drawDetailCornerGlassFill(spec = liveSpec, useFallbackFill = true)
                             drawContent()
                             val edgeBoost = if (isHandedOff) {
                                 0f
@@ -1521,10 +1513,9 @@ internal fun DetailCornerActionCapsule(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Image(
-                painter = rememberVectorPainter(AmIcons.MoreHorizontal),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(moreIconTint),
+            DrawPhaseTintedVectorIcon(
+                vector = AmIcons.MoreHorizontal,
+                tintProvider = { if (syncMoreIconWithSpec) resolveLiveSpec().iconTint else moreIconTint },
                 modifier = Modifier
                     .offset(x = DetailCornerChromeMetrics.MoreIconOffsetX)
                     .size(DetailCornerChromeMetrics.MoreIconSize),

@@ -514,4 +514,81 @@ class ArtistDetailRedesignMathTest {
         )
         assertTrue(resolveArtistIsFavorite(artistIsStarred = true, actionCapabilities = null))
     }
+
+    @Test
+    fun `continuous iOS 26 corner light weight composites bottom scrim and exits hero smoothly`() {
+        val brightGrid = ArtistHeroLuminanceGrid(4, 4, FloatArray(16) { 0.90f })
+        val darkGrid = ArtistHeroLuminanceGrid(4, 4, FloatArray(16) { 0.15f })
+        val heroH = 1080f
+        val scrimH = 260f
+        val topBarTop = 100f
+        val topBarBottom = 210f
+
+        // Bottom black gradient reduces bright hero luminance over the bottom 34%
+        assertEquals(0f, computeArtistIos26BottomScrimAlpha(0.50f), 1e-4f)
+        assertEquals(0.28f, computeArtistIos26BottomScrimAlpha(0.83f), 0.01f)
+        assertEquals(0.56f, computeArtistIos26BottomScrimAlpha(1.00f), 1e-4f)
+
+        val brightTopWeight = computeArtistCornerLightWeight(
+            grid = brightGrid, hasHeroImage = true, heroGridReadyFraction = 1f, isDarkTheme = true,
+            scrollDistancePx = 0f, heroHeightPx = heroH, scrimHeightPx = scrimH,
+            topBarTopPx = topBarTop, topBarBottomPx = topBarBottom, leftFraction = 0.04f, rightFraction = 0.18f,
+        )
+        val brightBottomWeight = computeArtistCornerLightWeight(
+            grid = brightGrid, hasHeroImage = true, heroGridReadyFraction = 1f, isDarkTheme = true,
+            scrollDistancePx = 860f, heroHeightPx = heroH, scrimHeightPx = scrimH,
+            topBarTopPx = topBarTop, topBarBottomPx = topBarBottom, leftFraction = 0.04f, rightFraction = 0.18f,
+        )
+        assertEquals(1f, brightTopWeight, 1e-4f)
+        assertTrue("Bottom black gradient must darken bright hero weight ($brightBottomWeight)", brightBottomWeight < 0.5f)
+
+        // Hero exit progress ramps monotonically and reversibly over [heroH - scrimH, heroH - topBarTop]
+        val exitSamples = (800..1020 step 20).map { s ->
+            computeArtistIos26HeroExitProgress(s.toFloat(), heroH, scrimH, topBarTop)
+        }
+        assertEquals(0f, exitSamples.first(), 1e-4f)
+        assertEquals(1f, exitSamples.last(), 1e-4f)
+        for (i in 0 until exitSamples.lastIndex) {
+            assertTrue(exitSamples[i] <= exitSamples[i + 1] + 1e-5f)
+        }
+        assertEquals(
+            exitSamples[4],
+            computeArtistIos26HeroExitProgress(880f, heroH, scrimH, topBarTop),
+            1e-5f,
+        )
+
+        // Dark hero on Light theme transitions smoothly without any single-step jump
+        val lightThemeSteps = (0..1100 step 20).map { s ->
+            computeArtistCornerLightWeight(
+                grid = darkGrid, hasHeroImage = true, heroGridReadyFraction = 1f, isDarkTheme = false,
+                scrollDistancePx = s.toFloat(), heroHeightPx = heroH, scrimHeightPx = scrimH,
+                topBarTopPx = topBarTop, topBarBottomPx = topBarBottom, leftFraction = 0.04f, rightFraction = 0.18f,
+            )
+        }
+        assertEquals(0f, lightThemeSteps.first(), 1e-4f)
+        assertEquals(1f, lightThemeSteps.last(), 1e-4f)
+        for (i in 0 until lightThemeSteps.lastIndex) {
+            val delta = kotlin.math.abs(lightThemeSteps[i + 1] - lightThemeSteps[i])
+            assertTrue("Unexpected cliff of $delta between steps $i and ${i + 1}", delta < 0.25f)
+        }
+
+        // Cold load with image still decoding stays dark (0f) instead of flashing Light canvas (1f)
+        val coldLoading = computeArtistCornerLightWeight(
+            grid = null, hasHeroImage = true, heroGridReadyFraction = 0f, isDarkTheme = false,
+            scrollDistancePx = 0f, heroHeightPx = heroH, scrimHeightPx = scrimH,
+            topBarTopPx = topBarTop, topBarBottomPx = topBarBottom, leftFraction = 0.04f, rightFraction = 0.18f,
+        )
+        assertEquals(0f, coldLoading, 1e-4f)
+    }
+
+    @Test
+    fun `bilinear luminance sampling interpolates smoothly across grid cell boundaries`() {
+        val values = FloatArray(16) { idx -> if (idx / 4 < 2) 0.1f else 0.9f }
+        val grid = ArtistHeroLuminanceGrid(4, 4, values)
+        val s1 = sampleRegionLuminanceBilinear(grid, 0f, 1f, 0.30f, 0.40f)
+        val s2 = sampleRegionLuminanceBilinear(grid, 0f, 1f, 0.45f, 0.55f)
+        val s3 = sampleRegionLuminanceBilinear(grid, 0f, 1f, 0.60f, 0.70f)
+        assertTrue(s1 < s2 && s2 < s3)
+        assertEquals(0.5f, s2, 0.05f)
+    }
 }

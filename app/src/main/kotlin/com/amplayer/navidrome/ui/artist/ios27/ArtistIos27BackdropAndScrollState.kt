@@ -3,7 +3,6 @@ package com.amplayer.navidrome.ui.artist.ios27
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListState
@@ -13,16 +12,16 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.platform.LocalDensity
@@ -40,10 +39,10 @@ import com.amplayer.navidrome.ui.artist.ArtistHeroLuminanceGrid
 import com.amplayer.navidrome.ui.artist.ArtistResolvedPageData
 import com.amplayer.navidrome.ui.artist.ArtistSharedShellState
 import com.amplayer.navidrome.ui.artist.extractHeroLuminanceGrid
-import com.amplayer.navidrome.ui.artist.resolveCornerIsLightSurface
 import com.amplayer.navidrome.ui.artist.selectBestArtistHeroImage
+import com.amplayer.navidrome.ui.computeAlbumTopScrimAlpha
+import com.amplayer.navidrome.ui.lerpDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.rememberArtistBackdrop
-import com.amplayer.navidrome.ui.resolveArtistTopBarIsOverHero
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import kotlinx.coroutines.launch
 
@@ -69,9 +68,11 @@ internal class ArtistIos27OverscrollController(
 
 @Immutable
 internal data class ArtistIos27ChromeGlassState(
-    val leftSpec: DetailCornerGlassSpec,
-    val rightSpec: DetailCornerGlassSpec,
-    val topFeatherAlphaProvider: () -> Float,
+    val leftSpecProvider: () -> DetailCornerGlassSpec,
+    val rightSpecProvider: () -> DetailCornerGlassSpec,
+    val scrimAlphaProvider: () -> Float,
+    val scrimOverlayAlphaProvider: () -> Float,
+    val scrimBaseColorProvider: () -> Color,
 )
 
 @Composable
@@ -133,7 +134,7 @@ internal fun rememberArtistIos27PaletteTheme(
     val playIconTint = if (isDarkSurface) {
         lerp(backdropColor, Color.Black, 0.42f)
     } else {
-        amColors.brandPrimary
+        Color.White
     }
     val latestCardStyle = remember(isDarkSurface, primaryInk, secondaryInk, artworkBorder) {
         ArtistIos27LatestCardStyle(
@@ -227,10 +228,14 @@ internal fun rememberArtistIos27ChromeGlassState(
     artistKey: String?,
     listState: LazyListState,
     heroBitmap: Bitmap?,
+    hasHeroImage: Boolean,
+    heroTargetAspectRatio: Float,
+    heroAlignment: Alignment,
     heroHeightPx: Float,
     screenWidthPx: Float,
     statusBarTopDp: Dp,
     scrollOffsetProvider: () -> Float,
+    backdropColor: Color,
     isDarkSurface: Boolean,
     glassPalette: LiquidGlassPalette?,
 ): ArtistIos27ChromeGlassState {
@@ -239,89 +244,103 @@ internal fun rememberArtistIos27ChromeGlassState(
     val topBarBottomPx = with(density) {
         (statusBarTopDp + DetailCornerChromeMetrics.TopOffset + DetailCornerChromeMetrics.ControlHeight).toPx()
     }
-    val topBarMidYPx = with(density) {
-        (statusBarTopDp + DetailCornerChromeMetrics.TopBarCenterOffsetFromStatusBar).toPx()
-    }
+    val topScrimRampPx = with(density) { 18.dp.toPx() }
     var heroLuminanceGrid by remember(artistKey) { mutableStateOf<ArtistHeroLuminanceGrid?>(null) }
-    LaunchedEffect(heroBitmap) {
-        heroLuminanceGrid = heroBitmap?.let { extractHeroLuminanceGrid(it) }
-    }
-    val isOverHero by remember(listState, heroHeightPx, topBarMidYPx) {
-        derivedStateOf {
-            resolveArtistTopBarIsOverHero(
-                firstVisibleItemIndex = listState.firstVisibleItemIndex,
-                firstVisibleItemScrollOffsetPx = listState.firstVisibleItemScrollOffset,
-                heroHeightPx = heroHeightPx,
-                topBarCenterYPx = topBarMidYPx,
+    val heroGridReadyAnim = remember(artistKey) { Animatable(0f) }
+    LaunchedEffect(heroBitmap, heroTargetAspectRatio, heroAlignment) {
+        if (heroBitmap == null) {
+            heroLuminanceGrid = null
+            heroGridReadyAnim.snapTo(0f)
+        } else {
+            val extracted = extractHeroLuminanceGrid(
+                bitmap = heroBitmap,
+                targetAspectRatio = heroTargetAspectRatio,
+                alignment = heroAlignment,
             )
+            heroLuminanceGrid = extracted
+            if (extracted != null) {
+                heroGridReadyAnim.animateTo(1f, animationSpec = tween(durationMillis = 220))
+            }
         }
     }
-    val topFeatherAlphaState = animateFloatAsState(
-        targetValue = if (isOverHero) 0f else 1f,
-        animationSpec = tween(durationMillis = DetailCornerChromeMetrics.MODE_TRANSITION_DURATION_MS),
-        label = "artist_ios27_topbar_feather_alpha",
-    )
-    var leftIsLightHero by remember(artistKey) { mutableStateOf(!isDarkSurface) }
-    var rightIsLightHero by remember(artistKey) { mutableStateOf(!isDarkSurface) }
-    LaunchedEffect(
-        listState,
+    val darkHeroSpec = remember(glassPalette) {
+        resolveDetailCornerGlassSpec(isLightSurface = false, palette = glassPalette, isOverHeroArtwork = true)
+    }
+    val lightHeroSpec = remember(glassPalette) {
+        resolveDetailCornerGlassSpec(isLightSurface = true, palette = glassPalette, isOverHeroArtwork = true)
+    }
+    val canvasSpec = remember(isDarkSurface, glassPalette) {
+        resolveDetailCornerGlassSpec(isLightSurface = !isDarkSurface, palette = glassPalette, isOverHeroArtwork = false)
+    }
+    val backdropLuminance = remember(backdropColor) { backdropColor.luminance() }
+    val resolveCornerSpec: (Float, Float) -> DetailCornerGlassSpec = remember(
+        darkHeroSpec,
+        lightHeroSpec,
+        canvasSpec,
+        hasHeroImage,
+        isDarkSurface,
+        backdropLuminance,
         heroHeightPx,
         screenWidthPx,
         topBarTopPx,
         topBarBottomPx,
-        heroLuminanceGrid,
-        isOverHero,
-        isDarkSurface,
+        scrollOffsetProvider,
+        heroGridReadyAnim,
     ) {
-        // Stop scroll sampling once past the hero so lower-page scrolling does zero luminance work.
-        if (!isOverHero) {
-            val themeIsLight = !isDarkSurface
-            if (leftIsLightHero != themeIsLight) leftIsLightHero = themeIsLight
-            if (rightIsLightHero != themeIsLight) rightIsLightHero = themeIsLight
-            return@LaunchedEffect
-        }
-        var leftPrevious = leftIsLightHero
-        var rightPrevious = rightIsLightHero
-        snapshotFlow { scrollOffsetProvider() }.collect { scrollPx ->
-            val scrimProgress = computeIos27HeroScrimProgress(scrollPx, screenWidthPx)
-            if (scrimProgress >= 0.55f) {
-                val themeIsLight = !isDarkSurface
-                leftPrevious = themeIsLight
-                rightPrevious = themeIsLight
-                if (leftIsLightHero != themeIsLight) leftIsLightHero = themeIsLight
-                if (rightIsLightHero != themeIsLight) rightIsLightHero = themeIsLight
-                return@collect
+        { leftFraction, rightFraction ->
+            val scrollPx = scrollOffsetProvider()
+            val dissolveProgress = computeIos27HeroScrimProgress(scrollPx, screenWidthPx)
+            if (dissolveProgress >= 0.999f) {
+                canvasSpec
+            } else {
+                val heroWeight = computeIos27HeroLightWeight(
+                    grid = heroLuminanceGrid,
+                    hasHeroImage = hasHeroImage,
+                    heroGridReadyFraction = heroGridReadyAnim.value,
+                    isDarkSurface = isDarkSurface,
+                    backdropLuminance = backdropLuminance,
+                    scrollOffsetPx = scrollPx,
+                    heroHeightPx = heroHeightPx,
+                    screenWidthPx = screenWidthPx,
+                    topBarTopPx = topBarTopPx,
+                    topBarBottomPx = topBarBottomPx,
+                    leftFraction = leftFraction,
+                    rightFraction = rightFraction,
+                )
+                val heroSpec = lerpDetailCornerGlassSpec(darkHeroSpec, lightHeroSpec, heroWeight)
+                lerpDetailCornerGlassSpec(heroSpec, canvasSpec, dissolveProgress)
             }
-            fun resolve(start: Float, end: Float, previous: Boolean): Boolean = resolveCornerIsLightSurface(
-                isOverHero = true,
-                isDarkTheme = isDarkSurface,
-                grid = heroLuminanceGrid,
-                scrollDistancePx = scrollPx,
-                heroHeightPx = heroHeightPx,
-                topBarTopPx = topBarTopPx,
-                topBarBottomPx = topBarBottomPx,
-                leftFraction = start,
-                rightFraction = end,
-                previousIsLight = previous,
-                parallaxSpeedRatio = ARTIST_IOS27_HERO_PARALLAX_RATIO,
-            )
-            val nextLeft = resolve(0.04f, 0.18f, leftPrevious)
-            val nextRight = resolve(0.70f, 0.96f, rightPrevious)
-            leftPrevious = nextLeft
-            rightPrevious = nextRight
-            if (leftIsLightHero != nextLeft) leftIsLightHero = nextLeft
-            if (rightIsLightHero != nextRight) rightIsLightHero = nextRight
         }
     }
-    val leftSpec = remember(leftIsLightHero, isOverHero, glassPalette) {
-        resolveDetailCornerGlassSpec(isLightSurface = leftIsLightHero, palette = glassPalette, isOverHeroArtwork = isOverHero)
+    val leftSpecProvider = remember(resolveCornerSpec) { { resolveCornerSpec(0.04f, 0.18f) } }
+    val rightSpecProvider = remember(resolveCornerSpec) { { resolveCornerSpec(0.70f, 0.96f) } }
+    val scrimAlphaProvider = remember(listState, topScrimRampPx) {
+        {
+            computeAlbumTopScrimAlpha(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                rampPx = topScrimRampPx,
+            )
+        }
     }
-    val rightSpec = remember(rightIsLightHero, isOverHero, glassPalette) {
-        resolveDetailCornerGlassSpec(isLightSurface = rightIsLightHero, palette = glassPalette, isOverHeroArtwork = isOverHero)
+    val scrimOverlayAlphaProvider = remember(scrollOffsetProvider, screenWidthPx) {
+        { computeIos27HeroScrimProgress(scrollOffsetProvider(), screenWidthPx) }
+    }
+    val scrimBaseColorProvider = remember(backdropColor, isDarkSurface, scrollOffsetProvider, screenWidthPx) {
+        {
+            computeIos27BackdropDarkenedColor(
+                backdropColor = backdropColor,
+                isDarkSurface = isDarkSurface,
+                scrollOffsetPx = scrollOffsetProvider(),
+                screenWidthPx = screenWidthPx,
+            )
+        }
     }
     return ArtistIos27ChromeGlassState(
-        leftSpec = leftSpec,
-        rightSpec = rightSpec,
-        topFeatherAlphaProvider = { topFeatherAlphaState.value },
+        leftSpecProvider = leftSpecProvider,
+        rightSpecProvider = rightSpecProvider,
+        scrimAlphaProvider = scrimAlphaProvider,
+        scrimOverlayAlphaProvider = scrimOverlayAlphaProvider,
+        scrimBaseColorProvider = scrimBaseColorProvider,
     )
 }

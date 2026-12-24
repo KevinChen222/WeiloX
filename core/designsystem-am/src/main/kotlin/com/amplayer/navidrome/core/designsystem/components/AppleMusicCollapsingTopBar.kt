@@ -423,6 +423,11 @@ val DEFAULT_TOP_PROGRESSIVE_BLUR_RADIUS: Dp = 12.dp
 internal fun resolveTopProgressiveScrimTopAlpha(isBlurActive: Boolean): Float =
     if (isBlurActive) TOP_PROGRESSIVE_SCRIM_BLURRED_TOP_ALPHA else TOP_PROGRESSIVE_SCRIM_FALLBACK_TOP_ALPHA
 
+internal fun resolveTopProgressiveScrimOverlayAlpha(blurAlpha: Float, overlayAlphaOverride: Float?): Float {
+    val raw = overlayAlphaOverride ?: blurAlpha
+    return if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
+}
+
 private class TopProgressiveScrimBrushCache {
     private var cachedColor: Color = Color.Unspecified
     private var cachedHeight: Float = Float.NaN
@@ -469,17 +474,8 @@ fun buildTopProgressiveScrimBrush(
 
 /**
  * Soft edge-free vertical progressive top blur + protective gradient scrim for top-level browse
- * tabs and floating headers.
- *
- * - **API 33+ with live [backdrop] & [enableProgressiveBlur]**: renders a `0.5x` half-resolution
- *   two-pass separable variable-radius Gaussian blur (`maxBlurRadius` at `y = 0` -> exact `0` at
- *   `y = height`, zero hard edge line, zero `DstIn` offscreen layer, zero idle frames) overlaid
- *   with a cached [MochiSmoothGradient] mist (`0.78 -> 0f`) so scrolling content softens
- *   progressively as it enters the top bar while keeping status-bar icons crisp.
- * - **API 29–32 / static fallback / disabled**: falls back seamlessly to the cached
- *   [MochiSmoothGradient] (`0.94 -> 0f`) with zero GPU blur cost.
- * - Visibility and sampling are gated strictly in the draw phase via [alphaProvider] and
- *   [canSampleBackdrop] for zero recomposition during 120Hz scrolling.
+ * tabs and floating headers. Visibility, base color, overlay mist alpha, and sampling are gated
+ * strictly in the draw phase for zero recomposition during 120Hz scrolling.
  */
 @Composable
 fun AmTopProgressiveScrim(
@@ -491,41 +487,40 @@ fun AmTopProgressiveScrim(
     topBackdropDarkness: Float? = null,
     maxBlurRadius: Dp = DEFAULT_TOP_PROGRESSIVE_BLUR_RADIUS,
     canSampleBackdrop: (() -> Boolean)? = null,
+    scrimOverlayAlphaProvider: (() -> Float)? = null,
+    baseColorProvider: (() -> Color)? = null,
 ) {
     val glassTier = LocalLiquidGlassTier.current
     val effectiveScrimColor = remember(baseColor, topBackdropDarkness) {
-        resolveAdaptiveProgressiveTopScrimColor(
-            baseScrimColor = baseColor,
-            topBackdropDarkness = topBackdropDarkness,
-        )
+        resolveAdaptiveProgressiveTopScrimColor(baseScrimColor = baseColor, topBackdropDarkness = topBackdropDarkness)
     }
     val brushCache = remember { TopProgressiveScrimBrushCache() }
+    val currentOverlayAlphaProvider by rememberUpdatedState(scrimOverlayAlphaProvider)
+    val currentBaseColorProvider by rememberUpdatedState(baseColorProvider)
 
     Box(
         modifier = modifier
-            .previewChromeTopFeatherOccluder(
-                alphaProvider = alphaProvider,
-            )
+            .previewChromeTopFeatherOccluder(alphaProvider = alphaProvider)
             .liquidProgressiveTopBlur(
-            backdrop = backdrop,
-            maxBlurRadius = maxBlurRadius,
-            scrimColor = Color.Transparent,
-            alphaProvider = alphaProvider,
-            blurEnabled = enableProgressiveBlur,
-            glassTier = glassTier,
-            topBackdropDarkness = null,
-            canSampleBackdrop = canSampleBackdrop,
-            onDrawOverlay = { isBlurActive, a ->
-                if (effectiveScrimColor.alpha > 0.001f && size.width > 0f && size.height > 0f) {
-                    val brush = brushCache.obtain(
-                        baseColor = effectiveScrimColor,
-                        height = size.height,
-                        isBlurActive = isBlurActive,
-                    )
-                    drawRect(brush = brush, alpha = a)
-                }
-            },
-        ),
+                backdrop = backdrop,
+                maxBlurRadius = maxBlurRadius,
+                scrimColor = Color.Transparent,
+                alphaProvider = alphaProvider,
+                blurEnabled = enableProgressiveBlur,
+                glassTier = glassTier,
+                topBackdropDarkness = null,
+                canSampleBackdrop = canSampleBackdrop,
+                onDrawOverlay = { isBlurActive, a ->
+                    val overlayAlpha = resolveTopProgressiveScrimOverlayAlpha(a, currentOverlayAlphaProvider?.invoke())
+                    val resolvedColor = currentBaseColorProvider?.invoke()?.let {
+                        resolveAdaptiveProgressiveTopScrimColor(baseScrimColor = it, topBackdropDarkness = topBackdropDarkness)
+                    } ?: effectiveScrimColor
+                    if (overlayAlpha > 0.001f && resolvedColor.alpha > 0.001f && size.width > 0f && size.height > 0f) {
+                        val brush = brushCache.obtain(resolvedColor, size.height, isBlurActive)
+                        drawRect(brush = brush, alpha = overlayAlpha)
+                    }
+                },
+            ),
     )
 }
 

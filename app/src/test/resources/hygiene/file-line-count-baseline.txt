@@ -8,14 +8,14 @@ app/src/main/kotlin/com/amplayer/navidrome/data/recommendations/DailyRecommendat
 app/src/main/kotlin/com/amplayer/navidrome/ui/AddServerScreen.kt=722
 app/src/main/kotlin/com/amplayer/navidrome/ui/AlbumDetailScreen.kt=882
 app/src/main/kotlin/com/amplayer/navidrome/ui/AmbientArtworkLoader.kt=652
-app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellBrowseHost.kt=1334
+app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellBrowseHost.kt=1333
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellModalSheetsHost.kt=894
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppleMusicAppShell.kt=1164
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppleMusicContextMenus.kt=626
 app/src/main/kotlin/com/amplayer/navidrome/ui/ContextMenuEntityMenus.kt=650
 app/src/main/kotlin/com/amplayer/navidrome/ui/DailyRecommendationsScreen.kt=1097
 app/src/main/kotlin/com/amplayer/navidrome/ui/DailyRecommendationsViewModel.kt=586
-app/src/main/kotlin/com/amplayer/navidrome/ui/DetailCornerGlassControls.kt=1617
+app/src/main/kotlin/com/amplayer/navidrome/ui/DetailCornerGlassControls.kt=1608
 app/src/main/kotlin/com/amplayer/navidrome/ui/HomeShelfModels.kt=883
 app/src/main/kotlin/com/amplayer/navidrome/ui/LibraryAlbumBrowseSection.kt=861
 app/src/main/kotlin/com/amplayer/navidrome/ui/LibraryBrowseViewModel.kt=1123
@@ -124,7 +124,7 @@ core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/co
 core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/components/AmBottomTabCapsuleSearch.kt=577
 core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/components/AmIcons.kt=1137
 core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/components/AmNowPlayingArtwork.kt=731
-core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/components/AppleMusicCollapsingTopBar.kt=730
+core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/components/AppleMusicCollapsingTopBar.kt=725
 core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/fluid/FluidArtworkBackground.kt=1247
 core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/fluid/FluidArtworkProcessor.kt=959
 core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/mochi/PreviewChromeOccluders.kt=514

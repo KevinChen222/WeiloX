@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui.artist
 
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
@@ -13,7 +14,10 @@ import com.amplayer.navidrome.core.source.PluginNormalizedRect
 import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.ui.artist.ios27.Ios27ContentRailItem
 import com.amplayer.navidrome.ui.artist.ios27.Ios27OverscrollState
+import com.amplayer.navidrome.ui.artist.ios27.computeIos27BackdropDarkenedColor
 import com.amplayer.navidrome.ui.artist.ios27.computeIos27BackdropDepthDarkening
+import com.amplayer.navidrome.ui.artist.ios27.computeIos27BottomMeltAlpha
+import com.amplayer.navidrome.ui.artist.ios27.computeIos27CornerLightWeight
 import com.amplayer.navidrome.ui.artist.ios27.computeIos27HeroBlurProgress
 import com.amplayer.navidrome.ui.artist.ios27.computeIos27HeroOverscrollScale
 import com.amplayer.navidrome.ui.artist.ios27.computeIos27HeroParallaxTranslationPx
@@ -291,5 +295,67 @@ class ArtistIos27MathTest {
             merged.map { it.stableKey },
         )
         assertTrue(merged.first() is Ios27ContentRailItem.Plugin)
+    }
+
+    @Test
+    fun `iOS 27 continuous corner light weight has zero cliffs across 0 to 1_2W in dark and light modes`() {
+        val widthPx = 402f
+        val heroHeightPx = widthPx * 1.16f
+        val topBarTop = 44f
+        val topBarBottom = 88f
+        val brightGrid = ArtistHeroLuminanceGrid(4, 4, FloatArray(16) { 0.90f })
+        val darkGrid = ArtistHeroLuminanceGrid(4, 4, FloatArray(16) { 0.12f })
+
+        // Bottom melt matches hero multi-stop ramp
+        assertEquals(0f, computeIos27BottomMeltAlpha(0.50f), 1e-4f)
+        assertEquals(0.24f, computeIos27BottomMeltAlpha(0.74f), 1e-4f)
+        assertEquals(0.62f, computeIos27BottomMeltAlpha(0.84f), 1e-4f)
+        assertEquals(1f, computeIos27BottomMeltAlpha(1.00f), 1e-4f)
+
+        // Bright hero in Dark mode transitions smoothly from 1f -> 0f with zero cliff at 0.55 scrim or 1.0W
+        val darkModeWeights = (0..120).map { step ->
+            val scrollPx = widthPx * (step * 0.01f)
+            computeIos27CornerLightWeight(
+                grid = brightGrid, hasHeroImage = true, heroGridReadyFraction = 1f,
+                isDarkSurface = true, backdropLuminance = 0.08f,
+                scrollOffsetPx = scrollPx, heroHeightPx = heroHeightPx, screenWidthPx = widthPx,
+                topBarTopPx = topBarTop, topBarBottomPx = topBarBottom,
+                leftFraction = 0.04f, rightFraction = 0.18f,
+            )
+        }
+        assertEquals(1f, darkModeWeights.first(), 1e-4f)
+        assertEquals(0f, darkModeWeights.last(), 1e-4f)
+        for (i in 0 until darkModeWeights.lastIndex) {
+            val delta = kotlin.math.abs(darkModeWeights[i + 1] - darkModeWeights[i])
+            assertTrue("Dark mode cliff of $delta at step $i", delta < 0.12f)
+            assertTrue("Expected monotonic decrease in dark mode", darkModeWeights[i + 1] <= darkModeWeights[i] + 1e-4f)
+        }
+
+        // Dark hero in Light mode transitions smoothly from 0f -> 1f with zero cliff
+        val lightModeWeights = (0..120).map { step ->
+            val scrollPx = widthPx * (step * 0.01f)
+            computeIos27CornerLightWeight(
+                grid = darkGrid, hasHeroImage = true, heroGridReadyFraction = 1f,
+                isDarkSurface = false, backdropLuminance = 0.92f,
+                scrollOffsetPx = scrollPx, heroHeightPx = heroHeightPx, screenWidthPx = widthPx,
+                topBarTopPx = topBarTop, topBarBottomPx = topBarBottom,
+                leftFraction = 0.04f, rightFraction = 0.18f,
+            )
+        }
+        assertEquals(0f, lightModeWeights.first(), 1e-4f)
+        assertEquals(1f, lightModeWeights.last(), 1e-4f)
+        for (i in 0 until lightModeWeights.lastIndex) {
+            val delta = kotlin.math.abs(lightModeWeights[i + 1] - lightModeWeights[i])
+            assertTrue("Light mode cliff of $delta at step $i", delta < 0.12f)
+            assertTrue("Expected monotonic increase in light mode", lightModeWeights[i + 1] >= lightModeWeights[i] - 1e-4f)
+        }
+
+        // Depth-darkened backdrop color darkens perceptually to lerp(base, Black, 0.30f) on dark surfaces
+        val base = Color(0.4f, 0.4f, 0.4f, 1f)
+        val atTop = computeIos27BackdropDarkenedColor(base, isDarkSurface = true, scrollOffsetPx = 0f, screenWidthPx = widthPx)
+        val deep = computeIos27BackdropDarkenedColor(base, isDarkSurface = true, scrollOffsetPx = widthPx * 4f, screenWidthPx = widthPx)
+        assertEquals(base, atTop)
+        assertEquals(androidx.compose.ui.graphics.lerp(base, Color.Black, 0.30f), deep)
+        assertTrue(deep.red < atTop.red)
     }
 }
