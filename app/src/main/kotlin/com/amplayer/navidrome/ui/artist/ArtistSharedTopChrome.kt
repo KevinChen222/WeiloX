@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,8 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -35,7 +34,6 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.designsystem.components.AmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.DEFAULT_TOP_PROGRESSIVE_BLUR_RADIUS
@@ -53,6 +51,7 @@ import com.amplayer.navidrome.ui.ARTIST_MENU_ACTION_SHUFFLE
 import com.amplayer.navidrome.ui.DetailCornerActionCapsule
 import com.amplayer.navidrome.ui.DetailCornerBackButton
 import com.amplayer.navidrome.ui.DetailCornerChromeMetrics
+import com.amplayer.navidrome.ui.DetailCornerGlassSpec
 import com.amplayer.navidrome.ui.DrawPhaseTintedVectorIcon
 import com.amplayer.navidrome.ui.artist.ios27.ArtistIos27TrailingTopActions
 import com.amplayer.navidrome.ui.artist.ios27.IOS27_TOP_BAR_HORIZONTAL_INSET
@@ -62,29 +61,69 @@ import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.resolveArtistAlbumSortOrderFromMenuAction
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.content.mochiBounce
-import ui.feice.mochi.navigation.MochiNavigator
 
 /**
- * Isolated leaf observer forwarding [MochiNavigator.isTransitioning] to [AmDockBackdropScrollSignal]
- * so transition-edge flips never recompose [com.amplayer.navidrome.ui.ArtistDetailScreen].
+ * Resolves the draw-phase glass spec for the pinned Artist back button. During a section slide,
+ * snaps [DetailCornerGlassSpec.lightSurfaceWeight] (which keys `faceRecipe` in
+ * `HalfResLiquidBackdropNode.obtainCachedRenderEffect`) to the target endpoint to avoid per-frame
+ * AGSL shader/RenderEffect rebuilds while smoothly interpolating fills and icon tint.
  */
-@Composable
-internal fun ArtistSectionNavBackdropObserver(
-    sectionNav: MochiNavigator,
-    dockBackdropSignal: AmDockBackdropScrollSignal?,
-) {
-    val signalKey = remember { Any() }
-    val isTransitioning = sectionNav.isTransitioning
-    DisposableEffect(dockBackdropSignal, signalKey, isTransitioning) {
-        dockBackdropSignal?.setSourceScrolling(signalKey, isTransitioning)
-        onDispose { dockBackdropSignal?.setSourceScrolling(signalKey, false) }
+internal fun resolveArtistLeftCornerSpec(
+    rootSpec: DetailCornerGlassSpec,
+    sectionAllSpec: DetailCornerGlassSpec,
+    slideCover: Float,
+    isSectionAllOpen: Boolean,
+    isSectionTransitioning: Boolean,
+): DetailCornerGlassSpec {
+    val p = if (slideCover.isFinite()) slideCover.coerceIn(0f, 1f) else 0f
+    val blended = lerpDetailCornerGlassSpec(start = rootSpec, stop = sectionAllSpec, fraction = p)
+    if (!isSectionTransitioning) return blended
+    val targetSpec = if (isSectionAllOpen) sectionAllSpec else rootSpec
+    return blended.copy(
+        mode = targetSpec.mode,
+        isLightSurface = targetSpec.isLightSurface,
+        lightSurfaceWeight = targetSpec.lightSurfaceWeight,
+    )
+}
+
+/**
+ * Resolves a constant scrim base color during horizontal section slides so
+ * `TopProgressiveScrimBrushCache` avoids per-frame 17-stop gradient allocations.
+ */
+internal fun resolveArtistScrimBaseColor(
+    rootBaseColor: Color,
+    sectionAllBaseColor: Color,
+    slideCover: Float,
+    isSectionAllOpen: Boolean,
+    isSectionTransitioning: Boolean,
+): Color {
+    if (isSectionTransitioning) {
+        return if (isSectionAllOpen) sectionAllBaseColor else rootBaseColor
     }
+    val p = if (slideCover.isFinite()) slideCover.coerceIn(0f, 1f) else 0f
+    return if (p >= 0.5f) sectionAllBaseColor else rootBaseColor
+}
+
+/**
+ * Gates offscreen backdrop sampling on the shrinking/fading trailing top-bar controls while any
+ * navigation slide is active, preventing per-frame offscreen re-records at scaled sizes.
+ */
+internal fun canArtistTrailingSampleBackdrop(
+    isNavTransitioning: Boolean,
+    isSectionTransitioning: Boolean,
+    buttonsCanSampleBackdrop: Boolean,
+    slideCover: Float,
+): Boolean {
+    if (isNavTransitioning || isSectionTransitioning || !buttonsCanSampleBackdrop) return false
+    val p = if (slideCover.isFinite()) slideCover.coerceIn(0f, 1f) else 1f
+    return p < 0.99f
 }
 
 /**
  * Single hoisted Artist top chrome shared across both the root page (iOS 26 / iOS 27) and pushed
- * SectionAll pages inside `MochiNavHost`. All scroll luminance, blur progression, slide morphing,
- * and icon tint interpolation execute strictly in draw/layer phase for zero scroll recomposition.
+ * SectionAll pages inside `IosParallaxNavHost`. All scroll luminance, blur progression, slide
+ * morphing, and icon tint interpolation execute strictly in draw/layer phase for zero scroll
+ * recomposition.
  */
 @Composable
 internal fun ArtistSharedTopChrome(
@@ -174,18 +213,25 @@ internal fun ArtistSharedTopChrome(
         }
     }
 
-    val liveLeftSpecProvider: () -> com.amplayer.navidrome.ui.DetailCornerGlassSpec = {
-        lerpDetailCornerGlassSpec(
-            start = bridge.rootLeftSpecProvider(),
-            stop = state.sectionAllCanvasSpec,
-            fraction = state.slideCoverProvider(),
+    val liveLeftSpecProvider: () -> DetailCornerGlassSpec = {
+        resolveArtistLeftCornerSpec(
+            rootSpec = bridge.rootLeftSpecProvider(),
+            sectionAllSpec = state.sectionAllCanvasSpec,
+            slideCover = state.slideCoverProvider(),
+            isSectionAllOpen = state.isSectionAllOpen,
+            isSectionTransitioning = state.isSectionTransitioningProvider(),
         )
     }
-    val liveRightSpecProvider: () -> com.amplayer.navidrome.ui.DetailCornerGlassSpec = {
+    val liveRightSpecProvider: () -> DetailCornerGlassSpec = {
         bridge.rootRightSpecProvider()
     }
     val trailingCanSampleBackdrop: () -> Boolean = {
-        state.buttonsCanSampleBackdrop() && state.slideCoverProvider() < 0.99f
+        canArtistTrailingSampleBackdrop(
+            isNavTransitioning = state.isNavTransitioningProvider(),
+            isSectionTransitioning = state.isSectionTransitioningProvider(),
+            buttonsCanSampleBackdrop = state.buttonsCanSampleBackdrop(),
+            slideCover = state.slideCoverProvider(),
+        )
     }
     val showTrailingControls by remember(isRootInteractive, state.slideCoverProvider) {
         derivedStateOf { isRootInteractive || state.slideCoverProvider() < 0.999f }
@@ -214,8 +260,13 @@ internal fun ArtistSharedTopChrome(
                 lerp(bridge.rootScrimOverlayAlphaProvider(), bridge.sectionAllScrimAlphaProvider(), p)
             },
             baseColorProvider = {
-                val p = state.slideCoverProvider().coerceIn(0f, 1f)
-                lerpColor(bridge.rootScrimBaseColorProvider(), amColors.bgCanvas, p)
+                resolveArtistScrimBaseColor(
+                    rootBaseColor = bridge.rootScrimBaseColorProvider(),
+                    sectionAllBaseColor = amColors.bgCanvas,
+                    slideCover = state.slideCoverProvider(),
+                    isSectionAllOpen = state.isSectionAllOpen,
+                    isSectionTransitioning = state.isSectionTransitioningProvider(),
+                )
             },
             backdrop = state.backdrop,
             enableProgressiveBlur = browseBackdropAllowed(),

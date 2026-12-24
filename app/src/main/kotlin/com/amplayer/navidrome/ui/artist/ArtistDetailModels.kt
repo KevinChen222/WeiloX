@@ -358,6 +358,8 @@ internal fun resolveHeroImageAlignment(focalPoint: PluginNormalizedPoint?): Alig
     val staticFallbackSpec: DetailCornerGlassSpec,
     val sectionAllCanvasSpec: DetailCornerGlassSpec,
     val slideCoverProvider: () -> Float,
+    val isNavTransitioningProvider: () -> Boolean = { false },
+    val isSectionTransitioningProvider: () -> Boolean = { false },
     val topChromeKey: AlbumZoomTopChromeKey,
     val backdrop: LiquidBackdrop? = null,
     val scrimCanSampleBackdrop: () -> Boolean = { true },

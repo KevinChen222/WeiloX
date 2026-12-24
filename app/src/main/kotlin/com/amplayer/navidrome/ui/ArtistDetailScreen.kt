@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,12 +10,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -24,8 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -49,19 +46,19 @@ import com.amplayer.navidrome.ui.artist.ArtistIos26Content
 import com.amplayer.navidrome.ui.artist.ArtistPluginSectionActions
 import com.amplayer.navidrome.ui.artist.ArtistRootChromeBridge
 import com.amplayer.navidrome.ui.artist.ArtistSectionAllBody
-import com.amplayer.navidrome.ui.artist.ArtistSectionNavBackdropObserver
+import com.amplayer.navidrome.ui.artist.ArtistSectionAutomationAndBackGuard
+import com.amplayer.navidrome.ui.artist.ArtistSectionNavHolder
+import com.amplayer.navidrome.ui.artist.ArtistSectionNavStage
+import com.amplayer.navidrome.ui.artist.ArtistSectionTopChromeHost
 import com.amplayer.navidrome.ui.artist.ArtistSharedShellActions
 import com.amplayer.navidrome.ui.artist.ArtistSharedShellState
-import com.amplayer.navidrome.ui.artist.ArtistSharedTopChrome
 import com.amplayer.navidrome.ui.artist.ArtistSongRowActions
 import com.amplayer.navidrome.ui.artist.ArtistTopChromeActions
 import com.amplayer.navidrome.ui.artist.ArtistTopChromeUiState
 import com.amplayer.navidrome.ui.artist.ArtistTopSongsUiState
 import com.amplayer.navidrome.ui.artist.buildArtistUiDiscographySections
 import com.amplayer.navidrome.ui.artist.ios27.ArtistIos27Content
-import com.amplayer.navidrome.ui.artist.parseArtistFullListDestination
 import com.amplayer.navidrome.ui.artist.partitionArtistAlbumsAndAppearsOn
-import com.amplayer.navidrome.ui.artist.resolveArtistFullListTitle
 import com.amplayer.navidrome.ui.artist.resolveArtistLayoutMetrics
 import com.amplayer.navidrome.ui.artist.resolveArtistPageSections
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
@@ -73,11 +70,6 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import kotlinx.collections.immutable.toImmutableList
-import ui.feice.mochi.navigation.MochiNavDefaults
-import ui.feice.mochi.navigation.MochiNavHost
-import ui.feice.mochi.navigation.rememberMochiNavigator
-
-private const val ARTIST_ROOT_ROUTE = "artist:root"
 
 @Composable
 fun ArtistDetailScreen(
@@ -142,9 +134,11 @@ fun ArtistDetailScreen(
         mutableStateOf(albumsPaginationState.initialSortOrder)
     }
     val selectedSortOrder = albumsPaginationState.selectedSortOrderOverride ?: localSortOrder
-    val updateSortOrder: (ArtistAlbumSortOrder) -> Unit = { next ->
-        localSortOrder = next
-        actions.onSelectedSortOrderChange?.invoke(next)
+    val updateSortOrder: (ArtistAlbumSortOrder) -> Unit = remember(artistKey, actions.onSelectedSortOrderChange) {
+        { next ->
+            localSortOrder = next
+            actions.onSelectedSortOrderChange?.invoke(next)
+        }
     }
     val (primaryAlbums, combinedAppearsOnAlbums) = remember(
         artist?.id,
@@ -209,12 +203,14 @@ fun ArtistDetailScreen(
     }
     val displayedSongs = resolvedPage.topSongs
     val onPlayArtistSongs = actions.onPlayArtistSongs
-    val heroPrimaryPlay: () -> Unit = {
-        if (displayedSongs.isNotEmpty() && onPlayArtistSongs != null) {
-            onPlayArtistSongs(displayedSongs, 0)
-        } else {
-            heroPlayableAlbums.firstOrNull()?.let {
-                actions.onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NOW)
+    val heroPrimaryPlay: () -> Unit = remember(displayedSongs, onPlayArtistSongs, heroPlayableAlbums, actions.onPlayAlbumQuick) {
+        {
+            if (displayedSongs.isNotEmpty() && onPlayArtistSongs != null) {
+                onPlayArtistSongs(displayedSongs, 0)
+            } else {
+                heroPlayableAlbums.firstOrNull()?.let {
+                    actions.onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NOW)
+                }
             }
         }
     }
@@ -273,141 +269,133 @@ fun ArtistDetailScreen(
     }
 
     key(artistKey) {
-        val sectionNav = rememberMochiNavigator(ARTIST_ROOT_ROUTE)
-        val destinationRegistry = remember { mutableStateMapOf<String, ArtistFullListDestination>() }
-        val openFullList: (ArtistFullListDestination) -> Unit = { destination ->
-            if (!sectionNav.canPop) {
-                destinationRegistry[destination.routeKey] = destination
-                sectionNav.push(destination.routeKey)
+        val activeSectionRouteKeyState = rememberSaveable(artistKey) { mutableStateOf<String?>(null) }
+        val sectionNavHolder = remember(artistKey) { ArtistSectionNavHolder() }
+        val destinationRegistry = remember(artistKey) { mutableStateMapOf<String, ArtistFullListDestination>() }
+        val openFullList: (ArtistFullListDestination) -> Unit = remember(artistKey) {
+            { destination ->
+                if (activeSectionRouteKeyState.value == null) {
+                    destinationRegistry[destination.routeKey] = destination
+                    activeSectionRouteKeyState.value = destination.routeKey
+                }
             }
         }
-        val isSectionAllOpen by remember(sectionNav) { derivedStateOf { sectionNav.canPop } }
-        ArtistSectionNavBackdropObserver(sectionNav = sectionNav, dockBackdropSignal = dockBackdropSignal)
+        val popSection: () -> Unit = remember(artistKey) { { activeSectionRouteKeyState.value = null } }
+        val isNavTransitioningState = rememberUpdatedState(isNavTransitioning)
+        val showBioState = rememberUpdatedState(showFullBiographyDialog)
+        val albumZoomActiveState = rememberUpdatedState(albumZoomController?.isActive == true)
+        val freezeBackdropProvider = remember(sectionNavHolder) {
+            { (isNavTransitioningState.value || sectionNavHolder.isTransitioning) && !albumZoomActiveState.value }
+        }
+        val scrimCanSampleProvider = remember(sectionNavHolder) {
+            { !isNavTransitioningState.value && !sectionNavHolder.isTransitioning && !showBioState.value }
+        }
+        val buttonsCanSampleProvider = remember { { !showBioState.value } }
+        val isNavTransitioningProvider = remember { { isNavTransitioningState.value } }
 
-        BackHandler(enabled = handleSystemBack && !isSectionAllOpen, onBack = actions.onBack)
-        if (isSectionAllOpen) {
-            RegisterAutomationOverlay(
-                overlayId = "library.artist.detail.section_all",
-                occludedTargetPrefix = "library.artist.detail",
-                onBack = { sectionNav.pop() },
+        ArtistSectionAutomationAndBackGuard(
+            activeSectionRouteKeyState = activeSectionRouteKeyState,
+            handleSystemBack = handleSystemBack,
+            onRootBack = actions.onBack,
+            onPopSection = popSection,
+        )
+
+        val songRowActions = remember(displayedSongs, onPlayArtistSongs, openFullList, actions, topSongsPluginSection) {
+            ArtistSongRowActions(
+                onPlaySongAtIndex = { index -> onPlayArtistSongs?.invoke(displayedSongs, index); Unit },
+                onOpenAllSongs = { openFullList(ArtistFullListDestination.Songs) },
+                onGoToAlbum = actions.onOpenAlbum,
+                onGoToArtists = actions.onGoToArtists,
+                onLoadMoreSongs = topSongsPluginSection?.let { sec ->
+                    {
+                        if (!sec.loadMoreError.isNullOrBlank()) actions.onRetryPluginSection(sec.id)
+                        else actions.onLoadMorePluginSection(sec.id)
+                    }
+                } ?: actions.onLoadMoreSongs,
             )
         }
-
-        val songRowActions = ArtistSongRowActions(
-            onPlaySongAtIndex = { index -> onPlayArtistSongs?.invoke(displayedSongs, index); Unit },
-            onOpenAllSongs = { openFullList(ArtistFullListDestination.Songs) },
-            onGoToAlbum = actions.onOpenAlbum,
-            onGoToArtists = actions.onGoToArtists,
-            onLoadMoreSongs = if (topSongsPluginSection != null) {
-                {
-                    if (!topSongsPluginSection.loadMoreError.isNullOrBlank()) {
-                        actions.onRetryPluginSection(topSongsPluginSection.id)
-                    } else {
-                        actions.onLoadMorePluginSection(topSongsPluginSection.id)
-                    }
-                }
-            } else {
-                actions.onLoadMoreSongs
-            },
-        )
-        val albumCardActions = ArtistAlbumCardActions(
-            onOpenAlbum = actions.onOpenAlbum,
-            onOpenAlbumWithAnchor = actions.onOpenAlbumWithAnchor,
-            onPlayAlbumQuick = actions.onPlayAlbumQuick,
-            onGoToArtists = actions.onGoToArtists,
-            onOpenSectionAll = { kind -> openFullList(ArtistFullListDestination.Discography(kind)) },
-            onLoadMoreAlbums = actions.onLoadMoreAlbums,
-        )
-        val pluginSectionActions = ArtistPluginSectionActions(
-            onOpenSectionAll = { sectionId, title ->
-                openFullList(ArtistFullListDestination.PluginSection(sectionId, title))
-            },
-            onLoadMoreSection = actions.onLoadMorePluginSection,
-            onRetrySection = actions.onRetryPluginSection,
-            onPlaylistClick = actions.onPlaylistClick,
-            onPlaySongs = { songs, idx -> onPlayArtistSongs?.invoke(songs, idx); Unit },
-            onOpenArtist = actions.onOpenSimilarArtist,
-        )
+        val albumCardActions = remember(actions, openFullList) {
+            ArtistAlbumCardActions(
+                onOpenAlbum = actions.onOpenAlbum,
+                onOpenAlbumWithAnchor = actions.onOpenAlbumWithAnchor,
+                onPlayAlbumQuick = actions.onPlayAlbumQuick,
+                onGoToArtists = actions.onGoToArtists,
+                onOpenSectionAll = { kind -> openFullList(ArtistFullListDestination.Discography(kind)) },
+                onLoadMoreAlbums = actions.onLoadMoreAlbums,
+            )
+        }
+        val pluginSectionActions = remember(actions, openFullList, onPlayArtistSongs) {
+            ArtistPluginSectionActions(
+                onOpenSectionAll = { sectionId, title -> openFullList(ArtistFullListDestination.PluginSection(sectionId, title)) },
+                onLoadMoreSection = actions.onLoadMorePluginSection,
+                onRetrySection = actions.onRetryPluginSection,
+                onPlaylistClick = actions.onPlaylistClick,
+                onPlaySongs = { songs, idx -> onPlayArtistSongs?.invoke(songs, idx); Unit },
+                onOpenArtist = actions.onOpenSimilarArtist,
+            )
+        }
         val shellState = ArtistSharedShellState(
-            artist = artist,
-            artistKey = artistKey,
-            isPluginSource = isPluginSource,
-            customArtistImagePath = customArtistImagePath,
-            selectedSortOrder = selectedSortOrder,
-            sortedAlbums = sortedAlbums,
-            heroPlayableAlbums = heroPlayableAlbums,
-            displayedSongs = displayedSongs,
-            canPlay = canPlay,
-            isFavorite = isFavorite,
-            canToggleFavorite = canToggleFavorite,
-            canShare = canShare,
+            artist = artist, artistKey = artistKey, isPluginSource = isPluginSource,
+            customArtistImagePath = customArtistImagePath, selectedSortOrder = selectedSortOrder,
+            sortedAlbums = sortedAlbums, heroPlayableAlbums = heroPlayableAlbums,
+            displayedSongs = displayedSongs, canPlay = canPlay, isFavorite = isFavorite,
+            canToggleFavorite = canToggleFavorite, canShare = canShare,
             activeGlassBackdrop = activeGlassBackdrop,
             topBarMaxRecordHeightProvider = topBarMaxRecordHeightProvider,
-            artistTopChromeKey = artistTopChromeKey,
-            bottomClearance = bottomClearance,
-            isNavTransitioning = isNavTransitioning,
-            hasActiveOverlay = showFullBiographyDialog,
+            artistTopChromeKey = artistTopChromeKey, bottomClearance = bottomClearance,
+            isNavTransitioning = isNavTransitioning, hasActiveOverlay = showFullBiographyDialog,
             songsRailListState = songsRailListState,
         )
-        val shellActions = ArtistSharedShellActions(
-            onBack = actions.onBack,
-            onPrimaryPlay = heroPrimaryPlay,
-            onShuffle = { artist?.let { target -> actions.onShuffleArtist(target, sortedAlbums, displayedSongs) } },
-            onToggleFavorite = actions.onToggleFavoriteArtist?.let { cb -> artist?.let { target -> { cb(target) } } },
-            onShareArtist = actions.onShareArtist,
-            onPickCustomPhoto = launchArtistPhotoPicker,
-            onResetCustomPhoto = { artist?.let { target -> customArtworkController?.resetArtistImage(target.serverId, target.id) } },
-            onSelectSortOrder = updateSortOrder,
-            onOpenFullList = openFullList,
-            onOpenFullBiography = { showFullBiographyDialog = true },
-            onOpenSimilarArtist = actions.onOpenSimilarArtist,
-            onPlaylistClick = actions.onPlaylistClick,
-            onLoadMorePluginSection = actions.onLoadMorePluginSection,
-            onRetryPluginSection = actions.onRetryPluginSection,
-            onRetryPluginSections = actions.onRetryPluginSections,
-            onRetry = actions.onRetry,
-            onOpenPluginAuth = actions.onOpenPluginAuth,
-        )
-
-        val activeDestination = if (isSectionAllOpen) {
-            destinationRegistry[sectionNav.current] ?: parseArtistFullListDestination(sectionNav.current, resolvedPage)
-        } else {
-            null
+        val shellActions = remember(
+            actions, artist, sortedAlbums, displayedSongs, heroPrimaryPlay,
+            launchArtistPhotoPicker, customArtworkController, updateSortOrder, openFullList,
+        ) {
+            ArtistSharedShellActions(
+                onBack = actions.onBack,
+                onPrimaryPlay = heroPrimaryPlay,
+                onShuffle = { artist?.let { target -> actions.onShuffleArtist(target, sortedAlbums, displayedSongs) } },
+                onToggleFavorite = actions.onToggleFavoriteArtist?.let { cb -> artist?.let { target -> { cb(target) } } },
+                onShareArtist = actions.onShareArtist,
+                onPickCustomPhoto = launchArtistPhotoPicker,
+                onResetCustomPhoto = { artist?.let { target -> customArtworkController?.resetArtistImage(target.serverId, target.id) } },
+                onSelectSortOrder = updateSortOrder,
+                onOpenFullList = openFullList,
+                onOpenFullBiography = { showFullBiographyDialog = true },
+                onOpenSimilarArtist = actions.onOpenSimilarArtist,
+                onPlaylistClick = actions.onPlaylistClick,
+                onLoadMorePluginSection = actions.onLoadMorePluginSection,
+                onRetryPluginSection = actions.onRetryPluginSection,
+                onRetryPluginSections = actions.onRetryPluginSections,
+                onRetry = actions.onRetry,
+                onOpenPluginAuth = actions.onOpenPluginAuth,
+            )
         }
-        val activeSectionAllTitle = activeDestination?.let { dest ->
-            resolveArtistFullListTitle(dest, resolvedPage, topSongsUiState.isRankedTopSongs)
-        }.orEmpty()
-        val topChromeState = ArtistTopChromeUiState(
-            artist = artist,
-            isFavorite = isFavorite,
-            canToggleFavorite = canToggleFavorite,
-            canShare = canShare,
-            hasCustomPhoto = !customArtistImagePath.isNullOrBlank(),
-            selectedSortOrder = selectedSortOrder,
-            hasPlayableContent = canPlay,
+        val baseTopChromeState = ArtistTopChromeUiState(
+            artist = artist, isFavorite = isFavorite, canToggleFavorite = canToggleFavorite,
+            canShare = canShare, hasCustomPhoto = !customArtistImagePath.isNullOrBlank(),
+            selectedSortOrder = selectedSortOrder, hasPlayableContent = canPlay,
             isIos27Style = contentState.artistPageStyle == ArtistPageStyle.IOS_27,
-            isSectionAllOpen = isSectionAllOpen,
-            sectionAllTitle = activeSectionAllTitle,
-            chromeBridge = chromeBridge,
-            staticFallbackSpec = sectionAllCanvasSpec,
+            chromeBridge = chromeBridge, staticFallbackSpec = sectionAllCanvasSpec,
             sectionAllCanvasSpec = sectionAllCanvasSpec,
-            slideCoverProvider = { sectionNav.rootSlideCover },
-            topChromeKey = artistTopChromeKey,
-            backdrop = activeGlassBackdrop,
-            scrimCanSampleBackdrop = { !isNavTransitioning && !showFullBiographyDialog },
-            buttonsCanSampleBackdrop = { !showFullBiographyDialog },
+            slideCoverProvider = sectionNavHolder.readSlideCover,
+            isNavTransitioningProvider = isNavTransitioningProvider,
+            isSectionTransitioningProvider = sectionNavHolder.readIsTransitioning,
+            topChromeKey = artistTopChromeKey, backdrop = activeGlassBackdrop,
+            scrimCanSampleBackdrop = scrimCanSampleProvider,
+            buttonsCanSampleBackdrop = buttonsCanSampleProvider,
         )
-        val topChromeActions = ArtistTopChromeActions(
-            onBack = { if (sectionNav.canPop) sectionNav.pop() else actions.onBack() },
-            onToggleFavorite = shellActions.onToggleFavorite,
-            onShareArtist = shellActions.onShareArtist,
-            onPlay = shellActions.onPrimaryPlay,
-            onShuffle = shellActions.onShuffle,
-            onPickCustomPhoto = shellActions.onPickCustomPhoto,
-            onResetCustomPhoto = shellActions.onResetCustomPhoto,
-            onSelectSortOrder = shellActions.onSelectSortOrder,
-        )
-        val shouldFreezeBackdrop = isNavTransitioning && albumZoomController?.isActive != true
+        val topChromeActions = remember(shellActions, actions.onBack, popSection) {
+            ArtistTopChromeActions(
+                onBack = { if (activeSectionRouteKeyState.value != null) popSection() else actions.onBack() },
+                onToggleFavorite = shellActions.onToggleFavorite,
+                onShareArtist = shellActions.onShareArtist,
+                onPlay = shellActions.onPrimaryPlay,
+                onShuffle = shellActions.onShuffle,
+                onPickCustomPhoto = shellActions.onPickCustomPhoto,
+                onResetCustomPhoto = shellActions.onResetCustomPhoto,
+                onSelectSortOrder = shellActions.onSelectSortOrder,
+            )
+        }
 
         BoxWithConstraints(
             modifier = modifier
@@ -429,50 +417,53 @@ fun ArtistDetailScreen(
                         .liquidGlassSource(
                             backdrop = activeGlassBackdrop,
                             enabled = true,
-                            freezeRecording = { shouldFreezeBackdrop },
+                            freezeRecording = freezeBackdropProvider,
                             onDrawOverlay = overlayPatch,
                             maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                         ),
                 ) {
-                    MochiNavHost(
-                        navigator = sectionNav,
-                        modifier = Modifier.fillMaxSize(),
-                        spec = MochiNavDefaults.spec(pushBackdrop = amColors.bgCanvas),
-                        windowGlass = false,
-                    ) { route ->
-                        if (route == ARTIST_ROOT_ROUTE) {
-                            val rootSemantics = if (isSectionAllOpen) Modifier.clearAndSetSemantics {} else Modifier
-                            Box(modifier = Modifier.fillMaxSize().then(rootSemantics)) {
-                                when (contentState.artistPageStyle) {
-                                    ArtistPageStyle.IOS_26 -> ArtistIos26Content(
-                                        contentState, resolvedPage, topSongsUiState, songRowActions,
-                                        discographyBaseState, albumCardActions, pluginSectionActions,
-                                        shellState, shellActions, chromeBridge, listState,
-                                    )
-                                    ArtistPageStyle.IOS_27 -> ArtistIos27Content(
-                                        contentState, resolvedPage, topSongsUiState, songRowActions,
-                                        discographyBaseState, albumCardActions, pluginSectionActions,
-                                        shellState, shellActions, chromeBridge, listState,
-                                    )
-                                }
-                            }
-                        } else {
-                            val destination = destinationRegistry[route] ?: parseArtistFullListDestination(route, resolvedPage)
-                            if (destination != null) {
-                                ArtistSectionAllBody(
-                                    destination, metrics, resolvedPage, topSongsUiState, songRowActions,
+                    ArtistSectionNavStage(
+                        activeSectionRouteKeyState = activeSectionRouteKeyState,
+                        destinationRegistry = destinationRegistry,
+                        handleSystemBack = handleSystemBack,
+                        sectionNavHolder = sectionNavHolder,
+                        bgCanvas = amColors.bgCanvas,
+                        resolvedPage = resolvedPage,
+                        onPopSection = popSection,
+                        rootContent = {
+                            when (contentState.artistPageStyle) {
+                                ArtistPageStyle.IOS_26 -> ArtistIos26Content(
+                                    contentState, resolvedPage, topSongsUiState, songRowActions,
                                     discographyBaseState, albumCardActions, pluginSectionActions,
-                                    chromeBridge, sectionNav.current == route,
+                                    shellState, shellActions, chromeBridge, listState,
                                 )
-                            } else {
-                                LaunchedEffect(route) { if (sectionNav.current == route) sectionNav.pop() }
+                                ArtistPageStyle.IOS_27 -> ArtistIos27Content(
+                                    contentState, resolvedPage, topSongsUiState, songRowActions,
+                                    discographyBaseState, albumCardActions, pluginSectionActions,
+                                    shellState, shellActions, chromeBridge, listState,
+                                )
                             }
-                        }
-                    }
+                        },
+                        sectionBodyContent = { destination, isTopRoute ->
+                            ArtistSectionAllBody(
+                                destination, metrics, resolvedPage, topSongsUiState, songRowActions,
+                                discographyBaseState, albumCardActions, pluginSectionActions,
+                                chromeBridge, isTopRoute,
+                            )
+                        },
+                    )
                 }
             }
 
-            ArtistSharedTopChrome(topChromeState, topChromeActions, Modifier.align(Alignment.TopCenter))
+            ArtistSectionTopChromeHost(
+                activeSectionRouteKeyState = activeSectionRouteKeyState,
+                destinationRegistry = destinationRegistry,
+                resolvedPage = resolvedPage,
+                isRankedTopSongs = topSongsUiState.isRankedTopSongs,
+                baseChromeState = baseTopChromeState,
+                actions = topChromeActions,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
             ArtistBiographyDialog(showFullBiographyDialog, artist?.name, contentState.biography) { showFullBiographyDialog = false }
         }
     }

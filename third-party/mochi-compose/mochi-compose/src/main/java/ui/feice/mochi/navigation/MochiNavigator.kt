@@ -142,10 +142,6 @@ public class MochiNavigator internal constructor(root: String, restored: List<Mo
         return cover
     }
 
-    /** Continuous slide cover progress above root (0f = root, 1f = pushed page; includes predictive & full-swipe back). Read in draw/layer phase only. */
-    public val rootSlideCover: Float
-        get() = entries.firstOrNull()?.let(::slideCoverOf) ?: 0f
-
     /** 栈里这一页上面那一页 */
     internal fun above(entry: MochiNavEntry): MochiNavEntry? {
         val i = entries.indexOf(entry)

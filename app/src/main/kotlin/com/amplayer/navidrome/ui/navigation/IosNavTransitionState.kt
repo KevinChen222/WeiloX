@@ -70,6 +70,9 @@ internal class IosNavTransitionState<T>(
     var pendingStartProgress: Float = 1f
         private set
 
+    var pendingInitialVelocity: Float = 0f
+        private set
+
     val isTransitioning: Boolean
         get() = outgoingState != null
 
@@ -96,6 +99,8 @@ internal class IosNavTransitionState<T>(
         anchorRect: AnchorCardHostRect? = null,
         titleZoomSource: LibraryTitleZoomSourceHostGeometry? = null,
         titleZoomTarget: LibraryTitleZoomTargetHostGeometry? = null,
+        forcedStartProgress: Float? = null,
+        forcedInitialVelocity: Float = 0f,
     ): Boolean {
         if (nextKey == activeKey) {
             activeState = nextState
@@ -175,8 +180,19 @@ internal class IosNavTransitionState<T>(
             isExactReversal -> titleZoomTarget ?: prevTitleZoomTarget
             else -> titleZoomTarget
         }
-        pendingStartProgress = if (isExactReversal) {
-            (1f - currentProgress).coerceIn(0f, 1f)
+        pendingStartProgress = when {
+            isExactReversal -> (1f - currentProgress).coerceIn(0f, 1f)
+            nextMode == NavTransitionMode.POP && forcedStartProgress != null ->
+                forcedStartProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+            else -> 0f
+        }
+        pendingInitialVelocity = if (
+            !isExactReversal &&
+            nextMode == NavTransitionMode.POP &&
+            forcedStartProgress != null &&
+            forcedInitialVelocity.isFinite()
+        ) {
+            forcedInitialVelocity.coerceAtLeast(0f)
         } else {
             0f
         }

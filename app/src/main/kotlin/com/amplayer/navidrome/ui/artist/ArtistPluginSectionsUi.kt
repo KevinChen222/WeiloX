@@ -43,6 +43,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginArtistSectionKind
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.ui.browse.stableArtistSectionItemId
@@ -122,7 +123,7 @@ internal fun ArtistPluginSectionRail(
             if (artists.isEmpty()) return
             ArtistSimilarArtistsSection(
                 similarArtists = artists,
-                isNavTransitioning = false,
+                isNavTransitioning = LocalIsNavTransitioning.current,
                 primaryInk = discographyState.primaryInk,
                 artworkBorder = discographyState.artworkBorder,
                 secondaryCircleFill = discographyState.primaryInk.copy(alpha = 0.10f),

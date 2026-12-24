@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui.artist
 
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
@@ -15,6 +16,7 @@ import com.amplayer.navidrome.core.source.PluginArtistActionCapabilities
 import com.amplayer.navidrome.core.source.PluginArtistFollowCapability
 import com.amplayer.navidrome.core.source.PluginArtistHeroImage
 import com.amplayer.navidrome.ui.resolveArtistIsFavorite
+import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.core.source.PluginArtistSectionKind
 import com.amplayer.navidrome.core.source.PluginArtistSectionSpec
 import com.amplayer.navidrome.core.source.PluginArtistSectionsResult
@@ -634,5 +636,43 @@ class ArtistDetailRedesignMathTest {
         assertNull(parseArtistFullListDestination("section_all:disc:UNKNOWN_KIND", page))
         assertNull(parseArtistFullListDestination("section_all:plugin:missing_id", page))
         assertNull(parseArtistFullListDestination("artist:root", page))
+    }
+
+    @Test
+    fun `artist shared top chrome snaps faceRecipe weight and scrim base color during slide while interpolating fills`() {
+        val darkHero = resolveDetailCornerGlassSpec(isLightSurface = false, palette = null, isOverHeroArtwork = true)
+        val lightCanvas = resolveDetailCornerGlassSpec(isLightSurface = true, palette = null, isOverHeroArtwork = false)
+
+        // During PUSH (isSectionAllOpen = true, isSectionTransitioning = true):
+        // lightSurfaceWeight stays locked to target (1f) across every frame for 100% RenderEffect cache hit,
+        // while primaryFill and iconTint interpolate smoothly between endpoints.
+        val pushEarly = resolveArtistLeftCornerSpec(darkHero, lightCanvas, 0.2f, isSectionAllOpen = true, isSectionTransitioning = true)
+        val pushMid = resolveArtistLeftCornerSpec(darkHero, lightCanvas, 0.5f, isSectionAllOpen = true, isSectionTransitioning = true)
+        val pushLate = resolveArtistLeftCornerSpec(darkHero, lightCanvas, 0.8f, isSectionAllOpen = true, isSectionTransitioning = true)
+        assertEquals(lightCanvas.lightSurfaceWeight, pushEarly.lightSurfaceWeight, 1e-4f)
+        assertEquals(lightCanvas.lightSurfaceWeight, pushMid.lightSurfaceWeight, 1e-4f)
+        assertEquals(lightCanvas.lightSurfaceWeight, pushLate.lightSurfaceWeight, 1e-4f)
+        assertTrue(pushEarly.iconTint != pushMid.iconTint && pushMid.iconTint != pushLate.iconTint)
+        assertTrue(pushEarly.primaryFill != pushMid.primaryFill && pushMid.primaryFill != pushLate.primaryFill)
+
+        // During POP (isSectionAllOpen = false, isSectionTransitioning = true):
+        // lightSurfaceWeight locks to root target (0f) across all frames.
+        val popMid = resolveArtistLeftCornerSpec(darkHero, lightCanvas, 0.5f, isSectionAllOpen = false, isSectionTransitioning = true)
+        assertEquals(darkHero.lightSurfaceWeight, popMid.lightSurfaceWeight, 1e-4f)
+
+        // Scrim base color stays constant throughout PUSH and POP -> 0 TopProgressiveScrimBrushCache misses.
+        val ios27Tint = Color(0xFF1E2233)
+        val canvas = Color(0xFF000000)
+        for (p in listOf(0.05f, 0.35f, 0.50f, 0.85f)) {
+            assertEquals(canvas, resolveArtistScrimBaseColor(ios27Tint, canvas, p, isSectionAllOpen = true, isSectionTransitioning = true))
+            assertEquals(ios27Tint, resolveArtistScrimBaseColor(ios27Tint, canvas, p, isSectionAllOpen = false, isSectionTransitioning = true))
+        }
+
+        // Trailing backdrop sampling is gated during either outer nav or section slide.
+        assertFalse(canArtistTrailingSampleBackdrop(isNavTransitioning = true, isSectionTransitioning = false, buttonsCanSampleBackdrop = true, slideCover = 0f))
+        assertFalse(canArtistTrailingSampleBackdrop(isNavTransitioning = false, isSectionTransitioning = true, buttonsCanSampleBackdrop = true, slideCover = 0.2f))
+        assertFalse(canArtistTrailingSampleBackdrop(isNavTransitioning = false, isSectionTransitioning = false, buttonsCanSampleBackdrop = false, slideCover = 0f))
+        assertFalse(canArtistTrailingSampleBackdrop(isNavTransitioning = false, isSectionTransitioning = false, buttonsCanSampleBackdrop = true, slideCover = 0.995f))
+        assertTrue(canArtistTrailingSampleBackdrop(isNavTransitioning = false, isSectionTransitioning = false, buttonsCanSampleBackdrop = true, slideCover = 0f))
     }
 }

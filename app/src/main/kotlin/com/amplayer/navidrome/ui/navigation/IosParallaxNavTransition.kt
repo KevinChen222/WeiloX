@@ -4,16 +4,11 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -28,6 +23,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -42,38 +38,29 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.ScaleFactor
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
-import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.liquidglass.physics.rememberReducedMotion
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardBottomBlurBackdrop
@@ -81,8 +68,6 @@ import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardEditorialOverlay
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import ui.feice.mochi.anim.mochiReduceMotion
-import ui.feice.mochi.basic.MochiBadge
-import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.content.mochiBlur
 
 /**
@@ -97,6 +82,8 @@ private data class NavRenderLayer<T>(
     val state: T,
     val key: Any,
     val isActive: Boolean,
+    val isRetainedHidden: Boolean = false,
+    val isInteractiveUnderlay: Boolean = false,
 )
 
 private class ClosingAnchorRecordState {
@@ -153,13 +140,16 @@ fun <T> IosParallaxNavHost(
     resolveTitleZoom: ((outgoing: T, incoming: T, isForward: Boolean) -> Pair<LibraryTitleZoomSourceHostGeometry, LibraryTitleZoomTargetHostGeometry?>?)? = null,
     resolveAnchorRect: ((outgoing: T, incoming: T, isForward: Boolean) -> AnchorCardHostRect?)? = null,
     predictiveBackState: AnchorPredictiveBackState<T>? = null,
+    slideConfig: IosParallaxSlideConfig<T>? = null,
     content: @Composable (T) -> Unit,
 ) {
+    val parentNavTransitioning = LocalIsNavTransitioning.current
     val motionConfig = LocalAmMotionConfig.current
     val reduceMotion = mochiReduceMotion() || rememberReducedMotion()
     val slowMotionFactor = motionConfig.slowMotionFactor
     val jellyTimeScale = LocalJellyTimeScale.current
     val density = LocalDensity.current
+    val slideBackScope = rememberCoroutineScope()
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val anchorRegistry = LocalAnchorCardRegistry.current
     val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
@@ -171,6 +161,16 @@ fun <T> IosParallaxNavHost(
     var hostSizePx by remember { mutableStateOf(Size.Zero) }
     val resolvedKey = contentKey(targetState)
     val currentOnSuppressedTransitionEnded by rememberUpdatedState(onSuppressedTransitionEnded)
+    val retainKey = slideConfig?.retainKey
+    var cachedRetainedState by remember(retainKey) { mutableStateOf(slideConfig?.retainState) }
+    if (retainKey != null) {
+        if (resolvedKey == retainKey) {
+            cachedRetainedState = targetState
+        } else if (cachedRetainedState == null && slideConfig.retainState != null) {
+            cachedRetainedState = slideConfig.retainState
+        }
+    }
+    val slideBackState = remember { IosInteractiveSlideBackState() }
 
     val navState = remember {
         IosNavTransitionState(
@@ -248,6 +248,12 @@ fun <T> IosParallaxNavHost(
         } else {
             null
         }
+        val commitSeed = if (!isForward && !isRootSwitch && !suppressOutgoingForOverride) {
+            slideBackState.consumeCommitSeed()
+        } else {
+            slideBackState.clearPendingCommitSeed()
+            null
+        }
         val started = navState.onTargetChanged(
             nextState = targetState,
             nextKey = resolvedKey,
@@ -260,8 +266,11 @@ fun <T> IosParallaxNavHost(
             anchorRect = anchorRect,
             titleZoomSource = titleZoomPair?.first,
             titleZoomTarget = titleZoomPair?.second,
+            forcedStartProgress = commitSeed?.startProgress,
+            forcedInitialVelocity = commitSeed?.initialVelocity ?: 0f,
         )
         if (started) {
+            slideBackState.clearImmediately()
             closingAnchorRecordState.hasRecorded = false
             closingAnchorRecordState.recordedSize = IntSize.Zero
             val resolvedTitleSource = navState.activeTitleZoomSource
@@ -359,12 +368,18 @@ fun <T> IosParallaxNavHost(
         if (currentVersion == 0) return@LaunchedEffect
         val wasSuppressingThisVersion = navState.suppressOutgoingVersion == currentVersion
         val start = navState.pendingStartProgress.coerceIn(0f, 1f)
+        val startVelocity = navState.pendingInitialVelocity
         progress.snapTo(start)
         animatedVersion = currentVersion
         if (start < 0.999f) {
             if (
                 activeCommitStart == null &&
-                shouldDeferFirstFrameForPush(mode = navState.mode, startProgress = start)
+                shouldDeferFirstFrameForRetainedPop(
+                    mode = navState.mode,
+                    startProgress = start,
+                    retainKey = retainKey,
+                    activeKey = navState.activeKey,
+                )
             ) {
                 // Let the incoming route complete its initial composition, lazy-item measure, and
                 // Frame-0 GPU display-list commit offscreen before starting the spring clock so
@@ -430,7 +445,11 @@ fun <T> IosParallaxNavHost(
                     LibraryTitleZoomMath.closeSpringSpec(timeScale = jellyTimeScale)
                 }
             }
-            progress.animateTo(targetValue = 1f, animationSpec = spec)
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = spec,
+                initialVelocity = startVelocity,
+            )
         }
         navState.onTransitionFinished(currentVersion)
         if (!navState.isTransitioning) {
@@ -460,21 +479,78 @@ fun <T> IosParallaxNavHost(
         wasSuppressingOutgoing = isSuppressingOutgoing
     }
 
-    val dockScrollSignal = LocalAmDockBackdropScrollSignal.current
-    val navTransitionSignalKey = remember { Any() }
-    // Pause behind-dock GPU luminance readbacks (`probeLayer.toImageBitmap()`) while horizontal
-    // push/pop transitions are animating so no 220ms mid-slide GPU pipeline stall drops frames.
-    DisposableEffect(dockScrollSignal, navTransitionSignalKey, isTransitioning) {
-        dockScrollSignal?.setSourceScrolling(navTransitionSignalKey, isTransitioning)
-        onDispose {
-            dockScrollSignal?.clearSource(navTransitionSignalKey)
-        }
-    }
     val outgoing = navState.outgoingState
     val outgoingKey = navState.outgoingKey
     val active = navState.activeState
     val activeKey = navState.activeKey
     val mode = navState.mode
+    val canInteractiveSlideBack = slideConfig?.enableInteractiveSlideBack == true &&
+        slideConfig.onInteractiveSlideBackPop != null &&
+        retainKey != null &&
+        activeKey != retainKey &&
+        cachedRetainedState != null
+    val isInteractiveSlideBackActive = !isTransitioning &&
+        canInteractiveSlideBack &&
+        slideBackState.isActive
+    val effectiveTransitioning = isTransitioning || isInteractiveSlideBackActive
+    val currentOnTransitioningChanged by rememberUpdatedState(slideConfig?.onTransitioningChanged)
+    val onSlideCoverProviderReady = slideConfig?.onSlideCoverProviderReady
+    val readSlideCover: () -> Float = remember(navState, slideBackState, readProgress, retainKey) {
+        {
+            computeIosParallaxSlideCover(
+                retainKey = retainKey,
+                activeKey = navState.activeKey,
+                outgoingKey = navState.outgoingKey,
+                mode = navState.mode,
+                isTransitioning = navState.isTransitioning,
+                transitionProgress = readProgress(),
+                isInteractiveSlideBackActive = !navState.isTransitioning && slideBackState.isActive,
+                interactiveDragFraction = slideBackState.currentDragFraction,
+            )
+        }
+    }
+    DisposableEffect(onSlideCoverProviderReady, readSlideCover) {
+        onSlideCoverProviderReady?.invoke(readSlideCover)
+        onDispose {
+            onSlideCoverProviderReady?.invoke(null)
+        }
+    }
+    val cancelSlideBackSpring: () -> SpringSpec<Float> = {
+        val base = motionConfig.pagePushSpring()
+        SpringSpec(
+            dampingRatio = base.dampingRatio,
+            stiffness = base.stiffness,
+            visibilityThreshold = 0.002f,
+        )
+    }
+    val canPredictiveSlideBack = canInteractiveSlideBack && slideConfig?.enablePredictiveBack == true
+    val currentSlideBackPop by rememberUpdatedState(slideConfig?.onInteractiveSlideBackPop)
+    if (slideConfig?.enableInteractiveSlideBack == true) {
+        IosParallaxPredictiveSlideBackHandler(
+            enabled = canPredictiveSlideBack,
+            reduceMotion = reduceMotion,
+            slideBackState = slideBackState,
+            cancelSpringSpec = cancelSlideBackSpring,
+            onCommitPop = { currentSlideBackPop?.invoke() },
+        )
+    }
+    val dockScrollSignal = LocalAmDockBackdropScrollSignal.current
+    val navTransitionSignalKey = remember { Any() }
+    // Pause behind-dock GPU luminance readbacks (`probeLayer.toImageBitmap()`) while horizontal
+    // push/pop transitions are animating so no 220ms mid-slide GPU pipeline stall drops frames.
+    DisposableEffect(dockScrollSignal, navTransitionSignalKey, effectiveTransitioning) {
+        dockScrollSignal?.setSourceScrolling(navTransitionSignalKey, effectiveTransitioning)
+        onDispose {
+            dockScrollSignal?.clearSource(navTransitionSignalKey)
+        }
+    }
+    DisposableEffect(effectiveTransitioning) {
+        currentOnTransitioningChanged?.invoke(effectiveTransitioning)
+        onDispose { }
+    }
+    DisposableEffect(Unit) {
+        onDispose { currentOnTransitioningChanged?.invoke(false) }
+    }
     val isAnchorMode = mode == NavTransitionMode.ANCHOR_EXPAND ||
         mode == NavTransitionMode.ANCHOR_COLLAPSE
     val isTitleZoomMode = mode == NavTransitionMode.LIBRARY_TITLE_EXPAND ||
@@ -813,7 +889,8 @@ fun <T> IosParallaxNavHost(
         else -> mode
     }
 
-    val layers = when {
+    val retainedUnderlay = cachedRetainedState
+    val baseLayers = when {
         outgoing != null && outgoingKey != null && !isSuppressingOutgoing -> listOf(
             NavRenderLayer(state = outgoing, key = outgoingKey, isActive = false),
             NavRenderLayer(state = active, key = activeKey, isActive = true),
@@ -826,9 +903,35 @@ fun <T> IosParallaxNavHost(
             ),
             NavRenderLayer(state = active, key = activeKey, isActive = true),
         )
+        retainKey != null && retainedUnderlay != null && activeKey != retainKey -> listOf(
+            NavRenderLayer(
+                state = retainedUnderlay,
+                key = retainKey,
+                isActive = false,
+                isRetainedHidden = !isInteractiveSlideBackActive,
+                isInteractiveUnderlay = isInteractiveSlideBackActive,
+            ),
+            NavRenderLayer(state = active, key = activeKey, isActive = true),
+        )
         else -> listOf(
             NavRenderLayer(state = active, key = activeKey, isActive = true),
         )
+    }
+    val layers = if (
+        retainKey != null &&
+        retainedUnderlay != null &&
+        baseLayers.none { it.key == retainKey }
+    ) {
+        listOf(
+            NavRenderLayer(
+                state = retainedUnderlay,
+                key = retainKey,
+                isActive = false,
+                isRetainedHidden = true,
+            ),
+        ) + baseLayers
+    } else {
+        baseLayers
     }
 
     val edgeShadowBrush = remember {
@@ -841,15 +944,33 @@ fun <T> IosParallaxNavHost(
     }
 
     val showContainerBackground = !isSuppressingOutgoing && containerColor.alpha > 0.001f
+    val currentCanFullSwipe by rememberUpdatedState(
+        canInteractiveSlideBack && !reduceMotion && !isTransitioning && !isPredictivePreview && !slideBackState.isPredictiveBack,
+    )
+    val currentCancelSpring by rememberUpdatedState(cancelSlideBackSpring)
+    val fullSwipeModifier = if (slideConfig?.enableInteractiveSlideBack == true) {
+        Modifier.pointerInput(slideBackState) {
+            detectInteractiveSlideBackGesture(
+                slideBackState = slideBackState,
+                scope = slideBackScope,
+                canStart = { currentCanFullSwipe },
+                cancelSpringSpec = { currentCancelSpring() },
+                onCommitPop = { currentSlideBackPop?.invoke() },
+            )
+        }
+    } else {
+        Modifier
+    }
 
     CompositionLocalProvider(
-        LocalIsNavTransitioning provides (isTransitioning || isPredictivePreview),
+        LocalIsNavTransitioning provides (parentNavTransitioning || effectiveTransitioning || isPredictivePreview),
     ) {
         Box(
             modifier = modifier
                 .fillMaxSize()
                 .then(if (showContainerBackground) Modifier.background(containerColor) else Modifier)
                 .clipToBounds()
+                .then(fullSwipeModifier)
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
                         val pos = coords.positionInRoot()
@@ -886,23 +1007,21 @@ fun <T> IosParallaxNavHost(
             // mid-flight Push <-> Pop reversals and when the exiting layer finishes and disposes.
             layers.forEach { layer ->
                 key(layer.key) {
-                    val isParkedClosingAnchor = isInterruptibleCollapse && !layer.isActive
-                    val layerZ = if (isPredictivePreview) {
-                        if (layer.isActive) 1f else 0f
-                    } else if (isParkedClosingAnchor) {
-                        // Park the closing route behind the returning active screen (0f) so
-                        // scrolls and taps on Layer 0 work from t=0ms while its live display list
-                        // is replayed on the zero-pointerInput visual overlay at zIndex=1f.
-                        -1f
-                    } else if (layer.isActive) {
-                        navState.activeLayerZIndex()
-                    } else {
-                        navState.outgoingLayerZIndex()
+                    val isParkedClosingAnchor = isInterruptibleCollapse && !layer.isActive && !layer.isRetainedHidden
+                    val isInteractiveTopSheet = isInteractiveSlideBackActive && layer.isActive
+                    val layerZ = when {
+                        layer.isRetainedHidden -> -2f
+                        isInteractiveSlideBackActive -> if (layer.isActive) 1f else 0f
+                        isPredictivePreview -> if (layer.isActive) 1f else 0f
+                        isParkedClosingAnchor -> -1f
+                        layer.isActive -> navState.activeLayerZIndex()
+                        else -> navState.outgoingLayerZIndex()
                     }
-                    val isTopMovingSheet = if (isPredictivePreview) {
-                        layer.isActive
-                    } else {
-                        isTransitioning && when (mode) {
+                    val isTopMovingSheet = when {
+                        layer.isRetainedHidden -> false
+                        isInteractiveTopSheet -> true
+                        isPredictivePreview -> layer.isActive
+                        else -> isTransitioning && when (mode) {
                             NavTransitionMode.PUSH,
                             NavTransitionMode.ANCHOR_EXPAND,
                             NavTransitionMode.LIBRARY_TITLE_EXPAND,
@@ -914,10 +1033,11 @@ fun <T> IosParallaxNavHost(
                             NavTransitionMode.ROOT_FADE -> false
                         }
                     }
-                    val isUnderlyingSheet = if (isPredictivePreview) {
-                        !layer.isActive
-                    } else {
-                        isTransitioning && when (mode) {
+                    val isUnderlyingSheet = when {
+                        layer.isRetainedHidden -> false
+                        layer.isInteractiveUnderlay -> true
+                        isPredictivePreview -> !layer.isActive
+                        else -> isTransitioning && when (mode) {
                             NavTransitionMode.PUSH,
                             NavTransitionMode.ANCHOR_EXPAND,
                             NavTransitionMode.LIBRARY_TITLE_EXPAND,
@@ -928,6 +1048,11 @@ fun <T> IosParallaxNavHost(
                             -> layer.isActive
                             NavTransitionMode.ROOT_FADE -> false
                         }
+                    }
+                    val retainedSemanticsModifier = if (layer.isRetainedHidden || layer.isInteractiveUnderlay) {
+                        Modifier.clearAndSetSemantics {}
+                    } else {
+                        Modifier
                     }
 
                     val interactionBlocker = if (!layer.isActive && !isParkedClosingAnchor) {
@@ -944,6 +1069,31 @@ fun <T> IosParallaxNavHost(
                     }
 
                     val layerMotionModifier: Modifier = when {
+                        layer.isRetainedHidden -> Modifier.drawWithContent {
+                            // Draw-skipped while fully covered by an active pushed route so the
+                            // retained composition slot stays alive at zero GPU/draw cost.
+                        }
+
+                        isInteractiveTopSheet -> Modifier.graphicsLayer {
+                            translationX = computeInteractiveSlideTopTranslationX(
+                                widthPx = size.width,
+                                dragFraction = slideBackState.currentDragFraction,
+                            )
+                            scaleX = 1f
+                            scaleY = 1f
+                            alpha = 1f
+                        }
+
+                        layer.isInteractiveUnderlay -> Modifier.graphicsLayer {
+                            translationX = computeInteractiveSlideUnderlayTranslationX(
+                                widthPx = size.width,
+                                dragFraction = slideBackState.currentDragFraction,
+                            )
+                            scaleX = 1f
+                            scaleY = 1f
+                            alpha = 1f
+                        }
+
                         isPredictivePreview && layer.isActive && predictiveState != null -> {
                             val state = predictiveState
                             val predictiveShape = remember(state, density) {
@@ -1302,6 +1452,7 @@ fun <T> IosParallaxNavHost(
                         modifier = Modifier
                             .fillMaxSize()
                             .zIndex(layerZ)
+                            .then(retainedSemanticsModifier)
                             .then(layerMotionModifier)
                             .then(interactionBlocker),
                     ) {
@@ -1461,68 +1612,13 @@ fun <T> IosParallaxNavHost(
                                                     mode == NavTransitionMode.ANCHOR_COLLAPSE,
                                             )
                                             if (bridgeAlpha <= 0.001f) return@drawBehind
-                                            val currentAnchor = liveAnchorFor(anchor)
-                                            val reveal =
-                                                resolveAnchorRevealRect(
-                                                    anchor = currentAnchor,
-                                                    fullWidth = size.width,
-                                                    fullHeight = size.height,
-                                                    expandFraction = expand,
-                                                )
-                                            val bridgeWidth = reveal.width
-                                            val bridgeHeight = reveal.height
-                                            if (bridgeWidth <= 0f || bridgeHeight <= 0f) {
-                                                return@drawBehind
-                                            }
-                                            val bridgeSize = Size(bridgeWidth, bridgeHeight)
-                                            val intrinsic = painter.intrinsicSize
-                                            val scaleFactor = if (
-                                                intrinsic.isSpecified &&
-                                                intrinsic.width > 0f &&
-                                                intrinsic.height > 0f
-                                            ) {
-                                                ContentScale.Crop.computeScaleFactor(
-                                                    intrinsic,
-                                                    bridgeSize,
-                                                )
-                                            } else {
-                                                ScaleFactor(1f, 1f)
-                                            }
-                                            val drawWidth = if (
-                                                intrinsic.isSpecified &&
-                                                intrinsic.width > 0f
-                                            ) {
-                                                intrinsic.width * scaleFactor.scaleX
-                                            } else {
-                                                bridgeWidth
-                                            }
-                                            val drawHeight = if (
-                                                intrinsic.isSpecified &&
-                                                intrinsic.height > 0f
-                                            ) {
-                                                intrinsic.height * scaleFactor.scaleY
-                                            } else {
-                                                bridgeHeight
-                                            }
-                                            val left =
-                                                reveal.left + (bridgeWidth - drawWidth) * 0.5f
-                                            val top =
-                                                reveal.top + (bridgeHeight - drawHeight) * 0.5f
-                                            clipRect(
-                                                left = reveal.left,
-                                                top = reveal.top,
-                                                right = reveal.right,
-                                                bottom = reveal.bottom,
-                                            ) {
-                                                translate(left = left, top = top) {
-                                                    with(painter) {
-                                                        draw(
-                                                            size = Size(drawWidth, drawHeight),
-                                                            alpha = bridgeAlpha,
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                            val reveal = resolveAnchorRevealRect(
+                                                anchor = liveAnchorFor(anchor),
+                                                fullWidth = size.width,
+                                                fullHeight = size.height,
+                                                expandFraction = expand,
+                                            )
+                                            drawAnchorCoverBridge(painter, reveal, bridgeAlpha)
                                         },
                                 )
                             }
@@ -1613,6 +1709,10 @@ fun <T> IosParallaxNavHost(
                                     .fillMaxSize()
                                     .graphicsLayer {
                                         alpha = when {
+                                            layer.isInteractiveUnderlay ->
+                                                computeInteractiveSlideUnderlayScrimAlpha(
+                                                    slideBackState.currentDragFraction,
+                                                )
                                             isPredictivePreview -> {
                                                 val state = predictiveState
                                                 if (state != null) {
@@ -1659,15 +1759,23 @@ fun <T> IosParallaxNavHost(
                         }
 
                         if (
-                            isTopMovingSheet &&
-                            (mode == NavTransitionMode.PUSH || mode == NavTransitionMode.POP)
+                            isInteractiveTopSheet ||
+                            (isTopMovingSheet && (mode == NavTransitionMode.PUSH || mode == NavTransitionMode.POP))
                         ) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterStart)
                                     .fillMaxHeight()
                                     .width(14.dp)
-                                    .graphicsLayer { alpha = (1f - readProgress()).coerceIn(0f, 1f) }
+                                    .graphicsLayer {
+                                        alpha = if (isInteractiveTopSheet) {
+                                            computeInteractiveSlideEdgeShadowAlpha(
+                                                slideBackState.currentDragFraction,
+                                            )
+                                        } else {
+                                            (1f - readProgress()).coerceIn(0f, 1f)
+                                        }
+                                    }
                                     .background(edgeShadowBrush),
                             )
                         }
@@ -1854,65 +1962,13 @@ fun <T> IosParallaxNavHost(
                                         isClosing = true,
                                     )
                                     if (bridgeAlpha <= 0.001f) return@drawBehind
-                                    val currentAnchor = liveAnchorFor(anchor)
                                     val reveal = resolveAnchorRevealRect(
-                                        anchor = currentAnchor,
+                                        anchor = liveAnchorFor(anchor),
                                         fullWidth = size.width,
                                         fullHeight = size.height,
                                         expandFraction = expand,
                                     )
-                                    val bridgeWidth = reveal.width
-                                    val bridgeHeight = reveal.height
-                                    if (bridgeWidth <= 0f || bridgeHeight <= 0f) {
-                                        return@drawBehind
-                                    }
-                                    val bridgeSize = Size(bridgeWidth, bridgeHeight)
-                                    val intrinsic = painter.intrinsicSize
-                                    val scaleFactor = if (
-                                        intrinsic.isSpecified &&
-                                        intrinsic.width > 0f &&
-                                        intrinsic.height > 0f
-                                    ) {
-                                        ContentScale.Crop.computeScaleFactor(
-                                            intrinsic,
-                                            bridgeSize,
-                                        )
-                                    } else {
-                                        ScaleFactor(1f, 1f)
-                                    }
-                                    val drawWidth = if (
-                                        intrinsic.isSpecified &&
-                                        intrinsic.width > 0f
-                                    ) {
-                                        intrinsic.width * scaleFactor.scaleX
-                                    } else {
-                                        bridgeWidth
-                                    }
-                                    val drawHeight = if (
-                                        intrinsic.isSpecified &&
-                                        intrinsic.height > 0f
-                                    ) {
-                                        intrinsic.height * scaleFactor.scaleY
-                                    } else {
-                                        bridgeHeight
-                                    }
-                                    val left = reveal.left + (bridgeWidth - drawWidth) * 0.5f
-                                    val top = reveal.top + (bridgeHeight - drawHeight) * 0.5f
-                                    clipRect(
-                                        left = reveal.left,
-                                        top = reveal.top,
-                                        right = reveal.right,
-                                        bottom = reveal.bottom,
-                                    ) {
-                                        translate(left = left, top = top) {
-                                            with(painter) {
-                                                draw(
-                                                    size = Size(drawWidth, drawHeight),
-                                                    alpha = bridgeAlpha,
-                                                )
-                                            }
-                                        }
-                                    }
+                                    drawAnchorCoverBridge(painter, reveal, bridgeAlpha)
                                 },
                         )
                     }
@@ -2148,129 +2204,6 @@ fun <T> IosParallaxNavHost(
                         }
                     },
             )
-        }
-    }
-}
-
-/**
- * Pixel-matched source-row bridge rendered inside the clipped expanding/collapsing card shell for
- * Library category & custom-section rows. Carries the exact row surface fill + icon + label +
- * optional subtitle + count/badge + chevron so rows lift smoothly out of their origin slot and
- * land back at the live scrolled slot with zero blank-card slab.
- */
-@Composable
-private fun AnchorListRowBridgeOverlay(
-    anchor: AnchorCardHostRect,
-    rowBridge: AnchorListRowBridgeVisual,
-    isClosing: Boolean,
-    readExpandFraction: () -> Float,
-    liveAnchorFor: (AnchorCardHostRect) -> AnchorCardHostRect,
-    resolveRevealRect: (AnchorCardHostRect, Float) -> Rect,
-) {
-    val density = LocalDensity.current
-    val colors = AmTheme.colors
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                alpha = AnchorCardTransitionSpec.anchorListRowBridgeAlpha(
-                    expandFraction = readExpandFraction(),
-                    isClosing = isClosing,
-                )
-            }
-            .background(rowBridge.containerColor),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(
-                    with(density) { anchor.width.toDp() },
-                    with(density) { anchor.height.toDp() },
-                )
-                .graphicsLayer {
-                    val expand = readExpandFraction()
-                    val rowAlpha = AnchorCardTransitionSpec.anchorListRowBridgeAlpha(
-                        expandFraction = expand,
-                        isClosing = isClosing,
-                    )
-                    if (rowAlpha <= 0.001f) return@graphicsLayer
-                    val currentAnchor = liveAnchorFor(anchor)
-                    val reveal = resolveRevealRect(currentAnchor, expand)
-                    val scale = (
-                        reveal.width /
-                            (currentAnchor.right - currentAnchor.left).coerceAtLeast(1f)
-                        ).coerceIn(0.95f, 1.08f)
-                    val extraHeight = (reveal.height - size.height).coerceAtLeast(0f)
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                    translationX = reveal.center.x - size.width * 0.5f
-                    translationY = reveal.top + extraHeight * 0.16f * expand
-                    scaleX = scale
-                    scaleY = scale
-                },
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier.size(28.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(rowBridge.icon),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(colors.brandPrimary),
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = rowBridge.label,
-                        style = AmTheme.typography.title3.copy(
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Normal,
-                        ),
-                        color = colors.labelPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (rowBridge.subtitle.isNotBlank()) {
-                        Text(
-                            text = rowBridge.subtitle,
-                            style = AmTheme.typography.caption1,
-                            color = colors.labelSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (rowBridge.showCountAsBadge) {
-                    val badgeText = rowBridge.countLabel.takeIf { it.isNotEmpty() && it != "0" }
-                    if (badgeText != null) {
-                        MochiBadge(
-                            text = badgeText,
-                            color = colors.brandPrimary,
-                            contentColor = colors.onBrandPrimary,
-                            modifier = Modifier.padding(end = 6.dp),
-                        )
-                    }
-                } else if (rowBridge.countLabel.isNotEmpty() && rowBridge.countLabel != "0") {
-                    Text(
-                        text = rowBridge.countLabel,
-                        style = AmTheme.typography.subhead.tabularNumbers,
-                        color = colors.labelSecondary,
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
-                Image(
-                    painter = rememberVectorPainter(rowBridge.chevronIcon),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(colors.labelTertiary),
-                    modifier = Modifier.size(16.dp),
-                )
-            }
         }
     }
 }

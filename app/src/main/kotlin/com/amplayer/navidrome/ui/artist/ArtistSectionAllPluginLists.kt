@@ -29,6 +29,7 @@ import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.source.PluginArtistSectionKind
 import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginShelfItem
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.first
@@ -200,6 +201,7 @@ internal fun ArtistFullSimilarArtistsList(
     onBindListState: (LazyListState) -> Unit = {},
 ) {
     val rows = remember(artists) { artists.chunked(3) }
+    val isNavTransitioning = LocalIsNavTransitioning.current
     val listState = rememberLazyListState()
     SideEffect { onBindListState(listState) }
     RegisterAutomationScrollContainer(containerId = "library.artist.detail.section_all", listState = listState)
@@ -237,7 +239,7 @@ internal fun ArtistFullSimilarArtistsList(
                         SimilarArtistAvatarTile(
                             artist = artist,
                             avatarSize = 92.dp,
-                            isNavTransitioning = false,
+                            isNavTransitioning = isNavTransitioning,
                             primaryInk = primaryInk,
                             artworkBorder = artworkBorder,
                             secondaryCircleFill = secondaryCircleFill,
