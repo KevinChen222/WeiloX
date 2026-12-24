@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,7 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.designsystem.components.AmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.DEFAULT_TOP_PROGRESSIVE_BLUR_RADIUS
@@ -60,6 +62,24 @@ import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.resolveArtistAlbumSortOrderFromMenuAction
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.content.mochiBounce
+import ui.feice.mochi.navigation.MochiNavigator
+
+/**
+ * Isolated leaf observer forwarding [MochiNavigator.isTransitioning] to [AmDockBackdropScrollSignal]
+ * so transition-edge flips never recompose [com.amplayer.navidrome.ui.ArtistDetailScreen].
+ */
+@Composable
+internal fun ArtistSectionNavBackdropObserver(
+    sectionNav: MochiNavigator,
+    dockBackdropSignal: AmDockBackdropScrollSignal?,
+) {
+    val signalKey = remember { Any() }
+    val isTransitioning = sectionNav.isTransitioning
+    DisposableEffect(dockBackdropSignal, signalKey, isTransitioning) {
+        dockBackdropSignal?.setSourceScrolling(signalKey, isTransitioning)
+        onDispose { dockBackdropSignal?.setSourceScrolling(signalKey, false) }
+    }
+}
 
 /**
  * Single hoisted Artist top chrome shared across both the root page (iOS 26 / iOS 27) and pushed
@@ -170,6 +190,9 @@ internal fun ArtistSharedTopChrome(
     val showTrailingControls by remember(isRootInteractive, state.slideCoverProvider) {
         derivedStateOf { isRootInteractive || state.slideCoverProvider() < 0.999f }
     }
+    val showSectionAllTitle by remember(state.isSectionAllOpen, state.slideCoverProvider) {
+        derivedStateOf { state.isSectionAllOpen || state.slideCoverProvider() > 0.001f }
+    }
 
     Box(
         modifier = modifier
@@ -234,7 +257,7 @@ internal fun ArtistSharedTopChrome(
                     ),
             )
 
-            if (lastActiveTitle.isNotBlank()) {
+            if (showSectionAllTitle && lastActiveTitle.isNotBlank()) {
                 Text(
                     text = lastActiveTitle,
                     style = AmTheme.typography.navInlineTitle,
@@ -248,7 +271,8 @@ internal fun ArtistSharedTopChrome(
                             val p = state.slideCoverProvider().coerceIn(0f, 1f)
                             alpha = artistSmoothstep(0.45f, 0.85f, p)
                             translationX = (1f - p) * titleShiftPx
-                        },
+                        }
+                        .then(if (state.isSectionAllOpen) Modifier else Modifier.clearAndSetSemantics {}),
                 )
             }
 

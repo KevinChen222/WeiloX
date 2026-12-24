@@ -434,10 +434,13 @@ private class AnimatedDetailCornerGlassState(
 @Composable
 private fun rememberAnimatedDetailCornerGlassState(
     spec: DetailCornerGlassSpec,
+    enabled: Boolean = true,
 ): AnimatedDetailCornerGlassState {
     val state = remember { AnimatedDetailCornerGlassState(spec) }
-    LaunchedEffect(spec) {
-        state.animateTo(spec)
+    if (enabled) {
+        LaunchedEffect(spec) {
+            state.animateTo(spec)
+        }
     }
     return state
 }
@@ -509,7 +512,7 @@ internal fun DetailCornerBackButton(
     canSampleBackdrop: (() -> Boolean)? = null,
     liveSpecProvider: (() -> DetailCornerGlassSpec)? = null,
 ) {
-    val fallbackAnimated = rememberAnimatedDetailCornerGlassState(spec)
+    val fallbackAnimated = rememberAnimatedDetailCornerGlassState(spec, enabled = liveSpecProvider == null)
     val effectiveSpecProvider: () -> DetailCornerGlassSpec = liveSpecProvider ?: fallbackAnimated::currentSpec
     val syncIconWithSpec = liveSpecProvider != null || iconTint == spec.iconTint
     DetailCornerCircleButton(
@@ -560,7 +563,7 @@ internal fun DetailCornerCircleButton(
     val optics = tuning.optics
     val buttonOptics = optics.buttonDefault
     val buttonState = rememberLiquidButtonState()
-    val animatedGlass = rememberAnimatedDetailCornerGlassState(spec)
+    val animatedGlass = rememberAnimatedDetailCornerGlassState(spec, enabled = liveSpecProvider == null)
     val lensSupported = remember { isLiquidGlassLensSupportedShape(CircleShape) }
     val currentCanSample by rememberUpdatedState(canSampleBackdrop)
     val currentLiveSpecProvider by rememberUpdatedState(liveSpecProvider)
@@ -758,7 +761,7 @@ internal fun DetailCornerMoreButton(
     canSampleBackdrop: (() -> Boolean)? = null,
     liveSpecProvider: (() -> DetailCornerGlassSpec)? = null,
 ) {
-    val fallbackAnimated = rememberAnimatedDetailCornerGlassState(spec)
+    val fallbackAnimated = rememberAnimatedDetailCornerGlassState(spec, enabled = liveSpecProvider == null)
     val effectiveSpecProvider: () -> DetailCornerGlassSpec = liveSpecProvider ?: fallbackAnimated::currentSpec
     val syncIconWithSpec = liveSpecProvider != null || iconTint == spec.iconTint
     DetailCornerMenuGlassSurface(
@@ -1058,7 +1061,7 @@ private fun DetailCornerMenuGlassSurface(
     val tuning = LocalLiquidGlassTuning.current
     val pressHighlightTuning = tuning.pressHighlight
     val buttonOptics = tuning.optics.buttonDefault
-    val animatedGlass = rememberAnimatedDetailCornerGlassState(spec)
+    val animatedGlass = rememberAnimatedDetailCornerGlassState(spec, enabled = liveSpecProvider == null)
     val lensSupported = remember(shape) { isLiquidGlassLensSupportedShape(shape) }
     val currentCanSample by rememberUpdatedState(canSampleBackdrop)
     val currentLiveSpecProvider by rememberUpdatedState(liveSpecProvider)
@@ -1234,7 +1237,7 @@ internal fun DetailCornerActionCapsule(
     val pressHighlightTuning = tuning.pressHighlight
     val buttonOptics = tuning.optics.buttonDefault
     val capsuleLensSupported = remember { isLiquidGlassLensSupportedShape(ContinuousCapsule) }
-    val animatedGlass = rememberAnimatedDetailCornerGlassState(spec)
+    val animatedGlass = rememberAnimatedDetailCornerGlassState(spec, enabled = liveSpecProvider == null)
     val currentCanSample by rememberUpdatedState(canSampleBackdrop)
     val currentLiveSpecProvider by rememberUpdatedState(liveSpecProvider)
     val resolveLiveSpec: () -> DetailCornerGlassSpec = { currentLiveSpecProvider?.invoke() ?: animatedGlass.currentSpec() }

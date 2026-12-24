@@ -49,6 +49,7 @@ import com.amplayer.navidrome.ui.artist.ArtistIos26Content
 import com.amplayer.navidrome.ui.artist.ArtistPluginSectionActions
 import com.amplayer.navidrome.ui.artist.ArtistRootChromeBridge
 import com.amplayer.navidrome.ui.artist.ArtistSectionAllBody
+import com.amplayer.navidrome.ui.artist.ArtistSectionNavBackdropObserver
 import com.amplayer.navidrome.ui.artist.ArtistSharedShellActions
 import com.amplayer.navidrome.ui.artist.ArtistSharedShellState
 import com.amplayer.navidrome.ui.artist.ArtistSharedTopChrome
@@ -58,6 +59,7 @@ import com.amplayer.navidrome.ui.artist.ArtistTopChromeUiState
 import com.amplayer.navidrome.ui.artist.ArtistTopSongsUiState
 import com.amplayer.navidrome.ui.artist.buildArtistUiDiscographySections
 import com.amplayer.navidrome.ui.artist.ios27.ArtistIos27Content
+import com.amplayer.navidrome.ui.artist.parseArtistFullListDestination
 import com.amplayer.navidrome.ui.artist.partitionArtistAlbumsAndAppearsOn
 import com.amplayer.navidrome.ui.artist.resolveArtistFullListTitle
 import com.amplayer.navidrome.ui.artist.resolveArtistLayoutMetrics
@@ -274,15 +276,13 @@ fun ArtistDetailScreen(
         val sectionNav = rememberMochiNavigator(ARTIST_ROOT_ROUTE)
         val destinationRegistry = remember { mutableStateMapOf<String, ArtistFullListDestination>() }
         val openFullList: (ArtistFullListDestination) -> Unit = { destination ->
-            destinationRegistry[destination.routeKey] = destination
-            sectionNav.push(destination.routeKey)
+            if (!sectionNav.canPop) {
+                destinationRegistry[destination.routeKey] = destination
+                sectionNav.push(destination.routeKey)
+            }
         }
         val isSectionAllOpen by remember(sectionNav) { derivedStateOf { sectionNav.canPop } }
-        val sectionNavSignalKey = remember { Any() }
-        DisposableEffect(dockBackdropSignal, sectionNavSignalKey, sectionNav.isTransitioning) {
-            dockBackdropSignal?.setSourceScrolling(sectionNavSignalKey, sectionNav.isTransitioning)
-            onDispose { dockBackdropSignal?.setSourceScrolling(sectionNavSignalKey, false) }
-        }
+        ArtistSectionNavBackdropObserver(sectionNav = sectionNav, dockBackdropSignal = dockBackdropSignal)
 
         BackHandler(enabled = handleSystemBack && !isSectionAllOpen, onBack = actions.onBack)
         if (isSectionAllOpen) {
@@ -369,13 +369,13 @@ fun ArtistDetailScreen(
             onOpenPluginAuth = actions.onOpenPluginAuth,
         )
 
-        val activeDestination = if (isSectionAllOpen) destinationRegistry[sectionNav.current] else null
+        val activeDestination = if (isSectionAllOpen) {
+            destinationRegistry[sectionNav.current] ?: parseArtistFullListDestination(sectionNav.current, resolvedPage)
+        } else {
+            null
+        }
         val activeSectionAllTitle = activeDestination?.let { dest ->
-            resolveArtistFullListTitle(
-                destination = dest,
-                resolvedPage = resolvedPage,
-                isRankedTopSongs = topSongsUiState.isRankedTopSongs,
-            )
+            resolveArtistFullListTitle(dest, resolvedPage, topSongsUiState.isRankedTopSongs)
         }.orEmpty()
         val topChromeState = ArtistTopChromeUiState(
             artist = artist,
@@ -457,41 +457,30 @@ fun ArtistDetailScreen(
                                 }
                             }
                         } else {
-                            destinationRegistry[route]?.let { destination ->
+                            val destination = destinationRegistry[route] ?: parseArtistFullListDestination(route, resolvedPage)
+                            if (destination != null) {
                                 ArtistSectionAllBody(
                                     destination, metrics, resolvedPage, topSongsUiState, songRowActions,
                                     discographyBaseState, albumCardActions, pluginSectionActions,
                                     chromeBridge, sectionNav.current == route,
                                 )
+                            } else {
+                                LaunchedEffect(route) { if (sectionNav.current == route) sectionNav.pop() }
                             }
                         }
                     }
                 }
             }
 
-            ArtistSharedTopChrome(
-                state = topChromeState,
-                actions = topChromeActions,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
-
-            ArtistBiographyDialog(
-                visible = showFullBiographyDialog,
-                artistName = artist?.name,
-                biography = contentState.biography,
-                onDismiss = { showFullBiographyDialog = false },
-            )
+            ArtistSharedTopChrome(topChromeState, topChromeActions, Modifier.align(Alignment.TopCenter))
+            ArtistBiographyDialog(showFullBiographyDialog, artist?.name, contentState.biography) { showFullBiographyDialog = false }
         }
     }
 }
 
-internal fun resolveArtistIsFavorite(
-    artistIsStarred: Boolean,
-    actionCapabilities: PluginArtistActionCapabilities?,
-): Boolean {
+internal fun resolveArtistIsFavorite(artistIsStarred: Boolean, actionCapabilities: PluginArtistActionCapabilities?): Boolean {
     if (artistIsStarred) return true
     val followCap = actionCapabilities?.followCapability
-    return (followCap == PluginArtistFollowCapability.READ_ONLY ||
-        followCap == PluginArtistFollowCapability.READ_WRITE) &&
+    return (followCap == PluginArtistFollowCapability.READ_ONLY || followCap == PluginArtistFollowCapability.READ_WRITE) &&
         actionCapabilities.isFollowed == true
 }

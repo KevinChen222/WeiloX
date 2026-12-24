@@ -41,6 +41,28 @@ import com.amplayer.navidrome.ui.computeAlbumTopScrimAlpha
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import kotlinx.coroutines.flow.first
 
+internal fun parseArtistFullListDestination(
+    route: String,
+    resolvedPage: ArtistResolvedPageData,
+): ArtistFullListDestination? = when {
+    route == ArtistFullListDestination.Songs.routeKey -> ArtistFullListDestination.Songs
+    route == ArtistFullListDestination.SimilarArtists.routeKey -> ArtistFullListDestination.SimilarArtists
+    route.startsWith("section_all:disc:") -> {
+        val kindName = route.removePrefix("section_all:disc:")
+        ArtistUiSectionKind.entries.firstOrNull { it.name == kindName }?.let {
+            ArtistFullListDestination.Discography(it)
+        }
+    }
+    route.startsWith("section_all:plugin:") -> {
+        val sectionId = route.removePrefix("section_all:plugin:")
+        val section = resolvedPage.pluginSections.firstOrNull { it.id == sectionId }
+            ?: resolvedPage.topSongsPluginSection?.takeIf { it.id == sectionId }
+            ?: resolvedPage.similarArtistsPluginSection?.takeIf { it.id == sectionId }
+        section?.let { ArtistFullListDestination.PluginSection(it.id, it.title) }
+    }
+    else -> null
+}
+
 @Composable
 internal fun resolveArtistFullListTitle(
     destination: ArtistFullListDestination,

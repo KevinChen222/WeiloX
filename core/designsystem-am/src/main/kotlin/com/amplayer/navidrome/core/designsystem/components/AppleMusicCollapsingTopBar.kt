@@ -41,6 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -429,29 +430,26 @@ internal fun resolveTopProgressiveScrimOverlayAlpha(blurAlpha: Float, overlayAlp
 }
 
 private class TopProgressiveScrimBrushCache {
-    private var cachedColor: Color = Color.Unspecified
+    private var cachedColorArgb: Int = 0
     private var cachedHeight: Float = Float.NaN
-    private var blurredBrush: Brush? = null
-    private var fallbackBrush: Brush? = null
+    private var cachedBlurActive: Boolean = false
+    private var cachedBrush: Brush? = null
 
     fun obtain(baseColor: Color, height: Float, isBlurActive: Boolean): Brush {
-        if (cachedColor != baseColor || cachedHeight != height || blurredBrush == null || fallbackBrush == null) {
-            cachedColor = baseColor
+        val colorArgb = baseColor.toArgb()
+        val existing = cachedBrush
+        if (existing == null || cachedColorArgb != colorArgb || cachedHeight != height || cachedBlurActive != isBlurActive) {
+            cachedColorArgb = colorArgb
             cachedHeight = height
-            blurredBrush = buildTopProgressiveScrimBrush(
+            cachedBlurActive = isBlurActive
+            cachedBrush = buildTopProgressiveScrimBrush(
                 baseColor = baseColor,
                 startY = 0f,
                 endY = height,
-                topAlpha = TOP_PROGRESSIVE_SCRIM_BLURRED_TOP_ALPHA,
-            )
-            fallbackBrush = buildTopProgressiveScrimBrush(
-                baseColor = baseColor,
-                startY = 0f,
-                endY = height,
-                topAlpha = TOP_PROGRESSIVE_SCRIM_FALLBACK_TOP_ALPHA,
+                topAlpha = resolveTopProgressiveScrimTopAlpha(isBlurActive),
             )
         }
-        return if (isBlurActive) blurredBrush!! else fallbackBrush!!
+        return cachedBrush!!
     }
 }
 

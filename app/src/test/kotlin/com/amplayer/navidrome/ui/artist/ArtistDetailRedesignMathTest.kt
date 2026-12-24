@@ -591,4 +591,48 @@ class ArtistDetailRedesignMathTest {
         assertTrue(s1 < s2 && s2 < s3)
         assertEquals(0.5f, s2, 0.05f)
     }
+
+    @Test
+    fun `parseArtistFullListDestination round-trips all destination route keys and rejects unknown routes`() {
+        val pluginSection = ArtistResolvedPluginSection(
+            id = "featured_mv",
+            kind = PluginArtistSectionKind.CUSTOM,
+            title = "Featured Videos",
+            itemType = PluginItemType.ALBUM,
+            items = persistentListOf(),
+        )
+        val topSongsPlugin = ArtistResolvedPluginSection(
+            id = "top_tracks",
+            kind = PluginArtistSectionKind.TOP_SONGS,
+            title = "Popular Tracks",
+            itemType = PluginItemType.SONG,
+            items = persistentListOf(),
+        )
+        val page = ArtistResolvedPageData(
+            topSongsPluginSection = topSongsPlugin,
+            pluginSections = persistentListOf(pluginSection),
+        )
+
+        assertEquals(
+            ArtistFullListDestination.Songs,
+            parseArtistFullListDestination(ArtistFullListDestination.Songs.routeKey, page),
+        )
+        assertEquals(
+            ArtistFullListDestination.SimilarArtists,
+            parseArtistFullListDestination(ArtistFullListDestination.SimilarArtists.routeKey, page),
+        )
+        for (kind in ArtistUiSectionKind.entries) {
+            val dest = ArtistFullListDestination.Discography(kind)
+            assertEquals(dest, parseArtistFullListDestination(dest.routeKey, page))
+        }
+        val pluginDest = ArtistFullListDestination.PluginSection("featured_mv", "Featured Videos")
+        assertEquals(pluginDest, parseArtistFullListDestination(pluginDest.routeKey, page))
+        assertEquals(
+            ArtistFullListDestination.PluginSection("top_tracks", "Popular Tracks"),
+            parseArtistFullListDestination("section_all:plugin:top_tracks", page),
+        )
+        assertNull(parseArtistFullListDestination("section_all:disc:UNKNOWN_KIND", page))
+        assertNull(parseArtistFullListDestination("section_all:plugin:missing_id", page))
+        assertNull(parseArtistFullListDestination("artist:root", page))
+    }
 }
