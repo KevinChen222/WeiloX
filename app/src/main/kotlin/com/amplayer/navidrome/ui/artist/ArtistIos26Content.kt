@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.ui.DetailCornerChromeMetrics
@@ -70,6 +71,7 @@ internal fun ArtistIos26Content(
             ArtistUiSectionKind.entries.forEach { kind -> put(kind, LazyListState()) }
         }
     }
+    RegisterAutomationScrollContainer(containerId = "library.artist.detail", listState = listState)
 
     BoxWithConstraints(
         modifier = modifier

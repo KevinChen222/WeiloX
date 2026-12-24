@@ -7,13 +7,11 @@ import android.graphics.Rect
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import kotlin.math.ceil
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal const val ARTIST_HERO_CLICKABLE_ALPHA_THRESHOLD = 0.05f
 private const val LUMINANCE_SAMPLE_DIM = 32
-private const val LUMINANCE_HARDWARE_MAX_DIM = 64
 
 internal fun computeArtistHeroScrollDistancePx(
     firstVisibleItemIndex: Int,
@@ -157,54 +155,63 @@ internal fun resolveCornerIsLightSurface(
 }
 
 /**
- * Downscales the hero bitmap to a tiny software buffer (`<= 32x32` center crop for software
- * bitmaps, `<= 64x64` scaled copy for hardware bitmaps) before reading pixels so full-res artwork
- * never allocates multi-megabyte software copies or pixel arrays.
+ * Copies hardware-backed bitmaps to a temporary software buffer for the duration of [block] and
+ * always recycles only the temporary copy in `finally`, leaving the caller's bitmap untouched.
+ */
+internal inline fun <T, R> withHardwareBitmapCopy(
+    bitmap: T,
+    isHardware: (T) -> Boolean,
+    copyToSoftware: (T) -> T?,
+    recycle: (T) -> Unit,
+    block: (T) -> R,
+): R? {
+    var softwareTemp: T? = null
+    return try {
+        val readable = if (isHardware(bitmap)) {
+            val copy = copyToSoftware(bitmap) ?: return null
+            if (copy !== bitmap) softwareTemp = copy
+            copy
+        } else {
+            bitmap
+        }
+        block(readable)
+    } finally {
+        val temp = softwareTemp
+        if (temp != null && temp !== bitmap) {
+            recycle(temp)
+        }
+    }
+}
+
+/**
+ * Downscales the hero bitmap to a tiny `32x32` center-cropped software buffer before reading
+ * pixels. Hardware-backed bitmaps (`Bitmap.Config.HARDWARE`) are copied to a temporary
+ * `ARGB_8888` software bitmap first and recycled in `finally` without recycling the caller's bitmap.
  */
 internal suspend fun extractHeroLuminanceGrid(bitmap: Bitmap): ArtistHeroLuminanceGrid? =
     withContext(Dispatchers.Default) {
         runSuspendCatching {
             if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@runSuspendCatching null
-            var scaledTemp: Bitmap? = null
-            var readableTemp: Bitmap? = null
-            try {
-                val sampleBitmap = if (bitmap.config == Bitmap.Config.HARDWARE) {
-                    val shortSide = min(bitmap.width, bitmap.height).coerceAtLeast(1)
-                    val scale = LUMINANCE_SAMPLE_DIM.toFloat() / shortSide.toFloat()
-                    val targetW = (bitmap.width * scale).roundToInt().coerceIn(1, LUMINANCE_HARDWARE_MAX_DIM)
-                    val targetH = (bitmap.height * scale).roundToInt().coerceIn(1, LUMINANCE_HARDWARE_MAX_DIM)
-                    val scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
-                    if (scaled !== bitmap) scaledTemp = scaled
-                    if (scaled.config == Bitmap.Config.HARDWARE) {
-                        val soft = scaled.copy(Bitmap.Config.ARGB_8888, false) ?: return@runSuspendCatching null
-                        readableTemp = soft
-                        soft
-                    } else {
-                        scaled
-                    }
-                } else {
-                    val side = min(bitmap.width, bitmap.height)
-                    val cropLeft = (bitmap.width - side) / 2
-                    val cropTop = (bitmap.height - side) / 2
-                    val tiny = Bitmap.createBitmap(LUMINANCE_SAMPLE_DIM, LUMINANCE_SAMPLE_DIM, Bitmap.Config.ARGB_8888)
-                    readableTemp = tiny
+            withHardwareBitmapCopy(
+                bitmap = bitmap,
+                isHardware = { it.config == Bitmap.Config.HARDWARE },
+                copyToSoftware = { it.copy(Bitmap.Config.ARGB_8888, false) },
+                recycle = { if (!it.isRecycled) it.recycle() },
+            ) { readable ->
+                val side = min(readable.width, readable.height)
+                if (side <= 0) return@withHardwareBitmapCopy null
+                val cropLeft = (readable.width - side) / 2
+                val cropTop = (readable.height - side) / 2
+                val tiny = Bitmap.createBitmap(LUMINANCE_SAMPLE_DIM, LUMINANCE_SAMPLE_DIM, Bitmap.Config.ARGB_8888)
+                try {
                     val srcRect = Rect(cropLeft, cropTop, cropLeft + side, cropTop + side)
                     val dstRect = Rect(0, 0, LUMINANCE_SAMPLE_DIM, LUMINANCE_SAMPLE_DIM)
-                    Canvas(tiny).drawBitmap(bitmap, srcRect, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
-                    tiny
-                }
-                val w = sampleBitmap.width
-                val h = sampleBitmap.height
-                if (w <= 0 || h <= 0) return@runSuspendCatching null
-                val pixels = IntArray(w * h)
-                sampleBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-                sampleHeroLuminanceGrid(pixels, w, h)
-            } finally {
-                if (readableTemp != null && readableTemp !== bitmap && readableTemp !== scaledTemp && !readableTemp.isRecycled) {
-                    readableTemp.recycle()
-                }
-                if (scaledTemp != null && scaledTemp !== bitmap && !scaledTemp.isRecycled) {
-                    scaledTemp.recycle()
+                    Canvas(tiny).drawBitmap(readable, srcRect, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
+                    val pixels = IntArray(LUMINANCE_SAMPLE_DIM * LUMINANCE_SAMPLE_DIM)
+                    tiny.getPixels(pixels, 0, LUMINANCE_SAMPLE_DIM, 0, 0, LUMINANCE_SAMPLE_DIM, LUMINANCE_SAMPLE_DIM)
+                    sampleHeroLuminanceGrid(pixels, LUMINANCE_SAMPLE_DIM, LUMINANCE_SAMPLE_DIM)
+                } finally {
+                    if (!tiny.isRecycled) tiny.recycle()
                 }
             }
         }.getOrNull()

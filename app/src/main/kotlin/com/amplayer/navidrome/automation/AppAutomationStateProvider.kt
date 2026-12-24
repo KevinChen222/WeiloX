@@ -17,6 +17,7 @@ class AppAutomationStateProvider internal constructor(
     private val playbackStateProvider: () -> PlaybackUiState,
     private val currentRouteProvider: () -> String?,
     private val uiRevisionProvider: () -> String? = { null },
+    private val artistPageStyleProvider: () -> String? = { null },
 ) : AutomationHostStateProvider {
 
     @Inject
@@ -36,6 +37,7 @@ class AppAutomationStateProvider internal constructor(
         uiRevisionProvider = {
             if (uiAutomationRegistry.isAttached) uiAutomationRegistry.currentRevisionTag else null
         },
+        artistPageStyleProvider = uiAutomationRegistry::currentArtistPageStyleOrNull,
     )
 
     override fun currentHostState(): AutomationHostStateSnapshot {
@@ -54,6 +56,7 @@ class AppAutomationStateProvider internal constructor(
                 put(EXTRA_CURRENT_SONG_ID, currentSong.id)
             }
             uiRevisionProvider()?.let { put(EXTRA_UI_REVISION, it) }
+            artistPageStyleProvider()?.let { put(EXTRA_ARTIST_PAGE_STYLE, it) }
         }
         return AutomationHostStateSnapshot(
             currentRoute = currentRouteProvider(),
@@ -100,5 +103,6 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_HAS_PLAYBACK_ERROR: String = "hasPlaybackError"
         const val EXTRA_CURRENT_SONG_ID: String = "currentSongId"
         const val EXTRA_UI_REVISION: String = "uiRevision"
+        const val EXTRA_ARTIST_PAGE_STYLE: String = "artistPageStyle"
     }
 }

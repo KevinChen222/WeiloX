@@ -35,7 +35,7 @@ import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityKind
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRootCauseCategory
 
 /**
- * Executes the 26 catalog, discovery, playback-read, lyrics, podcast, and declarative extension
+ * Executes the 27 catalog, discovery, playback-read, lyrics, podcast, and declarative extension
  * primary plugin hooks against real host [MusicSource] and media resolvers.
  */
 internal object AppPluginTestCatalogHooks {

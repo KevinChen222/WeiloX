@@ -155,6 +155,10 @@ internal fun AppShellAutomationHost(
             serverSessionViewModel.activeServerId.collect { registry.bumpRevision() }
         }
 
+        LaunchedEffect(registry, uiSettingsViewModel) {
+            uiSettingsViewModel.artistPageStyle.collect { registry.bumpRevision() }
+        }
+
         LaunchedEffect(registry, libraryBrowseViewModel) {
             libraryBrowseViewModel.pluginLibraryState
                 .map { state ->

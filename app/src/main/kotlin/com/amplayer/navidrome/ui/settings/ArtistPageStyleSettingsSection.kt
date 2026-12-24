@@ -49,6 +49,7 @@ internal fun ArtistPageStyleSettingsSection(
                     id = "settings.personalization.artist_page_style",
                     type = AutomationTargetType.BUTTON,
                     label = title,
+                    dataId = artistPageStyle.wireKey,
                     value = artistPageStyle.wireKey,
                     onClick = {
                         DebugEventRecorder.log("SETTINGS", "ArtistPageStyle -> ${nextStyle.wireKey}")

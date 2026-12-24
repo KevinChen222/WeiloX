@@ -37,6 +37,7 @@ import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomRegistry
 import com.amplayer.navidrome.ui.player.NowPlayingUiController
 import com.amplayer.navidrome.ui.settings.SettingsSheetController
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -81,6 +82,13 @@ internal data class RegisteredScrollContainer(
         const val DEFAULT_COLLAPSE_END_DP: Float = 46f
     }
 }
+
+internal data class RegisteredLocalOverlay(
+    val token: Long,
+    val overlayId: String,
+    val occludedTargetPrefix: String,
+    val onBack: () -> Unit,
+)
 
 @Stable
 internal class ServersAutomationController {
@@ -138,6 +146,7 @@ class UiAutomationRegistry @Inject constructor() {
     private val nextTokenCounter = AtomicLong(1L)
     private val targets = ConcurrentHashMap<Long, RegisteredUiTarget>()
     private val scrollContainers = ConcurrentHashMap<String, RegisteredScrollContainer>()
+    private val localOverlays = CopyOnWriteArrayList<RegisteredLocalOverlay>()
 
     @Volatile
     internal var bindings: AppShellAutomationBindings? = null
@@ -153,6 +162,8 @@ class UiAutomationRegistry @Inject constructor() {
         get() = bindings != null
 
     fun currentRouteOrNull(): String? = bindings?.let { resolveHostPage(it).currentPage }
+
+    fun currentArtistPageStyleOrNull(): String? = bindings?.uiSettingsViewModel?.artistPageStyle?.value?.wireKey
 
     fun bumpRevision(): Long = revisionCounter.incrementAndGet()
 
@@ -197,10 +208,31 @@ class UiAutomationRegistry @Inject constructor() {
     internal fun snapshotScrollContainers(): Map<String, RegisteredScrollContainer> =
         scrollContainers.toMap()
 
+    internal fun registerLocalOverlay(overlay: RegisteredLocalOverlay) {
+        localOverlays.add(overlay)
+        bumpRevision()
+    }
+
+    internal fun unregisterLocalOverlay(overlay: RegisteredLocalOverlay) {
+        if (localOverlays.remove(overlay)) bumpRevision()
+    }
+
+    internal fun topLocalOverlay(): RegisteredLocalOverlay? = localOverlays.lastOrNull()
+
+    internal fun occludingOverlayFor(targetId: String): RegisteredLocalOverlay? =
+        localOverlays.lastOrNull { overlay ->
+            val underScope = targetId == overlay.occludedTargetPrefix ||
+                targetId.startsWith("${overlay.occludedTargetPrefix}.")
+            val insideOverlay = targetId == overlay.overlayId ||
+                targetId.startsWith("${overlay.overlayId}.")
+            underScope && !insideOverlay
+        }
+
     internal fun clearForTesting() {
         bindings = null
         targets.clear()
         scrollContainers.clear()
+        localOverlays.clear()
         revisionCounter.set(1L)
     }
 }

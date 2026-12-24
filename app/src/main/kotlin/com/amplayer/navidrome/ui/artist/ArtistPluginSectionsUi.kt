@@ -45,6 +45,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginArtistSectionKind
 import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginShelfItem
+import com.amplayer.navidrome.ui.browse.stableArtistSectionItemId
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.first
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -193,7 +194,7 @@ internal fun ArtistPluginSectionRail(
         ) {
             itemsIndexed(
                 items = section.items,
-                key = { index, item -> "artist_plugin_${section.id}_${index}_${item.hashCode()}" },
+                key = { index, item -> "artist_plugin_${section.id}_${index}_${item.stableArtistSectionItemId()}" },
                 contentType = { _, item -> item::class.simpleName ?: "plugin_item" },
             ) { _, item ->
                 when (item) {

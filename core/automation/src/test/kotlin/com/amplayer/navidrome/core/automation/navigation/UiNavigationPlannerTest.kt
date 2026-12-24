@@ -222,6 +222,7 @@ class UiNavigationPlannerTest {
             "library.artist.detail.top_songs",
             "library.artist.detail.bio",
             "library.artist.detail.section_all",
+            "library.artist.detail.section_all.back",
         )
         for (id in newTargetIds) {
             assertNotNull("Expected target '$id' in catalog", UiTargetCatalogSpec.findTarget(id))
@@ -296,5 +297,24 @@ class UiNavigationPlannerTest {
         assertTrue(artistChildAlreadyOnPage.reachable)
         assertEquals(listOf(UiNavigationPlanner.STEP_SCROLL_TO_TARGET), artistChildAlreadyOnPage.steps.map { it.action })
         assertEquals("library.artist.detail.bio", artistChildAlreadyOnPage.steps.single().to)
+
+        val ios26Snapshot = UiHostSnapshot(
+            currentPage = "library.artist.detail",
+            currentTab = "library",
+            currentEntityId = "artist-42",
+            unavailableTargets = setOf(
+                "library.artist.detail.share",
+                "library.artist.detail.info",
+                "library.artist.detail.latest_release",
+            ),
+        )
+        for (ios27Target in listOf("library.artist.detail.share", "library.artist.detail.info", "library.artist.detail.latest_release")) {
+            val described = requireNotNull(UiTargetCatalogSpec.findTarget(ios27Target, ios26Snapshot))
+            assertFalse("$ios27Target should be unreachable in iOS 26 style", described.reachable)
+            assertEquals(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, described.unavailableReason)
+            val planned = UiNavigationPlanner.plan(ios26Snapshot, ios27Target)
+            assertFalse(planned.reachable)
+            assertEquals(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, planned.blockerCode)
+        }
     }
 }

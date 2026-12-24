@@ -17,6 +17,7 @@ import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
 import com.amplayer.navidrome.core.automation.spi.UiStickyMetrics
 import com.amplayer.navidrome.core.automation.spi.UiTargetInspection
 import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.data.ArtistPageStyle
 import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import java.util.Locale
@@ -93,6 +94,7 @@ class AppUiAutomationHostBridge internal constructor(
             if (offlineMode || sourceKind == UiSourceKind.LOCAL || (sourceKind == UiSourceKind.PLUGIN && !pluginSupportsDownload)) {
                 add("library.playlist.track.more.cache")
             }
+            addAll(resolveUnavailableArtistStyleTargets(bindings.uiSettingsViewModel.artistPageStyle.value))
         }
         val activeMenu = resolveActiveContextMenu(bindings)
         val openMenuOwner = activeMenu?.takeIf { it.isVisible || it.isSettledOpen }?.activeAnchorId
@@ -143,6 +145,7 @@ class AppUiAutomationHostBridge internal constructor(
             val rect = target.boundsPx ?: continue
             if (rect.isEmpty) continue
             if (viewportHeight > 0f && (rect.bottom <= 0f || rect.top >= viewportHeight)) continue
+            val occluded = registry.occludingOverlayFor(target.targetId) != null
             results += UiVisibleElement(
                 targetId = target.targetId,
                 role = target.role,
@@ -151,11 +154,11 @@ class AppUiAutomationHostBridge internal constructor(
                 entryId = target.entryId,
                 occurrence = target.occurrence,
                 boundsDp = rect.toUiRectDp(density),
-                occluded = false,
+                occluded = occluded,
                 enabled = target.enabled,
                 checked = target.checked,
                 selected = target.selected,
-                interactive = target.interactive,
+                interactive = target.interactive && !occluded,
             )
         }
 
@@ -242,13 +245,14 @@ class AppUiAutomationHostBridge internal constructor(
             val rect = target.boundsPx
             val visible = rect != null && !rect.isEmpty &&
                 (viewportHeight <= 0f || (rect.bottom > 0f && rect.top < viewportHeight))
+            val occluded = registry.occludingOverlayFor(target.targetId) != null
             return UiTargetInspection(
                 found = true,
                 visible = visible,
                 enabled = target.enabled,
                 checked = target.checked,
                 selected = target.selected,
-                occluded = false,
+                occluded = occluded,
                 settled = isHostSettled(bindings),
                 label = target.label,
                 entryId = target.entryId,
@@ -261,12 +265,18 @@ class AppUiAutomationHostBridge internal constructor(
         if (pageInfo.currentPage == normalizedId ||
             (normalizedId == "player" && pageInfo.isPlayerExpanded)
         ) {
+            val pageProps = if (normalizedId == "library.artist.detail") {
+                mapOf("artistPageStyle" to bindings.uiSettingsViewModel.artistPageStyle.value.wireKey)
+            } else {
+                emptyMap()
+            }
             return UiTargetInspection(
                 found = true,
                 visible = true,
                 enabled = true,
                 settled = isHostSettled(bindings),
                 entryId = pageInfo.currentEntityId ?: pageInfo.currentSectionId,
+                properties = pageProps,
             )
         }
         return UiTargetInspection(found = false, visible = false, settled = isHostSettled(bindings))
@@ -388,7 +398,16 @@ class AppUiAutomationHostBridge internal constructor(
         }
     }
 
-    private companion object {
+    internal companion object {
+        val IOS27_ONLY_ARTIST_TARGET_IDS: Set<String> = setOf(
+            "library.artist.detail.share",
+            "library.artist.detail.info",
+            "library.artist.detail.latest_release",
+        )
+
+        fun resolveUnavailableArtistStyleTargets(artistPageStyle: ArtistPageStyle): Set<String> =
+            if (artistPageStyle == ArtistPageStyle.IOS_27) emptySet() else IOS27_ONLY_ARTIST_TARGET_IDS
+
         val PLAYER_TARGET_IDS: Set<String> = setOf(
             "player",
             "player.controls",

@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.ui.artist.ArtistAlbumCardActions
 import com.amplayer.navidrome.ui.artist.ArtistAlbumsEmptyBlock
@@ -83,6 +84,7 @@ internal fun ArtistIos27Content(
             ArtistUiSectionKind.entries.forEach { kind -> put(kind, LazyListState()) }
         }
     }
+    RegisterAutomationScrollContainer(containerId = "library.artist.detail", listState = listState)
 
     val effectiveCanPlay = shellState.canPlay
     val effectiveCanToggleFavorite = shellState.canToggleFavorite

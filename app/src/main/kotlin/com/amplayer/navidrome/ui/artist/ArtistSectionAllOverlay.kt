@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -68,6 +70,11 @@ internal fun ArtistSectionAllOverlay(
     modifier: Modifier = Modifier,
 ) {
     BackHandler(enabled = true, onBack = onDismiss)
+    RegisterAutomationOverlay(
+        overlayId = "library.artist.detail.section_all",
+        occludedTargetPrefix = "library.artist.detail",
+        onBack = onDismiss,
+    )
     val bottomPadding = LocalAmBottomChromePadding.current + 28.dp
     val title = when (destination) {
         ArtistFullListDestination.Songs -> resolvedPage.topSongsPluginSection?.title?.takeIf { it.isNotBlank() }
@@ -188,17 +195,24 @@ private fun ArtistFullListHeader(
             .testTag("artist_full_list_header"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val backLabel = stringResource(R.string.bm_back)
         Box(
             modifier = Modifier
                 .size(44.dp)
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onDismiss)
-                .testTag("artist_full_list_back"),
+                .testTag("artist_full_list_back")
+                .automationTarget(
+                    id = "library.artist.detail.section_all.back",
+                    type = AutomationTargetType.BUTTON,
+                    label = backLabel,
+                    onClick = onDismiss,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Image(
                 painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
-                contentDescription = stringResource(R.string.bm_back),
+                contentDescription = backLabel,
                 colorFilter = ColorFilter.tint(primaryInk),
                 modifier = Modifier.size(20.dp),
             )
@@ -223,6 +237,7 @@ internal fun ArtistFullSongsList(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
+    RegisterAutomationScrollContainer(containerId = "library.artist.detail.section_all", listState = listState)
     val songActions = LocalSongActions.current
     val playlistActions = LocalPlaylistActions.current
     val favoriteActiveTint = AmTheme.colors.brandPrimary
@@ -306,6 +321,7 @@ internal fun ArtistFullDiscographyList(
         )
     }
     val listState = rememberLazyListState()
+    RegisterAutomationScrollContainer(containerId = "library.artist.detail.section_all", listState = listState)
     LaunchedEffect(
         listState,
         rows.size,

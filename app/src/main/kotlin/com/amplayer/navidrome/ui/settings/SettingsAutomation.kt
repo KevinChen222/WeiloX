@@ -48,7 +48,7 @@ class SettingsAutomationContributor @Inject constructor() :
             id = "settings.personalization.artist_page_style",
             category = "settings",
             description = "Artist page layout style selector (iOS 26 / iOS 27) inside personalization settings",
-            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL),
             supportedVia = listOf("settings", "settings.personalization"),
             type = AutomationTargetType.BUTTON.wireName,
         ),

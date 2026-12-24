@@ -33,10 +33,22 @@ internal class AppUiAutomationStepExecutor(
         if (customHandler != null) {
             return withContext(uiDispatcher) { customHandler.execute(step) }
         }
-        val bindings = registry.bindings ?: return fail(
-            UiNavErrorCodes.BRIDGE_UNAVAILABLE,
-            "UI shell is not attached",
-        )
+        val bindings = registry.bindings
+        if (bindings == null) {
+            if (step.action == UiNavigationPlanner.STEP_NAVIGATE_BACK) {
+                val localOverlay = registry.topLocalOverlay()
+                if (localOverlay != null) {
+                    return withContext(uiDispatcher) {
+                        localOverlay.onBack.invoke()
+                        UiStepExecutionOutcome(ok = true)
+                    }
+                }
+            }
+            return fail(
+                UiNavErrorCodes.BRIDGE_UNAVAILABLE,
+                "UI shell is not attached",
+            )
+        }
         return withContext(uiDispatcher) {
             when (step.action) {
                 UiNavigationPlanner.STEP_CLOSE_LYRICS_SHARE -> {
@@ -280,6 +292,7 @@ internal class AppUiAutomationStepExecutor(
     private fun executeNavigateBack(bindings: AppShellAutomationBindings): UiStepExecutionOutcome {
         val activeMenu = resolveActiveContextMenu(bindings)
         val np = bindings.nowPlayingUiController
+        val localOverlay = registry.topLocalOverlay()
         when {
             activeMenu != null -> activeMenu.dismiss()
             bindings.playerSheetState.isExpanded && np.showLyricsShareSheet -> np.dismissLyricsShareSheet()
@@ -295,6 +308,7 @@ internal class AppUiAutomationStepExecutor(
                 }
             }
             bindings.navState.isModalOpen -> bindings.navState.closeModal()
+            localOverlay != null -> localOverlay.onBack.invoke()
             bindings.navState.canPopBrowseRoute -> bindings.browseNavigator.popRoute()
             else -> return fail(UiNavErrorCodes.STEP_FAILED, "Already at root with nothing to navigate back")
         }

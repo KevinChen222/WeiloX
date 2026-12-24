@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.source.PluginArtistSectionKind
@@ -96,6 +97,7 @@ internal fun ArtistFullPluginSectionList(
             }
             val rows = remember(playlists) { playlists.chunked(2) }
             val listState = rememberLazyListState()
+            RegisterAutomationScrollContainer(containerId = "library.artist.detail.section_all", listState = listState)
             LaunchedEffect(listState, rows.size, section.hasMore, section.isLoadingMore, section.loadMoreError) {
                 if (!section.hasMore || section.isLoadingMore || section.loadMoreError != null || rows.isEmpty()) return@LaunchedEffect
                 snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -181,6 +183,7 @@ internal fun ArtistFullSimilarArtistsList(
 ) {
     val rows = remember(artists) { artists.chunked(3) }
     val listState = rememberLazyListState()
+    RegisterAutomationScrollContainer(containerId = "library.artist.detail.section_all", listState = listState)
     val secondaryCircleFill = primaryInk.copy(alpha = 0.10f)
     LaunchedEffect(listState, rows.size, hasMore, isLoadingMore, loadMoreError, onLoadMore) {
         if (!hasMore || isLoadingMore || loadMoreError != null || onLoadMore == null || rows.isEmpty()) {

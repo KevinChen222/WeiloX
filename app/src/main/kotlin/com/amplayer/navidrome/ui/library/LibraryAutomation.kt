@@ -94,7 +94,7 @@ class LibraryAutomationContributor @Inject constructor() :
         UiTargetDescriptor(
             id = "library.artist.detail.share",
             category = "library",
-            description = "Share artist action button on the artist detail page",
+            description = "Share artist action button on the artist detail page (iOS 27 style)",
             supportedActions = listOf(UiNavActions.CLICK),
             supportedVia = listOf("library.artist.detail"),
             type = AutomationTargetType.BUTTON.wireName,
@@ -102,7 +102,7 @@ class LibraryAutomationContributor @Inject constructor() :
         UiTargetDescriptor(
             id = "library.artist.detail.info",
             category = "library",
-            description = "Artist info button opening biography or metadata details",
+            description = "Artist info button opening biography or metadata details (iOS 27 style)",
             supportedActions = listOf(UiNavActions.CLICK),
             supportedVia = listOf("library.artist.detail"),
             type = AutomationTargetType.BUTTON.wireName,
@@ -110,7 +110,7 @@ class LibraryAutomationContributor @Inject constructor() :
         UiTargetDescriptor(
             id = "library.artist.detail.latest_release",
             category = "library",
-            description = "Latest release spotlight card on the artist detail page",
+            description = "Latest release spotlight card on the artist detail page (iOS 27 style)",
             supportedActions = AutomationTargetType.ALBUM_CARD.defaultActions + listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
             supportedVia = listOf("library.artist.detail"),
             type = AutomationTargetType.ALBUM_CARD.wireName,
@@ -138,6 +138,14 @@ class LibraryAutomationContributor @Inject constructor() :
             supportedActions = AutomationTargetType.DIALOG.defaultActions + listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
             supportedVia = listOf("library.artist.detail"),
             type = AutomationTargetType.DIALOG.wireName,
+        ),
+        UiTargetDescriptor(
+            id = "library.artist.detail.section_all.back",
+            category = "library",
+            description = "Back button closing the section-all overlay on the artist detail page",
+            supportedActions = listOf(UiNavActions.CLICK),
+            supportedVia = listOf("library.artist.detail"),
+            type = AutomationTargetType.BUTTON.wireName,
         ),
     )
 

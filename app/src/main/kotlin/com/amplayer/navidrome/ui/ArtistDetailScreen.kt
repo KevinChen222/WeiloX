@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyListState
@@ -18,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -25,6 +27,8 @@ import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.AlbumSortComparators
 import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
 import com.amplayer.navidrome.core.model.ArtistDiscographyGrouper
+import com.amplayer.navidrome.core.source.PluginArtistActionCapabilities
+import com.amplayer.navidrome.core.source.PluginArtistFollowCapability
 import com.amplayer.navidrome.data.ArtistPageStyle
 import com.amplayer.navidrome.ui.artist.ArtistAlbumCardActions
 import com.amplayer.navidrome.ui.artist.ArtistBiographyDialog
@@ -253,13 +257,14 @@ fun ArtistDetailScreen(
     val followCap = actionCapabilities?.followCapability
     val canPlay = (heroPlayableAlbums.isNotEmpty() || (displayedSongs.isNotEmpty() && onPlayArtistSongs != null)) &&
         actionCapabilities?.canPlay != false
-    val isFavorite = artist?.isStarred == true ||
-        (followCap == com.amplayer.navidrome.core.source.PluginArtistFollowCapability.READ_ONLY &&
-            actionCapabilities.isFollowed == true)
+    val isFavorite = resolveArtistIsFavorite(
+        artistIsStarred = artist?.isStarred == true,
+        actionCapabilities = actionCapabilities,
+    )
     val canToggleFavorite = artist != null &&
         actions.onToggleFavoriteArtist != null &&
-        followCap != com.amplayer.navidrome.core.source.PluginArtistFollowCapability.NONE &&
-        followCap != com.amplayer.navidrome.core.source.PluginArtistFollowCapability.READ_ONLY
+        followCap != PluginArtistFollowCapability.NONE &&
+        followCap != PluginArtistFollowCapability.READ_ONLY
     val canShare = artist != null && actions.onShareArtist != null && actionCapabilities?.canShare != false
     val shellState = ArtistSharedShellState(
         artist = artist,
@@ -320,31 +325,38 @@ fun ArtistDetailScreen(
             .testTag("artist_detail_screen"),
     ) {
         val metrics = resolveArtistLayoutMetrics(maxWidth)
-        when (contentState.artistPageStyle) {
-            ArtistPageStyle.IOS_26 -> ArtistIos26Content(
-                contentState = contentState,
-                resolvedPage = resolvedPage,
-                topSongsUiState = topSongsUiState,
-                songRowActions = songRowActions,
-                discographyBaseState = discographyBaseState,
-                albumCardActions = albumCardActions,
-                pluginSectionActions = pluginSectionActions,
-                shellState = shellState,
-                shellActions = shellActions,
-                listState = listState,
-            )
-            ArtistPageStyle.IOS_27 -> ArtistIos27Content(
-                contentState = contentState,
-                resolvedPage = resolvedPage,
-                topSongsUiState = topSongsUiState,
-                songRowActions = songRowActions,
-                discographyBaseState = discographyBaseState,
-                albumCardActions = albumCardActions,
-                pluginSectionActions = pluginSectionActions,
-                shellState = shellState,
-                shellActions = shellActions,
-                listState = listState,
-            )
+        val contentSemantics = if (activeFullListDestination != null) {
+            Modifier.clearAndSetSemantics {}
+        } else {
+            Modifier
+        }
+        Box(modifier = Modifier.fillMaxSize().then(contentSemantics)) {
+            when (contentState.artistPageStyle) {
+                ArtistPageStyle.IOS_26 -> ArtistIos26Content(
+                    contentState = contentState,
+                    resolvedPage = resolvedPage,
+                    topSongsUiState = topSongsUiState,
+                    songRowActions = songRowActions,
+                    discographyBaseState = discographyBaseState,
+                    albumCardActions = albumCardActions,
+                    pluginSectionActions = pluginSectionActions,
+                    shellState = shellState,
+                    shellActions = shellActions,
+                    listState = listState,
+                )
+                ArtistPageStyle.IOS_27 -> ArtistIos27Content(
+                    contentState = contentState,
+                    resolvedPage = resolvedPage,
+                    topSongsUiState = topSongsUiState,
+                    songRowActions = songRowActions,
+                    discographyBaseState = discographyBaseState,
+                    albumCardActions = albumCardActions,
+                    pluginSectionActions = pluginSectionActions,
+                    shellState = shellState,
+                    shellActions = shellActions,
+                    listState = listState,
+                )
+            }
         }
         activeFullListDestination?.let { destination ->
             ArtistSectionAllOverlay(
@@ -367,4 +379,15 @@ fun ArtistDetailScreen(
             onDismiss = { showFullBiographyDialog = false },
         )
     }
+}
+
+internal fun resolveArtistIsFavorite(
+    artistIsStarred: Boolean,
+    actionCapabilities: PluginArtistActionCapabilities?,
+): Boolean {
+    if (artistIsStarred) return true
+    val followCap = actionCapabilities?.followCapability
+    return (followCap == PluginArtistFollowCapability.READ_ONLY ||
+        followCap == PluginArtistFollowCapability.READ_WRITE) &&
+        actionCapabilities.isFollowed == true
 }

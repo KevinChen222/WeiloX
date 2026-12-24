@@ -11,7 +11,10 @@ import com.amplayer.navidrome.core.model.ArtistReleaseCategory
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.PluginArtistActionCapabilities
+import com.amplayer.navidrome.core.source.PluginArtistFollowCapability
 import com.amplayer.navidrome.core.source.PluginArtistHeroImage
+import com.amplayer.navidrome.ui.resolveArtistIsFavorite
 import com.amplayer.navidrome.core.source.PluginArtistSectionKind
 import com.amplayer.navidrome.core.source.PluginArtistSectionSpec
 import com.amplayer.navidrome.core.source.PluginArtistSectionsResult
@@ -391,5 +394,124 @@ class ArtistDetailRedesignMathTest {
         assertEquals(listOf("ranked1"), merged.topSongs.map { it.id })
         assertEquals(listOf("albums", "playlists"), merged.pluginSections.map { it.id })
         assertEquals(listOf(ArtistUiSectionKind.LIVE), merged.discographySections.map { it.kind })
+    }
+
+    @Test
+    fun `withHardwareBitmapCopy copies hardware bitmaps recycles only temp copy and leaves caller intact`() {
+        class FakeBitmap(val hardware: Boolean, var recycled: Boolean = false)
+
+        val hwSource = FakeBitmap(hardware = true)
+        val tempSoft = FakeBitmap(hardware = false)
+        var copyCount = 0
+        var blockBitmap: FakeBitmap? = null
+        val result = withHardwareBitmapCopy(
+            bitmap = hwSource,
+            isHardware = { it.hardware },
+            copyToSoftware = {
+                copyCount += 1
+                tempSoft
+            },
+            recycle = { it.recycled = true },
+            block = { readable ->
+                blockBitmap = readable
+                "sampled"
+            },
+        )
+        assertEquals("sampled", result)
+        assertEquals(1, copyCount)
+        assertTrue(blockBitmap === tempSoft)
+        assertTrue(tempSoft.recycled)
+        assertFalse(hwSource.recycled)
+
+        val swSource = FakeBitmap(hardware = false)
+        var swCopyCount = 0
+        var swBlockBitmap: FakeBitmap? = null
+        val swResult = withHardwareBitmapCopy(
+            bitmap = swSource,
+            isHardware = { it.hardware },
+            copyToSoftware = {
+                swCopyCount += 1
+                FakeBitmap(hardware = false)
+            },
+            recycle = { it.recycled = true },
+            block = { readable ->
+                swBlockBitmap = readable
+                42
+            },
+        )
+        assertEquals(42, swResult)
+        assertEquals(0, swCopyCount)
+        assertTrue(swBlockBitmap === swSource)
+        assertFalse(swSource.recycled)
+
+        val failingTemp = FakeBitmap(hardware = false)
+        val threw = runCatching {
+            withHardwareBitmapCopy(
+                bitmap = hwSource,
+                isHardware = { it.hardware },
+                copyToSoftware = { failingTemp },
+                recycle = { it.recycled = true },
+                block = { error("decode failure") },
+            )
+        }.isFailure
+        assertTrue(threw)
+        assertTrue(failingTemp.recycled)
+        assertFalse(hwSource.recycled)
+
+        var nullBlockCalled = false
+        val nullCopyRes = withHardwareBitmapCopy(
+            bitmap = hwSource,
+            isHardware = { it.hardware },
+            copyToSoftware = { null },
+            recycle = { it.recycled = true },
+            block = {
+                nullBlockCalled = true
+                "unreachable"
+            },
+        )
+        assertNull(nullCopyRes)
+        assertFalse(nullBlockCalled)
+        assertFalse(hwSource.recycled)
+    }
+
+    @Test
+    fun `resolveArtistIsFavorite honors actionCapabilities isFollowed for both READ_WRITE and READ_ONLY`() {
+        assertTrue(
+            resolveArtistIsFavorite(
+                artistIsStarred = false,
+                actionCapabilities = PluginArtistActionCapabilities(
+                    followCapability = PluginArtistFollowCapability.READ_WRITE,
+                    isFollowed = true,
+                ),
+            ),
+        )
+        assertTrue(
+            resolveArtistIsFavorite(
+                artistIsStarred = false,
+                actionCapabilities = PluginArtistActionCapabilities(
+                    followCapability = PluginArtistFollowCapability.READ_ONLY,
+                    isFollowed = true,
+                ),
+            ),
+        )
+        assertFalse(
+            resolveArtistIsFavorite(
+                artistIsStarred = false,
+                actionCapabilities = PluginArtistActionCapabilities(
+                    followCapability = PluginArtistFollowCapability.NONE,
+                    isFollowed = true,
+                ),
+            ),
+        )
+        assertFalse(
+            resolveArtistIsFavorite(
+                artistIsStarred = false,
+                actionCapabilities = PluginArtistActionCapabilities(
+                    followCapability = PluginArtistFollowCapability.READ_WRITE,
+                    isFollowed = false,
+                ),
+            ),
+        )
+        assertTrue(resolveArtistIsFavorite(artistIsStarred = true, actionCapabilities = null))
     }
 }

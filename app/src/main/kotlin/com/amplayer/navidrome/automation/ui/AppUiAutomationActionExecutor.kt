@@ -14,7 +14,9 @@ import com.amplayer.navidrome.core.automation.registry.TargetRegistry
 import com.amplayer.navidrome.core.automation.spi.UiActionExecutionOutcome
 import java.util.Locale
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class AppUiAutomationActionExecutor(
     private val registry: UiAutomationRegistry,
@@ -79,6 +81,14 @@ internal class AppUiAutomationActionExecutor(
         if (normalizedAction == ACTION_READ) {
             return@withContext targetOutcome(target, visible, boundsDp, ok = true, executed = true, mutated = false)
         }
+        val occludingOverlay = registry.occludingOverlayFor(normalizedId)
+        if (occludingOverlay != null) {
+            return@withContext targetOutcome(
+                target, visible, boundsDp, ok = false, executed = false, mutated = false,
+                errorCode = UiNavErrorCodes.STEP_FAILED,
+                message = "Target '$normalizedId' is occluded by overlay '${occludingOverlay.overlayId}'",
+            )
+        }
         if (normalizedAction == ACTION_LOCATE) {
             return@withContext if (bindings != null && !visible) {
                 handleScrollAction(bindings, normalizedId, normalizedAction, params)
@@ -99,10 +109,11 @@ internal class AppUiAutomationActionExecutor(
                 errorCode = UiNavErrorCodes.STEP_FAILED, message = "Target '$normalizedId' is disabled",
             )
         }
-        executeTargetAction(target, normalizedId, normalizedAction, params, visible, boundsDp)
+        executeTargetAction(bindings, target, normalizedId, normalizedAction, params, visible, boundsDp)
     }
 
-    private fun executeTargetAction(
+    private suspend fun executeTargetAction(
+        bindings: AppShellAutomationBindings?,
         target: RegisteredUiTarget,
         normalizedId: String,
         normalizedAction: String,
@@ -120,9 +131,25 @@ internal class AppUiAutomationActionExecutor(
         ACTION_CLEAR -> executeTextAction(target, normalizedId, normalizedAction, "", visible, boundsDp)
         UiNavActions.CLICK, ACTION_OPEN, ACTION_CONFIRM, ACTION_CANCEL -> {
             val cb = target.onClick ?: return unsupported(normalizedId, normalizedAction, target, visible, boundsDp)
+            val previousStyle = if (normalizedId == TARGET_ARTIST_PAGE_STYLE) {
+                bindings?.uiSettingsViewModel?.artistPageStyle?.value
+            } else {
+                null
+            }
             cb.invoke()
+            val resolvedValueOverride = if (previousStyle != null && bindings != null) {
+                val nextStyle = withTimeoutOrNull(STATE_UPDATE_TIMEOUT_MS) {
+                    bindings.uiSettingsViewModel.artistPageStyle.first { it != previousStyle }
+                } ?: bindings.uiSettingsViewModel.artistPageStyle.value
+                nextStyle.wireKey
+            } else {
+                null
+            }
             val updated = findCurrentTarget(normalizedId, target.token) ?: target
-            targetOutcome(updated, visible, boundsDp, ok = true, executed = true, mutated = true)
+            targetOutcome(
+                updated, visible, boundsDp, ok = true, executed = true, mutated = true,
+                valueOverride = resolvedValueOverride ?: updated.value,
+            )
         }
         UiNavActions.LONG_CLICK -> {
             val cb = target.onLongClick ?: return unsupported(normalizedId, normalizedAction, target, visible, boundsDp)
@@ -387,6 +414,8 @@ internal class AppUiAutomationActionExecutor(
         const val ACTION_LOCATE = "locate"
         const val ACTION_PAGINATE = "paginate"
         const val DEFAULT_SCROLL_DP = 320f
+        const val TARGET_ARTIST_PAGE_STYLE = "settings.personalization.artist_page_style"
+        const val STATE_UPDATE_TIMEOUT_MS = 1_500L
 
         val SEARCH_INPUT_ACTIONS = setOf(ACTION_READ, UiNavActions.INPUT_TEXT, ACTION_CLEAR)
         val SCROLL_FAMILY_ACTIONS = setOf(ACTION_LOCATE, UiNavActions.SCROLL, ACTION_PAGINATE)

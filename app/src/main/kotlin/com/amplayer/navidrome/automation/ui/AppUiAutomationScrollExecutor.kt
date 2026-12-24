@@ -1,7 +1,10 @@
 package com.amplayer.navidrome.automation.ui
 
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.geometry.Rect
+import com.amplayer.navidrome.core.automation.navigation.UiAlignMode
 import com.amplayer.navidrome.core.automation.navigation.UiNavErrorCodes
 import com.amplayer.navidrome.core.automation.navigation.UiNavStepSpec
 import com.amplayer.navidrome.core.automation.navigation.UiRectDp
@@ -25,25 +28,87 @@ internal class AppUiAutomationScrollExecutor(
     ): UiStepExecutionOutcome {
         val targetId = step.targetId ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Missing targetId")
         val density = bindings.densityProvider()
-        if (targetId == "settings.gestures.predictive_back") {
-            val container = registry.findScrollContainer("settings.personalization")
-            val listState = container?.listState ?: bindings.settingsSheetController.personalizationListState
-            val alignErr = scrollLazyListWithAlignment(
-                listState = listState,
-                anchor = container?.scrollAnchor,
-                targetItemIndex = 1,
-                bindings = bindings,
-                params = step.params,
+        val viewportHeight = bindings.viewportHeightPxProvider()
+        val align = UiAlignMode.fromWireName(step.params["align"])
+        val offsetPx = (step.params["offsetDp"]?.trim()?.toFloatOrNull() ?: 0f) * density
+        val findBounds: () -> Rect? = {
+            registry.findTargetsById(targetId)
+                .firstOrNull { it.boundsPx != null && !it.boundsPx!!.isEmpty }
+                ?.boundsPx
+        }
+        val existingBounds = findBounds()
+        val alreadyVisible = existingBounds != null &&
+            (viewportHeight <= 0f || (existingBounds.bottom > 0f && existingBounds.top < viewportHeight))
+        if (alreadyVisible && align == null && offsetPx == 0f) {
+            return ok(bindings, boundsDp = existingBounds.toUiRectDp(density))
+        }
+
+        val currentPage = resolveHostPage(bindings).currentPage
+        val container = resolveOwningScrollContainer(targetId, currentPage, registry.snapshotScrollContainers())
+        val listState = container?.listState
+            ?: bindings.settingsSheetController.personalizationListState.takeIf { currentPage == "settings.personalization" }
+        val scrollState = container?.scrollState
+
+        if (listState == null && scrollState == null) {
+            val registered = registry.findTargetsById(targetId).firstOrNull()
+            return if (registered != null) {
+                ok(bindings, boundsDp = registered.boundsPx?.toUiRectDp(density))
+            } else {
+                fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Target '$targetId' is not registered in active tree")
+            }
+        }
+
+        val anchor = container?.scrollAnchor
+        val scanOutcome = try {
+            progressiveScrollScanForTarget(
+                findTargetBoundsPx = findBounds,
+                viewportHeightPx = viewportHeight,
+                topInsetPx = bindings.topInsetPxProvider(),
+                bottomInsetPx = bindings.bottomInsetPxProvider(),
+                imeInsetPx = bindings.imeInsetPxProvider(),
+                density = density,
+                align = align,
+                offsetPx = offsetPx,
+                canScrollForward = { listState?.canScrollForward ?: scrollState?.canScrollForward ?: false },
+                isAtTop = {
+                    if (listState != null) {
+                        listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                    } else {
+                        (scrollState?.value ?: 0) == 0
+                    }
+                },
+                scrollByPx = { delta ->
+                    when {
+                        listState != null -> listState.scrollBy(delta)
+                        scrollState != null -> scrollState.scrollBy(delta)
+                        else -> 0f
+                    }
+                },
+                scrollToTop = {
+                    when {
+                        listState != null -> listState.scrollToItem(0, 0)
+                        scrollState != null -> scrollState.scrollTo(0)
+                    }
+                },
+                awaitFrame = { withFrameNanos { } },
             )
-            val bounds = registry.findTargetsById(targetId).firstOrNull()?.boundsPx?.toUiRectDp(density)
-            return ok(bindings, actualAlignErrorDp = alignErr, boundsDp = bounds)
+        } finally {
+            if (listState != null && anchor != null) {
+                anchor.commitExplicitPositioning(
+                    actualIndex = listState.firstVisibleItemIndex,
+                    actualOffsetPx = listState.firstVisibleItemScrollOffset,
+                )
+            }
         }
-        val existing = registry.findTargetsById(targetId).firstOrNull()
-        return if (existing != null) {
-            ok(bindings, boundsDp = existing.boundsPx?.toUiRectDp(density))
-        } else {
-            fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Target '$targetId' is not registered in active tree")
+        if (!scanOutcome.found) {
+            return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Target '$targetId' is not registered in active tree")
         }
+        val locatedBounds = findBounds()
+        return ok(
+            bindings = bindings,
+            actualAlignErrorDp = scanOutcome.actualAlignErrorDp,
+            boundsDp = locatedBounds?.toUiRectDp(density),
+        )
     }
 
     suspend fun executeScrollToSection(
