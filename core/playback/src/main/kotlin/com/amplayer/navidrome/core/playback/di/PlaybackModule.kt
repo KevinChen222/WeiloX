@@ -104,7 +104,6 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.Closeable
 import java.util.Optional
-import java.util.concurrent.RejectedExecutionException
 import javax.inject.Qualifier
 import javax.inject.Singleton
 
@@ -705,16 +704,4 @@ internal object PlaybackModule {
     fun providePlaybackRemoteQueueSyncController(
         controller: PlaybackController,
     ): PlaybackRemoteQueueSyncController = controller
-}
-
-internal fun evictConnectionPoolOffMainThread(client: OkHttpClient) {
-    // Non-blocking off-main-thread eviction prevents NetworkOnMainThreadException when
-    // RealConnectionPool.evictAll() closes idle TLS/HTTP2 sockets after a network switch.
-    try {
-        client.dispatcher.executorService.execute {
-            client.connectionPool.evictAll()
-        }
-    } catch (_: RejectedExecutionException) {
-        // Dispatcher executor has already shut down.
-    }
 }
