@@ -17,12 +17,23 @@ import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.buffer.AmLoadControlFactory
+import com.amplayer.navidrome.core.playback.di.evictConnectionPoolOffMainThread
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -200,5 +211,53 @@ class PlaybackSettingsAndNetworkPolicyTest {
         assertFalse(AmLoadControlFactory.PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS)
         AmLoadControlFactory.create(AudioBufferProfile.STANDARD)
         AmLoadControlFactory.create(AudioBufferProfile.HIRES_RESILIENT)
+    }
+
+    @Test
+    fun evictConnectionPoolOffMainThread_closesIdleSocketOnDispatcherThreadAndHandlesShutdown() {
+        val callerThread = Thread.currentThread()
+        val executedThread = AtomicReference<Thread?>()
+        val ranLatch = CountDownLatch(1)
+        val rawExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "test-okhttp-evictor").apply { isDaemon = true }
+        }
+        val trackingExecutor = object : java.util.concurrent.AbstractExecutorService() {
+            override fun execute(command: Runnable) {
+                rawExecutor.execute {
+                    executedThread.set(Thread.currentThread())
+                    try {
+                        command.run()
+                    } finally {
+                        ranLatch.countDown()
+                    }
+                }
+            }
+            override fun shutdown() = rawExecutor.shutdown()
+            override fun shutdownNow(): MutableList<Runnable> = rawExecutor.shutdownNow()
+            override fun isShutdown(): Boolean = rawExecutor.isShutdown
+            override fun isTerminated(): Boolean = rawExecutor.isTerminated
+            override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean =
+                rawExecutor.awaitTermination(timeout, unit)
+        }
+        val client = OkHttpClient.Builder()
+            .dispatcher(Dispatcher(trackingExecutor))
+            .build()
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("ok"))
+            client.newCall(Request.Builder().url(server.url("/ping")).build()).execute().use { resp ->
+                assertTrue(resp.isSuccessful)
+            }
+            assertEquals(1, client.connectionPool.idleConnectionCount())
+
+            evictConnectionPoolOffMainThread(client)
+            assertTrue("Eviction task should run on dispatcher executor", ranLatch.await(5, TimeUnit.SECONDS))
+            assertNotSame(callerThread, executedThread.get())
+            assertEquals("test-okhttp-evictor", executedThread.get()?.name)
+            assertEquals(0, client.connectionPool.idleConnectionCount())
+        }
+
+        // Calling after dispatcher shutdown must not throw RejectedExecutionException.
+        trackingExecutor.shutdownNow()
+        evictConnectionPoolOffMainThread(client)
     }
 }
