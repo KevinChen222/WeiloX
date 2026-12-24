@@ -267,7 +267,7 @@ adb -s "$SERIAL" shell content call \
 
 `:core:automation` registers **12 host-audited `plugin.*` tools** (`plugin.list`, `plugin.inspect`, `plugin.capabilities`, `plugin.test.catalog`, `plugin.test.schema`, `plugin.logs`, `plugin.test.run`, `plugin.test.suite`, `plugin.test.status`, `plugin.test.result`, `plugin.test.cancel`, `plugin.test.report`), exposed identically over `/v1/tools`, ADB `--method invoke`, and loopback MCP. All 12 require `plugin_test_read` (bounded to `allowedPluginTestIds` under pre-auth); real playback E2E (`runtime.playback.e2e`) additionally requires manually granted `plugin_test_playback`.
 
-For daily offline/live commands, see [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md). For the 49-hook matrix and schemas, see [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md).
+For daily offline/live commands, see [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md). For the 51-hook matrix and schemas, see [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md).
 
 ---
 

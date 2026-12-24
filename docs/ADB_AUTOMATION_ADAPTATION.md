@@ -44,7 +44,7 @@ Complete these four lightweight steps once when shipping any new page, control, 
 
 ### 3.3 Local Overlays: Semantics Blocking & Back-Dismiss Registration
 - **Block underlying content**: whenever a local-state overlay, full-list sheet, or modal is open, suppress underlying content from accessibility and automation hit-testing (`clearAndSetSemantics {}` / pointer blocking) so background controls do not leak as `occluded = false` in `/v1/visible`.
-- **Instrument & intercept back**: attach `Modifier.automationTarget(...)` to the overlay's own interactive controls (including its back/close button) and register its dismiss callback so `act navigation.back` closes the overlay cleanly instead of popping the underlying parent route.
+- **Register overlay & intercept back**: call `RegisterAutomationOverlay(overlayId, occludedTargetPrefix, onBack)` so underlying targets under `occludedTargetPrefix` automatically report `occluded = true` / `interactive = false` and `act navigation.back` invokes `onBack` to close the overlay cleanly instead of popping the parent route. Also attach `Modifier.automationTarget(...)` to the overlay's own interactive controls (including its back/close button).
 
 ### 3.4 Accurate Conditional `reachable` & Live State Exposure
 - Pass live `enabled`, `checked`, `selected`, `entryId`, and `occurrence` to `automationTarget`, and expose key mode/loading/empty/error/degraded states in `/v1/state` and `assert` so automation can distinguish in-flight loading, empty data, unsupported capabilities, and real failures.

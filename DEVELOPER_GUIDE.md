@@ -11,9 +11,9 @@
 | 使用 ADB 自动化 / 诊断抓包 / MCP | [ADB_AUTOMATION_GUIDE.md](docs/ADB_AUTOMATION_GUIDE.md) |
 | 新增功能同步适配自动化与插件 | [ADB_AUTOMATION_ADAPTATION.md](docs/ADB_AUTOMATION_ADAPTATION.md) |
 | 维护 `:core:automation` 引擎与安全边界 | [ADB_AUTOMATION_ARCHITECTURE.md](docs/ADB_AUTOMATION_ARCHITECTURE.md) |
-| 插件开发入门、核心 49 钩子与热重载 | [PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md) · [Schema](docs/plugin-sdk/plugin.manifest.schema.json) |
+| 插件开发入门、核心 51 钩子与热重载 | [PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md) · [Schema](docs/plugin-sdk/plugin.manifest.schema.json) |
 | 插件流媒体/DRM/SABR、认证、扩展与排障 | [PLUGIN_DEVELOPMENT_ADVANCED.md](docs/PLUGIN_DEVELOPMENT_ADVANCED.md) / [EN](docs/PLUGIN_DEVELOPMENT_ADVANCED.en.md) |
-| 插件离线/真机测试与 49 钩子测试矩阵 | [PLUGIN_TESTING_GUIDE.md](docs/PLUGIN_TESTING_GUIDE.md) · [Reference](docs/PLUGIN_TESTING_REFERENCE.md) |
+| 插件离线/真机测试与 51 钩子测试矩阵 | [PLUGIN_TESTING_GUIDE.md](docs/PLUGIN_TESTING_GUIDE.md) · [Reference](docs/PLUGIN_TESTING_REFERENCE.md) |
 | 端到端数据流、120Hz、液态玻璃与转场 | [ARCHITECTURE_INVARIANTS.md](docs/ARCHITECTURE_INVARIANTS.md) |
 
 ---

@@ -2,7 +2,7 @@
 
 > **Plugin Testing Doc Suite (Read by Purpose)**
 > - **Daily testing & workflows (this file)**: offline JVM contract CLI (`:core:plugin-runtime:testPluginContract`), the 12 on-device `plugin.*` ADB/MCP tools, built-in case IDs, and copyable Bash/zsh, Windows CMD, and Loopback MCP workflows.
-> - **Deep reference & framework extension**: [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) — module layering, security guarantees, 3-layer/5-capability/9-suite/root-cause taxonomy, full 49-hook + 2 LX matrix, `entityRef` chaining, playback context restore, `PluginLyricsParseInspector`, JSON schemas, and the contributor 6-file hook parity checklist.
+> - **Deep reference & framework extension**: [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) — module layering, security guarantees, 3-layer/5-capability/9-suite/root-cause taxonomy, full 51-hook + 2 LX matrix, `entityRef` chaining, playback context restore, `PluginLyricsParseInspector`, JSON schemas, and the contributor 6-file hook parity checklist.
 > - **Related guides**: [WeiloX-Plugin-SDK](https://github.com/KevinChen222/WeiloX-Plugin-SDK) · [ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md) · [ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md) · [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](./PLUGIN_DEVELOPMENT_GUIDE.en.md) · [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md).
 
 ---
@@ -90,7 +90,7 @@ Every invocation requires an active session, a valid `requestId` (`^[A-Za-z0-9._
 
 ### 3.1 Built-In Test Case ID Conventions
 
-- **Primary hook cases** (49 hooks x 2 layers = 98 cases): `contract.hook.<hookName>` and `runtime.hook.<hookName>` (e.g., `contract.hook.search`, `runtime.hook.getMediaSource`, `contract.hook.qrAuth.createQr`).
+- **Primary hook cases** (51 hooks x 2 layers = 102 cases): `contract.hook.<hookName>` and `runtime.hook.<hookName>` (e.g., `contract.hook.search`, `runtime.hook.getMediaSource`, `contract.hook.qrAuth.createQr`).
 - **LX Music v2.0+ enhancer cases** (2 actions x 2 layers = 4 cases): `contract.lx.musicUrl`, `runtime.lx.musicUrl`, `contract.lx.lyric`, `runtime.lx.lyric`.
 - **Non-hook contract cases**: `contract.manifest`, `contract.capabilities`, `contract.compatibility`, `contract.lx.manifest`, `contract.lx.capabilities`, `contract.lx.compatibility`.
 - **Specialized runtime cases**:
@@ -311,4 +311,4 @@ curl -sS -X POST "http://localhost:<LOCAL_PORT>/mcp" -H "Authorization: Bearer <
 
 Every offline and on-device run emits the shared `PluginTestRunReport` schema with `layerSummaries`, `rootCauseCounts`, per-step `failedStage` / `rootCauseCategory` / `verifiableFixHints`, and `logWindowStartMs`..`logWindowEndMs` for exact `plugin.logs` correlation.
 
-For the full JSON schemas, 49-hook coverage matrix, opaque `entityRef` chaining rules, playback restore semantics, `PluginLyricsParseInspector`, and contributor instructions for adding new hook tests, see [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md).
+For the full JSON schemas, 51-hook coverage matrix, opaque `entityRef` chaining rules, playback restore semantics, `PluginLyricsParseInspector`, and contributor instructions for adding new hook tests, see [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md).

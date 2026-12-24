@@ -1,7 +1,7 @@
 # WeiloX Plugin Testing Framework Reference (Matrix, Schemas & Extension)
 
 > **Plugin Testing Doc Suite (Read by Purpose)**
-> - **Deep reference & framework extension (this file)**: architecture & safety guarantees, 3-layer/5-capability/9-suite/root-cause taxonomy, complete 49-hook + 2 LX enhancer matrix, opaque `entityRef` chaining, playback context restore, `PluginLyricsParseInspector`, JSON schemas, and contributor 6-file hook parity checklist.
+> - **Deep reference & framework extension (this file)**: architecture & safety guarantees, 3-layer/5-capability/9-suite/root-cause taxonomy, complete 51-hook + 2 LX enhancer matrix, opaque `entityRef` chaining, playback context restore, `PluginLyricsParseInspector`, JSON schemas, and contributor 6-file hook parity checklist.
 > - **Daily testing & workflows**: [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)
 > - **Related guides**: [ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md) · [ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md) · [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](./PLUGIN_DEVELOPMENT_GUIDE.en.md) · [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md).
 
@@ -15,7 +15,7 @@ The plugin testing framework strictly respects WeiloX's unidirectional module gr
 
 | Module | Role in Plugin Testing |
 | :--- | :--- |
-| `:core:source` | Pure-JVM shared contracts (`PluginTestCoreContracts.kt`, `PluginTestReportContracts.kt`), canonical 49 primary hooks + 2 LX enhancer actions catalog (`PluginTestHookCatalog`), and privacy sanitizer (`PluginTestSanitizer`). |
+| `:core:source` | Pure-JVM shared contracts (`PluginTestCoreContracts.kt`, `PluginTestReportContracts.kt`), canonical 51 primary hooks + 2 LX enhancer actions catalog (`PluginTestHookCatalog`), and privacy sanitizer (`PluginTestSanitizer`). |
 | `:core:plugin-runtime` | Offline JVM QuickJS contract test CLI (`PluginContractTestCli` / `PluginContractTestRunner`, Gradle task `:core:plugin-runtime:testPluginContract`) and `PluginRuntimeTestBridge`. |
 | `:core:lyrics` | Real host lyrics parser inspection (`PluginLyricsParseInspector`) comparing raw `PluginRawLyrics` against parsed `LyricsTrack` with timestamp anomaly detection. |
 | `:core:automation` | 0-Compose engine housing `PluginTestCaseRegistry` (`@IntoSet PluginTestCaseContributor`), `PluginTestPlanValidator`, `PluginTestEntityRefCache`, serial `PluginTestRunner`, `PluginTestToolDispatcher`, and all `12` multibound `plugin.*` `AutomationToolContributor` tools. |
@@ -112,11 +112,11 @@ When running a built-in suite without a `layer` filter, `PluginTestCaseRegistry.
 
 ---
 
-## 3. Complete Hook Coverage Matrix (49 Primary Hooks + 2 LX Enhancer Actions)
+## 3. Complete Hook Coverage Matrix (51 Primary Hooks + 2 LX Enhancer Actions)
 
 Single-sourced from `PluginTestHookCatalog` (`core/source/src/main/kotlin/com/amplayer/navidrome/core/source/plugin/testing/PluginTestHookCatalog.kt`) and continuously verified against `docs/plugin-sdk/weilox-plugin.d.ts`, `PluginHookRegistry.kt`, `AppPluginTestRuntimeSpi`, and `docs/plugin-sdk/demo-plugin-pkg` by `PluginTestingFrameworkCoverageGuardTest`.
 
-### 3.1 49 Primary Plugin Hooks (47 Top-Level + 2 `qrAuth` Nested)
+### 3.1 51 Primary Plugin Hooks (49 Top-Level + 2 `qrAuth` Nested)
 
 | # | Hook Name (Aliases) | Domain | Seed | Auth | Human | Mutation | Required Scope | Default Suites |
 | :-: | :--- | :--- | :-: | :-: | :-: | :-: | :--- | :--- |
@@ -130,45 +130,47 @@ Single-sourced from `PluginTestHookCatalog` (`core/source/src/main/kotlin/com/am
 | 8 | `getMusicSheetInfo` | `catalog` | Yes | No | No | No | `plugin_test_read` | `search`, `library`, `full` |
 | 9 | `getArtistWorks` | `catalog` | Yes | No | No | No | `plugin_test_read` | `search`, `regression`, `full` |
 | 10 | `getArtistInfo` | `catalog` | Yes | No | No | No | `plugin_test_read` | `search`, `full` |
-| 11 | `importMusicSheet` | `import` | Yes | No | No | No | `plugin_test_read` | `library`, `full` |
-| 12 | `importMusicItem` | `import` | Yes | No | No | No | `plugin_test_read` | `library`, `full` |
-| 13 | `getShareLink` (`getShareUrl`) | `share` | Yes | No | No | No | `plugin_test_read` | `compatibility`, `full` |
-| 14 | `getMediaSource` | `playback` | Yes | No | No | No | `plugin_test_read` | `smoke`, `playback`, `regression`, `full` |
-| 15 | `acquireDrmLicense` | `playback` | Yes | No | No | No | `plugin_test_read` | `playback`, `compatibility`, `full` |
-| 16 | `getLyric` | `lyrics` | Yes | No | No | No | `plugin_test_read` | `lyrics`, `regression`, `full` |
-| 17 | `getAvailableQualities` | `playback` | Yes | No | No | No | `plugin_test_read` | `playback`, `full` |
-| 18 | `getAuthStatus` | `auth` | No | No | No | No | `plugin_test_read` | `smoke`, `auth`, `full` |
-| 19 | `logout` | `auth` | No | Yes | Yes | Yes | `plugin_test_read` | `auth`, `full` |
-| 20 | `qrAuth.createQr` | `auth` | No | No | Yes | No | `plugin_test_read` | `auth`, `full` |
-| 21 | `qrAuth.pollQr` | `auth` | Yes | No | Yes | No | `plugin_test_read` | `auth`, `full` |
-| 22 | `getUserPlaylists` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `auth`, `full` |
-| 23 | `getUserLikedSongs` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
-| 24 | `getUserLikedSongIds` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
-| 25 | `getUserSavedAlbums` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
-| 26 | `getUserFollowedArtists` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
-| 27 | `getUserRecentSongs` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
-| 28 | `getDailyRecommendSongs` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
-| 29 | `getDailyRecommendPlaylists` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
-| 30 | `getPersonalFm` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
-| 31 | `getPlayQueue` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
-| 32 | `setSongLiked` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
-| 33 | `setSongRating` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
-| 34 | `savePlayQueue` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
-| 35 | `checkCollectionSaved` | `library` | Yes | Yes | No | No | `plugin_test_read` | `library`, `full` |
-| 36 | `setCollectionSaved` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
-| 37 | `createPlaylist` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
-| 38 | `deletePlaylist` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
-| 39 | `addSongsToPlaylist` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
-| 40 | `removeSongsFromPlaylist` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
-| 41 | `renamePlaylist` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
-| 42 | `reorderPlaylistTracks` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
-| 43 | `getPodcastInfo` | `podcast` | Yes | No | No | No | `plugin_test_read` | `library`, `full` |
-| 44 | `getPodcastEpisodes` | `podcast` | Yes | No | No | No | `plugin_test_read` | `library`, `full` |
-| 45 | `getUserSubscribedPodcasts` | `podcast` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
-| 46 | `getRecommendPodcasts` | `podcast` | No | No | No | No | `plugin_test_read` | `smoke`, `library`, `full` |
-| 47 | `getLibrarySections` | `extension` | No | No | No | No | `plugin_test_read` | `library`, `compatibility`, `full` |
-| 48 | `getLibrarySectionItems` | `extension` | Yes | No | No | No | `plugin_test_read` | `library`, `full` |
-| 49 | `getHomeSections` | `extension` | No | No | No | No | `plugin_test_read` | `smoke`, `library`, `compatibility`, `full` |
+| 11 | `getArtistSections` | `catalog` | Yes | No | No | No | `plugin_test_read` | `search`, `compatibility`, `full` |
+| 12 | `getArtistSectionItems` | `catalog` | Yes | No | No | No | `plugin_test_read` | `search`, `full` |
+| 13 | `importMusicSheet` | `import` | Yes | No | No | No | `plugin_test_read` | `library`, `full` |
+| 14 | `importMusicItem` | `import` | Yes | No | No | No | `plugin_test_read` | `library`, `full` |
+| 15 | `getShareLink` (`getShareUrl`) | `share` | Yes | No | No | No | `plugin_test_read` | `compatibility`, `full` |
+| 16 | `getMediaSource` | `playback` | Yes | No | No | No | `plugin_test_read` | `smoke`, `playback`, `regression`, `full` |
+| 17 | `acquireDrmLicense` | `playback` | Yes | No | No | No | `plugin_test_read` | `playback`, `compatibility`, `full` |
+| 18 | `getLyric` | `lyrics` | Yes | No | No | No | `plugin_test_read` | `lyrics`, `regression`, `full` |
+| 19 | `getAvailableQualities` | `playback` | Yes | No | No | No | `plugin_test_read` | `playback`, `full` |
+| 20 | `getAuthStatus` | `auth` | No | No | No | No | `plugin_test_read` | `smoke`, `auth`, `full` |
+| 21 | `logout` | `auth` | No | Yes | Yes | Yes | `plugin_test_read` | `auth`, `full` |
+| 22 | `qrAuth.createQr` | `auth` | No | No | Yes | No | `plugin_test_read` | `auth`, `full` |
+| 23 | `qrAuth.pollQr` | `auth` | Yes | No | Yes | No | `plugin_test_read` | `auth`, `full` |
+| 24 | `getUserPlaylists` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `auth`, `full` |
+| 25 | `getUserLikedSongs` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
+| 26 | `getUserLikedSongIds` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
+| 27 | `getUserSavedAlbums` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
+| 28 | `getUserFollowedArtists` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
+| 29 | `getUserRecentSongs` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
+| 30 | `getDailyRecommendSongs` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
+| 31 | `getDailyRecommendPlaylists` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
+| 32 | `getPersonalFm` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
+| 33 | `getPlayQueue` | `library` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
+| 34 | `setSongLiked` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
+| 35 | `setSongRating` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
+| 36 | `savePlayQueue` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
+| 37 | `checkCollectionSaved` | `library` | Yes | Yes | No | No | `plugin_test_read` | `library`, `full` |
+| 38 | `setCollectionSaved` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
+| 39 | `createPlaylist` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
+| 40 | `deletePlaylist` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
+| 41 | `addSongsToPlaylist` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
+| 42 | `removeSongsFromPlaylist` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
+| 43 | `renamePlaylist` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
+| 44 | `reorderPlaylistTracks` | `mutation` | Yes | Yes | No | Yes | `playlist_write` | `library`, `full` |
+| 45 | `getPodcastInfo` | `podcast` | Yes | No | No | No | `plugin_test_read` | `library`, `full` |
+| 46 | `getPodcastEpisodes` | `podcast` | Yes | No | No | No | `plugin_test_read` | `library`, `full` |
+| 47 | `getUserSubscribedPodcasts` | `podcast` | No | Yes | No | No | `plugin_test_read` | `library`, `full` |
+| 48 | `getRecommendPodcasts` | `podcast` | No | No | No | No | `plugin_test_read` | `smoke`, `library`, `full` |
+| 49 | `getLibrarySections` | `extension` | No | No | No | No | `plugin_test_read` | `library`, `compatibility`, `full` |
+| 50 | `getLibrarySectionItems` | `extension` | Yes | No | No | No | `plugin_test_read` | `library`, `full` |
+| 51 | `getHomeSections` | `extension` | No | No | No | No | `plugin_test_read` | `smoke`, `library`, `compatibility`, `full` |
 
 ### 3.2 2 LX Music v2.0+ Enhancer Actions
 

@@ -3,10 +3,10 @@
 > **Language / 语言**: English (Current) · [简体中文指南 (`PLUGIN_DEVELOPMENT_GUIDE.md`)](./PLUGIN_DEVELOPMENT_GUIDE.md)
 >
 > **Plugin Development Doc Suite (Read by Purpose)**:
-> - **Quickstart, manifest, core 49 hooks & ADB hot-reload (this file)**: plugin formats, `plugin.json`, sandbox & network security, 6 entities, all 49 runtime hooks, 14 error codes, local CLI verification, and native wireless/USB ADB hot-reload.
+> - **Quickstart, manifest, core 51 hooks & ADB hot-reload (this file)**: plugin formats, `plugin.json`, sandbox & network security, 6 entities, all 51 runtime hooks, 14 error codes, local CLI verification, and native wireless/USB ADB hot-reload.
 > - **Advanced contracts & troubleshooting**: [PLUGIN_DEVELOPMENT_ADVANCED.en.md](./PLUGIN_DEVELOPMENT_ADVANCED.en.md) — `getMediaSource` (HLS/DASH/SABR v1/MediaDrm/chunked Range/pre-warming), `getLyric`, podcasts & declarative UI extensions, 3-mode auth, LX enhancers, `requestPolicy`, built-in shims, redacted diagnostic log export, and pre-flight checklist.
-> - **Automated plugin testing**: [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) (daily workflows) · [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) (49-hook matrix & schemas).
-> - **Standalone SDK**: [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK) (recommended — no Android host checkout required) · Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · Types [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · Full 49-Hook Starter [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · Single-File Starter [`demo-plugin.js`](./plugin-sdk/demo-plugin.js).
+> - **Automated plugin testing**: [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) (daily workflows) · [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) (51-hook matrix & schemas).
+> - **Standalone SDK**: [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK) (recommended — no Android host checkout required) · Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · Types [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · Full 51-Hook Starter [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · Single-File Starter [`demo-plugin.js`](./plugin-sdk/demo-plugin.js).
 
 > [!IMPORTANT]
 > **Clean-Room Notice**: WeiloX is an open-source audio player host and isolated QuickJS sandbox runtime. It does **not** bundle, host, or ship any third-party platform scripts or streaming endpoints; all plugins are authored and imported independently by developers or users. All `*.example.com` hosts are fictional placeholders. Host version SSOT: [`app/build.gradle.kts`](../app/build.gradle.kts) / `DEFAULT_HOST_VERSION`.
@@ -20,7 +20,7 @@
 | Format | Recommended Use | Metadata Location | Key Capabilities |
 | :--- | :--- | :--- | :--- |
 | **Modular `.zip` / `.wlxplugin`** (Recommended) | Production sources with icons, podcasts, extensions & multi-file `require('./...')` | `plugin.json` + `locales/*.json` | Zero-build relative `require` (`.js`/`.cjs`/`.json`), live relocalization, `primary` or `lx_enhancer` |
-| **Single-File `.js`** | Lightweight or legacy MusicFree-compatible scripts | `module.exports` + inline `i18n` | All 49 primary hooks (`47` top-level + `qrAuth.{createQr,pollQr}`), live relocalization, 3-mode auth |
+| **Single-File `.js`** | Lightweight or legacy MusicFree-compatible scripts | `module.exports` + inline `i18n` | All 51 primary hooks (`49` top-level + `qrAuth.{createQr,pollQr}`), live relocalization, 3-mode auth |
 | **LX Enhancer `.js` / `.zip`** | High-res stream URL / lyric resolver attached to a primary source | JSDoc `@name` header or `plugin.json` (`kind: "lx_enhancer"`) | `musicUrl` & `lyric` actions; seamless fallback to primary source; auto-skipped for podcasts |
 
 **Directory Layout** (unique top-level wrapper folder is auto-stripped; `__MACOSX/`, `.DS_Store`, `Thumbs.db` ignored):
@@ -78,7 +78,7 @@ Static fields in `plugin.json` override `main` JS `module.exports` (falling back
 
 ---
 
-## 3. Core Primary Source Contract (6 Entities, All 49 Hooks & 14 Error Codes)
+## 3. Core Primary Source Contract (6 Entities, All 51 Hooks & 14 Error Codes)
 
 > For streaming/HLS/DASH/SABR v1/MediaDrm, lyrics, podcast guardrails, and declarative UI extensions, see [PLUGIN_DEVELOPMENT_ADVANCED.en.md](./PLUGIN_DEVELOPMENT_ADVANCED.en.md).
 
@@ -93,7 +93,7 @@ Host preserves the entire returned JSON object (up to **64 KiB**, pruning nested
 - **`PodcastItem`**: `id` (req), `title` (`name`, req), `host` (`author`/`artist`/`dj`), `hostId`, `description` (`desc`/`summary`), `category`, `artwork` (`coverImg`/`picUrl`/`coverUrl`), `episodeCount` (`programCount`/`worksNum`), `subscriberCount` (`subCount`), `playCount`, `latestEpisodeTimeMs` (epoch ms), `subscribed` (`subed`).
 - **`PodcastEpisodeItem`**: `id` (req, **prefix `ep_`**; host auto-prefixes if omitted), `title` (req), `mediaType: "podcast_episode"` (host stamps `__weiloxMediaType`), `episodeId`, `podcastId` (`radioId`/`albumId`), `podcastTitle` (`podcastName`/`album`), `host`, `hostId`, `artwork`, `duration` (**integer seconds**; `<= 86400` treated as sec, `> 86400` as ms; `durationMs` takes precedence), `episodeDescription` (`description`/`desc`, Show Notes), `publishedAtEpochMs` (ms), `episodeNumber` (`serialNum`), `playCount`.
 
-### 3.2 All 49 Runtime Hooks (1-based `page`; omitted `isEnd` = `true`; empty array forces `isEnd = true`; never repeat pages)
+### 3.2 All 51 Runtime Hooks (1-based `page`; omitted `isEnd` = `true`; empty array forces `isEnd = true`; never repeat pages)
 
 - **Search & Suggestions (2)**: `search(query, page, type)`, `getSearchSuggestions(query)` (max 20).
 - **Discovery & Charts (4)**: `getRecommendSheetTags()`, `getRecommendSheetsByTag(tag, page)`, `getTopLists()`, `getTopListDetail(topListItem, page)`.
@@ -124,7 +124,7 @@ Throw `Error` with `err.code` (plus optional `err.httpStatus` / `err.retryAfterM
 ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
 ```
 
-- **On-Device Automated Plugin Testing (ADB & Loopback MCP)**: After offline checks pass, run on-device contract, runtime, and integration tests across all 49 primary hooks + 2 LX enhancer actions using the 12 `plugin.*` tools. See **[Plugin Testing Guide (`PLUGIN_TESTING_GUIDE.md`)](./PLUGIN_TESTING_GUIDE.md)**.
+- **On-Device Automated Plugin Testing (ADB & Loopback MCP)**: After offline checks pass, run on-device contract, runtime, and integration tests across all 51 primary hooks + 2 LX enhancer actions using the 12 `plugin.*` tools. See **[Plugin Testing Guide (`PLUGIN_TESTING_GUIDE.md`)](./PLUGIN_TESTING_GUIDE.md)**.
 
 ### 4.2 Native Wireless / USB ADB Plugin Install, Preview & Hot-Reload
 
