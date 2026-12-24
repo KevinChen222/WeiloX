@@ -1,165 +1,165 @@
-# WeiloX ADB Automation Engine & Security Architecture
+# WeiloX ADB 自动化引擎与安全架构
 
-> **ADB Automation Doc Suite (Read by Purpose)**
-> - **Engine maintenance & security model (this file)**: `:core:automation` internals, caller trust & pre-auth model, 12 scopes, 5 interrupt categories, `SelfElevationGuard`, idempotency ledger & rate-limit cooldowns, 9 diagnostic sources, ZIP binary layout, and Loopback MCP security guards.
-> - **Daily usage & commands**: [ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md)
-> - **Adding a new feature**: [ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md)
-> - **Plugin testing (`plugin.*` tools & offline CLI)**: [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) · **Repository rules**: [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md).
-
----
-
-## 1. Architecture Overview
-
-- **`:core:automation` (L1 0-Compose engine)**: Zero Compose, zero Room/Media3/OkHttp dependencies. Houses:
-  - `AdbAutomationSessionManager` — in-memory session state machine, TTL expiry on a monotonic clock, independent scope toggles, per-account playlist grants, plugin dev allowlist, and in-memory 256-bit MCP bearer token hashing/verification.
-  - `AdbPreAuthStore` & `AdbPreAuthSessionController` — atomic `noBackupFilesDir`-backed non-secret pre-authorization store (`adb_automation_preauth.json`) and ADB session auto-start/auto-renew controller enforcing foreground, unlocked, expiry, and scope ceiling checks.
-  - `AdbPluginInstallCoordinator` — serialized binary plugin preview/install pipeline enforcing payload limits, `contentSha256` unchanged short-circuit, five security re-confirmation triggers, and redacted JSON results.
-  - `AutomationLifecycleGuard` — volatile fast-path idle guard for 120Hz touch dispatch and strict 5-category interrupt separation across touch, foreground, window focus, keyguard lock, display interactivity, and sensitive screens.
-  - `SelfElevationGuard` — hard policy boundary preventing automation from modifying `settings.adb_test_session*` or any pre-authorization controls, escalating scopes, extending expiry beyond authorized controls, approving plugin privilege prompts, toggling MCP, or reading raw bearer tokens.
-  - `AutomationRequestRegistry` — bounded in-memory request tracking (`RUNNING`, `AWAITING_USER_CONFIRMATION`, `SUCCEEDED`, `FAILED`, `CANCELLED`) with `waitMs` result awaiting.
-  - `AdbCallerGuard` — Shell-UID-2000-only caller verification, `requestId` validation (`^[A-Za-z0-9._-]{1,64}$`, rejecting `.` and `..`), and asynchronous UTF-8 `ParcelFileDescriptor` pipe streaming (`openUtf8ReadPipe`) to prevent binder pipe deadlocks.
-  - `DebugProviderDispatcher` & `DebugSessionCallHandler` — pure JVM-testable URI and `call` router handling `session_status`, `start_session`, `renew_session`, `stop_session`, `act`, and `cancel`, delegating to optional `AutomationHostStateProvider`, `@IntoSet AutomationCommandExtension`, and `AutomationDiagnosticsCatalog`.
-- **`:core:common` diagnostics primitives**:
-  - `DiagnosticsGate` — single `@Volatile` bitmask (`BIT_NONE` when idle) so production hot paths incur zero allocation when diagnostics are inactive.
-  - `DiagnosticsSource` (`@IntoSet`) and `DiagnosticsCorrelationContext` — pluggable diagnostic sources with per-source redaction policies and request correlation IDs.
-- **`:app` host integration**:
-  - Debug-only `ContentProvider` with authority `com.amplayer.navidrome.debug` (absent from release builds) and plugin dev `ContentProvider` with authority `com.amplayer.navidrome.plugins` (`${applicationId}.plugins`).
-  - Settings entry at **Settings -> System -> ADB Test Session** (`SettingsSubPage.ADB_TEST_SESSION`) for human-only manual session control, optional ADB auto-start pre-authorization (`15` / `30` / `60` / `120` min; expiry `1 day` / `7 days` / `30 days` / `Permanent`), scope toggles, allowlisted dev plugin chip revocation, and two distinct revocation controls.
+> **ADB 自动化文档套件（按用途查阅）**
+> - **引擎维护与安全模型（本文）**：`:core:automation` 内部架构、调用方信任与预授权模型、12 项权限范围、5 类中断语义、`SelfElevationGuard`、幂等账本与限流冷却、9 项诊断数据源、ZIP 二进制归档结构及回环 MCP 安全守卫。
+> - **日常使用与命令速查**：[ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md)
+> - **新增功能协同适配**：[ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md)
+> - **插件测试（`plugin.*` 工具与离线 CLI）**：[PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) · **仓库开发规范**：[DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)。
 
 ---
 
-## 2. Authority, Caller Security & Pre-Authorization Model
+## 1. 架构总览
 
-- **ContentProvider authorities**:
-  - `com.amplayer.navidrome.debug` — debug automation state, diagnostics, action dispatch, and session lifecycle control.
-  - `com.amplayer.navidrome.plugins` (`${applicationId}.plugins`) — native binary plugin preview/install and result-query channel.
-- **Permitted callers (Shell UID `2000` only)**: `AdbCallerGuard` permits **only `adb shell` (UID `2000`)** by default (plus the host app's own UID only when explicitly permitted for local instrumentation). `root` (UID `0`), isolated processes (`Process.isIsolated()` or UID `99000..99999`, including `:source_sandbox`), and all third-party applications are rejected by default with `caller_denied` / `SecurityException`.
-- **`Binder.getCallingUid()` trust limitation**: Android reports the caller's UID (`2000` for `adb shell`), not the identity of a specific paired PC. Anyone with an active USB or wireless ADB shell on the device shares UID `2000`. Treat pre-authorization as a local developer convenience bounded by unlocked-device and foreground checks, not per-host cryptographic authentication.
-- **Memory-only live sessions vs. `noBackupFilesDir` pre-authorization**:
-  - Active session state, live grants, and MCP bearer tokens remain **strictly in memory** and vanish on revocation, TTL expiry, or process exit.
-  - Optional ADB auto-start pre-authorization (`AdbPreAuthConfig`) is stored atomically in private `context.noBackupFilesDir/adb_automation_preauth.json`. It contains **non-secret bounds only** (default OFF, duration preset `15`/`30`/`60`/`120` min with default `30` min, expiry preset `1d`/`7d`/`30d`/`permanent` with default `7d`, `allowAutoRenew` default OFF, allowed scopes defaulting to `ui_read_nav` + `diagnostics` + `screenshots`, optional persisted dev `allowedPluginIds`, optional non-destructive plugin test allowlist `allowedPluginTestIds`, and scoped `allowedPlaylistReadAccounts`).
-  - Because it lives in `noBackupFilesDir`, pre-authorization is excluded from Android Auto Backup, WeiloX Backup v5, DataStore, and SharedPreferences so grants never migrate across devices or backups.
-- **Hard-forbidden pre-auth scopes (`PREAUTH_FORBIDDEN_SCOPES`)**: `playlist_write`, `playlist_nav`, `mcp_loopback`, and `plugin_test_playback` can **never** be pre-authorized; `AdbPreAuthConfig.sanitized()` strips them even if modified on disk, and `start_session` rejects them with `self_elevation_forbidden`.
-- **Two distinct revocation operations**:
-  1. **End Current Session** (UI button or `stop_session`): terminates only the active in-memory session and preserves pre-authorization settings.
-  2. **Revoke Auto-Start Authorization** (human-only UI button calling `revokeAutoStartAuthorization()`): immediately terminates any active session **and** disables pre-authorization while clearing persisted `allowedPluginIds`, `allowedPluginTestIds`, and `allowedPlaylistReadAccounts`.
+- **`:core:automation`（L1 零 Compose 引擎层）**：零 Compose、零 Room/Media3/OkHttp 依赖，核心组件包括：
+  - `AdbAutomationSessionManager` — 内存态会话状态机、基于单调时钟的 TTL 过期控制、独立权限开关、按账号维度的歌单授权、插件开发白名单，以及内存态 256-bit MCP Bearer Token 的哈希与校验。
+  - `AdbPreAuthStore` 与 `AdbPreAuthSessionController` — 基于 `noBackupFilesDir` 的原子非敏感预授权存储（`adb_automation_preauth.json`），以及强制执行前台、解锁、有效期与权限上限校验的 ADB 会话自动启动/自动续期控制器。
+  - `AdbPluginInstallCoordinator` — 串行化的二进制插件预览/安装管线，强制执行载荷大小限制、`contentSha256` 未变更短路、五项安全二次确认触发器以及脱敏 JSON 结果返回。
+  - `AutomationLifecycleGuard` — 面向 120Hz 触摸分发的 volatile 快路径空闲守卫，以及横跨触摸、前后台、窗口焦点、锁屏、屏幕交互状态与敏感页面的严格 5 类中断隔离机制。
+  - `SelfElevationGuard` — 硬策略边界，禁止自动化修改 `settings.adb_test_session*` 或任何预授权控件、提升权限范围、突破授权上限延长有效期、代点插件提权确认弹窗、开关 MCP 或读取明文 Bearer Token。
+  - `AutomationRequestRegistry` — 有界内存请求追踪器（`RUNNING`、`AWAITING_USER_CONFIRMATION`、`SUCCEEDED`、`FAILED`、`CANCELLED`），支持通过 `waitMs` 阻塞等待结果。
+  - `AdbCallerGuard` — 仅限 Shell UID `2000` 的调用方校验、`requestId` 合法性校验（`^[A-Za-z0-9._-]{1,64}$`，拒绝 `.` 与 `..`），以及异步 UTF-8 `ParcelFileDescriptor` 管道流式输出（`openUtf8ReadPipe`），避免 Binder 管道死锁。
+  - `DebugProviderDispatcher` 与 `DebugSessionCallHandler` — 可纯 JVM 单测的 URI 与 `call` 路由器，处理 `session_status`、`start_session`、`renew_session`、`stop_session`、`act` 与 `cancel`，并委派至可选的 `AutomationHostStateProvider`、`@IntoSet AutomationCommandExtension` 与 `AutomationDiagnosticsCatalog`。
+- **`:core:common` 诊断原语**：
+  - `DiagnosticsGate` — 单一 `@Volatile` 位掩码（空闲时为 `BIT_NONE`），确保未开启诊断时生产热路径零内存分配。
+  - `DiagnosticsSource`（`@IntoSet`）与 `DiagnosticsCorrelationContext` — 可插拔诊断数据源，支持按源配置的脱敏策略与请求关联 ID。
+- **`:app` 宿主集成**：
+  - 仅限 Debug 构建的 `ContentProvider`，Authority 为 `com.amplayer.navidrome.debug`（Release 构建中完全不存在）；以及插件开发 `ContentProvider`，Authority 为 `com.amplayer.navidrome.plugins`（`${applicationId}.plugins`）。
+  - 设置入口位于 **设置 -> 系统 -> ADB 测试会话**（`SettingsSubPage.ADB_TEST_SESSION`），提供仅限人工操作的手动会话控制、可选的 ADB 自动启动预授权（时长 `15` / `30` / `60` / `120` 分钟；有效期 `1 天` / `7 天` / `30 天` / `永久`）、各项权限范围开关、开发白名单插件标签撤销，以及两项独立的撤销操作。
 
 ---
 
-## 3. Twelve Independent Scopes
+## 2. Authority、调用方安全与预授权模型
 
-Starting a session from **ADB Test Session** enables `ui_read_nav` only; all other eleven scopes default to OFF and must be enabled individually by the user.
+- **ContentProvider Authorities**：
+  - `com.amplayer.navidrome.debug` — Debug 自动化状态查询、诊断采集、动作分发与会话生命周期控制。
+  - `com.amplayer.navidrome.plugins`（`${applicationId}.plugins`）— 原生二进制插件预览/安装与结果查询通道。
+- **允许的调用方（仅限 Shell UID `2000`）**：`AdbCallerGuard` 默认**仅放行 `adb shell`（UID `2000`）**（仅在显式允许本地仪器化测试时额外放行宿主应用自身 UID）。`root`（UID `0`）、隔离进程（`Process.isIsolated()` 或 UID `99000..99999`，含 `:source_sandbox`）以及所有第三方应用默认一律以 `caller_denied` / `SecurityException` 拒绝。
+- **`Binder.getCallingUid()` 的信任边界**：Android 仅能上报调用方的 UID（`adb shell` 为 `2000`），而无法区分具体是哪台已配对的电脑。任何持有该设备活跃 USB 或无线 ADB Shell 的主机都共享 UID `2000`。因此，预授权应视为受“设备已解锁 + 应用在前台”约束的本地开发便利机制，而非按主机区分的密码学身份认证。
+- **纯内存活跃会话 vs. `noBackupFilesDir` 预授权**：
+  - 活跃会话状态、实时授权记录与 MCP Bearer Token **严格仅驻留内存**，在手动撤销、TTL 到期或进程退出时立即销毁。
+  - 可选的 ADB 自动启动预授权（`AdbPreAuthConfig`）以原子方式写入私有目录 `context.noBackupFilesDir/adb_automation_preauth.json`。其中**仅包含非敏感边界配置**（默认关闭；单次时长预设 `15`/`30`/`60`/`120` 分钟，默认 `30` 分钟；有效期预设 `1d`/`7d`/`30d`/`permanent`，默认 `7d`；`allowAutoRenew` 默认关闭；允许范围默认 `ui_read_nav` + `diagnostics` + `screenshots`；可选持久化开发白名单 `allowedPluginIds`；可选非破坏性插件测试白名单 `allowedPluginTestIds`；以及按范围约束的 `allowedPlaylistReadAccounts`）。
+  - 由于存放在 `noBackupFilesDir`，预授权文件会被 Android Auto Backup、WeiloX Backup v5、DataStore 与 SharedPreferences 自动排除，确保授权绝不随备份或换机迁移。
+- **硬性禁止预授权的范围（`PREAUTH_FORBIDDEN_SCOPES`）**：`playlist_write`、`playlist_nav`、`mcp_loopback` 与 `plugin_test_playback` **永远不能**被预授权；即便磁盘文件被篡改，`AdbPreAuthConfig.sanitized()` 也会将其剥离，`start_session` 亦会以 `self_elevation_forbidden` 拒绝。
+- **两项独立的撤销操作**：
+  1. **结束当前会话**（界面按钮或 `stop_session`）：仅终止当前内存中的活跃会话，保留预授权配置。
+  2. **撤销自动启动授权**（仅限人工点击的界面按钮，调用 `revokeAutoStartAuthorization()`）：立即终止当前活跃会话，**同时**关闭预授权并清空持久化的 `allowedPluginIds`、`allowedPluginTestIds` 与 `allowedPlaylistReadAccounts`。
 
-| Scope Enum | Wire Name | Purpose & Constraints |
+---
+
+## 3. 十二项独立权限范围（Scopes）
+
+在 **ADB 测试会话** 中启动会话时，默认仅开启 `ui_read_nav`；其余十一项权限范围默认全部关闭，须由用户逐项单独开启。
+
+| Scope 枚举 | 协议名称 | 用途与约束 |
 | :--- | :--- | :--- |
-| `UI_READ_NAV` | `ui_read_nav` | Default ON on session start. Grants `/v1/state` and read-only route/state inspection. |
-| `UI_ACT` | `ui_act` | Required base scope for `call act` dispatch on non-protected targets. |
-| `DIAGNOSTICS` | `diagnostics` | Grants `/v1/diagnostics/sources` and diagnostic source inspection. |
-| `SCREENSHOTS` | `screenshots` | Permits automation-triggered screenshots while foreground, focused, unlocked, and off sensitive screens. |
-| `SCREENRECORD` | `screenrecord` | Permits screen recording under the same lifecycle guards. **Privacy warning**: system notifications, overlays, or other visible content may be captured during recording. |
-| `PLUGIN_INSTALL` | `plugin_install` | Permits allowlisted plugin dev updates; disabling clears the dev allowlist. Privilege escalations always require human confirmation. |
-| `PLAYLIST_READ` | `playlist_read` | Independent playlist read scope; also requires a matching per-`(serverId, accountRef)` grant. |
-| `PLAYLIST_WRITE` | `playlist_write` | Independent playlist write scope; also requires a matching per-`(serverId, accountRef)` grant. In `PREAUTH_FORBIDDEN_SCOPES`. |
-| `PLAYLIST_NAV` | `playlist_nav` | Independent post-write playlist navigation scope; also requires a matching per-`(serverId, accountRef)` grant. In `PREAUTH_FORBIDDEN_SCOPES`. |
-| `MCP_LOOPBACK` | `mcp_loopback` | Default OFF. Optional local loopback bridge bound to `localhost`, protected by a 256-bit in-memory bearer token verified with constant-time SHA-256 comparison. In `PREAUTH_FORBIDDEN_SCOPES`. |
-| `PLUGIN_TEST_READ` | `plugin_test_read` | Base scope for all twelve `plugin.*` inspection, capability, contract/runtime test, report, and redacted log tools. Supports optional per-`pluginId` non-destructive pre-authorization bounded strictly to `allowedPluginTestIds`. |
-| `PLUGIN_TEST_PLAYBACK` | `plugin_test_playback` | Required for real playback E2E verification (`runtime.playback.e2e`) and `integration.ui.playback_sync` (with automatic playback context restore). Hard-listed in `PREAUTH_FORBIDDEN_SCOPES` (never pre-authorized). |
+| `UI_READ_NAV` | `ui_read_nav` | 启动会话时默认开启。授予 `/v1/state` 与只读路由/状态检查权限。 |
+| `UI_ACT` | `ui_act` | 对非受保护目标执行 `call act` 动作分发所需的基础权限。 |
+| `DIAGNOSTICS` | `diagnostics` | 授予 `/v1/diagnostics/sources` 与诊断数据源检查权限。 |
+| `SCREENSHOTS` | `screenshots` | 允许在应用前台、获焦、已解锁且未处于敏感页面时触发自动化截图。 |
+| `SCREENRECORD` | `screenrecord` | 在同等生命周期守卫下允许录屏。**隐私警告**：录屏期间可能录入系统通知、悬浮窗或其他可见内容。 |
+| `PLUGIN_INSTALL` | `plugin_install` | 允许对白名单内插件执行开发热更新；关闭该开关会清空开发白名单。任何提权变更始终需要人工确认。 |
+| `PLAYLIST_READ` | `playlist_read` | 独立的歌单读取权限；同时需要匹配的 `(serverId, accountRef)` 逐账号授权。 |
+| `PLAYLIST_WRITE` | `playlist_write` | 独立的歌单写入权限；同时需要匹配的 `(serverId, accountRef)` 逐账号授权。属于 `PREAUTH_FORBIDDEN_SCOPES`。 |
+| `PLAYLIST_NAV` | `playlist_nav` | 独立的写入后跳转歌单页权限；同时需要匹配的 `(serverId, accountRef)` 逐账号授权。属于 `PREAUTH_FORBIDDEN_SCOPES`。 |
+| `MCP_LOOPBACK` | `mcp_loopback` | 默认关闭。可选的本地回环桥接，仅绑定 `localhost`，由内存态 256-bit Bearer Token 经恒定时间 SHA-256 校验保护。属于 `PREAUTH_FORBIDDEN_SCOPES`。 |
+| `PLUGIN_TEST_READ` | `plugin_test_read` | 全部 12 项 `plugin.*` 检查、能力探测、契约/运行时测试、报告与脱敏日志工具的基础权限。支持可选的按 `pluginId` 维度的非破坏性预授权，严格限定于 `allowedPluginTestIds`。 |
+| `PLUGIN_TEST_PLAYBACK` | `plugin_test_playback` | 执行真实播放端到端验证（`runtime.playback.e2e`）与 `integration.ui.playback_sync`（带播放上下文自动恢复）所需权限。硬编码列入 `PREAUTH_FORBIDDEN_SCOPES`（永不可预授权）。 |
 
-Disabling all three playlist scopes clears active playlist grants; switching accounts on a server immediately invalidates grants belonging to the previous account via `onServerAccountChanged`.
-
----
-
-## 4. Five-Category Interrupt & Preservation Separation
-
-`AutomationLifecycleGuard` strictly separates five outcomes (`AutomationInterruptCategory`):
-
-1. **`session_revoked`**: Triggered by manual revocation, TTL expiry, or process exit. Clears all scopes, grants, and tokens, and terminates active automation work.
-2. **`navigation_interrupted`**: Triggered by real user touch (`onUserTouchDown`), backgrounding, window focus loss, keyguard lock, or non-interactive display. Interrupts active navigation only; never revokes the session and never cancels pending user confirmations.
-3. **`visual_capture_interrupted`**: Triggered by backgrounding, window focus loss, keyguard lock, non-interactive display, or entering a sensitive screen. Blocks/stops visual capture without disturbing unrelated state.
-4. **`awaiting_user_confirmation`**: Pending human approval prompts (such as plugin installation or permission dialogs) are preserved across user touch and `cancel` calls.
-5. **`committed_mutation_preserved`**: Once a state mutation commits, its sanitized summary remains preserved even if the request is later cancelled or navigation is interrupted.
+关闭全部三项歌单权限范围会清空当前活跃的歌单授权；切换某音源服务器的登录账号时，会通过 `onServerAccountChanged` 立即作废旧账号的所有授权。
 
 ---
 
-## 5. Self-Elevation Boundary
+## 4. 五类中断与状态保留隔离机制
 
-`SelfElevationGuard` returns `self_elevation_forbidden` (`403`) whenever an automation call attempts to:
+`AutomationLifecycleGuard` 严格区分以下五类结果（`AutomationInterruptCategory`）：
 
-- Target or mutate `settings.adb_test_session*`, `adb_test_session*`, `automation_session*`, `plugin_privilege*`, `plugin_permission_confirm*`, `mcp_bridge*`, or any pre-authorization control (`preauth`, `pre_auth`, `auto_start`, `autostart`, `auto_renew`, `autorenew`, `allowed_plugin`, `allowed_plugin_test`, `plugin_test_preauth`, `plugin_test_allowlist`, `revoke_preauth`, `preauth_expiry`, `allowed_playlist_read`).
-- Invoke actions that modify pre-authorization settings, grant/expand scopes (including `grant_plugin_test`, `enable_plugin_test`, `set_plugin_test`), approve plugin installs or privilege escalations, or toggle/rotate MCP bridge settings.
-- Read, copy, reveal, or export raw MCP bearer tokens (including via `/v1/state?target=...`).
-
-Read-only inspection of `settings.adb_test_session` remains permitted; all pre-authorization configuration (including `allowedPluginTestIds` and `plugin_test_playback` manual session grants) and full revocation require direct human interaction in the Settings UI.
-
----
-
-## 6. Playlist Tool Authorization, Idempotency Ledger & `Retry-After` Decoupling
-
-All six playlist tools run through `AgentPluginToolDispatcher` with identical validation, budget accounting, and redaction over ADB `--method invoke` and the optional loopback MCP bridge.
-
-### Per-`(serverId, accountRef)` Authorization & Isolation
-- **Independent memory-only grants**: In **Settings -> System -> ADB Test Session -> Per-Account Playlist Grants**, the user toggles **Read (`playlist_read`)**, **Write (`playlist_write`)**, and **Open After Write (`playlist_nav`)** independently for each signed-in plugin `(serverId, accountRef)`.
-- **Never pre-authorized for writes/nav**: Per-account grants live strictly in memory for the active session, are decoupled from testing/plugin-install scopes, and are immediately invalidated on session revocation, TTL expiry, logout, or account switch (`onServerAccountChanged`).
-- **Silent background writes**: Playlist reads and writes target any authorized `serverId` via `SourceRegistry` without switching the active source or interrupting playback. Post-write UI navigation (`openAfterWrite`, default `true`) runs only when `playlist_nav` is granted, the device is unlocked, WeiloX is in the foreground, and no blocking dialog is open; if the target source is inactive and `allowServerSwitch` is `false` (default), `navigationStatus` reports `skipped_server_switch_disallowed` while `mutationStatus` remains committed (`created` / `completed`).
-
-### Sanitized Idempotency Ledger (`noBackupFilesDir/adb_mutation_ledger.json`)
-- Write tools (`create_playlist`, `modify_playlist_tracks`) require a caller-supplied `requestId` and persist sanitized transaction summaries (hashed `accountRef`, `argsFingerprint`, `createdPlaylistId`, `mutationStatus`, and per-song ID lists — never cookies, tokens, or plugin opaque payloads) in private `context.noBackupFilesDir/adb_mutation_ledger.json` (excluded from Android Auto Backup and WeiloX Backup v5).
-- Replaying the same `requestId` with identical arguments returns the preserved outcome (`already_completed`, `partial`, or `unverified`) without duplicating playlists or writes; reusing a `requestId` with different arguments returns `request_id_conflict`.
-- `/v1/result/<requestId>` can also recover finalized mutation summaries locally from the ledger after transient disconnects.
-
-### Full `Retry-After` Cooldown vs. Task Wait Decoupling
-- Automated playlist calls execute on the `LOW` priority traffic lane with per-task HTTP request and wait-time budgets (`budgetUsed`).
-- Upstream `429` / plugin `RATE_LIMITED` signals record the **full** server-provided `Retry-After` cooldown window in `PluginRateLimitStateStore` (never truncated by the host). When the remaining cooldown exceeds the task's wait budget, the tool fails fast with `mutationStatus = "rate_limited"`, `errorCode = "rate_limited"`, and exact `retryAfterMs` (or `unknownRecovery = true` when the server provides no recovery window).
-- While a plugin is cooling down, `CatalogMutationCoordinator` updates local in-memory state only and skips forced remote auto-refreshes so zero stealth requests are emitted during `Retry-After`.
+1. **`session_revoked`**：由手动撤销、TTL 过期或进程退出触发。清空所有权限范围、授权与 Token，并终止所有活跃自动化任务。
+2. **`navigation_interrupted`**：由真实用户触摸（`onUserTouchDown`）、退至后台、失去窗口焦点、锁屏或屏幕进入非交互态触发。仅中断当前活跃导航；绝不撤销会话，也绝不取消待用户确认的弹窗。
+3. **`visual_capture_interrupted`**：由退至后台、失去窗口焦点、锁屏、屏幕非交互态或进入敏感页面触发。仅阻断/停止视觉采集，不干扰其他无关状态。
+4. **`awaiting_user_confirmation`**：待人工审批的弹窗（如插件安装或权限确认对话框）在用户触摸和 `cancel` 调用期间均予以保留。
+5. **`committed_mutation_preserved`**：一旦状态变更已提交落盘/落远端，即便后续请求被取消或导航被中断，其脱敏结果摘要仍会完整保留。
 
 ---
 
-## 7. Diagnostics Gate, 9 Built-In Sources & ZIP Archive Layout
+## 5. 防自提权边界（Self-Elevation Boundary）
 
-Diagnostics collection is strictly opt-in and gated by `DiagnosticsGate`. When no capture session is active, all 9 diagnostic sources stay idle (`activeGateMask == 0`): `NavTransitionDiagnosticSource` (`nav.transition`) and `FrameTimingDiagnosticSource` (`ui.frame_timing`) unregister their `Choreographer` and `Window.OnFrameMetricsAvailableListener` callbacks, core bridges short-circuit on their first line, and `RuntimePerfDiagnosticSource` (`perf.runtime`) samples memory/GC strictly at step boundaries (`sampleNow`) so idle 120Hz rendering incurs zero overhead.
+当任何自动化调用尝试执行以下操作时，`SelfElevationGuard` 均直接返回 `self_elevation_forbidden`（`403`）：
 
-### Discoverable Diagnostic Sources & Selective Gate Isolation (`/v1/diagnostics/sources`)
+- 定位或变更 `settings.adb_test_session*`、`adb_test_session*`、`automation_session*`、`plugin_privilege*`、`plugin_permission_confirm*`、`mcp_bridge*` 或任何预授权控件（`preauth`、`pre_auth`、`auto_start`、`autostart`、`auto_renew`、`autorenew`、`allowed_plugin`、`allowed_plugin_test`、`plugin_test_preauth`、`plugin_test_allowlist`、`revoke_preauth`、`preauth_expiry`、`allowed_playlist_read`）。
+- 发起任何修改预授权设置、授予/扩大权限范围（包括 `grant_plugin_test`、`enable_plugin_test`、`set_plugin_test`）、批准插件安装或权限升级，或开关/轮换 MCP 桥接配置的动作。
+- 读取、复制、展示或导出原始 MCP Bearer Token（包括通过 `/v1/state?target=...`）。
 
-All 9 sources are multibound via `@IntoSet` into both `DiagnosticsSource` and `DiagnosticsFrameSourceSampler`. Passing `--extra sources:s:<csv>` on `prepare` or `goto` activates **only** the requested source(s) and enables **only** their corresponding `DiagnosticsGate` bits while keeping every unrelated subsystem gate bit at `0`.
+对 `settings.adb_test_session` 的只读状态检查仍然允许；但所有预授权配置（包括 `allowedPluginTestIds` 与 `plugin_test_playback` 的手动会话授权）及完整撤销均必须由用户在设置界面中亲自操作。
 
-| Source ID | Domain | Gate Bit | Sampling Trigger | Captured Telemetry |
+---
+
+## 6. 歌单工具授权、幂等账本与 `Retry-After` 解耦
+
+全部六项歌单工具均通过 `AgentPluginToolDispatcher` 执行，无论经由 ADB `--method invoke` 还是可选的回环 MCP 桥接调用，均享有完全一致的参数校验、配额记账与脱敏逻辑。
+
+### 按 `(serverId, accountRef)` 维度的授权与隔离
+- **独立内存态授权**：用户在 **设置 -> 系统 -> ADB 测试会话 -> 逐账号歌单授权** 中，可为每个已登录的插件 `(serverId, accountRef)` 独立开关 **读取（`playlist_read`）**、**写入（`playlist_write`）** 与 **写入后打开（`playlist_nav`）**。
+- **写入/跳转绝不预授权**：逐账号授权严格仅在当前活跃会话的内存中有效，与测试/插件安装权限彻底解耦，并在会话撤销、TTL 过期、退出登录或切换账号（`onServerAccountChanged`）时立即失效。
+- **静默后台写入**：歌单读写通过 `SourceRegistry` 直接作用于任意已授权的 `serverId`，不会切换当前活跃音源，也不会打断播放。写入后的 UI 跳转（`openAfterWrite`，默认 `true`）仅在已授予 `playlist_nav`、设备已解锁、WeiloX 位于前台且无阻塞弹窗时执行；若目标音源非当前活跃源且 `allowServerSwitch` 为 `false`（默认），则 `navigationStatus` 返回 `skipped_server_switch_disallowed`，而 `mutationStatus` 保持已提交状态（`created` / `completed`）。
+
+### 脱敏幂等账本（`noBackupFilesDir/adb_mutation_ledger.json`）
+- 写入类工具（`create_playlist`、`modify_playlist_tracks`）要求调用方传入 `requestId`，并将脱敏后的事务摘要（哈希后的 `accountRef`、`argsFingerprint`、`createdPlaylistId`、`mutationStatus` 以及各曲目 ID 列表——绝不含 Cookie、Token 或插件不透明载荷）持久化到私有文件 `context.noBackupFilesDir/adb_mutation_ledger.json`（不参与 Android Auto Backup 与 WeiloX Backup v5）。
+- 以相同参数重放同一 `requestId` 时，直接返回已保留的结果（`already_completed`、`partial` 或 `unverified`），避免重复创建歌单或重复写入；若以不同参数复用同一 `requestId`，则返回 `request_id_conflict`。
+- 发生瞬时断连后，`/v1/result/<requestId>` 也可从本地账本恢复已落定的变更摘要。
+
+### 完整 `Retry-After` 冷却与任务等待预算解耦
+- 自动化歌单调用运行在 `LOW` 优先级流量通道上，并受单任务 HTTP 请求次数与等待时长预算（`budgetUsed`）约束。
+- 上游 `429` 或插件 `RATE_LIMITED` 信号会在 `PluginRateLimitStateStore` 中记录服务端返回的**完整** `Retry-After` 冷却窗口（宿主绝不截断）。当剩余冷却时长超出当前任务的等待预算时，工具立即快速失败，返回 `mutationStatus = "rate_limited"`、`errorCode = "rate_limited"` 以及精确的 `retryAfterMs`（若服务端未给出恢复窗口，则标记 `unknownRecovery = true`）。
+- 插件处于冷却期时，`CatalogMutationCoordinator` 仅更新本地内存状态，跳过强制远端自动刷新，确保在 `Retry-After` 期间零隐性请求发出。
+
+---
+
+## 7. 诊断门控、9 项内置诊断源与 ZIP 归档结构
+
+诊断采集严格遵循按需开启，由 `DiagnosticsGate` 统一门控。无活跃采集会话时，全部 9 项诊断源均处于空闲态（`activeGateMask == 0`）：`NavTransitionDiagnosticSource`（`nav.transition`）与 `FrameTimingDiagnosticSource`（`ui.frame_timing`）会反注册其 `Choreographer` 与 `Window.OnFrameMetricsAvailableListener` 回调，各核心桥接在入口第一行即短路返回，而 `RuntimePerfDiagnosticSource`（`perf.runtime`）严格仅在步骤边界采样内存/GC（`sampleNow`），确保空闲 120Hz 渲染零开销。
+
+### 可发现的诊断数据源与按源位掩码隔离（`/v1/diagnostics/sources`）
+
+全部 9 项诊断源均通过 `@IntoSet` 同时绑定至 `DiagnosticsSource` 与 `DiagnosticsFrameSourceSampler`。在 `prepare` 或 `goto` 中传入 `--extra sources:s:<csv>` 时，**仅**激活所请求的诊断源并置位对应的 `DiagnosticsGate` 比特位，所有无关子系统的门控位保持为 `0`。
+
+| 数据源 ID | 所属域 | 门控位 | 采样触发方式 | 采集遥测内容 |
 | :--- | :--- | :--- | :--- | :--- |
-| `nav.transition` | `navigation` | `BIT_NAVIGATION` | Choreographer + step boundary | Route, library scroll collapse, title overlay/inline/large alphas, title zoom, album zoom, player sheet progress, back-stack depth. |
-| `ui.frame_timing` | `render` | `BIT_RENDER_METRICS` | `Window.OnFrameMetricsAvailableListener` (off-UI `HandlerThread`) | Display refresh Hz, deadline budget ms, frame duration breakdown (layout/draw/sync/GPU), jank counts, dropped callbacks. |
-| `artwork.cover` | `artwork` | `BIT_ARTWORK_COVER` | Step boundary (`CoverCacheDiagnosticsHook` + `ArtworkDiagnosticsBridge`) | Cover cache `requestGen`, tier, hit/miss classification and counts, decode & first-painted latency ms, `deferColdLoad`, `animatedVideoCoverStatus`. |
-| `artwork.fluid` | `artwork` | `BIT_ARTWORK_FLUID` | Step boundary (`ArtworkDiagnosticsBridge`) | Fluid ping-pong `activeSlot`, `incomingProgress`, `paletteRevision`, `seedArgb`, active pipeline, `isAchromatic`. |
-| `glass.backdrop` | `render` | `BIT_GLASS_BACKDROP` | Step boundary (`LiquidGlassDiagnosticsBridge`) | Tracked backdrop count, total freeze count, active `layer0DrawEpoch` / `lastBakedDrawEpoch`, freeze state/duration, `blurRadiusPx`, `samplingScale`, luminance trigger/tone. |
-| `gesture.nav` | `navigation` | `BIT_GESTURE_NAV` | Step boundary (`UiAutomationRegistry`) | `predictiveBackEnabled`, `backStackDepth`, `activeOverlay` (`none`/`context_menu`/`player_sheet`/modal), `inTransition`, `canPopBrowseRoute`. |
-| `playback.core` | `playback` | `BIT_PLAYBACK` | Step boundary (`PlaybackDiagnosticsBridge` + `PlaybackController`) | `queueItemId`, `queueIndex`, `queueSize`, `isPlaying`, `isBuffering`, `decoderMode`, `xRunCount`, `resolvedQualityTier`, `errorCode`, `hasError`. |
-| `plugin.runtime` | `plugin` | `BIT_PLUGIN_SANDBOX` | Step boundary (`PluginManager` + `PluginRateLimitInspector`) | Installed/enabled plugin counts, active rate-limit cooldown counts & max remaining ms, `authRevision`, correlated `stepId` (redacted; zero secrets/cookies). |
-| `perf.runtime` | `performance` | `BIT_PERF_RUNTIME` | Step boundary only (`sampleNow`, never UI-thread loop) | `Debug.MemoryInfo` (`pssTotalKb`, `dalvikKb`, `nativeKb`, `graphicsKb`), ART GC deltas (`gc-count`, `gc-time`, `blocking-gc-count`), and `collectorOverheadUs`. |
+| `nav.transition` | `navigation` | `BIT_NAVIGATION` | Choreographer + 步骤边界 | 路由、资料库滚动折叠度、标题叠层/行内/大标题透明度、标题缩放、专辑缩放、播放器抽屉进度、返回栈深度。 |
+| `ui.frame_timing` | `render` | `BIT_RENDER_METRICS` | `Window.OnFrameMetricsAvailableListener`（非 UI 线程 `HandlerThread`） | 屏幕刷新率 Hz、帧预算 ms、帧耗时拆解（layout/draw/sync/GPU）、卡顿帧计数、回调丢弃数。 |
+| `artwork.cover` | `artwork` | `BIT_ARTWORK_COVER` | 步骤边界（`CoverCacheDiagnosticsHook` + `ArtworkDiagnosticsBridge`） | 封面缓存 `requestGen`、层级、命中/未命中分类与计数、解码与首帧绘制耗时 ms、`deferColdLoad`、`animatedVideoCoverStatus`。 |
+| `artwork.fluid` | `artwork` | `BIT_ARTWORK_FLUID` | 步骤边界（`ArtworkDiagnosticsBridge`） | 流体背景乒乓缓冲 `activeSlot`、`incomingProgress`、`paletteRevision`、`seedArgb`、当前管线、`isAchromatic`。 |
+| `glass.backdrop` | `render` | `BIT_GLASS_BACKDROP` | 步骤边界（`LiquidGlassDiagnosticsBridge`） | 追踪背景数、总冻结次数、当前 `layer0DrawEpoch` / `lastBakedDrawEpoch`、冻结状态/时长、`blurRadiusPx`、`samplingScale`、亮度触发/色调。 |
+| `gesture.nav` | `navigation` | `BIT_GESTURE_NAV` | 步骤边界（`UiAutomationRegistry`） | `predictiveBackEnabled`、`backStackDepth`、`activeOverlay`（`none`/`context_menu`/`player_sheet`/modal）、`inTransition`、`canPopBrowseRoute`。 |
+| `playback.core` | `playback` | `BIT_PLAYBACK` | 步骤边界（`PlaybackDiagnosticsBridge` + `PlaybackController`） | `queueItemId`、`queueIndex`、`queueSize`、`isPlaying`、`isBuffering`、`decoderMode`、`xRunCount`、`resolvedQualityTier`、`errorCode`、`hasError`。 |
+| `plugin.runtime` | `plugin` | `BIT_PLUGIN_SANDBOX` | 步骤边界（`PluginManager` + `PluginRateLimitInspector`） | 已安装/已启用插件数、活跃限流冷却数与最大剩余 ms、`authRevision`、关联 `stepId`（已脱敏，零凭据/Cookie）。 |
+| `perf.runtime` | `performance` | `BIT_PERF_RUNTIME` | 仅步骤边界（`sampleNow`，绝不在 UI 线程循环采样） | `Debug.MemoryInfo`（`pssTotalKb`、`dalvikKb`、`nativeKb`、`graphicsKb`）、ART GC 增量（`gc-count`、`gc-time`、`blocking-gc-count`）及 `collectorOverheadUs`。 |
 
-### ZIP Bundle Layout (`/v1/artifacts/<requestId>`)
+### ZIP 归档结构（`/v1/artifacts/<requestId>`）
 
-Bundles are cached under private `context.cacheDir/adb_diag` (LRU eviction, TTL, and `Application.onTrimMemory` / `onLowMemory` trimming) and streamed directly as `application/zip` with zero full-archive memory buffering. `video` mode pre-checks unlocked state, foreground, `>= 120 MiB` free cache, and `screenrecord`/encoder availability — returning `captureStatus = "unavailable"` / `not_ready:screenrecord_unavailable` if unsupported and **never** silently falling back to `MediaProjection`.
+归档包缓存于私有目录 `context.cacheDir/adb_diag`（支持 LRU 淘汰、TTL 过期及 `Application.onTrimMemory` / `onLowMemory` 裁剪），并以 `application/zip` 直接流式传输，不在内存中缓存整包。`video` 模式会预先校验设备解锁状态、前台状态、`>= 120 MiB` 可用缓存空间以及 `screenrecord`/编码器可用性——若不满足则返回 `captureStatus = "unavailable"` / `not_ready:screenrecord_unavailable`，**绝不**静默回退至 `MediaProjection`。
 
-| Entry | Compression | Contents |
+| 条目 | 压缩方式 | 内容说明 |
 | :--- | :--- | :--- |
-| `manifest.json` | `DEFLATED` | Schema version, `requestId`, `captureMode`, separate `navigationStatus` and `captureStatus`, clock anchor (`t0MonoNanos`, `t0BootNanos`, `t0WallEpochMs`, `wallClockJumped`), start/end routes, counts, `hasVideo`, `videoRedactedDropped`, and file inventory. |
-| `steps.jsonl` | `DEFLATED` | One compact JSON object per navigation step (`step`, `action`, `from`, `to`, `tStartMs`, `tEndMs`, `durationMs`, `ok`, `checkpoint`, `errorCode`). |
-| `frames.jsonl` | `DEFLATED` | Field-level delta records with periodic self-healing keyframes (`seq`, `tMs`, `keyframe`, `gap`, `droppedFrames`, `stepIndex`, `janky`, `frameDurationMs`, `changed`, `removed`) covering `library.title.overlay.alpha`, `library.title.inline.alpha`, `library.title.large.alpha`, `album.zoom.progress`, and `frame.*` metrics. |
-| `logs.jsonl` | `DEFLATED` | Live redacted `PluginDiagnosticLogger` events emitted during the session (correlated by `requestId`) plus `DiagnosticsSource` start/finish snapshots and lifecycle abort records. |
-| `summary.json` | `DEFLATED` | Rule-based `DiagnosticsSummary` separating measured `observations` from visual `inferences` (`dual_title_overlap_suspect`, `jank_burst_suspect`, `telemetry_sampling_gap` with `requiresPixelVerification = true`) and optional `suggestedNextCaptureMode`. |
-| `shots/<node>_<checkpoint>.png` | `STORED` | Validated PNG screenshots captured during `shots` mode, stored uncompressed with precomputed `CRC32` and byte length. |
-| `shot-index.jsonl` | `DEFLATED` | Per-shot metadata (`node`, `checkpoint`, `fileName`, `stepIndex`, `tRequestedMs`, `tCapturedMs`, `width`, `height`, `sizeBytes`, `crc32`, `alignmentUncertain`, `status`). |
-| `screen.mp4` | `STORED` | Single-use uploaded `screenrecord` MP4 (`<= 100 MiB`, `ftyp` + `moov` verified) stored uncompressed with precomputed `CRC32` and exact byte length (zero double compression). Omitted with `videoRedactedDropped = true` if a sensitive screen activated. |
-| `video-index.jsonl` | `DEFLATED` | Zero-decode `MediaExtractor` PTS summary (`frameCount`, `keyFrameCount`, `durationMs`, `avgFrameIntervalMs`), per-step alignment records (`stepIndex`, `action`, `tStartMs`, `tEndMs`, `frameRange`, `syncMethod`, `syncUncertain`, `syncErrorMs`), and per-frame sample timestamps (`ptsMs`, `frameIntervalMs`, `isKeyFrame`). |
+| `manifest.json` | `DEFLATED` | Schema 版本、`requestId`、`captureMode`、分离的 `navigationStatus` 与 `captureStatus`、时钟锚点（`t0MonoNanos`、`t0BootNanos`、`t0WallEpochMs`、`wallClockJumped`）、起止路由、计数、`hasVideo`、`videoRedactedDropped` 及文件清单。 |
+| `steps.jsonl` | `DEFLATED` | 每个导航步骤一行紧凑 JSON（`step`、`action`、`from`、`to`、`tStartMs`、`tEndMs`、`durationMs`、`ok`、`checkpoint`、`errorCode`）。 |
+| `frames.jsonl` | `DEFLATED` | 字段级增量记录与周期性自愈关键帧（`seq`、`tMs`、`keyframe`、`gap`、`droppedFrames`、`stepIndex`、`janky`、`frameDurationMs`、`changed`、`removed`），覆盖 `library.title.overlay.alpha`、`library.title.inline.alpha`、`library.title.large.alpha`、`album.zoom.progress` 与 `frame.*` 指标。 |
+| `logs.jsonl` | `DEFLATED` | 会话期间实时产生的脱敏 `PluginDiagnosticLogger` 事件（按 `requestId` 关联），以及 `DiagnosticsSource` 起止快照与生命周期中止记录。 |
+| `summary.json` | `DEFLATED` | 基于规则生成的 `DiagnosticsSummary`，将实测 `observations` 与视觉推断 `inferences`（如带 `requiresPixelVerification = true` 的 `dual_title_overlap_suspect`、`jank_burst_suspect`、`telemetry_sampling_gap`）严格分离，并附带可选的 `suggestedNextCaptureMode`。 |
+| `shots/<node>_<checkpoint>.png` | `STORED` | `shots` 模式下采集并校验过的 PNG 截图，以预计算的 `CRC32` 与字节长度无压缩存储。 |
+| `shot-index.jsonl` | `DEFLATED` | 逐张截图元数据（`node`、`checkpoint`、`fileName`、`stepIndex`、`tRequestedMs`、`tCapturedMs`、`width`、`height`、`sizeBytes`、`crc32`、`alignmentUncertain`、`status`）。 |
+| `screen.mp4` | `STORED` | 一次性上传的 `screenrecord` MP4（`<= 100 MiB`，已校验 `ftyp` + `moov`），以预计算的 `CRC32` 与精确字节长度无压缩存储（零二次压缩）。若期间触发敏感页面则自动剔除并标记 `videoRedactedDropped = true`。 |
+| `video-index.jsonl` | `DEFLATED` | 零解码 `MediaExtractor` PTS 摘要（`frameCount`、`keyFrameCount`、`durationMs`、`avgFrameIntervalMs`）、逐步对齐记录（`stepIndex`、`action`、`tStartMs`、`tEndMs`、`frameRange`、`syncMethod`、`syncUncertain`、`syncErrorMs`）及逐帧采样时间戳（`ptsMs`、`frameIntervalMs`、`isKeyFrame`）。 |
 
-#### Sync Alignment Honesty (`coarse_window` vs. `syncMarker`)
-- **Default (`coarse_window`)**: Zero-decode PTS scanning does not decode pixels to locate a visual start marker, so `video-index.jsonl` honestly reports `syncMethod = "coarse_window"`, `syncUncertain = true`, and a bounded `syncErrorMs` reflecting window slack and frame quantization.
-- **Optional 8x8 px Corner Sync Marker (`--extra syncMarker:s:true`)**: When explicitly enabled during a `video` run, `DiagnosticsSyncMarkerOverlay` renders a non-touchable 8x8 px high-contrast corner dot above the shell (outside liquid-glass backdrop sources, rendering zero nodes and zero frames when inactive) strictly while the run is executing. Offline visual tooling or a verified marker detector can align the dot onset to `t0` (`syncMethod = "sync_marker"`, `syncUncertain = false`); without visual marker verification, the index remains honest as `coarse_window`.
+#### 同步对齐诚实度声明（`coarse_window` vs. `syncMarker`）
+- **默认模式（`coarse_window`）**：零解码 PTS 扫描不会解码像素去寻找视觉起始标记，因此 `video-index.jsonl` 会如实上报 `syncMethod = "coarse_window"`、`syncUncertain = true` 以及反映窗口余量与帧量化的有界 `syncErrorMs`。
+- **可选 8x8 px 角落同步标记（`--extra syncMarker:s:true`）**：在 `video` 采集时显式启用后，`DiagnosticsSyncMarkerOverlay` 仅在采集运行期间于宿主壳上方渲染一个不可触摸的 8x8 px 高对比度角落圆点（位于液态玻璃背景源之外，未启用时零节点、零帧开销）。离线视觉工具或经校验的标记检测器可将圆点出现时刻对齐至 `t0`（`syncMethod = "sync_marker"`、`syncUncertain = false`）；在未经视觉标记核验前，索引始终如实保持为 `coarse_window`。
 
 ---
 
-## 8. Loopback MCP Security Guards & Lifecycle Teardown
+## 8. 回环 MCP 安全守卫与生命周期销毁
 
-- **Loopback-only `Host` check (DNS rebinding defense)**: Requests with any non-loopback `Host` header are rejected with `403 Forbidden`.
-- **Browser CSRF defense**: Requests with any non-empty `Origin` header are rejected with `403 Forbidden`.
-- **Constant-time Bearer authentication**: Missing or invalid `Authorization: Bearer <token>` headers fail with `401 Unauthorized` via SHA-256 + `MessageDigest.isEqual`; raw tokens are never logged.
-- **Framing & concurrency ceilings**: `5s` socket read timeout, `<= 8 KiB` headers (`431`), `<= 256 KiB` body (`413`), `POST /mcp` only (`404`/`405`), and max `4` concurrent connections (`503`).
-- **Immediate teardown**: Turning off `mcp_loopback`, rotating/revoking the session, or reaching TTL expiry immediately closes the listening `ServerSocket` and all active client sockets.
+- **仅限回环的 `Host` 校验（防 DNS 重绑定）**：任何携带非回环 `Host` 请求头的请求均直接返回 `403 Forbidden`。
+- **浏览器 CSRF 防护**：任何携带非空 `Origin` 请求头的请求均直接返回 `403 Forbidden`。
+- **恒定时间 Bearer 鉴权**：缺失或无效的 `Authorization: Bearer <token>` 请求头经 SHA-256 + `MessageDigest.isEqual` 校验失败后返回 `401 Unauthorized`；原始 Token 绝不写入日志。
+- **帧大小与并发上限**：`5s` Socket 读取超时、请求头 `<= 8 KiB`（`431`）、请求体 `<= 256 KiB`（`413`）、仅接受 `POST /mcp`（`404`/`405`），且最大并发连接数为 `4`（超限返回 `503`）。
+- **即时销毁**：关闭 `mcp_loopback`、轮换/撤销会话或到达 TTL 过期时间时，立即关闭监听中的 `ServerSocket` 与全部活跃客户端连接。

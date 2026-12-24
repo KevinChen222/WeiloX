@@ -1,87 +1,87 @@
-# WeiloX New-Feature Automation & Plugin Co-Adaptation Guide
+# WeiloX 新功能自动化与插件协同适配指南
 
-> **ADB Automation Doc Suite (Read by Purpose)**
-> - **Adding a new feature (this file)**: host-shell-first "configure once" (`一次配好`) co-adaptation rule and tiered L1/L2 automation checklist so routine feature work stays lightweight while eliminating automation blind spots.
-> - **Daily usage & commands**: [ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md)
-> - **Engine maintenance & security model**: [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md)
-> - **Plugin testing (`plugin.*` tools & offline CLI)**: [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) · **Repository rules**: [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md).
-
----
-
-## 1. Host-Shell-First Principle ("一次配好")
-
-WeiloX is fundamentally a **music-source and plugin host shell**. Every new feature, page, or UI control must prioritize **Plugin adaptation** and **ADB Automation adaptation** upfront in the **same change** rather than bolting them on afterward:
-
-1. **Plugin adaptation first**: design around `:core:source` contracts, capability gates, optional hooks, `serverId` isolation, and explicit graceful degradation when a plugin does not implement a capability.
-2. **Tiered ADB Automation adaptation (burden-reduced)**: wire lightweight **L1 mandatory registration points** on every new page/control so automation can deterministically reach, scroll to, operate, and assert state; add **L2 on-demand extensions** only when introducing or modifying core rendering/motion/playback pipelines or plugin contracts.
+> **ADB 自动化文档套件（按用途查阅）**
+> - **新增功能时（本文）**：宿主壳优先“一次配好”协同适配规范与 L1/L2 分层自动化清单，确保常规功能开发保持轻量，同时彻底消除自动化排查盲区。
+> - **日常使用与命令速查**：[ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md)
+> - **引擎维护与安全模型**：[ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md)
+> - **插件测试（`plugin.*` 工具与离线 CLI）**：[PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) · **仓库开发规范**：[DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)。
 
 ---
 
-## 2. Five Pluggable `@IntoSet` Registries
+## 1. 宿主壳优先原则（“一次配好”）
 
-`:core:automation` exposes five Hilt `@IntoSet`-extensible registries so new features integrate inside their owning domain without editing central core routers:
+WeiloX 本质上是一个**音源与插件宿主壳**。每一个新增功能、页面或 UI 控件，都必须在**同一次改动**中优先前置完成**插件适配**与 **ADB 自动化适配**，而不能事后再打补丁：
 
-1. **`TargetRegistry`** (`TargetCatalogContributor`): merges built-in catalog targets with domain contributors (`ui/settings/SettingsAutomation.kt`, `ui/player/PlayerAutomation.kt`, `ui/library/LibraryAutomation.kt`, `ui/plugin/PluginAutomation.kt`).
-2. **`ActionRegistry`** (`AutomationActionAdapter`): combines `AutomationTargetType` defaults (`button`, `switch`, `slider`, `list`, `text_field`, `album_card`, `dialog`, `section`, `page`, `menu_item`, `custom`) with custom action adapters.
-3. **`NavigationRegistry`** (`NavigationNodeContributor`): resolves declared `(nodeId -> parentId, entryAction)` edges dynamically inside `UiNavigationPlanner`.
-4. **`ToolRegistry`** (`AutomationToolContributor` + host-audited plugin tools): exposes self-describing business tools with `requiredScopes` and `ToolSideEffectLevel` (`read_only`, `local_state`, `remote_write`, `destructive`) over `/v1/tools`.
-5. **`DiagnosticRegistry`** (`DiagnosticsSource`): exposes `DiagnosticsGate`-gated diagnostic sources over `/v1/diagnostics/sources` and diagnostics ZIP bundles.
+1. **插件适配优先**：围绕 `:core:source` 契约、能力门控、可选钩子、`serverId` 隔离以及插件未实现某项能力时的显式优雅降级进行设计。
+2. **ADB 自动化分层适配（减负落地）**：在每个新页面/控件上接入轻量的 **L1 必选注册点**，使自动化能够确定性地到达、滚动定位、操作并断言状态；仅在新增或修改核心渲染/动效/播放管线或插件契约时，再按需补充 **L2 按需扩展**。
 
 ---
 
-## 3. Tier 1 (L1) Mandatory Registration — Lightweight, Always Required
+## 2. 五大可插拔 `@IntoSet` 注册表
 
-Complete these four lightweight steps once when shipping any new page, control, list item, or local overlay:
+`:core:automation` 暴露五个可通过 Hilt `@IntoSet` 扩展的注册表，使新功能只需在所属业务域内完成接入，无需修改中央核心路由器：
 
-### 3.1 Canonical Target & Route (`Modifier.automationTarget`)
-- Assign a canonical, language- and theme-independent `targetId` and attach `Modifier.automationTarget(id, type)` (or `automationTargetId` on reusable primitives such as `SettingsToggleRow`).
-- Declare `UiTargetCatalogSpec` and `NavigationNodeEdge` in the owning domain's `*Automation.kt` contributor so `/v1/targets`, `plan`, and `goto` discover the feature automatically.
-- For dynamic repeating/server-backed items that automation needs to enumerate, wire `/v1/children/<parentId>` in `AppUiAutomationChildrenProvider` with stable `entryId`s and `occurrence` indices.
-
-### 3.2 Scroll Container Registration (`RegisterAutomationScrollContainer`)
-- Every scrollable screen, sheet, or overlay (`LazyColumn`, `LazyGrid`, or `ScrollState`) hosting automation targets **must** call `RegisterAutomationScrollContainer("<containerTargetId>", ...)`.
-- **Zero hardcoded scroll indices**: `AppUiAutomationScrollExecutor` automatically discovers registered `LazyListState` containers and performs generic progressive scroll-scanning to bring off-screen targets into view. Routine new list items only need `.automationTarget(...)` inside a registered container—do **not** hardcode item indices in `AppUiAutomationScrollExecutor`.
-
-### 3.3 Local Overlays: Semantics Blocking & Back-Dismiss Registration
-- **Block underlying content**: whenever a local-state overlay, full-list sheet, or modal is open, suppress underlying content from accessibility and automation hit-testing (`clearAndSetSemantics {}` / pointer blocking) so background controls do not leak as `occluded = false` in `/v1/visible`.
-- **Register overlay & intercept back**: call `RegisterAutomationOverlay(overlayId, occludedTargetPrefix, onBack)` so underlying targets under `occludedTargetPrefix` automatically report `occluded = true` / `interactive = false` and `act navigation.back` invokes `onBack` to close the overlay cleanly instead of popping the parent route. Also attach `Modifier.automationTarget(...)` to the overlay's own interactive controls (including its back/close button).
-
-### 3.4 Accurate Conditional `reachable` & Live State Exposure
-- Pass live `enabled`, `checked`, `selected`, `entryId`, and `occurrence` to `automationTarget`, and expose key mode/loading/empty/error/degraded states in `/v1/state` and `assert` so automation can distinguish in-flight loading, empty data, unsupported capabilities, and real failures.
-- **Style & layout variant parity**: when a screen supports multiple visual styles or layouts (e.g., iOS 26 vs. iOS 27), either bind the same canonical `targetId`s across all variants or report conditional `reachable` accurately in `/v1/targets` and expose the active style in `/v1/state`.
-- **Security bounds**: mark human-only security/auth/pre-auth controls `protectedFromMutation = true` (`SelfElevationGuard`).
+1. **`TargetRegistry`**（`TargetCatalogContributor`）：合并内置目标目录与各业务域贡献者（`ui/settings/SettingsAutomation.kt`、`ui/player/PlayerAutomation.kt`、`ui/library/LibraryAutomation.kt`、`ui/plugin/PluginAutomation.kt`）。
+2. **`ActionRegistry`**（`AutomationActionAdapter`）：组合 `AutomationTargetType` 默认动作集（`button`、`switch`、`slider`、`list`、`text_field`、`album_card`、`dialog`、`section`、`page`、`menu_item`、`custom`）与自定义动作适配器。
+3. **`NavigationRegistry`**（`NavigationNodeContributor`）：在 `UiNavigationPlanner` 中动态解析声明的 `(nodeId -> parentId, entryAction)` 导航边。
+4. **`ToolRegistry`**（`AutomationToolContributor` + 宿主审计的插件工具）：通过 `/v1/tools` 暴露带 `requiredScopes` 与 `ToolSideEffectLevel`（`read_only`、`local_state`、`remote_write`、`destructive`）的自描述业务工具。
+5. **`DiagnosticRegistry`**（`DiagnosticsSource`）：通过 `/v1/diagnostics/sources` 与诊断 ZIP 归档包暴露受 `DiagnosticsGate` 门控的诊断数据源。
 
 ---
 
-## 4. Tier 2 (L2) On-Demand Extensions — Core Pipelines & Plugin Contracts Only
+## 3. 第一层（L1）必选注册 — 轻量、所有功能必做
 
-Only implement L2 extensions when your change introduces or modifies core rendering, motion, playback, async I/O pipelines, or plugin contracts:
+交付任何新页面、控件、列表项或局部弹层时，一次性完成以下四项轻量步骤：
 
-1. **Diagnostics & redacted telemetry**: wire a `DiagnosticsGate`-gated `@IntoSet DiagnosticsSource` (zero overhead when `activeGateMask == 0`) and emit structured, redacted failure reasons and `requestId` correlation IDs into `logs.jsonl` / `plugin.logs` / tool responses. Never leak cookies, tokens, `userVariables`, or `sourcePayloadJson`.
-2. **Plugin contract & test hooks**: when adding or changing a `:core:source` plugin hook or capability, follow the mandatory 6-file parity checklist in [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) (update `docs/plugin-sdk/weilox-plugin.d.ts`, `PluginHookRegistry.kt`, `PluginTestHookCatalog.kt`, runtime SPI dispatchers, `demo-plugin-pkg`, and bilingual plugin guides) and verify with `:core:plugin-runtime:testPluginContract` and `plugin.*` tools ([PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)).
-3. **Business tools**: if exposing a new host-audited tool via `@IntoSet AutomationToolContributor`, declare exact `requiredScopes` and `ToolSideEffectLevel`.
+### 3.1 规范目标与路由（`Modifier.automationTarget`）
+- 分配与语言和主题无关的规范 `targetId`，并挂载 `Modifier.automationTarget(id, type)`（或在 `SettingsToggleRow` 等可复用基础组件上传递 `automationTargetId`）。
+- 在所属业务域的 `*Automation.kt` 贡献者中声明 `UiTargetCatalogSpec` 与 `NavigationNodeEdge`，使 `/v1/targets`、`plan` 与 `goto` 能够自动发现该功能。
+- 对于需要由自动化枚举的动态重复项或服务端数据项，在 `AppUiAutomationChildrenProvider` 中接入 `/v1/children/<parentId>`，并提供稳定的 `entryId` 与 `occurrence` 序号。
+
+### 3.2 滚动容器注册（`RegisterAutomationScrollContainer`）
+- 所有承载自动化目标的可滚动页面、抽屉或弹层（`LazyColumn`、`LazyGrid` 或 `ScrollState`）**必须**调用 `RegisterAutomationScrollContainer("<containerTargetId>", ...)`。
+- **零硬编码滚动索引**：`AppUiAutomationScrollExecutor` 会自动发现已注册的 `LazyListState` 容器，并执行通用的渐进式滚动扫描，将屏外目标滚入可视区域。常规新增列表项只需在已注册容器内挂载 `.automationTarget(...)`——**严禁**在 `AppUiAutomationScrollExecutor` 中硬编码列表项索引。
+
+### 3.3 局部弹层：语义屏蔽与返回关闭注册
+- **屏蔽底层内容**：每当局部状态弹层、完整列表抽屉或模态框打开时，必须对底层内容屏蔽无障碍语义与自动化命中测试（`clearAndSetSemantics {}` / 指针拦截），避免底层控件在 `/v1/visible` 中以 `occluded = false` 泄漏。
+- **注册弹层并拦截返回**：调用 `RegisterAutomationOverlay(overlayId, occludedTargetPrefix, onBack)`，使 `occludedTargetPrefix` 下的底层目标自动上报 `occluded = true` / `interactive = false`，并让 `act navigation.back` 调用 `onBack` 干净关闭弹层，而非误弹出父路由。同时为弹层自身的交互控件（含返回/关闭按钮）挂载 `Modifier.automationTarget(...)`。
+
+### 3.4 准确的条件 `reachable` 与实时状态暴露
+- 将实时的 `enabled`、`checked`、`selected`、`entryId` 与 `occurrence` 传入 `automationTarget`，并在 `/v1/state` 与 `assert` 中暴露关键模式/加载中/空态/错误/降级状态，使自动化能明确区分加载中、空数据、能力不支持与真实故障。
+- **视觉样式与布局变体一致**：当页面支持多种视觉样式或布局（例如 iOS 26 与 iOS 27）时，要么在所有变体上绑定相同的规范 `targetId`，要么在 `/v1/targets` 中准确上报条件 `reachable` 并在 `/v1/state` 中暴露当前激活样式。
+- **安全边界**：所有仅限人工操作的安全/认证/预授权控件必须标记 `protectedFromMutation = true`（`SelfElevationGuard`）。
 
 ---
 
-## 5. Plugin-Source & Subsonic/Local-Source Parity
+## 4. 第二层（L2）按需扩展 — 仅限核心管线与插件契约变动
 
-For every browse, detail, playback, lyrics, or library feature:
+仅当改动引入或修改了核心渲染、动效、播放、异步 I/O 管线或插件契约时，才需要实现 L2 扩展：
 
-- **Capability gating & graceful degradation**: if a `plugin:*` source does not implement an optional hook or capability, render a deterministic degraded state (and reflect it in automation state) rather than hanging in loading, crashing, or showing misleading errors.
-- **Cross-source isolation**: respect `serverId` scoping, never write `plugin:*` items into Room library tables, and guard async fetches with `(epoch, serverId, requestToken, authRevision, isLoggedIn)`.
+1. **诊断数据源与脱敏遥测**：接入受 `DiagnosticsGate` 门控的 `@IntoSet DiagnosticsSource`（当 `activeGateMask == 0` 时保持零开销），并将结构化、脱敏后的失败原因与 `requestId` 关联 ID 输出到 `logs.jsonl` / `plugin.logs` / 工具响应中。严禁泄漏 Cookie、Token、`userVariables` 或 `sourcePayloadJson`。
+2. **插件契约与测试钩子**：新增或修改 `:core:source` 插件钩子或能力时，必须遵循 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) 中的 6 文件强制同步清单（同步更新 `docs/plugin-sdk/weilox-plugin.d.ts`、`PluginHookRegistry.kt`、`PluginTestHookCatalog.kt`、运行时 SPI 分发器、`demo-plugin-pkg` 及中英双语插件指南），并通过 `:core:plugin-runtime:testPluginContract` 与 `plugin.*` 工具完成验证（详见 [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)）。
+3. **业务工具**：若通过 `@IntoSet AutomationToolContributor` 暴露新的宿主审计工具，必须声明精确的 `requiredScopes` 与 `ToolSideEffectLevel`。
 
 ---
 
-## 6. Pre-Merge Co-Adaptation Checklist
+## 5. 插件源与 Subsonic / 本地源体验对齐
 
-**L1 Mandatory (every new page / control / overlay)**:
-- [ ] Canonical `targetId` + `Modifier.automationTarget` on all new controls, local overlays, and active style variants.
-- [ ] `UiTargetCatalogSpec` & `NavigationNodeEdge` declared in the domain's `*Automation.kt`.
-- [ ] Every scrollable container hosting targets calls `RegisterAutomationScrollContainer(...)` (no hardcoded indices in `AppUiAutomationScrollExecutor`).
-- [ ] Local overlays block underlying semantics (`clearAndSetSemantics`), wire back-dismiss so `act navigation.back` closes the overlay, and attach `automationTarget` to their own controls.
-- [ ] Conditional `reachable`, live `enabled`/`checked`/`selected`, and key mode/loading/error states are accurately exposed to `/v1/targets`, `/v1/state`, `/v1/visible`, and `assert`.
-- [ ] Plugin-source capability gating, graceful degradation, and `serverId` isolation handled alongside Subsonic/local sources.
+针对每一项浏览、详情、播放、歌词或资料库功能：
 
-**L2 On-Demand (core rendering/motion/playback pipelines or plugin contract changes)**:
-- [ ] `DiagnosticsGate`-gated `@IntoSet DiagnosticsSource` / redacted failure logs wired with zero secret leakage.
-- [ ] Plugin contract hooks synced across `docs/plugin-sdk`, bilingual guides, and `plugin.test.*` parity checks.
+- **能力门控与优雅降级**：当 `plugin:*` 音源未实现某项可选钩子或能力时，应渲染确定性的降级状态（并在自动化状态中如实体现），而非一直卡在加载态、崩溃或展示误导性报错。
+- **跨源隔离**：严格遵守 `serverId` 隔离边界，严禁将 `plugin:*` 数据写入 Room 曲库表，并使用 `(epoch, serverId, requestToken, authRevision, isLoggedIn)` 守卫所有异步拉取任务。
+
+---
+
+## 6. 合并前协同适配自检清单
+
+**L1 必选（每个新页面 / 控件 / 弹层）**：
+- [ ] 所有新增控件、局部弹层与当前生效的样式变体均已绑定规范 `targetId` 与 `Modifier.automationTarget`。
+- [ ] 已在所属业务域的 `*Automation.kt` 中声明 `UiTargetCatalogSpec` 与 `NavigationNodeEdge`。
+- [ ] 每个承载目标的可滚动容器均已调用 `RegisterAutomationScrollContainer(...)`（未在 `AppUiAutomationScrollExecutor` 中硬编码索引）。
+- [ ] 局部弹层已屏蔽底层语义（`clearAndSetSemantics`）、接入返回关闭（使 `act navigation.back` 关闭弹层），并为自身控件挂载 `automationTarget`。
+- [ ] 条件 `reachable`、实时 `enabled`/`checked`/`selected` 以及关键模式/加载/错误状态均已准确暴露至 `/v1/targets`、`/v1/state`、`/v1/visible` 与 `assert`。
+- [ ] 已与 Subsonic / 本地源同步处理好插件源的能力门控、优雅降级与 `serverId` 隔离。
+
+**L2 按需（核心渲染/动效/播放管线或插件契约变动）**：
+- [ ] 已接入受 `DiagnosticsGate` 门控的 `@IntoSet DiagnosticsSource` / 脱敏故障日志，确保零敏感信息泄漏。
+- [ ] 插件契约钩子已在 `docs/plugin-sdk`、双语指南与 `plugin.test.*` 一致性校验中同步对齐。

@@ -1,87 +1,87 @@
-# WeiloX ADB Automation Guide (Daily Usage & Command Cookbook)
+# WeiloX ADB 自动化指南（日常使用与命令速查）
 
-> **ADB Automation Doc Suite (Read by Purpose)**
-> - **Daily usage & commands (this file)**: connecting, session lifecycle, `goto`/`act`/`wait`/`assert`/`invoke`, plugin hot-reload, diagnostics `trace`/`shots`/`video`, and Loopback MCP commands.
-> - **Adding a new feature**: [ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md) — mandatory Automation & Plugin co-adaptation guide (`@IntoSet` contributors, scroll containers, overlays, state observability, diagnostics, and source parity).
-> - **Maintaining `:core:automation` & security model**: [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md) — engine internals, UID 2000 & pre-auth, 12 scopes, 5 interrupt categories, `SelfElevationGuard`, idempotency ledger, 9 diagnostic sources, and ZIP archive layout.
-> - **Plugin testing (`plugin.*` tools & offline CLI)**: [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) · **Repository rules**: [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md).
-
----
-
-## 1. Endpoints & `call` Methods Quick Reference
-
-Debug automation uses ContentProvider authority `com.amplayer.navidrome.debug` (debug builds only, Shell UID `2000`). Plugin dev hot-reload uses `com.amplayer.navidrome.plugins` (`${applicationId}.plugins`). For scope definitions and security boundaries, see [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md).
-
-### Read Endpoints (`content read --uri content://com.amplayer.navidrome.debug<path>`)
-
-| Endpoint | Required Scope | Behavior |
-| :--- | :--- | :--- |
-| `/v1/capabilities` | None (permitted UID) | Reports `sessionActive`, `sessionId`, `remainingDurationMs`, `grantedScopes`, supported endpoints/methods, `mcpBridgeEnabled`, `diagnosticsGateMask`, and registered sources/extensions. |
-| `/v1/state` | `ui_read_nav` | Reports session status, lifecycle flags (`isForeground`, `hasWindowFocus`, `isKeyguardLocked`, `isInteractive`, `sensitiveScreenActive`, `awaitingUserConfirmationCount`), `navigationStatus`, `captureStatus`, `mutationStatus`, `currentRoute`, `activeServerId`, `playbackState`, and `activeRequestCount`. |
-| `/v1/requests` | Active session + any scope | Lists recent tracked automation requests (optional `?limit=<n>`). |
-| `/v1/result/<id>` | Active session + any scope | Returns completed JSON result for `<id>` (optional `?waitMs=<ms>`). Returns `202` (`result_not_ready`) while pending or `404` (`request_not_found`) if unknown. |
-| `/v1/diagnostics/sources` | `diagnostics` | Returns `activeGateMask` and metadata for all registered `@IntoSet DiagnosticsSource`s. |
-| `/v1/ready/<requestId>` | `diagnostics`, `screenshots`, or `screenrecord` | Plain-text LF readiness check (`ready\n` or `not_ready:<reason>\n`). |
-| `/v1/next-shot/<requestId>` | `screenshots` | Blocking plain-text LF checkpoint feed emitting `<node>\n` for each requested screenshot and `done\n` on finish. |
-| `/v1/done/<id>` | `screenrecord` | Blocking plain-text LF completion signal for `video` mode (`done\n` or `aborted:<reason>\n`). |
-| `/v1/artifacts/<requestId>` | `diagnostics`, `screenshots`, or `screenrecord` | Streams finalized binary ZIP (`application/zip`) over the provider pipe (`adb -s <SERIAL> exec-out ... > diag.zip`). |
-| `/v1/shots/<requestId>/<node>` (`content write`, `w`) | `screenshots` | Accepts raw PNG stream (`screencap -p`) for positive integer `<node>`. |
-| `/v1/recording/<id>` (`content write`, `w`) | `screenrecord` | Single-use binary MP4 upload stream (`<= 100 MiB`; never accepts local file paths). |
-| `/v1/targets` | `ui_read_nav` | Lists canonical UI targets with live reachability (`?q=<filter>&cursor=<c>&limit=<n>`). |
-| `/v1/targets/<targetId>` | `ui_read_nav` | Returns full parameter spec, supported actions, and live availability for one target. |
-| `/v1/visible` | `ui_read_nav` | Returns currently visible targets and open context-menu items with dp bounds, `entryId`, `occurrence`, and `menuOwner`. |
-| `/v1/children/<parentId>` | `ui_read_nav` | Paginated read-only listing of dynamic children (`plugin.library.section`, `plugin.library.section.item`, `library.playlists`, `library.playlist.track`, `library.albums`, `library.artists`, `library.songs`, `player.queue.item`). |
-| `/v1/actions` | `ui_read_nav` | Returns built-in `AutomationTargetType` action sets plus registered `@IntoSet AutomationActionAdapter`s. |
-| `/v1/tools` | Active session + any scope | Lists self-describing business tools (`id`, `description`, `parametersSchema`, `returnSchema`, `requiredScopes`, `sideEffectLevel`, `sourcePluginId`). |
-
-### Call Methods (`content call --uri content://com.amplayer.navidrome.debug --method <method>`)
-
-| Method | Required Scope / Gate | Arguments & Behavior |
-| :--- | :--- | :--- |
-| `session_status` | Shell UID `2000` | Returns redacted `AdbSessionStatusSnapshot` (works even when session is inactive). |
-| `start_session` | Pre-auth active + unlocked + foreground | Optional `--extra durationMin:s:<N>` and `--extra scopes:s:<csv>` (must be subset of pre-authorized scopes). |
-| `renew_session` | Active session + pre-auth + `allowAutoRenew` + unlocked + foreground | Optional `--extra durationMin:s:<N>`. Extends live session TTL. |
-| `stop_session` | Shell UID `2000` | Optional `--arg <reason>` or `--extra reason:s:<text>`. Ends active session while preserving pre-authorization. |
-| `act` | `ui_act` (+ extension scopes) | Dispatches `click`, `long_click`, `scroll`, `back`, `input_text`, or `set_slider` on a visible non-protected target (`--arg <targetId>`, `--extra action:s:<verb>`, optional `inputMode:s:coords_only`, `entryId`, `occurrence`). |
-| `plan` | `ui_read_nav` | Computes deterministic normal-path step sequence to `--arg <targetId>` without mutating UI state. |
-| `goto` | `ui_read_nav` (+ capture scope if capturing) | Executes planned normal-path transitions to `--arg <targetId>` and waits for settle (`actionExecuted = false`). Supports `align`, `offsetDp`, `stickyState`, `entryId`, `occurrence`, and one-shot diagnostics extras (`diagnose`, `capture`, `syncMarker`, `checkpoints`, `preRollMs`, `postRollMs`, `requestId`). |
-| `prepare` | Capture scope (+ `ui_read_nav` if target set) | Prepares a diagnostics capture session (`--extra capture:s:trace\|shots\|video`, optional `sources`, `checkpoints`, `preRollMs`, `postRollMs`, `syncMarker`, `requestId`). |
-| `start` | Active prepared session | Runs a prepared diagnostics session (`--arg <requestId>`), commits the ZIP bundle, and returns `summary` + `artifactUri`. |
-| `wait` | `ui_read_nav` | Polls until `condition` (`visible`, `gone`, `enabled`, `settled`, `page`, `menu_open`, `menu_closed`, `checked`, `selected`) holds on `--arg <targetId>` within `timeoutMs`. |
-| `assert` | `ui_read_nav` | Evaluates property expectations (`visible`, `enabled`, `checked`, `selected`, `occluded`, `settled`, `label`, `page`, `menuOwner`, `entryId`, `stickyPinned`) on `--arg <targetId>`. |
-| `invoke` | Tool's `requiredScopes` (+ per-account / `allowedPluginTestIds` grants) | Invokes a host-audited business tool (`--arg <toolId>`, `--extra requestId:s:<id>`, plus tool extras). Supports all 6 playlist tools and all 12 `plugin.*` tools identically over ADB and loopback MCP. |
-| `cancel` | Active session | Cancels an in-flight request (`--arg <requestId>`, optional `reason`). Preserves committed mutations and pending user confirmations. |
-
-### Plugin Dev Endpoints (`content://com.amplayer.navidrome.plugins`, `${applicationId}.plugins`)
-
-Requires Shell UID `2000`, active session, and `plugin_install` scope. Full Bash/zsh & Windows CMD binary pipe examples, JSON schema, hot-reload rules, and security triggers are in [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](./PLUGIN_DEVELOPMENT_GUIDE.en.md).
-
-| Endpoint | Mode | Behavior |
-| :--- | :--- | :--- |
-| `/v1/preview/<requestId>` | `w` (`content write`) | Streams `.js` (`<= 2 MiB`) or `.zip`/`.wlxplugin` (`<= 4.25 MiB`) for dry-run inspection without installing. |
-| `/v1/install/<requestId>` | `w` (`content write`) | Streams binary plugin payload; short-circuits identical `contentSha256` as `unchanged`, auto-updates allowlisted plugins when no security trigger fires, or opens local human confirmation. |
-| `/v1/preview/<requestId>/result` | `r` (`content read`) | Awaits upload completion and returns redacted `schemaVersion: 1` JSON result. |
-| `/v1/install/<requestId>/result` | `r` (`content read`) | Awaits upload completion and returns redacted `schemaVersion: 1` JSON result (read-only; never re-installs). |
+> **ADB 自动化文档套件（按用途查阅）**
+> - **日常使用与命令速查（本文）**：设备连接、会话生命周期、`goto`/`act`/`wait`/`assert`/`invoke`、插件热重载、诊断采集（`trace`/`shots`/`video`）与回环 MCP 命令示例。
+> - **新增功能协同适配**：[ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md) — 强制执行的自动化与插件协同适配指南（`@IntoSet` 贡献者、滚动容器、弹层、状态可观测性、诊断与跨源对齐）。
+> - **维护 `:core:automation` 与安全模型**：[ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md) — 引擎内部架构、UID `2000` 与预授权、12 项权限范围、5 类中断语义、`SelfElevationGuard`、幂等账本、9 项诊断源与 ZIP 归档结构。
+> - **插件测试（`plugin.*` 工具与离线 CLI）**：[PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) · **仓库开发规范**：[DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)。
 
 ---
 
-## 2. Copyable USB & Wireless `adb` Commands
+## 1. 端点与 `call` 方法速查
 
-Always pass `-s <SERIAL>` explicitly (never run bare `adb` when multiple devices or emulators may be attached).
+Debug 自动化使用 ContentProvider Authority `com.amplayer.navidrome.debug`（仅限 Debug 构建，仅放行 Shell UID `2000`）；插件开发热重载使用 `com.amplayer.navidrome.plugins`（`${applicationId}.plugins`）。权限范围定义与安全边界详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md)。
+
+### 只读与流式端点（`content read --uri content://com.amplayer.navidrome.debug<path>`）
+
+| 端点 | 所需权限范围 | 行为说明 |
+| :--- | :--- | :--- |
+| `/v1/capabilities` | 无（合法 UID 即可） | 上报 `sessionActive`、`sessionId`、`remainingDurationMs`、`grantedScopes`、支持的端点/方法、`mcpBridgeEnabled`、`diagnosticsGateMask` 以及已注册的诊断源/扩展。 |
+| `/v1/state` | `ui_read_nav` | 上报会话状态、生命周期标志（`isForeground`、`hasWindowFocus`、`isKeyguardLocked`、`isInteractive`、`sensitiveScreenActive`、`awaitingUserConfirmationCount`）、`navigationStatus`、`captureStatus`、`mutationStatus`、`currentRoute`、`activeServerId`、`playbackState` 与 `activeRequestCount`。 |
+| `/v1/requests` | 活跃会话 + 任意范围 | 列出近期追踪的自动化请求（可选 `?limit=<n>`）。 |
+| `/v1/result/<id>` | 活跃会话 + 任意范围 | 返回 `<id>` 的已完成 JSON 结果（可选 `?waitMs=<ms>`）。进行中返回 `202`（`result_not_ready`），不存在返回 `404`（`request_not_found`）。 |
+| `/v1/diagnostics/sources` | `diagnostics` | 返回 `activeGateMask` 与所有已注册 `@IntoSet DiagnosticsSource` 的元数据。 |
+| `/v1/ready/<requestId>` | `diagnostics`、`screenshots` 或 `screenrecord` | 纯文本 LF 就绪状态检查（`ready\n` 或 `not_ready:<reason>\n`）。 |
+| `/v1/next-shot/<requestId>` | `screenshots` | 阻塞式纯文本 LF 检查点事件流：每需一次截图输出 `<node>\n`，结束时输出 `done\n`。 |
+| `/v1/done/<id>` | `screenrecord` | 面向 `video` 模式的阻塞式纯文本 LF 完成信号（`done\n` 或 `aborted:<reason>\n`）。 |
+| `/v1/artifacts/<requestId>` | `diagnostics`、`screenshots` 或 `screenrecord` | 通过 Provider 管道流式输出已落定的二进制 ZIP（`application/zip`）（`adb -s <SERIAL> exec-out ... > diag.zip`）。 |
+| `/v1/shots/<requestId>/<node>`（`content write`，`w`） | `screenshots` | 接收对应正整数 `<node>` 的原始 PNG 截图流（`screencap -p`）。 |
+| `/v1/recording/<id>`（`content write`，`w`） | `screenrecord` | 一次性二进制 MP4 上传流（`<= 100 MiB`；绝不接受本地文件路径）。 |
+| `/v1/targets` | `ui_read_nav` | 列出规范 UI 目标及其当前可达性（`?q=<filter>&cursor=<c>&limit=<n>`）。 |
+| `/v1/targets/<targetId>` | `ui_read_nav` | 返回单个目标的完整参数规范、支持的动作以及实时可用状态。 |
+| `/v1/visible` | `ui_read_nav` | 返回当前可见目标及已打开的上下文菜单项，含 dp 边界框、`entryId`、`occurrence` 与 `menuOwner`。 |
+| `/v1/children/<parentId>` | `ui_read_nav` | 动态子项的分页只读列表（`plugin.library.section`、`plugin.library.section.item`、`library.playlists`、`library.playlist.track`、`library.albums`、`library.artists`、`library.songs`、`player.queue.item`）。 |
+| `/v1/actions` | `ui_read_nav` | 返回内置 `AutomationTargetType` 默认动作集及已注册的 `@IntoSet AutomationActionAdapter`。 |
+| `/v1/tools` | 活跃会话 + 任意范围 | 列出自描述业务工具（`id`、`description`、`parametersSchema`、`returnSchema`、`requiredScopes`、`sideEffectLevel`、`sourcePluginId`）。 |
+
+### `call` 方法（`content call --uri content://com.amplayer.navidrome.debug --method <method>`）
+
+| 方法 | 所需权限范围 / 门控 | 参数与行为说明 |
+| :--- | :--- | :--- |
+| `session_status` | Shell UID `2000` | 返回脱敏后的 `AdbSessionStatusSnapshot`（即使当前无活跃会话也可调用）。 |
+| `start_session` | 已开启预授权 + 已解锁 + 前台 | 可选 `--extra durationMin:s:<N>` 与 `--extra scopes:s:<csv>`（必须是预授权范围的子集）。 |
+| `renew_session` | 活跃会话 + 预授权 + `allowAutoRenew` + 已解锁 + 前台 | 可选 `--extra durationMin:s:<N>`，用于延长当前活跃会话的 TTL。 |
+| `stop_session` | Shell UID `2000` | 可选 `--arg <reason>` 或 `--extra reason:s:<text>`。结束当前活跃会话，但保留预授权配置。 |
+| `act` | `ui_act`（+ 扩展所需范围） | 对可见且非受保护的目标分发 `click`、`long_click`、`scroll`、`back`、`input_text` 或 `set_slider`（`--arg <targetId>`、`--extra action:s:<verb>`，可选 `inputMode:s:coords_only`、`entryId`、`occurrence`）。 |
+| `plan` | `ui_read_nav` | 计算到达 `--arg <targetId>` 的确定性正常路径步骤序列，不修改 UI 状态。 |
+| `goto` | `ui_read_nav`（若开启采集则需对应采集范围） | 按规划的正常路径导航至 `--arg <targetId>` 并等待稳定（`actionExecuted = false`）。支持 `align`、`offsetDp`、`stickyState`、`entryId`、`occurrence` 及单次诊断附加参数（`diagnose`、`capture`、`syncMarker`、`checkpoints`、`preRollMs`、`postRollMs`、`requestId`）。 |
+| `prepare` | 对应采集范围（若指定目标还需 `ui_read_nav`） | 准备诊断采集会话（`--extra capture:s:trace\|shots\|video`，可选 `sources`、`checkpoints`、`preRollMs`、`postRollMs`、`syncMarker`、`requestId`）。 |
+| `start` | 已准备好的活跃会话 | 执行已准备好的诊断会话（`--arg <requestId>`），提交 ZIP 归档包并返回 `summary` 与 `artifactUri`。 |
+| `wait` | `ui_read_nav` | 在 `timeoutMs` 内轮询，直至 `--arg <targetId>` 满足 `condition`（`visible`、`gone`、`enabled`、`settled`、`page`、`menu_open`、`menu_closed`、`checked`、`selected`）。 |
+| `assert` | `ui_read_nav` | 校验 `--arg <targetId>` 的属性预期（`visible`、`enabled`、`checked`、`selected`、`occluded`、`settled`、`label`、`page`、`menuOwner`、`entryId`、`stickyPinned`）。 |
+| `invoke` | 工具的 `requiredScopes`（+ 逐账号 / `allowedPluginTestIds` 授权） | 调用宿主审计的业务工具（`--arg <toolId>`、`--extra requestId:s:<id>` 及工具参数）。在 ADB 与回环 MCP 上以完全一致的方式支持全部 6 项歌单工具与 12 项 `plugin.*` 工具。 |
+| `cancel` | 活跃会话 | 取消在途请求（`--arg <requestId>`，可选 `reason`）。保留已提交的变更与待用户确认的弹窗。 |
+
+### 插件开发端点（`content://com.amplayer.navidrome.plugins`，`${applicationId}.plugins`）
+
+需要 Shell UID `2000`、活跃会话与 `plugin_install` 权限范围。完整的 Bash/zsh 与 Windows CMD 二进制管道示例、JSON Schema、热重载规则与安全触发条件详见 [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](./PLUGIN_DEVELOPMENT_GUIDE.en.md)。
+
+| 端点 | 模式 | 行为说明 |
+| :--- | :--- | :--- |
+| `/v1/preview/<requestId>` | `w`（`content write`） | 流式写入 `.js`（`<= 2 MiB`）或 `.zip`/`.wlxplugin`（`<= 4.25 MiB`）执行预检而不安装。 |
+| `/v1/install/<requestId>` | `w`（`content write`） | 流式写入二进制插件载荷；`contentSha256` 一致时短路返回 `unchanged`，白名单插件未触发安全规则时自动热更新，否则弹出本地人工确认框。 |
+| `/v1/preview/<requestId>/result` | `r`（`content read`） | 等待上传完成并返回脱敏后的 `schemaVersion: 1` JSON 结果。 |
+| `/v1/install/<requestId>/result` | `r`（`content read`） | 等待上传完成并返回脱敏后的 `schemaVersion: 1` JSON 结果（纯只读，绝不重复安装）。 |
+
+---
+
+## 2. 可直接复制的 USB 与无线 `adb` 命令
+
+始终显式传入 `-s <SERIAL>`（当本机可能连接多台真机或模拟器时，切勿运行裸 `adb`）。
 
 ```bash
-# 1. Discover device serials (USB or wireless)
+# 1. 查看已连接设备的序列号（USB 或无线）
 adb devices -l
 
-# Optional: pair and connect over wireless debugging
+# 可选：无线调试配对与连接
 adb pair <DEVICE_IP>:<PAIR_PORT>
 adb connect <DEVICE_IP>:<DEBUG_PORT>
 
-# 2. Check capabilities & session/pre-auth status (works even when session is inactive)
+# 2. 检查能力清单与会话/预授权状态（无活跃会话时同样可用）
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/capabilities
 adb -s <SERIAL> shell content call --uri content://com.amplayer.navidrome.debug --method session_status
 
-# 2b. Auto-start, renew, and stop a pre-authorized session (device unlocked + WeiloX foreground)
+# 2b. 自动启动、续期与停止预授权会话（需设备已解锁且 WeiloX 在前台）
 adb -s <SERIAL> shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method start_session \
@@ -96,23 +96,23 @@ adb -s <SERIAL> shell content call \
   --method stop_session \
   --extra reason:s:test_complete
 
-# 2c. Stream a plugin package for preview or hot-reload install (requires active session + plugin_install)
+# 2c. 流式推送插件包进行预览或热重载安装（需活跃会话 + plugin_install）
 cat my-plugin.zip | adb -s <SERIAL> exec-in \
   "content write --uri content://com.amplayer.navidrome.plugins/v1/install/req-plugin-001"
 adb -s <SERIAL> shell content read \
   --uri content://com.amplayer.navidrome.plugins/v1/install/req-plugin-001/result
 
-# 3. Read host & lifecycle state (requires active session with ui_read_nav)
+# 3. 读取宿主与生命周期状态（需活跃会话且含 ui_read_nav）
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/state
 
-# 4. List registered diagnostics sources (requires diagnostics)
+# 4. 列出已注册的诊断数据源（需 diagnostics）
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/diagnostics/sources
 
-# 5. List tracked requests and fetch a specific result
+# 5. 列出已追踪的请求并获取指定请求结果
 adb -s <SERIAL> shell content read --uri "content://com.amplayer.navidrome.debug/v1/requests?limit=20"
 adb -s <SERIAL> shell content read --uri "content://com.amplayer.navidrome.debug/v1/result/<REQUEST_ID>?waitMs=2000"
 
-# 6. Discover UI targets, action defaults, tools, visible elements, and dynamic children
+# 6. 发现 UI 目标、默认动作、业务工具、当前可见元素与动态子项
 adb -s <SERIAL> shell content read --uri "content://com.amplayer.navidrome.debug/v1/targets?q=playlist&limit=20"
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/targets/library.playlist.track.more.cache
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/actions
@@ -120,7 +120,7 @@ adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/visible
 adb -s <SERIAL> shell content read --uri "content://com.amplayer.navidrome.debug/v1/children/library.playlist.track?playlistId=<PLAYLIST_ID>&limit=50"
 
-# 7. Plan, navigate (goto), wait, and assert on canonical UI targets (requires ui_read_nav)
+# 7. 对规范 UI 目标执行路径规划（plan）、导航（goto）、等待（wait）与断言（assert）（需 ui_read_nav）
 adb -s <SERIAL> shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method plan \
@@ -159,7 +159,7 @@ adb -s <SERIAL> shell content call \
   --arg library.header.title \
   --extra stickyPinned:s:true
 
-# 8. Dispatch a UI action (requires ui_act; non-protected target only)
+# 8. 分发 UI 动作（需 ui_act；仅限非受保护目标）
 adb -s <SERIAL> shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method act \
@@ -167,39 +167,39 @@ adb -s <SERIAL> shell content call \
   --extra action:s:click \
   --extra requestId:s:req-001
 
-# 9. Cancel an in-flight request
+# 9. 取消在途请求
 adb -s <SERIAL> shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method cancel \
   --arg req-001 \
   --extra reason:s:user_abort
 
-# 10. Optional local loopback forwarding for localhost MCP bridge (never expose on 0.0.0.0)
+# 10. 可选：为 localhost MCP 桥接建立本地回环端口转发（严禁暴露至 0.0.0.0）
 adb -s <SERIAL> forward tcp:<LOCAL_PORT> tcp:<DEVICE_LOCALHOST_PORT>
 ```
 
 ---
 
-## 3. Host-Audited Agent Playlist Tools (`--method invoke`)
+## 3. 宿主审计的代理歌单工具（`--method invoke`）
 
-Discover all six playlist tools and their schemas via `/v1/tools`. Per-`(serverId, accountRef)` memory-only grants, idempotency ledger (`adb_mutation_ledger.json`), and `Retry-After` cooldown rules are documented in [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#6-playlist-tool-authorization-idempotency-ledger--retry-after-decoupling).
+可通过 `/v1/tools` 发现全部六项歌单工具及其参数 Schema。按 `(serverId, accountRef)` 维度的内存态授权、幂等账本（`adb_mutation_ledger.json`）与 `Retry-After` 冷却规则详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#6-歌单工具授权幂等账本与-retry-after-解耦)。
 
 ```bash
 SERIAL="<DEVICE_IP>:<DEBUG_PORT>"
 SERVER_ID="plugin:<PLUGIN_ID>"
 ACCOUNT_REF="<ACCOUNT_REF>"
 
-# 0. Discover tool schemas
+# 0. 发现工具 Schema
 adb -s "$SERIAL" shell content read --uri content://com.amplayer.navidrome.debug/v1/tools
 
-# 1. list_sources (requires playlist_read)
+# 1. list_sources（需 playlist_read）
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method invoke \
   --arg list_sources \
   --extra requestId:s:pl-sources-001
 
-# 2. search_catalog (requires playlist_read + per-account read grant)
+# 2. search_catalog（需 playlist_read + 逐账号读取授权）
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method invoke \
@@ -211,7 +211,7 @@ adb -s "$SERIAL" shell content call \
   --extra page:s:1 \
   --extra limit:s:10
 
-# 3. list_user_playlists (requires playlist_read + per-account read grant)
+# 3. list_user_playlists（需 playlist_read + 逐账号读取授权）
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method invoke \
@@ -222,7 +222,7 @@ adb -s "$SERIAL" shell content call \
   --extra page:s:1 \
   --extra limit:s:20
 
-# 4. get_playlist_tracks (requires playlist_read + per-account read grant)
+# 4. get_playlist_tracks（需 playlist_read + 逐账号读取授权）
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method invoke \
@@ -234,7 +234,7 @@ adb -s "$SERIAL" shell content call \
   --extra page:s:1 \
   --extra limit:s:50
 
-# 5. create_playlist (requires playlist_write + per-account write grant; songIds must come from session cache)
+# 5. create_playlist（需 playlist_write + 逐账号写入授权；songIds 必须来自当前会话缓存）
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method invoke \
@@ -247,7 +247,7 @@ adb -s "$SERIAL" shell content call \
   --extra openAfterWrite:s:true \
   --extra allowServerSwitch:s:false
 
-# 6. modify_playlist_tracks (requires playlist_write + per-account write grant)
+# 6. modify_playlist_tracks（需 playlist_write + 逐账号写入授权）
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method invoke \
@@ -263,28 +263,28 @@ adb -s "$SERIAL" shell content call \
 
 ---
 
-## 4. Host-Audited Plugin Testing Tools (`plugin.*`)
+## 4. 宿主审计的插件测试工具（`plugin.*`）
 
-`:core:automation` registers **12 host-audited `plugin.*` tools** (`plugin.list`, `plugin.inspect`, `plugin.capabilities`, `plugin.test.catalog`, `plugin.test.schema`, `plugin.logs`, `plugin.test.run`, `plugin.test.suite`, `plugin.test.status`, `plugin.test.result`, `plugin.test.cancel`, `plugin.test.report`), exposed identically over `/v1/tools`, ADB `--method invoke`, and loopback MCP. All 12 require `plugin_test_read` (bounded to `allowedPluginTestIds` under pre-auth); real playback E2E (`runtime.playback.e2e`) additionally requires manually granted `plugin_test_playback`.
+`:core:automation` 注册了 **12 项宿主审计的 `plugin.*` 工具**（`plugin.list`、`plugin.inspect`、`plugin.capabilities`、`plugin.test.catalog`、`plugin.test.schema`、`plugin.logs`、`plugin.test.run`、`plugin.test.suite`、`plugin.test.status`、`plugin.test.result`、`plugin.test.cancel`、`plugin.test.report`），并通过 `/v1/tools`、ADB `--method invoke` 与回环 MCP 以完全一致的方式暴露。全部 12 项工具均需 `plugin_test_read`（预授权模式下严格限定于 `allowedPluginTestIds`）；真实播放端到端验证（`runtime.playback.e2e`）还需额外手动授予 `plugin_test_playback`。
 
-For daily offline/live commands, see [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md). For the 51-hook matrix and schemas, see [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md).
+日常离线/真机测试命令见 [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)；51 项钩子测试矩阵与 Schema 见 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md)。
 
 ---
 
-## 5. Diagnostics Capture Workflows (`trace`, `shots`, `video`)
+## 5. 诊断采集工作流（`trace`、`shots`、`video`）
 
-Diagnostics collection is opt-in and zero-overhead when idle (`DiagnosticsGate`). For the 9 built-in diagnostic sources, ZIP bundle layout, and `coarse_window` vs. `syncMarker` alignment details, see [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#7-diagnostics-gate-9-built-in-sources--zip-archive-layout).
+诊断采集按需开启，空闲时保持零开销（`DiagnosticsGate`）。9 项内置诊断数据源、ZIP 归档结构以及 `coarse_window` 与 `syncMarker` 对齐细节详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#7-诊断门控9-项内置诊断源与-zip-归档结构)。
 
-| Mode | Required Scope | Summary |
+| 模式 | 所需权限范围 | 摘要说明 |
 | :--- | :--- | :--- |
-| `off` | None | Default. Normal navigation without diagnostics overhead. |
-| `trace` | `diagnostics` (+ `ui_read_nav` if navigating) | Clock anchor, `steps.jsonl`, delta-encoded `frames.jsonl`, redacted `logs.jsonl`, and `summary.json`. |
-| `shots` | `screenshots` (+ `ui_read_nav` if navigating) | `trace` + checkpoint-synchronized PNG screenshots streamed via `/v1/shots/<requestId>/<node>`. |
-| `video` | `screenrecord` (+ `ui_read_nav` if navigating) | `trace` + `screenrecord` MP4 uploaded via `/v1/recording/<id>` and indexed in `video-index.jsonl`. Aborts and drops video on sensitive screens. |
+| `off` | 无 | 默认模式。普通导航，无任何诊断开销。 |
+| `trace` | `diagnostics`（若导航则需 `ui_read_nav`） | 时钟锚点、`steps.jsonl`、增量编码的 `frames.jsonl`、脱敏 `logs.jsonl` 与 `summary.json`。 |
+| `shots` | `screenshots`（若导航则需 `ui_read_nav`） | `trace` + 经由 `/v1/shots/<requestId>/<node>` 流式回传的检查点同步 PNG 截图。 |
+| `video` | `screenrecord`（若导航则需 `ui_read_nav`） | `trace` + 经由 `/v1/recording/<id>` 上传并在 `video-index.jsonl` 中建立索引的 `screenrecord` MP4。进入敏感页面时自动中止并丢弃视频。 |
 
-### Selective Source Capture Example
+### 按源选择性采集示例
 
-Pass `--extra sources:s:<csv>` on `prepare` or `goto` to activate only specific `DiagnosticsSource`s (leaving all unrelated gate bits at `0`):
+在 `prepare` 或 `goto` 中传入 `--extra sources:s:<csv>`，仅激活指定的 `DiagnosticsSource`（其余无关门控位保持为 `0`）：
 
 ```bash
 adb -s <SERIAL> shell content call \
@@ -296,7 +296,7 @@ adb -s <SERIAL> shell content call \
   --extra requestId:s:trace-perf-playback-001
 ```
 
-### A. Multi-line `trace` Capture (One-Shot `goto` + Pull ZIP)
+### A. 多行 `trace` 采集（单次 `goto` + 拉取 ZIP）
 
 ```bash
 SERIAL="<DEVICE_IP>:<DEBUG_PORT>"
@@ -322,19 +322,19 @@ adb -s "$SERIAL" exec-out \
 unzip -l "${REQ_ID}.zip"
 ```
 
-### B. Single-line `trace` Capture + Pull ZIP
+### B. 单行 `trace` 采集 + 拉取 ZIP
 
 ```bash
 adb -s <SERIAL> shell content call --uri content://com.amplayer.navidrome.debug --method goto --arg library.header.title --extra stickyState:s:after --extra diagnose:s:true --extra requestId:s:trace-001 && adb -s <SERIAL> exec-out "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/trace-001" > trace-001.zip
 ```
 
-### C. Multi-line `shots` Capture (`prepare` -> `ready` -> Upload Loop + `start` -> Pull ZIP)
+### C. 多行 `shots` 采集（`prepare` -> `ready` -> 上传循环 + `start` -> 拉取 ZIP）
 
 ```bash
 SERIAL="<DEVICE_IP>:<DEBUG_PORT>"
 REQ_ID="shots-lib-001"
 
-# 1. Prepare shots session
+# 1. 准备 shots 会话
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method prepare \
@@ -345,11 +345,11 @@ adb -s "$SERIAL" shell content call \
   --extra postRollMs:s:150 \
   --extra requestId:s:"$REQ_ID"
 
-# 2. Verify readiness (expects "ready")
+# 2. 校验就绪状态（预期返回 "ready"）
 adb -s "$SERIAL" shell content read \
   --uri "content://com.amplayer.navidrome.debug/v1/ready/$REQ_ID"
 
-# 3. Start background shot uploader loop watching /v1/next-shot/<requestId>
+# 3. 启动后台截图上传循环，监听 /v1/next-shot/<requestId>
 (
   while true; do
     NODE=$(adb -s "$SERIAL" shell content read \
@@ -361,7 +361,7 @@ adb -s "$SERIAL" shell content read \
 ) &
 SHOT_LOOP_PID=$!
 
-# 4. Run navigation + diagnostics session
+# 4. 启动导航与诊断会话
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method start \
@@ -369,7 +369,7 @@ adb -s "$SERIAL" shell content call \
 
 wait "$SHOT_LOOP_PID"
 
-# 5. Stream finalized ZIP bundle
+# 5. 流式拉取最终 ZIP 归档包
 adb -s "$SERIAL" exec-out \
   "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/$REQ_ID" \
   > "${REQ_ID}.zip"
@@ -377,21 +377,21 @@ adb -s "$SERIAL" exec-out \
 unzip -l "${REQ_ID}.zip"
 ```
 
-### D. Single-line `shots` Capture + Pull ZIP
+### D. 单行 `shots` 采集 + 拉取 ZIP
 
 ```bash
 REQ_ID=shots-001; adb -s <SERIAL> shell content call --uri content://com.amplayer.navidrome.debug --method prepare --arg library.header.title --extra capture:s:shots --extra stickyState:s:after --extra requestId:s:$REQ_ID && (while NODE=$(adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/next-shot/$REQ_ID | tr -d '\r\n') && [ -n "$NODE" ] && [ "$NODE" != "done" ]; do adb -s <SERIAL> shell "screencap -p | content write --uri content://com.amplayer.navidrome.debug/v1/shots/$REQ_ID/$NODE"; done) & PID=$!; adb -s <SERIAL> shell content call --uri content://com.amplayer.navidrome.debug --method start --arg $REQ_ID; wait $PID; adb -s <SERIAL> exec-out "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/$REQ_ID" > ${REQ_ID}.zip
 ```
 
-### E. Multi-line `video` Capture (`prepare` -> `ready` -> `screenrecord` + `/v1/done` + `SIGINT` + `/v1/recording` -> Pull ZIP)
+### E. 多行 `video` 采集（`prepare` -> `ready` -> `screenrecord` + `/v1/done` + `SIGINT` + `/v1/recording` -> 拉取 ZIP）
 
-> **Privacy Warning (`screenrecord` scope)**: `screenrecord` records the entire visible Android screen, including system notifications and overlays. Always keep the cleanup `trap` so `screenrecord` receives `SIGINT` and temporary device files are removed on exit or interrupt.
+> **隐私警告（`screenrecord` 权限范围）**：`screenrecord` 会录制整个可见 Android 屏幕，包括系统通知与悬浮窗。务必保留清理 `trap`，确保在退出或中断时向 `screenrecord` 发送 `SIGINT` 并删除设备上的临时文件。
 
 ```bash
 SERIAL="<DEVICE_IP>:<DEBUG_PORT>"
 REQ_ID="video-lib-001"
 
-# 1. Prepare video session (optional --extra syncMarker:s:true enables 8x8 px corner dot)
+# 1. 准备 video 会话（可选 --extra syncMarker:s:true 启用 8x8 px 角落同步圆点）
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method prepare \
@@ -403,11 +403,11 @@ adb -s "$SERIAL" shell content call \
   --extra syncMarker:s:true \
   --extra requestId:s:"$REQ_ID"
 
-# 2. Verify readiness (expects "ready"; fails with "not_ready:screenrecord_unavailable" if unsupported)
+# 2. 校验就绪状态（预期返回 "ready"；若设备不支持则失败并返回 "not_ready:screenrecord_unavailable"）
 adb -s "$SERIAL" shell content read \
   --uri "content://com.amplayer.navidrome.debug/v1/ready/$REQ_ID"
 
-# 3. Record inside an on-device shell with mandatory SIGINT + temp-dir cleanup trap
+# 3. 在设备端 Shell 内录屏，务必携带 SIGINT 与临时目录清理 trap
 adb -s "$SERIAL" shell '
   REQ_ID="'"$REQ_ID"'"
   d="/data/local/tmp/weilox_vid_${REQ_ID}_$$"
@@ -432,7 +432,7 @@ adb -s "$SERIAL" shell '
   fi
 '
 
-# 4. Pull finalized ZIP (awaits /v1/recording ingestion + PTS extraction barrier automatically)
+# 4. 拉取最终 ZIP 归档包（自动等待 /v1/recording 入库与 PTS 提取屏障完成）
 adb -s "$SERIAL" exec-out \
   "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/$REQ_ID" \
   > "${REQ_ID}.zip"
@@ -440,7 +440,7 @@ adb -s "$SERIAL" exec-out \
 unzip -l "${REQ_ID}.zip"
 ```
 
-### F. Single-line `video` Capture + Pull ZIP (with Mandatory Cleanup `trap`)
+### F. 单行 `video` 采集 + 拉取 ZIP（含强制清理 `trap`）
 
 ```bash
 REQ_ID=video-001; adb -s <SERIAL> shell content call --uri content://com.amplayer.navidrome.debug --method prepare --arg library.header.title --extra capture:s:video --extra stickyState:s:after --extra preRollMs:s:300 --extra postRollMs:s:500 --extra requestId:s:$REQ_ID && [ "$(adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/ready/$REQ_ID | tr -d '\r\n')" = "ready" ] && adb -s <SERIAL> shell "d=/data/local/tmp/weilox_vid_${REQ_ID}_\$\$; mkdir -p \"\$d\"; rec=\"\"; trap 'kill -INT \"\$rec\" 2>/dev/null; wait \"\$rec\" 2>/dev/null; rm -rf \"\$d\"' EXIT INT TERM HUP; screenrecord --time-limit 60 \"\$d/screen.mp4\" & rec=\$!; content call --uri content://com.amplayer.navidrome.debug --method start --arg $REQ_ID & sp=\$!; done_line=\$(content read --uri content://com.amplayer.navidrome.debug/v1/done/$REQ_ID | tr -d '\r\n'); kill -INT \"\$rec\" 2>/dev/null; wait \"\$rec\" 2>/dev/null; rec=\"\"; wait \"\$sp\"; [ \"\$done_line\" = \"done\" ] && [ -s \"\$d/screen.mp4\" ] && content write --uri content://com.amplayer.navidrome.debug/v1/recording/$REQ_ID < \"\$d/screen.mp4\"" && adb -s <SERIAL> exec-out "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/$REQ_ID" > ${REQ_ID}.zip
@@ -448,51 +448,51 @@ REQ_ID=video-001; adb -s <SERIAL> shell content call --uri content://com.amplaye
 
 ---
 
-## 6. Optional Loopback MCP Adapter
+## 6. 可选回环 MCP 适配器
 
-WeiloX includes an optional, zero-dependency loopback MCP Streamable HTTP adapter (`LoopbackMcpServer`) bound strictly to `localhost` on an ephemeral port (never `0.0.0.0`). Security guards (DNS rebinding, CSRF, constant-time Bearer auth, framing/concurrency limits, immediate teardown) are detailed in [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#8-loopback-mcp-security-guards--lifecycle-teardown).
+WeiloX 内置可选、零外部依赖的回环 MCP Streamable HTTP 适配器（`LoopbackMcpServer`），严格仅绑定于 `localhost` 的临时端口（绝不绑定 `0.0.0.0`）。安全守卫（DNS 重绑定防护、CSRF 防护、恒定时间 Bearer 鉴权、帧与并发上限、即时销毁）详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#8-回环-mcp-安全守卫与生命周期销毁)。
 
-### Enabling & Forwarding
+### 启用与端口转发
 
-1. Open **Settings -> System -> ADB Test Session**, start an active session, and enable **MCP Loopback Bridge** (`mcp_loopback`, always OFF by default and never pre-authorized).
-2. Copy the port-forward command and in-memory Bearer token from the **Loopback MCP Bridge** card:
+1. 打开 **设置 -> 系统 -> ADB 测试会话**，启动活跃会话，并开启 **MCP 回环桥接**（`mcp_loopback`，默认始终关闭且永不可预授权）。
+2. 从 **回环 MCP 桥接** 卡片中复制端口转发命令与内存态 Bearer Token：
 
 ```bash
 adb -s <SERIAL> forward tcp:<PORT> tcp:<PORT>
 ```
 
-### MCP Streamable HTTP Protocol (`POST http://localhost:<PORT>/mcp`)
+### MCP Streamable HTTP 协议（`POST http://localhost:<PORT>/mcp`）
 
-All requests must use `POST http://localhost:<PORT>/mcp` with `Host: localhost:<PORT>` and `Authorization: Bearer <TOKEN>`.
+所有请求均须使用 `POST http://localhost:<PORT>/mcp`，并携带 `Host: localhost:<PORT>` 与 `Authorization: Bearer <TOKEN>`。
 
-- **`initialize`**: returns `protocolVersion` (`2025-03-26`), `capabilities: {"tools": {}}`, and `serverInfo: {"name": "WeiloX", "version": "1"}`.
-- **`notifications/initialized`**: returns HTTP `202 Accepted` with an empty body.
-- **`tools/list`**: enumerates scope-filtered tools from `ToolRegistry` (6 playlist tools, 12 `plugin.*` tools, plus `get_state`, `list_targets`, `plan_navigation`, `goto_target`).
-- **`tools/call`**: enforces `SelfElevationGuard` and dispatches directly to the shared `@Singleton` dispatchers (`ToolRegistry` / `AgentPluginToolDispatcher` / `PluginTestToolDispatcher` / `UiAutomationEngine`).
+- **`initialize`**：返回 `protocolVersion`（`2025-03-26`）、`capabilities: {"tools": {}}` 与 `serverInfo: {"name": "WeiloX", "version": "1"}`。
+- **`notifications/initialized`**：返回 HTTP `202 Accepted` 且响应体为空。
+- **`tools/list`**：从 `ToolRegistry` 枚举按权限范围过滤后的工具列表（6 项歌单工具、12 项 `plugin.*` 工具，外加 `get_state`、`list_targets`、`plan_navigation`、`goto_target`）。
+- **`tools/call`**：强制执行 `SelfElevationGuard` 校验，并直接分发至共享的 `@Singleton` 分发器（`ToolRegistry` / `AgentPluginToolDispatcher` / `PluginTestToolDispatcher` / `UiAutomationEngine`）。
 
 ```bash
 TOKEN="<COPIED_IN_MEMORY_TOKEN>"
 PORT="<BOUND_PORT>"
 
-# 1. Initialize MCP session
+# 1. 初始化 MCP 会话
 curl -sS -X POST "http://localhost:${PORT}/mcp" \
   -H "Authorization: Bearer ${TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
 
-# 2. Send initialized notification (expects HTTP 202)
+# 2. 发送 initialized 通知（预期返回 HTTP 202）
 curl -i -sS -X POST "http://localhost:${PORT}/mcp" \
   -H "Authorization: Bearer ${TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
 
-# 3. Discover scope-filtered tools
+# 3. 发现按权限范围过滤后的工具列表
 curl -sS -X POST "http://localhost:${PORT}/mcp" \
   -H "Authorization: Bearer ${TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 
-# 4. Invoke a tool (e.g. list_sources when playlist_read is granted)
+# 4. 调用工具（例如已授予 playlist_read 时调用 list_sources）
 curl -sS -X POST "http://localhost:${PORT}/mcp" \
   -H "Authorization: Bearer ${TOKEN}" \
   -H "Content-Type: application/json" \
