@@ -17,6 +17,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -27,7 +28,10 @@ import com.amplayer.navidrome.ui.AlbumQuickPlayMode
 import com.amplayer.navidrome.ui.HomeSectionSpec
 import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
+import com.amplayer.navidrome.ui.LibrarySubPage
+import com.amplayer.navidrome.ui.ListenNowSectionIds
 import com.amplayer.navidrome.ui.ListenNowSectionsState
+import com.amplayer.navidrome.ui.isNewestAddedCustomSection
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.common.fromPodcast
@@ -164,7 +168,14 @@ internal fun bindListenNowActions(
         resolveHomeSectionSeeAllSubPage(section, activeServer, scopedPluginLibrary) != null
     },
     onOpenSectionSeeAll = { section ->
-        resolveHomeSectionSeeAllSubPage(section, activeServer, scopedPluginLibrary)?.let(navigator::openLibrarySub)
+        resolveHomeSectionSeeAllSubPage(section, activeServer, scopedPluginLibrary)?.let { subPage ->
+            if (subPage == LibrarySubPage.ALL_ALBUMS &&
+                (section.id == ListenNowSectionIds.NEWEST || isNewestAddedCustomSection(section, newestTitle = ""))
+            ) {
+                libraryBrowseViewModel.selectAlbumSortOrder(LibraryAlbumSortOrder.RECENTLY_ADDED)
+            }
+            navigator.openLibrarySub(subPage)
+        }
     },
     onOpenSectionAttribution = { attribution ->
         navigateHomeSectionAttribution(attribution, activeServer.id, navigator)

@@ -94,6 +94,7 @@ import com.amplayer.navidrome.ui.home.HomeAutomationSnapshotStore
 import com.amplayer.navidrome.ui.home.HomeCustomizeFooterButton
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardBottomBlurBackdrop
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardEditorialOverlay
+import com.amplayer.navidrome.ui.home.HomeHeroCarouselHeadResetEffect
 import com.amplayer.navidrome.ui.home.HomeOfflineModeBanner
 import com.amplayer.navidrome.ui.home.HomeSectionRenderStyle
 import com.amplayer.navidrome.ui.home.HomeShelfHorizontalCarousel
@@ -158,6 +159,8 @@ class ListenNowScrollStates(
 ) {
     internal var lastRecentServerId: ServerId? = null
     internal var lastRecentHeadKey: String? = null
+    internal var lastHeroServerId: ServerId? = null
+    internal var lastHeroHeadKey: String? = null
     private val sectionStates = HashMap<String, LazyListState>(initialSections)
 
     val newest: LazyListState get() = sectionState(ListenNowSectionIds.NEWEST)
@@ -306,15 +309,12 @@ fun ListenNowScreen(
             ?: persistentListOf()
     }
     val effectiveNewest = if (listenNow.newestAlbums.isNotEmpty()) listenNow.newestAlbums else pagedSnapshot
-    val displayedHeroItems = remember(
-        listenNow,
-        effectiveNewest,
-    ) {
-        resolveListenNowHeroItems(
-            listenNow = listenNow,
-            effectiveNewest = effectiveNewest,
-        )
+    val displayedHeroItems = remember(listenNow, effectiveNewest) {
+        resolveListenNowHeroItems(listenNow = listenNow, effectiveNewest = effectiveNewest)
     }
+    HomeHeroCarouselHeadResetEffect(
+        activeServerId = activeServer.id, heroHeadKey = displayedHeroItems.firstOrNull()?.stableKey, scrollStates = scrollStates,
+    )
 
     val favoritesTitle = stringResource(R.string.favorites_title)
     val effectiveRecentShelfItems = remember(

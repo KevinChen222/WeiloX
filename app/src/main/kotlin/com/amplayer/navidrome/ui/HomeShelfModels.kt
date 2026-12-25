@@ -522,14 +522,20 @@ internal fun resolveListenNowDisplaySections(
         customSections = listenNow.customSections,
         recentTitle = recentTitle,
     )
+    val dedupedNewest = deduplicateNewestCustomSections(
+        hostNewestAlbums = effectiveNewest,
+        customSections = dedupedRecent.remainingCustomSections,
+        newestTitle = newestTitle,
+    )
     val effectiveRecentItems = dedupedRecent.mergedRecentItems
-    val rows = ArrayList<ListenNowDisplaySection>(HomeSectionKey.entries.size + dedupedRecent.remainingCustomSections.size)
-    val seenIds = HashSet<String>(HomeSectionKey.entries.size + dedupedRecent.remainingCustomSections.size)
+    val effectiveNewestItems = dedupedNewest.mergedNewestItems
+    val rows = ArrayList<ListenNowDisplaySection>(HomeSectionKey.entries.size + dedupedNewest.remainingCustomSections.size)
+    val seenIds = HashSet<String>(HomeSectionKey.entries.size + dedupedNewest.remainingCustomSections.size)
 
     if (!applySectionCustomization) {
         val standardOrder = resolveListenNowSectionOrder(
             hasRecentItems = effectiveRecentItems.isNotEmpty(),
-            hasNewestAlbums = effectiveNewest.isNotEmpty(),
+            hasNewestAlbums = effectiveNewestItems.isNotEmpty(),
             hasFrequentAlbums = listenNow.frequentAlbums.isNotEmpty(),
             hasStarredAlbums = listenNow.starredAlbums.isNotEmpty(),
             hasRandomAlbums = listenNow.randomAlbums.isNotEmpty(),
@@ -541,10 +547,8 @@ internal fun resolveListenNowDisplaySections(
                     rows.add(
                         ListenNowDisplaySection.Shelf(
                             HomeSectionSpec(
-                                id = ListenNowSectionIds.RECENT,
-                                title = recentTitle,
-                                items = effectiveRecentItems,
-                                testTagPrefix = "recent_album_",
+                                id = ListenNowSectionIds.RECENT, title = recentTitle,
+                                items = effectiveRecentItems, testTagPrefix = "recent_album_",
                                 subtitle = dedupedRecent.mergedRecentSubtitle,
                             ),
                         ),
@@ -553,16 +557,12 @@ internal fun resolveListenNowDisplaySections(
 
                 ListenNowSection.NEWEST -> {
                     seenIds.add(ListenNowSectionIds.NEWEST)
-                    rows.add(
-                        ListenNowDisplaySection.Shelf(
-                            HomeSectionSpec(
-                                id = ListenNowSectionIds.NEWEST,
-                                title = newestTitle,
-                                items = effectiveNewest.toHomeAlbumShelfItems(),
-                                testTagPrefix = "album_card_",
-                            ),
-                        ),
-                    )
+                    rows.add(ListenNowDisplaySection.Shelf(HomeSectionSpec(
+                        id = ListenNowSectionIds.NEWEST, title = newestTitle, items = effectiveNewestItems,
+                        testTagPrefix = "album_card_", subtitle = dedupedNewest.mergedNewestSubtitle,
+                        displayStyle = dedupedNewest.mergedNewestDisplayStyle, attribution = dedupedNewest.mergedNewestAttribution,
+                        hasMore = dedupedNewest.mergedNewestHasMore, seeAllTargetId = dedupedNewest.mergedNewestSeeAllTargetId,
+                    )))
                 }
 
                 ListenNowSection.FREQUENT -> {
@@ -626,12 +626,13 @@ internal fun resolveListenNowDisplaySections(
                     )
                 }
 
-                HomeSectionKey.NEWEST -> effectiveNewest.takeIf { it.isNotEmpty() }?.let {
+                HomeSectionKey.NEWEST -> effectiveNewestItems.takeIf { it.isNotEmpty() }?.let {
                     HomeSectionSpec(
                         id = ListenNowSectionIds.NEWEST,
                         title = newestTitle,
-                        items = it.toHomeAlbumShelfItems(),
+                        items = it,
                         testTagPrefix = "album_card_",
+                        subtitle = dedupedNewest.mergedNewestSubtitle,
                     )
                 }
 
@@ -731,19 +732,18 @@ internal fun resolveListenNowDisplaySections(
         }
     }
 
-    for (custom in dedupedRecent.remainingCustomSections) {
+    for (custom in dedupedNewest.remainingCustomSections) {
         if (!custom.isEmpty && seenIds.add(custom.id)) {
             rows.add(ListenNowDisplaySection.Shelf(custom))
         }
     }
 
-    if (!applySectionCustomization && pluginSectionOrder.isNotEmpty() && rows.size > 1) {
-        val specs = rows.filterIsInstance<ListenNowDisplaySection.Shelf>().map { it.spec }
-        val normalizedOrder = normalizePluginSectionOrderAliases(
-            pluginSectionOrder, dedupedRecent.aliasedRecentSectionIds)
-        val orderedSpecs = orderPluginHomeSections(specs, normalizedOrder)
-        return orderedSpecs.map { ListenNowDisplaySection.Shelf(it) }.toImmutableList()
-    }
-
-    return rows.toImmutableList()
+    return finalizeListenNowDisplaySections(
+        rows = rows,
+        applySectionCustomization = applySectionCustomization,
+        pluginSectionOrder = pluginSectionOrder,
+        aliasedRecentSectionIds = dedupedRecent.aliasedRecentSectionIds,
+        aliasedNewestSectionIds = dedupedNewest.aliasedNewestSectionIds,
+        recentTitle = recentTitle,
+    )
 }
