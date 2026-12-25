@@ -86,6 +86,7 @@ internal class AppUiAutomationStepExecutor(
                     ok(bindings)
                 }
                 UiNavigationPlanner.STEP_OPEN_SETTINGS -> {
+                    bindings.settingsSheetController.consumePendingResetOnOpen()
                     bindings.navState.openModal(
                         target = AppShellModalOverlay.SETTINGS,
                         forward = true,
@@ -96,6 +97,7 @@ internal class AppUiAutomationStepExecutor(
                 UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE -> executeOpenSettingsSubPage(bindings, step.params)
                 UiNavigationPlanner.STEP_CLOSE_SETTINGS -> {
                     bindings.settingsSheetController.settingsContextMenuState.dismiss()
+                    bindings.settingsSheetController.markDismissed()
                     bindings.navState.closeModal()
                     ok(bindings)
                 }
@@ -312,7 +314,7 @@ internal class AppUiAutomationStepExecutor(
             bindings.playerSheetState.isExpanded -> bindings.playerSheetState.collapse()
             localOverlay != null -> localOverlay.onBack.invoke()
             bindings.navState.modalOverlay == AppShellModalOverlay.SETTINGS ->
-                bindings.settingsSheetController.handleBack { bindings.navState.closeModal() }
+                bindings.settingsSheetController.handleBack { bindings.settingsSheetController.markDismissed(); bindings.navState.closeModal() }
             bindings.navState.modalOverlay == AppShellModalOverlay.SERVERS -> {
                 if (bindings.serversController.activePluginDetailId != null) {
                     bindings.serversController.requestBackToOverview()

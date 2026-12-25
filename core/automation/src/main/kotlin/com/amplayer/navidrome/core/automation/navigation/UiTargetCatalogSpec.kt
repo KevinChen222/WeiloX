@@ -327,6 +327,9 @@ object UiTargetCatalogSpec {
         if (id == "library.local_folder" && snapshot.activeSourceKind != UiSourceKind.LOCAL && !snapshot.hasLocalSource) {
             return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Local folder view requires an active local source"
         }
+        if (id == "settings.local_scanner" && snapshot.activeSourceKind != UiSourceKind.LOCAL) {
+            return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Local scanner rules require an active local folder source"
+        }
         if (id == "library.daily_recommendations") {
             val supported = snapshot.activeSourceKind == UiSourceKind.LOCAL ||
                 snapshot.supportsFullCatalogSync ||

@@ -45,7 +45,24 @@ internal class SettingsSheetController(
     var subPageNavForward: Boolean by mutableStateOf(true)
         private set
 
+    private var pendingResetOnOpen: Boolean = false
+
+    fun markDismissed() {
+        pendingResetOnOpen = true
+    }
+
+    fun consumePendingResetOnOpen() {
+        if (!pendingResetOnOpen) return
+        pendingResetOnOpen = false
+        if (backStack.size > 1 || activeSubPage != SettingsSubPage.ROOT) {
+            subPageNavForward = true
+            backStack = listOf(SettingsSubPage.ROOT)
+            onSubPageChanged?.invoke(SettingsSubPage.ROOT)
+        }
+    }
+
     fun openSubPage(target: SettingsSubPage) {
+        pendingResetOnOpen = false
         if (target == activeSubPage) return
         if (target == SettingsSubPage.ROOT) {
             popToRoot()

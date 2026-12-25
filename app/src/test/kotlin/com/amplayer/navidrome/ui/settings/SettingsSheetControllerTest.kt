@@ -140,4 +140,81 @@ class SettingsSheetControllerTest {
             }
         }
     }
+
+    @Test
+    fun markDismissedResetsToRootOnNextOpenWhileNonDismissReturnPreservesSubPage() {
+        val controller = SettingsSheetController()
+        controller.openSubPage(SettingsSubPage.HIFI_DSP)
+        assertEquals(SettingsSubPage.HIFI_DSP, controller.activeSubPage)
+
+        // Leaving temporarily (e.g., to Downloads / Licenses / Servers) does not call markDismissed()
+        controller.consumePendingResetOnOpen()
+        assertEquals(SettingsSubPage.HIFI_DSP, controller.activeSubPage)
+        assertEquals(
+            listOf(SettingsSubPage.ROOT, SettingsSubPage.PLAYBACK_AUDIO, SettingsSubPage.HIFI_DSP),
+            controller.backStack,
+        )
+
+        // Full sheet dismiss defers reset until next open so exit animation stays on current page
+        controller.markDismissed()
+        assertEquals(SettingsSubPage.HIFI_DSP, controller.activeSubPage)
+
+        controller.consumePendingResetOnOpen()
+        assertEquals(SettingsSubPage.ROOT, controller.activeSubPage)
+        assertEquals(listOf(SettingsSubPage.ROOT), controller.backStack)
+
+        // Immediate openSubPage clears pending reset so direct automation jump is not wiped
+        controller.openSubPage(SettingsSubPage.OFFLINE_STORAGE)
+        controller.markDismissed()
+        controller.openSubPage(SettingsSubPage.BACKUP_RESTORE)
+        controller.consumePendingResetOnOpen()
+        assertEquals(SettingsSubPage.BACKUP_RESTORE, controller.activeSubPage)
+    }
+
+    @Test
+    fun settingsAutomationContributorPlansBackupExportAndImportThroughBackupSubPage() {
+        val contributor = SettingsAutomationContributor()
+        val targetRegistry = com.amplayer.navidrome.core.automation.registry.TargetRegistry.createForTesting(setOf(contributor))
+        val navRegistry = com.amplayer.navidrome.core.automation.registry.NavigationRegistry.createForTesting(setOf(contributor))
+
+        for (backupTarget in listOf("settings.backup.export", "settings.backup.import")) {
+            val fromHome = com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner.plan(
+                snapshot = com.amplayer.navidrome.core.automation.spi.UiHostSnapshot(
+                    currentPage = "home",
+                    currentTab = "home",
+                ),
+                targetId = backupTarget,
+                targetRegistry = targetRegistry,
+                navigationRegistry = navRegistry,
+            )
+            assertTrue("Expected $backupTarget reachable from home, got ${fromHome.blockerReason}", fromHome.reachable)
+            assertEquals(
+                listOf(
+                    com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner.STEP_OPEN_SETTINGS,
+                    com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE,
+                    com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+                ),
+                fromHome.steps.map { it.action },
+            )
+            assertEquals("settings.backup", fromHome.steps[1].to)
+            assertEquals("backup", fromHome.steps[1].params["subPage"])
+            assertEquals(backupTarget, fromHome.steps.last().to)
+
+            val fromBackup = com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner.plan(
+                snapshot = com.amplayer.navidrome.core.automation.spi.UiHostSnapshot(
+                    currentPage = "settings.backup",
+                    isSettingsOpen = true,
+                    settingsSubPage = "settings.backup",
+                ),
+                targetId = backupTarget,
+                targetRegistry = targetRegistry,
+                navigationRegistry = navRegistry,
+            )
+            assertTrue(fromBackup.reachable)
+            assertEquals(
+                listOf(com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+                fromBackup.steps.map { it.action },
+            )
+        }
+    }
 }

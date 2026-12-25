@@ -270,9 +270,9 @@ private fun AdbSessionControlSection(
 ) {
     val colors = AmTheme.colors
     val statusText = if (snapshot.isActive) {
-        stringResource(R.string.settings_adb_session_status_active)
+        stringResource(R.string.settings_adb_session_state_active)
     } else {
-        stringResource(R.string.settings_adb_session_status_off)
+        stringResource(R.string.settings_adb_session_state_inactive)
     }
     val remainingValue = if (snapshot.isActive) {
         formatAdbSessionRemainingDuration(snapshot.remainingDurationMs)

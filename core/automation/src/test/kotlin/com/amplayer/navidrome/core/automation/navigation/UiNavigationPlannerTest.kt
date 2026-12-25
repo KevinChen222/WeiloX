@@ -321,7 +321,6 @@ class UiNavigationPlannerTest {
     @Test
     fun `plans settings hierarchy L2 and L3 routes cleanly`() {
         val routes = listOf(
-            "settings.local_scanner",
             "settings.backup",
             "settings.appearance",
             "settings.appearance.assets",
@@ -364,5 +363,39 @@ class UiNavigationPlannerTest {
         assertTrue(returnToRoot.reachable)
         assertEquals(listOf(UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE), returnToRoot.steps.map { it.action })
         assertEquals("root", returnToRoot.steps.single().params["subPage"])
+    }
+
+    @Test
+    fun `gates settings local_scanner strictly on active local folder source`() {
+        val localPlan = UiNavigationPlanner.plan(
+            UiHostSnapshot(
+                currentPage = "home",
+                currentTab = "home",
+                activeSourceKind = UiSourceKind.LOCAL,
+            ),
+            "settings.local_scanner",
+        )
+        assertTrue(localPlan.reachable)
+        assertEquals(
+            listOf(
+                UiNavigationPlanner.STEP_OPEN_SETTINGS,
+                UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE,
+            ),
+            localPlan.steps.map { it.action },
+        )
+        assertEquals("local_scanner", localPlan.steps.last().params["subPage"])
+
+        for (nonLocal in listOf(UiSourceKind.SUBSONIC, UiSourceKind.PLUGIN, UiSourceKind.NONE)) {
+            val blocked = UiNavigationPlanner.plan(
+                UiHostSnapshot(
+                    currentPage = "home",
+                    currentTab = "home",
+                    activeSourceKind = nonLocal,
+                ),
+                "settings.local_scanner",
+            )
+            assertFalse("Expected settings.local_scanner blocked for $nonLocal", blocked.reachable)
+            assertEquals(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, blocked.blockerCode)
+        }
     }
 }

@@ -100,7 +100,18 @@ class SettingsAutomationContributor @Inject constructor() :
                     entryAction = UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE,
                     entryParams = mapOf("subPage" to page.subPageParam),
                 )
-            }
+            } + listOf(
+            NavigationNodeEdge(
+                nodeId = "settings.backup.export",
+                parentId = "settings.backup",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = "settings.backup.import",
+                parentId = "settings.backup",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+        )
 
     private fun pageTarget(id: String, description: String, via: List<String> = emptyList()) =
         UiTargetDescriptor(

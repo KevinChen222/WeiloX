@@ -64,12 +64,11 @@ import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 
 /**
- * Secondary sub-page inside Settings for Personalization & customization preferences.
+ * Level 3 sub-page under Appearance & Personalization for gestures, layout, and visual preferences.
  *
- * Mirrors [HifiDspSettingsPage] chrome (pinned progressive-blur top bar with Liquid Glass back and
- * close pills, `SettingsSubPageMetrics`, and Mochi grouped sections) and is structured as modular
- * `LazyColumn` items so additional customization sections (Home Sections, Cloud Queue Sync, etc.)
- * can be appended cleanly without cluttering root Settings.
+ * Shares the Settings sheet sub-page chrome (pinned progressive-blur top bar with Liquid Glass back
+ * and close pills, `SettingsSubPageMetrics`, and Mochi grouped sections) for track swipe gestures,
+ * predictive back, home sections, bottom bar tabs, and artist page style.
  */
 @Composable
 internal fun PersonalizationSettingsPage(

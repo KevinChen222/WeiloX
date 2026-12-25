@@ -215,6 +215,10 @@ fun SettingsCenterScreen(
     }
     val sheetController = LocalSettingsSheetController.current
         ?: rememberSettingsSheetController(rootListState = listState)
+    remember(sheetController) { sheetController.consumePendingResetOnOpen() }
+    val dismissSettings: () -> Unit = remember(sheetController, onBack) {
+        { sheetController.markDismissed(); onBack() }
+    }
     val rootListState = sheetController.rootListState
     val settingsContextMenuState = sheetController.settingsContextMenuState
     val settingsMenuBackdrop = rememberLiquidBackdrop()
@@ -251,7 +255,7 @@ fun SettingsCenterScreen(
     LaunchedEffect(dragOffsetPx.value, onDismissDragProgress, maxScrimFadePx) {
         onDismissDragProgress?.invoke((dragOffsetPx.value / maxScrimFadePx).coerceIn(0f, 1f))
     }
-    val sheetPullToDismissConnection = remember(rootListState, dragOffsetPx, dismissThresholdPx, dragScope, onBack) {
+    val sheetPullToDismissConnection = remember(rootListState, dragOffsetPx, dismissThresholdPx, dragScope, dismissSettings) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
@@ -279,7 +283,7 @@ fun SettingsCenterScreen(
                 val currentDrag = dragOffsetPx.value
                 if (currentDrag > 0f) {
                     if (currentDrag >= dismissThresholdPx || available.y > 1400f) {
-                        onBack()
+                        dismissSettings()
                     } else {
                         dragOffsetPx.animateTo(0f, AmMotion.SoftFadeSpring)
                     }
@@ -294,7 +298,7 @@ fun SettingsCenterScreen(
     DisposableEffect(settingsContextMenuState) {
         onDispose { settingsContextMenuState.dismissImmediately() }
     }
-    BackHandler { sheetController.handleBack(onBack) }
+    BackHandler { sheetController.handleBack(dismissSettings) }
 
     val hasSettingsOverlay = settingsContextMenuState.isOverlayActive ||
         settingsPopoverBackdropTracker.isActive ||
@@ -369,7 +373,7 @@ fun SettingsCenterScreen(
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                                onClick = onBack,
+                                onClick = dismissSettings,
                             ),
                     )
                     Box(
@@ -457,11 +461,11 @@ fun SettingsCenterScreen(
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .pointerInput(dismissThresholdPx, onBack) {
+                                                    .pointerInput(dismissThresholdPx, dismissSettings) {
                                                         detectVerticalDragGestures(
                                                             onDragEnd = {
                                                                 if (dragOffsetPx.value >= dismissThresholdPx) {
-                                                                    onBack()
+                                                                    dismissSettings()
                                                                 } else {
                                                                     dragScope.launch {
                                                                         dragOffsetPx.animateTo(0f, AmMotion.SoftFadeSpring)
@@ -511,7 +515,7 @@ fun SettingsCenterScreen(
                                                         resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
                                                     }
                                                     DetailCornerCircleButton(
-                                                        onClick = onBack,
+                                                        onClick = dismissSettings,
                                                         spec = settingsCornerGlassSpec,
                                                         backdrop = rootTopBarBackdrop,
                                                         contentDescription = stringResource(R.string.settings_done),
@@ -536,14 +540,14 @@ fun SettingsCenterScreen(
                                     backup = backup,
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.LOCAL_SCANNER -> SettingsLocalScannerSubPage(
                                     sourceState = sourceState,
                                     onRescan = navigationActions.onRescanActiveLocalFolder,
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.APPEARANCE -> SettingsAppearanceSubPage(
                                     appearanceState = appearanceState,
@@ -554,13 +558,13 @@ fun SettingsCenterScreen(
                                     onOpenAppearanceAssets = { openSubPage(SettingsSubPage.APPEARANCE_ASSETS) },
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.CUSTOMIZATION -> PersonalizationSettingsPage(
                                     personalizationState = personalizationState,
                                     personalizationActions = personalizationActions,
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                     listState = sheetController.listStateFor(page),
                                 )
                                 SettingsSubPage.APPEARANCE_ASSETS -> SettingsAppearanceAssetsSubPage(
@@ -568,7 +572,7 @@ fun SettingsCenterScreen(
                                     fontSection = fontSection,
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.PLAYBACK_AUDIO -> SettingsPlaybackAudioSubPage(
                                     playbackSettings = playbackSettings,
@@ -579,7 +583,7 @@ fun SettingsCenterScreen(
                                     onOpenAudioOutput = { openSubPage(SettingsSubPage.AUDIO_OUTPUT) },
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.HIFI_DSP -> HifiDspSettingsPage(
                                     dspSettings = playbackSettings.dspSettings,
@@ -591,7 +595,7 @@ fun SettingsCenterScreen(
                                     onSetPerDeviceProfilesEnabled = audioActions.onSetPerDeviceProfilesEnabled,
                                     onUpdatePerDeviceProfile = audioActions.onUpdatePerDeviceProfile,
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                     listState = sheetController.listStateFor(page),
                                 )
                                 SettingsSubPage.AUDIO_OUTPUT -> SettingsAudioOutputSubPage(
@@ -599,7 +603,7 @@ fun SettingsCenterScreen(
                                     audioActions = audioActions,
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.LYRICS -> SettingsLyricsSubPage(
                                     lyricsPreferences = lyricsPreferences,
@@ -608,7 +612,7 @@ fun SettingsCenterScreen(
                                     lyricsActions = lyricsActions,
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.OFFLINE_STORAGE -> SettingsOfflineStorageSubPage(
                                     displayState = storageDisplayState,
@@ -616,7 +620,7 @@ fun SettingsCenterScreen(
                                     actions = resolvedStorageActions,
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.SYSTEM_COMPAT -> SettingsSystemCompatSubPage(
                                     pluginDiagnosticsAvailable = pluginDiagnostics.isAvailable,
@@ -624,33 +628,33 @@ fun SettingsCenterScreen(
                                     onOpenPluginDiagnostics = { showPluginDiagnosticsDialog = true },
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.ADB_TEST_SESSION -> AdbTestSessionSettingsPage(
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                     onOpenChildPage = openSubPage,
                                     listState = sheetController.listStateFor(page),
                                 )
                                 SettingsSubPage.ADB_PREAUTH_PERMISSIONS -> AdbPreAuthPermissionsSubPage(
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.ADB_PLUGIN_TEST_SCOPE -> AdbPluginTestScopeSubPage(
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.ADB_MCP_BRIDGE -> AdbMcpBridgeSubPage(
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.ADB_PLAYLIST_GRANTS -> AdbPlaylistGrantsSubPage(
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.ABOUT_UPDATES -> SettingsAboutUpdatesSubPage(
                                     updateCheckStatus = updateCheckStatus,
@@ -660,7 +664,7 @@ fun SettingsCenterScreen(
                                     onOpenLicenses = navigationActions.onOpenLicenses,
                                     listState = sheetController.listStateFor(page),
                                     onBack = { sheetController.popBack() },
-                                    onCloseSettings = onBack,
+                                    onCloseSettings = dismissSettings,
                                 )
                             }
                         }
