@@ -1,0 +1,82 @@
+{
+  "$schema": "../../docs/plugin-sdk/plugin.manifest.schema.json",
+  "schemaVersion": 1,
+  "id": "weilox.navidrome",
+  "name": "@i18n:plugin.name",
+  "version": "1.0.0",
+  "author": "WeiloX",
+  "description": "@i18n:plugin.description",
+  "kind": "primary",
+  "supportsMultiInstance": true,
+  "main": "src/index.js",
+  "icon": "icon.png",
+  "minHostVersion": "2.0.73",
+  "cacheControl": "no-store",
+  "audioByteCachePolicy": "allow",
+  "supportedSearchType": ["music", "album", "artist", "sheet"],
+  "primaryKey": ["id"],
+  "networkPolicy": {
+    "allowedHosts": [],
+    "allowPrivateNetwork": true,
+    "deriveHostsFromEndpointVariables": true
+  },
+  "requestPolicy": {
+    "maxConcurrentRequests": 4,
+    "minRequestIntervalMs": 0,
+    "respectRetryAfter": true,
+    "allowPreload": true,
+    "allowDownload": true,
+    "maxPlaylistBatchSize": 50
+  },
+  "userVariables": [
+    {
+      "key": "endpoints",
+      "name": "@i18n:var.endpoints.name",
+      "hint": "@i18n:var.endpoints.hint",
+      "type": "endpoint_list",
+      "endpointListSpec": {
+        "maxEndpoints": 8,
+        "allowInsecureHttp": true,
+        "supportsTofuPinning": true,
+        "defaultRouteMode": "AUTO",
+        "defaultUrlPlaceholder": "https://music.example.com"
+      }
+    },
+    {
+      "key": "authMode",
+      "name": "@i18n:var.authMode.name",
+      "hint": "@i18n:var.authMode.hint",
+      "type": "select",
+      "options": [
+        { "value": "token_salt", "label": "@i18n:var.authMode.tokenSalt" },
+        { "value": "api_key", "label": "@i18n:var.authMode.apiKey" }
+      ]
+    },
+    {
+      "key": "username",
+      "name": "@i18n:var.username.name",
+      "hint": "@i18n:var.username.hint",
+      "type": "text"
+    },
+    {
+      "key": "password",
+      "name": "@i18n:var.password.name",
+      "hint": "@i18n:var.password.hint",
+      "type": "password",
+      "secret": true
+    },
+    {
+      "key": "apiKey",
+      "name": "@i18n:var.apiKey.name",
+      "hint": "@i18n:var.apiKey.hint",
+      "type": "password",
+      "secret": true
+    },
+    {
+      "key": "musicFolderId",
+      "name": "@i18n:var.musicFolderId.name",
+      "hint": "@i18n:var.musicFolderId.hint",
+      "type": "text"
+    }
+  ]
+}
