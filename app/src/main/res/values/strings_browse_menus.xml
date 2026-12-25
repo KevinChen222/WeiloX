@@ -278,11 +278,23 @@
         <item quantity="one">Artist · %1$d Album</item>
         <item quantity="other">Artist · %1$d Albums</item>
     </plurals>
+    <plurals name="bm_tracks_count_plural">
+        <item quantity="one">%1$d Track</item>
+        <item quantity="other">%1$d Tracks</item>
+    </plurals>
+    <plurals name="bm_playlist_storage_tracks_plural">
+        <item quantity="one">%1$s · %2$d Track</item>
+        <item quantity="other">%1$s · %2$d Tracks</item>
+    </plurals>
+    <plurals name="bm_playlist_liked_tracks_suffix_plural">
+        <item quantity="one">" · %1$d Track"</item>
+        <item quantity="other">" · %1$d Tracks"</item>
+    </plurals>
     <string name="bm_library_playlists_empty_title">No Playlists Yet</string>
     <string name="bm_library_playlists_empty_message">Tap + in the top right to create a playlist or add songs from any album.</string>
     <string name="bm_library_genres_empty_title">No Genres Available</string>
     <string name="bm_library_genres_empty_message">Genres appear automatically once your library tracks include genre tags.</string>
-    <string name="bm_offline_track_unavailable_toast">Offline mode: this track is not downloaded or cached on this device</string>
+    <string name="bm_offline_track_unavailable_toast">Offline: track not cached</string>
     <string name="bm_search_genre_electronic">Electronic</string>
     <string name="bm_search_genre_pop">Pop</string>
     <string name="bm_search_genre_jazz">Jazz</string>

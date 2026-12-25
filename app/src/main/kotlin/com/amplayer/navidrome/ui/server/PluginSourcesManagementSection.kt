@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -139,7 +140,7 @@ internal fun PluginSourcesManagementSection(
                 multiInstancePackages.forEach { pkg ->
                     val count = installedPlugins.count { it.packageId == pkg.packageId }
                     val subtitle = buildList {
-                        add(stringResource(R.string.plugin_multi_instance_count, count))
+                        add(pluralStringResource(R.plurals.plugin_multi_instance_count_plural, count, count))
                         pkg.version?.takeIf { it.isNotBlank() }?.let { add("v$it") }
                     }.joinToString(" · ")
                     WeiloMochiListRow(

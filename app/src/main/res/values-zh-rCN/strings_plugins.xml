@@ -342,6 +342,9 @@
     <string name="plugin_multi_instance_badge">多实例</string>
     <string name="plugin_multi_instance_package_header">支持多实例的插件包</string>
     <string name="plugin_multi_instance_count">%1$d 个实例</string>
+    <plurals name="plugin_multi_instance_count_plural">
+        <item quantity="other">%1$d 个实例</item>
+    </plurals>
     <string name="plugin_multi_instance_rename_action">重命名实例</string>
     <string name="plugin_multi_instance_rename_title">重命名实例</string>
     <string name="plugin_multi_instance_rename_save">保存名称</string>

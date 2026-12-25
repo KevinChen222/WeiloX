@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -274,7 +275,7 @@ internal fun LibraryPlaylistsScreen(
                                 val likedSubtitle = buildString {
                                     append(stringResource(R.string.plugin_playlists_liked_badge))
                                     if (likedPlaylist.songCount > 0) {
-                                        append(stringResource(R.string.bm_playlist_liked_tracks_suffix, likedPlaylist.songCount))
+                                        append(pluralStringResource(R.plurals.bm_playlist_liked_tracks_suffix_plural, likedPlaylist.songCount, likedPlaylist.songCount))
                                     }
                                 }
                                 LibraryPlaylistRow(
@@ -335,9 +336,8 @@ internal fun LibraryPlaylistsScreen(
                                 contentType = { _, _ -> "library_playlist_row" },
                             ) { index, playlist ->
                                 val sourceKey = "library_plugin_created_${playlist.id}"
-                                val subtitle = stringResource(R.string.bm_tracks_count, playlist.songCount)
-                                val canRename = scopedPluginLibrary.capabilities.supportsPlaylistRename &&
-                                    onRenamePluginPlaylist != null
+                                val subtitle = pluralStringResource(R.plurals.bm_tracks_count_plural, playlist.songCount, playlist.songCount)
+                                val canRename = scopedPluginLibrary.capabilities.supportsPlaylistRename && onRenamePluginPlaylist != null
                                 val canDelete = scopedPluginLibrary.capabilities.supportsPlaylistDelete &&
                                     onDeletePluginPlaylist != null
                                 LibraryPlaylistRow(
@@ -411,7 +411,7 @@ internal fun LibraryPlaylistsScreen(
                                 contentType = { _, _ -> "library_playlist_row" },
                             ) { index, playlist ->
                                 val sourceKey = "library_plugin_subscribed_${playlist.id}"
-                                val subtitle = stringResource(R.string.bm_tracks_count, playlist.songCount)
+                                val subtitle = pluralStringResource(R.plurals.bm_tracks_count_plural, playlist.songCount, playlist.songCount)
                                 val canUnsubscribe = scopedPluginLibrary.capabilities.supportsCollectionSaveMutation &&
                                     onUnsubscribePluginPlaylist != null
                                 LibraryPlaylistRow(
@@ -505,7 +505,7 @@ internal fun LibraryPlaylistsScreen(
                                 else -> R.string.bm_playlist_storage_server
                             },
                         )
-                        val subtitle = stringResource(R.string.bm_playlist_storage_tracks, storageLabel, playlist.songCount)
+                        val subtitle = pluralStringResource(R.plurals.bm_playlist_storage_tracks_plural, playlist.songCount, storageLabel, playlist.songCount)
                         val canCustomizeCover = customArtworkController != null &&
                             PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds, activeServer)
                         val hasCustomCover = customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
@@ -589,7 +589,7 @@ internal fun LibraryPlaylistsScreen(
                             else -> R.string.bm_playlist_storage_server
                         },
                     )
-                    val subtitle = stringResource(R.string.bm_playlist_storage_tracks, storageLabel, playlist.songCount)
+                    val subtitle = pluralStringResource(R.plurals.bm_playlist_storage_tracks_plural, playlist.songCount, storageLabel, playlist.songCount)
                     val canCustomizeCover = customArtworkController != null &&
                         PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds, activeServer)
                     val hasCustomCover = customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)

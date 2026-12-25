@@ -52,6 +52,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -539,10 +540,9 @@ fun PlaylistDetailScreen(
                                 },
                             )
                             Text(
-                                text = stringResource(
-                                    R.string.bm_playlist_storage_tracks,
-                                    localizedStorage,
-                                    displayedTrackCount,
+                                text = pluralStringResource(
+                                    R.plurals.bm_playlist_storage_tracks_plural, displayedTrackCount,
+                                    localizedStorage, displayedTrackCount,
                                 ),
                                 style = AmTheme.typography.subhead,
                                 color = colors.labelSecondary,
