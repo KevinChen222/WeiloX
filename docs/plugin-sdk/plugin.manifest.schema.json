@@ -127,7 +127,7 @@
     },
     "userVariables": {
       "type": "array",
-      "description": "Typed native Mochi configuration form fields stored encrypted in Android Keystore AES-256-GCM (`noBackupFilesDir`, excluded from Backup v5).",
+      "description": "Typed native Mochi configuration form fields stored encrypted in Android Keystore AES-256-GCM (`noBackupFilesDir`, secret values excluded from Backup v6 by default).",
       "items": {
         "$ref": "#/definitions/userVariable"
       }

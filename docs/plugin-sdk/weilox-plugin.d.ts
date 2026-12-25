@@ -1,7 +1,7 @@
 /**
- * WeiloX Community Plugin SDK — TypeScript / JSDoc Type Declarations (v2.0.51)
+ * WeiloX Community Plugin SDK — TypeScript / JSDoc Type Declarations (v2.0.74)
  *
- * Clean-room type definitions matching WeiloX `:core:model`, `:core:source`, and `:core:plugin-runtime` v2.0.51
+ * Clean-room type definitions matching WeiloX `:core:model`, `:core:source`, and `:core:plugin-runtime` v2.0.74
  * (`isolatedProcess` QuickJS ES2020+ sandbox, supporting both multi-file `.zip`/`.wlxplugin`
  * modular plugin packages with `plugin.json` + relative `require('./...')` and classic single-file `.js` scripts,
  * including First-Class Podcasts, Declarative Library/Search/Home Extensions, HLS/DASH/SABR v1 VoD audio streams,
