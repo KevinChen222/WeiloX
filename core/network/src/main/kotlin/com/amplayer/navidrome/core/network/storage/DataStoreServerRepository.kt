@@ -314,7 +314,7 @@ class DataStoreServerRepository(
                     username = "",
                     kind = ServerKind.PLUGIN,
                     isActive = shouldActivate,
-                    backgroundCatalogSyncEnabled = false,
+                    backgroundCatalogSyncEnabled = existing?.backgroundCatalogSyncEnabled ?: true,
                 )
                 val updatedList = if (existing == null) {
                     if (shouldActivate) {

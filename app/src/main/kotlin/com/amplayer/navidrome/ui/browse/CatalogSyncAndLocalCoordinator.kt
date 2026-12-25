@@ -313,15 +313,15 @@ internal class CatalogSyncAndLocalCoordinator(
 
     fun refreshAllSongs(force: Boolean = false) {
         val server = activeServer.value ?: return
-        if (!supportsRemoteFullCatalogSync(server)) return
-        if (!force && (libraryCounts.value.songCount > 0 || allSongs.value.isNotEmpty())) return
-        if (_isRefreshingSongs.value) return
+        if (!supportsRemoteFullCatalogSync(server) || _isRefreshingSongs.value) return
+        if (!force && fullSongSyncJob?.isActive == true) return
         val epoch = sessionCoordinator.currentEpoch()
         if (force) fullSongSyncJob?.cancel()
         scope.launch {
             if (!force) {
                 val existingCount = libraryRepository.observeSongCount(server.id).firstOrNull() ?: 0
-                if (existingCount > 0 || !sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
+                val syncComplete = libraryRepository.isFullSongSyncComplete(server.id, server.musicFolderId)
+                if ((existingCount > 0 && syncComplete) || !sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
             }
             _isRefreshingSongs.value = true
             try {

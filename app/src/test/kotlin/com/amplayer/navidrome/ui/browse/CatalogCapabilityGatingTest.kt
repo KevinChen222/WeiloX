@@ -45,6 +45,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -336,18 +337,111 @@ class CatalogCapabilityGatingTest {
         assertFalse(streamStorage.supportsCatalogIndexRebuild)
     }
 
+    @Test
+    fun `refreshAllSongs still runs when Room has starred songs but full song sync is not complete, and skips once complete`() =
+        runTest {
+            val vmScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler),
+            )
+            try {
+                var syncComplete = false
+                val refreshSongCalls = CopyOnWriteArrayList<Pair<ServerId, Boolean>>()
+                val repo = RecordingLibraryRepository(
+                    songCountByServer = mapOf(navidromePluginId to 3),
+                    isSongSyncComplete = { syncComplete },
+                    onRefreshAllSongs = { serverId, reset ->
+                        refreshSongCalls += serverId to reset
+                        syncComplete = true
+                    },
+                )
+                val navWithAutoOff = navidromePluginServer.copy(backgroundCatalogSyncEnabled = false)
+                val registry = MultiPluginSourceRegistry(listOf(FakePluginMusicSource(navidromePluginId, navidromeCaps)))
+                val activeServer = MutableStateFlow<ServerConfig?>(navWithAutoOff)
+                val serverRepo = object : com.amplayer.navidrome.core.network.ServerRepository {
+                    override val servers: Flow<ImmutableList<ServerConfig>> = flowOf(persistentListOf(navWithAutoOff))
+                    override val activeServer: Flow<ServerConfig?> = activeServer
+                    override suspend fun testAndSaveServer(draft: com.amplayer.navidrome.core.network.ServerDraft) = error("unused")
+                    override suspend fun saveLocalFolderServer(name: String, folderUri: String, existingId: ServerId?) = error("unused")
+                    override suspend fun setActiveServer(serverId: ServerId) = Unit
+                    override suspend fun deleteServer(serverId: ServerId) = Unit
+                    override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?) = Unit
+                    override suspend fun getDecryptedSecret(serverId: ServerId): String? = null
+                }
+                val sessionCoordinator = com.amplayer.navidrome.ui.ServerSessionCoordinator(
+                    disconnectAllConnections = {},
+                    stopLocalWatching = {},
+                    currentPlaybackServerId = { null },
+                    stopAndClearPlaybackQueue = {},
+                )
+                val playback = java.lang.reflect.Proxy.newProxyInstance(
+                    com.amplayer.navidrome.core.playback.PlaybackController::class.java.classLoader,
+                    arrayOf(com.amplayer.navidrome.core.playback.PlaybackController::class.java),
+                ) { _, method, _ ->
+                    when (method.name) {
+                        "getPlaybackState" -> MutableStateFlow(PlaybackUiState())
+                        "getSleepTimerState" -> MutableStateFlow(com.amplayer.navidrome.core.playback.timer.SleepTimerState())
+                        "getEqState" -> MutableStateFlow(com.amplayer.navidrome.core.playback.dsp.EqualizerState())
+                        "getPodcastResumeCheckpoints" -> kotlinx.coroutines.flow.emptyFlow<Any>()
+                        "observeDownloadedSongIds" -> flowOf(emptySet<String>())
+                        else -> Unit
+                    }
+                } as com.amplayer.navidrome.core.playback.PlaybackController
+                val vm = com.amplayer.navidrome.ui.LibraryBrowseViewModel(
+                    serverRepository = serverRepo,
+                    libraryRepository = repo,
+                    playbackPersistenceRepository = NoOpPlaybackPersistenceRepo(),
+                    playbackController = playback,
+                    localFolderLibraryManager = object : com.amplayer.navidrome.ui.LocalFolderSessionBridge {
+                        override fun observeFolderStats(serverId: ServerId) = flowOf(emptyList<com.amplayer.navidrome.local.LocalFolderStats>())
+                        override suspend fun scanFolder(server: ServerConfig, force: Boolean) = Result.success(com.amplayer.navidrome.local.LocalFolderScanSummary(0, 0, 0, false))
+                        override fun startWatching(server: ServerConfig, onLibraryUpdated: suspend (com.amplayer.navidrome.local.LocalFolderScanSummary) -> Unit) = Unit
+                        override fun stopWatching() = Unit
+                        override fun clearServerCache(serverId: ServerId) = Unit
+                        override fun releasePersistableReadPermission(folderUriOrManifest: String) = Unit
+                        override fun releaseSingleFolderPermission(folderUri: String) = Unit
+                    },
+                    sessionCoordinator = sessionCoordinator,
+                    scopeOverride = vmScope,
+                    sourceRegistry = registry,
+                    fullCatalogSyncStartupDelayMs = 0L,
+                )
+                advanceUntilIdle()
+
+                // 3 starred songs exist in Room, but full song sync is NOT complete -> must trigger refreshAllSongs!
+                vm.refreshAllSongs(force = false)
+                advanceUntilIdle()
+                assertEquals(listOf(navidromePluginId to false), refreshSongCalls.toList())
+
+                // Now full song sync IS complete -> subsequent non-forced call must skip cleanly.
+                vm.refreshAllSongs(force = false)
+                advanceUntilIdle()
+                assertEquals(1, refreshSongCalls.size)
+            } finally {
+                vmScope.cancel()
+            }
+        }
+
     private class RecordingLibraryRepository(
         private val albumCountByServer: Map<ServerId, Int> = emptyMap(),
+        private val songCountByServer: Map<ServerId, Int> = emptyMap(),
+        private val isSongSyncComplete: () -> Boolean = { true },
         private val onObserveAlbumCount: (ServerId) -> Unit = {},
         private val onRefreshMusicFolders: () -> Unit = {},
         private val onRefreshGenres: () -> Unit = {},
         private val onRefreshPlaylists: () -> Unit = {},
         private val onReconcileStarred: () -> Unit = {},
         private val onRefreshArtists: () -> Unit = {},
+        private val onRefreshAllSongs: (ServerId, Boolean) -> Unit = { _, _ -> },
     ) : LibraryRepository {
         override fun observeAlbumCount(serverId: ServerId, musicFolderId: String?): Flow<Int> {
             onObserveAlbumCount(serverId)
             return flowOf(albumCountByServer[serverId] ?: 0)
+        }
+        override fun observeSongCount(serverId: ServerId): Flow<Int> = flowOf(songCountByServer[serverId] ?: 0)
+        override suspend fun isFullSongSyncComplete(serverId: ServerId, musicFolderId: String?): Boolean = isSongSyncComplete()
+        override suspend fun refreshAllSongs(serverId: ServerId, musicFolderId: String?, maxSongs: Int, resetProgress: Boolean): Result<Int> {
+            onRefreshAllSongs(serverId, resetProgress)
+            return Result.success(songCountByServer[serverId] ?: 0)
         }
         override suspend fun refreshMusicFolders(serverId: ServerId): Result<Unit> { onRefreshMusicFolders(); return Result.success(Unit) }
         override suspend fun refreshGenres(serverId: ServerId): Result<Unit> { onRefreshGenres(); return Result.success(Unit) }

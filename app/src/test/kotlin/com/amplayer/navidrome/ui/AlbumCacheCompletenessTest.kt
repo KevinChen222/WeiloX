@@ -463,6 +463,8 @@ class AlbumCacheCompletenessTest {
     }
 
     private class StubServerRepository : ServerRepository by unusedProxy() {
+        override val servers: Flow<kotlinx.collections.immutable.ImmutableList<ServerConfig>> =
+            MutableStateFlow(kotlinx.collections.immutable.persistentListOf())
         override val activeServer: StateFlow<ServerConfig?> = MutableStateFlow(null)
         override fun disconnectAllConnections() = Unit
     }
