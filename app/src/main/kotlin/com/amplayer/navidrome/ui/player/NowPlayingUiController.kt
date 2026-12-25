@@ -9,6 +9,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 
 internal enum class NowPlayingSubView {
     CONTROLS,
@@ -57,6 +58,7 @@ internal class NowPlayingUiController(
     var isExtrasOverlayMounted: Boolean by mutableStateOf(false)
     var isHifiDspOverlayMounted: Boolean by mutableStateOf(false)
     var isShareOverlayMounted: Boolean by mutableStateOf(false)
+    var isLyricsControlsOverlayMounted: Boolean by mutableStateOf(false)
 
     private var trackedSongKey: String? = null
     private var hasTrackedSongKey: Boolean = false
@@ -265,3 +267,23 @@ internal fun rememberNowPlayingUiController(): NowPlayingUiController =
     rememberSaveable(saver = NowPlayingUiController.Saver) { NowPlayingUiController() }
 
 internal val LocalNowPlayingUiController = staticCompositionLocalOf<NowPlayingUiController?> { null }
+
+/**
+ * Synchronously tears down any active or collapsing floating context menu before presenting
+ * [com.amplayer.navidrome.core.lyrics.ui.LyricsControlsSheet] so the DecorView-hosted menu overlay
+ * never occludes the sheet's top-right controls during open handoff.
+ */
+internal fun handoffContextMenuToLyricsControlsSheet(
+    contextMenu: AmContextMenuState?,
+    onLyricsControlsInteraction: () -> Unit,
+    onOpenLyricsControlsSheet: () -> Unit,
+) {
+    contextMenu?.dismissImmediately()
+    onLyricsControlsInteraction()
+    onOpenLyricsControlsSheet()
+}
+
+internal fun shouldDismissContextMenuForLyricsControlsSheet(
+    showLyricsControlsSheet: Boolean,
+    isContextMenuOverlayActive: Boolean,
+): Boolean = showLyricsControlsSheet && isContextMenuOverlayActive

@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
@@ -122,16 +123,18 @@ fun LyricsControlsSheet(
     onShareLyrics: () -> Unit,
     onRetryFetch: () -> Unit,
     modifier: Modifier = Modifier,
+    onMountedChanged: ((Boolean) -> Unit)? = null,
 ) {
     val liquidBackdrop = LocalLiquidBackdrop.current
     val glassTier = LocalLiquidGlassTier.current
     val tuning = LocalLiquidGlassTuning.current
     val surfaceOptics = tuning.optics.surfaceDefault
+    val sheetBlurRadius = resolveLyricsControlsSheetBlurDp(surfaceOptics.blurRadius, tuning.optics.contextMenuPanel.blurRadius)
     val track = uiState.track
     val hasTrack = track != null && !track.isEmpty
     val isSynced = track?.isSynced == true
 
-    val motion = rememberLyricsControlsSheetMotion(visible = visible)
+    val motion = rememberLyricsControlsSheetMotion(visible = visible, onMountedChanged = onMountedChanged)
     if (!motion.isMountedProvider()) return
     if (visible) RegisterAutomationOverlayHook("player.lyrics.controls_sheet", "*", listOf("player.lyrics."), onDismiss)
 
@@ -144,7 +147,7 @@ fun LyricsControlsSheet(
 
     Box(
         modifier = modifier.fillMaxSize()
-            .drawBehind { val a = computeLyricsControlsSheetAlpha(motion.progress.value); if (a > 0.001f) drawRect(LyricsControlsSheetColors.ScrimColor, alpha = a) }
+            .drawBehind { val a = computeLyricsControlsSheetOpticalFrame(motion.progress.value).scrimAlphaFraction; if (a > LYRICS_SHEET_ZERO_OPACITY_EPSILON) drawRect(LyricsControlsSheetColors.ScrimColor, alpha = a) }
             .then(if (visible) Modifier.clickable(interactionSource = scrimInteraction, indication = null, onClick = onDismiss) else Modifier),
         contentAlignment = Alignment.TopEnd,
     ) {
@@ -153,11 +156,11 @@ fun LyricsControlsSheet(
                 .statusBarsPadding().padding(top = 74.dp, start = 16.dp, end = 16.dp).widthIn(min = 268.dp, max = 312.dp)
                 .testTag("lyrics_controls_sheet")
                 .automationTargetHook(AutomationTargetHookSpec("player.lyrics.controls_sheet", role = "dialog", label = sheetTitle, interactive = false))
-                .lyricsControlsGlassCard(motion = motion, backdrop = liquidBackdrop, shape = SheetCardShape, glassTier = glassTier, surfaceOptics = surfaceOptics, liveFill = liveFill, fallbackFill = fallbackFill)
+                .lyricsControlsGlassCard(motion = motion, backdrop = liquidBackdrop, shape = SheetCardShape, glassTier = glassTier, surfaceOptics = surfaceOptics, blurRadius = sheetBlurRadius, liveFill = liveFill, fallbackFill = fallbackFill)
                 .clickable(interactionSource = cardInteraction, indication = null, onClick = {})
                 .padding(horizontal = LyricsControlsSheetTokens.ContentPaddingHorizontal, vertical = LyricsControlsSheetTokens.ContentPaddingVertical),
         ) {
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = computeLyricsControlsSheetOpticalFrame(motion.progress.value).contentAlpha }, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(text = sheetTitle, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         WeiloMochiIconButton(
@@ -255,23 +258,12 @@ fun LyricsControlsSheet(
 
 @Composable
 private fun SheetSectionTitle(title: String) {
-    Text(
-        text = title,
-        color = Color.White.copy(alpha = 0.62f),
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Medium,
-        maxLines = 1,
-    )
+    Text(text = title, color = Color.White.copy(alpha = 0.62f), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
 }
 
 @Composable
 private fun SheetDivider() {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(0.5.dp)
-            .background(SheetSectionDivider),
-    )
+    Box(modifier = Modifier.fillMaxWidth().height(0.5.dp).background(SheetSectionDivider))
 }
 
 @Composable
