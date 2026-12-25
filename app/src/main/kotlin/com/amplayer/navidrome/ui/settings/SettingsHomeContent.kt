@@ -188,7 +188,7 @@ private fun SettingsHomeExperienceGroup(
 
     WeiloMochiListSection(header = stringResource(R.string.settings_home_group_experience)) {
         SettingsCategoryEntryRow(
-            title = stringResource(R.string.settings_home_appearance_title),
+            title = stringResource(R.string.settings_home_appearance_row_title),
             value = themeSummary,
             iconSpec = WeiloMochiIcons.Palette,
             iconTint = TilePurple,
@@ -284,8 +284,6 @@ private fun SettingsHomeSystemGroup(
             iconTint = TileGreen,
             iconContainerColor = TileGreen.copy(alpha = tileBgAlpha),
             testTag = "settings_adb_test_session",
-            automationTargetId = "settings.adb_test_session",
-            protectedFromMutation = true,
             onClick = {
                 DebugEventRecorder.log("SETTINGS", "Open ADB Test Session")
                 onOpenSubPage(SettingsSubPage.ADB_TEST_SESSION)

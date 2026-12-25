@@ -211,8 +211,6 @@ internal fun AdbTestSessionSettingsPage(
                     iconTint = Color(0xFF007AFF),
                     iconContainerColor = Color(0xFF007AFF).copy(alpha = tileBgAlpha),
                     testTag = "settings_adb_open_preauth_permissions",
-                    automationTargetId = SettingsSubPage.ADB_PREAUTH_PERMISSIONS.automationPageId,
-                    protectedFromMutation = true,
                     onClick = { onOpenChildPage(SettingsSubPage.ADB_PREAUTH_PERMISSIONS) },
                 )
                 SettingsCategoryEntryRow(
@@ -223,8 +221,6 @@ internal fun AdbTestSessionSettingsPage(
                     iconTint = Color(0xFFAF52DE),
                     iconContainerColor = Color(0xFFAF52DE).copy(alpha = tileBgAlpha),
                     testTag = "settings_adb_open_plugin_test_scope",
-                    automationTargetId = SettingsSubPage.ADB_PLUGIN_TEST_SCOPE.automationPageId,
-                    protectedFromMutation = true,
                     onClick = { onOpenChildPage(SettingsSubPage.ADB_PLUGIN_TEST_SCOPE) },
                 )
                 SettingsCategoryEntryRow(
@@ -235,8 +231,6 @@ internal fun AdbTestSessionSettingsPage(
                     iconTint = Color(0xFF34C759),
                     iconContainerColor = Color(0xFF34C759).copy(alpha = tileBgAlpha),
                     testTag = "settings_adb_open_mcp_bridge",
-                    automationTargetId = SettingsSubPage.ADB_MCP_BRIDGE.automationPageId,
-                    protectedFromMutation = true,
                     onClick = { onOpenChildPage(SettingsSubPage.ADB_MCP_BRIDGE) },
                 )
                 SettingsCategoryEntryRow(
@@ -247,8 +241,6 @@ internal fun AdbTestSessionSettingsPage(
                     iconTint = Color(0xFFFF9500),
                     iconContainerColor = Color(0xFFFF9500).copy(alpha = tileBgAlpha),
                     testTag = "settings_adb_open_playlist_grants",
-                    automationTargetId = SettingsSubPage.ADB_PLAYLIST_GRANTS.automationPageId,
-                    protectedFromMutation = true,
                     onClick = { onOpenChildPage(SettingsSubPage.ADB_PLAYLIST_GRANTS) },
                 )
             }

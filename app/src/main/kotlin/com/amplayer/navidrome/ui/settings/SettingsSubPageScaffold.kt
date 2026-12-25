@@ -39,7 +39,6 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.automationTarget
-import com.amplayer.navidrome.automation.ui.uiAutomationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
@@ -125,7 +124,7 @@ internal fun SettingsSubPageScaffold(
                 start = SettingsSubPageMetrics.HorizontalPadding,
                 end = SettingsSubPageMetrics.HorizontalPadding,
                 top = 74.dp,
-                bottom = navBottomPadding + SettingsSubPageMetrics.BottomClearanceExtra,
+                bottom = navBottomPadding + SettingsSubPageMetrics.SheetBottomClearanceExtra,
             ),
             verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
             content = content,
@@ -226,23 +225,17 @@ internal fun SettingsCategoryEntryRow(
     iconSpec: WeiloMochiIconSpec? = null,
     iconVector: ImageVector? = null,
     automationTargetId: String? = null,
-    protectedFromMutation: Boolean = false,
 ) {
-    val targetModifier = when {
-        automationTargetId == null -> Modifier
-        protectedFromMutation -> Modifier.uiAutomationTarget(
-            targetId = automationTargetId,
-            role = "region",
-            label = title,
-            interactive = false,
-        )
-        else -> Modifier.automationTarget(
+    val targetModifier = if (automationTargetId != null) {
+        Modifier.automationTarget(
             id = automationTargetId,
             type = AutomationTargetType.BUTTON,
             label = title,
             value = value ?: subtitle,
             onClick = onClick,
         )
+    } else {
+        Modifier
     }
     WeiloMochiListRow(
         title = title,

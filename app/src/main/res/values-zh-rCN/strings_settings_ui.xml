@@ -261,6 +261,7 @@
     <string name="settings_home_local_scanner_title">本地扫描规则</string>
     <string name="settings_home_backup_title">备份与恢复</string>
     <string name="settings_home_appearance_title">外观与个性定制</string>
+    <string name="settings_home_appearance_row_title">外观与定制</string>
     <string name="settings_home_playback_audio_title">播放与音质</string>
     <string name="settings_home_lyrics_title">歌词</string>
     <string name="settings_home_storage_title">离线与存储</string>
@@ -276,6 +277,7 @@
     <string name="settings_appearance_assets_subtitle">个人头像图片与自定义 TTF/OTF 字体</string>
     <string name="settings_audio_advanced_section">高级音频与输出</string>
     <string name="settings_audio_output_title">音频输出与解码</string>
+    <string name="settings_audio_output_row_title">音频输出</string>
     <string name="settings_audio_output_subtitle">输出后端、缓冲策略与 DSD 模式</string>
     <string name="settings_lyrics_group_display">显示与阅读</string>
     <string name="settings_lyrics_group_system">系统级歌词</string>

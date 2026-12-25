@@ -35,6 +35,7 @@ internal object SettingsSubPageMetrics {
     val SectionSpacing: Dp = 16.dp
     val TopContentExtraGap: Dp = 10.dp
     val BottomClearanceExtra: Dp = 28.dp
+    val SheetBottomClearanceExtra: Dp = 56.dp
     val ScrimFadeExtension: Dp = AmTopChromeMetrics.ProgressiveScrimOverhang
     /**
      * Vertical progressive scrim height for sheet headers (grabber + 40dp control row = 58.5dp,

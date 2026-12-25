@@ -262,6 +262,7 @@
     <string name="settings_home_local_scanner_title">Local Scanner Rules</string>
     <string name="settings_home_backup_title">Backup &amp; Restore</string>
     <string name="settings_home_appearance_title">Appearance &amp; Personalization</string>
+    <string name="settings_home_appearance_row_title">Appearance</string>
     <string name="settings_home_playback_audio_title">Playback &amp; Audio</string>
     <string name="settings_home_lyrics_title">Lyrics</string>
     <string name="settings_home_storage_title">Offline &amp; Storage</string>
@@ -277,6 +278,7 @@
     <string name="settings_appearance_assets_subtitle">Profile avatar image &amp; custom TTF/OTF font</string>
     <string name="settings_audio_advanced_section">Advanced Audio &amp; Output</string>
     <string name="settings_audio_output_title">Audio Output &amp; Decoding</string>
+    <string name="settings_audio_output_row_title">Audio Output</string>
     <string name="settings_audio_output_subtitle">Output backend, buffer profile &amp; DSD mode</string>
     <string name="settings_lyrics_group_display">Display &amp; Reading</string>
     <string name="settings_lyrics_group_system">System Lyrics</string>
