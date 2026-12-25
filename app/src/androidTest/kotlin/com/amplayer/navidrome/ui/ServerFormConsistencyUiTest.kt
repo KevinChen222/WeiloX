@@ -136,10 +136,7 @@ class ServerFormConsistencyUiTest {
                 OnboardingServerScreen(
                     savedServers = persistentListOf(),
                     formState = ServerFormUiState(),
-                    onSubmitDraft = {},
                     onSelectSavedServer = {},
-                    onConfirmTofuCert = {},
-                    onDismissTofuCert = {},
                     onOpenLicenses = {},
                     backupImportContent = {},
                     initialStep = OnboardingStep.PLUGIN_IMPORT,
@@ -164,10 +161,7 @@ class ServerFormConsistencyUiTest {
                 OnboardingServerScreen(
                     savedServers = persistentListOf(),
                     formState = ServerFormUiState(isSubmitting = true),
-                    onSubmitDraft = {},
                     onSelectSavedServer = {},
-                    onConfirmTofuCert = {},
-                    onDismissTofuCert = {},
                     onOpenLicenses = {},
                     backupImportContent = {},
                     initialStep = OnboardingStep.HUB,
@@ -197,10 +191,7 @@ class ServerFormConsistencyUiTest {
                     OnboardingServerScreen(
                         savedServers = persistentListOf(),
                         formState = ServerFormUiState(),
-                        onSubmitDraft = {},
                         onSelectSavedServer = {},
-                        onConfirmTofuCert = {},
-                        onDismissTofuCert = {},
                         onOpenLicenses = {},
                         backupImportContent = {},
                         initialStep = OnboardingStep.HUB,

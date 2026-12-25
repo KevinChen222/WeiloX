@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -48,16 +50,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
-import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
-import ui.feice.mochi.basic.Text
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.backdropEpoch
@@ -75,6 +76,7 @@ import ui.feice.mochi.basic.MochiAlign
 import ui.feice.mochi.basic.MochiAnchoredMenuController
 import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
 import ui.feice.mochi.basic.MochiOpenMode
+import ui.feice.mochi.basic.Text
 import ui.feice.mochi.basic.menu.MochiReopenSuppression
 import ui.feice.mochi.basic.mochiMenuTarget
 import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
@@ -93,8 +95,8 @@ private object QuickSourceSwitcherAnchorState {
 }
 
 /**
- * Refined translucent Liquid Glass capsule placed in the Listen Now & Library top bars.
- * Shows the active source's health dot and name; tapping opens [QuickSourceSwitcherOverlay].
+ * Translucent Liquid Glass capsule placed in the Library top bar.
+ * Shows the active source's custom display name and truthful health dot.
  */
 @Composable
 internal fun SourceSwitcherTriggerPill(
@@ -103,10 +105,28 @@ internal fun SourceSwitcherTriggerPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isCompact: Boolean = false,
+    pluginMeta: InstalledPlugin? = null,
 ) {
     val colors = AmTheme.colors
-    val tone = resolveServerHealthTone(activeServer, runtimeState)
+    val pluginManager = rememberOptionalPluginManager()
+    val endpointInfoMap = rememberPluginEndpointDisplayMap(
+        active = activeServer.isPlugin && pluginMeta != null,
+        pluginManager = pluginManager,
+        plugins = remember(pluginMeta) { listOfNotNull(pluginMeta) },
+    )
+    val endpointInfo = pluginMeta?.let { endpointInfoMap[it.pluginId] }
+    val tone = resolveServerHealthTone(
+        server = activeServer,
+        runtime = runtimeState,
+        pluginMeta = pluginMeta,
+        hasConfiguredEndpoints = endpointInfo?.hasConfiguredEndpoints,
+    )
     val dotColor = healthToneColor(tone)
+    val pillLabel = resolveActiveSourcePillTitle(
+        activeServer = activeServer,
+        pluginMeta = pluginMeta,
+        fallbackDisplayName = activeServer.displayName(),
+    )
     val pillFill = if (colors.isDark) {
         colors.surfaceElevated.copy(alpha = 0.72f)
     } else {
@@ -129,7 +149,7 @@ internal fun SourceSwitcherTriggerPill(
             .heightIn(min = if (isCompact) 30.dp else 34.dp)
             .widthIn(max = if (isCompact) 132.dp else 156.dp)
             .testTag("top_bar_source_switcher")
-            .automationTarget("servers.quick_switcher.trigger", label = activeServer.displayName(), onClick = onClick)
+            .automationTarget("servers.quick_switcher.trigger", label = pillLabel, onClick = onClick)
             .onGloballyPositioned { coords ->
                 if (coords.isAttached) {
                     val rect = coords.boundsInWindow().takeIf { !it.isEmpty }
@@ -145,7 +165,7 @@ internal fun SourceSwitcherTriggerPill(
             .border(0.6.dp, rimBrush, ContinuousCapsule)
             .clickable(
                 role = Role.Button,
-                onClickLabel = "$switchLabel: ${activeServer.displayName()}",
+                onClickLabel = "$switchLabel: $pillLabel",
                 onClick = {
                     val anchor = triggerBoundsInWindow
                     if (MochiReopenSuppression.isSuppressed(anchor)) return@clickable
@@ -168,7 +188,7 @@ internal fun SourceSwitcherTriggerPill(
                 .background(dotColor, CircleShape),
         )
         Text(
-            text = activeServer.displayName(),
+            text = pillLabel,
             style = (if (isCompact) AmTheme.typography.caption1 else AmTheme.typography.subhead).copy(
                 fontWeight = FontWeight.SemiBold,
             ),
@@ -190,14 +210,6 @@ private const val TargetManageSources = "quick_switcher_manage"
 private const val TargetAddLocal = "quick_switcher_add_local"
 private const val TargetServerPrefix = "quick_switcher_server:"
 
-/**
- * Compact Emby/Infuse-style Liquid Glass source switcher popover:
- * - Pinned Local Music section at top (switches immediately or prompts adding a local directory).
- * - Saved remote servers below with live health dot, active route & latency summary.
- * - Direct one-tap library switch and close.
- * - Bottom entry to open Music Sources & Routes management.
- * - Strictly ZERO delete buttons inside this switcher.
- */
 @Composable
 internal fun QuickSourceSwitcherOverlay(
     visible: Boolean,
@@ -218,6 +230,19 @@ internal fun QuickSourceSwitcherOverlay(
     val tokens = remember(amColors.isDark, palette) {
         resolveAmContextMenuSurfaceTokens(isDarkSurface = amColors.isDark, glassPalette = palette)
     }
+    val pluginManager = rememberOptionalPluginManager()
+    val livePlugins = pluginManager?.installedPlugins?.collectAsStateWithLifecycle()?.value
+    val livePackages = pluginManager?.installedPackages?.collectAsStateWithLifecycle()?.value ?: persistentListOf()
+    val effectivePlugins = remember(installedPlugins, livePlugins) {
+        if (installedPlugins.isNotEmpty()) installedPlugins else (livePlugins ?: persistentListOf())
+    }
+    val pluginsByServerId = remember(effectivePlugins) { effectivePlugins.associateBy { it.serverId } }
+    val packageNamesById = remember(livePackages) { livePackages.associate { it.packageId to it.name } }
+    val endpointInfoByPluginId = rememberPluginEndpointDisplayMap(
+        active = visible,
+        pluginManager = pluginManager,
+        plugins = effectivePlugins,
+    )
     val localFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { treeUri ->
@@ -233,14 +258,22 @@ internal fun QuickSourceSwitcherOverlay(
     }
 
     val localServers = remember(servers) { servers.filter { it.isLocalFolder } }
-    val remoteServers = remember(servers) { servers.filter { it.isSubsonic } }
-    val pluginServers = remember(servers) { servers.filter { it.isPlugin } }
-    val pluginsByServerId = remember(installedPlugins) {
-        installedPlugins.associateBy { it.serverId }
+    val legacyServers = remember(servers) { servers.filter { it.isSubsonic } }
+    val pluginPartition = remember(servers, activeServerId, pluginsByServerId, packageNamesById, endpointInfoByPluginId) {
+        partitionQuickSwitcherPlugins(
+            pluginServers = servers.filter { it.isPlugin },
+            activeServerId = activeServerId,
+            pluginsByServerId = pluginsByServerId,
+            packageNamesById = packageNamesById,
+            endpointInfoByPluginId = endpointInfoByPluginId,
+        )
     }
     val title = stringResource(R.string.quick_switcher_title)
     val localRouteLabel = stringResource(R.string.server_settings_local)
     val pluginRouteLabel = stringResource(R.string.plugin_section_header)
+    val signedInLabel = stringResource(R.string.plugin_logged_in_badge)
+    val notConfiguredLabel = stringResource(R.string.plugin_not_configured_badge)
+    val notSignedInLabel = stringResource(R.string.plugin_not_logged_in_badge)
     val toastController = LocalWeiloToastController.current
     val externalBackdrop = remember(backdrop) {
         backdrop?.let { mochiBackdropFromRaw(it.asRawBackdrop()) { it.backdropEpoch() } }
@@ -251,11 +284,7 @@ internal fun QuickSourceSwitcherOverlay(
             QuickSourceSwitcherAnchorState.isTriggerHidden = hidden
         }
     }
-    DisposableEffect(Unit) {
-        onDispose {
-            QuickSourceSwitcherAnchorState.reset()
-        }
-    }
+    DisposableEffect(Unit) { onDispose { QuickSourceSwitcherAnchorState.reset() } }
 
     val handleCommit: (String, () -> Unit) -> Unit = { target, dismissMenu ->
         when {
@@ -265,16 +294,17 @@ internal fun QuickSourceSwitcherOverlay(
             }
             target == TargetAddLocal -> {
                 dismissMenu()
-                localFolderLauncher.launch(null)
+                localFolderLauncher.launch(buildDefaultMusicFolderInitialUri())
             }
             target.startsWith(TargetServerPrefix) -> {
                 val id = ServerId(target.removePrefix(TargetServerPrefix))
                 dismissMenu()
                 if (id != activeServerId) {
                     servers.firstOrNull { it.id == id }?.let { server ->
+                        val meta = pluginsByServerId[server.id]
                         val routeLabel = when {
                             server.isLocalFolder -> localRouteLabel
-                            server.isPlugin -> pluginRouteLabel
+                            server.isPlugin -> meta?.let { packageNamesById[it.packageId] } ?: pluginRouteLabel
                             else -> {
                                 val runtime = routeRuntimeStates[server.id]
                                 resolveActiveEndpoint(server, runtime)?.effectiveLabel
@@ -282,7 +312,7 @@ internal fun QuickSourceSwitcherOverlay(
                             }
                         }
                         toastController.showServerSwitch(
-                            serverName = server.displayName(context.resources),
+                            serverName = resolveActiveSourcePillTitle(server, meta, server.displayName(context.resources)),
                             routeLabel = routeLabel,
                         )
                     }
@@ -308,28 +338,29 @@ internal fun QuickSourceSwitcherOverlay(
         externalBackdrop = externalBackdrop,
         isDarkSurfaceOverride = amColors.isDark,
         controller = controller,
-        onCollapseFinished = {
-            if (!visible) {
-                QuickSourceSwitcherAnchorState.reset()
-            }
-        },
+        onCollapseFinished = { if (!visible) QuickSourceSwitcherAnchorState.reset() },
         scrimTestTag = "quick_source_switcher_scrim",
         panelTestTag = "quick_source_switcher_panel",
     ) {
         val commitTarget: (String) -> Unit = { target -> handleCommit(target, dismiss) }
+        val scrollState = rememberScrollState()
+        RegisterAutomationScrollContainer("servers.quick_switcher.list", scrollState = scrollState)
         Column(
-            modifier = Modifier.fillMaxWidth().automationTarget("servers.quick_switcher.panel").semantics { paneTitle = title }.padding(vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
+                .automationTarget("servers.quick_switcher.panel")
+                .semantics { paneTitle = title }
+                .padding(vertical = 8.dp),
         ) {
             Text(
                 text = title,
                 style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                 color = tokens.labelSecondary,
-                modifier = Modifier
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .semantics { heading() },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).semantics { heading() },
             )
 
-            // Pinned Local Music section
+            // Pinned Local Folders section
             if (localServers.isEmpty()) {
                 QuickSwitcherRow(
                     target = TargetAddLocal,
@@ -346,19 +377,17 @@ internal fun QuickSourceSwitcherOverlay(
                 )
             } else {
                 localServers.forEach { local ->
-                    val folderEntries = remember(local.primaryUrl) {
-                        LocalFolderManifestCodec.decode(local.primaryUrl)
-                    }
+                    val folderEntries = remember(local.primaryUrl) { LocalFolderManifestCodec.decode(local.primaryUrl) }
                     val enabledCount = folderEntries.count { it.enabled }
                     val localSubtitle = if (folderEntries.isEmpty()) {
                         stringResource(R.string.server_settings_local_unconfigured_hint)
                     } else {
-                        "${stringResource(R.string.server_settings_local)} · $enabledCount/${folderEntries.size}"
+                        "$localRouteLabel · $enabledCount/${folderEntries.size}"
                     }
                     QuickSwitcherRow(
                         target = "$TargetServerPrefix${local.id.value}",
                         testTag = "quick_switcher_item_${local.id.value}",
-                        title = local.name,
+                        title = local.displayName(),
                         subtitle = localSubtitle,
                         dotColor = healthToneColor(resolveServerHealthTone(local, null)),
                         isActive = local.id == activeServerId,
@@ -371,39 +400,61 @@ internal fun QuickSourceSwitcherOverlay(
                 }
             }
 
-            if (remoteServers.isNotEmpty()) {
-                AmHairlineDivider(
-                    modifier = Modifier.padding(vertical = 6.dp),
-                    startIndent = 14.dp,
-                    endIndent = 14.dp,
-                    color = tokens.dividerColor,
-                )
-                Text(
-                    text = stringResource(R.string.quick_switcher_remote_header),
-                    style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
-                    color = tokens.labelSecondary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-                remoteServers.forEach { server ->
-                    val runtime = routeRuntimeStates[server.id]
-                    val activeEp = resolveActiveEndpoint(server, runtime)
-                    val health = activeEp?.let { runtime?.endpointHealth?.get(it.id) }
-                    val subtitle = formatQuickSwitcherRemoteSubtitle(
-                        server = server,
-                        runtime = runtime,
-                        routeModeLabel = routeModeLabel(server.routeMode),
-                        routesCountLabel = stringResource(
-                            R.string.server_routes_count_summary,
-                            server.resolvedEndpoints().size.coerceAtLeast(1),
-                        ),
-                        statusLabelOverride = if (health != null) probeStatusLabel(health) else null,
+            // Self-Hosted Multi-Instance Servers section
+            if (pluginPartition.selfHostedMultiInstance.isNotEmpty()) {
+                QuickSwitcherDivider(tokens.dividerColor)
+                QuickSwitcherSectionHeader(stringResource(R.string.quick_switcher_self_hosted_header), tokens.labelSecondary)
+                pluginPartition.selfHostedMultiInstance.forEach { pluginServer ->
+                    val meta = pluginsByServerId[pluginServer.id]
+                    val endpointInfo = meta?.let { endpointInfoByPluginId[it.pluginId] }
+                    val displayName = resolveActiveSourcePillTitle(pluginServer, meta, pluginServer.name)
+                    val subtitle = formatMultiInstanceQuickSwitcherSubtitle(
+                        instanceName = displayName,
+                        packageName = meta?.let { packageNamesById[it.packageId] },
+                        endpointInfo = endpointInfo,
+                        pluginMeta = meta,
+                        signedInLabel = signedInLabel,
+                        notConfiguredLabel = notConfiguredLabel,
+                        notSignedInLabel = notSignedInLabel,
+                        pluginFallbackLabel = pluginRouteLabel,
                     )
+                    QuickSwitcherRow(
+                        target = "$TargetServerPrefix${pluginServer.id.value}",
+                        testTag = "quick_switcher_item_${pluginServer.id.value}",
+                        title = displayName,
+                        subtitle = subtitle,
+                        dotColor = healthToneColor(resolvePluginHealthTone(meta, endpointInfo?.hasConfiguredEndpoints)),
+                        isActive = pluginServer.id == activeServerId,
+                        trailingText = null,
+                        primaryTextColor = tokens.labelPrimary,
+                        secondaryTextColor = tokens.labelSecondary,
+                        accentColor = amColors.brandText,
+                        leading = {
+                            PluginIconBadge(
+                                iconFilePath = meta?.iconFilePath,
+                                size = 24.dp,
+                                isEnhancer = meta?.isLxEnhancer == true,
+                                enabled = meta?.enabled != false,
+                                cacheKeyToken = meta?.updatedAtEpochMs?.toString(),
+                                modifier = Modifier.testTag("quick_switcher_plugin_icon_${pluginServer.id.value}"),
+                            )
+                        },
+                        onClick = commitTarget,
+                    )
+                }
+            }
+
+            // Legacy retired Subsonic servers (if any remain before cleanup)
+            if (legacyServers.isNotEmpty()) {
+                QuickSwitcherDivider(tokens.dividerColor)
+                QuickSwitcherSectionHeader(stringResource(R.string.quick_switcher_legacy_header), tokens.labelSecondary)
+                legacyServers.forEach { server ->
                     QuickSwitcherRow(
                         target = "$TargetServerPrefix${server.id.value}",
                         testTag = "quick_switcher_item_${server.id.value}",
                         title = server.displayName(),
-                        subtitle = subtitle,
-                        dotColor = healthToneColor(resolveServerHealthTone(server, runtime)),
+                        subtitle = extractReadableHost(server.primaryUrl).ifBlank { server.username },
+                        dotColor = healthToneColor(ServerHealthTone.NEUTRAL),
                         isActive = server.id == activeServerId,
                         trailingText = null,
                         primaryTextColor = tokens.labelPrimary,
@@ -414,89 +465,84 @@ internal fun QuickSourceSwitcherOverlay(
                 }
             }
 
-            AmHairlineDivider(
-                modifier = Modifier.padding(vertical = 6.dp),
-                startIndent = 14.dp,
-                endIndent = 14.dp,
-                color = tokens.dividerColor,
-            )
-
-            Text(
-                text = stringResource(R.string.plugin_section_header),
-                style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
-                color = tokens.labelSecondary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-            if (pluginServers.isEmpty()) {
-                QuickSwitcherRow(
-                    target = TargetManageSources,
-                    testTag = "quick_switcher_plugins_empty",
-                    title = stringResource(R.string.plugin_manage_or_import),
-                    subtitle = stringResource(R.string.plugin_add_from_file),
-                    dotColor = healthToneColor(ServerHealthTone.NEUTRAL),
-                    isActive = false,
-                    trailingText = stringResource(R.string.server_settings_local_add_action),
-                    primaryTextColor = tokens.labelPrimary,
-                    secondaryTextColor = tokens.labelSecondary,
-                    accentColor = amColors.brandText,
-                    onClick = commitTarget,
+            // Other Audio Plugins section (or empty import prompt when no plugins exist at all)
+            val hasAnyPlugins = pluginPartition.selfHostedMultiInstance.isNotEmpty() || pluginPartition.otherPlugins.isNotEmpty()
+            if (!hasAnyPlugins || pluginPartition.otherPlugins.isNotEmpty()) {
+                QuickSwitcherDivider(tokens.dividerColor)
+                QuickSwitcherSectionHeader(
+                    text = stringResource(
+                        if (pluginPartition.selfHostedMultiInstance.isNotEmpty()) {
+                            R.string.quick_switcher_other_plugins_header
+                        } else {
+                            R.string.plugin_section_header
+                        },
+                    ),
+                    color = tokens.labelSecondary,
                 )
-            } else {
-                pluginServers.forEach { pluginServer ->
-                    val pluginMeta = pluginsByServerId[pluginServer.id]
-                    val signedInName = pluginMeta?.authState
-                        ?.takeIf { it.loggedIn }
-                        ?.account?.nickname?.takeIf { it.isNotBlank() }
-                    val subtitle = when {
-                        signedInName != null -> stringResource(R.string.plugin_auth_status_signed_in, signedInName)
-                        pluginMeta?.authState?.loggedIn == true -> stringResource(R.string.plugin_logged_in_badge)
-                        !pluginMeta?.version.isNullOrBlank() -> "$pluginRouteLabel · v${pluginMeta.version}"
-                        else -> pluginRouteLabel
-                    }
+                if (!hasAnyPlugins) {
                     QuickSwitcherRow(
-                        target = "$TargetServerPrefix${pluginServer.id.value}",
-                        testTag = "quick_switcher_item_${pluginServer.id.value}",
-                        title = pluginServer.name,
-                        subtitle = subtitle,
-                        dotColor = healthToneColor(ServerHealthTone.HEALTHY),
-                        isActive = pluginServer.id == activeServerId,
-                        trailingText = null,
+                        target = TargetManageSources,
+                        testTag = "quick_switcher_plugins_empty",
+                        title = stringResource(R.string.plugin_manage_or_import),
+                        subtitle = stringResource(R.string.plugin_add_from_file),
+                        dotColor = healthToneColor(ServerHealthTone.NEUTRAL),
+                        isActive = false,
+                        trailingText = stringResource(R.string.server_settings_local_add_action),
                         primaryTextColor = tokens.labelPrimary,
                         secondaryTextColor = tokens.labelSecondary,
                         accentColor = amColors.brandText,
-                        leading = {
-                            PluginIconBadge(
-                                iconFilePath = pluginMeta?.iconFilePath,
-                                size = 24.dp,
-                                isEnhancer = pluginMeta?.isLxEnhancer == true,
-                                enabled = pluginMeta?.enabled != false,
-                                cacheKeyToken = pluginMeta?.updatedAtEpochMs?.toString(),
-                                modifier = Modifier.testTag("quick_switcher_plugin_icon_${pluginServer.id.value}"),
-                            )
-                        },
                         onClick = commitTarget,
                     )
+                } else {
+                    pluginPartition.otherPlugins.forEach { pluginServer ->
+                        val meta = pluginsByServerId[pluginServer.id]
+                        val endpointInfo = meta?.let { endpointInfoByPluginId[it.pluginId] }
+                        val displayName = resolveActiveSourcePillTitle(pluginServer, meta, pluginServer.name)
+                        val subtitle = formatSinglePluginQuickSwitcherSubtitle(
+                            pluginMeta = meta,
+                            endpointInfo = endpointInfo,
+                            signedInAs = { nick -> context.getString(R.string.plugin_auth_status_signed_in, nick) },
+                            signedInLabel = signedInLabel,
+                            notConfiguredLabel = notConfiguredLabel,
+                            notSignedInLabel = notSignedInLabel,
+                            pluginFallbackLabel = pluginRouteLabel,
+                        )
+                        QuickSwitcherRow(
+                            target = "$TargetServerPrefix${pluginServer.id.value}",
+                            testTag = "quick_switcher_item_${pluginServer.id.value}",
+                            title = displayName,
+                            subtitle = subtitle,
+                            dotColor = healthToneColor(resolvePluginHealthTone(meta, endpointInfo?.hasConfiguredEndpoints)),
+                            isActive = pluginServer.id == activeServerId,
+                            trailingText = null,
+                            primaryTextColor = tokens.labelPrimary,
+                            secondaryTextColor = tokens.labelSecondary,
+                            accentColor = amColors.brandText,
+                            leading = {
+                                PluginIconBadge(
+                                    iconFilePath = meta?.iconFilePath,
+                                    size = 24.dp,
+                                    isEnhancer = meta?.isLxEnhancer == true,
+                                    enabled = meta?.enabled != false,
+                                    cacheKeyToken = meta?.updatedAtEpochMs?.toString(),
+                                    modifier = Modifier.testTag("quick_switcher_plugin_icon_${pluginServer.id.value}"),
+                                )
+                            },
+                            onClick = commitTarget,
+                        )
+                    }
                 }
             }
 
-            AmHairlineDivider(
-                modifier = Modifier.padding(vertical = 6.dp),
-                startIndent = 14.dp,
-                endIndent = 14.dp,
-                color = tokens.dividerColor,
-            )
-
+            QuickSwitcherDivider(tokens.dividerColor)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp)
                     .heightIn(min = 44.dp)
                     .testTag("quick_switcher_manage_sources")
-                    .mochiMenuTarget(
-                        key = TargetManageSources,
-                        enabled = true,
-                        onSelect = { commitTarget(TargetManageSources) },
-                    )
+                    .automationTarget("servers.quick_switcher.manage", onClick = { commitTarget(TargetManageSources) })
+                    .mochiMenuTarget(key = TargetManageSources, enabled = true, onSelect = { commitTarget(TargetManageSources) })
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -511,85 +557,6 @@ internal fun QuickSourceSwitcherOverlay(
                     style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                     color = amColors.brandText,
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickSwitcherRow(
-    target: String,
-    testTag: String,
-    title: String,
-    subtitle: String,
-    dotColor: Color,
-    isActive: Boolean,
-    trailingText: String?,
-    primaryTextColor: Color,
-    secondaryTextColor: Color,
-    accentColor: Color,
-    leading: (@Composable () -> Unit)? = null,
-    onClick: (String) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .heightIn(min = 50.dp)
-            .testTag(testTag)
-            .mochiMenuTarget(
-                key = target,
-                enabled = true,
-                onSelect = { onClick(target) },
-            )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClick = { onClick(target) },
-            )
-            .semantics { contentDescription = "$title, $subtitle" }
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (leading != null) {
-            leading()
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(dotColor, CircleShape),
-            )
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                style = AmTheme.typography.subhead.copy(
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                color = if (isActive) accentColor else primaryTextColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
-                style = AmTheme.typography.caption1.tabularNumbers,
-                color = secondaryTextColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (isActive) {
-            Image(painter = rememberVectorPainter(WeiloMochiIcons.checkmark()), contentDescription = null, colorFilter = ColorFilter.tint(accentColor), modifier = Modifier.size(18.dp))
-        } else if (!trailingText.isNullOrBlank()) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(text = trailingText, style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold), color = accentColor)
-                Image(painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()), contentDescription = null, colorFilter = ColorFilter.tint(accentColor), modifier = Modifier.size(12.dp))
             }
         }
     }

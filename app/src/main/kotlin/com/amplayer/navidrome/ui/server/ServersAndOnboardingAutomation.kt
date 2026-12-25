@@ -47,6 +47,7 @@ class ServersAndOnboardingAutomationContributor @Inject constructor() :
         // Local-First Onboarding
         target("onboarding.root", "onboarding", "Local-First onboarding root screen", actions = listOf(UiNavActions.SCROLL), type = AutomationTargetType.SECTION),
         target("onboarding.hub", "onboarding", "Onboarding hub list", actions = listOf(UiNavActions.SCROLL), type = AutomationTargetType.SECTION),
+        target("onboarding.open_settings", "onboarding", "Open Settings from onboarding to change language, theme, or ADB Test Session"),
         target("onboarding.local_folder", "onboarding", "Primary CTA to add a local music folder"),
         target("onboarding.import_plugin", "onboarding", "Secondary CTA to open plugin import"),
         target(
@@ -87,6 +88,10 @@ class ServersAndOnboardingAutomationContributor @Inject constructor() :
         target("servers.manage.shares", "servers", "Open remote public shares sheet", via = listOf("servers")),
         target("servers.legacy_migration.banner", "servers", "Non-destructive legacy server migration banner", actions = emptyList(), type = AutomationTargetType.SECTION),
         target("servers.legacy_migration.action", "servers", "Trigger lossless legacy server migration or plugin import", protectedFromMutation = true),
+        target("servers.legacy_upgrade.banner", "servers", "Architecture upgrade notice for retired legacy built-in Subsonic servers", actions = emptyList(), type = AutomationTargetType.SECTION),
+        target("servers.legacy_upgrade.backup", "servers", "Open Settings to export backup before clean reinstall"),
+        target("servers.legacy_upgrade.clear", "servers", "Clear retired legacy built-in Subsonic server entries", protectedFromMutation = true),
+        target("home.plugin.configure", "home", "Configure unconfigured plugin server endpoints or sign in from Home empty/error state", via = listOf("home")),
 
         // Add Source Chooser & Screen
         target("servers.add_chooser.panel", "servers", "Add Source anchored chooser panel", actions = emptyList(), type = AutomationTargetType.DIALOG),
@@ -116,7 +121,8 @@ class ServersAndOnboardingAutomationContributor @Inject constructor() :
 
         // Quick Source Switcher
         target("servers.quick_switcher.trigger", "servers", "Top-bar source switcher pill"),
-        target("servers.quick_switcher.panel", "servers", "Quick source switcher popover", actions = emptyList(), type = AutomationTargetType.DIALOG),
+        target("servers.quick_switcher.panel", "servers", "Quick source switcher popover", actions = listOf(UiNavActions.SCROLL), type = AutomationTargetType.DIALOG),
+        target("servers.quick_switcher.manage", "servers", "Open Source Management from quick source switcher"),
 
         // Local Folder Detail & Manager
         target("servers.local.detail.screen", "servers", "Local source detail screen", actions = listOf(UiNavActions.SCROLL), via = listOf("servers"), type = AutomationTargetType.SECTION),

@@ -69,6 +69,8 @@ data class ListenNowContentState(
 data class ListenNowPluginState(
     val homeError: PluginUiError? = null,
     val sectionOrder: ImmutableList<String> = persistentListOf(),
+    val needsConfiguration: Boolean = false,
+    val needsSignIn: Boolean = false,
 )
 
 @Immutable
@@ -97,6 +99,7 @@ data class ListenNowActions(
     val onOpenDownloads: (() -> Unit)? = null,
     val onOpenCustomizeHome: (() -> Unit)? = null,
     val onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
+    val onOpenSettings: (() -> Unit)? = null,
 )
 
 internal fun bindListenNowActions(
@@ -108,6 +111,7 @@ internal fun bindListenNowActions(
     onOpenDownloads: () -> Unit,
     onOpenCustomizeHome: () -> Unit,
     onOpenPluginAuth: ((PluginAuthTab?) -> Unit)?,
+    onOpenSettings: (() -> Unit)? = null,
 ): ListenNowActions = ListenNowActions(
     onOpenAlbum = navigator::openAlbum,
     onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
@@ -156,6 +160,7 @@ internal fun bindListenNowActions(
     onOpenDownloads = onOpenDownloads,
     onOpenCustomizeHome = onOpenCustomizeHome,
     onOpenPluginAuth = onOpenPluginAuth,
+    onOpenSettings = onOpenSettings,
 )
 
 @Immutable

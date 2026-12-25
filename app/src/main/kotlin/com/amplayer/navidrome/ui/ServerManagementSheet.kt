@@ -60,6 +60,7 @@ import com.amplayer.navidrome.ui.server.ServerManagementOverviewPane
 import com.amplayer.navidrome.ui.server.ServerPluginDetailRouteHost
 import com.amplayer.navidrome.ui.server.ServerPluginManagementDialogs
 import com.amplayer.navidrome.ui.server.ServerSharesSheet
+import com.amplayer.navidrome.ui.server.buildDefaultMusicFolderInitialUri
 import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
 import kotlinx.collections.immutable.ImmutableList
@@ -254,7 +255,7 @@ fun ServerManagementScreen(
     val routePickerServer = servers.firstOrNull { it.id.value == routePickerServerId && it.isSubsonic }
     val sharesServer = servers.firstOrNull { srv ->
         srv.id.value == sharesServerId &&
-            (srv.isSubsonic || pluginsByServerId[srv.id]?.capabilities?.supportsShareManagement == true)
+            pluginsByServerId[srv.id]?.capabilities?.supportsShareManagement == true
     }
     val deleting = servers.firstOrNull { it.id.value == deleteId }
     val resetting = servers.firstOrNull { it.id.value == resetId && it.isLocalFolder }
@@ -352,7 +353,7 @@ fun ServerManagementScreen(
     fun pickFolder(target: ServerId? = null, append: Boolean = false) {
         pickerTarget = target?.value
         appendFolder = append
-        folderPicker.launch(null)
+        folderPicker.launch(buildDefaultMusicFolderInitialUri())
     }
 
     val colors = AmTheme.colors
@@ -653,37 +654,28 @@ fun ServerManagementScreen(
                             onDismissUrlDialog = { showPluginUrlDialog = false },
                             onDismissQuickAuth = { quickAuthPluginId = null },
                             onPluginAuthChanged = onPluginAuthChanged,
+                            onMultiInstancePackageInstalled = { pkg -> createInstanceError = null; pendingCreateInstancePkg = pkg },
+                            onPluginRequiresSetup = { plugin, _ -> openPluginVariablesForId = plugin.pluginId; editPluginId = plugin.pluginId },
                         )
                         AddPluginInstanceDialog(
                             pkg = pendingCreateInstancePkg,
                             isCreating = isCreatingInstance,
                             errorMessage = createInstanceError,
                             onCreate = { packageId, instanceName ->
-                                isCreatingInstance = true
-                                createInstanceError = null
+                                isCreatingInstance = true; createInstanceError = null
                                 pluginViewModel.createPluginInstance(
                                     packageId = packageId,
                                     instanceName = instanceName,
-                                    activateIfFirstSource = servers.isEmpty(),
+                                    activateIfFirstSource = false,
                                     onCreated = { created ->
-                                        isCreatingInstance = false
-                                        pendingCreateInstancePkg = null
-                                        toastController.showSuccess(
-                                            context.getString(R.string.plugin_multi_instance_created_toast, created.name),
-                                        )
-                                        openPluginVariablesForId = created.pluginId
-                                        editPluginId = created.pluginId
+                                        isCreatingInstance = false; pendingCreateInstancePkg = null
+                                        toastController.showSuccess(context.getString(R.string.plugin_multi_instance_created_toast, created.name))
+                                        openPluginVariablesForId = created.pluginId; editPluginId = created.pluginId
                                     },
-                                    onError = { err ->
-                                        isCreatingInstance = false
-                                        createInstanceError = err
-                                    },
+                                    onError = { err -> isCreatingInstance = false; createInstanceError = err },
                                 )
                             },
-                            onDismiss = {
-                                pendingCreateInstancePkg = null
-                                createInstanceError = null
-                            },
+                            onDismiss = { pendingCreateInstancePkg = null; createInstanceError = null },
                         )
                     }
 

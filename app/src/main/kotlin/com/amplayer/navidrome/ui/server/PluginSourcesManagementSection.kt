@@ -41,6 +41,7 @@ import com.amplayer.navidrome.ui.plugin.PluginIconBadge
 import com.amplayer.navidrome.ui.plugin.PluginImportOrigin
 import com.amplayer.navidrome.ui.plugin.PluginImportUiState
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
+import com.amplayer.navidrome.ui.plugin.requiresConfiguration
 import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
@@ -205,6 +206,8 @@ internal fun PluginSourcesManagementSection(
                                     stringResource(R.string.plugin_logged_in_badge)
                                 },
                             )
+                        } else if (plugin.requiresConfiguration()) {
+                            add(stringResource(R.string.plugin_not_configured_badge))
                         } else {
                             add(stringResource(R.string.plugin_not_logged_in_badge))
                         }
@@ -327,7 +330,7 @@ private fun PluginImportActionsCard(
                             text = stringResource(R.string.plugin_add_from_file),
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.onBrandPrimary,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -347,7 +350,7 @@ private fun PluginImportActionsCard(
                             text = stringResource(R.string.plugin_add_from_url),
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.brandText,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

@@ -18,8 +18,10 @@ import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import com.amplayer.navidrome.core.source.PluginUpdateResult
 import com.amplayer.navidrome.ui.plugin.PluginAuthSheet
+import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginDetailScreen
 import com.amplayer.navidrome.ui.plugin.PluginDiagnosticActions
 import com.amplayer.navidrome.ui.plugin.PluginDiagnosticLogExporter
@@ -245,6 +247,8 @@ internal fun ServerPluginManagementDialogs(
     onDismissUrlDialog: () -> Unit,
     onDismissQuickAuth: () -> Unit,
     onPluginAuthChanged: (ServerId) -> Unit,
+    onMultiInstancePackageInstalled: (InstalledPluginPackage) -> Unit = {},
+    onPluginRequiresSetup: (InstalledPlugin, PluginAuthTab?) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val toastController = LocalWeiloToastController.current
@@ -267,17 +271,38 @@ internal fun ServerPluginManagementDialogs(
         isUpdate = pluginImportState.isPendingUpdate,
         onConfirm = {
             val wasUpdate = pluginImportState.isPendingUpdate
-            pluginViewModel.confirmPendingImport(activateIfFirstSource = true) { installed ->
-                if (wasUpdate) {
-                    toastController.showSuccess(
-                        context.getString(R.string.plugin_detail_update_success, installed.version ?: ""),
-                    )
-                } else {
-                    toastController.showSuccess(
-                        context.getString(R.string.plugin_import_success, installed.name),
-                    )
-                }
-            }
+            pluginViewModel.confirmPendingImport(
+                activateIfFirstSource = true,
+                onImportOutcome = { outcome ->
+                    when {
+                        wasUpdate -> {
+                            toastController.showSuccess(
+                                context.getString(R.string.plugin_detail_update_success, outcome.plugin.version ?: ""),
+                            )
+                        }
+                        outcome.multiInstancePackage != null -> {
+                            toastController.showInfo(
+                                context.getString(
+                                    R.string.plugin_import_multi_instance_prompt_toast,
+                                    outcome.multiInstancePackage.name,
+                                ),
+                            )
+                            onMultiInstancePackageInstalled(outcome.multiInstancePackage)
+                        }
+                        outcome.requiresSetup -> {
+                            toastController.showInfo(
+                                context.getString(R.string.plugin_import_setup_required_toast, outcome.plugin.name),
+                            )
+                            onPluginRequiresSetup(outcome.plugin, outcome.preferredSetupTab)
+                        }
+                        else -> {
+                            toastController.showSuccess(
+                                context.getString(R.string.plugin_import_success, outcome.plugin.name),
+                            )
+                        }
+                    }
+                },
+            )
         },
         onDismiss = pluginViewModel::dismissImportPreview,
     )

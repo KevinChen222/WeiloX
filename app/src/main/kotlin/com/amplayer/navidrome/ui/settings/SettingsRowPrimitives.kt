@@ -139,21 +139,6 @@ internal fun SettingsMusicSources(
             onClick = onOpenServerManager,
             modifier = Modifier.testTag("settings_manage_servers"),
         )
-        if (activeServer != null && activeServer.isSubsonic) {
-            SettingsToggleRow(
-                title = stringResource(R.string.settings_background_catalog_sync_title),
-                subtitle = stringResource(R.string.settings_background_catalog_sync_subtitle),
-                checked = activeServer.backgroundCatalogSyncEnabled,
-                testTag = "settings_background_catalog_sync_switch",
-                onCheckedChange = { enabled ->
-                    DebugEventRecorder.log(
-                        "SETTINGS",
-                        "BackgroundCatalogSync(${activeServer.id.value}) -> $enabled",
-                    )
-                    onSetBackgroundCatalogSyncEnabled(activeServer.id, enabled)
-                },
-            )
-        }
     }
 }
 

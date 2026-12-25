@@ -204,6 +204,7 @@ class PluginSourceViewModel internal constructor(
 
     fun confirmPendingImport(
         activateIfFirstSource: Boolean = true,
+        onImportOutcome: ((PluginImportOutcome) -> Unit)? = null,
         onImported: (InstalledPlugin) -> Unit = {},
     ) {
         val manager = pluginManager ?: return
@@ -222,32 +223,73 @@ class PluginSourceViewModel internal constructor(
             }
             result.onSuccess { importResult ->
                 val installed = importResult.plugin
-                if (installed.kind == PluginKind.PRIMARY && installed.enabled) {
-                    val hasActive = runSuspendCatching {
-                        serverRepository.activeServer.first() != null
-                    }.getOrDefault(false)
-                    val shouldActivate = !snapshot.isPendingUpdate && activateIfFirstSource && !hasActive
-                    if (shouldActivate) {
-                        sessionCoordinator.prepareSwitch(installed.serverId)
-                    }
-                    runSuspendCatching {
-                        serverRepository.savePluginServer(
-                            serverId = installed.serverId,
-                            name = installed.name,
-                            activateImmediately = shouldActivate,
-                        )
-                    }
-                }
+                val outcome = handlePrimaryImportCommit(
+                    manager = manager,
+                    preview = preview,
+                    installed = installed,
+                    replacedExisting = importResult.replacedExisting,
+                    isPendingUpdate = snapshot.isPendingUpdate,
+                    activateIfFirstSource = activateIfFirstSource,
+                )
                 _importState.value = PluginImportUiState()
+                onImportOutcome?.invoke(outcome)
                 onImported(installed)
             }.onFailure { err ->
                 _importState.update {
                     it.copy(
                         isConfirmingInstall = false,
-                        errorMessage = err.message?.takeIf { m -> m.isNotBlank() }
-                            ?: err.javaClass.simpleName,
+                        errorMessage = err.message?.takeIf { m -> m.isNotBlank() } ?: err.javaClass.simpleName,
                     )
                 }
+            }
+        }
+    }
+
+    private suspend fun handlePrimaryImportCommit(
+        manager: PluginManager,
+        preview: PluginPreviewInfo,
+        installed: InstalledPlugin,
+        replacedExisting: Boolean,
+        isPendingUpdate: Boolean,
+        activateIfFirstSource: Boolean,
+    ): PluginImportOutcome {
+        if (installed.kind != PluginKind.PRIMARY || !installed.enabled) {
+            return PluginImportOutcome(plugin = installed)
+        }
+        if (!isPendingUpdate && preview.supportsMultiInstance) {
+            if (installed.instanceId?.startsWith("inst_") == true && !installed.authState.loggedIn && !replacedExisting) {
+                runSuspendCatching { manager.deleteInstance(installed.pluginId) }
+                detachPluginServerIfPresent(installed.serverId)
+            }
+            val pkg = installedPackages.value.firstOrNull { it.packageId == installed.packageId }
+                ?: buildFallbackMultiInstancePackage(installed, preview)
+            return PluginImportOutcome(
+                plugin = installed,
+                multiInstancePackage = pkg,
+                requiresSetup = true,
+                preferredSetupTab = installed.preferredSetupTab(),
+            )
+        }
+        val needsSetup = !isPendingUpdate && installed.requiresMandatorySetupBeforeActivation()
+        val hasActive = runSuspendCatching { serverRepository.activeServer.first() != null }.getOrDefault(false)
+        val shouldActivate = !isPendingUpdate && !needsSetup && activateIfFirstSource && !hasActive
+        if (shouldActivate) sessionCoordinator.prepareSwitch(installed.serverId)
+        runSuspendCatching {
+            serverRepository.savePluginServer(installed.serverId, installed.name, activateImmediately = shouldActivate)
+        }
+        return PluginImportOutcome(
+            plugin = installed,
+            requiresSetup = needsSetup,
+            preferredSetupTab = if (needsSetup) installed.preferredSetupTab() else null,
+        )
+    }
+
+    fun activatePluginServer(plugin: InstalledPlugin) {
+        if (!plugin.isPrimarySource || !plugin.enabled) return
+        viewModelScope.launch {
+            sessionCoordinator.prepareSwitch(plugin.serverId)
+            runSuspendCatching {
+                serverRepository.savePluginServer(plugin.serverId, plugin.name, activateImmediately = true)
             }
         }
     }
@@ -264,108 +306,65 @@ class PluginSourceViewModel internal constructor(
         val manager = pluginManager ?: return
         viewModelScope.launch {
             val target = installedPlugins.value.firstOrNull { it.pluginId == pluginId }
-            val result = runSuspendCatching {
-                manager.setPluginEnabled(pluginId, enabled).getOrThrow()
-            }
-            result.onSuccess {
-                if (target != null && target.isPrimarySource) {
-                    if (enabled) {
-                        runSuspendCatching {
-                            serverRepository.savePluginServer(
-                                serverId = target.serverId,
-                                name = target.name,
-                                activateImmediately = false,
-                            )
+            runSuspendCatching { manager.setPluginEnabled(pluginId, enabled).getOrThrow() }
+                .onSuccess {
+                    if (target != null && target.isPrimarySource) {
+                        if (enabled) {
+                            runSuspendCatching { serverRepository.savePluginServer(target.serverId, target.name, activateImmediately = false) }
+                        } else {
+                            detachPluginServerIfPresent(target.serverId)
                         }
-                    } else {
-                        detachPluginServerIfPresent(target.serverId)
                     }
-                }
-            }.onFailure { err ->
-                err.message?.takeIf { it.isNotBlank() }?.let(onError)
-            }
+                }.onFailure { err -> err.message?.takeIf { it.isNotBlank() }?.let(onError) }
         }
     }
 
-    fun checkPluginUpdateFromUrl(
-        pluginId: String,
-        onResult: (Result<PluginUpdateResult>) -> Unit = {},
-    ) {
+    fun checkPluginUpdateFromUrl(pluginId: String, onResult: (Result<PluginUpdateResult>) -> Unit = {}) {
         val manager = pluginManager ?: return
         if (pluginId in _updatingPluginIds.value) return
         viewModelScope.launch {
             _updatingPluginIds.update { it + pluginId }
             try {
-                val res = runSuspendCatching {
-                    manager.checkPluginUpdateFromUrl(pluginId).getOrThrow()
-                }
+                val res = runSuspendCatching { manager.checkPluginUpdateFromUrl(pluginId).getOrThrow() }
                 res.onSuccess { updateResult ->
                     when (updateResult) {
                         is PluginUpdateResult.Updated -> {
                             val updated = updateResult.plugin
                             if (updated.isPrimarySource && updated.enabled) {
-                                runSuspendCatching {
-                                    serverRepository.savePluginServer(
-                                        serverId = updated.serverId,
-                                        name = updated.name,
-                                        activateImmediately = false,
-                                    )
-                                }
+                                runSuspendCatching { serverRepository.savePluginServer(updated.serverId, updated.name, activateImmediately = false) }
                             }
                         }
-
                         is PluginUpdateResult.RequiresConfirmation -> {
                             _importState.value = PluginImportUiState(
-                                isLoading = false,
                                 pendingPreview = updateResult.preview,
                                 pendingPermissionDiff = updateResult.diff,
                                 isPendingUpdate = true,
                                 origin = PluginImportOrigin.STANDARD,
-                                errorMessage = null,
-                                isConfirmingInstall = false,
                             )
                         }
-
                         PluginUpdateResult.UpToDate -> Unit
                     }
                 }
                 onResult(res)
-            } finally {
-                _updatingPluginIds.update { it - pluginId }
-            }
+            } finally { _updatingPluginIds.update { it - pluginId } }
         }
     }
 
-    fun checkPluginUpdates(
-        force: Boolean = false,
-        onCompleted: ((List<PluginUpdateAvailability>) -> Unit)? = null,
-    ) {
+    fun checkPluginUpdates(force: Boolean = false, onCompleted: ((List<PluginUpdateAvailability>) -> Unit)? = null) {
         val manager = pluginManager ?: return
         if (_isCheckingUpdates.value) return
         viewModelScope.launch {
             _isCheckingUpdates.value = true
             try {
-                val results = runSuspendCatching {
-                    manager.checkPluginUpdates(force = force)
-                }.getOrDefault(emptyList())
-                onCompleted?.invoke(results)
-            } finally {
-                _isCheckingUpdates.value = false
-            }
+                onCompleted?.invoke(runSuspendCatching { manager.checkPluginUpdates(force = force) }.getOrDefault(emptyList()))
+            } finally { _isCheckingUpdates.value = false }
         }
     }
 
-    fun attachEnhancer(
-        primaryPluginId: String,
-        enhancerPluginId: String?,
-        onDone: (Result<Unit>) -> Unit = {},
-    ) {
+    fun attachEnhancer(primaryPluginId: String, enhancerPluginId: String?, onDone: (Result<Unit>) -> Unit = {}) {
         val manager = pluginManager ?: return
         viewModelScope.launch {
-            val res = runSuspendCatching {
-                manager.attachEnhancer(primaryPluginId, enhancerPluginId).getOrThrow()
-            }
-            onDone(res)
+            onDone(runSuspendCatching { manager.attachEnhancer(primaryPluginId, enhancerPluginId).getOrThrow() })
         }
     }
 

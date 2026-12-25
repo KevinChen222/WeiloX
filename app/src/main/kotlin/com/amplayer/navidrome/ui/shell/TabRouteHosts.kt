@@ -58,6 +58,7 @@ import com.amplayer.navidrome.ui.navigation.BrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.rememberBrowseScrollAnchor
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
+import com.amplayer.navidrome.ui.plugin.requiresConfiguration
 import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
 import com.amplayer.navidrome.ui.pluginDailyRecommendationsHeroSubtitle
 import kotlinx.collections.immutable.persistentListOf
@@ -255,39 +256,21 @@ internal fun ListenNowTabHost(
     }
 
     val openDownloads = remember(navState, downloadsViewModel) {
-        {
-            navState.openDownloadsFrom(
-                returnTarget = AppShellModalOverlay.NONE,
-                onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
-            )
-        }
+        { navState.openDownloadsFrom(AppShellModalOverlay.NONE, downloadsViewModel::refreshStorageStats) }
+    }
+    val openSettings = remember(navState, downloadsViewModel) {
+        { navState.openModal(AppShellModalOverlay.SETTINGS, forward = true, onRefreshStorageStats = downloadsViewModel::refreshStorageStats) }
     }
     val openPluginAuth: ((PluginAuthTab?) -> Unit)? = remember(
-        activeServer.id,
-        activeServer.isPlugin,
-        pluginAuthLauncher,
-        libraryBrowseViewModel,
+        activeServer.id, activeServer.isPlugin, pluginAuthLauncher, libraryBrowseViewModel,
     ) {
         if (activeServer.isPlugin) {
-            { tab ->
-                pluginAuthLauncher?.open(
-                    initialTab = tab,
-                    serverId = activeServer.id,
-                    onAuthChanged = libraryBrowseViewModel::refreshActiveLibrary,
-                )
-            }
-        } else {
-            null
-        }
+            { tab -> pluginAuthLauncher?.open(tab, activeServer.id, libraryBrowseViewModel::refreshActiveLibrary) }
+        } else null
     }
     val listenNowActions = remember(
-        activeServer.isPlugin,
-        scopedPluginLibrary,
-        libraryBrowseViewModel,
-        navigator,
-        onOpenAlbumWithZoom,
-        openDownloads,
-        openPluginAuth,
+        activeServer.isPlugin, scopedPluginLibrary, libraryBrowseViewModel, navigator,
+        onOpenAlbumWithZoom, openDownloads, openPluginAuth, openSettings,
     ) {
         bindListenNowActions(
             activeServer = activeServer,
@@ -298,6 +281,7 @@ internal fun ListenNowTabHost(
             onOpenDownloads = openDownloads,
             onOpenCustomizeHome = { showHomeSectionEditor = true },
             onOpenPluginAuth = openPluginAuth,
+            onOpenSettings = openSettings,
         )
     }
     val listenNowContent = ListenNowContentState(
@@ -316,14 +300,19 @@ internal fun ListenNowTabHost(
         genreCoverArtIds = genreCoverArtIds,
         homeStarredSongs = homeStarredSongs,
     )
+    val activePluginMeta = if (activeServer.isPlugin) {
+        val pluginViewModel: PluginSourceViewModel = viewModel()
+        val plugins by pluginViewModel.installedPlugins.collectAsStateWithLifecycle()
+        remember(plugins, activeServer.id) { plugins.firstOrNull { it.serverId == activeServer.id } }
+    } else null
     val listenNowPluginState = if (activeServer.isPlugin) {
         ListenNowPluginState(
             homeError = pluginHomeError,
             sectionOrder = activePluginHomeSectionOrder,
+            needsConfiguration = activePluginMeta != null && !activePluginMeta.authState.loggedIn && activePluginMeta.requiresConfiguration(),
+            needsSignIn = activePluginMeta != null && !activePluginMeta.authState.loggedIn && activePluginMeta.authSpec.hasAnyAuthMethod,
         )
-    } else {
-        ListenNowPluginState()
-    }
+    } else ListenNowPluginState()
 
     ListenNowScreen(
         activeServer = activeServer,
@@ -507,12 +496,8 @@ internal fun LibraryTabHost(
     val downloadedSongIds by downloadsViewModel.downloadedSongIds.collectAsStateWithLifecycle()
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
     val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
-    val installedPlugins = if (activeServer.isPlugin) {
-        val pluginViewModel: PluginSourceViewModel = viewModel()
-        pluginViewModel.installedPlugins.collectAsStateWithLifecycle().value
-    } else {
-        persistentListOf()
-    }
+    val pluginViewModel: PluginSourceViewModel = viewModel()
+    val installedPlugins by pluginViewModel.installedPlugins.collectAsStateWithLifecycle()
     val pluginLibrary by libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle()
     val pluginAuthLauncher = LocalPluginAuthLauncher.current
 

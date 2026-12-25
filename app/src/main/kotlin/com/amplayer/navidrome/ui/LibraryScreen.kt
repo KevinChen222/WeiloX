@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
@@ -100,9 +101,12 @@ import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginLibrarySignInCard
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
+import com.amplayer.navidrome.ui.server.LegacyArchitectureUpgradeNoticeCard
 import com.amplayer.navidrome.ui.server.QuickSourceSwitcherOverlay
 import com.amplayer.navidrome.ui.server.SourceSwitcherTriggerPill
 import com.amplayer.navidrome.ui.server.avatarInitial
+import com.amplayer.navidrome.ui.server.rememberLegacyMigrationUiBridge
+import com.amplayer.navidrome.ui.server.shouldShowLegacyUpgradeNotice
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
@@ -496,6 +500,12 @@ fun LibraryRootScreen(
     val rootOverscroll = rememberMochiOverscrollEffect()
     val hoistedReorderIcon = WeiloMochiIcons.reorderThree()
     val hoistedChevronForward = WeiloMochiIcons.chevronForward()
+    val activePluginMeta = remember(activeServer, installedPlugins) {
+        activeServer?.takeIf { it.isPlugin }?.let { srv -> installedPlugins.firstOrNull { it.serverId == srv.id } }
+    }
+    val migrationBridge = rememberLegacyMigrationUiBridge()
+    val pendingLegacyCount by migrationBridge.pendingLegacyCount.collectAsStateWithLifecycle()
+    val showLegacyUpgradeNotice = shouldShowLegacyUpgradeNotice(activeServer?.isSubsonic == true, pendingLegacyCount)
 
     CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides rootTopChromeKey) {
         Box(
@@ -568,9 +578,10 @@ fun LibraryRootScreen(
                                         SourceSwitcherTriggerPill(
                                             activeServer = activeServer,
                                             runtimeState = routeRuntimeStates[activeServer.id],
+                                            pluginMeta = activePluginMeta,
                                             onClick = { showSourceSwitcher = true },
                                             isCompact = true,
-                                            modifier = Modifier.widthIn(max = 104.dp),
+                                            modifier = Modifier.widthIn(max = 124.dp),
                                         )
                                     }
                                     val editToggleInteraction = remember { MutableInteractionSource() }
@@ -610,6 +621,17 @@ fun LibraryRootScreen(
                                 }
                             },
                         )
+                    }
+
+                    if (showLegacyUpgradeNotice) {
+                        item(key = "library_legacy_upgrade_notice", contentType = "legacy_upgrade_notice") {
+                            LegacyArchitectureUpgradeNoticeCard(
+                                bridge = migrationBridge,
+                                activeServerIsLegacy = activeServer?.isSubsonic == true,
+                                onExportBackup = onOpenSettings ?: onOpenServers,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            )
+                        }
                     }
 
                     if (activeServer == null) {
@@ -737,6 +759,7 @@ fun LibraryRootScreen(
                             SourceSwitcherTriggerPill(
                                 activeServer = activeServer,
                                 runtimeState = routeRuntimeStates[activeServer.id],
+                                pluginMeta = activePluginMeta,
                                 onClick = { showSourceSwitcher = true },
                                 isCompact = true,
                             )
@@ -777,20 +800,10 @@ internal fun resolveLibraryCategoryCountLabel(
     downloadedCount: Int,
     activeServer: ServerConfig,
     pluginLibrary: PluginLibraryState? = null,
-): String = resolveLibraryCategoryCountLabelMatrix(
-    category = category,
-    counts = counts,
-    overview = overview,
-    realAlbumCount = realAlbumCount,
-    downloadedCount = downloadedCount,
-    activeServer = activeServer,
-    pluginLibrary = pluginLibrary,
-)
+): String = resolveLibraryCategoryCountLabelMatrix(category, counts, overview, realAlbumCount, downloadedCount, activeServer, pluginLibrary)
 
-internal fun shouldCollectFullLibraryOverview(
-    subPage: LibrarySubPage,
-    isLocalFolder: Boolean,
-): Boolean = shouldCollectFullLibraryOverviewMatrix(subPage, isLocalFolder)
+internal fun shouldCollectFullLibraryOverview(subPage: LibrarySubPage, isLocalFolder: Boolean): Boolean =
+    shouldCollectFullLibraryOverviewMatrix(subPage, isLocalFolder)
 
 internal fun mapPluginHiddenCategoryToken(token: String): LibraryCategoryKey? =
     mapPluginHiddenCategoryTokenMatrix(token)
@@ -808,17 +821,8 @@ internal fun resolveLibraryDisplayedCategories(
     pluginHiddenCategories: List<String> = emptyList(),
     hasFavoriteCustomSections: Boolean = false,
 ): List<LibraryCategoryKey> = resolveLibraryDisplayedCategoriesMatrix(
-    normalizedOrder = normalizedOrder,
-    workingOrder = workingOrder,
-    pendingCommittedOrder = pendingCommittedOrder,
-    hiddenCategories = hiddenCategories,
-    editMode = editMode,
-    showDownloads = showDownloads,
-    isPluginSource = isPluginSource,
-    supportsPodcasts = supportsPodcasts,
-    pluginCapabilities = pluginCapabilities,
-    pluginHiddenCategories = pluginHiddenCategories,
-    hasFavoriteCustomSections = hasFavoriteCustomSections,
+    normalizedOrder, workingOrder, pendingCommittedOrder, hiddenCategories, editMode, showDownloads,
+    isPluginSource, supportsPodcasts, pluginCapabilities, pluginHiddenCategories, hasFavoriteCustomSections,
 )
 
 internal fun reorderLibraryCategories(
@@ -826,15 +830,8 @@ internal fun reorderLibraryCategories(
     displayedOrder: List<LibraryCategoryKey>,
     fromIndex: Int,
     toIndex: Int,
-): List<LibraryCategoryKey>? = reorderLibraryCategoriesMatrix(
-    workingOrder = workingOrder,
-    displayedOrder = displayedOrder,
-    fromIndex = fromIndex,
-    toIndex = toIndex,
-)
+): List<LibraryCategoryKey>? = reorderLibraryCategoriesMatrix(workingOrder, displayedOrder, fromIndex, toIndex)
 
-internal fun resolveLibraryCategoryDividerInset(editMode: Boolean): Dp =
-    resolveLibraryCategoryDividerInsetMatrix(editMode)
+internal fun resolveLibraryCategoryDividerInset(editMode: Boolean): Dp = resolveLibraryCategoryDividerInsetMatrix(editMode)
 
-internal fun <T : Any> LazyPagingItems<T>.safeGet(index: Int): T? =
-    if (index in 0 until itemCount) this[index] else null
+internal fun <T : Any> LazyPagingItems<T>.safeGet(index: Int): T? = if (index in 0 until itemCount) this[index] else null

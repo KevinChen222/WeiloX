@@ -219,9 +219,9 @@
 
     <!-- Backup & Restore -->
     <string name="settings_backup_section_header">Backup &amp; Restore</string>
-    <string name="settings_backup_export_subtitle">Select categories to export (v5)</string>
+    <string name="settings_backup_export_subtitle">Select categories to export (v6)</string>
     <string name="settings_backup_import_title">Import Backup</string>
-    <string name="settings_backup_import_subtitle">Choose categories to restore, compatible with v1–v5</string>
+    <string name="settings_backup_import_subtitle">Choose categories to restore, compatible with v1–v6</string>
     <string name="settings_backup_more_options_title">More Backup Options</string>
     <string name="settings_backup_working">Working…</string>
     <string name="settings_backup_compat_export">Legacy Export</string>
@@ -242,7 +242,7 @@
     <string name="settings_backup_v2_reason_mixed_tls">Combines system-trusted HTTPS and self-signed TOFU certificate routes</string>
     <string name="settings_backup_v2_reason_separator">, </string>
     <string name="settings_backup_v2_issue_line">• %1$s: %2$s\n</string>
-    <string name="settings_backup_v2_warning_footer">Exporting a full v5 backup is recommended. For older app compatibility, you can also export compatible primary routes only (incompatible routes, plugin manifests, and local listening history will not be written to v2).</string>
+    <string name="settings_backup_v2_warning_footer">Exporting a full v6 backup is recommended. For older app compatibility, you can also export compatible primary routes only (incompatible routes, plugin manifests, and local listening history will not be written to v2).</string>
     <string name="settings_backup_restore_failed_none_applied">Restore failed without modifying existing settings. Check the backup file and try again.</string>
     <string name="settings_backup_restore_partial_failure">%1$s applied, but %2$s failed to restore. Re-import the same backup file to retry.</string>
     <string name="settings_backup_stage_validation">backup validation</string>

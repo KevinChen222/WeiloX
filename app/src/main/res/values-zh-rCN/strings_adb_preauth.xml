@@ -44,5 +44,5 @@
     <string name="settings_adb_preauth_forbidden_subtitle">PLUGIN_TEST_PLAYBACK、PLAYLIST_WRITE、PLAYLIST_NAV 与 MCP_LOOPBACK 始终需要在活跃会话中由人工单独授权。</string>
 
     <string name="settings_adb_preauth_warning_title">ADB Shell UID 2000 与仅限本机存储</string>
-    <string name="settings_adb_preauth_warning_message">Android 通过 Binder.getCallingUid() 仅能识别 ADB Shell（UID 2000），无法区分具体已配对电脑。预授权仅保存在应用私有 noBackupFilesDir（排除在 Android 自动备份与 WeiloX 备份 v5 之外），且自动化指令永远无法修改预授权设置。</string>
+    <string name="settings_adb_preauth_warning_message">Android 通过 Binder.getCallingUid() 仅能识别 ADB Shell（UID 2000），无法区分具体已配对电脑。预授权仅保存在应用私有 noBackupFilesDir（排除在 Android 自动备份与 WeiloX 备份 v6 之外），且自动化指令永远无法修改预授权设置。</string>
 </resources>

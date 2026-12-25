@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.LazyPagingItems
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
@@ -111,6 +112,9 @@ import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.navigation.resolveRootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.server.LegacyArchitectureUpgradeNoticeCard
+import com.amplayer.navidrome.ui.server.rememberLegacyMigrationUiBridge
+import com.amplayer.navidrome.ui.server.shouldShowLegacyUpgradeNotice
 import java.io.File
 import kotlin.math.ceil
 import kotlinx.collections.immutable.persistentListOf
@@ -470,6 +474,9 @@ fun ListenNowScreen(
         anchorRegistry?.activeTopChromeKey == homeTopChromeKey
     val hoistedChevronForward = WeiloMochiIcons.chevronForward()
     val hoistedMusicalNotes = WeiloMochiIcons.musicalNotes(selected = false)
+    val migrationBridge = rememberLegacyMigrationUiBridge()
+    val pendingLegacyCount by migrationBridge.pendingLegacyCount.collectAsStateWithLifecycle()
+    val showLegacyUpgradeNotice = shouldShowLegacyUpgradeNotice(activeServer.isSubsonic, pendingLegacyCount)
 
     CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides homeTopChromeKey) {
         Box(
@@ -523,9 +530,16 @@ fun ListenNowScreen(
 
                 if (content.offlineMode) {
                     item(key = "home_offline_banner", contentType = "offline_banner") {
-                        HomeOfflineModeBanner(
-                            hoistedChevronForward = hoistedChevronForward,
-                            onOpenDownloads = actions.onOpenDownloads,
+                        HomeOfflineModeBanner(hoistedChevronForward = hoistedChevronForward, onOpenDownloads = actions.onOpenDownloads)
+                    }
+                }
+                if (showLegacyUpgradeNotice) {
+                    item(key = "home_legacy_upgrade_notice", contentType = "legacy_upgrade_notice") {
+                        LegacyArchitectureUpgradeNoticeCard(
+                            bridge = migrationBridge,
+                            activeServerIsLegacy = activeServer.isSubsonic,
+                            onExportBackup = { actions.onOpenSettings?.invoke() },
+                            modifier = Modifier.padding(horizontal = 20.dp),
                         )
                     }
                 }
@@ -586,6 +600,8 @@ fun ListenNowScreen(
                     item(key = "plugin_home_empty", contentType = "plugin_home_empty") {
                         PluginHomeEmptyOrErrorState(
                             homeError = pluginState.homeError,
+                            needsConfiguration = pluginState.needsConfiguration,
+                            needsSignIn = pluginState.needsSignIn,
                             onRefresh = onRefresh,
                             onOpenPluginAuth = actions.onOpenPluginAuth,
                         )
@@ -593,14 +609,15 @@ fun ListenNowScreen(
                 }
             }
 
-            ListenNowPinnedTopBar(
-                collapseState = collapseState,
+            AmPinnedGlassTopBar(
+                title = stringResource(R.string.bm_home_title),
+                visible = collapseState.isPinned,
+                modifier = Modifier.align(Alignment.TopCenter).albumZoomSourceTopChrome(homeTopChromeKey),
                 backdrop = topBarBackdrop,
                 canSampleBackdrop = { topBarBackdropEnabled },
                 onGlassVisibleChanged = { isTopBarGlassVisible = it },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .albumZoomSourceTopChrome(homeTopChromeKey),
+                useProgressiveScrim = true,
+                showCollapsedTitle = false,
             )
 
             MochiRefreshIndicator(
@@ -613,26 +630,6 @@ fun ListenNowScreen(
             )
         }
     }
-}
-
-@Composable
-private fun ListenNowPinnedTopBar(
-    collapseState: AmLargeTitleCollapseState,
-    backdrop: LiquidBackdrop,
-    canSampleBackdrop: () -> Boolean,
-    onGlassVisibleChanged: ((Boolean) -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    AmPinnedGlassTopBar(
-        title = stringResource(R.string.bm_home_title),
-        visible = collapseState.isPinned,
-        modifier = modifier,
-        backdrop = backdrop,
-        canSampleBackdrop = canSampleBackdrop,
-        onGlassVisibleChanged = onGlassVisibleChanged,
-        useProgressiveScrim = true,
-        showCollapsedTitle = false,
-    )
 }
 
 internal enum class ListenNowSection {

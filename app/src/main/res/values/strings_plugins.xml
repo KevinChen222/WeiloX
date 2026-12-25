@@ -8,14 +8,15 @@
     <string name="plugin_disabled_badge">Disabled</string>
     <string name="plugin_logged_in_badge">Signed In</string>
     <string name="plugin_not_logged_in_badge">Guest</string>
+    <string name="plugin_not_configured_badge">Not configured</string>
 
     <!-- Add / Import -->
-    <string name="plugin_add_from_file">Import Local Plugin (.zip / .js)</string>
-    <string name="plugin_add_from_url">Import from URL (.zip / .js)</string>
+    <string name="plugin_add_from_file">Import Local Plugin (.wlxplugin / .zip / .js)</string>
+    <string name="plugin_add_from_url">Import from URL (.wlxplugin / .zip / .js)</string>
     <string name="plugin_manage_or_import">Manage or Import Plugins</string>
     <string name="plugin_import_url_title">Import Plugin from URL</string>
-    <string name="plugin_import_url_message">Enter a direct HTTPS link to a plugin package (.zip) or JavaScript script (.js).</string>
-    <string name="plugin_import_url_placeholder">https://example.com/plugin.zip</string>
+    <string name="plugin_import_url_message">Enter a direct HTTPS link to a plugin package (.wlxplugin / .zip) or JavaScript script (.js).</string>
+    <string name="plugin_import_url_placeholder">https://example.com/plugin.wlxplugin</string>
     <string name="plugin_import_url_action">Fetch &amp; Preview</string>
     <string name="plugin_import_parsing">Inspecting plugin package…</string>
     <string name="plugin_import_confirm_title">Confirm Plugin Import</string>
@@ -129,6 +130,11 @@
     <string name="plugin_home_empty_title">Ready to Explore</string>
     <string name="plugin_home_empty_body">Pull down to refresh or search for tracks, albums, artists, and playlists.</string>
     <string name="plugin_home_retry">Refresh</string>
+    <string name="plugin_home_setup_required_title">Configure Server / Sign In</string>
+    <string name="plugin_home_setup_required_body">Configure server endpoints and credentials, or sign in to load content for this source.</string>
+    <string name="plugin_home_configure_action">Configure Server / Sign In</string>
+    <string name="plugin_import_multi_instance_prompt_toast">Package “%1$s” installed. Create and configure your first server instance.</string>
+    <string name="plugin_import_setup_required_toast">Plugin “%1$s” installed. Complete configuration to continue.</string>
 
     <!-- Plugin Account Library & Daily Recommendations -->
     <string name="plugin_daily_hero_eyebrow">OFFICIAL DAILY</string>
@@ -150,9 +156,9 @@
     <string name="plugin_library_empty_body">Items saved in your account will appear here.</string>
     <string name="plugin_library_loading">Loading account library…</string>
 
-    <!-- Backup v5 -->
-    <string name="settings_backup_menu_export_v5">Export Full Backup (v5)</string>
-    <string name="settings_backup_downgrade_export_v5">Export Full Backup (v5)</string>
+    <!-- Backup v6 -->
+    <string name="settings_backup_menu_export_v5">Export Full Backup (v6)</string>
+    <string name="settings_backup_downgrade_export_v5">Export Full Backup (v6)</string>
     <string name="settings_backup_restore_plugins_suffix"> Also includes %1$d plugin metadata entries (re-import non-embedded local packages/scripts &amp; sign in again; secrets are never backed up).</string>
 
     <!-- v2.0.32: Artist Full Discography Pagination -->

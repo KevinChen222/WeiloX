@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -284,140 +284,135 @@ internal fun PluginImportConfirmDialog(
             ),
         ),
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            WeiloMochiDialogScrollContent(maxHeight = 290.dp) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (shownDiff != null && shownDiff.requiresConfirmation) {
-                        val diffLines = buildList {
-                            if (shownDiff.addedDomains.isNotEmpty()) {
-                                add(
-                                    stringResource(
-                                        R.string.plugin_update_diff_domains_added,
-                                        shownDiff.addedDomains.joinToString(", "),
-                                    ),
-                                )
-                            }
-                            if (shownDiff.relaxedPrivateNetwork) {
-                                add(stringResource(R.string.plugin_update_diff_private_network))
-                            }
-                        }
-                        if (diffLines.isNotEmpty()) {
-                            WeiloMochiTipBanner(
-                                title = diffLines.joinToString("\n"),
-                                tone = WeiloTipBannerTone.Warning,
-                                modifier = Modifier.testTag("plugin_update_permission_diff_banner"),
-                            )
-                        }
-                    }
-
-                    if (!isHostCompatible && !shown.minHostVersion.isNullOrBlank()) {
-                        WeiloMochiTipBanner(
-                            title = stringResource(
-                                R.string.plugin_min_host_version_incompatible,
-                                shown.minHostVersion.orEmpty(),
-                                currentHostVersion,
-                            ),
-                            tone = WeiloTipBannerTone.Error,
-                            modifier = Modifier.testTag("plugin_min_host_version_banner"),
-                        )
-                    }
-
-                    WeiloMochiListCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        showDividers = false,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            PreviewMetaRow(
-                                label = stringResource(R.string.plugin_import_meta_name),
-                                value = shown.name,
-                            )
-                            PreviewMetaRow(
-                                label = stringResource(R.string.plugin_import_meta_kind),
-                                value = stringResource(
-                                    if (shown.kind == PluginKind.LX_ENHANCER) {
-                                        R.string.plugin_import_meta_kind_enhancer
-                                    } else {
-                                        R.string.plugin_import_meta_kind_primary
-                                    },
+        WeiloMochiDialogScrollContent(maxHeight = 380.dp) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (shownDiff != null && shownDiff.requiresConfirmation) {
+                    val diffLines = buildList {
+                        if (shownDiff.addedDomains.isNotEmpty()) {
+                            add(
+                                stringResource(
+                                    R.string.plugin_update_diff_domains_added,
+                                    shownDiff.addedDomains.joinToString(", "),
                                 ),
                             )
-                            PreviewMetaRow(
-                                label = stringResource(R.string.plugin_import_meta_format),
-                                value = packageFormatSummary,
-                                modifier = Modifier.testTag("plugin_import_meta_format_row"),
-                            )
-                            PreviewMetaRow(
-                                label = stringResource(R.string.plugin_import_meta_author),
-                                value = shown.author?.takeIf { it.isNotBlank() } ?: unknownText,
-                            )
-                            PreviewMetaRow(
-                                label = stringResource(R.string.plugin_import_meta_version),
-                                value = shown.version?.takeIf { it.isNotBlank() } ?: unknownText,
-                            )
-                            if (!shown.minHostVersion.isNullOrBlank()) {
-                                PreviewMetaRow(
-                                    label = stringResource(R.string.plugin_import_meta_min_host_version),
-                                    value = "v${shown.minHostVersion}",
-                                )
-                            }
-                            PreviewMetaRow(
-                                label = stringResource(R.string.plugin_import_meta_capabilities),
-                                value = capabilitiesSummary,
-                                maxLines = 8,
-                            )
-                            PreviewMetaRow(
-                                label = stringResource(R.string.plugin_import_meta_auth_modes),
-                                value = authModesSummary,
-                            )
-                            if (requestPolicySummary != null) {
-                                PreviewMetaRow(
-                                    label = stringResource(R.string.plugin_import_meta_request_policy),
-                                    value = requestPolicySummary,
-                                )
-                            }
-                            PreviewMetaRow(
-                                label = stringResource(R.string.plugin_import_meta_network_policy),
-                                value = networkPolicySummary,
-                            )
-                            PreviewMetaRow(
-                                label = stringResource(R.string.plugin_import_meta_domains),
-                                value = domainsSummary,
-                            )
+                        }
+                        if (shownDiff.relaxedPrivateNetwork) {
+                            add(stringResource(R.string.plugin_update_diff_private_network))
                         }
                     }
-
-                    if (shown.warnings.isNotEmpty()) {
+                    if (diffLines.isNotEmpty()) {
                         WeiloMochiTipBanner(
-                            title = shown.warnings.joinToString("\n"),
+                            title = diffLines.joinToString("\n"),
                             tone = WeiloTipBannerTone.Warning,
-                        )
-                    }
-
-                    if (!errorMessage.isNullOrBlank()) {
-                        WeiloMochiTipBanner(
-                            title = errorMessage,
-                            tone = WeiloTipBannerTone.Error,
+                            modifier = Modifier.testTag("plugin_update_permission_diff_banner"),
                         )
                     }
                 }
-            }
 
-            WeiloMochiTipBanner(
-                title = stringResource(R.string.plugin_import_disclaimer),
-                tone = WeiloTipBannerTone.Info,
-                modifier = Modifier.testTag("plugin_import_disclaimer_banner"),
-            )
+                if (!isHostCompatible && !shown.minHostVersion.isNullOrBlank()) {
+                    WeiloMochiTipBanner(
+                        title = stringResource(
+                            R.string.plugin_min_host_version_incompatible,
+                            shown.minHostVersion.orEmpty(),
+                            currentHostVersion,
+                        ),
+                        tone = WeiloTipBannerTone.Error,
+                        modifier = Modifier.testTag("plugin_min_host_version_banner"),
+                    )
+                }
+
+                WeiloMochiListCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    showDividers = false,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PreviewMetaRow(
+                            label = stringResource(R.string.plugin_import_meta_name),
+                            value = shown.name,
+                        )
+                        PreviewMetaRow(
+                            label = stringResource(R.string.plugin_import_meta_kind),
+                            value = stringResource(
+                                if (shown.kind == PluginKind.LX_ENHANCER) {
+                                    R.string.plugin_import_meta_kind_enhancer
+                                } else {
+                                    R.string.plugin_import_meta_kind_primary
+                                },
+                            ),
+                        )
+                        PreviewMetaRow(
+                            label = stringResource(R.string.plugin_import_meta_format),
+                            value = packageFormatSummary,
+                            modifier = Modifier.testTag("plugin_import_meta_format_row"),
+                        )
+                        PreviewMetaRow(
+                            label = stringResource(R.string.plugin_import_meta_author),
+                            value = shown.author?.takeIf { it.isNotBlank() } ?: unknownText,
+                        )
+                        PreviewMetaRow(
+                            label = stringResource(R.string.plugin_import_meta_version),
+                            value = shown.version?.takeIf { it.isNotBlank() } ?: unknownText,
+                        )
+                        if (!shown.minHostVersion.isNullOrBlank()) {
+                            PreviewMetaRow(
+                                label = stringResource(R.string.plugin_import_meta_min_host_version),
+                                value = "v${shown.minHostVersion}",
+                            )
+                        }
+                        PreviewMetaRow(
+                            label = stringResource(R.string.plugin_import_meta_capabilities),
+                            value = capabilitiesSummary,
+                            maxLines = 8,
+                        )
+                        PreviewMetaRow(
+                            label = stringResource(R.string.plugin_import_meta_auth_modes),
+                            value = authModesSummary,
+                        )
+                        if (requestPolicySummary != null) {
+                            PreviewMetaRow(
+                                label = stringResource(R.string.plugin_import_meta_request_policy),
+                                value = requestPolicySummary,
+                            )
+                        }
+                        PreviewMetaRow(
+                            label = stringResource(R.string.plugin_import_meta_network_policy),
+                            value = networkPolicySummary,
+                        )
+                        PreviewMetaRow(
+                            label = stringResource(R.string.plugin_import_meta_domains),
+                            value = domainsSummary,
+                        )
+                    }
+                }
+
+                if (shown.warnings.isNotEmpty()) {
+                    WeiloMochiTipBanner(
+                        title = shown.warnings.joinToString("\n"),
+                        tone = WeiloTipBannerTone.Warning,
+                    )
+                }
+
+                if (!errorMessage.isNullOrBlank()) {
+                    WeiloMochiTipBanner(
+                        title = errorMessage,
+                        tone = WeiloTipBannerTone.Error,
+                    )
+                }
+
+                WeiloMochiTipBanner(
+                    title = stringResource(R.string.plugin_import_disclaimer),
+                    tone = WeiloTipBannerTone.Info,
+                    modifier = Modifier.testTag("plugin_import_disclaimer_banner"),
+                )
+            }
         }
     }
 }
@@ -619,7 +614,7 @@ private fun PreviewMetaRow(
             text = label,
             style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.Medium),
             color = colors.labelSecondary,
-            modifier = Modifier.width(104.dp),
+            modifier = Modifier.widthIn(min = 92.dp, max = 118.dp),
         )
         Text(
             text = value,

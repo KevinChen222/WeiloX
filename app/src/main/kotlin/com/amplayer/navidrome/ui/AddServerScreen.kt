@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.automationTarget
@@ -34,7 +35,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
@@ -44,9 +44,10 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
-import com.amplayer.navidrome.ui.server.LegacyMigrationBannerCard
+import com.amplayer.navidrome.ui.server.LegacyArchitectureUpgradeNoticeCard
 import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.server.rememberLegacyMigrationUiBridge
+import com.amplayer.navidrome.ui.server.shouldShowLegacyUpgradeNotice
 import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
@@ -54,6 +55,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
+import ui.feice.mochi.list.MochiListSectionHeader
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
@@ -85,6 +87,8 @@ internal fun AddServerScreen(
     val topContentClearance = computeSettingsSubPageTopClearance(statusBarTop)
     val scrollState = rememberScrollState()
     val migrationBridge = rememberLegacyMigrationUiBridge()
+    val pendingLegacyCount by migrationBridge.pendingLegacyCount.collectAsStateWithLifecycle()
+    val showLegacyNotice = shouldShowLegacyUpgradeNotice(server?.isSubsonic == true, pendingLegacyCount)
     val busy = formState.isSubmitting
     var pendingServerRemoval by rememberSaveable { mutableStateOf(false) }
 
@@ -140,64 +144,71 @@ internal fun AddServerScreen(
                             ),
                         verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
                     ) {
-                        LegacyMigrationBannerCard(
-                            bridge = migrationBridge,
-                            onInstallNavidromePlugin = onImportPluginFile,
-                        )
+                        if (showLegacyNotice) {
+                            LegacyArchitectureUpgradeNoticeCard(
+                                bridge = migrationBridge,
+                                activeServerIsLegacy = server?.isSubsonic == true,
+                                onExportBackup = onBack,
+                            )
+                        }
 
                         if (server == null) {
-                            WeiloMochiListSection(
-                                header = stringResource(R.string.server_local_first_add_header),
-                                footer = stringResource(R.string.server_local_first_add_subtitle),
-                                animateHeight = false,
-                            ) {
-                                WeiloMochiListRow(
-                                    title = stringResource(R.string.server_settings_add_source_local),
-                                    subtitle = stringResource(R.string.server_onboarding_local_music_subtitle),
-                                    chevron = true,
-                                    enabled = !busy,
-                                    onClick = onAddLocalFolder,
-                                    modifier = Modifier
-                                        .testTag("add_server_local_folder_row")
-                                        .automationTarget("servers.add.local_folder", enabled = !busy, onClick = onAddLocalFolder),
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MochiListSectionHeader(
+                                    text = stringResource(R.string.server_local_first_add_header),
+                                    color = colors.labelSecondary,
                                 )
-                                multiInstancePackages.forEach { pkg ->
-                                    WeiloMochiListRow(
-                                        title = stringResource(R.string.plugin_multi_instance_add_for_package, pkg.name),
-                                        subtitle = pkg.description?.takeIf { it.isNotBlank() }
-                                            ?: stringResource(R.string.plugin_multi_instance_dialog_message),
-                                        chevron = true,
+                                WeiloMochiListCard(animateHeight = false) {
+                                    OnboardingActionRow(
+                                        title = stringResource(R.string.server_settings_add_source_local),
+                                        subtitle = stringResource(R.string.server_onboarding_local_music_subtitle),
                                         enabled = !busy,
-                                        onClick = { onAddPluginInstance(pkg) },
+                                        onClick = onAddLocalFolder,
                                         modifier = Modifier
-                                            .testTag("add_server_plugin_instance_${pkg.packageId}")
-                                            .automationTarget(
-                                                id = "servers.add.plugin_instance",
-                                                entryId = pkg.packageId,
-                                                enabled = !busy,
-                                                onClick = { onAddPluginInstance(pkg) },
-                                            ),
+                                            .testTag("add_server_local_folder_row")
+                                            .automationTarget("servers.add.local_folder", enabled = !busy, onClick = onAddLocalFolder),
+                                    )
+                                    multiInstancePackages.forEach { pkg ->
+                                        OnboardingActionRow(
+                                            title = stringResource(R.string.plugin_multi_instance_add_for_package, pkg.name),
+                                            subtitle = pkg.description?.takeIf { it.isNotBlank() }
+                                                ?: stringResource(R.string.plugin_multi_instance_dialog_message),
+                                            enabled = !busy,
+                                            onClick = { onAddPluginInstance(pkg) },
+                                            modifier = Modifier
+                                                .testTag("add_server_plugin_instance_${pkg.packageId}")
+                                                .automationTarget(
+                                                    id = "servers.add.plugin_instance",
+                                                    entryId = pkg.packageId,
+                                                    enabled = !busy,
+                                                    onClick = { onAddPluginInstance(pkg) },
+                                                ),
+                                        )
+                                    }
+                                    OnboardingActionRow(
+                                        title = stringResource(R.string.plugin_add_from_file),
+                                        subtitle = stringResource(R.string.server_onboarding_plugin_file_subtitle),
+                                        enabled = !busy,
+                                        onClick = onImportPluginFile,
+                                        modifier = Modifier
+                                            .testTag("add_server_import_plugin_file_row")
+                                            .automationTarget("servers.add.import_plugin_file", enabled = !busy, onClick = onImportPluginFile),
+                                    )
+                                    OnboardingActionRow(
+                                        title = stringResource(R.string.plugin_add_from_url),
+                                        subtitle = stringResource(R.string.server_onboarding_plugin_url_subtitle),
+                                        enabled = !busy,
+                                        onClick = onImportPluginUrl,
+                                        modifier = Modifier
+                                            .testTag("add_server_import_plugin_url_row")
+                                            .automationTarget("servers.add.import_plugin_url", enabled = !busy, onClick = onImportPluginUrl),
                                     )
                                 }
-                                WeiloMochiListRow(
-                                    title = stringResource(R.string.plugin_add_from_file),
-                                    subtitle = stringResource(R.string.server_onboarding_plugin_file_subtitle),
-                                    chevron = true,
-                                    enabled = !busy,
-                                    onClick = onImportPluginFile,
-                                    modifier = Modifier
-                                        .testTag("add_server_import_plugin_file_row")
-                                        .automationTarget("servers.add.import_plugin_file", enabled = !busy, onClick = onImportPluginFile),
-                                )
-                                WeiloMochiListRow(
-                                    title = stringResource(R.string.plugin_add_from_url),
-                                    subtitle = stringResource(R.string.server_onboarding_plugin_url_subtitle),
-                                    chevron = true,
-                                    enabled = !busy,
-                                    onClick = onImportPluginUrl,
-                                    modifier = Modifier
-                                        .testTag("add_server_import_plugin_url_row")
-                                        .automationTarget("servers.add.import_plugin_url", enabled = !busy, onClick = onImportPluginUrl),
+                                Text(
+                                    text = stringResource(R.string.server_local_first_add_subtitle),
+                                    style = AmTheme.typography.caption1,
+                                    color = colors.labelSecondary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                                 )
                             }
                         } else {

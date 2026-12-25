@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.automationTarget
@@ -112,6 +113,11 @@ internal fun ServerManagementOverviewPane(
     val colors = AmTheme.colors
     val isNavTransitioning = LocalIsNavTransitioning.current
     val migrationBridge = rememberLegacyMigrationUiBridge()
+    val pendingLegacyCount by migrationBridge.pendingLegacyCount.collectAsStateWithLifecycle()
+    val showLegacyUpgradeNotice = shouldShowLegacyUpgradeNotice(
+        activeServerIsLegacySubsonic = activeServer?.isSubsonic == true,
+        pendingLegacyCount = pendingLegacyCount,
+    )
     RegisterAutomationScrollContainer("servers.manage.list", listState = listState)
     val isOverviewScrolled by remember(listState) {
         derivedStateOf {
@@ -150,11 +156,14 @@ internal fun ServerManagementOverviewPane(
             ),
             verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
         ) {
-            item(key = "server_legacy_migration") {
-                LegacyMigrationBannerCard(
-                    bridge = migrationBridge,
-                    onInstallNavidromePlugin = onLaunchPluginFilePicker,
-                )
+            if (showLegacyUpgradeNotice) {
+                item(key = "server_legacy_migration") {
+                    LegacyArchitectureUpgradeNoticeCard(
+                        bridge = migrationBridge,
+                        activeServerIsLegacy = activeServer?.isSubsonic == true,
+                        onExportBackup = onBack,
+                    )
+                }
             }
 
             if (backupStatusContent != null) {
@@ -191,7 +200,7 @@ internal fun ServerManagementOverviewPane(
                                 ?.takeIf { it.authSpec.hasAnyAuthMethod }
                                 ?.let { meta -> { onOpenQuickPluginAuth(meta.pluginId) } },
                         )
-                        if (activeServer.isSubsonic || activePluginMeta?.capabilities?.supportsShareManagement == true) {
+                        if (activePluginMeta?.capabilities?.supportsShareManagement == true) {
                             ServerSharesEntryRow(
                                 enabled = !isSubmitting,
                                 onClick = { onOpenServerShares(activeServer) },
@@ -343,8 +352,8 @@ internal fun ServerOverviewCard(
     val colors = AmTheme.colors
     val cardShape = remember { MochiRoundedRectangle(26.dp) }
     val cardContainer = weiloMochiListColors().container
-    var quickRouteBounds by remember { mutableStateOf<Rect?>(null) }
-    val dotColor = healthToneColor(resolveServerHealthTone(server, runtime))
+    val dotColor = healthToneColor(resolveServerHealthTone(server, runtime, pluginMeta))
+    val pluginReadiness = if (server.isPlugin) resolvePluginReadiness(pluginMeta) else null
     val subtitle = when {
         server.isLocalFolder -> {
             val entries = remember(server.primaryUrl) { LocalFolderManifestCodec.decode(server.primaryUrl) }
@@ -360,15 +369,19 @@ internal fun ServerOverviewCard(
             buildList {
                 add(stringResource(R.string.plugin_section_header))
                 pluginMeta?.version?.takeIf { it.isNotBlank() }?.let { add("v$it") }
-                if (pluginMeta?.authState?.loggedIn == true) {
-                    val nick = pluginMeta.authState.account?.nickname?.takeIf { it.isNotBlank() }
-                    add(
-                        if (nick != null) {
-                            stringResource(R.string.plugin_auth_status_signed_in, nick)
-                        } else {
-                            stringResource(R.string.plugin_logged_in_badge)
-                        },
-                    )
+                when {
+                    pluginMeta?.authState?.loggedIn == true -> {
+                        val nick = pluginMeta.authState.account?.nickname?.takeIf { it.isNotBlank() }
+                        add(
+                            if (nick != null) {
+                                stringResource(R.string.plugin_auth_status_signed_in, nick)
+                            } else {
+                                stringResource(R.string.plugin_logged_in_badge)
+                            },
+                        )
+                    }
+                    pluginReadiness == PluginReadiness.UNCONFIGURED -> add(stringResource(R.string.plugin_not_configured_badge))
+                    pluginReadiness == PluginReadiness.NEEDS_AUTH -> add(stringResource(R.string.plugin_not_logged_in_badge))
                 }
             }.joinToString(" · ")
         }
@@ -551,32 +564,6 @@ internal fun ServerOverviewCard(
                 ) {
                     Text(
                         text = stringResource(R.string.plugin_detail_login_action),
-                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (enabled) colors.brandText else colors.labelTertiary,
-                    )
-                }
-            }
-            server.isSubsonic -> {
-                WeiloMochiButton(
-                    onClick = { onQuickRoutePicker(quickRouteBounds) },
-                    enabled = enabled,
-                    style = MochiButtonStyle.Tonal,
-                    minHeight = 34.dp,
-                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
-                    yieldToScroll = true,
-                    modifier = Modifier
-                        .testTag("server_quick_route_${server.id.value}")
-                        .onGloballyPositioned { coords ->
-                            if (coords.isAttached) {
-                                val rect = coords.boundsInWindow().takeIf { !it.isEmpty }
-                                quickRouteBounds = rect
-                                onQuickRouteBoundsChanged?.invoke(rect)
-                            }
-                        }
-                        .graphicsLayer { alpha = if (isQuickRouteTriggerHidden) 0f else 1f },
-                ) {
-                    Text(
-                        text = stringResource(R.string.server_settings_switch_route),
                         style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                         color = if (enabled) colors.brandText else colors.labelTertiary,
                     )

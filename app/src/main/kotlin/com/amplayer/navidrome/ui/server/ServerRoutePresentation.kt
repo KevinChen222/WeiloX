@@ -17,6 +17,7 @@ import com.amplayer.navidrome.core.model.ServerEndpoint
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.core.network.ServerUrlNormalizer
+import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import java.net.URI
 
@@ -269,13 +270,18 @@ internal fun resolveActiveEndpoint(
 internal fun resolveServerHealthTone(
     server: ServerConfig,
     runtime: ServerRouteRuntimeState?,
+    pluginMeta: InstalledPlugin? = null,
+    hasConfiguredEndpoints: Boolean? = null,
 ): ServerHealthTone {
     if (server.isLocalFolder) {
         val hasEnabled = LocalFolderManifestCodec.enabledFolders(server.primaryUrl).isNotEmpty()
         return if (hasEnabled) ServerHealthTone.HEALTHY else ServerHealthTone.NEUTRAL
     }
     if (server.isPlugin) {
-        return ServerHealthTone.HEALTHY
+        return resolvePluginHealthTone(
+            pluginMeta = pluginMeta,
+            hasConfiguredEndpoints = hasConfiguredEndpoints,
+        )
     }
     val activeEp = resolveActiveEndpoint(server, runtime)
     val snapshot = activeEp?.let { runtime?.endpointHealth?.get(it.id) }

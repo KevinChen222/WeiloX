@@ -141,6 +141,7 @@ internal fun AppShellBrowseHost(
     val density = LocalDensity.current
     val anchorRegistryHolder = remember { BrowseAnchorRegistryHolder() }
     val libraryTitleZoomRegistry = LocalLibraryTitleZoomRegistry.current
+    val isSessionReady by serverSessionViewModel.isSessionReady.collectAsStateWithLifecycle()
     var isLayer0UserScrolling by remember { mutableStateOf(false) }
 
     val browseNestedScrollConnection = remember(scrollSignal, browseScope, nestedScrollKey) {
@@ -295,24 +296,16 @@ internal fun AppShellBrowseHost(
             )
             .background(AmTheme.colors.bgCanvas),
     ) {
-        if (activeServerId == null) {
-            OnboardingServerHost(
-                serverSessionViewModel = serverSessionViewModel,
-                navState = navState,
-            )
-        } else {
-            key(activeServerId) {
-                SignedInBrowseHost(
-                    serverSessionViewModel = serverSessionViewModel,
-                    libraryBrowseViewModel = libraryBrowseViewModel,
-                    uiSettingsViewModel = uiSettingsViewModel,
-                    downloadsViewModel = downloadsViewModel,
-                    navState = navState,
-                    playerSheetState = playerSheetState,
-                    albumZoomController = albumZoomController,
-                    contextMenuState = contextMenuState,
-                    anchorRegistryHolder = anchorRegistryHolder,
-                )
+        when (resolveShellSessionStage(isSessionReady = isSessionReady, activeServerId = activeServerId)) {
+            ShellSessionStage.LOADING -> Box(modifier = Modifier.fillMaxSize().background(AmTheme.colors.bgCanvas))
+            ShellSessionStage.ONBOARDING -> OnboardingServerHost(serverSessionViewModel, navState)
+            ShellSessionStage.SIGNED_IN -> activeServerId?.let { resolvedId ->
+                key(resolvedId) {
+                    SignedInBrowseHost(
+                        serverSessionViewModel, libraryBrowseViewModel, uiSettingsViewModel, downloadsViewModel,
+                        navState, playerSheetState, albumZoomController, contextMenuState, anchorRegistryHolder,
+                    )
+                }
             }
         }
 
@@ -343,21 +336,12 @@ private fun OnboardingServerHost(
     OnboardingServerScreen(
         savedServers = servers,
         formState = formState,
-        onSubmitDraft = { draft ->
-            serverSessionViewModel.submitServerDraft(draft, activateImmediately = true) {}
-        },
-        onConfirmTofuCert = {
-            serverSessionViewModel.confirmPendingTofuCert {}
-        },
-        onDismissTofuCert = serverSessionViewModel::dismissPendingTofuCert,
         onSelectSavedServer = serverSessionViewModel::selectServer,
         onOpenLicenses = { navState.openModal(AppShellModalOverlay.LICENSES, forward = true) },
         onSelectLocalFolder = { folderUri ->
             serverSessionViewModel.addOrUpdateLocalFolder(folderUri = folderUri)
         },
-        onInputChanged = serverSessionViewModel::onServerFormInputChanged,
-        onProbeDraftEndpoints = serverSessionViewModel::probeDraftEndpoints,
-        onPromptEndpointTofu = serverSessionViewModel::promptEndpointTofuConfirmation,
+        onOpenSettings = { navState.openModal(AppShellModalOverlay.SETTINGS, forward = true) },
         pluginViewModel = pluginViewModel,
     )
 }

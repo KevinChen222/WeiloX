@@ -92,15 +92,17 @@
     <string name="server_onboarding_choose_header">Choose a Music Source</string>
     <string name="server_onboarding_connect_server_title">Connect Music Server</string>
     <string name="server_onboarding_connect_server_subtitle">Navidrome / OpenSubsonic media server</string>
-    <string name="server_onboarding_import_plugin_title">Import Audio Source Plugin</string>
-    <string name="server_onboarding_import_plugin_subtitle">Import isolated .zip / .js source plugins from file or URL</string>
+    <string name="server_onboarding_import_plugin_title">Import Source Plugin</string>
+    <string name="server_onboarding_import_plugin_subtitle">Import isolated .wlxplugin / .zip / .js source plugins from file or URL</string>
     <string name="server_onboarding_local_music_title">Scan Local Music</string>
     <string name="server_onboarding_local_music_subtitle">Choose folders on this device with lossless &amp; CUE</string>
     <string name="server_onboarding_restore_backup_title">Restore from Backup</string>
     <string name="server_onboarding_restore_backup_subtitle">Import a WeiloX backup with selectable categories</string>
     <string name="server_onboarding_plugin_page_header">Choose How to Import</string>
-    <string name="server_onboarding_plugin_file_subtitle">Pick a .zip plugin package or .js script from device storage</string>
-    <string name="server_onboarding_plugin_url_subtitle">Fetch and preview a .zip or .js plugin from an HTTPS link</string>
+    <string name="server_onboarding_plugin_file_subtitle">Pick a .wlxplugin / .zip package or .js script from device storage</string>
+    <string name="server_onboarding_plugin_url_subtitle">Fetch and preview a .wlxplugin, .zip, or .js plugin from an HTTPS link</string>
+    <string name="server_onboarding_open_settings_cd">Settings</string>
+    <string name="server_onboarding_local_saf_hint">Tip: Android 11+ restricts granting internal storage root or Download. Choose your Music folder or a music subfolder.</string>
     <string name="server_onboarding_plugin_enhancer_hint">Enhancer “%1$s” imported. Add a primary source plugin or connect a server to enter the library.</string>
     <string name="server_onboarding_plugin_subtitle">Audio source plugin</string>
     <string name="server_onboarding_plugin_runtime_unavailable">Plugin runtime is unavailable in this environment.</string>
@@ -167,6 +169,9 @@
     <string name="quick_switcher_title">Switch Music Source</string>
     <string name="quick_switcher_manage_sources">Manage Music Sources…</string>
     <string name="quick_switcher_remote_header">Remote Servers</string>
+    <string name="quick_switcher_self_hosted_header">Self-Hosted Servers</string>
+    <string name="quick_switcher_other_plugins_header">Other Audio Plugins</string>
+    <string name="quick_switcher_legacy_header">Legacy Servers (Retired)</string>
     <string name="quick_route_picker_title">Switch Route · %1$s</string>
     <string name="quick_route_picker_subtitle">Switching routes keeps your current playback and queue intact.</string>
     <string name="quick_route_picker_lock_hint">Lock</string>
@@ -192,7 +197,7 @@
     <string name="server_local_first_add_header">Choose a Music Source</string>
     <string name="server_local_first_add_subtitle">Play local music folders directly with zero plugins, or install a music source plugin (such as Navidrome / OpenSubsonic).</string>
     <string name="server_legacy_readonly_title">Legacy Server Configuration</string>
-    <string name="server_legacy_readonly_body">Built-in Subsonic server setup has moved to the Navidrome plugin. Migrate this server below to keep your favorites, history, playlists, and offline downloads intact.</string>
+    <string name="server_legacy_readonly_body">Built-in Subsonic support has moved to the independent Navidrome plugin. Export a backup and perform a clean reinstall, or remove this legacy server and re-add it via the Navidrome plugin.</string>
     <string name="server_legacy_migration_title">Upgrade %1$d Legacy Server(s)</string>
     <string name="server_legacy_migration_ready_body">Migrate your existing Navidrome / Subsonic server(s) losslessly to the Navidrome plugin, preserving endpoints, credentials, playlists, history, and offline downloads.</string>
     <string name="server_legacy_migration_install_body">Install the Navidrome / OpenSubsonic plugin (.wlxplugin) to migrate your %1$d legacy server(s) losslessly without losing playlists, history, or downloads.</string>
@@ -201,4 +206,14 @@
     <string name="server_legacy_migration_working">Migrating…</string>
     <string name="server_legacy_migration_success">Migrated %1$d server(s) to plugin instances</string>
     <string name="server_legacy_migration_failed">Migration failed: %1$s</string>
+    <string name="server_legacy_upgrade_title">Architecture Upgrade Notice</string>
+    <string name="server_legacy_upgrade_body">Built-in Navidrome / OpenSubsonic support has moved to an independent plugin, so %1$d legacy server(s) can no longer stream or sync directly. We recommend exporting a backup in Settings and doing a clean reinstall, or clearing legacy servers below and adding them via the Navidrome plugin.</string>
+    <string name="server_legacy_upgrade_body_generic">Built-in Navidrome / OpenSubsonic support has moved to an independent plugin, so legacy servers can no longer stream or sync directly. We recommend exporting a backup in Settings and doing a clean reinstall, or clearing legacy servers below and adding them via the Navidrome plugin.</string>
+    <string name="server_legacy_upgrade_backup_action">Export Backup</string>
+    <string name="server_legacy_upgrade_clear_action">Clear Legacy Servers</string>
+    <string name="server_legacy_upgrade_clearing">Clearing…</string>
+    <string name="server_legacy_upgrade_clear_confirm_title">Clear Legacy Servers?</string>
+    <string name="server_legacy_upgrade_clear_confirm_body">Remove all legacy built-in Subsonic server entries from this device? Files on your server remain untouched, and you can add your servers via the Navidrome plugin anytime.</string>
+    <string name="server_legacy_upgrade_clear_success">Cleared %1$d legacy server(s)</string>
+    <string name="server_legacy_upgrade_clear_failed">Could not clear legacy servers: %1$s</string>
 </resources>

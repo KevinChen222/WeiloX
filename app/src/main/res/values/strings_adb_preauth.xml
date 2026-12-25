@@ -44,5 +44,5 @@
     <string name="settings_adb_preauth_forbidden_subtitle">PLUGIN_TEST_PLAYBACK, PLAYLIST_WRITE, PLAYLIST_NAV, and MCP_LOOPBACK always require separate human authorization inside an active session.</string>
 
     <string name="settings_adb_preauth_warning_title">ADB Shell UID 2000 &amp; Local-Only Storage</string>
-    <string name="settings_adb_preauth_warning_message">Android identifies callers via Binder.getCallingUid() as ADB Shell UID 2000 rather than a specific paired PC. Pre-authorization is stored only in private noBackupFilesDir (excluded from Android Auto Backup and WeiloX Backup v5), and automation can never modify these settings.</string>
+    <string name="settings_adb_preauth_warning_message">Android identifies callers via Binder.getCallingUid() as ADB Shell UID 2000 rather than a specific paired PC. Pre-authorization is stored only in private noBackupFilesDir (excluded from Android Auto Backup and WeiloX Backup v6), and automation can never modify these settings.</string>
 </resources>
