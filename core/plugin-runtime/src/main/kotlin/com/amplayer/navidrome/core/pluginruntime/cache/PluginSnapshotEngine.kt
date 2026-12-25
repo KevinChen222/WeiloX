@@ -209,9 +209,10 @@ internal class PluginSnapshotEngine(
         for (pluginDir in children) {
             if (!pluginDir.isDirectory) continue
             val pluginId = pluginDir.name.trim().takeIf { it.isNotEmpty() && ':' !in it } ?: continue
+            val serverId = runCatching { ServerId.forPlugin(pluginId) }.getOrNull() ?: continue
             val bytes = synchronized(lockFor(pluginId)) { directoryBytes(pluginDir) }
             if (bytes > 0L) {
-                result[ServerId.forPlugin(pluginId)] = bytes
+                result[serverId] = bytes
             }
         }
         result
@@ -427,11 +428,25 @@ internal class PluginSnapshotEngine(
         private const val CURRENT_SCHEMA_VERSION: Int = 1
         private const val MAX_SCOPES_PER_PLUGIN: Int = 4
 
-        private val UNSAFE_SEGMENT_CHAR_REGEX = Regex("[^A-Za-z0-9._-]")
+        // Preserves a single non-edge '@' so multi-instance snapshot directories ("pkg@home")
+        // round-trip bijectively via ServerId.forPlugin(dir.name) without colliding with "pkg_home".
+        private val UNSAFE_SEGMENT_CHAR_REGEX = Regex("[^A-Za-z0-9._@-]")
 
         internal fun sanitizeSegment(raw: String): String {
             val cleaned = raw.trim().replace(UNSAFE_SEGMENT_CHAR_REGEX, "_")
-            require(cleaned.isNotEmpty() && cleaned != "." && cleaned != "..") {
+            val firstAt = cleaned.indexOf('@')
+            val validAt = firstAt < 0 || (
+                firstAt > 0 &&
+                    firstAt < cleaned.lastIndex &&
+                    cleaned.indexOf('@', firstAt + 1) < 0
+                )
+            require(
+                cleaned.isNotEmpty() &&
+                    cleaned != "." &&
+                    cleaned != ".." &&
+                    !cleaned.contains("..") &&
+                    validAt,
+            ) {
                 "Invalid snapshot cache segment"
             }
             return cleaned

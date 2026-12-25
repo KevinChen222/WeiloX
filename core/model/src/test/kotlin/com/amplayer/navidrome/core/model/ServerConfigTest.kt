@@ -280,4 +280,62 @@ class ServerConfigTest {
             config.copy(preferredEndpointId = "   ")
         }
     }
+
+    @Test
+    fun serverIdMultiInstanceParsingValidationAndBackwardCompatibility() {
+        val single = ServerId.forPlugin("weilox.navidrome")
+        assertEquals("plugin:weilox.navidrome", single.value)
+        assertTrue(single.isPluginId)
+        assertFalse(single.isMultiInstancePluginId)
+        assertEquals("weilox.navidrome", single.pluginIdOrNull)
+        assertEquals("weilox.navidrome", single.pluginScopeKeyOrNull)
+        assertEquals("weilox.navidrome", single.pluginPackageIdOrNull)
+        assertEquals(null, single.pluginInstanceIdOrNull)
+
+        val multi = ServerId.forPluginInstance(packageId = "weilox.navidrome", instanceId = "home")
+        assertEquals("plugin:weilox.navidrome@home", multi.value)
+        assertEquals(multi, ServerId.forPlugin("weilox.navidrome@home"))
+        assertTrue(multi.isPluginId)
+        assertTrue(multi.isMultiInstancePluginId)
+        assertFalse(multi.isLocalFolderId)
+        assertFalse(multi.isSubsonicServerId)
+        assertEquals("weilox.navidrome@home", multi.pluginIdOrNull)
+        assertEquals("weilox.navidrome@home", multi.pluginScopeKeyOrNull)
+        assertEquals("weilox.navidrome", multi.pluginPackageIdOrNull)
+        assertEquals("home", multi.pluginInstanceIdOrNull)
+
+        val underscorePkg = ServerId.forPlugin("weilox.navidrome_home")
+        assertEquals("plugin:weilox.navidrome_home", underscorePkg.value)
+        assertFalse(underscorePkg.isMultiInstancePluginId)
+        assertEquals("weilox.navidrome_home", underscorePkg.pluginPackageIdOrNull)
+        assertEquals(null, underscorePkg.pluginInstanceIdOrNull)
+        assertTrue(multi != underscorePkg)
+
+        val nonPlugin = ServerId("legacy-uuid")
+        assertEquals(null, nonPlugin.pluginScopeKeyOrNull)
+        assertEquals(null, nonPlugin.pluginPackageIdOrNull)
+        assertEquals(null, nonPlugin.pluginInstanceIdOrNull)
+        assertFalse(nonPlugin.isMultiInstancePluginId)
+
+        assertTrue(ServerId.isValidPluginPackageId("weilox.navidrome"))
+        assertTrue(ServerId.isValidPluginInstanceId("inst_01ab23cd"))
+        assertFalse(ServerId.isValidPluginPackageId("bad..pkg"))
+        assertFalse(ServerId.isValidPluginPackageId("-leading-dash"))
+        assertFalse(ServerId.isValidPluginPackageId("a".repeat(65)))
+        assertFalse(ServerId.isValidPluginInstanceId("bad..inst"))
+        assertFalse(ServerId.isValidPluginInstanceId("a".repeat(33)))
+        assertFalse(ServerId.isValidPluginInstanceId("has@at"))
+
+        for (invalid in listOf("", "   ", "pkg:inst", "@home", "pkg@", "pkg@@home", "pkg@a@b", "bad..pkg@home", "pkg@bad..inst")) {
+            assertThrows("Expected rejection for '$invalid'", IllegalArgumentException::class.java) {
+                ServerId.forPlugin(invalid)
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ServerId.forPluginInstance("pkg@nested", "home")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ServerId.forPluginInstance("pkg", "bad:inst")
+        }
+    }
 }

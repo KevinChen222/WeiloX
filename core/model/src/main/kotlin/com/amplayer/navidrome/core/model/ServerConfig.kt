@@ -7,10 +7,12 @@ import kotlinx.collections.immutable.persistentMapOf
 
 const val LOCAL_SERVER_ID_PREFIX: String = "local:"
 const val PLUGIN_SERVER_ID_PREFIX: String = "plugin:"
+const val PLUGIN_INSTANCE_SEPARATOR: Char = '@'
 
 /**
- * Strongly typed identifier for a configured Navidrome / OpenSubsonic server instance
- * or on-device local music folder library.
+ * Strongly typed identifier for a configured remote server instance, on-device local music
+ * folder library, or installed plugin source (`plugin:<packageId>` or
+ * `plugin:<packageId>@<instanceId>`).
  */
 @JvmInline
 value class ServerId(val value: String) {
@@ -27,18 +29,87 @@ value class ServerId(val value: String) {
     val isSubsonicServerId: Boolean
         get() = !isLocalFolderId && !isPluginId
 
+    /**
+     * Full plugin runtime scope key (`<packageId>` for single-instance plugins, or
+     * `<packageId>@<instanceId>` for multi-instance plugins).
+     *
+     * Use this key for all per-instance isolated state: encrypted `userVariables`, `env.storage`,
+     * cookies, SWR snapshots, TOFU pins, traffic budgets, rate limits, and diagnostic logs.
+     */
     val pluginIdOrNull: String?
         get() = if (isPluginId) value.removePrefix(PLUGIN_PREFIX).takeIf { it.isNotBlank() } else null
+
+    /** Semantic alias for [pluginIdOrNull] clarifying per-instance storage/runtime isolation scope. */
+    val pluginScopeKeyOrNull: String?
+        get() = pluginIdOrNull
+
+    /**
+     * Shared plugin package identifier (`<packageId>`), stripped of any `@<instanceId>` suffix.
+     * Use this key ONLY for shared code bundle storage, QuickJS bytecode cache, and package updates.
+     */
+    val pluginPackageIdOrNull: String?
+        get() = pluginIdOrNull?.substringBefore(INSTANCE_SEPARATOR)?.takeIf { it.isNotBlank() }
+
+    /**
+     * Instance discriminator (`<instanceId>`) for multi-instance plugins, or `null` for
+     * single-instance plugins and non-plugin sources.
+     */
+    val pluginInstanceIdOrNull: String?
+        get() {
+            val scope = pluginIdOrNull ?: return null
+            val sep = scope.indexOf(INSTANCE_SEPARATOR)
+            if (sep <= 0 || sep == scope.lastIndex) return null
+            return scope.substring(sep + 1).takeIf { it.isNotBlank() && INSTANCE_SEPARATOR !in it }
+        }
+
+    val isMultiInstancePluginId: Boolean
+        get() = pluginInstanceIdOrNull != null
 
     companion object {
         const val LOCAL_PREFIX: String = LOCAL_SERVER_ID_PREFIX
         const val PLUGIN_PREFIX: String = PLUGIN_SERVER_ID_PREFIX
+        const val INSTANCE_SEPARATOR: Char = PLUGIN_INSTANCE_SEPARATOR
 
+        private val PACKAGE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+        private val INSTANCE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+
+        fun isValidPluginPackageId(raw: String): Boolean {
+            val trimmed = raw.trim()
+            return PACKAGE_ID_REGEX.matches(trimmed) && !trimmed.contains("..")
+        }
+
+        fun isValidPluginInstanceId(raw: String): Boolean {
+            val trimmed = raw.trim()
+            return INSTANCE_ID_REGEX.matches(trimmed) && !trimmed.contains("..")
+        }
+
+        /**
+         * Builds a plugin [ServerId] from either a single-instance `<packageId>` or a canonical
+         * multi-instance `<packageId>@<instanceId>` scope key.
+         */
         fun forPlugin(pluginId: String): ServerId {
             val trimmed = pluginId.trim()
             require(trimmed.isNotEmpty()) { "Plugin id must not be blank" }
             require(':' !in trimmed) { "Plugin id must not contain ':'" }
+            val sep = trimmed.indexOf(INSTANCE_SEPARATOR)
+            if (sep >= 0) {
+                require(trimmed.indexOf(INSTANCE_SEPARATOR, sep + 1) < 0) {
+                    "Plugin scope key must contain at most one '@'"
+                }
+                val pkg = trimmed.substring(0, sep)
+                val inst = trimmed.substring(sep + 1)
+                return forPluginInstance(packageId = pkg, instanceId = inst)
+            }
+            require(isValidPluginPackageId(trimmed)) { "Invalid plugin package id: '$trimmed'" }
             return ServerId("$PLUGIN_PREFIX$trimmed")
+        }
+
+        fun forPluginInstance(packageId: String, instanceId: String): ServerId {
+            val cleanPkg = packageId.trim()
+            val cleanInst = instanceId.trim()
+            require(isValidPluginPackageId(cleanPkg)) { "Invalid plugin package id: '$cleanPkg'" }
+            require(isValidPluginInstanceId(cleanInst)) { "Invalid plugin instance id: '$cleanInst'" }
+            return ServerId("$PLUGIN_PREFIX$cleanPkg$INSTANCE_SEPARATOR$cleanInst")
         }
     }
 }

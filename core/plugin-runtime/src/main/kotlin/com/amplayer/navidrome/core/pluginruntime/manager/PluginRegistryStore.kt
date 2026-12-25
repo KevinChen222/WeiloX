@@ -7,31 +7,15 @@ import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginZipExtractor
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileStore
-import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.InstalledPlugin
-import com.amplayer.navidrome.core.source.PlaybackBackendMode
-import com.amplayer.navidrome.core.source.PluginAuthSpec
+import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginBackupEntry
-import com.amplayer.navidrome.core.source.PluginCustomSearchTab
 import com.amplayer.navidrome.core.source.PluginImportResult
 import com.amplayer.navidrome.core.source.PluginInstallOptions
 import com.amplayer.navidrome.core.source.PluginKind
-import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
-import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
-import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginPackageFormat
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
-import com.amplayer.navidrome.core.source.PluginQrAuthSpec
-import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
-import com.amplayer.navidrome.core.source.PluginRequestPolicy
-import com.amplayer.navidrome.core.source.PluginSearchType
-import com.amplayer.navidrome.core.source.PluginUserVariableSpec
-import com.amplayer.navidrome.core.source.PluginVariableOption
-import com.amplayer.navidrome.core.source.PluginVariableType
-import com.amplayer.navidrome.core.source.PluginWebAuthSpec
-import com.amplayer.navidrome.core.source.SourceCapabilities
-import com.amplayer.navidrome.core.source.StreamCachePolicy
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
@@ -39,7 +23,6 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
-import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,144 +31,24 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.JsonTransformingSerializer
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-
-@Serializable
-private data class PersistedUserVarDto(
-    val key: String,
-    val name: String,
-    val hint: String? = null,
-    val secret: Boolean = false,
-    val type: String? = null,
-    val options: List<PluginVariableOption> = emptyList(),
-    val helpUrl: String? = null,
-)
-
-@Serializable
-private data class PersistedWebAuthDto(
-    val loginUrl: String,
-    val userAgent: String? = null,
-    val cookieDomains: List<String> = emptyList(),
-    val requiredCookies: List<String> = emptyList(),
-    val captureCookies: List<String> = emptyList(),
-    val targetCookieVariable: String? = null,
-    val hint: String? = null,
-    val successUrlPatterns: List<String> = emptyList(),
-    val autoCapture: Boolean = true,
-)
-
-@Serializable
-private data class PersistedQrAuthDto(
-    val pollIntervalMs: Long = PluginQrAuthSpec.DEFAULT_POLL_INTERVAL_MS,
-    val hint: String? = null,
-)
-
-@Serializable
-private data class PersistedAuthSpecDto(
-    val userVariables: List<PersistedUserVarDto> = emptyList(),
-    val webAuth: PersistedWebAuthDto? = null,
-    val qrAuth: PersistedQrAuthDto? = null,
-    val supportsAuthStatus: Boolean = false,
-    val supportsLogout: Boolean = false,
-)
-
-@Serializable
-private data class PersistedLxInfoDto(
-    val supportedSourceKeys: List<String> = emptyList(),
-    val supportedQualitiesBySource: Map<String, List<String>> = emptyMap(),
-)
-
-/**
- * Serializes [SourceCapabilities] directly in `registry.json` v5 while preserving legacy v1-v4
- * missing-field defaults (`supportsDownload = true`, `supportsPreload = true`) and tolerating
- * unknown [PlaybackBackendMode] enum names on downgrade.
- */
-private object PluginPersistedCapabilitiesSerializer :
-    JsonTransformingSerializer<SourceCapabilities>(SourceCapabilities.serializer()) {
-    override fun transformDeserialize(element: JsonElement): JsonElement {
-        val obj = element as? JsonObject ?: return element
-        val rawMode = (obj["playbackBackendMode"] as? JsonPrimitive)?.contentOrNull
-        val validMode = rawMode != null && runCatching { PlaybackBackendMode.valueOf(rawMode) }.isSuccess
-        val needsDownloadDefault = "supportsDownload" !in obj
-        val needsPreloadDefault = "supportsPreload" !in obj
-        if (validMode && !needsDownloadDefault && !needsPreloadDefault) return obj
-        return buildJsonObject {
-            for ((k, v) in obj) put(k, v)
-            if (!validMode) put("playbackBackendMode", JsonPrimitive(PlaybackBackendMode.MEDIA3_URL.name))
-            if (needsDownloadDefault) put("supportsDownload", JsonPrimitive(true))
-            if (needsPreloadDefault) put("supportsPreload", JsonPrimitive(true))
-        }
-    }
-}
-
-@Serializable
-private data class PersistedPluginRecordDto(
-    val pluginId: String,
-    val name: String,
-    val author: String? = null,
-    val version: String? = null,
-    val description: String? = null,
-    val srcUrl: String? = null,
-    val kind: PluginKind = PluginKind.PRIMARY,
-    val enabled: Boolean = true,
-    @Serializable(with = PluginPersistedCapabilitiesSerializer::class)
-    val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT,
-    val supportedSearchTypes: List<String> = emptyList(),
-    val declaredDomains: List<String> = emptyList(),
-    val authSpec: PersistedAuthSpecDto = PersistedAuthSpecDto(),
-    val requestPolicy: PluginRequestPolicy = PluginRequestPolicy.DEFAULT,
-    val defaultAudioByteCachePolicy: String = StreamCachePolicy.ALLOW.name,
-    val defaultUrlCachePolicy: String? = null,
-    val networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
-    val requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
-    val minHostVersion: String? = null,
-    val etag: String? = null,
-    val lastModified: String? = null,
-    val lastUpdateCheckMs: Long = 0L,
-    val availableUpdateVersion: String? = null,
-    val attachedEnhancerId: String? = null,
-    val lxInfo: PersistedLxInfoDto? = null,
-    val installedAtEpochMs: Long = 0L,
-    val updatedAtEpochMs: Long = 0L,
-    val packageFormat: PluginPackageFormat = PluginPackageFormat.SINGLE_JS,
-    val entryModulePath: String? = null,
-    val iconFileName: String? = null,
-    val packageFileCount: Int = 1,
-    val contentSha256: String? = null,
-    val activeRevision: String? = null,
-    val librarySections: List<PluginLibrarySectionSpec> = emptyList(),
-    val hiddenLibraryCategories: List<String> = emptyList(),
-    val customSearchTabs: List<PluginCustomSearchTab> = emptyList(),
-)
-
-internal data class PluginUpdateHttpMeta(
-    val etag: String? = null,
-    val lastModified: String? = null,
-)
-
-@Serializable
-private data class PluginRegistryFileDto(
-    val version: Int = 1,
-    val plugins: List<PersistedPluginRecordDto> = emptyList(),
-)
 
 private data class LegacyMigrationCandidate(
-    val pluginId: String,
+    val packageId: String,
     val packageFormat: PluginPackageFormat,
     val srcUrl: String?,
     val expectedSha256: String?,
 )
 
+internal data class PackageInstallOutcome(
+    val installedPackage: InstalledPluginPackage,
+    val primaryInstance: InstalledPlugin?,
+    val replacedExisting: Boolean,
+)
+
 /**
- * Owns atomic `registry.json` v5 persistence, lock-free [recordsSnapshot] reads, and unified
- * `SINGLE_JS` + `ZIP_PACKAGE` silent version migration.
+ * Owns atomic `registry.json` v6 persistence (shared packages + per-instance records), lock-free
+ * [recordsSnapshot] reads, seamless v5 -> v6 schema upgrade, and legacy v1-v4 silent re-inspection.
  */
 internal class PluginRegistryStore(
     private val fileStore: PluginEncryptedFileStore,
@@ -197,8 +60,10 @@ internal class PluginRegistryStore(
     private val json: Json,
     private val clockMs: () -> Long,
     private val onSourcesPublishedLocked: (List<InstalledPlugin>) -> Unit,
+    private val onInstanceNetworkSyncLocked: (InstalledPlugin) -> Unit = {},
 ) {
     val mutationMutex = Mutex()
+    val packagesById = LinkedHashMap<String, InstalledPackageRecord>()
     val recordsById = LinkedHashMap<String, InstalledPlugin>()
 
     @Volatile
@@ -210,6 +75,9 @@ internal class PluginRegistryStore(
 
     private val _installedPlugins = MutableStateFlow<ImmutableList<InstalledPlugin>>(persistentListOf())
     val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> = _installedPlugins.asStateFlow()
+
+    private val _installedPackages = MutableStateFlow<ImmutableList<InstalledPluginPackage>>(persistentListOf())
+    val installedPackages: StateFlow<ImmutableList<InstalledPluginPackage>> = _installedPackages.asStateFlow()
 
     @Volatile
     private var registryMigrationJob: Job? = null
@@ -228,59 +96,102 @@ internal class PluginRegistryStore(
             return
         }
 
+        packagesById.clear()
         recordsById.clear()
         packageStorage.clearAll()
         updateHttpMetaById.clear()
-        val activeRevisions = LinkedHashMap<String, ActiveRevisionEntry>(fileDto.plugins.size)
-        for (dto in fileDto.plugins) {
+
+        val packageDtos = LinkedHashMap<String, PersistedPluginPackageDto>()
+        for (pkgDto in fileDto.packages) {
+            packageDtos[pkgDto.packageId] = pkgDto
+        }
+        for (pluginDto in fileDto.plugins) {
+            val pkgId = pluginDto.resolvedPackageId()
+            if (pkgId !in packageDtos) {
+                packageDtos[pkgId] = pluginDto.synthesizePackageDto()
+            }
+        }
+
+        val activeRevisions = LinkedHashMap<String, ActiveRevisionEntry>(packageDtos.size)
+        for ((pkgId, pkgDto) in packageDtos) {
             val hydrated = packageStorage.hydrateOnBoot(
-                pluginId = dto.pluginId,
-                packageFormat = dto.packageFormat,
-                dtoPackageFileCount = dto.packageFileCount,
-                dtoIconFileName = dto.iconFileName,
-                dtoContentSha256 = dto.contentSha256,
-                dtoActiveRevision = dto.activeRevision,
+                pluginId = pkgId,
+                packageFormat = pkgDto.packageFormat,
+                dtoPackageFileCount = pkgDto.packageFileCount,
+                dtoIconFileName = pkgDto.iconFileName,
+                dtoContentSha256 = pkgDto.contentSha256,
+                dtoActiveRevision = pkgDto.activeRevision,
             ) ?: continue
-            val authState = authCoordinator.loadPersistedAuthState(dto.pluginId)
-            val installed = dto.toDomain(
-                authState = authState,
+            val pkgRecord = pkgDto.toDomain(
                 resolvedIconFilePath = hydrated.iconFilePath,
                 resolvedPackageFileCount = hydrated.packageFileCount,
                 resolvedContentSha256 = hydrated.contentSha256,
             )
+            packagesById[pkgId] = pkgRecord
+            activeRevisions[pkgId] = ActiveRevisionEntry(pkgRecord.packageFormat, hydrated.activeRevision)
+            if (pkgDto.etag != null || pkgDto.lastModified != null) {
+                updateHttpMetaById[pkgId] = PluginUpdateHttpMeta(etag = pkgDto.etag, lastModified = pkgDto.lastModified)
+            }
+        }
+
+        for (dto in fileDto.plugins) {
+            val pkgId = dto.resolvedPackageId()
+            val pkgRecord = packagesById[pkgId] ?: continue
+            val authState = authCoordinator.loadPersistedAuthState(dto.pluginId)
+            val installed = dto.toDomain(
+                authState = authState,
+                resolvedIconFilePath = pkgRecord.iconFilePath,
+                resolvedPackageFileCount = pkgRecord.packageFileCount,
+                resolvedContentSha256 = pkgRecord.contentSha256,
+                packageRecord = pkgRecord,
+            )
             recordsById[installed.pluginId] = installed
-            activeRevisions[installed.pluginId] = ActiveRevisionEntry(installed.packageFormat, hydrated.activeRevision)
-            if (dto.etag != null || dto.lastModified != null) {
-                updateHttpMetaById[installed.pluginId] = PluginUpdateHttpMeta(etag = dto.etag, lastModified = dto.lastModified)
+            if ((dto.etag != null || dto.lastModified != null) && !updateHttpMetaById.containsKey(pkgId)) {
+                updateHttpMetaById[pkgId] = PluginUpdateHttpMeta(etag = dto.etag, lastModified = dto.lastModified)
             }
             httpProxy.updatePluginPolicy(installed.pluginId, installed.requestPolicy)
             httpProxy.updatePluginNetworkPolicy(installed.pluginId, installed.networkPolicy)
             syncPluginSessionIdentity(installed)
+            onInstanceNetworkSyncLocked(installed)
         }
+
         packageStorage.recoverAndSweepOnBoot(activeRevisions)
         rebuildPublishedStateLocked()
 
-        if (fileDto.version < CURRENT_REGISTRY_VERSION && recordsById.isNotEmpty()) {
-            val candidates = recordsById.values.map { p ->
-                LegacyMigrationCandidate(p.pluginId, p.packageFormat, p.srcUrl, packageStorage.contentSha256(p.pluginId))
+        val hasEntries = packagesById.isNotEmpty() || recordsById.isNotEmpty()
+        if (fileDto.version < V5_REGISTRY_VERSION && hasEntries) {
+            val candidates = packagesById.values.map { p ->
+                LegacyMigrationCandidate(p.packageId, p.packageFormat, p.srcUrl, packageStorage.contentSha256(p.packageId))
             }
-            val previousVersion = fileDto.version.coerceAtMost(CURRENT_REGISTRY_VERSION - 1)
+            val previousVersion = fileDto.version.coerceAtMost(V5_REGISTRY_VERSION - 1)
             registryMigrationJob = migrationScope.launch {
                 silentlyReinspectLegacyPlugins(candidates, fallbackVersion = previousVersion)
             }
+        } else if (hasEntries && (fileDto.version < CURRENT_REGISTRY_VERSION || fileDto.packages.isEmpty())) {
+            persistRegistryLocked(version = CURRENT_REGISTRY_VERSION)
         }
     }
 
     fun persistRegistryLocked(version: Int = CURRENT_REGISTRY_VERSION) {
         val dto = PluginRegistryFileDto(
             version = version,
+            packages = packagesById.values.map { pkg ->
+                pkg.toDto(
+                    httpMeta = updateHttpMetaById[pkg.packageId],
+                    entryModulePath = packageStorage.entryModulePath(pkg.packageId),
+                    iconFileName = packageStorage.iconFileName(pkg.packageId),
+                    contentSha256 = packageStorage.contentSha256(pkg.packageId) ?: pkg.contentSha256,
+                    activeRevision = packageStorage.activeRevision(pkg.packageId),
+                )
+            },
             plugins = recordsById.values.map { plugin ->
+                val pkgId = plugin.packageId
                 plugin.toDto(
-                    httpMeta = updateHttpMetaById[plugin.pluginId],
-                    entryModulePath = packageStorage.entryModulePath(plugin.pluginId),
-                    iconFileName = packageStorage.iconFileName(plugin.pluginId),
-                    contentSha256 = packageStorage.contentSha256(plugin.pluginId) ?: plugin.contentSha256,
-                    activeRevision = packageStorage.activeRevision(plugin.pluginId),
+                    httpMeta = updateHttpMetaById[pkgId],
+                    entryModulePath = packageStorage.entryModulePath(pkgId),
+                    iconFileName = packageStorage.iconFileName(pkgId),
+                    contentSha256 = packageStorage.contentSha256(pkgId) ?: plugin.contentSha256,
+                    activeRevision = packageStorage.activeRevision(pkgId),
                 )
             },
         )
@@ -289,9 +200,16 @@ internal class PluginRegistryStore(
 
     fun rebuildPublishedStateLocked() {
         recordsSnapshot = recordsById.toImmutableMap()
-        val list = recordsById.values.toList()
-        _installedPlugins.value = list.toImmutableList()
-        onSourcesPublishedLocked(list)
+        val pluginList = recordsById.values.toList()
+        _installedPlugins.value = pluginList.toImmutableList()
+        val scopeKeysByPackage = LinkedHashMap<String, MutableList<String>>()
+        for (plugin in pluginList) {
+            scopeKeysByPackage.getOrPut(plugin.packageId) { ArrayList() }.add(plugin.pluginId)
+        }
+        _installedPackages.value = packagesById.values.map { pkg ->
+            pkg.toPublicPackage(scopeKeysByPackage[pkg.packageId].orEmpty())
+        }.toImmutableList()
+        onSourcesPublishedLocked(pluginList)
     }
 
     fun persistAndPublishLocked(version: Int = CURRENT_REGISTRY_VERSION) {
@@ -302,86 +220,205 @@ internal class PluginRegistryStore(
     suspend fun installConfirmed(
         preview: PluginPreviewInfo,
         options: PluginInstallOptions = PluginInstallOptions(),
-        onPluginCommitted: (ServerId, Boolean) -> Unit,
-    ): PluginImportResult = mutationMutex.withLock {
-        val now = clockMs()
-        val existing = recordsById[preview.pluginId]
-        val persistedAuth = if (existing != null) authCoordinator.loadPersistedAuthState(preview.pluginId) else PluginAuthState()
-        val normalizedPolicy = preview.requestPolicy.normalized()
-        val normalizedNetworkPolicy = preview.networkPolicy.normalized()
-        val effectiveCapabilities = if (preview.kind == PluginKind.PRIMARY) normalizedPolicy.applyTo(preview.capabilities) else preview.capabilities
-        val staged = packageStorage.stageRevision(preview)
-        val resolvedSrcUrl = preview.srcUrl?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (options.preserveExistingSrcUrl) existing?.srcUrl else null
-        val preservedEnabled = existing?.enabled ?: true
-        val preservedLxEnabled = existing?.lxEnhancerInfo?.enabled ?: preservedEnabled
-        val installed = InstalledPlugin(
-            pluginId = preview.pluginId,
-            serverId = ServerId.forPlugin(preview.pluginId),
-            name = preview.name,
-            author = preview.author,
-            version = preview.version,
-            description = preview.description,
-            srcUrl = resolvedSrcUrl,
-            kind = preview.kind,
-            enabled = preservedEnabled,
-            capabilities = effectiveCapabilities,
-            supportedSearchTypes = preview.supportedSearchTypes,
-            declaredDomains = preview.declaredDomains,
-            authSpec = preview.authSpec,
-            authState = persistedAuth,
-            requestPolicy = normalizedPolicy,
-            defaultAudioByteCachePolicy = preview.defaultAudioByteCachePolicy,
-            defaultUrlCachePolicy = staged.resolvedUrlCachePolicy,
-            networkPolicy = normalizedNetworkPolicy,
-            requestHeaders = preview.requestHeaders,
-            minHostVersion = preview.minHostVersion,
-            availableUpdateVersion = null,
-            lastUpdateCheckMs = if (existing != null && resolvedSrcUrl != null) now else (existing?.lastUpdateCheckMs ?: 0L),
-            attachedEnhancerId = existing?.attachedEnhancerId,
-            lxEnhancerInfo = preview.lxEnhancerInfo?.copy(enabled = preservedLxEnabled),
-            installedAtEpochMs = existing?.installedAtEpochMs ?: now,
-            updatedAtEpochMs = now,
-            packageFormat = preview.packageFormat,
-            iconFilePath = staged.iconFilePath,
-            packageFileCount = staged.effectiveFileCount,
-            librarySections = preview.librarySections,
-            hiddenLibraryCategories = preview.hiddenLibraryCategories,
-            customSearchTabs = preview.customSearchTabs,
-            contentSha256 = staged.contentSha256,
+        onInstancesCommitted: (List<InstalledPlugin>, Boolean) -> Unit,
+    ): PluginImportResult {
+        val outcome = installPackageConfirmed(
+            preview = preview,
+            options = options,
+            autoCreateInstance = true,
+            onInstancesCommitted = onInstancesCommitted,
         )
-        commitStagedLocked(installed, existing, staged, pendingUpdateMetaBySha.remove(preview.sha256Digest), onPluginCommitted)
-        PluginImportResult(plugin = installed, replacedExisting = existing != null, warnings = preview.warnings)
+        val installed = requireNotNull(outcome.primaryInstance) {
+            "Expected an installed plugin instance for '${preview.pluginId}'"
+        }
+        return PluginImportResult(
+            plugin = installed,
+            replacedExisting = outcome.replacedExisting,
+            warnings = preview.warnings,
+        )
     }
 
-    private fun commitStagedLocked(
-        installed: InstalledPlugin,
-        existing: InstalledPlugin?,
+    suspend fun installPackageConfirmed(
+        preview: PluginPreviewInfo,
+        options: PluginInstallOptions = PluginInstallOptions(),
+        autoCreateInstance: Boolean = true,
+        onInstancesCommitted: (List<InstalledPlugin>, Boolean) -> Unit,
+    ): PackageInstallOutcome = mutationMutex.withLock {
+        val now = clockMs()
+        val packageId = preview.pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR)
+        val existingPkg = packagesById[packageId]
+        val existingInstances = recordsById.values.filter { it.packageId == packageId }
+        val replacedExisting = existingPkg != null || existingInstances.isNotEmpty()
+        val staged = packageStorage.stageRevision(preview)
+        val resolvedSrcUrl = preview.srcUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (options.preserveExistingSrcUrl) existingPkg?.srcUrl ?: existingInstances.firstOrNull()?.srcUrl else null
+        val nextPkg = buildPackageRecordFromPreview(
+            preview = preview,
+            staged = staged,
+            existingPkg = existingPkg,
+            resolvedSrcUrl = resolvedSrcUrl,
+            nowMs = now,
+        )
+
+        val nextInstances: List<InstalledPlugin> = when {
+            existingInstances.isNotEmpty() -> existingInstances.map { existing ->
+                val persistedAuth = authCoordinator.loadPersistedAuthState(existing.pluginId)
+                nextPkg.applyUpgradeToInstance(existing, now).copy(authState = persistedAuth)
+            }
+            nextPkg.supportsMultiInstance && !autoCreateInstance -> emptyList()
+            nextPkg.supportsMultiInstance -> {
+                val instId = generateInstanceIdLocked(packageId, nextPkg.name, now)
+                val scopeKey = "$packageId${ServerId.INSTANCE_SEPARATOR}$instId"
+                listOf(
+                    nextPkg.createInstanceRecord(
+                        scopeKey = scopeKey,
+                        serverId = ServerId.forPluginInstance(packageId, instId),
+                        instanceId = instId,
+                        displayName = nextPkg.name,
+                        authState = PluginAuthState(),
+                        installedAt = now,
+                        updatedAt = now,
+                    ),
+                )
+            }
+            else -> {
+                val persistedAuth = if (existingPkg != null) authCoordinator.loadPersistedAuthState(packageId) else PluginAuthState()
+                listOf(
+                    nextPkg.createInstanceRecord(
+                        scopeKey = packageId,
+                        serverId = ServerId.forPlugin(packageId),
+                        instanceId = null,
+                        displayName = nextPkg.name,
+                        authState = persistedAuth,
+                        installedAt = existingPkg?.installedAtEpochMs ?: now,
+                        updatedAt = now,
+                    ),
+                )
+            }
+        }
+
+        commitPackageStagedLocked(
+            packageRecord = nextPkg,
+            existingPkg = existingPkg,
+            nextInstances = nextInstances,
+            existingInstances = existingInstances,
+            staged = staged,
+            pendingMeta = pendingUpdateMetaBySha.remove(preview.sha256Digest),
+            replacedExisting = replacedExisting,
+            onInstancesCommitted = onInstancesCommitted,
+        )
+        val publicPkg = nextPkg.toPublicPackage(nextInstances.map { it.pluginId })
+        PackageInstallOutcome(
+            installedPackage = publicPkg,
+            primaryInstance = nextInstances.firstOrNull(),
+            replacedExisting = replacedExisting,
+        )
+    }
+
+    private fun commitPackageStagedLocked(
+        packageRecord: InstalledPackageRecord,
+        existingPkg: InstalledPackageRecord?,
+        nextInstances: List<InstalledPlugin>,
+        existingInstances: List<InstalledPlugin>,
         staged: StagedPluginRevision,
         pendingMeta: PluginUpdateHttpMeta?,
-        onPluginCommitted: (ServerId, Boolean) -> Unit,
+        replacedExisting: Boolean,
+        onInstancesCommitted: (List<InstalledPlugin>, Boolean) -> Unit,
     ) {
-        val pluginId = installed.pluginId
-        val prevStorage = packageStorage.snapshotMetadata(pluginId)
-        val prevHttpMeta = updateHttpMetaById[pluginId]
-        recordsById[pluginId] = installed
-        if (pendingMeta != null) updateHttpMetaById[pluginId] = pendingMeta
+        val packageId = packageRecord.packageId
+        val prevStorage = packageStorage.snapshotMetadata(packageId)
+        val prevHttpMeta = updateHttpMetaById[packageId]
+        val prevByScope = existingInstances.associateBy { it.pluginId }
+
+        packagesById[packageId] = packageRecord
+        for (inst in nextInstances) {
+            recordsById[inst.pluginId] = inst
+        }
+        if (pendingMeta != null) updateHttpMetaById[packageId] = pendingMeta
         packageStorage.applyStagedInMemory(staged)
         try {
             persistRegistryLocked()
         } catch (t: Throwable) {
-            if (existing != null) recordsById[pluginId] = existing else recordsById.remove(pluginId)
-            if (prevHttpMeta != null) updateHttpMetaById[pluginId] = prevHttpMeta else updateHttpMetaById.remove(pluginId)
-            packageStorage.restoreMetadata(pluginId, prevStorage)
+            if (existingPkg != null) packagesById[packageId] = existingPkg else packagesById.remove(packageId)
+            for (inst in nextInstances) {
+                val prev = prevByScope[inst.pluginId]
+                if (prev != null) recordsById[inst.pluginId] = prev else recordsById.remove(inst.pluginId)
+            }
+            if (prevHttpMeta != null) updateHttpMetaById[packageId] = prevHttpMeta else updateHttpMetaById.remove(packageId)
+            packageStorage.restoreMetadata(packageId, prevStorage)
             packageStorage.deleteStagedRevision(staged)
             throw t
         }
-        httpProxy.updatePluginPolicy(pluginId, installed.requestPolicy)
-        httpProxy.updatePluginNetworkPolicy(pluginId, installed.networkPolicy)
-        syncPluginSessionIdentity(installed)
-        onPluginCommitted(installed.serverId, existing != null)
+        for (inst in nextInstances) {
+            httpProxy.updatePluginPolicy(inst.pluginId, inst.requestPolicy)
+            httpProxy.updatePluginNetworkPolicy(inst.pluginId, inst.networkPolicy)
+            syncPluginSessionIdentity(inst)
+            onInstanceNetworkSyncLocked(inst)
+        }
+        onInstancesCommitted(nextInstances, replacedExisting)
         rebuildPublishedStateLocked()
         runCatching { packageStorage.sweepSupersededAfterCommit(staged) }
+    }
+
+    suspend fun createInstance(
+        packageId: String,
+        instanceName: String,
+        instanceId: String? = null,
+    ): InstalledPlugin = mutationMutex.withLock {
+        val cleanPkgId = packageId.trim()
+        val cleanName = instanceName.trim()
+        require(ServerId.isValidPluginPackageId(cleanPkgId)) { "Invalid plugin package id: '$cleanPkgId'" }
+        require(cleanName.isNotEmpty()) { "Instance name must not be blank" }
+        val pkg = packagesById[cleanPkgId] ?: error("Plugin package '$cleanPkgId' is not installed")
+        require(pkg.supportsMultiInstance) { "Plugin package '$cleanPkgId' does not support multiple instances" }
+        require(pkg.kind == PluginKind.PRIMARY) { "Only primary source packages support multiple instances" }
+
+        val now = clockMs()
+        val resolvedInstanceId = if (instanceId != null) {
+            val trimmed = instanceId.trim()
+            require(ServerId.isValidPluginInstanceId(trimmed)) { "Invalid plugin instance id: '$trimmed'" }
+            trimmed
+        } else {
+            generateInstanceIdLocked(cleanPkgId, cleanName, now)
+        }
+        val scopeKey = "$cleanPkgId${ServerId.INSTANCE_SEPARATOR}$resolvedInstanceId"
+        require(scopeKey !in recordsById) { "Plugin instance '$scopeKey' already exists" }
+
+        val created = pkg.createInstanceRecord(
+            scopeKey = scopeKey,
+            serverId = ServerId.forPluginInstance(cleanPkgId, resolvedInstanceId),
+            instanceId = resolvedInstanceId,
+            displayName = cleanName,
+            authState = authCoordinator.loadPersistedAuthState(scopeKey),
+            installedAt = now,
+            updatedAt = now,
+        )
+        recordsById[scopeKey] = created
+        try {
+            persistRegistryLocked()
+        } catch (t: Throwable) {
+            recordsById.remove(scopeKey)
+            throw t
+        }
+        httpProxy.updatePluginPolicy(scopeKey, created.requestPolicy)
+        httpProxy.updatePluginNetworkPolicy(scopeKey, created.networkPolicy)
+        syncPluginSessionIdentity(created)
+        onInstanceNetworkSyncLocked(created)
+        rebuildPublishedStateLocked()
+        created
+    }
+
+    suspend fun renameInstance(
+        instanceScopeKey: String,
+        newName: String,
+    ): InstalledPlugin = mutationMutex.withLock {
+        val cleanName = newName.trim()
+        require(cleanName.isNotEmpty()) { "Instance name must not be blank" }
+        val current = recordsById[instanceScopeKey] ?: error("Plugin instance '$instanceScopeKey' is not installed")
+        val updated = current.copy(name = cleanName, updatedAtEpochMs = clockMs())
+        recordsById[instanceScopeKey] = updated
+        persistAndPublishLocked()
+        updated
     }
 
     suspend fun setEnabled(
@@ -400,23 +437,45 @@ internal class PluginRegistryStore(
         persistAndPublishLocked()
     }
 
-    suspend fun removePlugin(
-        pluginId: String,
+    suspend fun removeInstance(
+        instanceScopeKey: String,
         onCleanupLocked: (InstalledPlugin) -> Unit,
     ): ServerId? = mutationMutex.withLock {
-        val removed = recordsById.remove(pluginId) ?: return@withLock null
+        val removed = recordsById.remove(instanceScopeKey) ?: return@withLock null
         onCleanupLocked(removed)
-        packageStorage.deletePluginFiles(pluginId)
-        updateHttpMetaById.remove(pluginId)
-        if (removed.isLxEnhancer) {
-            for ((id, plugin) in recordsById.entries.toList()) {
-                if (plugin.attachedEnhancerId == pluginId) {
-                    recordsById[id] = plugin.copy(attachedEnhancerId = null, updatedAtEpochMs = clockMs())
-                }
-            }
+        detachEnhancerReferencesLocked(removed)
+        val pkg = packagesById[removed.packageId]
+        val hasSiblings = recordsById.values.any { it.packageId == removed.packageId }
+        val keepPackage = (pkg?.supportsMultiInstance == true) || hasSiblings
+        if (!keepPackage) {
+            packagesById.remove(removed.packageId)
+            packageStorage.deletePluginFiles(removed.packageId)
+            updateHttpMetaById.remove(removed.packageId)
         }
         persistAndPublishLocked()
         removed.serverId
+    }
+
+    suspend fun removePackage(
+        packageId: String,
+        onCleanupInstanceLocked: (InstalledPlugin) -> Unit,
+    ): List<Pair<String, ServerId>> = mutationMutex.withLock {
+        val cleanPkgId = packageId.trim()
+        val matchingInstances = recordsById.values.filter { it.packageId == cleanPkgId }
+        if (matchingInstances.isEmpty() && cleanPkgId !in packagesById) return@withLock emptyList()
+
+        val removedPairs = ArrayList<Pair<String, ServerId>>(matchingInstances.size)
+        for (inst in matchingInstances) {
+            recordsById.remove(inst.pluginId)
+            onCleanupInstanceLocked(inst)
+            detachEnhancerReferencesLocked(inst)
+            removedPairs.add(inst.pluginId to inst.serverId)
+        }
+        packagesById.remove(cleanPkgId)
+        packageStorage.deletePluginFiles(cleanPkgId)
+        updateHttpMetaById.remove(cleanPkgId)
+        persistAndPublishLocked()
+        removedPairs
     }
 
     suspend fun attachEnhancer(
@@ -451,10 +510,42 @@ internal class PluginRegistryStore(
         if (forceBumpRevision || changed) onBumpRevision()
     }
 
+    fun updatePackageCheckMetadataLocked(
+        packageId: String,
+        availableUpdateVersion: String?,
+        lastUpdateCheckMs: Long,
+        httpMeta: PluginUpdateHttpMeta? = null,
+    ): Boolean {
+        if (httpMeta != null && (httpMeta.etag != null || httpMeta.lastModified != null)) {
+            updateHttpMetaById[packageId] = httpMeta
+        }
+        var changed = false
+        packagesById[packageId]?.let { pkg ->
+            packagesById[packageId] = pkg.copy(
+                availableUpdateVersion = availableUpdateVersion,
+                lastUpdateCheckMs = lastUpdateCheckMs,
+            )
+            changed = true
+        }
+        for ((scopeKey, rec) in recordsById.entries.toList()) {
+            if (rec.packageId == packageId) {
+                recordsById[scopeKey] = rec.copy(
+                    availableUpdateVersion = availableUpdateVersion,
+                    lastUpdateCheckMs = lastUpdateCheckMs,
+                )
+                changed = true
+            }
+        }
+        return changed
+    }
+
     suspend fun exportBackupEntries(includeLocalScripts: Boolean): List<PluginBackupEntry> =
         mutationMutex.withLock {
+            val exportedPackagePayloads = HashSet<String>()
             recordsById.values.map { plugin ->
-                val includeLocal = includeLocalScripts && plugin.srcUrl.isNullOrBlank()
+                val isFirstForPackage = exportedPackagePayloads.add(plugin.packageId)
+                val includeLocal = includeLocalScripts && plugin.srcUrl.isNullOrBlank() && isFirstForPackage
+                val pkgId = plugin.packageId
                 PluginBackupEntry(
                     pluginId = plugin.pluginId,
                     name = plugin.name,
@@ -463,33 +554,49 @@ internal class PluginRegistryStore(
                     enabled = plugin.enabled,
                     attachedEnhancerId = plugin.attachedEnhancerId,
                     kind = plugin.kind,
-                    localScriptSource = if (includeLocal && plugin.packageFormat == PluginPackageFormat.SINGLE_JS) packageStorage.exportLocalScriptSource(plugin.pluginId) else null,
-                    localPackageBase64 = if (includeLocal && plugin.packageFormat == PluginPackageFormat.ZIP_PACKAGE) packageStorage.exportLocalPackageBase64(plugin.pluginId) else null,
+                    localScriptSource = if (includeLocal && plugin.packageFormat == PluginPackageFormat.SINGLE_JS) {
+                        packageStorage.exportLocalScriptSource(pkgId)
+                    } else {
+                        null
+                    },
+                    localPackageBase64 = if (includeLocal && plugin.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
+                        packageStorage.exportLocalPackageBase64(pkgId)
+                    } else {
+                        null
+                    },
+                    packageId = pkgId.takeIf { plugin.isMultiInstance },
+                    instanceId = plugin.instanceId,
+                    instanceName = plugin.name.takeIf { plugin.instanceId != null },
+                    supportsMultiInstance = plugin.supportsMultiInstance,
                 )
             }
         }
 
-    /**
-     * Re-resolves localized metadata (`name`, `description`, `userVariables`, `librarySections`,
-     * `customSearchTabs`, `webAuth.hint`, `qrAuth.hint`) for every installed plugin from persisted
-     * `packages/<pluginId>/plugin.json` + `locales/<lang>.json` (for `ZIP_PACKAGE`) or stored `.js`
-     * script `i18n` map (for `SINGLE_JS`), without reinstalling or touching credentials/storage.
-     */
     suspend fun refreshLocalizedMetadata(): Boolean {
         val snapshot = mutationMutex.withLock { recordsById.values.toList() }
         if (snapshot.isEmpty()) return false
 
         val updates = LinkedHashMap<String, InstalledPlugin>()
+        val relocalizedByPackage = LinkedHashMap<String, InstalledPlugin>()
         for (plugin in snapshot) {
-            val relocalized = runSuspendCatching {
+            val relocalized = relocalizedByPackage[plugin.packageId]?.let { template ->
+                plugin.copy(
+                    name = if (plugin.instanceId != null) plugin.name else template.name,
+                    description = template.description,
+                    authSpec = template.authSpec,
+                    librarySections = template.librarySections,
+                    customSearchTabs = template.customSearchTabs,
+                    lxEnhancerInfo = plugin.lxEnhancerInfo?.copy(name = template.name, description = template.description),
+                )
+            } ?: runSuspendCatching {
                 when (plugin.packageFormat) {
                     PluginPackageFormat.ZIP_PACKAGE -> {
-                        val manifestAndLocales = packageStorage.loadManifestAndLocales(plugin.pluginId)
+                        val manifestAndLocales = packageStorage.loadManifestAndLocales(plugin.packageId)
                         val fastRelocalized = manifestAndLocales?.let { (manifest, locales) ->
                             musicFreeAdapter.relocalizePackageMetadata(plugin, manifest, locales)
                         }
                         fastRelocalized ?: run {
-                            val zipBytes = packageStorage.repackPackageZipBytes(plugin.pluginId)
+                            val zipBytes = packageStorage.repackPackageZipBytes(plugin.packageId)
                                 ?: return@runSuspendCatching null
                             val extracted = PluginZipExtractor.extractFromZipBytes(zipBytes)
                             val preview = musicFreeAdapter.inspectPackage(
@@ -501,7 +608,7 @@ internal class PluginRegistryStore(
                         }
                     }
                     PluginPackageFormat.SINGLE_JS -> {
-                        val scriptCode = packageStorage.readSingleJsFromDisk(plugin.pluginId)
+                        val scriptCode = packageStorage.readSingleJsFromDisk(plugin.packageId)
                             ?: return@runSuspendCatching null
                         val preview = musicFreeAdapter.inspectScript(
                             sourceCode = scriptCode,
@@ -511,20 +618,32 @@ internal class PluginRegistryStore(
                         applyLocalizedPreview(plugin, preview)
                     }
                 }
-            }.getOrNull() ?: continue
+            }.getOrNull()?.also { relocalizedByPackage[plugin.packageId] = it } ?: continue
 
-            if (relocalized != plugin) {
-                updates[plugin.pluginId] = relocalized
+            val effectiveUpdated = if (plugin.instanceId != null) relocalized.copy(name = plugin.name) else relocalized
+            if (effectiveUpdated != plugin) {
+                updates[plugin.pluginId] = effectiveUpdated
             }
         }
 
         if (updates.isEmpty()) return false
         mutationMutex.withLock {
             var changed = false
+            for ((pkgId, template) in relocalizedByPackage) {
+                packagesById[pkgId]?.let { pkg ->
+                    packagesById[pkgId] = pkg.copy(
+                        name = template.name,
+                        description = template.description,
+                        authSpec = template.authSpec,
+                        librarySections = template.librarySections,
+                        customSearchTabs = template.customSearchTabs,
+                    )
+                }
+            }
             for ((pluginId, updated) in updates) {
                 val latest = recordsById[pluginId] ?: continue
                 recordsById[pluginId] = latest.copy(
-                    name = updated.name,
+                    name = if (latest.instanceId != null) latest.name else updated.name,
                     description = updated.description,
                     authSpec = updated.authSpec,
                     librarySections = updated.librarySections,
@@ -536,9 +655,7 @@ internal class PluginRegistryStore(
                 )
                 changed = true
             }
-            if (changed) {
-                persistAndPublishLocked()
-            }
+            if (changed) persistAndPublishLocked()
             return changed
         }
     }
@@ -566,11 +683,6 @@ internal class PluginRegistryStore(
         ),
     )
 
-    /**
-     * Silently re-inspects installed `SINGLE_JS` scripts and `ZIP_PACKAGE` archives when migrating
-     * `registry.json` to [CURRENT_REGISTRY_VERSION] so already-installed plugins discover newly
-     * added capability flags without touching Keystore-encrypted cookies, `userVariables`, or auth state.
-     */
     private suspend fun silentlyReinspectLegacyPlugins(
         candidates: List<LegacyMigrationCandidate>,
         fallbackVersion: Int = LEGACY_REGISTRY_VERSION,
@@ -581,8 +693,8 @@ internal class PluginRegistryStore(
             val preview = runSuspendCatching {
                 when (candidate.packageFormat) {
                     PluginPackageFormat.SINGLE_JS -> {
-                        val scriptCode = packageStorage.readSingleJsFromDisk(candidate.pluginId)
-                            ?: error("Missing script for '${candidate.pluginId}'")
+                        val scriptCode = packageStorage.readSingleJsFromDisk(candidate.packageId)
+                            ?: error("Missing script for '${candidate.packageId}'")
                         musicFreeAdapter.inspectScript(
                             sourceCode = scriptCode,
                             srcUrl = candidate.srcUrl,
@@ -590,14 +702,16 @@ internal class PluginRegistryStore(
                         )
                     }
                     PluginPackageFormat.ZIP_PACKAGE -> {
-                        val zipBytes = packageStorage.repackPackageZipBytes(candidate.pluginId)
-                            ?: error("Missing package files for '${candidate.pluginId}'")
+                        val zipBytes = packageStorage.repackPackageZipBytes(candidate.packageId)
+                            ?: error("Missing package files for '${candidate.packageId}'")
                         val extracted = PluginZipExtractor.extractFromZipBytes(zipBytes)
-                        musicFreeAdapter.inspectPackage(
+                        val inspected = musicFreeAdapter.inspectPackage(
                             pkg = extracted,
                             srcUrl = candidate.srcUrl,
                             enforceMinHostVersion = false,
                         )
+                        val manifestMulti = parseManifestSupportsMultiInstance(extracted.manifestRawJson, json)
+                        inspected.copy(supportsMultiInstance = inspected.supportsMultiInstance || manifestMulti)
                     }
                 }
             }.getOrNull()
@@ -606,12 +720,13 @@ internal class PluginRegistryStore(
                 continue
             }
             mutationMutex.withLock {
-                val latest = recordsById[candidate.pluginId] ?: return@withLock
+                val latestPkg = packagesById[candidate.packageId] ?: return@withLock
                 if (candidate.expectedSha256 != null &&
-                    packageStorage.contentSha256(candidate.pluginId) != candidate.expectedSha256
+                    packageStorage.contentSha256(candidate.packageId) != candidate.expectedSha256
                 ) {
                     return@withLock
                 }
+                val now = clockMs()
                 val normalizedPolicy = preview.requestPolicy.normalized()
                 val normalizedNetworkPolicy = preview.networkPolicy.normalized()
                 val effectiveCapabilities = if (preview.kind == PluginKind.PRIMARY) {
@@ -619,13 +734,14 @@ internal class PluginRegistryStore(
                 } else {
                     preview.capabilities
                 }
-                val updated = latest.copy(
+                val updatedPkg = latestPkg.copy(
                     name = preview.name,
-                    author = preview.author ?: latest.author,
-                    version = preview.version ?: latest.version,
-                    description = preview.description ?: latest.description,
-                    srcUrl = preview.srcUrl ?: latest.srcUrl,
+                    author = preview.author ?: latestPkg.author,
+                    version = preview.version ?: latestPkg.version,
+                    description = preview.description ?: latestPkg.description,
+                    srcUrl = preview.srcUrl ?: latestPkg.srcUrl,
                     kind = preview.kind,
+                    supportsMultiInstance = preview.supportsMultiInstance || latestPkg.supportsMultiInstance,
                     capabilities = effectiveCapabilities,
                     supportedSearchTypes = preview.supportedSearchTypes,
                     declaredDomains = preview.declaredDomains,
@@ -638,28 +754,49 @@ internal class PluginRegistryStore(
                     librarySections = preview.librarySections,
                     hiddenLibraryCategories = preview.hiddenLibraryCategories,
                     customSearchTabs = preview.customSearchTabs,
-                    lxEnhancerInfo = preview.lxEnhancerInfo?.copy(
-                        pluginId = latest.pluginId,
-                        enabled = latest.enabled,
-                    ),
-                    updatedAtEpochMs = clockMs(),
+                    lxEnhancerInfo = preview.lxEnhancerInfo,
+                    updatedAtEpochMs = now,
                 )
-                recordsById[candidate.pluginId] = updated
-                httpProxy.updatePluginPolicy(candidate.pluginId, normalizedPolicy)
-                httpProxy.updatePluginNetworkPolicy(candidate.pluginId, normalizedNetworkPolicy)
-                syncPluginSessionIdentity(updated)
+                packagesById[candidate.packageId] = updatedPkg
+                for ((scopeKey, latest) in recordsById.entries.toList()) {
+                    if (latest.packageId != candidate.packageId) continue
+                    val updated = updatedPkg.applyUpgradeToInstance(latest, now)
+                    recordsById[scopeKey] = updated
+                    httpProxy.updatePluginPolicy(scopeKey, normalizedPolicy)
+                    httpProxy.updatePluginNetworkPolicy(scopeKey, normalizedNetworkPolicy)
+                    syncPluginSessionIdentity(updated)
+                    onInstanceNetworkSyncLocked(updated)
+                }
                 anyUpdated = true
             }
         }
         mutationMutex.withLock {
-            if (anyUpdated) {
-                rebuildPublishedStateLocked()
-            }
+            if (anyUpdated) rebuildPublishedStateLocked()
             if (allSucceeded) {
                 persistRegistryLocked(version = CURRENT_REGISTRY_VERSION)
             } else if (anyUpdated) {
                 persistRegistryLocked(version = fallbackVersion)
             }
+        }
+    }
+
+    private fun detachEnhancerReferencesLocked(removed: InstalledPlugin) {
+        if (!removed.isLxEnhancer) return
+        for ((id, plugin) in recordsById.entries.toList()) {
+            if (plugin.attachedEnhancerId == removed.pluginId) {
+                recordsById[id] = plugin.copy(attachedEnhancerId = null, updatedAtEpochMs = clockMs())
+            }
+        }
+    }
+
+    private fun generateInstanceIdLocked(packageId: String, instanceName: String, nowMs: Long): String {
+        var attempt = 0
+        while (true) {
+            val seed = "$packageId|$instanceName|$nowMs|$attempt"
+            val candidate = "inst_${MusicFreePluginAdapter.sha256Hex(seed).take(8)}"
+            val scopeKey = "$packageId${ServerId.INSTANCE_SEPARATOR}$candidate"
+            if (scopeKey !in recordsById) return candidate
+            attempt++
         }
     }
 
@@ -677,179 +814,8 @@ internal class PluginRegistryStore(
 
     companion object {
         const val LEGACY_REGISTRY_VERSION = 1
-        const val CURRENT_REGISTRY_VERSION = 5
+        const val V5_REGISTRY_VERSION = 5
+        const val CURRENT_REGISTRY_VERSION = 6
         const val REGISTRY_RELATIVE_PATH = "registry.json"
     }
-}
-
-private fun InstalledPlugin.toDto(
-    httpMeta: PluginUpdateHttpMeta? = null,
-    entryModulePath: String? = null,
-    iconFileName: String? = null,
-    contentSha256: String? = null,
-    activeRevision: String? = null,
-): PersistedPluginRecordDto = PersistedPluginRecordDto(
-    pluginId = pluginId,
-    name = name,
-    author = author,
-    version = version,
-    description = description,
-    srcUrl = srcUrl,
-    kind = kind,
-    enabled = enabled,
-    capabilities = capabilities,
-    supportedSearchTypes = supportedSearchTypes.map { it.name },
-    declaredDomains = declaredDomains.toList(),
-    authSpec = PersistedAuthSpecDto(
-        userVariables = authSpec.userVariables.map {
-            PersistedUserVarDto(it.key, it.name, it.hint, it.secret, it.type.wireKey, it.options, it.safeHelpUrl)
-        },
-        webAuth = authSpec.webAuth?.let {
-            PersistedWebAuthDto(
-                loginUrl = it.loginUrl,
-                userAgent = it.userAgent,
-                cookieDomains = it.cookieDomains.toList(),
-                requiredCookies = it.requiredCookies.toList(),
-                captureCookies = it.captureCookies.toList(),
-                targetCookieVariable = it.targetCookieVariable,
-                hint = it.hint,
-                successUrlPatterns = it.successUrlPatterns.toList(),
-                autoCapture = it.autoCapture,
-            )
-        },
-        qrAuth = authSpec.qrAuth?.let { PersistedQrAuthDto(it.pollIntervalMs, it.hint) },
-        supportsAuthStatus = authSpec.supportsAuthStatus,
-        supportsLogout = authSpec.supportsLogout,
-    ),
-    requestPolicy = requestPolicy.normalized(),
-    defaultAudioByteCachePolicy = defaultAudioByteCachePolicy.name,
-    defaultUrlCachePolicy = defaultUrlCachePolicy.name,
-    networkPolicy = networkPolicy.normalized(),
-    requestHeaders = requestHeaders,
-    minHostVersion = minHostVersion,
-    etag = httpMeta?.etag,
-    lastModified = httpMeta?.lastModified,
-    lastUpdateCheckMs = lastUpdateCheckMs,
-    availableUpdateVersion = availableUpdateVersion,
-    attachedEnhancerId = attachedEnhancerId,
-    lxInfo = lxEnhancerInfo?.let { info ->
-        PersistedLxInfoDto(
-            supportedSourceKeys = info.supportedSourceKeys.toList(),
-            supportedQualitiesBySource = info.supportedQualitiesBySource.mapValues { (_, list) -> list.map { it.wireKey } },
-        )
-    },
-    installedAtEpochMs = installedAtEpochMs,
-    updatedAtEpochMs = updatedAtEpochMs,
-    packageFormat = packageFormat,
-    entryModulePath = entryModulePath,
-    iconFileName = iconFileName,
-    packageFileCount = packageFileCount,
-    contentSha256 = contentSha256,
-    activeRevision = activeRevision,
-    librarySections = librarySections.toList(),
-    hiddenLibraryCategories = hiddenLibraryCategories.toList(),
-    customSearchTabs = customSearchTabs.toList(),
-)
-
-private fun PersistedPluginRecordDto.toDomain(
-    authState: PluginAuthState,
-    resolvedIconFilePath: String? = null,
-    resolvedPackageFileCount: Int = packageFileCount.coerceAtLeast(1),
-    resolvedContentSha256: String? = contentSha256,
-): InstalledPlugin {
-    val normalizedPolicy = requestPolicy.normalized()
-    val domainCaps = if (kind == PluginKind.PRIMARY) normalizedPolicy.applyTo(capabilities) else capabilities
-    val domainAuthSpec = PluginAuthSpec(
-        userVariables = authSpec.userVariables.map {
-            val parsedType = PluginVariableType.fromWireKey(it.type)
-            val effectiveSecret = it.secret || parsedType == PluginVariableType.PASSWORD
-            val resolvedType = when {
-                effectiveSecret -> PluginVariableType.PASSWORD
-                parsedType != null -> parsedType
-                else -> PluginVariableType.TEXT
-            }
-            PluginUserVariableSpec(
-                key = it.key,
-                name = it.name,
-                hint = it.hint,
-                secret = effectiveSecret,
-                type = resolvedType,
-                options = it.options,
-                helpUrl = it.helpUrl?.trim()?.takeIf { url ->
-                    url.startsWith("https://", ignoreCase = true) && url.length > "https://".length
-                },
-            )
-        }.toImmutableList(),
-        webAuth = authSpec.webAuth?.let {
-            PluginWebAuthSpec(
-                loginUrl = it.loginUrl,
-                userAgent = it.userAgent,
-                cookieDomains = it.cookieDomains.toImmutableList(),
-                requiredCookies = it.requiredCookies.toImmutableList(),
-                captureCookies = it.captureCookies.toList().toImmutableList(),
-                targetCookieVariable = it.targetCookieVariable,
-                hint = it.hint,
-                successUrlPatterns = it.successUrlPatterns.toImmutableList(),
-                autoCapture = it.autoCapture,
-            )
-        },
-        qrAuth = authSpec.qrAuth?.let {
-            PluginQrAuthSpec(it.pollIntervalMs.coerceAtLeast(PluginQrAuthSpec.MIN_POLL_INTERVAL_MS), it.hint)
-        },
-        supportsAuthStatus = authSpec.supportsAuthStatus,
-        supportsLogout = authSpec.supportsLogout,
-    )
-    val domainLxInfo = if (kind == PluginKind.LX_ENHANCER) {
-        PluginLxEnhancerInfo(
-            pluginId = pluginId,
-            name = name,
-            version = version,
-            author = author,
-            description = description,
-            srcUrl = srcUrl,
-            supportedSourceKeys = lxInfo?.supportedSourceKeys.orEmpty().toImmutableSet(),
-            supportedQualitiesBySource = lxInfo?.supportedQualitiesBySource.orEmpty().mapValues { (_, list) ->
-                list.mapNotNull { AudioQualityTier.fromWireKey(it) }.toImmutableList()
-            }.toImmutableMap(),
-            enabled = enabled,
-        )
-    } else {
-        null
-    }
-
-    return InstalledPlugin(
-        pluginId = pluginId,
-        serverId = ServerId.forPlugin(pluginId),
-        name = name,
-        author = author,
-        version = version,
-        description = description,
-        srcUrl = srcUrl,
-        kind = kind,
-        enabled = enabled,
-        capabilities = domainCaps,
-        supportedSearchTypes = supportedSearchTypes.mapNotNull { runCatching { PluginSearchType.valueOf(it) }.getOrNull() }.toImmutableSet(),
-        declaredDomains = declaredDomains.toImmutableList(),
-        authSpec = domainAuthSpec,
-        authState = authState,
-        requestPolicy = normalizedPolicy,
-        defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(defaultAudioByteCachePolicy) ?: StreamCachePolicy.ALLOW,
-        defaultUrlCachePolicy = StreamCachePolicy.fromWireKey(defaultUrlCachePolicy) ?: StreamCachePolicy.NO_STORE,
-        networkPolicy = networkPolicy.normalized(),
-        requestHeaders = requestHeaders,
-        minHostVersion = minHostVersion,
-        availableUpdateVersion = availableUpdateVersion,
-        lastUpdateCheckMs = lastUpdateCheckMs,
-        attachedEnhancerId = attachedEnhancerId,
-        lxEnhancerInfo = domainLxInfo,
-        installedAtEpochMs = installedAtEpochMs,
-        updatedAtEpochMs = updatedAtEpochMs,
-        packageFormat = packageFormat,
-        iconFilePath = resolvedIconFilePath,
-        packageFileCount = resolvedPackageFileCount,
-        librarySections = librarySections.toImmutableList(),
-        hiddenLibraryCategories = hiddenLibraryCategories.toImmutableList(),
-        customSearchTabs = customSearchTabs.toImmutableList(),
-        contentSha256 = resolvedContentSha256,
-    )
 }

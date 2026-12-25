@@ -1,9 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.manager
 
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
-import com.amplayer.navidrome.core.model.Album
-import com.amplayer.navidrome.core.model.Artist
-import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.adapter.LxEnhancerAdapter
@@ -19,22 +16,18 @@ import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
-import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginBackupEntry
-import com.amplayer.navidrome.core.source.PluginCatalogPage
-import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticRedactor
 import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
 import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
-import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginImportResult
 import com.amplayer.navidrome.core.source.PluginInstallOptions
-import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
@@ -47,22 +40,18 @@ import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginQrStatus
 import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
-import com.amplayer.navidrome.core.source.PluginShelfItem
-import com.amplayer.navidrome.core.source.PluginSnapshotEntry
+import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.PluginUninstallCleanupListener
 import com.amplayer.navidrome.core.source.PluginUpdateAvailability
 import com.amplayer.navidrome.core.source.PluginUpdateResult
-import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.PluginWebAuthSessionMetadata
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.source.StreamResolutionHints
 import com.amplayer.navidrome.core.source.StreamUrlResolver
-import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -77,23 +66,26 @@ import kotlinx.serialization.json.Json
 /**
  * Facade implementing [PluginManager], [SourceRegistry], [StreamUrlResolver], [ArtworkUrlResolver],
  * [PluginLyricsResolver], [PluginOutboundUrlGuard], and [PluginDrmLicenseResolver], delegating
- * storage, registry migration, remote updates, stream single-flight coordination, and source
- * execution to focused collaborators.
+ * shared package storage, v6 multi-instance registry, remote updates, backup restore, stream
+ * coordination, and per-instance network registration to focused collaborators.
  */
-class DefaultPluginManager(
+class DefaultPluginManager private constructor(
     private val fileStore: PluginEncryptedFileStore,
     private val jsEngine: PluginJsEngine,
     private val httpProxy: PluginHttpProxy,
     private val musicFreeAdapter: MusicFreePluginAdapter,
     private val lxEnhancerAdapter: LxEnhancerAdapter,
     private val authCoordinator: PluginAuthCoordinator,
-    private val snapshotCacheStore: PluginSnapshotCacheStore? = null,
-    private val encryptedStorage: PluginEncryptedStorage? = null,
-    initialUninstallCleanupListeners: Set<PluginUninstallCleanupListener> = emptySet(),
-    private val clockMs: () -> Long = System::currentTimeMillis,
-    private val deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
-    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val snapshotCacheStore: PluginSnapshotCacheStore?,
+    private val encryptedStorage: PluginEncryptedStorage?,
+    initialUninstallCleanupListeners: Set<PluginUninstallCleanupListener>,
+    private val clockMs: () -> Long,
+    private val deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities,
+    private val diagnosticLogger: PluginDiagnosticLogger,
+    private val networkRegistrar: PluginInstanceNetworkRegistrar,
+    private val snapshotDelegate: PluginSnapshotControllerDelegate,
 ) : PluginManager,
+    PluginSnapshotStorageController by snapshotDelegate,
     SourceRegistry,
     StreamUrlResolver,
     ArtworkUrlResolver,
@@ -101,13 +93,33 @@ class DefaultPluginManager(
     PluginOutboundUrlGuard,
     PluginDrmLicenseResolver {
 
+    constructor(
+        fileStore: PluginEncryptedFileStore,
+        jsEngine: PluginJsEngine,
+        httpProxy: PluginHttpProxy,
+        musicFreeAdapter: MusicFreePluginAdapter,
+        lxEnhancerAdapter: LxEnhancerAdapter,
+        authCoordinator: PluginAuthCoordinator,
+        snapshotCacheStore: PluginSnapshotCacheStore? = null,
+        encryptedStorage: PluginEncryptedStorage? = null,
+        initialUninstallCleanupListeners: Set<PluginUninstallCleanupListener> = emptySet(),
+        clockMs: () -> Long = System::currentTimeMillis,
+        deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
+        diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+        networkRegistrar: PluginInstanceNetworkRegistrar = NoOpPluginInstanceNetworkRegistrar,
+    ) : this(
+        fileStore, jsEngine, httpProxy, musicFreeAdapter, lxEnhancerAdapter, authCoordinator,
+        snapshotCacheStore, encryptedStorage, initialUninstallCleanupListeners, clockMs,
+        deviceAudioCapabilitiesProvider, diagnosticLogger, networkRegistrar,
+        PluginSnapshotControllerDelegate(snapshotCacheStore),
+    )
+
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
     private val flightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sourcesByServerId = ConcurrentHashMap<ServerId, MusicSource>()
-    private val uninstallCleanupListeners = CopyOnWriteArraySet<PluginUninstallCleanupListener>()
 
     private val _authRevision = MutableStateFlow(0L)
     override val authRevision: StateFlow<Long> = _authRevision.asStateFlow()
@@ -127,6 +139,9 @@ class DefaultPluginManager(
         json = json,
         clockMs = clockMs,
         onSourcesPublishedLocked = ::rebuildPublishedSourcesLocked,
+        onInstanceNetworkSyncLocked = { inst ->
+            networkRegistrar.onInstanceRegisteredOrUpdated(inst, authCoordinator.getUserVariables(inst.pluginId))
+        },
     )
 
     private val streamCoordinator = PluginStreamAndLyricsCoordinator(
@@ -153,11 +168,29 @@ class DefaultPluginManager(
         confirmInstall = { confirmInstallPlugin(it) },
     )
 
+    private val backupCoordinator = PluginBackupCoordinator(
+        registryStore = registryStore,
+        previewFromUrl = ::previewPluginFromUrl,
+        previewFromBytes = ::previewPluginFromBytes,
+        previewFromSource = ::previewPluginFromSource,
+        confirmInstall = ::confirmInstallPlugin,
+        installPackageFromPreview = ::installPackageFromPreview,
+        createInstance = ::createInstance,
+        setPluginEnabled = ::setPluginEnabled,
+        attachEnhancer = ::attachEnhancer,
+    )
+
     override val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>>
         get() = registryStore.installedPlugins
 
+    override val installedPackages: StateFlow<ImmutableList<InstalledPluginPackage>>
+        get() = registryStore.installedPackages
+
     init {
-        if (initialUninstallCleanupListeners.isNotEmpty()) uninstallCleanupListeners.addAll(initialUninstallCleanupListeners)
+        snapshotDelegate.scopeResolver = ::resolveScope
+        if (initialUninstallCleanupListeners.isNotEmpty()) {
+            snapshotDelegate.uninstallCleanupListeners.addAll(initialUninstallCleanupListeners)
+        }
         registryStore.loadFromDisk()
     }
 
@@ -166,8 +199,11 @@ class DefaultPluginManager(
     internal val cachedCodeBundleCountForTest: Int
         get() = packageStorage.cachedBundleCount
 
-    internal fun isCodeBundleCachedForTest(pluginId: String): Boolean =
-        packageStorage.isBundleCached(pluginId)
+    internal fun isCodeBundleCachedForTest(pluginId: String): Boolean {
+        val packageId = registryStore.recordsSnapshot[pluginId]?.packageId
+            ?: pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR)
+        return packageStorage.isBundleCached(packageId)
+    }
 
     override fun networkPolicyFor(serverId: ServerId?): PluginNetworkPolicy =
         streamCoordinator.networkPolicyFor(serverId)
@@ -185,13 +221,17 @@ class DefaultPluginManager(
     }
 
     override fun trimMemory(keepActivePluginId: String?) {
-        val keepIds = if (keepActivePluginId != null) {
-            val attachedEnhancerId = registryStore.recordsSnapshot[keepActivePluginId]?.attachedEnhancerId
-            setOfNotNull(keepActivePluginId, attachedEnhancerId)
+        val keepPackageIds = if (keepActivePluginId != null) {
+            val activeRecord = registryStore.recordsSnapshot[keepActivePluginId]
+            val activePkg = activeRecord?.packageId ?: keepActivePluginId.substringBefore(ServerId.INSTANCE_SEPARATOR)
+            val enhancerPkg = activeRecord?.attachedEnhancerId?.let { enhId ->
+                registryStore.recordsSnapshot[enhId]?.packageId ?: enhId.substringBefore(ServerId.INSTANCE_SEPARATOR)
+            }
+            setOfNotNull(activePkg, enhancerPkg)
         } else {
             emptySet()
         }
-        packageStorage.trimMemory(keepIds)
+        packageStorage.trimMemory(keepPackageIds)
         snapshotCacheStore?.trimMemory(keepActivePluginId)
     }
 
@@ -202,7 +242,9 @@ class DefaultPluginManager(
 
     override suspend fun previewPluginFromSource(sourceCode: String, srcUrl: String?): Result<PluginPreviewInfo> =
         runSuspendCatching {
-            val existingIds = registryStore.withLock { registryStore.recordsById.keys.toSet() }
+            val existingIds = registryStore.withLock {
+                (registryStore.packagesById.keys + registryStore.recordsById.keys).toSet()
+            }
             musicFreeAdapter.inspectScript(sourceCode, srcUrl, existingIds)
         }.onFailure { err ->
             logLifecycleError(null, "preview_source_failed", "Plugin script preview failed: ${err.message ?: err.javaClass.simpleName}", srcUrl?.let { "srcUrl=${PluginDiagnosticRedactor.redactUrl(it)}" })
@@ -223,8 +265,12 @@ class DefaultPluginManager(
                 "Plugin ZIP archive (${bytes.size} bytes) exceeds ${PluginZipExtractor.MAX_RAW_ZIP_BYTES} byte limit"
             }
             val extracted = PluginZipExtractor.extractFromZipBytes(bytes)
-            val existingIds = registryStore.withLock { registryStore.recordsById.keys.toSet() }
-            musicFreeAdapter.inspectPackage(pkg = extracted, srcUrl = srcUrl, existingPluginIds = existingIds)
+            val existingIds = registryStore.withLock {
+                (registryStore.packagesById.keys + registryStore.recordsById.keys).toSet()
+            }
+            val preview = musicFreeAdapter.inspectPackage(pkg = extracted, srcUrl = srcUrl, existingPluginIds = existingIds)
+            val manifestMulti = parseManifestSupportsMultiInstance(extracted.manifestRawJson, json)
+            preview.copy(supportsMultiInstance = preview.supportsMultiInstance || manifestMulti)
         } else {
             require(bytes.size <= MAX_SINGLE_JS_BYTES) {
                 "Single-file plugin script (${bytes.size} bytes) exceeds 2 MiB limit ($MAX_SINGLE_JS_BYTES bytes)"
@@ -250,14 +296,7 @@ class DefaultPluginManager(
         preview: PluginPreviewInfo,
         options: PluginInstallOptions,
     ): Result<PluginImportResult> = runSuspendCatching {
-        registryStore.installConfirmed(preview, options) { serverId, replacedExisting ->
-            if (replacedExisting) {
-                jsEngine.cancelPluginTasks(preview.pluginId)
-                snapshotCacheStore?.clearPlugin(preview.pluginId)
-            }
-            streamCoordinator.invalidateStreamsForServer(serverId)
-            streamCoordinator.cancelFlightsForServer(serverId)
-        }
+        registryStore.installConfirmed(preview, options, ::onInstancesCommittedLocked)
     }.onSuccess { result ->
         val p = result.plugin
         diagnosticLogger.log(
@@ -270,6 +309,62 @@ class DefaultPluginManager(
         )
     }.onFailure { err ->
         logLifecycleError(preview.pluginId, "plugin_install_failed", "Failed to install '${preview.name}': ${err.message ?: err.javaClass.simpleName}")
+    }
+
+    override suspend fun installFromZipBytes(
+        rawZipBytes: ByteArray,
+        srcUrl: String?,
+        autoCreateInstance: Boolean,
+    ): Result<InstalledPluginPackage> = runSuspendCatching {
+        require(PluginZipExtractor.isZipBytes(rawZipBytes)) { "Expected a valid .zip/.wlxplugin package archive" }
+        val preview = previewPluginFromBytes(rawZipBytes, "plugin.wlxplugin", srcUrl).getOrThrow()
+        installPackageFromPreview(preview, autoCreateInstance).getOrThrow()
+    }
+
+    override suspend fun createInstance(
+        packageId: String,
+        instanceName: String,
+        instanceId: String?,
+        initialUserVariables: Map<String, String>,
+    ): Result<InstalledPlugin> = runSuspendCatching {
+        val created = registryStore.createInstance(packageId, instanceName, instanceId)
+        if (initialUserVariables.isNotEmpty()) {
+            saveUserVariables(created.pluginId, initialUserVariables).getOrThrow()
+            registryStore.recordsSnapshot[created.pluginId] ?: created
+        } else {
+            created
+        }
+    }.onSuccess { inst ->
+        logLifecycleInfo(inst.pluginId, "instance_created", "Created instance '${inst.name}' for package '${inst.packageId}'")
+    }.onFailure { err ->
+        logLifecycleError(packageId, "instance_create_failed", "Failed to create instance: ${err.message ?: err.javaClass.simpleName}")
+    }
+
+    override suspend fun renameInstance(
+        instanceScopeKey: String,
+        newName: String,
+    ): Result<InstalledPlugin> = runSuspendCatching {
+        registryStore.renameInstance(instanceScopeKey, newName)
+    }.onSuccess { inst ->
+        logLifecycleInfo(inst.pluginId, "instance_renamed", "Renamed instance to '${inst.name}'")
+    }
+
+    override suspend fun deleteInstance(instanceScopeKey: String): Result<Unit> = runSuspendCatching {
+        val removedServerId = registryStore.removeInstance(instanceScopeKey, ::cleanupInstanceLocked)
+        if (removedServerId != null) {
+            notifyUninstallListeners(instanceScopeKey, removedServerId)
+        }
+    }.onSuccess {
+        logLifecycleInfo(instanceScopeKey, "instance_deleted", "Plugin instance deleted and isolated state cleared")
+    }
+
+    override suspend fun uninstallPackage(packageId: String): Result<Unit> = runSuspendCatching {
+        val removedPairs = registryStore.removePackage(packageId, ::cleanupInstanceLocked)
+        for ((scopeKey, serverId) in removedPairs) {
+            notifyUninstallListeners(scopeKey, serverId)
+        }
+    }.onSuccess {
+        logLifecycleInfo(packageId, "package_uninstalled", "Plugin package and all instances uninstalled")
     }
 
     override suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult> =
@@ -297,52 +392,22 @@ class DefaultPluginManager(
             streamCoordinator.cancelFlightsForServer(serverId)
         }
     }.onSuccess {
-        diagnosticLogger.log(
-            level = PluginLogLevel.INFO,
-            category = PluginLogCategory.LIFECYCLE,
-            pluginId = pluginId,
-            event = "plugin_enabled_changed",
-            message = "Plugin enabled=$enabled",
-        )
+        logLifecycleInfo(pluginId, "plugin_enabled_changed", "Plugin enabled=$enabled")
     }
 
-    override suspend fun uninstallPlugin(pluginId: String): Result<Unit> = runSuspendCatching {
-        val removedServerId = registryStore.removePlugin(pluginId) { removed ->
-            jsEngine.cancelPluginTasks(pluginId)
-            httpProxy.removePluginPolicy(pluginId)
-            httpProxy.removePluginNetworkPolicy(pluginId)
-            streamCoordinator.invalidateStreamsForServer(removed.serverId)
-            streamCoordinator.cancelFlightsForServer(removed.serverId)
-            authCoordinator.clearAllAuthData(pluginId)
-            encryptedStorage?.clear(pluginId)
-            fileStore.deletePluginDirectory(pluginId)
-            snapshotCacheStore?.clearPlugin(pluginId)
+    override suspend fun uninstallPlugin(pluginId: String): Result<Unit> {
+        val hasInstance = registryStore.withLock { pluginId in registryStore.recordsById }
+        return if (hasInstance) {
+            deleteInstance(pluginId)
+        } else {
+            uninstallPackage(pluginId)
         }
-        if (removedServerId != null) {
-            for (listener in uninstallCleanupListeners) {
-                runSuspendCatching { listener.onPluginUninstalled(pluginId, removedServerId) }
-            }
-        }
-    }.onSuccess {
-        diagnosticLogger.log(
-            level = PluginLogLevel.INFO,
-            category = PluginLogCategory.LIFECYCLE,
-            pluginId = pluginId,
-            event = "plugin_uninstalled",
-            message = "Plugin uninstalled and local state cleared",
-        )
     }
 
     override suspend fun attachEnhancer(primaryPluginId: String, enhancerPluginId: String?): Result<Unit> = runSuspendCatching {
         registryStore.attachEnhancer(primaryPluginId, enhancerPluginId, streamCoordinator::invalidateStreamsForServer)
     }.onSuccess {
-        diagnosticLogger.log(
-            level = PluginLogLevel.INFO,
-            category = PluginLogCategory.LIFECYCLE,
-            pluginId = primaryPluginId,
-            event = "enhancer_attached",
-            message = "Attached enhancer=${enhancerPluginId ?: "none"}",
-        )
+        logLifecycleInfo(primaryPluginId, "enhancer_attached", "Attached enhancer=${enhancerPluginId ?: "none"}")
     }
 
     override suspend fun getUserVariables(pluginId: String): Map<String, String> =
@@ -353,9 +418,17 @@ class DefaultPluginManager(
             val (plugin, bundle) = requirePluginAndBundle(pluginId)
             val previousVars = authCoordinator.getUserVariables(pluginId)
             val previousScope = PluginSnapshotCacheStore.accountScopeKey(plugin.authState)
-            val state = authCoordinator.saveUserVariables(pluginId, bundle.entryCode, plugin.authSpec, values, bundle)
+            networkRegistrar.onInstanceRegisteredOrUpdated(plugin, values)
+            val state = try {
+                authCoordinator.saveUserVariables(pluginId, bundle.entryCode, plugin.authSpec, values, bundle)
+            } catch (t: Throwable) {
+                networkRegistrar.onInstanceRegisteredOrUpdated(plugin, previousVars)
+                throw t
+            }
+            val savedVars = authCoordinator.getUserVariables(pluginId)
+            networkRegistrar.onInstanceRegisteredOrUpdated(plugin, savedVars)
             val nextScope = PluginSnapshotCacheStore.accountScopeKey(state)
-            if (previousVars != authCoordinator.getUserVariables(pluginId) || previousScope != nextScope) {
+            if (previousVars != savedVars || previousScope != nextScope) {
                 snapshotCacheStore?.clearScope(pluginId, previousScope)
                 if (nextScope != previousScope) snapshotCacheStore?.clearScope(pluginId, nextScope)
             }
@@ -399,11 +472,7 @@ class DefaultPluginManager(
         val effectiveUa = sessionMetadata?.userAgent?.trim()?.takeIf { it.isNotEmpty() }
             ?: plugin.authSpec.webAuth?.userAgent?.trim()?.takeIf { it.isNotEmpty() }
         val effectiveLang = sessionMetadata?.acceptLanguage?.trim()?.takeIf { it.isNotEmpty() }
-        httpProxy.updatePluginSessionIdentity(
-            pluginId = pluginId,
-            userAgent = effectiveUa,
-            acceptLanguage = effectiveLang,
-        )
+        httpProxy.updatePluginSessionIdentity(pluginId, effectiveUa, effectiveLang)
         val state = authCoordinator.submitWebAuthCookies(
             pluginId = pluginId,
             scriptCode = bundle.entryCode,
@@ -442,6 +511,7 @@ class DefaultPluginManager(
             userAgent = plugin.authSpec.webAuth?.userAgent?.trim()?.takeIf { it.isNotEmpty() },
             acceptLanguage = null,
         )
+        networkRegistrar.onInstanceRegisteredOrUpdated(plugin, emptyMap())
         streamCoordinator.invalidateStreamsForServer(plugin.serverId)
         streamCoordinator.cancelFlightsForServer(plugin.serverId)
         snapshotCacheStore?.clearPlugin(pluginId)
@@ -452,123 +522,8 @@ class DefaultPluginManager(
     override suspend fun exportBackupManifest(includeLocalScripts: Boolean): List<PluginBackupEntry> =
         registryStore.exportBackupEntries(includeLocalScripts)
 
-    override suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>): Result<Int> = runSuspendCatching {
-        var restored = 0
-        for (entry in entries.sortedBy { if (it.kind == PluginKind.LX_ENHANCER) 0 else 1 }) {
-            val existing = registryStore.withLock { registryStore.recordsById[entry.pluginId] }
-            var effectivePluginId = existing?.pluginId ?: entry.pluginId
-            if (existing == null) {
-                val imported = entry.srcUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                    previewPluginFromUrl(url).mapCatching { confirmInstallPlugin(it).getOrThrow() }.getOrNull()
-                } ?: entry.localPackageBase64?.takeIf { it.isNotBlank() }?.let { rawB64 ->
-                    runSuspendCatching {
-                        val decodedZip = Base64.getDecoder().decode(rawB64.trim())
-                        require(decodedZip.size <= PluginZipExtractor.MAX_BACKUP_ZIP_BYTES) {
-                            "Backup localPackageBase64 exceeds 2 MiB limit"
-                        }
-                        val preview = previewPluginFromBytes(decodedZip, "${entry.pluginId}.zip", entry.srcUrl?.takeIf { it.isNotBlank() }).getOrThrow()
-                        confirmInstallPlugin(preview).getOrThrow()
-                    }.getOrNull()
-                } ?: entry.localScriptSource?.takeIf { it.isNotBlank() }?.let { script ->
-                    previewPluginFromSource(script, entry.srcUrl?.takeIf { it.isNotBlank() })
-                        .mapCatching { confirmInstallPlugin(it).getOrThrow() }
-                        .getOrNull()
-                }
-                if (imported != null) {
-                    effectivePluginId = imported.plugin.pluginId
-                    restored++
-                    if (!entry.enabled) setPluginEnabled(effectivePluginId, enabled = false)
-                }
-            }
-            if (!entry.attachedEnhancerId.isNullOrBlank() && entry.kind == PluginKind.PRIMARY) {
-                runSuspendCatching { attachEnhancer(effectivePluginId, entry.attachedEnhancerId) }
-            }
-        }
-        restored
-    }
-
-    // ==================== PluginSnapshotStorageController ====================
-
-    override suspend fun getSnapshotCacheUsageByServer(): Map<ServerId, Long> =
-        snapshotCacheStore?.getSnapshotCacheUsageByServer().orEmpty()
-
-    override suspend fun clearSnapshotCache(serverId: ServerId?): Long =
-        snapshotCacheStore?.clearSnapshotCache(serverId) ?: 0L
-
-    override fun registerPluginUninstallCleanupListener(listener: PluginUninstallCleanupListener) {
-        uninstallCleanupListeners.add(listener)
-    }
-
-    override fun unregisterPluginUninstallCleanupListener(listener: PluginUninstallCleanupListener) {
-        uninstallCleanupListeners.remove(listener)
-    }
-
-    override suspend fun loadHomeFeedSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginHomeShelfFeed>? =
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.loadHomeFeed(id, s)?.toSnapshotEntry() }
-
-    override suspend fun saveHomeFeedSnapshot(serverId: ServerId, feed: PluginHomeShelfFeed) {
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.saveHomeFeed(id, s, feed) }
-    }
-
-    override suspend fun loadDailyRecommendSongsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginDailyRecommendSongs>? =
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.loadDailyRecommendSongs(id, s)?.toSnapshotEntry() }
-
-    override suspend fun saveDailyRecommendSongsSnapshot(serverId: ServerId, daily: PluginDailyRecommendSongs) {
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.saveDailyRecommendSongs(id, s, daily) }
-    }
-
-    override suspend fun loadUserPlaylistsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginUserPlaylistsPage>? =
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.loadUserPlaylists(id, s)?.toSnapshotEntry() }
-
-    override suspend fun saveUserPlaylistsSnapshot(serverId: ServerId, page: PluginUserPlaylistsPage) {
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.saveUserPlaylists(id, s, page) }
-    }
-
-    override suspend fun loadUserSavedAlbumsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginCatalogPage<Album>>? =
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.loadSavedAlbums(id, s)?.toSnapshotEntry() }
-
-    override suspend fun saveUserSavedAlbumsSnapshot(serverId: ServerId, page: PluginCatalogPage<Album>) {
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.saveSavedAlbums(id, s, page) }
-    }
-
-    override suspend fun loadUserFollowedArtistsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginCatalogPage<Artist>>? =
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.loadFollowedArtists(id, s)?.toSnapshotEntry() }
-
-    override suspend fun saveUserFollowedArtistsSnapshot(serverId: ServerId, page: PluginCatalogPage<Artist>) {
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.saveFollowedArtists(id, s, page) }
-    }
-
-    override suspend fun loadUserLikedSongsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginCatalogPage<Song>>? =
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.loadLikedSongs(id, s)?.toSnapshotEntry() }
-
-    override suspend fun saveUserLikedSongsSnapshot(serverId: ServerId, page: PluginCatalogPage<Song>) {
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.saveLikedSongs(id, s, page) }
-    }
-
-    override suspend fun loadUserSubscribedPodcastsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginCatalogPage<Podcast>>? =
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.loadSubscribedPodcasts(id, s)?.toSnapshotEntry() }
-
-    override suspend fun saveUserSubscribedPodcastsSnapshot(serverId: ServerId, page: PluginCatalogPage<Podcast>) {
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.saveSubscribedPodcasts(id, s, page) }
-    }
-
-    override suspend fun loadRecentlyPlayedItems(serverId: ServerId): PluginSnapshotEntry<ImmutableList<PluginShelfItem>>? =
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.loadRecentCollectionsSnapshot(id, s)?.toSnapshotEntry() }
-
-    override suspend fun recordRecentlyPlayedItem(serverId: ServerId, item: PluginShelfItem) {
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.recordRecentCollection(id, s, item) }
-    }
-
-    override suspend fun saveRecentlyPlayedItems(serverId: ServerId, items: List<PluginShelfItem>) {
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.saveRecentCollections(id, s, items) }
-    }
-
-    override suspend fun loadEpisodeResumeMap(serverId: ServerId): Map<String, EpisodeResumeProgress> =
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.loadEpisodeResumeMap(id, s) }.orEmpty()
-
-    override suspend fun saveEpisodeResumeProgress(serverId: ServerId, progress: EpisodeResumeProgress) {
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.saveEpisodeResumeProgress(id, s, progress) }
-    }
+    override suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>): Result<Int> =
+        backupCoordinator.restoreBackupManifest(entries)
 
     // ==================== Session / Source / Stream / Artwork / Lyrics ====================
 
@@ -611,6 +566,49 @@ class DefaultPluginManager(
 
     // ==================== Internal Wiring ====================
 
+    private suspend fun installPackageFromPreview(
+        preview: PluginPreviewInfo,
+        autoCreateInstance: Boolean,
+    ): Result<InstalledPluginPackage> = runSuspendCatching {
+        registryStore.installPackageConfirmed(
+            preview = preview,
+            options = PluginInstallOptions(),
+            autoCreateInstance = autoCreateInstance,
+            onInstancesCommitted = ::onInstancesCommittedLocked,
+        ).installedPackage
+    }
+
+    private fun onInstancesCommittedLocked(instances: List<InstalledPlugin>, replacedExisting: Boolean) {
+        for (inst in instances) {
+            if (replacedExisting) {
+                jsEngine.cancelPluginTasks(inst.pluginId)
+                snapshotCacheStore?.clearPlugin(inst.pluginId)
+            }
+            streamCoordinator.invalidateStreamsForServer(inst.serverId)
+            streamCoordinator.cancelFlightsForServer(inst.serverId)
+        }
+    }
+
+    private fun cleanupInstanceLocked(removed: InstalledPlugin) {
+        val scopeKey = removed.pluginId
+        jsEngine.cancelPluginTasks(scopeKey)
+        httpProxy.removePluginPolicy(scopeKey)
+        httpProxy.removePluginNetworkPolicy(scopeKey)
+        networkRegistrar.onInstanceRemoved(scopeKey, removed.serverId)
+        streamCoordinator.invalidateStreamsForServer(removed.serverId)
+        streamCoordinator.cancelFlightsForServer(removed.serverId)
+        authCoordinator.clearAllAuthData(scopeKey)
+        encryptedStorage?.clear(scopeKey)
+        fileStore.deletePluginDirectory(scopeKey)
+        snapshotCacheStore?.clearPlugin(scopeKey)
+    }
+
+    private suspend fun notifyUninstallListeners(scopeKey: String, serverId: ServerId) {
+        for (listener in snapshotDelegate.uninstallCleanupListeners) {
+            runSuspendCatching { listener.onPluginUninstalled(scopeKey, serverId) }
+        }
+    }
+
     private fun resolveScope(serverId: ServerId): Pair<String, String>? {
         val pluginId = serverId.pluginIdOrNull ?: return null
         val authState = registryStore.recordsSnapshot[pluginId]?.authState
@@ -621,7 +619,7 @@ class DefaultPluginManager(
     private suspend fun requirePluginAndBundle(pluginId: String): Pair<InstalledPlugin, PluginCodeBundle> =
         registryStore.withLock {
             val plugin = registryStore.recordsById[pluginId] ?: error("Plugin '$pluginId' is not installed")
-            plugin to packageStorage.requireBundle(pluginId)
+            plugin to packageStorage.requireBundle(plugin.packageId)
         }
 
     private suspend fun updateAuthState(pluginId: String, state: PluginAuthState, forceBumpRevision: Boolean) {
@@ -637,7 +635,7 @@ class DefaultPluginManager(
         val enhancer = snapshot[enhancerId] ?: return null
         if (!enhancer.enabled || !enhancer.isLxEnhancer) return null
         val info = enhancer.lxEnhancerInfo ?: return null
-        val bundle = packageStorage.loadBundle(enhancerId) ?: return null
+        val bundle = packageStorage.loadBundle(enhancer.packageId) ?: return null
         return ResolvedEnhancerContext(
             info = info,
             codeBundle = bundle,
@@ -652,7 +650,7 @@ class DefaultPluginManager(
             if (!plugin.isPrimarySource || !plugin.enabled) continue
             nextSources[plugin.serverId] = ManagedPluginMusicSource(
                 pluginSnapshot = plugin,
-                bundleProvider = { packageStorage.requireBundle(plugin.pluginId) },
+                bundleProvider = { packageStorage.requireBundle(plugin.packageId) },
                 jsEngine = jsEngine,
                 musicFreeAdapter = musicFreeAdapter,
                 lxEnhancerAdapter = lxEnhancerAdapter,

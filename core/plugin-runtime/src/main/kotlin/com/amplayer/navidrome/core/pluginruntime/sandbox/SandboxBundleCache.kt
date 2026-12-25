@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.sandbox
 
+import com.amplayer.navidrome.core.model.ServerId
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -13,7 +14,7 @@ internal class SandboxBundleCache(
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
 ) {
     private data class CacheKey(
-        val pluginId: String,
+        val packageId: String,
         val codeSha256: String,
     )
 
@@ -41,12 +42,13 @@ internal class SandboxBundleCache(
      */
     fun hydrateOrStore(request: PluginJsEvalRequest): PluginJsEvalRequest? {
         val sha = request.codeSha256?.trim()?.takeIf { it.isNotEmpty() }
+        val cachePackageId = resolvePackageKey(request.pluginId)
         if (request.omitCodePayload) {
             if (sha == null) {
                 misses.incrementAndGet()
                 return null
             }
-            val cached = synchronized(lock) { lru[CacheKey(request.pluginId, sha)] }
+            val cached = synchronized(lock) { lru[CacheKey(cachePackageId, sha)] }
             if (cached == null) {
                 misses.incrementAndGet()
                 return null
@@ -68,7 +70,7 @@ internal class SandboxBundleCache(
                 LinkedHashMap(request.packageModules)
             }
             synchronized(lock) {
-                lru[CacheKey(request.pluginId, sha)] = CachedBundle(
+                lru[CacheKey(cachePackageId, sha)] = CachedBundle(
                     scriptCode = request.scriptCode,
                     entryModulePath = request.entryModulePath,
                     packageModules = snapshotModules,
@@ -86,7 +88,10 @@ internal class SandboxBundleCache(
     fun missCount(): Long = misses.get()
 
     fun contains(pluginId: String, codeSha256: String): Boolean =
-        synchronized(lock) { CacheKey(pluginId, codeSha256) in lru }
+        synchronized(lock) { CacheKey(resolvePackageKey(pluginId), codeSha256) in lru }
+
+    private fun resolvePackageKey(pluginId: String): String =
+        pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR)
 
     fun clear() = synchronized(lock) {
         lru.clear()

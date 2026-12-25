@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.testing
 
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.pluginruntime.adapter.PluginPayloadCodec
 import com.amplayer.navidrome.core.pluginruntime.adapter.str
 import com.amplayer.navidrome.core.pluginruntime.manager.PersistedPackageIndexDto
@@ -36,13 +37,14 @@ internal object PluginRuntimeTestBundleLoader {
         json: Json,
         plugin: InstalledPlugin,
     ): LoadedTestPluginBundle? {
-        val revision = resolveActiveRevision(fileStore, json, plugin.pluginId, plugin.packageFormat)
+        val packageId = plugin.packageId.ifBlank { plugin.pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR) }
+        val revision = resolveActiveRevision(fileStore, json, packageId, plugin.packageFormat)
         return if (plugin.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
-            loadZipPackageBundle(fileStore, json, plugin.pluginId, revision)
+            loadZipPackageBundle(fileStore, json, packageId, revision)
         } else {
-            val path = PluginVersionedInstallTransaction.scriptRelativePath(plugin.pluginId, revision)
+            val path = PluginVersionedInstallTransaction.scriptRelativePath(packageId, revision)
             val code = fileStore.readPlainText(path)?.takeIf { it.isNotBlank() }
-                ?: fileStore.readPlainText(PluginVersionedInstallTransaction.scriptRelativePath(plugin.pluginId, null))
+                ?: fileStore.readPlainText(PluginVersionedInstallTransaction.scriptRelativePath(packageId, null))
                     ?.takeIf { it.isNotBlank() }
                 ?: return null
             LoadedTestPluginBundle(
@@ -122,16 +124,23 @@ internal object PluginRuntimeTestBundleLoader {
     private fun resolveActiveRevision(
         fileStore: PluginEncryptedFileStore,
         json: Json,
-        pluginId: String,
+        packageId: String,
         format: PluginPackageFormat,
     ): String? {
         val registryRaw = fileStore.readPlainText(REGISTRY_FILE_NAME)
         val registryRev = registryRaw?.let { raw ->
             runCatching {
-                val plugins = json.parseToJsonElement(raw).jsonObject["plugins"]?.jsonArray.orEmpty()
-                plugins.firstNotNullOfOrNull { elem ->
+                val root = json.parseToJsonElement(raw).jsonObject
+                val packages = root["packages"]?.jsonArray.orEmpty()
+                val fromPackage = packages.firstNotNullOfOrNull { elem ->
                     val obj = elem as? JsonObject ?: return@firstNotNullOfOrNull null
-                    if (obj.str("pluginId") == pluginId) obj.str("activeRevision") else null
+                    if (obj.str("packageId") == packageId) obj.str("activeRevision") else null
+                }
+                fromPackage ?: root["plugins"]?.jsonArray.orEmpty().firstNotNullOfOrNull { elem ->
+                    val obj = elem as? JsonObject ?: return@firstNotNullOfOrNull null
+                    val entryPackageId = obj.str("packageId")
+                        ?: obj.str("pluginId")?.substringBefore(ServerId.INSTANCE_SEPARATOR)
+                    if (entryPackageId == packageId) obj.str("activeRevision") else null
                 }
             }.getOrNull()
         }?.takeIf(PluginVersionedInstallTransaction::isValidRevisionToken)
@@ -139,12 +148,12 @@ internal object PluginRuntimeTestBundleLoader {
 
         return if (format == PluginPackageFormat.ZIP_PACKAGE) {
             findLatestRevisionChild(
-                fileStore.resolvePlainFile(PluginVersionedInstallTransaction.packageDirRelativePath(pluginId, null)),
+                fileStore.resolvePlainFile(PluginVersionedInstallTransaction.packageDirRelativePath(packageId, null)),
                 isDirectory = true,
             )
         } else {
             findLatestRevisionChild(
-                fileStore.resolvePlainFile(PluginVersionedInstallTransaction.versionedScriptDirRelativePath(pluginId)),
+                fileStore.resolvePlainFile(PluginVersionedInstallTransaction.versionedScriptDirRelativePath(packageId)),
                 isDirectory = false,
             )
         }

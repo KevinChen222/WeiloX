@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.manager
 
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.pkg.ExtractedPluginPackage
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
@@ -258,7 +259,8 @@ internal class PluginVersionedInstallTransaction(
         preview: PluginPreviewInfo,
         revision: String,
     ): StagedPluginRevision {
-        val targetPath = scriptRelativePath(preview.pluginId, revision)
+        val packageId = normalizePackageId(preview.pluginId)
+        val targetPath = scriptRelativePath(packageId, revision)
         val expectedTrimmedSha = MusicFreePluginAdapter.sha256Hex(preview.sourceCode.trim())
         try {
             fileStore.writePlainText(targetPath, preview.sourceCode)
@@ -267,16 +269,16 @@ internal class PluginVersionedInstallTransaction(
                 ?: error("Staged plugin script missing after write: $targetPath")
             val writtenSha = MusicFreePluginAdapter.sha256Hex(writtenText.trim())
             check(writtenSha == expectedTrimmedSha && writtenText == preview.sourceCode) {
-                "Staged plugin script hash verification failed for '${preview.pluginId}'"
+                "Staged plugin script hash verification failed for '$packageId'"
             }
             if (preview.sha256Digest.isNotBlank()) {
                 check(writtenSha.equals(preview.sha256Digest.trim(), ignoreCase = true)) {
-                    "Staged plugin script digest mismatch for '${preview.pluginId}'"
+                    "Staged plugin script digest mismatch for '$packageId'"
                 }
             }
         } catch (t: Throwable) {
             runCatching { fileStore.deletePlainFile(targetPath) }
-            deleteDirectoryIfEmpty(fileStore.resolvePlainFile(versionedScriptDirRelativePath(preview.pluginId)))
+            deleteDirectoryIfEmpty(fileStore.resolvePlainFile(versionedScriptDirRelativePath(packageId)))
             throw t
         }
 
@@ -285,7 +287,7 @@ internal class PluginVersionedInstallTransaction(
             else -> PluginPackageStorage.inferTopLevelJsUrlCachePolicy(preview.sourceCode)
         }
         return StagedPluginRevision(
-            pluginId = preview.pluginId,
+            pluginId = packageId,
             revision = revision,
             packageFormat = PluginPackageFormat.SINGLE_JS,
             contentSha256 = preview.sha256Digest.ifBlank { expectedTrimmedSha },
@@ -302,28 +304,29 @@ internal class PluginVersionedInstallTransaction(
         preview: PluginPreviewInfo,
         revision: String,
     ): StagedPluginRevision {
+        val packageId = normalizePackageId(preview.pluginId)
         val rawZipB64 = preview.packageBytesBase64?.takeIf { it.isNotBlank() }
             ?: error("Missing modular package archive bytes in preview")
         val rawZipBytes = Base64.getDecoder().decode(rawZipB64)
         val rawZipSha = MusicFreePluginAdapter.sha256BytesHex(rawZipBytes)
         if (preview.sha256Digest.isNotBlank()) {
             check(rawZipSha.equals(preview.sha256Digest.trim(), ignoreCase = true)) {
-                "Staged plugin archive digest mismatch for '${preview.pluginId}'"
+                "Staged plugin archive digest mismatch for '$packageId'"
             }
         }
         val extracted = PluginZipExtractor.extractFromZipBytes(rawZipBytes)
         val persistedIndex = try {
-            writeAndVerifyExtractedPackage(preview.pluginId, revision, extracted)
+            writeAndVerifyExtractedPackage(packageId, revision, extracted)
         } catch (t: Throwable) {
             runCatching {
-                fileStore.deletePlainDirectory(packageDirRelativePath(preview.pluginId, revision))
+                fileStore.deletePlainDirectory(packageDirRelativePath(packageId, revision))
             }
-            deleteDirectoryIfEmpty(fileStore.resolvePlainFile(packageDirRelativePath(preview.pluginId, null)))
+            deleteDirectoryIfEmpty(fileStore.resolvePlainFile(packageDirRelativePath(packageId, null)))
             throw t
         }
 
         val iconFilePath = persistedIndex.iconFileName?.let { fname ->
-            fileStore.resolvePlainFile(packageFileRelativePath(preview.pluginId, fname, revision)).absolutePath
+            fileStore.resolvePlainFile(packageFileRelativePath(packageId, fname, revision)).absolutePath
         }
         val entryCode = extracted.modules.getValue(extracted.entryModulePath)
         val codeBundle = PluginCodeBundle(
@@ -339,7 +342,7 @@ internal class PluginVersionedInstallTransaction(
             else -> PluginPackageStorage.inferTopLevelJsUrlCachePolicy(entryCode)
         }
         return StagedPluginRevision(
-            pluginId = preview.pluginId,
+            pluginId = packageId,
             revision = revision,
             packageFormat = PluginPackageFormat.ZIP_PACKAGE,
             contentSha256 = preview.sha256Digest.ifBlank { rawZipSha },
@@ -448,13 +451,20 @@ internal class PluginVersionedInstallTransaction(
         fun isValidRevisionToken(token: String?): Boolean =
             token != null && REVISION_TOKEN_REGEX.matches(token)
 
-        fun versionedScriptDirRelativePath(pluginId: String): String = "scripts/$pluginId"
+        private fun normalizePackageId(rawId: String): String =
+            rawId.substringBefore(ServerId.INSTANCE_SEPARATOR)
 
-        fun scriptRelativePath(pluginId: String, revision: String?): String =
-            if (revision != null) "scripts/$pluginId/$revision.js" else "scripts/$pluginId.js"
+        fun versionedScriptDirRelativePath(pluginId: String): String = "scripts/${normalizePackageId(pluginId)}"
 
-        fun packageDirRelativePath(pluginId: String, revision: String?): String =
-            if (revision != null) "packages/$pluginId/$revision" else "packages/$pluginId"
+        fun scriptRelativePath(pluginId: String, revision: String?): String {
+            val pkgId = normalizePackageId(pluginId)
+            return if (revision != null) "scripts/$pkgId/$revision.js" else "scripts/$pkgId.js"
+        }
+
+        fun packageDirRelativePath(pluginId: String, revision: String?): String {
+            val pkgId = normalizePackageId(pluginId)
+            return if (revision != null) "packages/$pkgId/$revision" else "packages/$pkgId"
+        }
 
         fun packageIndexRelativePath(pluginId: String, revision: String?): String =
             "${packageDirRelativePath(pluginId, revision)}/$PACKAGE_INDEX_FILE_NAME"

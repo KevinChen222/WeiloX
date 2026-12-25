@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 
 private val DEFAULT_AUTH_REVISION: StateFlow<Long> = MutableStateFlow(0L)
+private val DEFAULT_INSTALLED_PACKAGES: StateFlow<ImmutableList<InstalledPluginPackage>> =
+    MutableStateFlow(persistentListOf())
 
 /**
  * Distinguishes primary catalog/playback plugin sources from optional stream-URL enhancers.
@@ -62,7 +64,7 @@ data class PluginLxEnhancerInfo(
  */
 data class InstalledPlugin(
     val pluginId: String,
-    val serverId: ServerId,
+    val serverId: ServerId = ServerId.forPlugin(pluginId),
     val name: String,
     val author: String? = null,
     val version: String? = null,
@@ -94,17 +96,55 @@ data class InstalledPlugin(
     val hiddenLibraryCategories: ImmutableList<String> = persistentListOf(),
     val customSearchTabs: ImmutableList<PluginCustomSearchTab> = persistentListOf(),
     val contentSha256: String? = null,
+    val packageId: String = pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR),
+    val instanceId: String? = pluginId.substringAfter(ServerId.INSTANCE_SEPARATOR, "").takeIf { it.isNotEmpty() },
+    val supportsMultiInstance: Boolean = false,
 ) {
     init {
         require(pluginId.isNotBlank()) { "InstalledPlugin pluginId must not be blank" }
         require(name.isNotBlank()) { "InstalledPlugin name must not be blank" }
         require(packageFileCount >= 1) { "InstalledPlugin packageFileCount must be >= 1" }
+        require(packageId.isNotBlank()) { "InstalledPlugin packageId must not be blank" }
     }
 
     val isPrimarySource: Boolean get() = kind == PluginKind.PRIMARY
     val isLxEnhancer: Boolean get() = kind == PluginKind.LX_ENHANCER
     val isZipPackage: Boolean get() = packageFormat == PluginPackageFormat.ZIP_PACKAGE
     val hasAvailableUpdate: Boolean get() = !availableUpdateVersion.isNullOrBlank()
+    val isMultiInstance: Boolean get() = instanceId != null || supportsMultiInstance
+}
+
+/**
+ * Summary model representing an installed plugin package template shared by 0..N isolated instances.
+ */
+data class InstalledPluginPackage(
+    val packageId: String,
+    val name: String,
+    val author: String? = null,
+    val version: String? = null,
+    val description: String? = null,
+    val srcUrl: String? = null,
+    val kind: PluginKind = PluginKind.PRIMARY,
+    val supportsMultiInstance: Boolean = false,
+    val packageFormat: PluginPackageFormat = PluginPackageFormat.SINGLE_JS,
+    val iconFilePath: String? = null,
+    val packageFileCount: Int = 1,
+    val contentSha256: String? = null,
+    val minHostVersion: String? = null,
+    val availableUpdateVersion: String? = null,
+    val capabilities: SourceCapabilities = SourceCapabilities(),
+    val authSpec: PluginAuthSpec = PluginAuthSpec(),
+    val networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy(),
+    val requestPolicy: PluginRequestPolicy = PluginRequestPolicy(),
+    val instanceScopeKeys: ImmutableList<String> = persistentListOf(),
+    val installedAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L,
+) {
+    init {
+        require(packageId.isNotBlank()) { "InstalledPluginPackage packageId must not be blank" }
+        require(name.isNotBlank()) { "InstalledPluginPackage name must not be blank" }
+        require(packageFileCount >= 1) { "InstalledPluginPackage packageFileCount must be >= 1" }
+    }
 }
 
 /**
@@ -140,6 +180,7 @@ data class PluginPreviewInfo(
     val librarySections: ImmutableList<PluginLibrarySectionSpec> = persistentListOf(),
     val hiddenLibraryCategories: ImmutableList<String> = persistentListOf(),
     val customSearchTabs: ImmutableList<PluginCustomSearchTab> = persistentListOf(),
+    val supportsMultiInstance: Boolean = false,
 ) {
     init {
         require(pluginId.isNotBlank()) { "PluginPreviewInfo pluginId must not be blank" }
@@ -205,6 +246,10 @@ data class PluginBackupEntry(
     val kind: PluginKind = PluginKind.PRIMARY,
     val localScriptSource: String? = null,
     val localPackageBase64: String? = null,
+    val packageId: String? = null,
+    val instanceId: String? = null,
+    val instanceName: String? = null,
+    val supportsMultiInstance: Boolean = false,
 )
 
 /**
@@ -213,6 +258,10 @@ data class PluginBackupEntry(
  */
 interface PluginManager : PluginSessionIsolator, PluginSnapshotStorageController {
     val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>>
+
+    /** Installed plugin packages (1 entry per shared `.js`/`.zip` package, independent of instance count). */
+    val installedPackages: StateFlow<ImmutableList<InstalledPluginPackage>>
+        get() = DEFAULT_INSTALLED_PACKAGES
 
     /**
      * Monotonically increasing revision bumped whenever any plugin's authentication state changes
@@ -276,6 +325,47 @@ interface PluginManager : PluginSessionIsolator, PluginSnapshotStorageController
     suspend fun setPluginEnabled(pluginId: String, enabled: Boolean): Result<Unit>
 
     suspend fun uninstallPlugin(pluginId: String): Result<Unit>
+
+    /**
+     * Installs or upgrades a `.zip`/`.wlxplugin` package.
+     * When [autoCreateInstance] is `false` and the manifest declares `supportsMultiInstance = true`,
+     * registers the shared package without creating a default instance.
+     */
+    suspend fun installFromZipBytes(
+        rawZipBytes: ByteArray,
+        srcUrl: String? = null,
+        autoCreateInstance: Boolean = true,
+    ): Result<InstalledPluginPackage> =
+        Result.failure(UnsupportedOperationException("Package install unavailable"))
+
+    /**
+     * Creates a new isolated instance (`plugin:<packageId>@<instanceId>`) bound to an already-installed
+     * multi-instance package. Generates a deterministic collision-free `instanceId` (`inst_<8hex>`)
+     * when [instanceId] is `null`.
+     */
+    suspend fun createInstance(
+        packageId: String,
+        instanceName: String,
+        instanceId: String? = null,
+        initialUserVariables: Map<String, String> = emptyMap(),
+    ): Result<InstalledPlugin> =
+        Result.failure(UnsupportedOperationException("Multi-instance plugins unavailable"))
+
+    suspend fun renameInstance(
+        instanceScopeKey: String,
+        newName: String,
+    ): Result<InstalledPlugin> =
+        Result.failure(UnsupportedOperationException("Multi-instance plugins unavailable"))
+
+    /**
+     * Deletes a single instance's isolated state (secrets, cookies, snapshots, TOFU pins, traffic state)
+     * without uninstalling the shared package when other instances exist or the package is multi-instance.
+     */
+    suspend fun deleteInstance(instanceScopeKey: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Multi-instance plugins unavailable"))
+
+    /** Uninstalls the shared package AND deletes every instance bound to [packageId]. */
+    suspend fun uninstallPackage(packageId: String): Result<Unit> = uninstallPlugin(packageId)
 
     suspend fun attachEnhancer(
         primaryPluginId: String,

@@ -1,0 +1,40 @@
+package com.amplayer.navidrome.core.pluginruntime.manager
+
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.source.InstalledPlugin
+
+/**
+ * Host lifecycle callback keeping per-instance network state (TOFU certificate pins, endpoint
+ * routing tables, cross-channel traffic budgets, and dynamic host allowlists) synchronized with
+ * plugin instance registration, upgrades, variable edits, and removal.
+ */
+interface PluginInstanceNetworkRegistrar {
+    /**
+     * Synchronizes host network state for [plugin] using its current decrypted [userVariables].
+     * Invoked on boot hydration, install/upgrade, instance creation, and user-variable updates.
+     */
+    fun onInstanceRegisteredOrUpdated(
+        plugin: InstalledPlugin,
+        userVariables: Map<String, String>,
+    )
+
+    /**
+     * Clears host network state when a plugin instance is deleted or its package is uninstalled.
+     */
+    fun onInstanceRemoved(
+        pluginScopeKey: String,
+        serverId: ServerId,
+    )
+}
+
+object NoOpPluginInstanceNetworkRegistrar : PluginInstanceNetworkRegistrar {
+    override fun onInstanceRegisteredOrUpdated(
+        plugin: InstalledPlugin,
+        userVariables: Map<String, String>,
+    ) = Unit
+
+    override fun onInstanceRemoved(
+        pluginScopeKey: String,
+        serverId: ServerId,
+    ) = Unit
+}

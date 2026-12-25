@@ -468,7 +468,31 @@ class PluginVersionedInstallTransactionTest {
                 }
             }
         }
-        val nextRoot = JsonObject(root + ("plugins" to updatedPlugins))
+        val updatedPackages = root["packages"]?.jsonArray?.let { pkgs ->
+            buildJsonArray {
+                for (elem in pkgs) {
+                    val obj = elem.jsonObject
+                    val id = obj["packageId"]!!.jsonPrimitive.content
+                    val patch = updates[id]
+                    if (patch == null) {
+                        add(obj)
+                    } else {
+                        add(
+                            buildJsonObject {
+                                for ((k, v) in obj) put(k, v)
+                                put("activeRevision", JsonPrimitive(patch.first))
+                                put("version", JsonPrimitive(patch.second))
+                                put("contentSha256", JsonPrimitive(patch.third))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        val nextEntries = LinkedHashMap(root)
+        nextEntries["plugins"] = updatedPlugins
+        if (updatedPackages != null) nextEntries["packages"] = updatedPackages
+        val nextRoot = JsonObject(nextEntries)
         fileStore.writePlainText("registry.json", json.encodeToString(JsonObject.serializer(), nextRoot))
     }
 

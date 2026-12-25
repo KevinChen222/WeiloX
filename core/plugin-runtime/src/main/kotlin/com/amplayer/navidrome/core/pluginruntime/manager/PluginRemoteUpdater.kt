@@ -1,11 +1,13 @@
 package com.amplayer.navidrome.core.pluginruntime.manager
 
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpResponse
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginZipExtractor
+import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginImportResult
 import com.amplayer.navidrome.core.source.PluginPermissionDiff
@@ -18,7 +20,7 @@ import java.util.Locale
 
 /**
  * Handles remote plugin URL previewing (`_installer`), 24h throttled ETag/Last-Modified update
- * checks (`_updater`), and [PluginPermissionDiff] confirmation flow.
+ * checks (`_updater`) deduplicated by shared `packageId`, and [PluginPermissionDiff] confirmation.
  */
 internal class PluginRemoteUpdater(
     private val registryStore: PluginRegistryStore,
@@ -38,35 +40,32 @@ internal class PluginRemoteUpdater(
     }
 
     suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult> = runSuspendCatching {
-        val current = registryStore.withLock { registryStore.recordsById[pluginId] }
-            ?: error("Plugin '$pluginId' is not installed")
-        val srcUrl = current.srcUrl?.takeIf { it.isNotBlank() }
-            ?: error("Plugin '${current.name}' has no update URL")
+        val (_, srcUrl) = resolveTargetPackageAndUrl(pluginId)
         val preview = previewPluginFromUrl(srcUrl).getOrThrow()
         confirmInstall(preview).getOrThrow()
     }
 
     suspend fun checkPluginUpdateFromUrl(pluginId: String): Result<PluginUpdateResult> = runSuspendCatching {
-        val (current, currentDigest) = registryStore.withLock {
-            val rec = registryStore.recordsById[pluginId] ?: error("Plugin '$pluginId' is not installed")
-            val digest = resolveCurrentDigest(pluginId)
-            rec to digest
+        val (current, packageId, srcUrl, currentDigest) = registryStore.withLock {
+            val rec = resolveRepresentativeInstanceLocked(pluginId)
+                ?: error("Plugin '$pluginId' is not installed")
+            val pkgId = rec.packageId
+            val url = (rec.srcUrl ?: registryStore.packagesById[pkgId]?.srcUrl)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: error("Plugin '${rec.name}' has no update URL")
+            Quad(rec, pkgId, url, resolveCurrentDigest(pkgId))
         }
-        val srcUrl = current.srcUrl?.takeIf { it.isNotBlank() }
-            ?: error("Plugin '${current.name}' has no update URL")
         val (preview, remoteMeta) = fetchRemotePreviewWithMeta(srcUrl)
         val now = clockMs()
 
         if (preview.sha256Digest == currentDigest) {
             registryStore.withLock {
-                if (remoteMeta.etag != null || remoteMeta.lastModified != null) {
-                    registryStore.updateHttpMetaById[pluginId] = remoteMeta
-                }
-                registryStore.recordsById[pluginId]?.let { latest ->
-                    registryStore.recordsById[pluginId] = latest.copy(
+                if (registryStore.updatePackageCheckMetadataLocked(
+                        packageId = packageId,
                         availableUpdateVersion = null,
                         lastUpdateCheckMs = now,
+                        httpMeta = remoteMeta,
                     )
+                ) {
                     registryStore.persistAndPublishLocked()
                 }
             }
@@ -79,13 +78,14 @@ internal class PluginRemoteUpdater(
         }
 
         if (diff.requiresConfirmation) {
+            val candidateVersion = preview.version?.takeIf { it.isNotBlank() } ?: preview.sha256Digest.take(8)
             registryStore.withLock {
-                registryStore.recordsById[pluginId]?.let { latest ->
-                    registryStore.recordsById[pluginId] = latest.copy(
-                        availableUpdateVersion = preview.version?.takeIf { it.isNotBlank() }
-                            ?: preview.sha256Digest.take(8),
+                if (registryStore.updatePackageCheckMetadataLocked(
+                        packageId = packageId,
+                        availableUpdateVersion = candidateVersion,
                         lastUpdateCheckMs = now,
                     )
+                ) {
                     registryStore.persistAndPublishLocked()
                 }
             }
@@ -101,29 +101,44 @@ internal class PluginRemoteUpdater(
 
     suspend fun checkPluginUpdates(force: Boolean): List<PluginUpdateAvailability> {
         val candidates = registryStore.withLock {
-            registryStore.recordsById.values.filter { !it.srcUrl.isNullOrBlank() }
+            registryStore.packagesById.values.filter { !it.srcUrl.isNullOrBlank() }
         }
         if (candidates.isEmpty()) return emptyList()
 
-        val results = ArrayList<PluginUpdateAvailability>(candidates.size)
+        val results = ArrayList<PluginUpdateAvailability>()
         var registryDirty = false
 
-        for (plugin in candidates) {
+        for (pkg in candidates) {
             val now = clockMs()
-            val srcUrl = plugin.srcUrl?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            if (!force && plugin.lastUpdateCheckMs > 0L && (now - plugin.lastUpdateCheckMs) < UPDATE_CHECK_INTERVAL_MS) {
-                results.add(
-                    PluginUpdateAvailability(
-                        pluginId = plugin.pluginId,
-                        currentVersion = plugin.version,
-                        availableVersion = plugin.availableUpdateVersion,
-                        hasUpdate = plugin.hasAvailableUpdate,
-                    ),
-                )
+            val packageId = pkg.packageId
+            val srcUrl = pkg.srcUrl?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val siblingIds = registryStore.withLock {
+                registryStore.recordsById.values
+                    .filter { it.packageId == packageId }
+                    .map { it.pluginId }
+                    .ifEmpty { listOf(packageId) }
+            }
+
+            fun appendForSiblings(availableVersion: String?) {
+                val hasUpdate = !availableVersion.isNullOrBlank()
+                for (id in siblingIds) {
+                    results.add(
+                        PluginUpdateAvailability(
+                            pluginId = id,
+                            currentVersion = pkg.version,
+                            availableVersion = availableVersion,
+                            hasUpdate = hasUpdate,
+                        ),
+                    )
+                }
+            }
+
+            if (!force && pkg.lastUpdateCheckMs > 0L && (now - pkg.lastUpdateCheckMs) < UPDATE_CHECK_INTERVAL_MS) {
+                appendForSiblings(pkg.availableUpdateVersion)
                 continue
             }
 
-            val storedMeta = registryStore.updateHttpMetaById[plugin.pluginId]
+            val storedMeta = registryStore.updateHttpMetaById[packageId]
             val condHeaders = LinkedHashMap<String, String>()
             storedMeta?.etag?.let { condHeaders["If-None-Match"] = it }
             storedMeta?.lastModified?.let { condHeaders["If-Modified-Since"] = it }
@@ -134,7 +149,7 @@ internal class PluginRemoteUpdater(
                 val headResp = httpProxy.execute(
                     PluginHttpRequest(
                         pluginId = "_updater",
-                        requestId = "upd_head_${plugin.pluginId}_$now",
+                        requestId = "upd_head_${packageId}_$now",
                         method = "HEAD",
                         url = srcUrl,
                         headers = condHeaders,
@@ -161,14 +176,7 @@ internal class PluginRemoteUpdater(
                         }
                     }
                     headResp.error != null && headResp.status == 0 -> {
-                        results.add(
-                            PluginUpdateAvailability(
-                                pluginId = plugin.pluginId,
-                                currentVersion = plugin.version,
-                                availableVersion = plugin.availableUpdateVersion,
-                                hasUpdate = plugin.hasAvailableUpdate,
-                            ),
-                        )
+                        appendForSiblings(pkg.availableUpdateVersion)
                         continue
                     }
                 }
@@ -176,19 +184,11 @@ internal class PluginRemoteUpdater(
 
             if (notModified) {
                 registryStore.withLock {
-                    registryStore.recordsById[plugin.pluginId]?.let { latest ->
-                        registryStore.recordsById[plugin.pluginId] = latest.copy(lastUpdateCheckMs = now)
+                    if (registryStore.updatePackageCheckMetadataLocked(packageId, pkg.availableUpdateVersion, now)) {
                         registryDirty = true
                     }
                 }
-                results.add(
-                    PluginUpdateAvailability(
-                        pluginId = plugin.pluginId,
-                        currentVersion = plugin.version,
-                        availableVersion = plugin.availableUpdateVersion,
-                        hasUpdate = plugin.hasAvailableUpdate,
-                    ),
-                )
+                appendForSiblings(pkg.availableUpdateVersion)
                 continue
             }
 
@@ -197,7 +197,7 @@ internal class PluginRemoteUpdater(
             val getResp = httpProxy.execute(
                 PluginHttpRequest(
                     pluginId = "_updater",
-                    requestId = "upd_get_${plugin.pluginId}_$now",
+                    requestId = "upd_get_${packageId}_$now",
                     method = "GET",
                     url = srcUrl,
                     headers = condHeaders,
@@ -209,19 +209,11 @@ internal class PluginRemoteUpdater(
             )
             if (getResp.status == 304) {
                 registryStore.withLock {
-                    registryStore.recordsById[plugin.pluginId]?.let { latest ->
-                        registryStore.recordsById[plugin.pluginId] = latest.copy(lastUpdateCheckMs = now)
+                    if (registryStore.updatePackageCheckMetadataLocked(packageId, pkg.availableUpdateVersion, now)) {
                         registryDirty = true
                     }
                 }
-                results.add(
-                    PluginUpdateAvailability(
-                        pluginId = plugin.pluginId,
-                        currentVersion = plugin.version,
-                        availableVersion = plugin.availableUpdateVersion,
-                        hasUpdate = plugin.hasAvailableUpdate,
-                    ),
-                )
+                appendForSiblings(pkg.availableUpdateVersion)
                 continue
             }
             val rawBytes = if (getResp.error == null && getResp.status in 200..299) {
@@ -230,27 +222,13 @@ internal class PluginRemoteUpdater(
                 null
             }
             if (rawBytes == null) {
-                results.add(
-                    PluginUpdateAvailability(
-                        pluginId = plugin.pluginId,
-                        currentVersion = plugin.version,
-                        availableVersion = plugin.availableUpdateVersion,
-                        hasUpdate = plugin.hasAvailableUpdate,
-                    ),
-                )
+                appendForSiblings(pkg.availableUpdateVersion)
                 continue
             }
 
             val isZipRemote = PluginZipExtractor.isZipBytes(rawBytes)
             if (!isZipRemote && rawBytes.size > MAX_REMOTE_SINGLE_JS_BYTES) {
-                results.add(
-                    PluginUpdateAvailability(
-                        pluginId = plugin.pluginId,
-                        currentVersion = plugin.version,
-                        availableVersion = plugin.availableUpdateVersion,
-                        hasUpdate = plugin.hasAvailableUpdate,
-                    ),
-                )
+                appendForSiblings(pkg.availableUpdateVersion)
                 continue
             }
             val newSha = if (isZipRemote) {
@@ -258,7 +236,7 @@ internal class PluginRemoteUpdater(
             } else {
                 MusicFreePluginAdapter.sha256Hex(rawBytes.toString(Charsets.UTF_8).trim())
             }
-            val oldSha = resolveCurrentDigest(plugin.pluginId)
+            val oldSha = resolveCurrentDigest(packageId)
             val respMeta = PluginUpdateHttpMeta(
                 etag = getResp.headers["etag"]?.trim()?.takeIf { it.isNotEmpty() },
                 lastModified = getResp.headers["last-modified"]?.trim()?.takeIf { it.isNotEmpty() },
@@ -267,7 +245,7 @@ internal class PluginRemoteUpdater(
             val availableVersion: String?
             if (newSha == oldSha) {
                 if (respMeta.etag != null || respMeta.lastModified != null) {
-                    registryStore.updateHttpMetaById[plugin.pluginId] = respMeta
+                    registryStore.updateHttpMetaById[packageId] = respMeta
                 }
                 availableVersion = null
             } else {
@@ -290,7 +268,7 @@ internal class PluginRemoteUpdater(
                 val candidateVersion = inspected?.version?.trim()?.takeIf { it.isNotEmpty() }
                 availableVersion = when {
                     candidateVersion != null -> {
-                        if (PluginHostVersionComparator.isNewerVersion(candidateVersion, plugin.version)) {
+                        if (PluginHostVersionComparator.isNewerVersion(candidateVersion, pkg.version)) {
                             candidateVersion
                         } else {
                             null
@@ -302,22 +280,11 @@ internal class PluginRemoteUpdater(
             }
 
             registryStore.withLock {
-                registryStore.recordsById[plugin.pluginId]?.let { latest ->
-                    registryStore.recordsById[plugin.pluginId] = latest.copy(
-                        availableUpdateVersion = availableVersion,
-                        lastUpdateCheckMs = now,
-                    )
+                if (registryStore.updatePackageCheckMetadataLocked(packageId, availableVersion, now)) {
                     registryDirty = true
                 }
             }
-            results.add(
-                PluginUpdateAvailability(
-                    pluginId = plugin.pluginId,
-                    currentVersion = plugin.version,
-                    availableVersion = availableVersion,
-                    hasUpdate = !availableVersion.isNullOrBlank(),
-                ),
-            )
+            appendForSiblings(availableVersion)
         }
 
         if (registryDirty) {
@@ -326,6 +293,30 @@ internal class PluginRemoteUpdater(
             }
         }
         return results
+    }
+
+    private suspend fun resolveTargetPackageAndUrl(pluginId: String): Pair<String, String> =
+        registryStore.withLock {
+            val rec = registryStore.recordsById[pluginId]
+            val pkgId = rec?.packageId ?: pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR)
+            val pkg = registryStore.packagesById[pkgId]
+            if (rec == null && pkg == null) error("Plugin '$pluginId' is not installed")
+            val srcUrl = (rec?.srcUrl ?: pkg?.srcUrl)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: error("Plugin '${rec?.name ?: pkg?.name ?: pluginId}' has no update URL")
+            pkgId to srcUrl
+        }
+
+    private fun resolveRepresentativeInstanceLocked(pluginId: String): InstalledPlugin? {
+        registryStore.recordsById[pluginId]?.let { return it }
+        val pkgId = pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR)
+        registryStore.recordsById.values.firstOrNull { it.packageId == pkgId }?.let { return it }
+        val pkg = registryStore.packagesById[pkgId] ?: return null
+        return pkg.createInstanceRecord(
+            scopeKey = pkgId,
+            serverId = ServerId.forPlugin(pkgId),
+            instanceId = null,
+            displayName = pkg.name,
+        )
     }
 
     private suspend fun fetchRemotePreviewWithMeta(
@@ -372,9 +363,9 @@ internal class PluginRemoteUpdater(
         return preview to meta
     }
 
-    private fun resolveCurrentDigest(pluginId: String): String =
-        packageStorage.contentSha256(pluginId)
-            ?: MusicFreePluginAdapter.sha256Hex(packageStorage.loadBundle(pluginId)?.entryCode.orEmpty().trim())
+    private fun resolveCurrentDigest(packageId: String): String =
+        packageStorage.contentSha256(packageId)
+            ?: MusicFreePluginAdapter.sha256Hex(packageStorage.loadBundle(packageId)?.entryCode.orEmpty().trim())
 
     private fun decodeResponseBytes(response: PluginHttpResponse): ByteArray? =
         when {
@@ -388,6 +379,8 @@ internal class PluginRemoteUpdater(
     private fun extractFileNameFromUrl(url: String): String? = runCatching {
         URI(url.trim()).path?.substringAfterLast('/')?.trim()?.takeIf { it.isNotEmpty() }
     }.getOrNull()
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     companion object {
         const val MAX_REMOTE_SINGLE_JS_BYTES: Int = 2 * 1024 * 1024

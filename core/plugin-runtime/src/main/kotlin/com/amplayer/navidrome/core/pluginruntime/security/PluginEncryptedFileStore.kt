@@ -129,19 +129,34 @@ class PluginEncryptedFileStore(
     }
 
     internal companion object {
-        private val UNSAFE_STORAGE_CHAR_REGEX = Regex("[^A-Za-z0-9._-]")
+        // Preserves a single non-edge '@' so multi-instance scope keys (e.g. "pkg@home") never
+        // collide with underscore-separated package IDs ("pkg_home") on disk.
+        private val UNSAFE_STORAGE_CHAR_REGEX = Regex("[^A-Za-z0-9._@-]")
+        private val UNSAFE_FILENAME_CHAR_REGEX = Regex("[^A-Za-z0-9._-]")
 
         fun sanitizeSegment(raw: String): String {
             val cleaned = raw.trim().replace(UNSAFE_STORAGE_CHAR_REGEX, "_")
-            require(cleaned.isNotEmpty() && cleaned != "." && cleaned != "..") {
+            val firstAt = cleaned.indexOf('@')
+            val validAt = firstAt < 0 || (
+                firstAt > 0 &&
+                    firstAt < cleaned.lastIndex &&
+                    cleaned.indexOf('@', firstAt + 1) < 0
+                )
+            require(
+                cleaned.isNotEmpty() &&
+                    cleaned != "." &&
+                    cleaned != ".." &&
+                    !cleaned.contains("..") &&
+                    validAt,
+            ) {
                 "Invalid plugin storage identifier"
             }
             return cleaned
         }
 
         fun sanitizeFileName(raw: String): String {
-            val cleaned = raw.trim().replace(UNSAFE_STORAGE_CHAR_REGEX, "_")
-            require(cleaned.isNotEmpty() && cleaned != "." && cleaned != "..") {
+            val cleaned = raw.trim().replace(UNSAFE_FILENAME_CHAR_REGEX, "_")
+            require(cleaned.isNotEmpty() && cleaned != "." && cleaned != ".." && !cleaned.contains("..")) {
                 "Invalid file name"
             }
             return cleaned

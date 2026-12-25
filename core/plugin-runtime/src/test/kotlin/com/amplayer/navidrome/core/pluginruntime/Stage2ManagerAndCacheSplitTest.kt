@@ -278,7 +278,7 @@ class Stage2ManagerAndCacheSplitTest {
             assertTrue(postZipCaps.supportsTopLists)
 
             val persistedRoot = Json.parseToJsonElement(fileStore.readPlainText("registry.json")!!).jsonObject
-            assertEquals(5, persistedRoot["version"]!!.jsonPrimitive.int)
+            assertEquals(6, persistedRoot["version"]!!.jsonPrimitive.int)
         }
 
     @Test
