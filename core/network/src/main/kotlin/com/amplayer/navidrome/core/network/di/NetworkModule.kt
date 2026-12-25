@@ -6,17 +6,22 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.amplayer.navidrome.core.network.AndroidKeystoreCredentialCipher
+import com.amplayer.navidrome.core.network.AndroidNetworkRouteObserver
 import com.amplayer.navidrome.core.network.CoverArtworkCache
 import com.amplayer.navidrome.core.network.CredentialCipher
 import com.amplayer.navidrome.core.network.PluginOkHttpClient
 import com.amplayer.navidrome.core.network.PluginOkHttpClientFactory
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.network.ServerProbeDelegate
 import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.network.SharedOkHttpClient
 import com.amplayer.navidrome.core.network.StreamingOkHttpClient
+import com.amplayer.navidrome.core.network.budget.DefaultPerSourceTrafficBudget
+import com.amplayer.navidrome.core.network.budget.PerSourceTrafficBudget
 import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
 import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
 import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.source.PluginEffectiveNetworkPolicyRegistry
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import dagger.BindsOptionalOf
 import dagger.Module
@@ -71,6 +76,24 @@ internal object NetworkModule {
 
     @Provides
     @Singleton
+    fun provideServerEndpointResolver(
+        @ApplicationContext context: Context,
+    ): ServerEndpointResolver = ServerEndpointResolver().also { resolver ->
+        AndroidNetworkRouteObserver(context = context, resolver = resolver)
+    }
+
+    @Provides
+    @Singleton
+    fun providePerSourceTrafficBudget(): PerSourceTrafficBudget =
+        DefaultPerSourceTrafficBudget()
+
+    @Provides
+    @Singleton
+    fun providePluginEffectiveNetworkPolicyRegistry(): PluginEffectiveNetworkPolicyRegistry =
+        PluginEffectiveNetworkPolicyRegistry()
+
+    @Provides
+    @Singleton
     @SharedOkHttpClient
     @Suppress("DEPRECATION") // The int-flags overload also supports API 29–32.
     fun provideSharedOkHttpClient(
@@ -95,9 +118,14 @@ internal object NetworkModule {
     fun providePluginOkHttpClient(
         @ApplicationContext context: Context,
         outboundUrlGuard: Optional<PluginOutboundUrlGuard>,
+        effectivePolicyRegistry: PluginEffectiveNetworkPolicyRegistry,
+        certificateRegistry: TofuCertificateRegistry,
+        trafficBudget: PerSourceTrafficBudget,
     ): OkHttpClient = PluginOkHttpClientFactory.create(
         appVersionName = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty(),
-        outboundUrlGuard = outboundUrlGuard.orElse(PluginOutboundUrlGuard.DEFAULT),
+        outboundUrlGuard = effectivePolicyRegistry.wrap(outboundUrlGuard.orElse(PluginOutboundUrlGuard.DEFAULT)),
+        certificateRegistry = certificateRegistry,
+        trafficBudget = trafficBudget,
     )
 
     @Provides

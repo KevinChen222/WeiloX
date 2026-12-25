@@ -1,5 +1,12 @@
 package com.amplayer.navidrome.core.pluginruntime.http
 
+import com.amplayer.navidrome.core.model.EndpointProbeStatus
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.network.CertificatePinMismatchException
+import com.amplayer.navidrome.core.network.SelfSignedCertException
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
+import com.amplayer.navidrome.core.network.tls.TofuExceptionUnwrappingInterceptor
+import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedCookieJar
 import com.amplayer.navidrome.core.source.HostAllowlistMatcher
 import java.io.IOException
 import java.net.ConnectException
@@ -10,6 +17,11 @@ import java.net.SocketAddress
 import java.net.URI
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Response
 import okio.Buffer
 
@@ -87,6 +99,117 @@ internal object PluginHttpProxySupport {
             }
         }
         return buffer.readByteArray()
+    }
+
+    fun buildResponseHeaders(response: Response): Pair<Map<String, String>, Map<String, List<String>>> {
+        val multiMap = LinkedHashMap<String, MutableList<String>>()
+        val singleMap = LinkedHashMap<String, String>()
+        for (i in 0 until response.headers.size) {
+            val key = response.headers.name(i).lowercase(Locale.ROOT)
+            val value = response.headers.value(i)
+            multiMap.getOrPut(key) { mutableListOf() }.add(value)
+        }
+        for ((k, values) in multiMap) {
+            singleMap[k] = if (k == "set-cookie") {
+                values.joinToString("\n")
+            } else {
+                values.joinToString(", ")
+            }
+        }
+        return singleMap to multiMap
+    }
+
+    fun buildMergedCookieHeader(
+        targetUrl: HttpUrl,
+        cookieJar: PluginEncryptedCookieJar,
+        explicitOverrides: Map<String, String>,
+    ): String? {
+        val jarCookies = cookieJar.loadForRequest(targetUrl)
+        val merged = LinkedHashMap<String, String>()
+        for (c in jarCookies) {
+            merged[c.name] = c.value
+        }
+        for ((k, v) in explicitOverrides) {
+            merged[k] = v
+        }
+        if (merged.isEmpty()) return null
+        return merged.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+    }
+
+    fun createDefaultPluginOkHttpClient(): OkHttpClient {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 8
+        }
+        return OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
+            .proxySelector(createLoopbackBypassProxySelector(ProxySelector::getDefault) {})
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    const val ERROR_CODE_CERT_UNTRUSTED: String = "CERT_UNTRUSTED"
+
+    /**
+     * Unwraps TOFU TLS trust/pin-mismatch exceptions, records [EndpointProbeStatus.CERT_UNTRUSTED]
+     * on [endpointResolver] on the host side, and returns a structured [PluginHttpResponse] so
+     * plugin JS receives `errorCode = "CERT_UNTRUSTED"` without ever being able to auto-trust.
+     */
+    fun resolveTofuFailureResponse(
+        pluginId: String,
+        targetUrl: HttpUrl,
+        throwable: Throwable,
+        endpointResolver: ServerEndpointResolver?,
+    ): PluginHttpResponse? {
+        val unwrapped = TofuExceptionUnwrappingInterceptor.unwrapTofuException(throwable) ?: return null
+        val fingerprint: String
+        val subject: String
+        val issuer: String?
+        when (unwrapped) {
+            is SelfSignedCertException -> {
+                fingerprint = unwrapped.sha256Fingerprint
+                subject = unwrapped.subject
+                issuer = unwrapped.issuer
+            }
+            is CertificatePinMismatchException -> {
+                fingerprint = unwrapped.actualSha256Fingerprint
+                subject = unwrapped.subject
+                issuer = null
+            }
+            else -> return null
+        }
+
+        val urlString = targetUrl.toString()
+        val cleanPluginId = pluginId.trim()
+        if (endpointResolver != null && cleanPluginId.isNotEmpty()) {
+            val serverId = runCatching { ServerId.forPlugin(cleanPluginId) }.getOrNull()
+            if (serverId != null) {
+                val endpointId = endpointResolver.findEndpointIdForUrl(serverId, urlString)
+                    ?: targetUrl.host
+                endpointResolver.markEndpointFailure(
+                    serverId = serverId,
+                    endpointId = endpointId,
+                    status = EndpointProbeStatus.CERT_UNTRUSTED,
+                    errorDetail = unwrapped.message,
+                    untrustedCertFingerprint = fingerprint,
+                    untrustedCertSubject = subject,
+                    untrustedCertIssuer = issuer,
+                )
+            }
+        }
+        return PluginHttpResponse(
+            status = 0,
+            url = urlString,
+            error = unwrapped.message ?: "Untrusted TLS certificate",
+            errorCode = ERROR_CODE_CERT_UNTRUSTED,
+            certFingerprint = fingerprint,
+            certSubject = subject,
+            certIssuer = issuer,
+        )
     }
 
     fun hasConnectException(error: Throwable): Boolean {

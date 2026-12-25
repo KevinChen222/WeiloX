@@ -1,4 +1,4 @@
-package com.amplayer.navidrome.core.subsonic.network
+package com.amplayer.navidrome.core.network
 
 import android.content.Context
 import android.net.ConnectivityManager
@@ -51,18 +51,45 @@ internal class AndroidNetworkRouteObserver(
 
     private fun publishFromCapabilities(caps: NetworkCapabilities?) {
         if (caps == null) {
-            resolver.onNetworkChanged(networkTypeLabel = null, transportScope = null)
+            resolver.onNetworkChanged(
+                networkTypeLabel = null,
+                transportScope = null,
+                routeInfo = NetworkRouteInfo(
+                    type = NetworkRouteInfo.TYPE_OFFLINE,
+                    isMetered = false,
+                    label = "",
+                ),
+            )
             return
         }
-        val (label, scope) = when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN" to EndpointNetworkScope.VPN
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi" to EndpointNetworkScope.WIFI_OR_LAN
+        val isMetered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        val (type, label, scope) = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ->
+                Triple(NetworkRouteInfo.TYPE_VPN, "VPN", EndpointNetworkScope.VPN)
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
+                Triple(NetworkRouteInfo.TYPE_WIFI, "Wi-Fi", EndpointNetworkScope.WIFI_OR_LAN)
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
-                appContext.getString(com.amplayer.navidrome.core.subsonic.R.string.subsonic_network_lan) to EndpointNetworkScope.WIFI_OR_LAN
+                Triple(
+                    NetworkRouteInfo.TYPE_ETHERNET,
+                    appContext.getString(R.string.network_route_lan),
+                    EndpointNetworkScope.WIFI_OR_LAN,
+                )
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
-                appContext.getString(com.amplayer.navidrome.core.subsonic.R.string.subsonic_network_cellular) to EndpointNetworkScope.CELLULAR
-            else -> null to null
+                Triple(
+                    NetworkRouteInfo.TYPE_CELLULAR,
+                    appContext.getString(R.string.network_route_cellular),
+                    EndpointNetworkScope.CELLULAR,
+                )
+            else -> Triple(NetworkRouteInfo.TYPE_UNKNOWN, "", null)
         }
-        resolver.onNetworkChanged(networkTypeLabel = label, transportScope = scope)
+        resolver.onNetworkChanged(
+            networkTypeLabel = label.takeIf { it.isNotEmpty() },
+            transportScope = scope,
+            routeInfo = NetworkRouteInfo(
+                type = type,
+                isMetered = isMetered,
+                label = label,
+            ),
+        )
     }
 }

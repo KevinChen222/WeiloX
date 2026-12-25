@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.pluginruntime.http
 import com.amplayer.navidrome.core.source.HostAccessDecision
 import com.amplayer.navidrome.core.source.HostAllowlistMatcher
 import com.amplayer.navidrome.core.source.PluginDiagnosticRedactor
+import com.amplayer.navidrome.core.source.PluginEffectiveNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import java.io.IOException
 import java.net.InetAddress
@@ -21,6 +22,7 @@ internal class PluginRedirectAndSsrfGuard(
     private val allowLoopbackForTests: Boolean,
 ) {
     private val networkPolicies = ConcurrentHashMap<String, PluginNetworkPolicy>()
+    private val effectiveNetworkPolicies = ConcurrentHashMap<String, PluginEffectiveNetworkPolicy>()
 
     fun updateNetworkPolicy(pluginId: String, policy: PluginNetworkPolicy) {
         val key = pluginId.trim()
@@ -32,6 +34,20 @@ internal class PluginRedirectAndSsrfGuard(
         val key = pluginId.trim()
         if (key.isNotEmpty()) {
             networkPolicies.remove(key)
+            effectiveNetworkPolicies.remove(key)
+        }
+    }
+
+    fun updateEffectiveNetworkPolicy(pluginId: String, policy: PluginEffectiveNetworkPolicy) {
+        val key = pluginId.trim()
+        if (key.isEmpty()) return
+        effectiveNetworkPolicies[key] = policy
+    }
+
+    fun removeEffectiveNetworkPolicy(pluginId: String) {
+        val key = pluginId.trim()
+        if (key.isNotEmpty()) {
+            effectiveNetworkPolicies.remove(key)
         }
     }
 
@@ -41,8 +57,20 @@ internal class PluginRedirectAndSsrfGuard(
         return networkPolicies[key] ?: PluginNetworkPolicy.UNRESTRICTED
     }
 
+    fun effectiveNetworkPolicyFor(pluginId: String): PluginEffectiveNetworkPolicy {
+        val key = pluginId.trim()
+        if (key.isEmpty()) return PluginEffectiveNetworkPolicy.UNRESTRICTED
+        return effectiveNetworkPolicies[key]
+            ?: networkPolicyFor(key).resolveEffectiveForInstance(emptySet())
+    }
+
     fun createGuardedDns(
         policy: PluginNetworkPolicy,
+        isSelectedProxyHost: (String) -> Boolean = { false },
+    ): Dns = createGuardedDns(policy.resolveEffectiveForInstance(emptySet()), isSelectedProxyHost)
+
+    fun createGuardedDns(
+        policy: PluginEffectiveNetworkPolicy,
         isSelectedProxyHost: (String) -> Boolean = { false },
     ): Dns = Dns { hostname ->
         val addresses = baseDns.lookup(hostname)
@@ -55,14 +83,17 @@ internal class PluginRedirectAndSsrfGuard(
         addresses
     }
 
-    fun validateTargetUrl(url: HttpUrl, policy: PluginNetworkPolicy): String? {
+    fun validateTargetUrl(url: HttpUrl, policy: PluginNetworkPolicy): String? =
+        validateTargetUrl(url, policy.resolveEffectiveForInstance(emptySet()))
+
+    fun validateTargetUrl(url: HttpUrl, policy: PluginEffectiveNetworkPolicy): String? {
         val host = url.host
         val effectivePolicy = if (allowLoopbackForTests && isLoopbackHostLiteral(host)) {
-            policy.copy(allowPrivateNetwork = true)
+            policy.copy(allowPrivateNetworkForStaticHosts = true)
         } else {
             policy
         }
-        return when (HostAllowlistMatcher.checkHostAccess(host, effectivePolicy)) {
+        return when (effectivePolicy.checkHostAccess(host)) {
             HostAccessDecision.ALLOWED -> null
             HostAccessDecision.BLOCKED_PRIVATE_NETWORK ->
                 "Blocked outbound request to private/local host '$host' (SSRF protection)"
@@ -77,8 +108,14 @@ internal class PluginRedirectAndSsrfGuard(
         hostname: String,
         addresses: List<InetAddress>,
         policy: PluginNetworkPolicy,
+    ): String? = validateResolvedAddresses(hostname, addresses, policy.resolveEffectiveForInstance(emptySet()))
+
+    fun validateResolvedAddresses(
+        hostname: String,
+        addresses: List<InetAddress>,
+        policy: PluginEffectiveNetworkPolicy,
     ): String? {
-        if (policy.allowPrivateNetwork) return null
+        if (policy.isPrivateNetworkAllowedForHost(hostname)) return null
         for (addr in addresses) {
             if (allowLoopbackForTests && addr.isLoopbackAddress) continue
             if (HostAllowlistMatcher.isBlockedResolvedAddress(hostname, addr)) {

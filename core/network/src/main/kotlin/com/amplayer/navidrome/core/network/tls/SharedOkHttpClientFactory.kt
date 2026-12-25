@@ -328,10 +328,49 @@ object SharedOkHttpClientFactory {
             .addNetworkInterceptor(budget.followupBudget)
             .build()
 
-        registry.attachConnectionEvictor(
-            evictor = {
-                // Non-blocking off-main-thread eviction prevents NetworkOnMainThreadException
-                // whenever syncServers/updateServer/removeServer runs on the main thread.
+        registerClientEvictor(client, registry, sslContext)
+        return client
+    }
+
+    /**
+     * Configures [builder] with [registry]'s TOFU [X509ExtendedTrustManager], [HostnameVerifier],
+     * and [TofuExceptionUnwrappingInterceptor] so multiple [OkHttpClient] instances share one
+     * authoritative pin table. Returns the configured [SSLContext] so callers can pass it to
+     * [registerClientEvictor] for TLS session cache invalidation on pin changes.
+     */
+    fun applyTofuTls(
+        builder: OkHttpClient.Builder,
+        registry: TofuCertificateRegistry,
+        systemTrustManager: X509TrustManager = registry.systemTrustManagerOrDefault(),
+    ): SSLContext {
+        val trustManager = TofuTrustManager(
+            systemTrustManager = systemTrustManager,
+            registry = registry,
+        )
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf(trustManager), null)
+        }
+        builder
+            .sslSocketFactory(sslContext.socketFactory, trustManager)
+            .hostnameVerifier(TofuHostnameVerifier(defaultHostnameVerifier, registry))
+        if (builder.interceptors().none { it is TofuExceptionUnwrappingInterceptor }) {
+            builder.addInterceptor(TofuExceptionUnwrappingInterceptor(registry))
+        }
+        return sslContext
+    }
+
+    /**
+     * Registers [client]'s connection pool and TLS session cache with [registry] using non-blocking
+     * off-main-thread eviction for pin updates so socket closure never runs on the Android main thread.
+     */
+    fun registerClientEvictor(
+        client: OkHttpClient,
+        registry: TofuCertificateRegistry,
+        sslContext: SSLContext? = null,
+    ) {
+        registry.registerConnectionEvictors(
+            asyncEvictor = {
+                invalidateClientSslSessions(sslContext)
                 runCatching {
                     client.dispatcher.executorService.execute {
                         client.connectionPool.evictAll()
@@ -339,10 +378,20 @@ object SharedOkHttpClientFactory {
                 }
             },
             syncEvictor = {
+                invalidateClientSslSessions(sslContext)
                 client.connectionPool.evictAll()
             },
         )
-        return client
+    }
+
+    private fun invalidateClientSslSessions(sslContext: SSLContext?) {
+        val sessionContext = sslContext?.clientSessionContext ?: return
+        runCatching {
+            val ids = sessionContext.ids
+            while (ids.hasMoreElements()) {
+                sessionContext.getSession(ids.nextElement())?.invalidate()
+            }
+        }
     }
 
     /**

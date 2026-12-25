@@ -8,7 +8,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.subsonic.network.DefaultCoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
 import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory

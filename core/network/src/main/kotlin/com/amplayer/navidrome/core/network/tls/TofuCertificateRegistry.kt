@@ -11,7 +11,9 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.X509TrustManager
 
@@ -49,8 +51,19 @@ data class HostPort(
 )
 
 /**
- * Thread-safe per-server Trust-On-First-Use (TOFU) SHA-256 certificate pin registry shared by
- * the single `@SharedOkHttpClient` instance across REST, Coil 3, and Media3 requests.
+ * Conflict detected when an HTTPS `PINNED_SHA256` endpoint proposes a different fingerprint
+ * for a canonical `<host>:<port>` authority already pinned by another [ServerId].
+ */
+data class EndpointPinConflict(
+    val authority: String,
+    val conflictingServerId: ServerId,
+    val existingFingerprint: String,
+    val proposedFingerprint: String,
+)
+
+/**
+ * Thread-safe per-server Trust-On-First-Use (TOFU) SHA-256 certificate pin registry shared across
+ * `@SharedOkHttpClient`, `@PluginOkHttpClient`, and `OkHttpPluginHttpProxy`.
  */
 class TofuCertificateRegistry {
     private data class TransientOverride(
@@ -62,22 +75,32 @@ class TofuCertificateRegistry {
     private val transientOverrides = ConcurrentHashMap<HostPort, TransientOverride>()
     private val tokenGenerator = AtomicLong(1L)
     private val threadLocalTarget = ThreadLocal<HostPort?>()
-
-    @Volatile
-    private var connectionEvictor: (() -> Unit)? = null
-
-    @Volatile
-    private var syncConnectionEvictor: (() -> Unit)? = null
+    private val asyncEvictors = CopyOnWriteArrayList<() -> Unit>()
+    private val syncEvictors = CopyOnWriteArrayList<() -> Unit>()
 
     @Volatile
     private var attachedSystemTrustManager: X509TrustManager? = null
+
+    /**
+     * Registers connection pool evictors for an [okhttp3.OkHttpClient] sharing this registry.
+     * [asyncEvictor] MUST dispatch socket closure off the Android main thread.
+     */
+    fun registerConnectionEvictors(
+        asyncEvictor: () -> Unit,
+        syncEvictor: () -> Unit = asyncEvictor,
+    ) {
+        asyncEvictors.addIfAbsent(asyncEvictor)
+        syncEvictors.addIfAbsent(syncEvictor)
+    }
 
     fun attachConnectionEvictor(
         evictor: () -> Unit,
         syncEvictor: (() -> Unit)? = null,
     ) {
-        connectionEvictor = evictor
-        syncConnectionEvictor = syncEvictor
+        registerConnectionEvictors(
+            asyncEvictor = evictor,
+            syncEvictor = syncEvictor ?: evictor,
+        )
     }
 
     internal fun attachSystemTrustManager(trustManager: X509TrustManager) {
@@ -87,32 +110,96 @@ class TofuCertificateRegistry {
     fun systemTrustManagerOrDefault(): X509TrustManager =
         attachedSystemTrustManager ?: TofuTrustManager.defaultSystemTrustManager()
 
+    /** Generic pin registration for any [ServerId] (plugin instances or legacy servers). */
+    fun updateEndpointPins(serverId: ServerId, endpoints: List<ServerEndpoint>) {
+        if (serverId.isLocalFolderId) {
+            removeEndpointPins(serverId)
+            return
+        }
+        if (applyEndpointPinsInternal(serverId, endpoints)) {
+            evictAsyncAll()
+        }
+    }
+
+    /** Removes all TLS pins owned by [serverId] and evicts idle pools across all registered clients. */
+    fun removeEndpointPins(serverId: ServerId) {
+        if (serverPins.remove(serverId) != null) {
+            evictAsyncAll()
+        }
+    }
+
+    /**
+     * Checks whether any HTTPS `PINNED_SHA256` endpoint in [endpoints] conflicts with an existing
+     * pin owned by a different [ServerId] for the same canonical `<host>:<port>` authority.
+     */
+    fun validateEndpointPinConflicts(
+        serverId: ServerId,
+        endpoints: List<ServerEndpoint>,
+    ): List<EndpointPinConflict> {
+        val proposed = buildHttpsPinMap(endpoints, includeDisabled = true)
+        if (proposed.isEmpty()) return emptyList()
+        val conflicts = ArrayList<EndpointPinConflict>()
+        for ((hostPort, proposedNorm) in proposed) {
+            for ((otherId, otherPins) in serverPins) {
+                if (otherId == serverId || otherId == ISOLATED_PROBE_SERVER_ID) continue
+                val existingNorm = otherPins[hostPort] ?: continue
+                if (existingNorm != proposedNorm) {
+                    conflicts.add(
+                        EndpointPinConflict(
+                            authority = formatHostPort(hostPort),
+                            conflictingServerId = otherId,
+                            existingFingerprint = CertificateFingerprint.formatColonHex(existingNorm),
+                            proposedFingerprint = CertificateFingerprint.formatColonHex(proposedNorm),
+                        ),
+                    )
+                }
+            }
+        }
+        return conflicts
+    }
+
+    /** Returns `true` when any active pin or transient pin exists for [host]:[port]. */
+    fun hasPinForAuthority(host: String, port: Int): Boolean {
+        val normalizedHost = host.trim().trimStart('[').trimEnd(']').lowercase(Locale.ROOT)
+        if (normalizedHost.isEmpty() || port !in 1..65_535) return false
+        val hp = HostPort(normalizedHost, port)
+        val override = transientOverrides[hp]
+        if (override != null) {
+            return override.normalizedPin != null
+        }
+        return resolvePersistedPin(hp) != null
+    }
+
     fun syncServers(configs: Collection<ServerConfig>) {
-        val remoteConfigs = configs.filter { it.isSubsonic }
+        val remoteConfigs = configs.filterNot { it.isLocalFolder }
         val activeIds = remoteConfigs.map { it.id }.toSet()
+        val hasPluginConfigs = remoteConfigs.any { it.isPlugin }
         var changed = false
-        serverPins.keys.filter { it !in activeIds }.forEach { removed ->
+        serverPins.keys.filter { id ->
+            id !in activeIds &&
+                id != ISOLATED_PROBE_SERVER_ID &&
+                (hasPluginConfigs || !id.isPluginId)
+        }.forEach { removed ->
             if (serverPins.remove(removed) != null) changed = true
         }
         remoteConfigs.forEach { config ->
-            if (applyServerPinInternal(config)) changed = true
+            if (applyEndpointPinsInternal(config.id, config.resolvedEndpoints())) changed = true
         }
         if (changed) {
-            connectionEvictor?.invoke()
+            evictAsyncAll()
         }
     }
 
     fun updateServer(config: ServerConfig) {
-        if (!config.isSubsonic) return
-        if (applyServerPinInternal(config)) {
-            connectionEvictor?.invoke()
+        if (config.isLocalFolder) {
+            removeEndpointPins(config.id)
+            return
         }
+        updateEndpointPins(config.id, config.resolvedEndpoints())
     }
 
     fun removeServer(serverId: ServerId) {
-        if (serverPins.remove(serverId) != null) {
-            connectionEvictor?.invoke()
-        }
+        removeEndpointPins(serverId)
     }
 
     /**
@@ -135,7 +222,7 @@ class TofuCertificateRegistry {
         // Evict pooled idle TLS connections on Dispatchers.IO so the new pin policy is evaluated
         // on a fresh handshake without ever closing sockets on the Android main thread.
         withContext(Dispatchers.IO) {
-            (syncConnectionEvictor ?: connectionEvictor)?.invoke()
+            evictSyncAll()
         }
 
         return try {
@@ -153,7 +240,7 @@ class TofuCertificateRegistry {
                 }
             }
             withContext(NonCancellable + Dispatchers.IO) {
-                (syncConnectionEvictor ?: connectionEvictor)?.invoke()
+                evictSyncAll()
             }
         }
     }
@@ -249,16 +336,25 @@ class TofuCertificateRegistry {
         return null
     }
 
-    private fun applyServerPinInternal(config: ServerConfig): Boolean {
-        if (!config.isSubsonic) {
-            return serverPins.remove(config.id) != null
-        }
-        val entries = buildHttpsPinMap(config.resolvedEndpoints(), includeDisabled = false)
+    private fun applyEndpointPinsInternal(
+        serverId: ServerId,
+        endpoints: Collection<ServerEndpoint>,
+    ): Boolean {
+        val entries = buildHttpsPinMap(endpoints, includeDisabled = false)
         if (entries.isEmpty()) {
-            return serverPins.remove(config.id) != null
+            return serverPins.remove(serverId) != null
         }
-        val previous = serverPins.put(config.id, entries)
+        val previous = serverPins.put(serverId, entries)
         return previous != entries
+    }
+
+    private fun evictAsyncAll() {
+        asyncEvictors.forEach { evictor -> runCatching { evictor() } }
+    }
+
+    private fun evictSyncAll() {
+        val targets = if (syncEvictors.isNotEmpty()) syncEvictors else asyncEvictors
+        targets.forEach { evictor -> runCatching { evictor() } }
     }
 
     private fun buildHttpsPinMap(
@@ -297,37 +393,8 @@ class TofuCertificateRegistry {
          * Validates that no two HTTPS endpoints within the same server assign incompatible TLS
          * pinning policies to the same `host:port`.
          */
-        fun validateServerEndpointPinConflicts(endpoints: Collection<ServerEndpoint>) {
-            val anyPinsByHost = LinkedHashMap<HostPort, String>()
-            val enabledPolicyByHost = LinkedHashMap<HostPort, String?>()
-            for (endpoint in endpoints) {
-                val hostPort = extractHttpsHostPort(endpoint.url) ?: continue
-                val normalizedPin = if (endpoint.tlsMode == EndpointTlsMode.PINNED_SHA256) {
-                    endpoint.pinnedCertSha256?.takeIf { it.isNotBlank() }?.let(CertificateFingerprint::normalize)
-                } else {
-                    null
-                }
-                if (normalizedPin != null) {
-                    val existingPin = anyPinsByHost[hostPort]
-                    if (existingPin != null && existingPin != normalizedPin) {
-                        throw ConflictingCertificatePinException(
-                            hostPort = formatHostPort(hostPort),
-                            message = "Conflicting certificate pins configured for ${formatHostPort(hostPort)}",
-                        )
-                    }
-                    anyPinsByHost[hostPort] = normalizedPin
-                }
-                if (endpoint.enabled) {
-                    if (enabledPolicyByHost.containsKey(hostPort) && enabledPolicyByHost[hostPort] != normalizedPin) {
-                        throw ConflictingCertificatePinException(
-                            hostPort = formatHostPort(hostPort),
-                            message = "Conflicting TLS pinning policies configured for ${formatHostPort(hostPort)}",
-                        )
-                    }
-                    enabledPolicyByHost[hostPort] = normalizedPin
-                }
-            }
-        }
+        fun validateServerEndpointPinConflicts(endpoints: Collection<ServerEndpoint>) =
+            TofuPinConflictValidator.validateServerEndpointPinConflicts(endpoints)
 
         /**
          * Validates that [candidate] has no internal TLS pin conflicts and does not conflict with
@@ -336,67 +403,15 @@ class TofuCertificateRegistry {
         fun validateCrossServerPinConflicts(
             candidate: ServerConfig,
             otherServers: Collection<ServerConfig>,
-        ) {
-            if (!candidate.isSubsonic) return
-            val candidateEndpoints = candidate.resolvedEndpoints()
-            validateServerEndpointPinConflicts(candidateEndpoints)
-            val candidatePolicyByHost = enabledHttpsPolicies(candidateEndpoints)
-            if (candidatePolicyByHost.isEmpty()) return
-
-            for (other in otherServers) {
-                if (other.id == candidate.id || !other.isSubsonic) continue
-                val otherPolicies = enabledHttpsPolicies(other.resolvedEndpoints())
-                for ((hostPort, candidatePolicy) in candidatePolicyByHost) {
-                    if (otherPolicies.containsKey(hostPort) && otherPolicies[hostPort] != candidatePolicy) {
-                        throw ConflictingCertificatePinException(
-                            hostPort = formatHostPort(hostPort),
-                            message = "Certificate pin for ${formatHostPort(hostPort)} conflicts with server '${other.name}'",
-                        )
-                    }
-                }
-            }
-        }
+        ) = TofuPinConflictValidator.validateCrossServerPinConflicts(candidate, otherServers)
 
         /**
          * Validates internal and cross-server TLS pin consistency across a batch of servers.
          */
-        fun validateBatchPinConflicts(servers: Collection<ServerConfig>) {
-            val seenPolicyByHost = LinkedHashMap<HostPort, Pair<String, String?>>()
-            for (server in servers) {
-                if (!server.isSubsonic) continue
-                val endpoints = server.resolvedEndpoints()
-                validateServerEndpointPinConflicts(endpoints)
-                for ((hostPort, policy) in enabledHttpsPolicies(endpoints)) {
-                    val existing = seenPolicyByHost[hostPort]
-                    if (existing != null && existing.second != policy) {
-                        throw ConflictingCertificatePinException(
-                            hostPort = formatHostPort(hostPort),
-                            message = "Certificate pin for ${formatHostPort(hostPort)} conflicts between '${existing.first}' and '${server.name}'",
-                        )
-                    }
-                    seenPolicyByHost[hostPort] = server.name to policy
-                }
-            }
-        }
+        fun validateBatchPinConflicts(servers: Collection<ServerConfig>) =
+            TofuPinConflictValidator.validateBatchPinConflicts(servers)
 
-        private fun enabledHttpsPolicies(endpoints: Collection<ServerEndpoint>): Map<HostPort, String?> {
-            val policies = LinkedHashMap<HostPort, String?>()
-            for (endpoint in endpoints) {
-                if (!endpoint.enabled) continue
-                val hostPort = extractHttpsHostPort(endpoint.url) ?: continue
-                val normalizedPin = if (endpoint.tlsMode == EndpointTlsMode.PINNED_SHA256) {
-                    endpoint.pinnedCertSha256?.takeIf { it.isNotBlank() }?.let(CertificateFingerprint::normalize)
-                } else {
-                    null
-                }
-                policies[hostPort] = normalizedPin
-            }
-            return policies
-        }
-
-        private fun formatHostPort(hostPort: HostPort): String {
-            val host = if (':' in hostPort.host) "[${hostPort.host}]" else hostPort.host
-            return "$host:${hostPort.port}"
-        }
+        private fun formatHostPort(hostPort: HostPort): String =
+            TofuPinConflictValidator.formatHostPort(hostPort)
     }
 }

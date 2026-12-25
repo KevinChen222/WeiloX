@@ -3,12 +3,12 @@ package com.amplayer.navidrome.core.subsonic
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import com.amplayer.navidrome.core.network.CredentialCipher
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
 import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import com.amplayer.navidrome.core.subsonic.di.SubsonicModule
 import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
 import com.amplayer.navidrome.core.subsonic.storage.ServerEndpointProbeHelper
 import okhttp3.OkHttpClient

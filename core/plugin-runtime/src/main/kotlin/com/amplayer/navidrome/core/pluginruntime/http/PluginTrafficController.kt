@@ -1,5 +1,9 @@
 package com.amplayer.navidrome.core.pluginruntime.http
 
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.network.budget.PerSourceTrafficBudget
+import com.amplayer.navidrome.core.network.budget.SourceBudgetPolicy
+import com.amplayer.navidrome.core.network.budget.SourceTrafficPriority
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginErrorCode
@@ -25,14 +29,15 @@ internal data class TrafficExecutionSpec(
     val priority: PluginTrafficPriority = PluginTrafficPriority.NORMAL,
     val accountScopeKey: String? = null,
     val endpointKey: String? = null,
+    val endpointTag: String? = null,
     val isAgentRequest: Boolean = false,
     val maxTotalWaitMs: Long? = null,
     val budget: PluginTrafficBudgetTracker? = null,
 )
 
 /**
- * Per-plugin 3-tier priority concurrency gate (`HIGH > NORMAL > LOW`), lock-free pacing,
- * and process-wide `Retry-After` cooldown enforcer for [OkHttpPluginHttpProxy].
+ * Per-plugin priority concurrency gate (delegating to cross-channel [PerSourceTrafficBudget] when
+ * provided), lock-free pacing, and process-wide `Retry-After` cooldown enforcer for [OkHttpPluginHttpProxy].
  */
 internal class PluginTrafficController(
     private val clockMs: () -> Long,
@@ -40,6 +45,7 @@ internal class PluginTrafficController(
     private val maxRetryAfterMs: Long,
     internal val rateLimitStore: PluginRateLimitStateStore = PluginRateLimitStateStore(clockMs = clockMs),
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val perSourceTrafficBudget: PerSourceTrafficBudget? = null,
 ) {
     internal class PluginTrafficGate(
         @Volatile var policy: PluginRequestPolicy,
@@ -69,6 +75,10 @@ internal class PluginTrafficController(
                 PluginTrafficGate(normalized)
             }
         }
+        perSourceTrafficBudget?.configure(
+            serverId = budgetServerIdFor(key),
+            policy = SourceBudgetPolicy(maxConcurrent = normalized.effectiveMaxConcurrentRequests),
+        )
     }
 
     fun removePolicy(pluginId: String) {
@@ -76,6 +86,7 @@ internal class PluginTrafficController(
         if (key.isNotEmpty()) {
             trafficGates.remove(key)
             rateLimitStore.clearPlugin(key)
+            perSourceTrafficBudget?.remove(budgetServerIdFor(key))
         }
     }
 
@@ -137,6 +148,7 @@ internal class PluginTrafficController(
             priority = effectivePriority,
             accountScopeKey = effectiveAccountScope,
             endpointKey = endpointKey,
+            endpointTag = request.endpointTag ?: context?.endpointTag,
             isAgentRequest = effectiveIsAgent,
             maxTotalWaitMs = effectiveMaxWait,
             budget = effectiveBudget,
@@ -259,9 +271,21 @@ internal class PluginTrafficController(
         spec: TrafficExecutionSpec,
         block: suspend (PluginTrafficGate) -> T,
     ): T {
+        val sharedBudget = perSourceTrafficBudget
+        val serverId = if (sharedBudget != null) budgetServerIdFor(pluginId) else null
+        val mappedPriority = if (sharedBudget != null) {
+            mapToSourceTrafficPriority(spec.priority, spec.endpointTag)
+        } else {
+            null
+        }
         while (true) {
             awaitOrFailFastCooldown(pluginId, gate, spec)
-            gate.permitGate.acquire(spec.priority)
+            val permit = if (sharedBudget != null && serverId != null && mappedPriority != null) {
+                sharedBudget.acquire(serverId = serverId, priority = mappedPriority)
+            } else {
+                gate.permitGate.acquire(spec.priority)
+                null
+            }
             var retryAfterCooldown = false
             try {
                 // Re-check after waking from wait queue; release permit before sleeping or failing.
@@ -280,7 +304,11 @@ internal class PluginTrafficController(
                     }
                 }
             } finally {
-                gate.permitGate.release(spec.priority)
+                if (permit != null) {
+                    permit.release()
+                } else {
+                    gate.permitGate.release(spec.priority)
+                }
             }
             if (!retryAfterCooldown) break
         }
@@ -420,8 +448,28 @@ internal class PluginTrafficController(
         return trafficGates.computeIfAbsent(key) { PluginTrafficGate(PluginRequestPolicy.DEFAULT) }
     }
 
+    private fun budgetServerIdFor(pluginId: String): ServerId {
+        val key = PluginRateLimitStateStore.normalizePluginId(pluginId)
+        return runCatching { ServerId.forPlugin(key) }.getOrElse { DEFAULT_BUDGET_SERVER_ID }
+    }
+
     companion object {
         private const val HTTP_TOO_MANY_REQUESTS: Int = 429
+        private val DEFAULT_BUDGET_SERVER_ID: ServerId = ServerId.forPlugin("_default")
+        private val PLAYBACK_ENDPOINT_TAGS: Set<String> = setOf("getMediaSource", "acquireDrmLicense")
+
+        internal fun mapToSourceTrafficPriority(
+            priority: PluginTrafficPriority,
+            endpointTag: String?,
+        ): SourceTrafficPriority = when (priority) {
+            PluginTrafficPriority.HIGH -> if (endpointTag.isNullOrBlank() || endpointTag in PLAYBACK_ENDPOINT_TAGS) {
+                SourceTrafficPriority.PLAYBACK
+            } else {
+                SourceTrafficPriority.INTERACTIVE
+            }
+            PluginTrafficPriority.NORMAL -> SourceTrafficPriority.INTERACTIVE
+            PluginTrafficPriority.LOW -> SourceTrafficPriority.BACKGROUND
+        }
 
         internal fun parseRetryAfter(headerValue: String?, nowMs: Long): RetryAfterResolution =
             PluginRateLimitStateStore.parseRetryAfter(headerValue, nowMs)

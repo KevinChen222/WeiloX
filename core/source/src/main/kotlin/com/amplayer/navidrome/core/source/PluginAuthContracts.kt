@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.source
 
+import com.amplayer.navidrome.core.model.EndpointRouteMode
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -15,6 +16,7 @@ enum class PluginVariableType(val wireKey: String) {
     PASSWORD("password"),
     BOOLEAN("boolean"),
     SELECT("select"),
+    ENDPOINT_LIST("endpoint_list"),
     ;
 
     companion object {
@@ -25,9 +27,30 @@ enum class PluginVariableType(val wireKey: String) {
                 "password", "secret" -> PASSWORD
                 "boolean", "bool", "switch", "toggle" -> BOOLEAN
                 "select", "enum", "choice", "options" -> SELECT
+                "endpoint_list", "endpointlist", "endpoints" -> ENDPOINT_LIST
                 else -> entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) }
             }
         }
+    }
+}
+
+/**
+ * Configuration constraints for a host-managed [PluginVariableType.ENDPOINT_LIST] user variable.
+ */
+@Serializable
+data class PluginEndpointListSpec(
+    val maxEndpoints: Int = DEFAULT_MAX_ENDPOINTS,
+    val allowInsecureHttp: Boolean = true,
+    val supportsTofuPinning: Boolean = true,
+    val defaultRouteMode: String = EndpointRouteMode.AUTO.name,
+    val defaultUrlPlaceholder: String? = null,
+) {
+    val clampedMaxEndpoints: Int
+        get() = maxEndpoints.coerceIn(1, MAX_ALLOWED_ENDPOINTS)
+
+    companion object {
+        const val DEFAULT_MAX_ENDPOINTS: Int = 8
+        const val MAX_ALLOWED_ENDPOINTS: Int = 16
     }
 }
 
@@ -55,6 +78,7 @@ data class PluginUserVariableSpec(
     val type: PluginVariableType = if (secret) PluginVariableType.PASSWORD else PluginVariableType.TEXT,
     val options: List<PluginVariableOption> = emptyList(),
     val helpUrl: String? = null,
+    val endpointListSpec: PluginEndpointListSpec? = null,
 ) {
     init {
         require(key.isNotBlank()) { "PluginUserVariableSpec key must not be blank" }

@@ -1,12 +1,17 @@
 package com.amplayer.navidrome.core.network
 
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.network.budget.PerSourceTrafficBudget
+import com.amplayer.navidrome.core.network.budget.PerSourceTrafficBudgetInterceptor
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import com.amplayer.navidrome.core.source.HostAccessDecision
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import java.io.IOException
 import java.net.ProxySelector
 import java.util.concurrent.TimeUnit
 import javax.inject.Qualifier
+import javax.net.ssl.X509TrustManager
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
@@ -18,8 +23,10 @@ import okhttp3.OkHttpClient
  * plugin offline downloads, and plugin artwork fetches.
  *
  * Strictly isolated from `@SharedOkHttpClient` / `@StreamingOkHttpClient`:
- * - Uses standard system TLS (zero Subsonic TOFU certificate pinning).
- * - Uses its own [ConnectionPool] and [Dispatcher] (bypassing Subsonic's 4-slot request budget).
+ * - Shares [TofuCertificateRegistry] when wired so self-hosted plugin instances with user-pinned
+ *   TLS certificates authenticate media streaming, cover art, and offline downloads seamlessly.
+ * - Uses its own [ConnectionPool] and [Dispatcher], coordinating per-source concurrency via
+ *   [PerSourceTrafficBudget] when wired.
  * - Enforces per-plugin [PluginOutboundUrlGuard] (`allowedHosts` + SSRF/DNS-rebinding block) across
  *   initial requests, DNS lookups, 30x redirects, and pooled connections while stripping the
  *   internal `X-WeiloX-Internal-Server-Id` header before wire transmission.
@@ -61,6 +68,9 @@ object PluginOkHttpClientFactory {
         outboundUrlGuard: PluginOutboundUrlGuard? = null,
         dns: Dns = Dns.SYSTEM,
         delegateProxySelectorProvider: () -> ProxySelector? = ProxySelector::getDefault,
+        certificateRegistry: TofuCertificateRegistry? = null,
+        trafficBudget: PerSourceTrafficBudget? = null,
+        systemTrustManager: X509TrustManager? = null,
     ): OkHttpClient {
         val dispatcher = Dispatcher().apply {
             maxRequests = MAX_REQUESTS
@@ -71,7 +81,8 @@ object PluginOkHttpClientFactory {
         } else {
             dns
         }
-        return OkHttpClient.Builder()
+        var tofuSslContext: javax.net.ssl.SSLContext? = null
+        val builder = OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .dns(effectiveDns)
@@ -80,15 +91,32 @@ object PluginOkHttpClientFactory {
             .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
             .writeTimeout(writeTimeoutSeconds, TimeUnit.SECONDS)
             .addInterceptor(InternalServerIdTagAndGuardInterceptor(outboundUrlGuard))
+            .apply {
+                if (trafficBudget != null) {
+                    addInterceptor(PerSourceTrafficBudgetInterceptor(trafficBudget))
+                }
+            }
             .addInterceptor(FallbackUserAgentInterceptor(appVersionName))
             .addInterceptor(RedirectOriginTagInterceptor())
             .apply {
+                if (certificateRegistry != null) {
+                    tofuSslContext = SharedOkHttpClientFactory.applyTofuTls(
+                        builder = this,
+                        registry = certificateRegistry,
+                        systemTrustManager = systemTrustManager ?: certificateRegistry.systemTrustManagerOrDefault(),
+                    )
+                }
                 if (outboundUrlGuard != null) {
                     addNetworkInterceptor(OutboundGuardNetworkInterceptor(outboundUrlGuard))
                 }
             }
             .addNetworkInterceptor(CrossHostRedirectHeaderStripInterceptor())
-            .build()
+
+        val client = builder.build()
+        if (certificateRegistry != null) {
+            SharedOkHttpClientFactory.registerClientEvictor(client, certificateRegistry, tofuSslContext)
+        }
+        return client
     }
 
     /**

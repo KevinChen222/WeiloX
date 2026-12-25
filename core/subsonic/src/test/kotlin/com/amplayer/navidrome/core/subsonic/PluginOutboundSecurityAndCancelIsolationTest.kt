@@ -13,7 +13,7 @@ import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.subsonic.network.DefaultCoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
 import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
 import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory

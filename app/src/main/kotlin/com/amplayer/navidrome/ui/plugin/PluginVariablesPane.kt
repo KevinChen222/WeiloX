@@ -327,7 +327,9 @@ internal fun PluginUserVariablesPane(
                                     )
                                 }
 
-                                PluginVariableType.TEXT -> {
+                                PluginVariableType.TEXT,
+                                PluginVariableType.ENDPOINT_LIST,
+                                -> {
                                     val isMultiline = isLikelyLongField(spec)
                                     WeiloMochiTextField(
                                         value = values[spec.key].orEmpty(),
@@ -452,6 +454,7 @@ internal fun normalizeVariableValueForSave(
     PluginVariableType.TEXT,
     PluginVariableType.PASSWORD,
     PluginVariableType.SELECT,
+    PluginVariableType.ENDPOINT_LIST,
     -> raw.orEmpty().trim()
 }
 

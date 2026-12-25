@@ -1,24 +1,21 @@
 package com.amplayer.navidrome.core.subsonic.di
 
-import android.content.Context
 import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.network.ServerProbeDelegate
 import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.network.SharedOkHttpClient
 import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.network.AndroidNetworkRouteObserver
 import com.amplayer.navidrome.core.subsonic.network.DefaultCoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
 import com.amplayer.navidrome.core.subsonic.storage.ServerEndpointProbeHelper
 import dagger.BindsOptionalOf
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
-import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -49,14 +46,6 @@ internal object SubsonicModule {
         isLenient = true
         coerceInputValues = true
         explicitNulls = false
-    }
-
-    @Provides
-    @Singleton
-    internal fun provideServerEndpointResolver(
-        @ApplicationContext context: Context,
-    ): ServerEndpointResolver = ServerEndpointResolver().also { resolver ->
-        AndroidNetworkRouteObserver(context = context, resolver = resolver)
     }
 
     @Provides

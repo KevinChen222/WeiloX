@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="subsonic_network_lan">局域网</string>
-    <string name="subsonic_network_cellular">移动网络</string>
-</resources>

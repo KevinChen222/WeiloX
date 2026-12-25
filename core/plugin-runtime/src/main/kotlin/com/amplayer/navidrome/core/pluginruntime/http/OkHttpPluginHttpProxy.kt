@@ -1,11 +1,17 @@
 package com.amplayer.navidrome.core.pluginruntime.http
 
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
+import com.amplayer.navidrome.core.network.budget.DefaultPerSourceTrafficBudget
+import com.amplayer.navidrome.core.network.budget.PerSourceTrafficBudget
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistry
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedCookieJar
 import com.amplayer.navidrome.core.source.HostAllowlistMatcher
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticRedactor
+import com.amplayer.navidrome.core.source.PluginEffectiveNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginLocalHelperUnavailableException
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
@@ -31,10 +37,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
-import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -63,12 +67,25 @@ class OkHttpPluginHttpProxy(
     private val defaultUserAgentProvider: () -> String = { DEFAULT_USER_AGENT },
     private val defaultAcceptLanguageProvider: () -> String = { DEFAULT_ACCEPT_LANGUAGE },
     private val rateLimitStateStore: PluginRateLimitStateStore = PluginRateLimitStateStore(clockMs = clockMs),
+    private val certificateRegistry: TofuCertificateRegistry? = null,
+    private val endpointResolver: ServerEndpointResolver? = null,
+    private val perSourceTrafficBudget: PerSourceTrafficBudget = DefaultPerSourceTrafficBudget(),
 ) : PluginHttpProxy, PluginRateLimitInspector by rateLimitStateStore {
 
     private data class PluginSessionIdentity(
         val userAgent: String? = null,
         val acceptLanguage: String? = null,
     )
+
+    private val effectiveBaseClient: OkHttpClient = if (certificateRegistry != null) {
+        val builder = baseClient.newBuilder()
+        val sslContext = SharedOkHttpClientFactory.applyTofuTls(builder, certificateRegistry)
+        val tofuClient = builder.build()
+        SharedOkHttpClientFactory.registerClientEvictor(tofuClient, certificateRegistry, sslContext)
+        tofuClient
+    } else {
+        baseClient
+    }
 
     private val sessionIdentities = ConcurrentHashMap<String, PluginSessionIdentity>()
 
@@ -78,6 +95,7 @@ class OkHttpPluginHttpProxy(
         maxRetryAfterMs = maxRetryAfterMs,
         rateLimitStore = rateLimitStateStore,
         diagnosticLogger = diagnosticLogger,
+        perSourceTrafficBudget = perSourceTrafficBudget,
     )
     private val redirectAndSsrfGuard = PluginRedirectAndSsrfGuard(
         baseDns = dns,
@@ -112,6 +130,14 @@ class OkHttpPluginHttpProxy(
 
     override fun removePluginNetworkPolicy(pluginId: String) {
         redirectAndSsrfGuard.removeNetworkPolicy(pluginId)
+    }
+
+    override fun updatePluginEffectiveNetworkPolicy(pluginId: String, policy: PluginEffectiveNetworkPolicy) {
+        redirectAndSsrfGuard.updateEffectiveNetworkPolicy(pluginId, policy)
+    }
+
+    override fun removePluginEffectiveNetworkPolicy(pluginId: String) {
+        redirectAndSsrfGuard.removeEffectiveNetworkPolicy(pluginId)
     }
 
     override fun updatePluginSessionIdentity(
@@ -162,7 +188,7 @@ class OkHttpPluginHttpProxy(
         }
         val parsedUrl = candidateUrl.toHttpUrlOrNull() ?: return emptyMap()
         if (parsedUrl.scheme != "http" && parsedUrl.scheme != "https") return emptyMap()
-        val policy = redirectAndSsrfGuard.networkPolicyFor(cleanPluginId)
+        val policy = redirectAndSsrfGuard.effectiveNetworkPolicyFor(cleanPluginId)
         if (redirectAndSsrfGuard.validateTargetUrl(parsedUrl, policy) != null) {
             return emptyMap()
         }
@@ -258,7 +284,7 @@ class OkHttpPluginHttpProxy(
             else -> cookieJar
         }
 
-        val networkPolicy = redirectAndSsrfGuard.networkPolicyFor(request.pluginId)
+        val networkPolicy = redirectAndSsrfGuard.effectiveNetworkPolicyFor(request.pluginId)
         val effectiveTimeoutMs = request.timeoutMs.coerceIn(
             PluginHttpRequest.MIN_TIMEOUT_MS,
             PluginHttpRequest.MAX_TIMEOUT_MS,
@@ -266,7 +292,7 @@ class OkHttpPluginHttpProxy(
 
         val isInitialLoopback = HostAllowlistMatcher.isLoopbackHost(parsedUrl.host)
         val selectedProxyHosts = AtomicReference<Set<String>>(emptySet())
-        val initialClient = baseClient.newBuilder()
+        val initialClient = effectiveBaseClient.newBuilder()
             .dns(
                 redirectAndSsrfGuard.createGuardedDns(networkPolicy) { hostname ->
                     val normalized = HostAllowlistMatcher.normalizeHost(hostname) ?: return@createGuardedDns false
@@ -413,7 +439,7 @@ class OkHttpPluginHttpProxy(
                         val shouldRefreshMergedCookie =
                             !crossedOrigin && activeExplicitCookies != null && !replaceCookieHeader
                         val refreshedCookieHeader = if (shouldRefreshMergedCookie) {
-                            buildMergedCookieHeader(
+                            PluginHttpProxySupport.buildMergedCookieHeader(
                                 targetUrl = nextUrl,
                                 cookieJar = cookieJar,
                                 explicitOverrides = activeExplicitCookies,
@@ -450,20 +476,7 @@ class OkHttpPluginHttpProxy(
 
                     val rawBytes = PluginHttpProxySupport.readBoundedResponseBytes(res)
                     val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
-                    val multiMap = LinkedHashMap<String, MutableList<String>>()
-                    val singleMap = LinkedHashMap<String, String>()
-                    for (i in 0 until res.headers.size) {
-                        val key = res.headers.name(i).lowercase(Locale.ROOT)
-                        val value = res.headers.value(i)
-                        multiMap.getOrPut(key) { mutableListOf() }.add(value)
-                    }
-                    for ((k, values) in multiMap) {
-                        singleMap[k] = if (k == "set-cookie") {
-                            values.joinToString("\n")
-                        } else {
-                            values.joinToString(", ")
-                        }
-                    }
+                    val (singleMap, multiMap) = PluginHttpProxySupport.buildResponseHeaders(res)
 
                     val contentTypeShort = singleMap["content-type"]?.substringBefore(';')?.trim().orEmpty()
                     val finalRedactedUrl = PluginDiagnosticRedactor.redactUrl(res.request.url.toString())
@@ -499,6 +512,22 @@ class OkHttpPluginHttpProxy(
             throw e
         } catch (t: Exception) {
             val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
+            PluginHttpProxySupport.resolveTofuFailureResponse(
+                pluginId = request.pluginId,
+                targetUrl = currentUrl,
+                throwable = t,
+                endpointResolver = endpointResolver,
+            )?.let { tofuResponse ->
+                diagnosticLogger.log(
+                    level = PluginLogLevel.WARN,
+                    category = PluginLogCategory.HTTP,
+                    pluginId = request.pluginId,
+                    event = "http_cert_untrusted",
+                    message = "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(currentUrl.toString())} untrusted certificate (${durationMs}ms)",
+                    detail = tofuResponse.certFingerprint,
+                )
+                return tofuResponse
+            }
             val isLoopback = HostAllowlistMatcher.isLoopbackHost(currentUrl.host)
             val safeUrl = if (isLoopback) "${currentUrl.scheme}://${currentUrl.host}:${currentUrl.port}" else currentUrl.toString()
             val safeError = if (isLoopback && PluginHttpProxySupport.hasConnectException(t)) {
@@ -540,11 +569,11 @@ class OkHttpPluginHttpProxy(
     }
 
     override fun cancelAll() {
-        baseClient.dispatcher.cancelAll()
+        effectiveBaseClient.dispatcher.cancelAll()
     }
 
     private fun cancelMatching(predicate: (PluginHttpCallTag) -> Boolean) {
-        val dispatcher = baseClient.dispatcher
+        val dispatcher = effectiveBaseClient.dispatcher
         for (call in dispatcher.queuedCalls()) {
             val tag = call.request().tag(PluginHttpCallTag::class.java)
             if (tag != null && predicate(tag)) call.cancel()
@@ -621,7 +650,7 @@ class OkHttpPluginHttpProxy(
                     builder.header("Cookie", explicitCookie.trim())
                 }
             } else {
-                val mergedHeader = buildMergedCookieHeader(
+                val mergedHeader = PluginHttpProxySupport.buildMergedCookieHeader(
                     targetUrl = parsedUrl,
                     cookieJar = cookieJar,
                     explicitOverrides = PluginEncryptedCookieJar.parseCookieHeaderPairs(explicitCookie),
@@ -645,23 +674,6 @@ class OkHttpPluginHttpProxy(
 
         builder.method(method, requestBody)
         return builder.build()
-    }
-
-    private fun buildMergedCookieHeader(
-        targetUrl: HttpUrl,
-        cookieJar: PluginEncryptedCookieJar,
-        explicitOverrides: Map<String, String>,
-    ): String? {
-        val jarCookies = cookieJar.loadForRequest(targetUrl)
-        val merged = LinkedHashMap<String, String>()
-        for (c in jarCookies) {
-            merged[c.name] = c.value
-        }
-        for ((k, v) in explicitOverrides) {
-            merged[k] = v
-        }
-        if (merged.isEmpty()) return null
-        return merged.entries.joinToString("; ") { (k, v) -> "$k=$v" }
     }
 
     private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
@@ -717,20 +729,7 @@ class OkHttpPluginHttpProxy(
             onProxiesSelected = onProxiesSelected,
         )
 
-        fun createDefaultPluginOkHttpClient(): OkHttpClient {
-            val dispatcher = Dispatcher().apply {
-                maxRequests = 32
-                maxRequestsPerHost = 8
-            }
-            return OkHttpClient.Builder()
-                .dispatcher(dispatcher)
-                .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
-                .proxySelector(createLoopbackBypassProxySelector())
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .writeTimeout(15, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .build()
-        }
+        fun createDefaultPluginOkHttpClient(): OkHttpClient =
+            PluginHttpProxySupport.createDefaultPluginOkHttpClient()
     }
 }

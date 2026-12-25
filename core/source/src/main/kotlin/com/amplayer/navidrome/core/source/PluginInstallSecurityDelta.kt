@@ -6,7 +6,10 @@ import java.util.Locale
  * Security or trust-boundary change detected when replacing an already-installed plugin.
  */
 enum class PluginSecurityTrigger {
-    /** Incoming plugin adds outbound domains, drops an allowlist, or relaxes `allowPrivateNetwork`. */
+    /**
+     * Incoming plugin adds outbound domains, drops an allowlist, relaxes `allowPrivateNetwork`,
+     * or enables `deriveHostsFromEndpointVariables`.
+     */
     NETWORK_SCOPE_EXPANDED,
 
     /** Incoming plugin changes [PluginKind], expands declarative request headers, or adds write/auth capabilities. */

@@ -13,7 +13,7 @@ import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.subsonic.network.DefaultCoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
 import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
 import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory

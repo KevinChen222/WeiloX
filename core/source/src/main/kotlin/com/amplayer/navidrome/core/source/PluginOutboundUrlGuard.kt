@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import java.io.IOException
 import java.net.InetAddress
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Thrown when a loopback (`127.0.0.1` / `localhost` / `::1`) connection to a user's local playback
@@ -49,11 +50,27 @@ interface PluginOutboundUrlGuard {
     fun networkPolicyFor(serverId: ServerId?): PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED
 
     /**
-     * Validates an outbound HTTP(S) target `(scheme, host, port)` before opening a connection or
-     * following a redirect hop.
+     * Resolves the per-instance [PluginEffectiveNetworkPolicy] for [serverId], including any
+     * host-derived `ENDPOINT_LIST` hosts registered for the plugin scope key.
+     */
+    fun effectiveNetworkPolicyFor(serverId: ServerId?): PluginEffectiveNetworkPolicy =
+        networkPolicyFor(serverId).resolveEffectiveForInstance(emptySet())
+
+    /** Registers or updates the resolved [PluginEffectiveNetworkPolicy] for plugin [pluginId] (scope key). */
+    fun updatePluginEffectiveNetworkPolicy(
+        pluginId: String,
+        policy: PluginEffectiveNetworkPolicy,
+    ) {}
+
+    /** Removes any registered [PluginEffectiveNetworkPolicy] override for plugin [pluginId] (scope key). */
+    fun removePluginEffectiveNetworkPolicy(pluginId: String) {}
+
+    /**
+     * Validates an outbound HTTP(S) target `(scheme, host, port)` against an explicit
+     * [PluginEffectiveNetworkPolicy].
      */
     fun checkUrlAccess(
-        serverId: ServerId?,
+        policy: PluginEffectiveNetworkPolicy,
         scheme: String,
         host: String,
         port: Int,
@@ -65,34 +82,57 @@ interface PluginOutboundUrlGuard {
         if (port !in 1..65_535) {
             return HostAccessDecision.INVALID_HOST
         }
-        val policy = networkPolicyFor(serverId)
-        return HostAllowlistMatcher.checkHostAccess(
-            host = host,
-            policy = policy,
-        )
+        return policy.checkHostAccess(host = host)
     }
 
     /**
-     * Validates DNS-resolved [addresses] for [host] against [serverId]'s [PluginNetworkPolicy],
-     * blocking private/loopback/link-local/CGNAT DNS-rebinding answers unless the plugin was
-     * explicitly granted `allowPrivateNetwork = true` (while preserving RFC 2544 TUN Fake-IP
-     * compatibility for public domain names).
+     * Validates an outbound HTTP(S) target `(scheme, host, port)` before opening a connection or
+     * following a redirect hop.
+     */
+    fun checkUrlAccess(
+        serverId: ServerId?,
+        scheme: String,
+        host: String,
+        port: Int,
+    ): HostAccessDecision = checkUrlAccess(
+        policy = effectiveNetworkPolicyFor(serverId),
+        scheme = scheme,
+        host = host,
+        port = port,
+    )
+
+    /**
+     * Validates DNS-resolved [addresses] for [host] against an explicit
+     * [PluginEffectiveNetworkPolicy].
      */
     fun checkResolvedAddresses(
-        serverId: ServerId?,
+        policy: PluginEffectiveNetworkPolicy,
         host: String,
         addresses: Collection<InetAddress>,
     ): HostAccessDecision {
         if (addresses.isEmpty()) {
             return HostAccessDecision.INVALID_HOST
         }
-        val policy = networkPolicyFor(serverId)
-        return HostAllowlistMatcher.checkHostAccess(
+        return policy.checkHostAccess(
             host = host,
-            policy = policy,
             resolvedAddresses = addresses,
         )
     }
+
+    /**
+     * Validates DNS-resolved [addresses] for [host] against [serverId]'s effective policy,
+     * blocking private/loopback/link-local/CGNAT DNS-rebinding answers unless allowed for [host]
+     * (while preserving RFC 2544 TUN Fake-IP compatibility for public domain names).
+     */
+    fun checkResolvedAddresses(
+        serverId: ServerId?,
+        host: String,
+        addresses: Collection<InetAddress>,
+    ): HostAccessDecision = checkResolvedAddresses(
+        policy = effectiveNetworkPolicyFor(serverId),
+        host = host,
+        addresses = addresses,
+    )
 
     /**
      * Resolves host-allowed declarative `requestHeaders` (`kinds` containing [kind]) for
@@ -128,5 +168,65 @@ interface PluginOutboundUrlGuard {
             sanitized[INTERNAL_PLUGIN_SERVER_ID_HEADER] = serverId.value
             return sanitized
         }
+    }
+}
+
+/**
+ * Thread-safe per-scopeKey registry storing host-derived [PluginEffectiveNetworkPolicy] overrides
+ * so `@PluginOkHttpClient` enforces per-instance endpoint allowlists lock-free.
+ */
+class PluginEffectiveNetworkPolicyRegistry {
+    private val effectivePolicies = ConcurrentHashMap<String, PluginEffectiveNetworkPolicy>()
+
+    fun update(scopeKey: String, policy: PluginEffectiveNetworkPolicy) {
+        val key = scopeKey.trim()
+        if (key.isNotEmpty()) {
+            effectivePolicies[key] = policy
+        }
+    }
+
+    fun remove(scopeKey: String) {
+        val key = scopeKey.trim()
+        if (key.isNotEmpty()) {
+            effectivePolicies.remove(key)
+        }
+    }
+
+    fun get(scopeKey: String): PluginEffectiveNetworkPolicy? {
+        val key = scopeKey.trim()
+        if (key.isEmpty()) return null
+        return effectivePolicies[key]
+    }
+
+    fun wrap(delegate: PluginOutboundUrlGuard): PluginOutboundUrlGuard = object : PluginOutboundUrlGuard {
+        override fun networkPolicyFor(serverId: ServerId?): PluginNetworkPolicy =
+            delegate.networkPolicyFor(serverId)
+
+        override fun effectiveNetworkPolicyFor(serverId: ServerId?): PluginEffectiveNetworkPolicy {
+            val scopeKey = serverId?.pluginIdOrNull
+            if (scopeKey != null) {
+                effectivePolicies[scopeKey]?.let { return it }
+            }
+            return delegate.effectiveNetworkPolicyFor(serverId)
+        }
+
+        override fun updatePluginEffectiveNetworkPolicy(
+            pluginId: String,
+            policy: PluginEffectiveNetworkPolicy,
+        ) {
+            update(pluginId, policy)
+            delegate.updatePluginEffectiveNetworkPolicy(pluginId, policy)
+        }
+
+        override fun removePluginEffectiveNetworkPolicy(pluginId: String) {
+            remove(pluginId)
+            delegate.removePluginEffectiveNetworkPolicy(pluginId)
+        }
+
+        override fun resolveDeclarativeHeaders(
+            serverId: ServerId?,
+            targetUrl: String,
+            kind: PluginRequestHeaderKind,
+        ): Map<String, String> = delegate.resolveDeclarativeHeaders(serverId, targetUrl, kind)
     }
 }

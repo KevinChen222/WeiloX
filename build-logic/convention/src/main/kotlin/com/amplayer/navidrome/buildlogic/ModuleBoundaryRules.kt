@@ -239,7 +239,7 @@ internal object ModuleBoundaryRules {
             modulePath = ":core:database",
             requiredPlugins = setOf("com.android.library"),
             forbiddenPlugins = COMPOSE_PLUGINS,
-            allowedProjectDeps = setOf(":core:model", ":core:network", ":core:subsonic", ":core:common"),
+            allowedProjectDeps = setOf(":core:model", ":core:source", ":core:network", ":core:subsonic", ":core:common"),
             forbiddenExternalPrefixes = NO_COMPOSE_FORBIDDEN_EXTERNAL + setOf("androidx.media3:"),
         ),
         ModuleBoundaryRule(

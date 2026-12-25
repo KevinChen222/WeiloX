@@ -213,7 +213,7 @@ core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/ad
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/adapter/PluginMediaDelegate.kt=518
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/adapter/PluginPodcastAndExtensionsDelegate.kt=837
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/auth/PluginAuthCoordinator.kt=638
-core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/http/OkHttpPluginHttpProxy.kt=736
+core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/http/OkHttpPluginHttpProxy.kt=735
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/manager/DefaultPluginManager.kt=684
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/manager/ManagedPluginMusicSource.kt=1252
 core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/manager/PluginRegistryStore.kt=855
@@ -224,5 +224,4 @@ core/source/src/main/kotlin/com/amplayer/navidrome/core/source/PluginDiagnostics
 core/source/src/main/kotlin/com/amplayer/navidrome/core/source/StreamContracts.kt=663
 core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/dto/SubsonicMappers.kt=635
 core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/network/DefaultSubsonicApiClient.kt=1217
-core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/network/ServerEndpointResolver.kt=825
 core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/network/SubsonicHttpExecutor.kt=750

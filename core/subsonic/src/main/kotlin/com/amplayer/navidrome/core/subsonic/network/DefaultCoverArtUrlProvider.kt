@@ -6,6 +6,7 @@ import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.network.CoverArtUrlProvider
 import com.amplayer.navidrome.core.network.PluginCoverArtUrlResolver
 import com.amplayer.navidrome.core.network.ResolvedMediaUrl
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.network.shareSubsonicRouteBudget
 import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
@@ -114,17 +115,17 @@ internal class DefaultCoverArtUrlProvider(
     }
 
     override fun reportPlaybackEndpoint(serverId: ServerId, endpointId: String) {
-        if (!serverId.isSubsonicServerId) return
+        if (serverId.isLocalFolderId) return
         endpointResolver.recordPlaybackEndpoint(serverId, endpointId)
     }
 
     override fun reportEndpointSuccess(serverId: ServerId, endpointId: String, latencyMs: Long?) {
-        if (!serverId.isSubsonicServerId) return
+        if (serverId.isLocalFolderId) return
         endpointResolver.markEndpointSuccess(serverId, endpointId, latencyMs)
     }
 
     override fun reportEndpointFailure(serverId: ServerId, endpointId: String, throwable: Throwable) {
-        if (!serverId.isSubsonicServerId) return
+        if (serverId.isLocalFolderId) return
         val snapshot = SubsonicHttpExecutor.classifyProbeFailure(
             endpointId = endpointId,
             throwable = throwable,

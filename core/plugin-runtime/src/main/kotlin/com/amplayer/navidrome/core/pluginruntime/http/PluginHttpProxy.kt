@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.pluginruntime.http
 
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedCookieJar
+import com.amplayer.navidrome.core.source.PluginEffectiveNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import com.amplayer.navidrome.core.source.RetryAfterResolution
@@ -49,13 +50,17 @@ data class PluginHttpResponse(
     val errorCode: String? = null,
     val retryAfterMs: Long? = null,
     val unknownRecovery: Boolean = false,
+    val certFingerprint: String? = null,
+    val certSubject: String? = null,
+    val certIssuer: String? = null,
 )
 
 /**
  * Host-side HTTP proxy invoked by sandboxed plugin scripts (`axios`, `fetch`, and `lx.request`).
  *
- * Uses a dedicated OkHttp connection pool isolated from Subsonic's 4-slot concurrency budget
- * and TOFU certificate pinning, paired with per-plugin encrypted [PluginEncryptedCookieJar].
+ * Uses a dedicated OkHttp connection pool paired with per-plugin encrypted
+ * [PluginEncryptedCookieJar], shared [com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry],
+ * and cross-channel [com.amplayer.navidrome.core.network.budget.PerSourceTrafficBudget].
  */
 interface PluginHttpProxy {
     suspend fun execute(request: PluginHttpRequest): PluginHttpResponse
@@ -63,6 +68,8 @@ interface PluginHttpProxy {
     fun removePluginPolicy(pluginId: String) {}
     fun updatePluginNetworkPolicy(pluginId: String, policy: PluginNetworkPolicy) {}
     fun removePluginNetworkPolicy(pluginId: String) {}
+    fun updatePluginEffectiveNetworkPolicy(pluginId: String, policy: PluginEffectiveNetworkPolicy) {}
+    fun removePluginEffectiveNetworkPolicy(pluginId: String) {}
     fun updatePluginSessionIdentity(pluginId: String, userAgent: String? = null, acceptLanguage: String? = null) {}
     fun resolveClientUserAgent(pluginId: String): String = OkHttpPluginHttpProxy.DEFAULT_USER_AGENT
     fun resolveClientAcceptLanguage(pluginId: String): String = OkHttpPluginHttpProxy.DEFAULT_ACCEPT_LANGUAGE

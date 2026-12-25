@@ -205,6 +205,7 @@ dependencies {
     api(projects.core.source)
     api(projects.core.model)
     implementation(projects.core.common)
+    implementation(projects.core.network)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.collections.immutable)
@@ -219,6 +220,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.okhttp.tls)
 }
 
 tasks.register<JavaExec>("verifyPluginScript") {
