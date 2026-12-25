@@ -322,4 +322,29 @@
     <string name="plugin_diag_export_failed">导出诊断日志失败</string>
     <string name="plugin_diag_share_failed">分享诊断日志失败</string>
     <string name="plugin_diag_cleared_toast">诊断日志已清空</string>
+
+    <!-- Multi-instance plugin management & endpoint list variables -->
+    <string name="plugin_multi_instance_add_action">新建实例</string>
+    <string name="plugin_multi_instance_add_for_package">新建 %1$s 服务器</string>
+    <string name="plugin_multi_instance_dialog_title">新建 %1$s 实例</string>
+    <string name="plugin_multi_instance_dialog_message">每个实例独立保存连接线路、账号凭据、曲库缓存与播放状态，互不干扰。</string>
+    <string name="plugin_multi_instance_name_placeholder">实例名称（例如：家庭 NAS）</string>
+    <string name="plugin_multi_instance_create_confirm">创建并配置</string>
+    <string name="plugin_multi_instance_created_toast">已创建实例：%1$s</string>
+    <string name="plugin_multi_instance_badge">多实例</string>
+    <string name="plugin_multi_instance_package_header">支持多实例的插件包</string>
+    <string name="plugin_multi_instance_count">%1$d 个实例</string>
+    <string name="plugin_multi_instance_rename_action">重命名实例</string>
+    <string name="plugin_multi_instance_rename_title">重命名实例</string>
+    <string name="plugin_multi_instance_rename_save">保存名称</string>
+    <string name="plugin_multi_instance_renamed_toast">已重命名为 %1$s</string>
+    <string name="plugin_multi_instance_delete_action">删除此实例</string>
+    <string name="plugin_multi_instance_delete_title">删除该实例？</string>
+    <string name="plugin_multi_instance_delete_body">将移除“%1$s”及其本地缓存与凭据，其他实例与插件包本体不受影响。</string>
+    <string name="plugin_multi_instance_deleted_toast">实例已删除</string>
+    <string name="plugin_multi_instance_uninstall_package_action">卸载整个插件包</string>
+    <string name="plugin_multi_instance_uninstall_package_title">卸载插件包及全部实例？</string>
+    <string name="plugin_multi_instance_uninstall_package_body">将卸载插件包“%1$s”并移除其下所有已配置的实例。</string>
+    <string name="plugin_endpoint_list_max_reached">最多可配置 %1$d 条连接线路</string>
+    <string name="plugin_endpoint_list_http_disabled_hint">此插件已禁用明文 HTTP 连接</string>
 </resources>

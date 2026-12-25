@@ -18,7 +18,6 @@ import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.PluginRateLimitInspector
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.DetailRefreshEngine
 import com.amplayer.navidrome.ui.DetailRouteKey
@@ -52,7 +51,6 @@ internal class CatalogMutationCoordinator(
     private val pluginCoordinator: PluginLibraryCoordinator,
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
     private val libraryRepository: LibraryRepository? = null,
-    private val subsonicApiClient: SubsonicApiClient? = null,
     private val pluginRatingCapabilityProvider: ((ServerId) -> Boolean)? = null,
     private val pluginRatingHandler: (suspend (Song, Int) -> Result<Boolean>)? = null,
     private val rateLimitInspector: PluginRateLimitInspector? = null,
@@ -73,10 +71,13 @@ internal class CatalogMutationCoordinator(
     fun canRateSong(song: Song): Boolean {
         if (song.isPodcastEpisode) return false
         return when {
-            song.serverId.isSubsonicServerId -> true
             song.serverId.isLocalFolderId -> true
-            song.serverId.isPluginId -> pluginRatingCapabilityProvider?.invoke(song.serverId) == true
-            else -> false
+            song.serverId.isPluginId ->
+                pluginRatingCapabilityProvider?.invoke(song.serverId)
+                    ?: (sourceRegistry?.capabilitiesFor(song.serverId)?.supportsSongRating == true)
+            else ->
+                sourceRegistry?.getSource(song.serverId) != null &&
+                    sourceRegistry.capabilitiesFor(song.serverId)?.supportsSongRating == true
         }
     }
 
@@ -89,7 +90,7 @@ internal class CatalogMutationCoordinator(
         val normalizedRating = targetRating.takeIf { it in 1..5 }
         val previousRating = song.userRating
 
-        if (song.serverId.isSubsonicServerId && playbackState.value.offlineMode) {
+        if (!song.serverId.isLocalFolderId && playbackState.value.offlineMode) {
             _pluginMutationNotices.trySend(
                 PluginMutationNotice(
                     message = str(R.string.song_rating_offline_toast),
@@ -99,53 +100,9 @@ internal class CatalogMutationCoordinator(
             return
         }
 
-        if (song.serverId.isPluginId) {
-            val snapshot = pluginCoordinator.pluginLibraryState.value
-            if (snapshot.serverId == song.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
-                _pluginMutationNotices.trySend(
-                    PluginMutationNotice(
-                        message = str(R.string.bm_mutation_login_required),
-                        isError = true,
-                        requiresAuth = true,
-                    ),
-                )
-                return
-            }
-            val handler = pluginRatingHandler
-            if (handler == null) {
-                emitUnsupportedRatingNotice()
-                return
-            }
+        if (song.serverId.isLocalFolderId) {
             val epoch = sessionCoordinator.currentEpoch()
             applyLocalSongRatingOptimistic(song, normalizedRating)
-            scope.launch {
-                val result = runSuspendCatching { handler(song, targetRating).getOrThrow() }
-                val succeeded = result.getOrNull() == true
-                if (succeeded) {
-                    if (sessionCoordinator.isSessionCurrent(epoch, song.serverId)) {
-                        emitRatingSavedNotice(targetRating)
-                    }
-                } else {
-                    applyLocalSongRatingOptimistic(song, previousRating)
-                    if (sessionCoordinator.isSessionCurrent(epoch, song.serverId)) {
-                        val err = result.exceptionOrNull()
-                        if (err != null) {
-                            emitPluginMutationFailure(err, fallback = str(R.string.song_rating_failed_toast))
-                        } else {
-                            _pluginMutationNotices.trySend(
-                                PluginMutationNotice(str(R.string.song_rating_failed_toast), isError = true),
-                            )
-                        }
-                    }
-                }
-            }
-            return
-        }
-
-        val epoch = sessionCoordinator.currentEpoch()
-        applyLocalSongRatingOptimistic(song, normalizedRating)
-
-        if (song.serverId.isLocalFolderId) {
             scope.launch {
                 val persistResult = runSuspendCatching {
                     libraryRepository?.setSongRating(song.serverId, song.id, normalizedRating)
@@ -166,28 +123,54 @@ internal class CatalogMutationCoordinator(
             return
         }
 
-        // Subsonic server: optimistic Room + playback update, sync via /rest/setRating, rollback on failure.
+        val snapshot = pluginCoordinator.pluginLibraryState.value
+        if (song.serverId.isPluginId &&
+            snapshot.serverId == song.serverId &&
+            snapshot.supportsUserAuth &&
+            !snapshot.isLoggedIn
+        ) {
+            _pluginMutationNotices.trySend(
+                PluginMutationNotice(
+                    message = str(R.string.bm_mutation_login_required),
+                    isError = true,
+                    requiresAuth = true,
+                ),
+            )
+            return
+        }
+        val handler: (suspend (Song, Int) -> Result<Boolean>)? = pluginRatingHandler
+            ?: sourceRegistry?.let { reg -> { target, value -> reg.setSongRating(target.serverId, target, value) } }
+        if (handler == null) {
+            emitUnsupportedRatingNotice()
+            return
+        }
+        val persistLocally = sourceRegistry?.capabilitiesFor(song.serverId)?.supportsFullCatalogSync == true
+        val epoch = sessionCoordinator.currentEpoch()
+        applyLocalSongRatingOptimistic(song, normalizedRating)
         scope.launch {
-            runSuspendCatching {
-                libraryRepository?.setSongRating(song.serverId, song.id, normalizedRating)
+            if (persistLocally) {
+                runSuspendCatching { libraryRepository?.setSongRating(song.serverId, song.id, normalizedRating) }
             }
-            val serverResult = runSuspendCatching {
-                val api = subsonicApiClient ?: error("SubsonicApiClient unavailable")
-                api.setRating(song.serverId, song.id, targetRating)
-            }
-            if (serverResult.isSuccess) {
+            val result = runSuspendCatching { handler(song, targetRating).getOrThrow() }
+            val succeeded = result.getOrNull() == true
+            if (succeeded) {
                 if (sessionCoordinator.isSessionCurrent(epoch, song.serverId)) {
                     emitRatingSavedNotice(targetRating)
                 }
             } else {
-                runSuspendCatching {
-                    libraryRepository?.setSongRating(song.serverId, song.id, previousRating)
+                if (persistLocally) {
+                    runSuspendCatching { libraryRepository?.setSongRating(song.serverId, song.id, previousRating) }
                 }
                 applyLocalSongRatingOptimistic(song, previousRating)
                 if (sessionCoordinator.isSessionCurrent(epoch, song.serverId)) {
-                    _pluginMutationNotices.trySend(
-                        PluginMutationNotice(str(R.string.song_rating_failed_toast), isError = true),
-                    )
+                    val err = result.exceptionOrNull()
+                    if (err != null && song.serverId.isPluginId) {
+                        emitPluginMutationFailure(err, fallback = str(R.string.song_rating_failed_toast))
+                    } else {
+                        _pluginMutationNotices.trySend(
+                            PluginMutationNotice(str(R.string.song_rating_failed_toast), isError = true),
+                        )
+                    }
                 }
             }
         }

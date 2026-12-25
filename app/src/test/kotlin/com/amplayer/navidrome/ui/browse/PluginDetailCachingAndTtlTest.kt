@@ -271,7 +271,6 @@ class PluginDetailCachingAndTtlTest {
             scope = backgroundScope,
             activeServer = MutableStateFlow(null),
             libraryRepository = NoOpLibraryRepository(),
-            subsonicApiClient = NoOpSubsonicApiClient(),
             sessionCoordinator = newSessionCoordinator(pluginServerId),
             sourceRegistry = registry,
             isOfflineMode = { false },

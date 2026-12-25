@@ -106,7 +106,6 @@ class PluginLikedSongsPlaybackExpanderTest {
             scope = base.coordinatorScope,
             activeServer = base.activeServer,
             libraryRepository = unusedProxy<LibraryRepository>(),
-            subsonicApiClient = unusedProxy<SubsonicApiClient>(),
             sessionCoordinator = base.sessionCoordinator,
             sourceRegistry = registry,
             isOfflineMode = { false },

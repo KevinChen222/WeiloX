@@ -310,7 +310,6 @@ class PluginSwrAndHomeV31Test {
 
         val loader = ListenNowLoader(
             libraryRepository = unusedLibraryRepository(),
-            subsonicApiClient = unusedSubsonicClient(),
             sessionCoordinator = coordinator,
             sourceRegistry = registry,
             snapshotStorage = snapshotStorage,
@@ -373,7 +372,6 @@ class PluginSwrAndHomeV31Test {
 
         val loader = ListenNowLoader(
             libraryRepository = unusedLibraryRepository(),
-            subsonicApiClient = unusedSubsonicClient(),
             sessionCoordinator = coordinator,
             sourceRegistry = registry,
             snapshotStorage = snapshotStorage,

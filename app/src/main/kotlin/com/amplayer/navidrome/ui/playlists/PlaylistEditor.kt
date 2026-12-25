@@ -10,11 +10,10 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.PlaylistPrivacyException
-import com.amplayer.navidrome.core.subsonic.PrivatePlaylistCreationUnsupportedException
-import com.amplayer.navidrome.core.subsonic.isPlaylistPermissionDenied
 import com.amplayer.navidrome.ui.AlbumCacheCompleteness
 import com.amplayer.navidrome.ui.classifyAlbumCacheCompleteness
 import com.amplayer.navidrome.ui.plugin.PluginTrackListPaginationState
@@ -595,7 +594,7 @@ internal class PlaylistEditor(
             } catch (e: Exception) {
                 notify(
                     when {
-                        !device && e.isPlaylistPermissionDenied() ->
+                        !device && isRemotePlaylistPermissionDenied(e) ->
                             str(R.string.playlist_editor_remove_denied, "Unable to modify this playlist; the server restricts writes.")
                         device ->
                             str(R.string.playlist_editor_remove_device_failed, "Unable to remove from device playlist. Please try again.")
@@ -1112,23 +1111,14 @@ internal class PlaylistEditor(
                 } else {
                     val reason = when {
                         deviceOnly -> null
-                        e.isPlaylistPermissionDenied() ->
+                        isRemotePlaylistPermissionDenied(e) ->
                             str(R.string.playlist_editor_reason_permission_denied, "The server restricts writes. ")
-                        e is PrivatePlaylistCreationUnsupportedException ->
-                            str(
-                                R.string.playlist_editor_reason_privacy_unsupported,
-                                "Could not confirm the server will keep the new playlist private. ",
-                            )
-                        e is PlaylistPrivacyException && (e.cause != null || e.playlistId == null) ->
-                            str(
-                                R.string.playlist_editor_reason_privacy_unknown,
-                                "Could not verify remote playlist visibility; please check on your server. ",
-                            )
-                        e is PlaylistPrivacyException ->
-                            str(
-                                R.string.playlist_editor_reason_privacy_reverted,
-                                "The server did not confirm private visibility; the remote playlist was reverted. ",
-                            )
+                        e.javaClass.simpleName == "PrivatePlaylistCreationUnsupportedException" ->
+                            str(R.string.playlist_editor_reason_privacy_unsupported, "Could not confirm the server will keep the new playlist private. ")
+                        e.javaClass.simpleName == "PlaylistPrivacyException" && e.cause != null ->
+                            str(R.string.playlist_editor_reason_privacy_unknown, "Could not verify remote playlist visibility; please check on your server. ")
+                        e.javaClass.simpleName == "PlaylistPrivacyException" ->
+                            str(R.string.playlist_editor_reason_privacy_reverted, "The server did not confirm private visibility; the remote playlist was reverted. ")
                         else -> null
                     }
                     val baseFailed = current.copy(
@@ -1170,15 +1160,22 @@ internal class PlaylistEditor(
 
     private fun canOpen(serverId: ServerId): Boolean {
         if (serverId != activeServer) {
-            notify(
-                str(R.string.playlist_editor_switch_library, "Please switch to the music library containing these tracks"),
-                PlaylistNoticeTone.ERROR,
-            )
+            notify(str(R.string.playlist_editor_switch_library, "Please switch to the music library containing these tracks"), PlaylistNoticeTone.ERROR)
         }
         return serverId == activeServer && mutableDraft.value?.busy != true
     }
 
-    private fun notify(message: String, tone: PlaylistNoticeTone) {
-        feedback.trySend(PlaylistEditorNotice(message, tone))
+    private fun notify(message: String, tone: PlaylistNoticeTone) { feedback.trySend(PlaylistEditorNotice(message, tone)) }
+}
+
+private fun isRemotePlaylistPermissionDenied(error: Throwable): Boolean {
+    var cursor: Throwable? = error
+    val visited = HashSet<Throwable>(4)
+    while (cursor != null && visited.add(cursor)) {
+        if (cursor is PluginSourceException && cursor.code in setOf(PluginErrorCode.AUTH_REQUIRED, PluginErrorCode.AUTH_EXPIRED, PluginErrorCode.UNSUPPORTED)) return true
+        if (cursor is UnsupportedOperationException) return true
+        if (cursor.javaClass.simpleName == "SubsonicApiException" && runCatching { cursor.javaClass.getMethod("getCode").invoke(cursor) as? Int }.getOrNull() == 50) return true
+        cursor = cursor.cause
     }
+    return false
 }

@@ -21,8 +21,8 @@ import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.network.SelfSignedCertException
 import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
+import com.amplayer.navidrome.core.network.ServerUrlNormalizer
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.data.recommendations.DailySourceTransitions
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
@@ -33,6 +33,7 @@ import com.amplayer.navidrome.util.findCause
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.Optional
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
@@ -74,7 +75,7 @@ class ServerSessionViewModel internal constructor(
     private val localFolderLibraryManager: LocalFolderSessionBridge,
     private val sessionCoordinator: ServerSessionCoordinator,
     scopeOverride: CoroutineScope?,
-    private val subsonicApiClient: SubsonicApiClient? = null,
+    private val sourceRegistry: SourceRegistry? = null,
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
     private val offlineDownloadStore: OfflineDownloadStore? = null,
     private val syncMutationRepository: SyncMutationRepository? = null,
@@ -88,7 +89,7 @@ class ServerSessionViewModel internal constructor(
         libraryRepository: LibraryRepository,
         localFolderLibraryManager: LocalFolderLibraryManager,
         sessionCoordinator: ServerSessionCoordinator,
-        subsonicApiClient: SubsonicApiClient,
+        optionalSourceRegistry: Optional<SourceRegistry>,
         offlineDownloadStore: OfflineDownloadStore,
         syncMutationRepository: SyncMutationRepository,
         dailyRecommendationStore: DailyRecommendationStore,
@@ -100,7 +101,7 @@ class ServerSessionViewModel internal constructor(
         localFolderLibraryManager = DefaultLocalFolderSessionBridge(localFolderLibraryManager),
         sessionCoordinator = sessionCoordinator,
         scopeOverride = null,
-        subsonicApiClient = subsonicApiClient,
+        sourceRegistry = optionalSourceRegistry.orElse(null),
         getString = { id, args -> context.getString(id, *args) },
         offlineDownloadStore = offlineDownloadStore,
         syncMutationRepository = syncMutationRepository,
@@ -682,12 +683,9 @@ class ServerSessionViewModel internal constructor(
     }
 
     fun loadServerMusicFolders(serverId: ServerId) {
-        val client = subsonicApiClient ?: return
+        val reg = sourceRegistry?.takeIf { it.getSource(serverId) != null && it.capabilitiesFor(serverId)?.supportsMusicFolders == true } ?: return
         loadMusicFoldersJob?.cancel()
-        loadMusicFoldersJob = scope.launch {
-            val folders = runSuspendCatching { client.getMusicFolders(serverId) }.getOrNull()
-            _formState.update { it.copy(musicFolders = folders) }
-        }
+        loadMusicFoldersJob = scope.launch { _formState.update { it.copy(musicFolders = runSuspendCatching { reg.getMusicFolders(serverId).getOrNull() }.getOrNull()) } }
     }
 
     fun testServerDraft(draft: ServerDraft) {
@@ -760,7 +758,8 @@ class ServerSessionViewModel internal constructor(
                 if (testOnly) {
                     serverRepository.testServerConnection(draft).getOrThrow()
                     existing?.takeUnless { draft.changesCredentialsOrIdentityFrom(it) }?.let { saved ->
-                        subsonicApiClient?.let { client -> runSuspendCatching { client.getMusicFolders(saved.id) }.getOrNull() }
+                        sourceRegistry?.takeIf { it.getSource(saved.id) != null && it.capabilitiesFor(saved.id)?.supportsMusicFolders == true }
+                            ?.let { reg -> runSuspendCatching { reg.getMusicFolders(saved.id).getOrNull() }.getOrNull() }
                     }
                 } else {
                     val credentialsOrIdentityChanged =
@@ -1023,6 +1022,6 @@ private fun canonicalKeyOrRaw(url: String, allowHttp: Boolean): String? {
     val trimmed = url.trim()
     if (trimmed.isEmpty()) return null
     return runCatching {
-        SubsonicUrlNormalizer.canonicalEndpointKey(trimmed, allowInsecureHttp = true)
+        ServerUrlNormalizer.canonicalEndpointKey(trimmed, allowInsecureHttp = true)
     }.getOrElse { trimmed.lowercase().trimEnd('/') }
 }

@@ -49,6 +49,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -127,6 +129,7 @@ internal fun SourceSwitcherTriggerPill(
             .heightIn(min = if (isCompact) 30.dp else 34.dp)
             .widthIn(max = if (isCompact) 132.dp else 156.dp)
             .testTag("top_bar_source_switcher")
+            .automationTarget("servers.quick_switcher.trigger", label = activeServer.displayName(), onClick = onClick)
             .onGloballyPositioned { coords ->
                 if (coords.isAttached) {
                     val rect = coords.boundsInWindow().takeIf { !it.isEmpty }
@@ -289,6 +292,9 @@ internal fun QuickSourceSwitcherOverlay(
         }
     }
 
+    if (visible) {
+        RegisterAutomationOverlay("servers.quick_switcher", "library.", onDismiss)
+    }
     MochiAnchoredMenuOverlay(
         visible = visible,
         onDismissRequest = onDismiss,
@@ -312,10 +318,7 @@ internal fun QuickSourceSwitcherOverlay(
     ) {
         val commitTarget: (String) -> Unit = { target -> handleCommit(target, dismiss) }
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics { paneTitle = title }
-                .padding(vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().automationTarget("servers.quick_switcher.panel").semantics { paneTitle = title }.padding(vertical = 8.dp),
         ) {
             Text(
                 text = title,
@@ -582,28 +585,11 @@ private fun QuickSwitcherRow(
             )
         }
         if (isActive) {
-            Image(
-                painter = rememberVectorPainter(WeiloMochiIcons.checkmark()),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(accentColor),
-                modifier = Modifier.size(18.dp),
-            )
+            Image(painter = rememberVectorPainter(WeiloMochiIcons.checkmark()), contentDescription = null, colorFilter = ColorFilter.tint(accentColor), modifier = Modifier.size(18.dp))
         } else if (!trailingText.isNullOrBlank()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = trailingText,
-                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                    color = accentColor,
-                )
-                Image(
-                    painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(accentColor),
-                    modifier = Modifier.size(12.dp),
-                )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(text = trailingText, style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold), color = accentColor)
+                Image(painter = rememberVectorPainter(WeiloMochiIcons.chevronForward()), contentDescription = null, colorFilter = ColorFilter.tint(accentColor), modifier = Modifier.size(12.dp))
             }
         }
     }

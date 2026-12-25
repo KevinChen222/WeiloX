@@ -512,7 +512,6 @@ class LibraryBrowseLazyRefreshTest {
         )
         val viewModel = LibraryBrowseViewModel(
             serverRepository = serverRepo,
-            subsonicApiClient = apiClient,
             libraryRepository = libraryRepo,
             playbackPersistenceRepository = NoOpPlaybackPersistence(),
             playbackController = playback,

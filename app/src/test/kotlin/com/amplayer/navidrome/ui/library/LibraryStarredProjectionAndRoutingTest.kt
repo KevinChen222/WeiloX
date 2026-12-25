@@ -622,7 +622,6 @@ class LibraryStarredProjectionAndRoutingTest {
         ) { _, _, _ -> null } as SubsonicApiClient
         return LibraryBrowseViewModel(
             serverRepository = serverRepo,
-            subsonicApiClient = subsonicApi,
             libraryRepository = libraryRepo,
             playbackPersistenceRepository = playbackPersistence,
             playbackController = playback,

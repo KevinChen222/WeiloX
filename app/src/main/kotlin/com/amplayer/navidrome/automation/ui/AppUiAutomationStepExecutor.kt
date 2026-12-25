@@ -104,6 +104,7 @@ internal class AppUiAutomationStepExecutor(
                     ok(bindings)
                 }
                 UiNavigationPlanner.STEP_OPEN_PLUGIN_DETAIL -> executeOpenPluginDetail(bindings, step.params)
+                UiNavigationPlanner.STEP_OPEN_SHARES -> executeOpenShares(bindings)
                 UiNavigationPlanner.STEP_CLOSE_SERVERS -> {
                     bindings.serversController.requestBackToOverview()
                     bindings.navState.closeModal()
@@ -156,10 +157,26 @@ internal class AppUiAutomationStepExecutor(
         bindings: AppShellAutomationBindings,
         params: Map<String, String>,
     ): UiStepExecutionOutcome {
-        val pluginId = params["pluginId"]?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return fail(UiNavErrorCodes.MISSING_REQUIRED_PARAM, "Missing pluginId")
+        val pluginId = resolvePluginScopeKeyParam(params)
+            ?: return fail(UiNavErrorCodes.MISSING_REQUIRED_PARAM, "Missing pluginId, serverId, or packageId")
         bindings.serversController.requestOpenPluginDetail(pluginId)
         return ok(bindings)
+    }
+
+    private fun executeOpenShares(bindings: AppShellAutomationBindings): UiStepExecutionOutcome {
+        val sharesBtn = registry.findTargetsById("servers.manage.shares").firstOrNull()
+        val onClick = sharesBtn?.onClick
+            ?: return fail(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, "Share management action is unavailable")
+        onClick.invoke()
+        return ok(bindings)
+    }
+
+    private fun resolvePluginScopeKeyParam(params: Map<String, String>): String? {
+        params["pluginId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.removePrefix("plugin:") }
+        params["serverId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.removePrefix("plugin:") }
+        val pkg = params["packageId"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val inst = params["instanceId"]?.trim()?.takeIf { it.isNotEmpty() }
+        return if (inst != null) "$pkg@$inst" else pkg
     }
 
     private fun executeSelectTab(
@@ -298,6 +315,7 @@ internal class AppUiAutomationStepExecutor(
             bindings.playerSheetState.isExpanded && np.showLyricsShareSheet -> np.dismissLyricsShareSheet()
             bindings.playerSheetState.isExpanded && np.subView != NowPlayingSubView.CONTROLS -> np.openControls()
             bindings.playerSheetState.isExpanded -> bindings.playerSheetState.collapse()
+            localOverlay != null -> localOverlay.onBack.invoke()
             bindings.navState.modalOverlay == AppShellModalOverlay.SETTINGS ->
                 bindings.settingsSheetController.handleBack { bindings.navState.closeModal() }
             bindings.navState.modalOverlay == AppShellModalOverlay.SERVERS -> {
@@ -308,7 +326,6 @@ internal class AppUiAutomationStepExecutor(
                 }
             }
             bindings.navState.isModalOpen -> bindings.navState.closeModal()
-            localOverlay != null -> localOverlay.onBack.invoke()
             bindings.navState.canPopBrowseRoute -> bindings.browseNavigator.popRoute()
             else -> return fail(UiNavErrorCodes.STEP_FAILED, "Already at root with nothing to navigate back")
         }

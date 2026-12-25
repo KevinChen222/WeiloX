@@ -6,7 +6,11 @@ import com.amplayer.navidrome.core.automation.spi.AutomationHostStateSnapshot
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
+import com.amplayer.navidrome.ui.server.LegacyMigrationUiBridge
+import java.util.Optional
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -18,6 +22,11 @@ class AppAutomationStateProvider internal constructor(
     private val currentRouteProvider: () -> String?,
     private val uiRevisionProvider: () -> String? = { null },
     private val artistPageStyleProvider: () -> String? = { null },
+    private val installedPluginCountProvider: () -> Int = { 0 },
+    private val hasPendingLegacyMigrationProvider: () -> Boolean = { false },
+    private val supportsFullCatalogSyncProvider: (ServerId?) -> Boolean = { id ->
+        id != null && (id.isLocalFolderId || id.isSubsonicServerId)
+    },
 ) : AutomationHostStateProvider {
 
     @Inject
@@ -26,6 +35,9 @@ class AppAutomationStateProvider internal constructor(
         playbackController: PlaybackController,
         lifecycleObserver: AppAutomationLifecycleObserver,
         uiAutomationRegistry: UiAutomationRegistry,
+        optionalPluginManager: Optional<PluginManager>,
+        optionalSourceRegistry: Optional<SourceRegistry>,
+        optionalLegacyMigrationBridge: Optional<LegacyMigrationUiBridge>,
     ) : this(
         activeServerIdProvider = serverSessionCoordinator::currentServerId,
         sessionEpochProvider = serverSessionCoordinator::currentEpoch,
@@ -38,6 +50,20 @@ class AppAutomationStateProvider internal constructor(
             if (uiAutomationRegistry.isAttached) uiAutomationRegistry.currentRevisionTag else null
         },
         artistPageStyleProvider = uiAutomationRegistry::currentArtistPageStyleOrNull,
+        installedPluginCountProvider = {
+            optionalPluginManager.orElse(null)?.installedPlugins?.value?.size ?: 0
+        },
+        hasPendingLegacyMigrationProvider = {
+            (optionalLegacyMigrationBridge.orElse(null)?.pendingLegacyCount?.value ?: 0) > 0
+        },
+        supportsFullCatalogSyncProvider = { serverId ->
+            when {
+                serverId == null -> false
+                serverId.isLocalFolderId -> true
+                else -> optionalSourceRegistry.orElse(null)?.capabilitiesFor(serverId)?.supportsFullCatalogSync
+                    ?: serverId.isSubsonicServerId
+            }
+        },
     )
 
     override fun currentHostState(): AutomationHostStateSnapshot {
@@ -47,6 +73,11 @@ class AppAutomationStateProvider internal constructor(
         val extras = buildMap {
             put(EXTRA_SESSION_EPOCH, sessionEpochProvider().toString())
             put(EXTRA_SERVER_KIND, classifyServerKind(serverId))
+            put(EXTRA_INSTALLED_PLUGIN_COUNT, installedPluginCountProvider().toString())
+            put(EXTRA_HAS_PENDING_LEGACY_MIGRATION, hasPendingLegacyMigrationProvider().toString())
+            put(EXTRA_SUPPORTS_FULL_CATALOG_SYNC, supportsFullCatalogSyncProvider(serverId).toString())
+            serverId?.pluginPackageIdOrNull?.let { put(EXTRA_PLUGIN_PACKAGE_ID, it) }
+            serverId?.pluginInstanceIdOrNull?.let { put(EXTRA_PLUGIN_INSTANCE_ID, it) }
             put(EXTRA_PLAYBACK_CONNECTED, playback.isConnected.toString())
             put(EXTRA_HAS_CURRENT_SONG, (currentSong != null).toString())
             put(EXTRA_QUEUE_SIZE, playback.queueSnapshot.items.size.toString())
@@ -71,7 +102,7 @@ class AppAutomationStateProvider internal constructor(
         serverId == null -> SERVER_KIND_NONE
         serverId.isLocalFolderId -> SERVER_KIND_LOCAL_FOLDER
         serverId.isPluginId -> SERVER_KIND_PLUGIN
-        else -> SERVER_KIND_SUBSONIC
+        else -> SERVER_KIND_LEGACY_SUBSONIC
     }
 
     private fun resolvePlaybackState(playback: PlaybackUiState): String = when {
@@ -90,12 +121,18 @@ class AppAutomationStateProvider internal constructor(
         const val PLAYBACK_STATE_ERROR: String = "error"
 
         const val SERVER_KIND_NONE: String = "none"
-        const val SERVER_KIND_SUBSONIC: String = "subsonic"
+        const val SERVER_KIND_LEGACY_SUBSONIC: String = "legacy_subsonic"
+        const val SERVER_KIND_SUBSONIC: String = SERVER_KIND_LEGACY_SUBSONIC
         const val SERVER_KIND_LOCAL_FOLDER: String = "local_folder"
         const val SERVER_KIND_PLUGIN: String = "plugin"
 
         const val EXTRA_SESSION_EPOCH: String = "sessionEpoch"
         const val EXTRA_SERVER_KIND: String = "serverKind"
+        const val EXTRA_PLUGIN_PACKAGE_ID: String = "pluginPackageId"
+        const val EXTRA_PLUGIN_INSTANCE_ID: String = "pluginInstanceId"
+        const val EXTRA_INSTALLED_PLUGIN_COUNT: String = "installedPluginCount"
+        const val EXTRA_HAS_PENDING_LEGACY_MIGRATION: String = "hasPendingLegacyMigration"
+        const val EXTRA_SUPPORTS_FULL_CATALOG_SYNC: String = "supportsFullCatalogSync"
         const val EXTRA_PLAYBACK_CONNECTED: String = "playbackConnected"
         const val EXTRA_HAS_CURRENT_SONG: String = "hasCurrentSong"
         const val EXTRA_QUEUE_SIZE: String = "queueSize"

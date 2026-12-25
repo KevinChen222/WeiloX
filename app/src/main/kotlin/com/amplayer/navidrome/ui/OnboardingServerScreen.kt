@@ -14,12 +14,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +44,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -57,14 +59,12 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
-import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.EndpointHealthSnapshot
-import com.amplayer.navidrome.core.model.EndpointRouteMode
-import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.network.ServerDraft
+import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
@@ -75,11 +75,11 @@ import com.amplayer.navidrome.ui.plugin.PluginImportOrigin
 import com.amplayer.navidrome.ui.plugin.PluginImportUiState
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.plugin.PluginUrlImportDialog
-import com.amplayer.navidrome.ui.server.ServerEndpointDraft
-import com.amplayer.navidrome.ui.server.ServerEndpointDraftLogic
-import com.amplayer.navidrome.ui.server.ServerEndpointsEditorSection
+import com.amplayer.navidrome.ui.server.AddPluginInstanceDialog
+import com.amplayer.navidrome.ui.server.LegacyMigrationBannerCard
 import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.server.localFolderSummary
+import com.amplayer.navidrome.ui.server.rememberLegacyMigrationUiBridge
 import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
@@ -92,27 +92,18 @@ import ui.feice.mochi.basic.Text
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
- * First-launch onboarding destinations presented via [IosParallaxNavHost].
+ * First-launch Local-First onboarding destinations presented via [IosParallaxNavHost].
  */
 enum class OnboardingStep {
     HUB,
-    SUBSONIC_SERVER,
     PLUGIN_IMPORT,
 }
 
-/**
- * Returns `true` when navigating from [from] to [to] represents a forward push away from
- * [OnboardingStep.HUB], and `false` when popping back to [OnboardingStep.HUB].
- */
 internal fun resolveOnboardingStepDirection(
     from: OnboardingStep,
     to: OnboardingStep,
 ): Boolean = from == OnboardingStep.HUB && to != OnboardingStep.HUB
 
-/**
- * Returns `true` when system Back on [OnboardingServerScreen] should pop from a sub-step back to
- * [OnboardingStep.HUB] without interfering with active modal dialogs or in-flight submissions.
- */
 internal fun canHandleOnboardingSubStepBack(
     step: OnboardingStep,
     isSubmitting: Boolean,
@@ -123,10 +114,6 @@ internal fun canHandleOnboardingSubStepBack(
     !hasPendingPluginPreview &&
     !isUrlDialogOpen
 
-/**
- * Formats the saved-source subtitle cleanly across Subsonic, Local Folder, and Plugin sources so
- * signed-out plugins never display malformed `" @ "` credentials.
- */
 internal fun formatOnboardingSavedServerSubtitle(
     server: ServerConfig,
     localFolderSubtitle: String,
@@ -138,27 +125,20 @@ internal fun formatOnboardingSavedServerSubtitle(
 }
 
 /**
- * First-launch Mochi iOS 26 / Liquid Glass onboarding experience shown whenever no active music
- * source is selected.
- *
- * Presents all four first-class entry paths immediately on [OnboardingStep.HUB] with zero dead
- * ends:
- * 1. **Connect Music Server** (Navidrome / OpenSubsonic) -> pushes [OnboardingStep.SUBSONIC_SERVER]
- *    with the identical multi-route editor shared with [AddServerScreen].
- * 2. **Import Audio Source Plugin** (`.zip` package, `.js` script, or HTTPS URL) -> pushes
- *    [OnboardingStep.PLUGIN_IMPORT], runs isolated sandbox preview + clean-room confirmation, and
- *    activates `plugin:<id>` directly into the main app shell.
- * 3. **Scan Local Music** -> launches SAF document tree picker and activates the local library.
- * 4. **Restore from Backup** -> launches Backup v5 selectable category restore.
+ * Local-First pure host shell onboarding experience shown when no active music source is selected:
+ * 1. **Add Local Music Folder** (primary CTA — complete zero-plugin local music player)
+ * 2. **Import Music Source Plugin** (`.wlxplugin`/`.zip`/`.js` or URL) + multi-instance creation
+ * 3. **Restore Backup**
+ * 4. **Saved Sources** & non-destructive **Legacy Migration** card when legacy servers exist
  */
 @Composable
 fun OnboardingServerScreen(
     savedServers: ImmutableList<ServerConfig>,
     formState: ServerFormUiState,
     onSubmitDraft: (ServerDraft) -> Unit,
-    onSelectSavedServer: (ServerId) -> Unit,
     onConfirmTofuCert: () -> Unit,
     onDismissTofuCert: () -> Unit,
+    onSelectSavedServer: (ServerId) -> Unit,
     onOpenLicenses: () -> Unit,
     onSelectLocalFolder: (String) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -173,23 +153,25 @@ fun OnboardingServerScreen(
     val focusManager = LocalFocusManager.current
     val colors = AmTheme.colors
     val toastController = LocalWeiloToastController.current
+    val migrationBridge = rememberLegacyMigrationUiBridge()
     val busy = formState.isSubmitting
     val formEnabled = ServerFormContract.isFormEnabled(formState)
     val errorVisibility = rememberServerFormErrorVisibility(formState.errorMessage, busy)
     val displayedError = errorVisibility.displayedError(formState.errorMessage)
-    val notifyInputEdited = {
-        errorVisibility.dismiss()
-        onInputChanged()
-    }
 
     var currentStep by rememberSaveable { mutableStateOf(initialStep) }
     var navForward by remember { mutableStateOf(true) }
     var showPluginUrlDialog by rememberSaveable { mutableStateOf(false) }
     var lastImportedEnhancerName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCreateInstancePkg by remember { mutableStateOf<InstalledPluginPackage?>(null) }
+    var isCreatingInstance by remember { mutableStateOf(false) }
+    var createInstanceError by remember { mutableStateOf<String?>(null) }
 
     val pluginImportState = pluginViewModel?.importState?.collectAsStateWithLifecycle()?.value
         ?: PluginImportUiState()
     val installedPlugins = pluginViewModel?.installedPlugins?.collectAsStateWithLifecycle()?.value
+        ?: persistentListOf()
+    val multiInstancePackages = pluginViewModel?.multiInstancePackages?.collectAsStateWithLifecycle()?.value
         ?: persistentListOf()
 
     LaunchedEffect(pluginImportState.pendingPreview) {
@@ -211,13 +193,12 @@ fun OnboardingServerScreen(
             step = currentStep,
             isSubmitting = busy,
             hasPendingPluginPreview = pluginImportState.pendingPreview != null,
-            isUrlDialogOpen = showPluginUrlDialog,
+            isUrlDialogOpen = showPluginUrlDialog || pendingCreateInstancePkg != null,
         ),
     ) {
         navigateTo(OnboardingStep.HUB)
     }
 
-    // Register SAF launchers at screen root so sub-page transitions never unregister callbacks.
     val (triggerBackupImport, backupStatusContent) = if (backupImportContent == null) {
         rememberBackupImportTrigger(key = "onboardingBackup", includeEndpointSummary = true)
     } else {
@@ -246,51 +227,14 @@ fun OnboardingServerScreen(
         }
     }
 
-    var name by rememberSaveable { mutableStateOf("Home Navidrome") }
-    var endpoints by remember { mutableStateOf(ServerEndpointDraftLogic.initialDraftsFor(null)) }
-    var expandedEndpointIds by remember {
-        mutableStateOf(setOf(ServerEndpointDraftLogic.initialDraftsFor(null).first().id))
-    }
-    var routeMode by rememberSaveable { mutableStateOf(EndpointRouteMode.AUTO) }
-    var preferredEndpointId by rememberSaveable { mutableStateOf<String?>(null) }
-    var showMinEnabledHint by remember { mutableStateOf(false) }
-    var username by rememberSaveable { mutableStateOf("") }
-    var secret by remember { mutableStateOf("") }
-    var authMode by rememberSaveable { mutableStateOf(AuthMode.SUBSONIC_TOKEN_SALT) }
-
-    LaunchedEffect(formState.acceptedTestPin, formState.acceptedTestPinEndpointId) {
-        val pin = formState.acceptedTestPin ?: return@LaunchedEffect
-        val targetId = formState.acceptedTestPinEndpointId ?: return@LaunchedEffect
-        endpoints = endpoints.map { ep ->
-            if (ep.id == targetId) {
-                ep.copy(tlsMode = EndpointTlsMode.PINNED_SHA256, pinnedCertSha256 = pin)
-            } else {
-                ep
-            }
-        }
-    }
-
-    fun buildOnboardingDraft(): ServerDraft = ServerEndpointDraftLogic.buildServerDraft(
-        existingServer = null,
-        name = name,
-        endpoints = endpoints,
-        routeMode = routeMode,
-        preferredEndpointId = preferredEndpointId,
-        username = username,
-        secret = secret,
-        authMode = authMode,
-        acceptedTestPin = formState.acceptedTestPin,
-        acceptedTestPinEndpointId = formState.acceptedTestPinEndpointId,
-    )
-
     val hubListState = rememberLazyListState()
-    val serverFormListState = rememberLazyListState()
     val pluginImportListState = rememberLazyListState()
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.bgGroupedPrimary),
+            .background(colors.bgGroupedPrimary)
+            .automationTarget("onboarding.root"),
     ) {
         IosParallaxNavHost(
             targetState = currentStep,
@@ -302,22 +246,38 @@ fun OnboardingServerScreen(
         ) { step ->
             when (step) {
                 OnboardingStep.HUB -> {
+                    RegisterAutomationScrollContainer("onboarding.hub.list", listState = hubListState)
                     OnboardingWelcomeHubPage(
-                        savedServers = savedServers,
-                        installedPlugins = installedPlugins,
-                        formEnabled = formEnabled,
-                        busy = busy,
-                        displayedError = displayedError,
+                        uiState = OnboardingHubUiState(
+                            savedServers = savedServers,
+                            installedPlugins = installedPlugins,
+                            multiInstancePackages = multiInstancePackages,
+                            formEnabled = formEnabled,
+                            busy = busy,
+                            displayedError = displayedError,
+                        ),
                         listState = hubListState,
+                        migrationHeader = {
+                            LegacyMigrationBannerCard(
+                                bridge = migrationBridge,
+                                onInstallNavidromePlugin = {
+                                    pluginViewModel?.clearImportError()
+                                    navigateTo(OnboardingStep.PLUGIN_IMPORT)
+                                },
+                            )
+                        },
                         customBackupContent = backupImportContent,
                         backupStatusContent = backupStatusContent,
                         onSelectSavedServer = onSelectSavedServer,
-                        onConnectServer = { navigateTo(OnboardingStep.SUBSONIC_SERVER) },
+                        onSelectLocalFolder = { localFolderLauncher.launch(null) },
                         onImportPlugin = {
                             pluginViewModel?.clearImportError()
                             navigateTo(OnboardingStep.PLUGIN_IMPORT)
                         },
-                        onSelectLocalFolder = { localFolderLauncher.launch(null) },
+                        onAddPluginInstance = { pkg ->
+                            createInstanceError = null
+                            pendingCreateInstancePkg = pkg
+                        },
                         onRestoreBackup = { triggerBackupImport?.invoke() },
                         onOpenLicenses = {
                             DebugEventRecorder.log("ONBOARDING", "Open licenses")
@@ -326,115 +286,8 @@ fun OnboardingServerScreen(
                     )
                 }
 
-                OnboardingStep.SUBSONIC_SERVER -> {
-                    OnboardingSubsonicServerPage(
-                        name = name,
-                        onNameChange = { name = it },
-                        endpoints = endpoints,
-                        expandedEndpointIds = expandedEndpointIds,
-                        routeMode = routeMode,
-                        preferredEndpointId = preferredEndpointId,
-                        endpointHealth = formState.draftEndpointHealth,
-                        isProbingEndpoints = formState.isProbingEndpoints,
-                        showMinEnabledHint = showMinEnabledHint,
-                        username = username,
-                        onUsernameChange = { username = it },
-                        authMode = authMode,
-                        onAuthModeChange = { authMode = it },
-                        secret = secret,
-                        onSecretChange = { secret = it },
-                        busy = busy,
-                        formEnabled = formEnabled,
-                        displayedError = displayedError,
-                        listState = serverFormListState,
-                        onBack = { navigateTo(OnboardingStep.HUB) },
-                        onAnyInputEdited = notifyInputEdited,
-                        onToggleExpanded = { epId ->
-                            expandedEndpointIds = if (epId in expandedEndpointIds) {
-                                expandedEndpointIds - epId
-                            } else {
-                                expandedEndpointIds + epId
-                            }
-                        },
-                        onUpdateEndpoint = { idx, updated ->
-                            endpoints = endpoints.toMutableList().apply { set(idx, updated) }
-                            showMinEnabledHint = false
-                            notifyInputEdited()
-                        },
-                        onToggleEndpointEnabled = { idx, nextEnabled ->
-                            if (!nextEnabled && !ServerEndpointDraftLogic.canDisable(endpoints, idx)) {
-                                showMinEnabledHint = true
-                            } else {
-                                showMinEnabledHint = false
-                                val nextList = endpoints.toMutableList().apply {
-                                    set(idx, get(idx).copy(enabled = nextEnabled))
-                                }
-                                endpoints = nextList
-                                preferredEndpointId = ServerEndpointDraftLogic.resolvePreferredEndpointId(
-                                    endpoints = nextList,
-                                    mode = routeMode,
-                                    currentPreferredId = preferredEndpointId,
-                                )
-                                notifyInputEdited()
-                            }
-                        },
-                        onMoveEndpoint = { from, to ->
-                            endpoints = ServerEndpointDraftLogic.move(endpoints, from, to)
-                            notifyInputEdited()
-                        },
-                        onAddEndpoint = {
-                            val nextId = ServerEndpointDraftLogic.nextEndpointId(endpoints)
-                            endpoints = endpoints + ServerEndpointDraft(id = nextId)
-                            expandedEndpointIds = expandedEndpointIds + nextId
-                            showMinEnabledHint = false
-                            errorVisibility.dismiss()
-                        },
-                        onRequestDeleteEndpoint = { idx ->
-                            if (!ServerEndpointDraftLogic.canDelete(endpoints, idx)) {
-                                showMinEnabledHint = true
-                            } else {
-                                val removedId = endpoints[idx].id
-                                val remaining = endpoints.filterIndexed { i, _ -> i != idx }
-                                endpoints = remaining
-                                expandedEndpointIds = expandedEndpointIds - removedId
-                                preferredEndpointId = ServerEndpointDraftLogic.resolvePreferredEndpointId(
-                                    endpoints = remaining,
-                                    mode = routeMode,
-                                    currentPreferredId = preferredEndpointId,
-                                )
-                                showMinEnabledHint = false
-                                notifyInputEdited()
-                            }
-                        },
-                        onSelectPreferredEndpoint = { epId -> preferredEndpointId = epId },
-                        onRouteModeChange = { nextMode ->
-                            routeMode = nextMode
-                            preferredEndpointId = ServerEndpointDraftLogic.resolvePreferredEndpointId(
-                                endpoints = endpoints,
-                                mode = nextMode,
-                                currentPreferredId = preferredEndpointId,
-                            )
-                        },
-                        onProbeEndpoint = { epId ->
-                            focusManager.clearFocus()
-                            onProbeDraftEndpoints(buildOnboardingDraft(), epId)
-                        },
-                        onProbeAllEndpoints = {
-                            focusManager.clearFocus()
-                            onProbeDraftEndpoints(buildOnboardingDraft(), null)
-                        },
-                        onTrustUntrustedCert = { ep, snap ->
-                            onPromptEndpointTofu(buildOnboardingDraft(), ep.id, ep.effectiveLabel, snap, null)
-                        },
-                        onSubmit = {
-                            focusManager.clearFocus()
-                            errorVisibility.resetForSubmission()
-                            onSubmitDraft(buildOnboardingDraft())
-                        },
-                    )
-                }
-
                 OnboardingStep.PLUGIN_IMPORT -> {
+                    RegisterAutomationScrollContainer("onboarding.plugin_import.list", listState = pluginImportListState)
                     OnboardingPluginImportPage(
                         pluginRuntimeAvailable = pluginViewModel?.isPluginRuntimeAvailable != false,
                         importState = pluginImportState,
@@ -456,14 +309,6 @@ fun OnboardingServerScreen(
             }
         }
 
-        // Shared TOFU confirmation dialog (Subsonic)
-        ServerTofuConfirmDialog(
-            pending = formState.pendingTofuCert,
-            onConfirm = onConfirmTofuCert,
-            onDismiss = onDismissTofuCert,
-        )
-
-        // Shared Plugin URL & Pre-Import Confirmation dialogs (100% Mochi)
         if (pluginViewModel != null) {
             PluginUrlImportDialog(
                 visible = showPluginUrlDialog,
@@ -500,27 +345,68 @@ fun OnboardingServerScreen(
                 },
                 onDismiss = pluginViewModel::dismissImportPreview,
             )
+            AddPluginInstanceDialog(
+                pkg = pendingCreateInstancePkg,
+                isCreating = isCreatingInstance,
+                errorMessage = createInstanceError,
+                onCreate = { packageId, instanceName ->
+                    isCreatingInstance = true
+                    createInstanceError = null
+                    pluginViewModel.createPluginInstance(
+                        packageId = packageId,
+                        instanceName = instanceName,
+                        activateIfFirstSource = true,
+                        onCreated = { created ->
+                            isCreatingInstance = false
+                            pendingCreateInstancePkg = null
+                            toastController.showSuccess(
+                                context.getString(R.string.plugin_multi_instance_created_toast, created.name),
+                            )
+                        },
+                        onError = { err ->
+                            isCreatingInstance = false
+                            createInstanceError = err
+                        },
+                    )
+                },
+                onDismiss = {
+                    pendingCreateInstancePkg = null
+                    createInstanceError = null
+                },
+            )
         }
     }
 }
 
+private data class OnboardingHubUiState(
+    val savedServers: ImmutableList<ServerConfig>,
+    val installedPlugins: ImmutableList<InstalledPlugin>,
+    val multiInstancePackages: ImmutableList<InstalledPluginPackage>,
+    val formEnabled: Boolean,
+    val busy: Boolean,
+    val displayedError: String?,
+)
+
 @Composable
 private fun OnboardingWelcomeHubPage(
-    savedServers: ImmutableList<ServerConfig>,
-    installedPlugins: ImmutableList<InstalledPlugin> = persistentListOf(),
-    formEnabled: Boolean,
-    busy: Boolean,
-    displayedError: String?,
-    listState: androidx.compose.foundation.lazy.LazyListState,
+    uiState: OnboardingHubUiState,
+    listState: LazyListState,
+    migrationHeader: @Composable () -> Unit,
     customBackupContent: (@Composable () -> Unit)?,
     backupStatusContent: (@Composable () -> Unit)?,
     onSelectSavedServer: (ServerId) -> Unit,
-    onConnectServer: () -> Unit,
-    onImportPlugin: () -> Unit,
     onSelectLocalFolder: () -> Unit,
+    onImportPlugin: () -> Unit,
+    onAddPluginInstance: (InstalledPluginPackage) -> Unit,
     onRestoreBackup: () -> Unit,
     onOpenLicenses: () -> Unit,
 ) {
+    val savedServers = uiState.savedServers
+    val installedPlugins = uiState.installedPlugins
+    val multiInstancePackages = uiState.multiInstancePackages
+    val formEnabled = uiState.formEnabled
+    val busy = uiState.busy
+    val displayedError = uiState.displayedError
     val colors = AmTheme.colors
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -533,6 +419,7 @@ private fun OnboardingWelcomeHubPage(
         modifier = Modifier
             .fillMaxSize()
             .testTag("onboarding_server_screen")
+            .automationTarget("onboarding.hub")
             .background(colors.bgGroupedPrimary),
         contentPadding = PaddingValues(
             start = SettingsSubPageMetrics.HorizontalPadding,
@@ -574,12 +461,16 @@ private fun OnboardingWelcomeHubPage(
                     color = colors.labelPrimary,
                 )
                 Text(
-                    text = stringResource(R.string.server_onboarding_subtitle),
+                    text = stringResource(R.string.server_local_first_add_subtitle),
                     style = AmTheme.typography.subhead.copy(textAlign = TextAlign.Center),
                     color = colors.labelSecondary,
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
             }
+        }
+
+        item(key = "onboarding_legacy_migration") {
+            migrationHeader()
         }
 
         if (savedServers.isNotEmpty()) {
@@ -641,6 +532,13 @@ private fun OnboardingWelcomeHubPage(
                             chevron = true,
                             enabled = formEnabled,
                             onClick = { onSelectSavedServer(server.id) },
+                            modifier = Modifier.automationTarget(
+                                id = "onboarding.saved_source",
+                                label = server.displayName(),
+                                entryId = server.id.value,
+                                enabled = formEnabled,
+                                onClick = { onSelectSavedServer(server.id) },
+                            ),
                         )
                     }
                 }
@@ -649,39 +547,9 @@ private fun OnboardingWelcomeHubPage(
 
         item(key = "onboarding_entry_paths") {
             WeiloMochiListSection(
-                header = stringResource(R.string.server_onboarding_choose_header),
+                header = stringResource(R.string.server_local_first_add_header),
                 animateHeight = false,
             ) {
-                WeiloMochiListRow(
-                    title = stringResource(R.string.server_onboarding_connect_server_title),
-                    subtitle = stringResource(R.string.server_onboarding_connect_server_subtitle),
-                    leading = {
-                        OnboardingIconTile(
-                            spec = WeiloMochiIcons.Server,
-                            tint = colors.brandPrimary,
-                            selected = true,
-                        )
-                    },
-                    chevron = true,
-                    enabled = formEnabled,
-                    onClick = onConnectServer,
-                    modifier = Modifier.testTag("onboarding_connect_server_button"),
-                )
-                WeiloMochiListRow(
-                    title = stringResource(R.string.server_onboarding_import_plugin_title),
-                    subtitle = stringResource(R.string.server_onboarding_import_plugin_subtitle),
-                    leading = {
-                        OnboardingIconTile(
-                            spec = WeiloMochiIcons.ExtensionPuzzle,
-                            tint = pluginAccent,
-                            selected = true,
-                        )
-                    },
-                    chevron = true,
-                    enabled = formEnabled,
-                    onClick = onImportPlugin,
-                    modifier = Modifier.testTag("onboarding_import_plugin_button"),
-                )
                 WeiloMochiListRow(
                     title = stringResource(R.string.server_onboarding_local_music_title),
                     subtitle = stringResource(R.string.server_onboarding_local_music_subtitle),
@@ -695,7 +563,51 @@ private fun OnboardingWelcomeHubPage(
                     chevron = true,
                     enabled = formEnabled,
                     onClick = onSelectLocalFolder,
-                    modifier = Modifier.testTag("onboarding_local_folder_button"),
+                    modifier = Modifier
+                        .testTag("onboarding_local_folder_button")
+                        .automationTarget("onboarding.local_folder", enabled = formEnabled, onClick = onSelectLocalFolder),
+                )
+                multiInstancePackages.forEach { pkg ->
+                    WeiloMochiListRow(
+                        title = stringResource(R.string.plugin_multi_instance_add_for_package, pkg.name),
+                        subtitle = pkg.description?.takeIf { it.isNotBlank() }
+                            ?: stringResource(R.string.plugin_multi_instance_dialog_message),
+                        leading = {
+                            OnboardingIconTile(
+                                spec = WeiloMochiIcons.Server,
+                                tint = colors.brandPrimary,
+                                selected = true,
+                            )
+                        },
+                        chevron = true,
+                        enabled = formEnabled,
+                        onClick = { onAddPluginInstance(pkg) },
+                        modifier = Modifier
+                            .testTag("onboarding_add_instance_${pkg.packageId}")
+                            .automationTarget(
+                                id = "onboarding.add_plugin_instance",
+                                entryId = pkg.packageId,
+                                enabled = formEnabled,
+                                onClick = { onAddPluginInstance(pkg) },
+                            ),
+                    )
+                }
+                WeiloMochiListRow(
+                    title = stringResource(R.string.server_onboarding_import_plugin_title),
+                    subtitle = stringResource(R.string.server_onboarding_import_plugin_subtitle),
+                    leading = {
+                        OnboardingIconTile(
+                            spec = WeiloMochiIcons.ExtensionPuzzle,
+                            tint = pluginAccent,
+                            selected = true,
+                        )
+                    },
+                    chevron = true,
+                    enabled = formEnabled,
+                    onClick = onImportPlugin,
+                    modifier = Modifier
+                        .testTag("onboarding_import_plugin_button")
+                        .automationTarget("onboarding.import_plugin", enabled = formEnabled, onClick = onImportPlugin),
                 )
                 if (customBackupContent == null) {
                     WeiloMochiListRow(
@@ -711,16 +623,16 @@ private fun OnboardingWelcomeHubPage(
                         chevron = true,
                         enabled = formEnabled,
                         onClick = onRestoreBackup,
-                        modifier = Modifier.testTag("onboarding_backup_import"),
+                        modifier = Modifier
+                            .testTag("onboarding_backup_import")
+                            .automationTarget("onboarding.restore_backup", enabled = formEnabled, onClick = onRestoreBackup),
                     )
                 }
             }
         }
 
         if (customBackupContent != null) {
-            item(key = "onboarding_custom_backup") {
-                customBackupContent()
-            }
+            item(key = "onboarding_custom_backup") { customBackupContent() }
         }
 
         if (busy) {
@@ -728,26 +640,17 @@ private fun OnboardingWelcomeHubPage(
                 WeiloMochiTipBanner(
                     title = stringResource(R.string.server_settings_working),
                     tone = WeiloTipBannerTone.Info,
-                    icon = {
-                        WeiloMochiActivityIndicator(
-                            size = 18.dp,
-                            color = colors.brandPrimary,
-                        )
-                    },
+                    icon = { WeiloMochiActivityIndicator(size = 18.dp, color = colors.brandPrimary) },
                 )
             }
         }
 
         if (displayedError != null) {
-            item(key = "onboarding_hub_error") {
-                ServerFormError(displayedError)
-            }
+            item(key = "onboarding_hub_error") { ServerFormError(displayedError) }
         }
 
         if (backupStatusContent != null) {
-            item(key = "onboarding_backup_status") {
-                backupStatusContent()
-            }
+            item(key = "onboarding_backup_status") { backupStatusContent() }
         }
 
         item(key = "onboarding_footer") {
@@ -763,7 +666,9 @@ private fun OnboardingWelcomeHubPage(
                     minHeight = 40.dp,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     yieldToScroll = true,
-                    modifier = Modifier.testTag("open_licenses_button"),
+                    modifier = Modifier
+                        .testTag("open_licenses_button")
+                        .automationTarget("onboarding.licenses", onClick = onOpenLicenses),
                 ) {
                     Text(
                         text = stringResource(R.string.server_onboarding_licenses_footer),
@@ -781,166 +686,11 @@ private fun OnboardingWelcomeHubPage(
 }
 
 @Composable
-private fun OnboardingSubsonicServerPage(
-    name: String,
-    onNameChange: (String) -> Unit,
-    endpoints: List<ServerEndpointDraft>,
-    expandedEndpointIds: Set<String>,
-    routeMode: EndpointRouteMode,
-    preferredEndpointId: String?,
-    endpointHealth: Map<String, EndpointHealthSnapshot>,
-    isProbingEndpoints: Boolean,
-    showMinEnabledHint: Boolean,
-    username: String,
-    onUsernameChange: (String) -> Unit,
-    authMode: AuthMode,
-    onAuthModeChange: (AuthMode) -> Unit,
-    secret: String,
-    onSecretChange: (String) -> Unit,
-    busy: Boolean,
-    formEnabled: Boolean,
-    displayedError: String?,
-    listState: androidx.compose.foundation.lazy.LazyListState,
-    onBack: () -> Unit,
-    onAnyInputEdited: () -> Unit,
-    onToggleExpanded: (String) -> Unit,
-    onUpdateEndpoint: (Int, ServerEndpointDraft) -> Unit,
-    onToggleEndpointEnabled: (Int, Boolean) -> Unit,
-    onMoveEndpoint: (Int, Int) -> Unit,
-    onAddEndpoint: () -> Unit,
-    onRequestDeleteEndpoint: (Int) -> Unit,
-    onSelectPreferredEndpoint: (String) -> Unit,
-    onRouteModeChange: (EndpointRouteMode) -> Unit,
-    onProbeEndpoint: (String) -> Unit,
-    onProbeAllEndpoints: () -> Unit,
-    onTrustUntrustedCert: (ServerEndpointDraft, EndpointHealthSnapshot) -> Unit,
-    onSubmit: () -> Unit,
-) {
-    val colors = AmTheme.colors
-    val isNavTransitioning = LocalIsNavTransitioning.current
-    val topBarBackdrop = rememberLiquidBackdrop()
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val topClearance = computeSettingsSubPageTopClearance(statusBarTop)
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.bgGroupedPrimary)
-            .testTag("onboarding_server_form_page"),
-    ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .liquidGlassSource(
-                    backdrop = topBarBackdrop,
-                    enabled = true,
-                    freezeRecording = { isNavTransitioning },
-                )
-                .imePadding()
-                .testTag("onboarding_server_screen"),
-            contentPadding = PaddingValues(
-                start = SettingsSubPageMetrics.HorizontalPadding,
-                end = SettingsSubPageMetrics.HorizontalPadding,
-                top = topClearance,
-                bottom = navBottom + SettingsSubPageMetrics.BottomClearanceExtra,
-            ),
-            verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
-        ) {
-            item(key = "add_server_form") {
-                Column(verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing)) {
-                    ServerIdentityFormCard(
-                        name = name,
-                        onNameChange = onNameChange,
-                        enabled = formEnabled,
-                        onAnyInputEdited = onAnyInputEdited,
-                    )
-                    ServerEndpointsEditorSection(
-                        endpoints = endpoints,
-                        expandedEndpointIds = expandedEndpointIds,
-                        routeMode = routeMode,
-                        preferredEndpointId = preferredEndpointId,
-                        activeEndpointId = null,
-                        endpointHealth = endpointHealth,
-                        enabled = formEnabled,
-                        isProbing = isProbingEndpoints,
-                        showMinEnabledHint = showMinEnabledHint,
-                        showRouteModePicker = true,
-                        onToggleExpanded = onToggleExpanded,
-                        onUpdateEndpoint = onUpdateEndpoint,
-                        onToggleEndpointEnabled = onToggleEndpointEnabled,
-                        onMoveEndpoint = onMoveEndpoint,
-                        onAddEndpoint = onAddEndpoint,
-                        onRequestDeleteEndpoint = onRequestDeleteEndpoint,
-                        onSelectPreferredEndpoint = onSelectPreferredEndpoint,
-                        onRouteModeChange = onRouteModeChange,
-                        onProbeEndpoint = onProbeEndpoint,
-                        onProbeAllEndpoints = onProbeAllEndpoints,
-                        onTrustUntrustedCert = onTrustUntrustedCert,
-                    )
-                    ServerAccountFormCard(
-                        username = username,
-                        onUsernameChange = onUsernameChange,
-                        authMode = authMode,
-                        onAuthModeChange = onAuthModeChange,
-                        secret = secret,
-                        onSecretChange = onSecretChange,
-                        enabled = formEnabled,
-                        onAnyInputEdited = onAnyInputEdited,
-                    )
-                }
-            }
-
-            item(key = "add_server_actions") {
-                ServerFormCard {
-                    displayedError?.let { message ->
-                        ServerFormError(message)
-                    }
-
-                    WeiloMochiButton(
-                        onClick = onSubmit,
-                        enabled = formEnabled,
-                        loading = busy,
-                        style = MochiButtonStyle.Filled,
-                        yieldToScroll = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(ServerFormContract.TAG_SAVE_BUTTON),
-                    ) {
-                        Text(
-                            text = stringResource(
-                                if (busy) R.string.server_settings_working else R.string.server_onboarding_connect_submit,
-                            ),
-                            style = if (busy) AmTheme.typography.subhead else AmTheme.typography.headline,
-                            color = if (formEnabled && !busy) {
-                                colors.onBrandPrimary
-                            } else {
-                                colors.onBrandPrimary.copy(alpha = 0.72f)
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        SettingsSubPageFloatingHeader(
-            title = stringResource(R.string.server_onboarding_connect_server_title),
-            onBack = onBack,
-            backTestTag = "onboarding_server_back_button",
-            backContentDescription = stringResource(R.string.server_settings_back),
-            backEnabled = !busy,
-            topBarBackdrop = topBarBackdrop,
-        )
-    }
-}
-
-@Composable
 private fun OnboardingPluginImportPage(
     pluginRuntimeAvailable: Boolean,
     importState: PluginImportUiState,
     lastImportedEnhancerName: String?,
-    listState: androidx.compose.foundation.lazy.LazyListState,
+    listState: LazyListState,
     onBack: () -> Unit,
     onImportLocalFile: () -> Unit,
     onImportFromUrl: () -> Unit,
@@ -960,7 +710,8 @@ private fun OnboardingPluginImportPage(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bgGroupedPrimary)
-            .testTag("onboarding_plugin_import_page"),
+            .testTag("onboarding_plugin_import_page")
+            .automationTarget("onboarding.plugin_import"),
     ) {
         LazyColumn(
             state = listState,
@@ -997,7 +748,9 @@ private fun OnboardingPluginImportPage(
                         chevron = true,
                         enabled = actionsEnabled,
                         onClick = onImportLocalFile,
-                        modifier = Modifier.testTag("onboarding_plugin_file_button"),
+                        modifier = Modifier
+                            .testTag("onboarding_plugin_file_button")
+                            .automationTarget("onboarding.plugin_import.file", enabled = actionsEnabled, onClick = onImportLocalFile),
                     )
                     WeiloMochiListRow(
                         title = stringResource(R.string.plugin_add_from_url),
@@ -1012,7 +765,9 @@ private fun OnboardingPluginImportPage(
                         chevron = true,
                         enabled = actionsEnabled,
                         onClick = onImportFromUrl,
-                        modifier = Modifier.testTag("onboarding_plugin_url_button"),
+                        modifier = Modifier
+                            .testTag("onboarding_plugin_url_button")
+                            .automationTarget("onboarding.plugin_import.url", enabled = actionsEnabled, onClick = onImportFromUrl),
                     )
                 }
             }
@@ -1031,12 +786,7 @@ private fun OnboardingPluginImportPage(
                     WeiloMochiTipBanner(
                         title = stringResource(R.string.plugin_import_parsing),
                         tone = WeiloTipBannerTone.Info,
-                        icon = {
-                            WeiloMochiActivityIndicator(
-                                size = 18.dp,
-                                color = colors.brandPrimary,
-                            )
-                        },
+                        icon = { WeiloMochiActivityIndicator(size = 18.dp, color = colors.brandPrimary) },
                     )
                 }
             }

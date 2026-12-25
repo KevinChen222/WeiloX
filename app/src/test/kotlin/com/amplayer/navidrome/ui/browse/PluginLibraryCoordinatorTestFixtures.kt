@@ -480,7 +480,6 @@ internal fun TestScope.createPluginCoordinatorHarness(
     val registry = MultiPluginSourceRegistry(sources)
     val listenNowLoader = ListenNowLoader(
         libraryRepository = PluginConcurrencyTestFixtures.unusedProxy<LibraryRepository>(),
-        subsonicApiClient = PluginConcurrencyTestFixtures.unusedProxy<SubsonicApiClient>(),
         sessionCoordinator = sessionCoordinator,
         sourceRegistry = registry,
         snapshotStorage = snapshotStorage,

@@ -425,7 +425,6 @@ class PluginPlaylistMutationServiceTest {
         )
         return LibraryBrowseViewModel(
             serverRepository = serverRepo,
-            subsonicApiClient = subsonicClient,
             libraryRepository = libraryRepo,
             playbackPersistenceRepository = persistenceRepo,
             playbackController = playbackController,

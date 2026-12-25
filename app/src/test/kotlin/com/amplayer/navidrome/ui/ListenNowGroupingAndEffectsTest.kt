@@ -34,7 +34,6 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.local.LocalFolderScanSummary
 import com.amplayer.navidrome.local.LocalFolderStats
@@ -383,19 +382,6 @@ class ListenNowGroupingAndEffectsTest {
         val newestAlbum = album("al-newest")
         val repo = RecordingHomeLibraryRepository(newestAlbum = newestAlbum)
 
-        val api = Proxy.newProxyInstance(
-            SubsonicApiClient::class.java.classLoader,
-            arrayOf(SubsonicApiClient::class.java),
-        ) { _, method, _ ->
-            when (method.name.substringBefore('-')) {
-                "getRandomSongs" -> {
-                    remoteRandomSongsCalls += 1
-                    persistentListOf(song("net-hidden"))
-                }
-                else -> error("Unexpected SubsonicApiClient.${method.name}")
-            }
-        } as SubsonicApiClient
-
         val session = ServerSessionCoordinator(
             disconnectAllConnections = {},
             stopLocalWatching = {},
@@ -405,7 +391,6 @@ class ListenNowGroupingAndEffectsTest {
         val epoch = session.activateServerSession(subsonicServerId, isLocalFolder = false, onSameServerRefreshReset = {})
         val loader = ListenNowLoader(
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = session,
         )
 
@@ -510,7 +495,6 @@ class ListenNowGroupingAndEffectsTest {
         val pluginEpoch = pluginSession.activateServerSession(pluginServerId, isLocalFolder = false, onSameServerRefreshReset = {})
         val pluginLoader = ListenNowLoader(
             libraryRepository = unusedProxy(),
-            subsonicApiClient = unusedProxy(),
             sessionCoordinator = pluginSession,
             sourceRegistry = registry,
         )
@@ -541,15 +525,6 @@ class ListenNowGroupingAndEffectsTest {
             frequentAlbums = visibleFrequent,
         )
         val failingRepo = RecordingHomeLibraryRepository(failHomeLoads = true)
-        val failingApi = Proxy.newProxyInstance(
-            SubsonicApiClient::class.java.classLoader,
-            arrayOf(SubsonicApiClient::class.java),
-        ) { _, method, _ ->
-            when (method.name.substringBefore('-')) {
-                "getAlbumList2" -> throw IOException("network offline")
-                else -> error("Unexpected SubsonicApiClient.${method.name}")
-            }
-        } as SubsonicApiClient
         val subsonicSession = ServerSessionCoordinator(
             disconnectAllConnections = {},
             stopLocalWatching = {},
@@ -559,7 +534,6 @@ class ListenNowGroupingAndEffectsTest {
         val subsonicEpoch = subsonicSession.activateServerSession(subsonicServerId, isLocalFolder = false, onSameServerRefreshReset = {})
         val subsonicLoader = ListenNowLoader(
             libraryRepository = failingRepo,
-            subsonicApiClient = failingApi,
             sessionCoordinator = subsonicSession,
         )
         val subsonicRefreshTransitions = mutableListOf<Boolean>()
@@ -742,7 +716,6 @@ class ListenNowGroupingAndEffectsTest {
         )
         return LibraryBrowseViewModel(
             serverRepository = serverRepo,
-            subsonicApiClient = unusedProxy(),
             libraryRepository = libraryRepo,
             playbackPersistenceRepository = playbackPersistence,
             playbackController = playback,

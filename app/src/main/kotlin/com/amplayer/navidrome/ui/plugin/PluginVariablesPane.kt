@@ -36,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -179,12 +181,14 @@ internal fun PluginUserVariablesPane(
     val scrollState = rememberScrollState()
     val selectPlaceholder = stringResource(R.string.plugin_var_select_placeholder)
     val checkmarkIcon = WeiloMochiIcons.checkmark()
+    RegisterAutomationScrollContainer("servers.plugin.variables.list", scrollState = scrollState)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
-            .testTag("plugin_auth_vars_pane"),
+            .testTag("plugin_auth_vars_pane")
+            .automationTarget("servers.plugin.variables.pane"),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (isLoading) {
@@ -220,6 +224,7 @@ internal fun PluginUserVariablesPane(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("plugin_var_switch_${spec.key}")
+                                            .automationTarget("servers.plugin.variables.toggle", entryId = spec.key, checked = checked)
                                             .toggleable(
                                                 value = checked,
                                                 enabled = !isSaving,
@@ -323,13 +328,21 @@ internal fun PluginUserVariablesPane(
                                         enabled = !isSaving,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .testTag("plugin_var_field_${spec.key}"),
+                                            .testTag("plugin_var_field_${spec.key}")
+                                            .automationTarget("servers.plugin.variables.secret_field", entryId = spec.key),
                                     )
                                 }
 
-                                PluginVariableType.TEXT,
-                                PluginVariableType.ENDPOINT_LIST,
-                                -> {
+                                PluginVariableType.ENDPOINT_LIST -> {
+                                    PluginEndpointListVariableEditor(
+                                        spec = spec,
+                                        rawValue = values[spec.key].orEmpty(),
+                                        enabled = !isSaving,
+                                        onValueChange = { next -> onValueChange(spec.key, next) },
+                                    )
+                                }
+
+                                PluginVariableType.TEXT -> {
                                     val isMultiline = isLikelyLongField(spec)
                                     WeiloMochiTextField(
                                         value = values[spec.key].orEmpty(),
@@ -342,7 +355,8 @@ internal fun PluginUserVariablesPane(
                                         enabled = !isSaving,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .testTag("plugin_var_field_${spec.key}"),
+                                            .testTag("plugin_var_field_${spec.key}")
+                                            .automationTarget("servers.plugin.variables.field", entryId = spec.key),
                                     )
                                 }
                             }
@@ -397,35 +411,16 @@ internal fun PluginUserVariablesPane(
             }
 
             WeiloMochiButton(
-                onClick = onSave,
-                enabled = !isSaving,
-                loading = isSaving,
-                style = MochiButtonStyle.Filled,
-                hapticOnClick = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("plugin_auth_vars_save_btn"),
-            ) {
-                Text(
-                    text = stringResource(R.string.plugin_auth_vars_save),
-                    style = MochiTheme.textStyles.body.copy(fontWeight = FontWeight.SemiBold),
-                )
-            }
+                onClick = onSave, enabled = !isSaving, loading = isSaving,
+                style = MochiButtonStyle.Filled, hapticOnClick = true,
+                modifier = Modifier.fillMaxWidth().testTag("plugin_auth_vars_save_btn").automationTarget("servers.plugin.variables.save", onClick = onSave),
+            ) { Text(text = stringResource(R.string.plugin_auth_vars_save), style = MochiTheme.textStyles.body.copy(fontWeight = FontWeight.SemiBold)) }
 
             WeiloMochiButton(
-                onClick = onClear,
-                enabled = !isSaving && values.values.any { it.isNotBlank() },
-                style = MochiButtonStyle.Tonal,
-                destructive = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("plugin_auth_vars_clear_btn"),
-            ) {
-                Text(
-                    text = stringResource(R.string.plugin_auth_vars_clear),
-                    style = MochiTheme.textStyles.subhead.copy(fontWeight = FontWeight.SemiBold),
-                )
-            }
+                onClick = onClear, enabled = !isSaving && values.values.any { it.isNotBlank() },
+                style = MochiButtonStyle.Tonal, destructive = true,
+                modifier = Modifier.fillMaxWidth().testTag("plugin_auth_vars_clear_btn").automationTarget("servers.plugin.variables.clear", onClick = onClear),
+            ) { Text(text = stringResource(R.string.plugin_auth_vars_clear), style = MochiTheme.textStyles.subhead.copy(fontWeight = FontWeight.SemiBold)) }
 
             Text(
                 text = stringResource(R.string.plugin_auth_vars_security_hint),

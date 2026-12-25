@@ -40,7 +40,7 @@ data class UiHostSnapshot(
     val searchQuery: String? = null,
     val activeSearchTab: String? = null,
     val activeSourceId: String? = null,
-    val activeSourceKind: UiSourceKind = UiSourceKind.SUBSONIC,
+    val activeSourceKind: UiSourceKind = UiSourceKind.NONE,
     val isLoggedIn: Boolean = true,
     val hasLocalSource: Boolean = false,
     val unavailableTargets: Set<String> = emptySet(),
@@ -51,6 +51,21 @@ data class UiHostSnapshot(
     val bottomInsetPx: Float = 0f,
     val imeInsetPx: Float = 0f,
     val settled: Boolean = true,
+    val serverKind: String = when (activeSourceKind) {
+        UiSourceKind.LOCAL -> "local_folder"
+        UiSourceKind.PLUGIN -> "plugin"
+        UiSourceKind.SUBSONIC -> "legacy_subsonic"
+        UiSourceKind.NONE -> "none"
+    },
+    val pluginPackageId: String? = null,
+    val pluginInstanceId: String? = null,
+    val installedPluginCount: Int = 0,
+    val hasPendingLegacyMigration: Boolean = false,
+    val supportsFullCatalogSync: Boolean = activeSourceKind == UiSourceKind.LOCAL || activeSourceKind == UiSourceKind.SUBSONIC,
+    val supportsMusicFolders: Boolean = activeSourceKind == UiSourceKind.SUBSONIC,
+    val supportsPodcasts: Boolean = activeSourceKind == UiSourceKind.SUBSONIC,
+    val supportsShareManagement: Boolean = activeSourceKind == UiSourceKind.SUBSONIC,
+    val supportsDailyRecommendations: Boolean = activeSourceKind == UiSourceKind.LOCAL || activeSourceKind == UiSourceKind.SUBSONIC,
 )
 
 /**

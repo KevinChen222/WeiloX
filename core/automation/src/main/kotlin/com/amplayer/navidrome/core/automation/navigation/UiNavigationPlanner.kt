@@ -24,6 +24,7 @@ object UiNavigationPlanner {
     const val STEP_CLOSE_SETTINGS = "close_settings"
     const val STEP_OPEN_SERVERS = "open_servers"
     const val STEP_OPEN_PLUGIN_DETAIL = "open_plugin_detail"
+    const val STEP_OPEN_SHARES = "open_shares"
     const val STEP_CLOSE_SERVERS = "close_servers"
     const val STEP_SELECT_TAB = "select_tab"
     const val STEP_OPEN_SUBPAGE = "open_subpage"
@@ -69,22 +70,17 @@ object UiNavigationPlanner {
         val from = snapshot.currentPage.ifBlank { snapshot.currentTab }
 
         if (expectedRevision != null && expectedRevision != snapshot.revision) {
-            return blocked(snapshot, from, target, UiNavErrorCodes.STALE_TARGET,
-                "Expected revision $expectedRevision does not match live revision ${snapshot.revision}")
+            return blocked(snapshot, from, target, UiNavErrorCodes.STALE_TARGET, "Expected revision $expectedRevision does not match live revision ${snapshot.revision}")
         }
         val descriptor = targetRegistry.findTarget(target) ?: UiTargetCatalogSpec.findTarget(target)
             ?: return blocked(snapshot, from, target, UiNavErrorCodes.TARGET_NOT_FOUND, "Unknown UI target '$target'")
         if (!snapshot.blockingDialogTag.isNullOrBlank() && target != "navigation.back") {
-            return blocked(snapshot, from, target, UiNavErrorCodes.BLOCKED_BY_DIALOG,
-                "Navigation blocked by modal dialog '${snapshot.blockingDialogTag}'")
+            return blocked(snapshot, from, target, UiNavErrorCodes.BLOCKED_BY_DIALOG, "Navigation blocked by modal dialog '${snapshot.blockingDialogTag}'")
         }
-        UiTargetCatalogSpec.evaluateAvailability(descriptor, snapshot)?.let { (code, reason) ->
-            return blocked(snapshot, from, target, code, reason)
-        }
+        UiTargetCatalogSpec.evaluateAvailability(descriptor, snapshot)?.let { (code, reason) -> return blocked(snapshot, from, target, code, reason) }
         val normalizedVia = via?.trim()?.takeIf { it.isNotEmpty() }
         if (normalizedVia != null && descriptor.supportedVia.isNotEmpty() && normalizedVia !in descriptor.supportedVia) {
-            return blocked(snapshot, from, target, UiNavErrorCodes.INVALID_ARGUMENT,
-                "Unsupported via '$normalizedVia' for '$target'; supported: ${descriptor.supportedVia.joinToString()}")
+            return blocked(snapshot, from, target, UiNavErrorCodes.INVALID_ARGUMENT, "Unsupported via '$normalizedVia' for '$target'; supported: ${descriptor.supportedVia.joinToString()}")
         }
         val s = normalizeSnapshotFlags(snapshot)
         if (!UiTargetCatalogSpec.isKnownTarget(target) || navigationRegistry.hasEdge(target)) {
@@ -92,18 +88,12 @@ object UiNavigationPlanner {
         }
         val missing = findMissingRequiredParams(target, snapshot, args)
         if (missing.isNotEmpty()) {
-            return UiPlanResponse(
-                ok = false, revision = snapshot.revision, from = from, targetId = target,
-                reachable = false, missingParams = missing,
-                blockerCode = UiNavErrorCodes.MISSING_REQUIRED_PARAM,
-                blockerReason = "Missing required parameter(s) for '$target': ${missing.joinToString()}",
-            )
+            return UiPlanResponse(ok = false, revision = snapshot.revision, from = from, targetId = target, reachable = false, missingParams = missing,
+                blockerCode = UiNavErrorCodes.MISSING_REQUIRED_PARAM, blockerReason = "Missing required parameter(s) for '$target': ${missing.joinToString()}")
         }
-
         val b = StepBuilder(from)
         planBuiltInTarget(b, s, target, args, normalizedVia)
-        return UiPlanResponse(ok = true, revision = snapshot.revision, from = from, targetId = target,
-            reachable = true, steps = b.build())
+        return UiPlanResponse(ok = true, revision = snapshot.revision, from = from, targetId = target, reachable = true, steps = b.build())
     }
 
     private fun planBuiltInTarget(
@@ -228,12 +218,15 @@ object UiNavigationPlanner {
             b.add(STEP_NAVIGATE_BACK, "servers", "navigation.back")
         }
         if (target == "servers.plugin.detail") {
-            val pluginId = args["pluginId"].orEmpty()
-            val alreadySame = s.isServersOpen && s.currentPage == target && s.currentEntityId == pluginId
+            val scopeKey = UiAutomationSupport.resolvePluginScopeKey(args)
+            val alreadySame = s.isServersOpen && s.currentPage == target && s.currentEntityId == scopeKey
             if (!alreadySame) {
                 if (s.isServersOpen && s.currentPage == target) b.add(STEP_NAVIGATE_BACK, "servers", "navigation.back")
-                b.add(STEP_OPEN_PLUGIN_DETAIL, target, target, mapOf("pluginId" to pluginId))
+                b.add(STEP_OPEN_PLUGIN_DETAIL, target, target, UiAutomationSupport.buildPluginDetailParams(args))
             }
+        } else if (target == "servers.shares") {
+            if (s.isServersOpen && s.currentPage == "servers.plugin.detail") b.add(STEP_NAVIGATE_BACK, "servers", "navigation.back")
+            b.add(STEP_OPEN_SHARES, target, "servers.manage.shares")
         }
     }
 
@@ -254,6 +247,7 @@ object UiNavigationPlanner {
             if (s.isServersOpen) b.add(STEP_CLOSE_SERVERS, s.currentTab)
         }
         when {
+            target == "onboarding" -> Unit
             target == "home" -> ensureTabRoot(b, s, "home")
             target == "home.section" || target == "plugin.home.section" -> {
                 ensureTabRoot(b, s, "home")
@@ -446,7 +440,7 @@ object UiNavigationPlanner {
     private fun findMissingRequiredParams(target: String, s: UiHostSnapshot, args: Map<String, String>): List<String> =
         when (target) {
             "search.tab", "plugin.search.tab" -> if (hasAny(args, "tabId", "tab")) emptyList() else listOf("tabId")
-            "servers.plugin.detail" -> if (hasAny(args, "pluginId")) emptyList() else listOf("pluginId")
+            "servers.plugin.detail" -> if (hasAny(args, "pluginId", "serverId", "packageId")) emptyList() else listOf("pluginId")
             "library.album.detail" -> if (s.currentPage == target || hasAny(args, "albumId", "id", "title", "index")) emptyList() else listOf("albumId")
             "library.artist.detail" -> if (s.currentPage == target || hasAny(args, "artistId", "id", "name", "title", "index")) emptyList() else listOf("artistId")
             "library.genre.detail" -> if (s.currentPage == target || hasAny(args, "genreId", "genre", "title", "index")) emptyList() else listOf("genreId")

@@ -238,7 +238,6 @@ class Stage3AppBrowseSplitTest {
         val epoch = coordinator.activateServerSession(pluginServerId, isLocalFolder = false) {}
         val loader = ListenNowLoader(
             libraryRepository = unusedProxy(),
-            subsonicApiClient = unusedProxy(),
             sessionCoordinator = coordinator,
             sourceRegistry = SingleSourceRegistry(source),
             snapshotStorage = RecordingSnapshotStorage(),
@@ -619,7 +618,6 @@ class Stage3AppBrowseSplitTest {
         )
         return LibraryBrowseViewModel(
             serverRepository = serverRepo,
-            subsonicApiClient = unusedProxy(),
             libraryRepository = libraryRepo,
             playbackPersistenceRepository = playbackPersistence,
             playbackController = playback,

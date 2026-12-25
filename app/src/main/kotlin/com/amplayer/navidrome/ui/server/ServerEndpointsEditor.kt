@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
@@ -285,7 +286,7 @@ internal fun ServerEndpointsEditorSection(
         persistentListOf(modeAuto, modePrefer, modeLock)
     }
 
-    ServerFormCard(modifier = modifier.testTag("server_endpoints_section")) {
+    ServerFormCard(modifier = modifier.testTag("server_endpoints_section").automationTarget("servers.endpoints.section")) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -334,7 +335,7 @@ internal fun ServerEndpointsEditorSection(
                     if (next != routeMode) onRouteModeChange(next)
                 },
                 enabled = enabled,
-                modifier = Modifier.testTag("server_inline_route_mode_segmented"),
+                modifier = Modifier.testTag("server_inline_route_mode_segmented").automationTarget("servers.endpoints.route_mode", enabled = enabled),
             )
             Text(
                 text = routeModeDescription(routeMode),
@@ -413,19 +414,10 @@ internal fun ServerEndpointsEditorSection(
         }
 
         WeiloMochiButton(
-            onClick = onAddEndpoint,
-            enabled = enabled,
-            style = MochiButtonStyle.Text,
-            yieldToScroll = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("server_add_endpoint_button"),
+            onClick = onAddEndpoint, enabled = enabled, style = MochiButtonStyle.Text, yieldToScroll = true,
+            modifier = Modifier.fillMaxWidth().testTag("server_add_endpoint_button").automationTarget("servers.endpoints.add", enabled = enabled, onClick = onAddEndpoint),
         ) {
-            Text(
-                text = "+ ${stringResource(R.string.server_settings_fallback_add)}",
-                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                color = if (enabled) colors.brandText else colors.labelTertiary,
-            )
+            Text(text = "+ ${stringResource(R.string.server_settings_fallback_add)}", style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold), color = if (enabled) colors.brandText else colors.labelTertiary)
         }
     }
 }

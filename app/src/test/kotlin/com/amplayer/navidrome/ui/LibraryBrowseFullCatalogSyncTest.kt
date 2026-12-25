@@ -227,7 +227,6 @@ class LibraryBrowseFullCatalogSyncTest {
             )
             val vm = LibraryBrowseViewModel(
                 serverRepository = serverRepo,
-                subsonicApiClient = NoOpSubsonicApiClient(),
                 libraryRepository = repo,
                 playbackPersistenceRepository = NoOpPlaybackPersistence(),
                 playbackController = playback,
@@ -342,7 +341,6 @@ class LibraryBrowseFullCatalogSyncTest {
         )
         return LibraryBrowseViewModel(
             serverRepository = serverRepo,
-            subsonicApiClient = NoOpSubsonicApiClient(),
             libraryRepository = libraryRepo,
             playbackPersistenceRepository = NoOpPlaybackPersistence(),
             playbackController = playback,

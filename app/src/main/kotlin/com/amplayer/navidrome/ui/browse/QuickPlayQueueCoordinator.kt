@@ -19,7 +19,6 @@ import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.AlbumPlaybackNotice
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
@@ -73,7 +72,6 @@ internal class QuickPlayQueueCoordinator(
     private val clockMs: () -> Long,
     private val emitMutationNotice: (PluginMutationNotice) -> Unit,
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
-    private val subsonicApiClient: SubsonicApiClient? = null,
     private val isOfflineMode: () -> Boolean = { false },
     private val intentDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val recordPlayNextIntents: (suspend (ServerId, List<String>, String) -> Unit)? =
@@ -514,8 +512,8 @@ internal class QuickPlayQueueCoordinator(
     }
 
     /**
-     * Starts an Artist Radio mix for [artist] by requesting OpenSubsonic `getSimilarSongs2`,
-     * falling back to `getTopSongs` and then Room-cached songs by [artist], with Toast feedback.
+     * Starts an Artist Radio mix for [artist] using source radio/top-song capabilities when online,
+     * falling back to Room-cached songs by [artist], with Toast feedback.
      */
     fun playArtistRadio(
         artist: Artist,
@@ -527,28 +525,24 @@ internal class QuickPlayQueueCoordinator(
         playIntentCoordinator.launchReplaceFetch(
             isSessionCurrent = isSessionCurrent,
             fetch = {
-                val client = subsonicApiClient
-                val canCallSubsonic = client != null &&
-                    serverId.isSubsonicServerId &&
-                    !isOfflineMode()
+                val registry = sourceRegistry?.takeIf { !isOfflineMode() && it.getSource(serverId) != null }
+                val caps = registry?.capabilitiesFor(serverId)
                 var resolved: List<Song> = emptyList()
-                if (canCallSubsonic) {
-                    resolved = runSuspendCatching {
-                        client.getSimilarSongs2(
-                            serverId = serverId,
-                            songId = artist.id,
-                            count = ARTIST_RADIO_TRACK_COUNT,
-                        )
-                    }.getOrDefault(persistentListOf())
-                    if (resolved.isEmpty() && isSessionCurrent() && artist.name.isNotBlank()) {
+                if (registry != null && caps?.supportsSimilarSongs == true) {
+                    val seedSong = runSuspendCatching {
+                        libraryRepository.getTopSongsByArtist(serverId, artist.id, limit = 1).firstOrNull()
+                            ?: libraryRepository.getCachedSongsByArtist(serverId, artist.id).firstOrNull()
+                    }.getOrNull()
+                    if (seedSong != null) {
                         resolved = runSuspendCatching {
-                            client.getTopSongs(
-                                serverId = serverId,
-                                artistName = artist.name,
-                                count = ARTIST_RADIO_TRACK_COUNT,
-                            )
-                        }.getOrDefault(persistentListOf())
+                            registry.getSimilarSongs(serverId, seedSong, ARTIST_RADIO_TRACK_COUNT).getOrNull().orEmpty()
+                        }.getOrDefault(emptyList())
                     }
+                }
+                if (resolved.isEmpty() && isSessionCurrent() && registry != null && caps?.supportsArtistInfo == true) {
+                    resolved = runSuspendCatching {
+                        registry.getArtistInfo(serverId, artist).getOrNull()?.topSongs.orEmpty()
+                    }.getOrDefault(emptyList()).take(ARTIST_RADIO_TRACK_COUNT)
                 }
                 if (resolved.isEmpty() && isSessionCurrent()) {
                     resolved = runSuspendCatching {
@@ -904,7 +898,7 @@ internal suspend fun collectArtistSongsAcrossAlbums(
     }
     if (!isSessionCurrent()) return emptyList()
 
-    val missingAlbums = if (serverId.isSubsonicServerId) {
+    val missingAlbums = if (!serverId.isLocalFolderId && !serverId.isPluginId) {
         uniqueAlbums.filter { album ->
             val cached = cachedByAlbum[album.id].orEmpty()
             cached.isEmpty() || (album.songCount > 0 && cached.size < album.songCount)

@@ -218,9 +218,17 @@ object UiTargetCatalogSpec {
             actions = ACT_CLICK_SCROLL, via = listOf("settings")),
         t("settings.adb_test_session", "settings", "ADB Test Session read-only status screen",
             actions = emptyList(), via = listOf("settings"), protectedFromMutation = true),
+        t("onboarding", "onboarding", "Local-First onboarding hub when no source is active", actions = ACT_CLICK_SCROLL),
         t("servers", "servers", "Servers and audio sources management screen", actions = ACT_CLICK_SCROLL),
-        t("servers.plugin.detail", "servers", "Installed plugin detail screen inside Servers",
-            params = listOf(p("pluginId", required = true, desc = "Installed plugin identifier")),
+        t("servers.shares", "servers", "Remote public shares management sheet inside Servers",
+            actions = ACT_CLICK_SCROLL, via = listOf("servers")),
+        t("servers.plugin.detail", "servers", "Installed plugin or instance detail screen inside Servers",
+            params = listOf(
+                p("pluginId", required = false, desc = "Installed plugin scopeKey (<packageId> or <packageId>@<instanceId>)"),
+                p("serverId", required = false, desc = "Canonical plugin ServerId (plugin:<scopeKey>)"),
+                p("packageId", required = false, desc = "Plugin package identifier"),
+                p("instanceId", required = false, desc = "Multi-instance discriminator"),
+            ),
             actions = ACT_CLICK_SCROLL, via = listOf("servers")),
     )
 
@@ -232,13 +240,6 @@ object UiTargetCatalogSpec {
         "plugin.library.section.item.more",
         "plugin.home.section",
         "plugin.search.tab",
-    )
-
-    private val REMOTE_SUBSONIC_TARGETS: Set<String> = setOf(
-        "library.folders",
-        "library.podcasts",
-        "library.podcast.detail",
-        "library.daily_recommendations",
     )
 
     fun isKnownTarget(targetId: String): Boolean = targetId in targetsById
@@ -298,8 +299,22 @@ object UiTargetCatalogSpec {
         if (id == "library.local_folder" && snapshot.activeSourceKind != UiSourceKind.LOCAL && !snapshot.hasLocalSource) {
             return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Local folder view requires an active local source"
         }
-        if (id in REMOTE_SUBSONIC_TARGETS && snapshot.activeSourceKind == UiSourceKind.LOCAL) {
-            return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Target '$id' is unavailable for local-only sources"
+        if (id == "library.daily_recommendations") {
+            val supported = snapshot.activeSourceKind == UiSourceKind.LOCAL ||
+                snapshot.supportsFullCatalogSync ||
+                snapshot.supportsDailyRecommendations
+            if (!supported) {
+                return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Daily recommendations require an active local or supported source"
+            }
+        }
+        if (id == "library.folders" && !snapshot.supportsMusicFolders) {
+            return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Music folders are unavailable for the active source"
+        }
+        if ((id == "library.podcasts" || id == "library.podcast.detail") && !snapshot.supportsPodcasts) {
+            return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Podcasts are unavailable for the active source"
+        }
+        if ((id == "servers.shares" || id == "servers.shares.sheet") && !snapshot.supportsShareManagement) {
+            return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Share management is unavailable for the active source"
         }
         val needsLogin = id in snapshot.loginRequiredTargets ||
             (descriptor.requiresLogin && snapshot.activeSourceKind == UiSourceKind.PLUGIN && !snapshot.isLoggedIn)
@@ -400,7 +415,9 @@ object UiFeatureCoverageManifest {
         cov("settings.personalization.artist_page_style", "settings.personalization.artist_page_style", notes = "Artist page layout style selector"),
         cov("settings.hifi_dsp", "settings.hifi_dsp", notes = "Hi-Fi audio and DSP subpage"),
         cov("settings.adb_test_session", "settings.adb_test_session", actionable = false, notes = "Read-only inspection; mutations blocked by SelfElevationGuard"),
+        cov("onboarding.root", "onboarding", notes = "Local-First onboarding hub"),
         cov("servers.root", "servers", notes = "Servers and source manager"),
-        cov("servers.plugin.detail", "servers.plugin.detail", notes = "Installed plugin detail view"),
+        cov("servers.shares", "servers.shares", notes = "Remote public shares management sheet"),
+        cov("servers.plugin.detail", "servers.plugin.detail", notes = "Installed plugin or instance detail view"),
     )
 }

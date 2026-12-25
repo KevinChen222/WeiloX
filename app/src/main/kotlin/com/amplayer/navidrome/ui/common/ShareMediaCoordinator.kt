@@ -10,10 +10,12 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.pluginruntime.adapter.PluginShareUrlExtractor
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginShareCreateOptions
 import com.amplayer.navidrome.core.source.PluginShareTargetType
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
+import com.amplayer.navidrome.util.findCause
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -42,20 +44,17 @@ internal sealed interface ShareResolutionDecision {
 }
 
 /**
- * Unified coordinator for sharing songs, albums, and playlists across Subsonic servers,
- * plugin sources, and local folders.
+ * Unified coordinator for sharing songs, albums, and playlists across capability-declaring
+ * plugin/remote sources and local folders.
  *
- * - Online Subsonic: creates a public share link via `SubsonicApiClient.createShare`, copies and
- *   opens the system share chooser, and falls back to plain-text share with an informative toast
- *   when sharing is disabled on the server or the request fails.
- * - Online Plugin: invokes `SourceRegistry.getShareLink` when supported, falls back to entity-level
- *   `shareUrl`/`webUrl`/`externalUrl`/`shareLink` in `sourcePayloadJson`, and falls back to
- *   plain-text share if no valid HTTP(S) URL is available.
+ * - Online sources with `supportsShareLink`: invokes `SourceRegistry.getShareLink` (passing
+ *   optional item IDs and description), falls back to entity-level `shareUrl`/`webUrl`/
+ *   `externalUrl`/`shareLink` in `sourcePayloadJson`, and falls back to plain-text share with an
+ *   informative toast when sharing is disabled or unavailable.
  * - Local folder or Offline mode: shares formatted text directly via [ShareMediaHelper].
  */
 @Singleton
 class ShareMediaCoordinator @Inject constructor(
-    private val subsonicApiClient: SubsonicApiClient,
     private val sourceRegistry: SourceRegistry,
 ) {
     suspend fun shareSong(
@@ -203,21 +202,13 @@ class ShareMediaCoordinator @Inject constructor(
             return ShareResolutionDecision.FallbackToText(ShareResolutionDecision.FallbackReason.OFFLINE_MODE)
         }
 
-        if (serverId.isSubsonicServerId) {
-            return resolveSubsonicShare(
-                serverId = serverId,
-                itemId = itemId,
-                itemTitle = itemTitle,
-                description = description,
-            )
-        }
-
-        if (serverId.isPluginId) {
-            return resolvePluginShare(
+        if (sourceRegistry.getSource(serverId) != null || serverId.isPluginId) {
+            return resolveSourceShare(
                 serverId = serverId,
                 targetType = targetType,
                 itemId = itemId,
                 itemTitle = itemTitle,
+                description = description,
                 sourcePayloadJson = sourcePayloadJson,
             )
         }
@@ -225,51 +216,16 @@ class ShareMediaCoordinator @Inject constructor(
         return ShareResolutionDecision.FallbackToText(ShareResolutionDecision.FallbackReason.DIRECT_TEXT)
     }
 
-    private suspend fun resolveSubsonicShare(
-        serverId: ServerId,
-        itemId: String,
-        itemTitle: String,
-        description: String?,
-    ): ShareResolutionDecision {
-        return try {
-            val share = subsonicApiClient.createShare(
-                serverId = serverId,
-                ids = listOf(itemId),
-                description = description,
-            )
-            val validUrl = PluginShareUrlExtractor.normalizeValidHttpShareUrl(share.url)
-            if (validUrl != null) {
-                ShareResolutionDecision.ShareLink(
-                    url = validUrl,
-                    title = share.description ?: itemTitle,
-                    text = description,
-                    createdOnServer = true,
-                )
-            } else {
-                ShareResolutionDecision.FallbackToText(
-                    ShareResolutionDecision.FallbackReason.NETWORK_OR_API_ERROR,
-                )
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (err: Throwable) {
-            val reason = if (isSubsonicSharingDisabled(err)) {
-                ShareResolutionDecision.FallbackReason.SERVER_SHARING_DISABLED
-            } else {
-                ShareResolutionDecision.FallbackReason.NETWORK_OR_API_ERROR
-            }
-            ShareResolutionDecision.FallbackToText(reason)
-        }
-    }
-
-    private suspend fun resolvePluginShare(
+    private suspend fun resolveSourceShare(
         serverId: ServerId,
         targetType: PluginShareTargetType,
         itemId: String,
         itemTitle: String,
+        description: String?,
         sourcePayloadJson: String?,
     ): ShareResolutionDecision {
         val caps = sourceRegistry.capabilitiesFor(serverId)
+        var hookFailure: Throwable? = null
         if (caps?.supportsShareLink == true) {
             val hookResult = try {
                 sourceRegistry.getShareLink(
@@ -277,21 +233,27 @@ class ShareMediaCoordinator @Inject constructor(
                     targetType = targetType,
                     targetId = itemId,
                     targetPayloadJson = sourcePayloadJson,
-                ).getOrNull()
+                    options = PluginShareCreateOptions(
+                        ids = listOf(itemId),
+                        description = description,
+                    ),
+                )
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Throwable) {
-                null
+            } catch (err: Throwable) {
+                Result.failure(err)
             }
-            val validHookUrl = PluginShareUrlExtractor.normalizeValidHttpShareUrl(hookResult?.url)
+            val link = hookResult.getOrNull()
+            val validHookUrl = PluginShareUrlExtractor.normalizeValidHttpShareUrl(link?.url)
             if (validHookUrl != null) {
                 return ShareResolutionDecision.ShareLink(
                     url = validHookUrl,
-                    title = hookResult?.title ?: itemTitle,
-                    text = hookResult?.text,
-                    createdOnServer = false,
+                    title = link?.title ?: itemTitle,
+                    text = link?.text ?: description,
+                    createdOnServer = caps.supportsShareManagement,
                 )
             }
+            hookFailure = hookResult.exceptionOrNull()
         }
 
         val payloadUrl = PluginShareUrlExtractor.extractShareUrl(sourcePayloadJson)
@@ -304,7 +266,15 @@ class ShareMediaCoordinator @Inject constructor(
             )
         }
 
-        return ShareResolutionDecision.FallbackToText(ShareResolutionDecision.FallbackReason.DIRECT_TEXT)
+        val reason = when {
+            hookFailure != null && isSharingDisabled(hookFailure) ->
+                ShareResolutionDecision.FallbackReason.SERVER_SHARING_DISABLED
+            hookFailure != null ->
+                ShareResolutionDecision.FallbackReason.NETWORK_OR_API_ERROR
+            else ->
+                ShareResolutionDecision.FallbackReason.DIRECT_TEXT
+        }
+        return ShareResolutionDecision.FallbackToText(reason)
     }
 
     private fun executeDecision(
@@ -351,12 +321,14 @@ class ShareMediaCoordinator @Inject constructor(
     }
 
     companion object {
-        internal fun isSubsonicSharingDisabled(error: Throwable): Boolean = when (error) {
-            is SubsonicApiException -> error.code == SubsonicApiException.ERROR_NOT_AUTHORIZED ||
-                error.code == SubsonicApiException.ERROR_GENERIC ||
-                error.isAuthorizationError
-            is UnsupportedOperationException -> true
-            else -> false
+        internal fun isSharingDisabled(error: Throwable): Boolean {
+            if (error.findCause<UnsupportedOperationException>() != null) return true
+            val pluginError = error.findCause<PluginSourceException>()
+            return pluginError != null && (
+                pluginError.code == PluginErrorCode.UNSUPPORTED ||
+                    pluginError.code == PluginErrorCode.AUTH_REQUIRED ||
+                    pluginError.code == PluginErrorCode.AUTH_EXPIRED
+                )
         }
     }
 }

@@ -203,7 +203,6 @@ class ServerMultiRouteSessionTest {
             )
             val browseVm = LibraryBrowseViewModel(
                 serverRepository = repo,
-                subsonicApiClient = MinimalSubsonicApiClient(),
                 libraryRepository = MinimalLibraryRepository(),
                 playbackPersistenceRepository = NoOpPlaybackPersistenceRepository(),
                 playbackController = playback,
@@ -689,6 +688,17 @@ class ServerMultiRouteSessionTest {
         override fun search(serverId: ServerId, queryFlow: Flow<String>, offlineOnly: Boolean, musicFolderId: String?): Flow<SearchUiResult> = flowOf(SearchUiResult(query = "", source = SearchSource.OFFLINE_FTS))
         override suspend fun clearServerData(serverId: ServerId) = Unit
         override suspend fun replaceLocalFolderLibrary(serverId: ServerId, songs: List<Song>, albums: List<Album>, artists: List<Artist>, genres: List<Genre>, playlists: List<PlaylistWithSongs>) = Unit
+        override suspend fun loadHomeAlbumsIfStale(
+            serverId: ServerId,
+            type: AlbumListType,
+            musicFolderId: String?,
+            limit: Int,
+            force: Boolean,
+        ): Result<ImmutableList<Album>> = Result.success(
+            persistentListOf(
+                Album(id = "${serverId.value}-${type.name}-1", serverId = serverId, title = "Sample", displayArtist = "Artist"),
+            ),
+        )
         override suspend fun loadLocalAlbums(serverId: ServerId, listType: AlbumListType, limit: Int): ImmutableList<Album> = persistentListOf()
     }
 

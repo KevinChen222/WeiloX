@@ -120,6 +120,8 @@ internal fun resolveHostPage(bindings: AppShellAutomationBindings): HostPageReso
             }
         }
         navState.modalOverlay == AppShellModalOverlay.DOWNLOADS -> "library.downloads"
+        bindings.serverSessionViewModel.activeServer.value == null &&
+            navState.modalOverlay == AppShellModalOverlay.NONE -> "onboarding"
         else -> {
             val route = navState.currentRoute
             when (route) {

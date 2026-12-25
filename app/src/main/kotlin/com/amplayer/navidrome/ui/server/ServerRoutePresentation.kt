@@ -16,7 +16,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerEndpoint
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.network.ServerDraft
-import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
+import com.amplayer.navidrome.core.network.ServerUrlNormalizer
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import java.net.URI
 
@@ -187,8 +187,8 @@ internal object ServerEndpointDraftLogic {
                 if (existingEp == null || !existingEp.hasPinnedCertificate) {
                     true
                 } else {
-                    val prevAuth = SubsonicUrlNormalizer.httpsAuthorityOrNull(existingEp.url)
-                    val nextAuth = SubsonicUrlNormalizer.httpsAuthorityOrNull(trimmedUrl)
+                    val prevAuth = ServerUrlNormalizer.httpsAuthorityOrNull(existingEp.url)
+                    val nextAuth = ServerUrlNormalizer.httpsAuthorityOrNull(trimmedUrl)
                     prevAuth != null && prevAuth == nextAuth
                 }
             }

@@ -20,6 +20,7 @@ import com.amplayer.navidrome.core.automation.navigation.UiAutomationEngine
 import com.amplayer.navidrome.core.automation.session.AutomationLifecycleGuard
 import com.amplayer.navidrome.core.automation.spi.UiAutomationHostBridge
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -53,6 +54,7 @@ class AppAgentPlaylistBackend internal constructor(
     private val lifecycleGuard: AutomationLifecycleGuard,
     private val hostBridge: UiAutomationHostBridge?,
     private val uiAutomationEngine: UiAutomationEngine,
+    private val libraryRepository: LibraryRepository? = null,
 ) : AgentPlaylistBackend {
 
     @Inject
@@ -66,6 +68,7 @@ class AppAgentPlaylistBackend internal constructor(
         lifecycleGuard: AutomationLifecycleGuard,
         optionalHostBridge: Optional<UiAutomationHostBridge>,
         uiAutomationEngine: UiAutomationEngine,
+        libraryRepository: LibraryRepository,
     ) : this(
         sourceRegistry = optionalSourceRegistry.orElse(null),
         pluginManager = optionalPluginManager.orElse(null),
@@ -76,6 +79,7 @@ class AppAgentPlaylistBackend internal constructor(
         lifecycleGuard = lifecycleGuard,
         hostBridge = optionalHostBridge.orElse(null),
         uiAutomationEngine = uiAutomationEngine,
+        libraryRepository = libraryRepository,
     )
 
     private data class ScopedEntityKey(val serverId: ServerId, val accountRef: String, val entityId: String)
@@ -85,7 +89,26 @@ class AppAgentPlaylistBackend internal constructor(
 
     override suspend fun listSources(): List<AgentSourceSummary> {
         val activeId = resolveActiveServerId()
-        return pluginManager?.installedPlugins?.value.orEmpty()
+        val localSources = runSuspendCatching { serverRepository.servers.first() }.getOrDefault(emptyList())
+            .filter { it.isLocalFolder }
+            .map { server ->
+                val canUseLocal = libraryRepository != null
+                AgentSourceSummary(
+                    serverId = server.id.value,
+                    name = server.name,
+                    sourceKind = LOCAL_SOURCE_KIND,
+                    pluginId = null,
+                    accountRef = LOCAL_ACCOUNT_REF,
+                    isLoggedIn = true,
+                    isActive = activeId == server.id,
+                    canSearch = canUseLocal,
+                    canListPlaylists = canUseLocal,
+                    canGetPlaylistTracks = canUseLocal,
+                    canCreatePlaylist = canUseLocal,
+                    canModifyPlaylistTracks = canUseLocal,
+                )
+            }
+        val pluginSources = pluginManager?.installedPlugins?.value.orEmpty()
             .filter { it.isPrimarySource && it.enabled }
             .map { plugin ->
                 val caps = sourceRegistry?.getSource(plugin.serverId)?.capabilities ?: plugin.capabilities
@@ -104,10 +127,17 @@ class AppAgentPlaylistBackend internal constructor(
                     canModifyPlaylistTracks = caps.supportsPlaylistEditTracks,
                 )
             }
+        return localSources + pluginSources
     }
 
     override suspend fun currentAccountRef(serverId: String): String? {
         val parsed = parseServerId(serverId) ?: return null
+        if (parsed.isLocalFolderId) {
+            val persisted = runSuspendCatching {
+                serverRepository.servers.first().any { it.id == parsed && it.isLocalFolder }
+            }.getOrDefault(false)
+            return if (persisted) LOCAL_ACCOUNT_REF else null
+        }
         val plugin = pluginManager?.installedPlugins?.value
             ?.firstOrNull { it.serverId == parsed && it.isPrimarySource && it.enabled }
             ?: return null
@@ -115,8 +145,8 @@ class AppAgentPlaylistBackend internal constructor(
     }
 
     override suspend fun isRateLimited(serverId: String): AgentRateLimitState {
-        val pluginId = parseServerId(serverId)?.pluginIdOrNull ?: return AgentRateLimitState()
-        val snap = rateLimitInspector.rateLimitSnapshot(pluginId)
+        val scopeKey = parseServerId(serverId)?.pluginScopeKeyOrNull ?: return AgentRateLimitState()
+        val snap = rateLimitInspector.rateLimitSnapshot(scopeKey)
         return AgentRateLimitState(snap.isCoolingDown, snap.remainingCooldownMs, snap.unknownRecovery, snap.reason)
     }
 
@@ -130,6 +160,11 @@ class AppAgentPlaylistBackend internal constructor(
     ): AgentSearchPage {
         val srvId = parseServerId(serverId)
             ?: return AgentSearchPage(page = page, limit = limit, failureKind = AgentBackendFailureKind.FAILED, message = "Invalid serverId")
+        if (srvId.isLocalFolderId) {
+            return AppAgentLocalPlaylistSupport.searchCatalog(libraryRepository, srvId, accountRef, query, page, limit) { song ->
+                songCache[ScopedEntityKey(srvId, accountRef, song.id)] = song
+            }
+        }
         val registry = sourceRegistry
             ?: return AgentSearchPage(page = page, limit = limit, failureKind = AgentBackendFailureKind.CAPABILITY_UNSUPPORTED, message = "Plugin runtime unavailable")
         if (budget.isExhausted()) {
@@ -161,6 +196,11 @@ class AppAgentPlaylistBackend internal constructor(
     ): AgentPlaylistsPage {
         val srvId = parseServerId(serverId)
             ?: return AgentPlaylistsPage(page = page, limit = limit, failureKind = AgentBackendFailureKind.FAILED, message = "Invalid serverId")
+        if (srvId.isLocalFolderId) {
+            return AppAgentLocalPlaylistSupport.listUserPlaylists(libraryRepository, srvId, accountRef, page, limit) { pl ->
+                playlistCache[ScopedEntityKey(srvId, accountRef, pl.id)] = pl
+            }
+        }
         val registry = sourceRegistry
             ?: return AgentPlaylistsPage(page = page, limit = limit, failureKind = AgentBackendFailureKind.CAPABILITY_UNSUPPORTED, message = "Plugin runtime unavailable")
         if (budget.isExhausted()) {
@@ -205,6 +245,13 @@ class AppAgentPlaylistBackend internal constructor(
     ): AgentPlaylistTracksPage {
         val srvId = parseServerId(serverId)
             ?: return AgentPlaylistTracksPage(playlistId, page = page, limit = limit, failureKind = AgentBackendFailureKind.FAILED, message = "Invalid serverId")
+        if (srvId.isLocalFolderId) {
+            return AppAgentLocalPlaylistSupport.getPlaylistTracks(
+                libraryRepository, srvId, accountRef, playlistId, page, limit,
+                onCachePlaylist = { playlistCache[ScopedEntityKey(srvId, accountRef, it.id)] = it },
+                onCacheSong = { songCache[ScopedEntityKey(srvId, accountRef, it.id)] = it },
+            )
+        }
         val registry = sourceRegistry
             ?: return AgentPlaylistTracksPage(playlistId, page = page, limit = limit, failureKind = AgentBackendFailureKind.CAPABILITY_UNSUPPORTED, message = "Plugin runtime unavailable")
         if (budget.isExhausted()) {
@@ -245,6 +292,11 @@ class AppAgentPlaylistBackend internal constructor(
     ): AgentCreatePlaylistOutcome {
         val srvId = parseServerId(serverId)
             ?: return AgentCreatePlaylistOutcome(AgentPlaylistMutationStatus.FAILED, name = name, message = "Invalid serverId")
+        if (srvId.isLocalFolderId) {
+            return AppAgentLocalPlaylistSupport.createPlaylist(libraryRepository, srvId, name, initialTracks) { pl ->
+                playlistCache[ScopedEntityKey(srvId, accountRef, pl.id)] = pl
+            }
+        }
         if (budget.isExhausted()) {
             return AgentCreatePlaylistOutcome(AgentPlaylistMutationStatus.FAILED, name = name, failedSongIds = initialTracks.map { it.songId }, errorCode = AgentToolErrorCodes.BUDGET_EXCEEDED, message = "HTTP request budget exhausted")
         }
@@ -271,6 +323,9 @@ class AppAgentPlaylistBackend internal constructor(
     ): AgentModifyTracksOutcome {
         val srvId = parseServerId(serverId)
             ?: return AgentModifyTracksOutcome(AgentPlaylistMutationStatus.FAILED, playlistId, message = "Invalid serverId")
+        if (srvId.isLocalFolderId) {
+            return AppAgentLocalPlaylistSupport.modifyPlaylistTracks(libraryRepository, srvId, playlistId, addTracks, removeSongIds)
+        }
         if (budget.isExhausted()) {
             return AgentModifyTracksOutcome(AgentPlaylistMutationStatus.FAILED, playlistId, failedSongIds = addTracks.map { it.songId } + removeSongIds, errorCode = AgentToolErrorCodes.BUDGET_EXCEEDED, message = "HTTP request budget exhausted")
         }

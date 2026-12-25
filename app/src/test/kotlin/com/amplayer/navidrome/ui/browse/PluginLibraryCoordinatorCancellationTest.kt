@@ -158,7 +158,6 @@ class PluginLibraryCoordinatorCancellationTest {
         val registry = SingleSourceRegistry(source)
         val listenNowLoader = ListenNowLoader(
             libraryRepository = unusedProxy<LibraryRepository>(),
-            subsonicApiClient = unusedProxy<SubsonicApiClient>(),
             sessionCoordinator = sessionCoordinator,
             sourceRegistry = registry,
             snapshotStorage = null,

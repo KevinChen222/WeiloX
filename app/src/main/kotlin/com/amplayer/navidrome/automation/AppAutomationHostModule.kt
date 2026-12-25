@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
 import com.amplayer.navidrome.ui.library.LibraryAutomationContributor
 import com.amplayer.navidrome.ui.player.PlayerAutomationContributor
 import com.amplayer.navidrome.ui.plugin.PluginAutomationContributor
+import com.amplayer.navidrome.ui.server.ServersAndOnboardingAutomationContributor
 import com.amplayer.navidrome.ui.settings.SettingsAutomationContributor
 import dagger.Binds
 import dagger.Module
@@ -75,6 +76,14 @@ abstract class AppAutomationHostModule {
     @Binds
     @IntoSet
     abstract fun bindPluginNavContributor(impl: PluginAutomationContributor): NavigationNodeContributor
+
+    @Binds
+    @IntoSet
+    abstract fun bindServersAndOnboardingTargetContributor(impl: ServersAndOnboardingAutomationContributor): TargetCatalogContributor
+
+    @Binds
+    @IntoSet
+    abstract fun bindServersAndOnboardingNavContributor(impl: ServersAndOnboardingAutomationContributor): NavigationNodeContributor
 
     @Binds
     @IntoSet

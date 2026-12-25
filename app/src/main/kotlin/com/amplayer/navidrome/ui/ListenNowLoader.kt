@@ -10,9 +10,11 @@ import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
+import com.amplayer.navidrome.core.source.CatalogSyncScope
+import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.ui.plugin.toListenNowSectionsState
 import kotlinx.collections.immutable.ImmutableList
@@ -31,7 +33,6 @@ import kotlinx.coroutines.launch
  */
 internal class ListenNowLoader(
     private val libraryRepository: LibraryRepository,
-    private val subsonicApiClient: SubsonicApiClient,
     private val sessionCoordinator: ServerSessionCoordinator,
     private val sourceRegistry: SourceRegistry? = null,
     private val snapshotStorage: PluginSnapshotStorageController? = null,
@@ -538,29 +539,22 @@ internal class ListenNowLoader(
         isOfflineMode: Boolean,
         fallback: ImmutableList<Song>,
     ): ImmutableList<Song> {
-        if (!isOfflineMode) {
-            val remote = runSuspendCatching {
-                subsonicApiClient.getRandomSongs(
-                    serverId = serverId,
-                    size = HOME_RANDOM_SONGS_SIZE,
-                    musicFolderId = musicFolderId,
-                )
-            }.getOrNull()
+        val registry = sourceRegistry?.takeIf {
+            !isOfflineMode && it.getSource(serverId) != null && it.capabilitiesFor(serverId)?.supportsRandomSongs == true
+        }
+        if (registry != null) {
+            val request = PluginRandomSongsRequest(size = HOME_RANDOM_SONGS_SIZE, musicFolderId = musicFolderId)
+            val remote = runSuspendCatching { registry.getRandomSongs(serverId, request).getOrNull() }.getOrNull()
             if (!remote.isNullOrEmpty()) return remote
         }
-        val local = loadLocalRandomSongs(serverId)
-        return local.ifEmpty { fallback }
+        return loadLocalRandomSongs(serverId).ifEmpty { fallback }
     }
 
     private suspend fun loadLocalRandomSongs(serverId: ServerId): ImmutableList<Song> =
-        runSuspendCatching {
-            libraryRepository.getRandomSongs(serverId, limit = HOME_RANDOM_SONGS_SIZE)
-        }.getOrDefault(persistentListOf())
+        runSuspendCatching { libraryRepository.getRandomSongs(serverId, limit = HOME_RANDOM_SONGS_SIZE) }.getOrDefault(persistentListOf())
 
     private suspend fun loadRoomRandomArtists(serverId: ServerId): ImmutableList<Artist> =
-        runSuspendCatching {
-            libraryRepository.getRandomArtists(serverId, limit = HOME_RANDOM_ARTISTS_SIZE)
-        }.getOrDefault(persistentListOf())
+        runSuspendCatching { libraryRepository.getRandomArtists(serverId, limit = HOME_RANDOM_ARTISTS_SIZE) }.getOrDefault(persistentListOf())
 
     private suspend fun loadRoomArtistRadioSeeds(serverId: ServerId): ImmutableList<Artist> {
         val starred = runSuspendCatching {
@@ -621,12 +615,16 @@ internal class ListenNowLoader(
                     return@runSuspendCatching sharedHead.getOrThrow()
                 }
             }
-            subsonicApiClient.getAlbumList2(
-                serverId = serverId,
-                type = type,
-                size = HOME_SECTION_PAGE_SIZE,
+            val registry = sourceRegistry?.takeIf {
+                it.getSource(serverId) != null && it.capabilitiesFor(serverId)?.supportsFullCatalogSync == true
+            }
+            val request = CatalogSyncPageRequest(
+                scope = CatalogSyncScope.ALBUM_LIST,
+                limit = HOME_SECTION_PAGE_SIZE,
                 musicFolderId = musicFolderId,
+                albumListType = type,
             )
+            registry?.syncCatalogPage(serverId, request)?.getOrNull()?.albums ?: fallback
         } else {
             result.getOrThrow()
         }

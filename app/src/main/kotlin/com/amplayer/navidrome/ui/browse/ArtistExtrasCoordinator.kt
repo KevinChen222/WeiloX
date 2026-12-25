@@ -11,7 +11,6 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginArtistActionCapabilities
 import com.amplayer.navidrome.core.source.PluginArtistHeroImage
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.ui.DetailRouteKey
 import com.amplayer.navidrome.ui.RouteDetailStateCache
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
@@ -71,7 +70,6 @@ data class ArtistExtrasState(
 internal class ArtistExtrasCoordinator(
     private val scope: CoroutineScope,
     private val libraryRepository: LibraryRepository,
-    private val subsonicApiClient: SubsonicApiClient,
     private val sessionCoordinator: ServerSessionCoordinator,
     private val sourceRegistry: SourceRegistry?,
     private val isOfflineMode: () -> Boolean,
@@ -103,7 +101,9 @@ internal class ArtistExtrasCoordinator(
         serverId: ServerId,
         artistId: String,
     ): Flow<ImmutableList<Album>> {
-        if (serverId.isPluginId || artistId.isBlank()) {
+        if (artistId.isBlank()) return flowOf(persistentListOf())
+        val supportsFullSync = sourceRegistry?.capabilitiesFor(serverId)?.supportsFullCatalogSync == true
+        if (serverId.isPluginId && !supportsFullSync) {
             return flowOf(persistentListOf())
         }
         return libraryRepository.observeAppearsOnAlbumsByArtist(serverId, artistId)
@@ -181,11 +181,12 @@ internal class ArtistExtrasCoordinator(
                         epoch = epoch,
                     )
 
-                    else -> loadSubsonicArtistExtras(
+                    else -> loadCatalogArtistExtras(
                         key = key,
                         serverId = serverId,
                         artistId = artistId,
                         artistName = normalizedName,
+                        artistSeed = artistSeed,
                         offlineNow = offlineNow,
                         epoch = epoch,
                     )
@@ -301,81 +302,50 @@ internal class ArtistExtrasCoordinator(
         }
     }
 
-    private suspend fun loadSubsonicArtistExtras(
+    private suspend fun loadCatalogArtistExtras(
         key: DetailRouteKey,
         serverId: ServerId,
         artistId: String,
         artistName: String,
+        artistSeed: Artist?,
         offlineNow: Boolean,
         epoch: Long,
     ) {
-        if (offlineNow) {
-            updateState(key) { it.copy(isLoadingTopSongs = true, isLoadingInfo = false) }
-            val fallbackSongs = runSuspendCatching {
-                libraryRepository.getTopSongsByArtist(serverId, artistId, limit = TOP_SONGS_LIMIT)
-            }.getOrDefault(persistentListOf())
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            updateState(key) { existing ->
-                existing.copy(
-                    topSongs = fallbackSongs.distinctBy { it.id }.toImmutableList(),
-                    isLoadingTopSongs = false,
-                    isLoadingInfo = false,
-                    hasLoaded = true,
-                    loadedArtistName = artistName.ifEmpty { null },
-                    loadedOffline = true,
-                )
-            }
-            return
-        }
-
-        updateState(key) { it.copy(isLoadingTopSongs = true, isLoadingInfo = true) }
-
-        // Strictly bounded to 2 concurrent Subsonic requests (well within the 4-slot server budget).
-        val (resolvedTopSongs, resolvedInfo) = coroutineScope {
-            val topSongsDeferred = async {
-                val remoteSongs = if (artistName.isNotEmpty()) {
-                    runSuspendCatching {
-                        subsonicApiClient.getTopSongs(
-                            serverId = serverId,
-                            artistName = artistName,
-                            count = TOP_SONGS_LIMIT,
-                        )
-                    }.getOrNull().orEmpty()
-                } else {
-                    emptyList()
-                }
-                if (remoteSongs.isNotEmpty()) {
-                    remoteSongs.distinctBy { it.id }.toImmutableList()
-                } else {
-                    runSuspendCatching {
-                        libraryRepository.getTopSongsByArtist(
-                            serverId = serverId,
-                            artistId = artistId,
-                            limit = TOP_SONGS_LIMIT,
-                        )
-                    }.getOrDefault(persistentListOf())
-                        .distinctBy { it.id }
-                        .toImmutableList()
-                }
-            }
-
-            val artistInfoDeferred = async {
+        updateState(key) { it.copy(isLoadingTopSongs = true, isLoadingInfo = !offlineNow) }
+        val registry = sourceRegistry
+        val canFetchInfo = !offlineNow &&
+            registry != null &&
+            registry.getSource(serverId) != null &&
+            registry.capabilitiesFor(serverId)?.supportsArtistInfo == true
+        val (localTopSongs, resolvedInfo) = coroutineScope {
+            val topDeferred = async {
                 runSuspendCatching {
-                    subsonicApiClient.getArtistInfo2(
-                        serverId = serverId,
-                        artistId = artistId,
-                        count = SIMILAR_ARTISTS_LIMIT,
-                    )
-                }.getOrNull()
+                    libraryRepository.getTopSongsByArtist(serverId, artistId, limit = TOP_SONGS_LIMIT)
+                }.getOrDefault(persistentListOf())
             }
-
-            topSongsDeferred.await() to artistInfoDeferred.await()
+            val infoDeferred = async {
+                if (canFetchInfo) {
+                    val seed = artistSeed ?: Artist(
+                        id = artistId,
+                        serverId = serverId,
+                        name = artistName.ifEmpty { artistId },
+                    )
+                    runSuspendCatching {
+                        registry.getArtistInfo(serverId, seed).getOrNull()
+                    }.getOrNull()
+                } else {
+                    null
+                }
+            }
+            topDeferred.await() to infoDeferred.await()
         }
-
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-
+        val remoteTopSongs = resolvedInfo?.topSongs.orEmpty().distinctBy { it.id }.toImmutableList()
+        val resolvedTopSongs = remoteTopSongs.ifEmpty {
+            localTopSongs.distinctBy { it.id }.toImmutableList()
+        }
         val resolvedBio = ArtistBiographySanitizer.sanitize(resolvedInfo?.biography)
-        val resolvedExternalUrl = resolvedInfo?.lastFmUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedExternalUrl = resolvedInfo?.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
         val resolvedSimilar = resolvedInfo?.similarArtists
             .orEmpty()
             .asSequence()
@@ -394,7 +364,7 @@ internal class ArtistExtrasCoordinator(
                 isLoadingInfo = false,
                 hasLoaded = true,
                 loadedArtistName = artistName.ifEmpty { null },
-                loadedOffline = false,
+                loadedOffline = offlineNow,
             )
         }
     }

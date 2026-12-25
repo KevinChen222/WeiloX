@@ -48,7 +48,6 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.network.CoverArtworkAlbum
 import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.ArtistWithAlbums
@@ -278,7 +277,6 @@ data class PluginMutationNotice(
 @HiltViewModel
 class LibraryBrowseViewModel internal constructor(
     private val serverRepository: ServerRepository,
-    subsonicApiClient: SubsonicApiClient,
     private val libraryRepository: LibraryRepository,
     private val playbackPersistenceRepository: PlaybackPersistenceRepository,
     private val playbackController: PlaybackController,
@@ -307,7 +305,6 @@ class LibraryBrowseViewModel internal constructor(
     @Inject
     constructor(
         serverRepository: ServerRepository,
-        subsonicApiClient: SubsonicApiClient,
         libraryRepository: LibraryRepository,
         playbackPersistenceRepository: PlaybackPersistenceRepository,
         playbackController: PlaybackController,
@@ -322,7 +319,7 @@ class LibraryBrowseViewModel internal constructor(
         shareMediaCoordinator: ShareMediaCoordinator,
         @ApplicationContext context: Context,
     ) : this(
-        serverRepository = serverRepository, subsonicApiClient = subsonicApiClient,
+        serverRepository = serverRepository,
         libraryRepository = libraryRepository, playbackPersistenceRepository = playbackPersistenceRepository,
         playbackController = playbackController,
         localFolderLibraryManager = DefaultLocalFolderSessionBridge(localFolderLibraryManager),
@@ -410,7 +407,6 @@ class LibraryBrowseViewModel internal constructor(
 
     private val listenNowLoader = ListenNowLoader(
         libraryRepository = libraryRepository,
-        subsonicApiClient = subsonicApiClient,
         sessionCoordinator = sessionCoordinator,
         sourceRegistry = sourceRegistry,
         snapshotStorage = effectiveSnapshotStorage,
@@ -474,7 +470,6 @@ class LibraryBrowseViewModel internal constructor(
         scope = scope,
         activeServer = activeServer,
         libraryRepository = libraryRepository,
-        subsonicApiClient = subsonicApiClient,
         sessionCoordinator = sessionCoordinator,
         sourceRegistry = sourceRegistry,
         isOfflineMode = { playbackState.value.offlineMode },
@@ -496,7 +491,6 @@ class LibraryBrowseViewModel internal constructor(
         pluginCoordinator = pluginCoordinator,
         getString = getString,
         libraryRepository = libraryRepository,
-        subsonicApiClient = subsonicApiClient,
         pluginRatingCapabilityProvider = pluginRatingCapabilityProvider,
         pluginRatingHandler = pluginRatingHandler,
         rateLimitInspector = rateLimitInspector,
@@ -518,7 +512,6 @@ class LibraryBrowseViewModel internal constructor(
         clockMs = clockMs,
         emitMutationNotice = mutationCoordinator::emitNotice,
         getString = getString,
-        subsonicApiClient = subsonicApiClient,
         isOfflineMode = { playbackState.value.offlineMode },
     )
     val albumPlaybackNotices: Flow<AlbumPlaybackNotice> = quickPlayCoordinator.albumPlaybackNotices

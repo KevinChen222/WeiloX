@@ -188,4 +188,17 @@
         <item quantity="other">%1$d folders · %2$s</item>
     </plurals>
     <string name="local_folders_partial_summary">%1$d/%2$d folders enabled · %3$s</string>
+    <!-- Local-first pure host shell & legacy Subsonic migration -->
+    <string name="server_local_first_add_header">Choose a Music Source</string>
+    <string name="server_local_first_add_subtitle">Play local music folders directly with zero plugins, or install a music source plugin (such as Navidrome / OpenSubsonic).</string>
+    <string name="server_legacy_readonly_title">Legacy Server Configuration</string>
+    <string name="server_legacy_readonly_body">Built-in Subsonic server setup has moved to the Navidrome plugin. Migrate this server below to keep your favorites, history, playlists, and offline downloads intact.</string>
+    <string name="server_legacy_migration_title">Upgrade %1$d Legacy Server(s)</string>
+    <string name="server_legacy_migration_ready_body">Migrate your existing Navidrome / Subsonic server(s) losslessly to the Navidrome plugin, preserving endpoints, credentials, playlists, history, and offline downloads.</string>
+    <string name="server_legacy_migration_install_body">Install the Navidrome / OpenSubsonic plugin (.wlxplugin) to migrate your %1$d legacy server(s) losslessly without losing playlists, history, or downloads.</string>
+    <string name="server_legacy_migration_action">Migrate Now</string>
+    <string name="server_legacy_migration_install_action">Import Plugin</string>
+    <string name="server_legacy_migration_working">Migrating…</string>
+    <string name="server_legacy_migration_success">Migrated %1$d server(s) to plugin instances</string>
+    <string name="server_legacy_migration_failed">Migration failed: %1$s</string>
 </resources>

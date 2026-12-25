@@ -40,14 +40,10 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
-import com.amplayer.navidrome.core.model.SearchResults
 import com.amplayer.navidrome.core.model.StarredItems
 import com.amplayer.navidrome.local.LocalFolderScanSummary
 import com.amplayer.navidrome.local.LocalFolderStats
@@ -107,29 +103,39 @@ class SongRatingMutationTest {
     )
 
     @Test
-    fun `subsonic rating applies optimistic update immediately and confirms on server success`() = runTest {
+    fun `full catalog sync rating applies optimistic update immediately and confirms on source success`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val vmScope = CoroutineScope(SupervisorJob() + dispatcher)
         val repo = RecordingRatingLibraryRepository()
         val gate = CompletableDeferred<Unit>()
-        val api = RecordingRatingSubsonicApiClient(
-            onSetRating = { _, _, _ -> gate.await() },
+        val ratingCalls = mutableListOf<Triple<ServerId, String, Int>>()
+        val registry = FakeRatingSourceRegistry(
+            FakeRatingPluginSource(
+                serverId = subsonicServer.id,
+                capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                    supportsFullCatalogSync = true,
+                    supportsSongRating = true,
+                ),
+                onSetSongRating = { song, rating ->
+                    ratingCalls += Triple(song.serverId, song.id, rating)
+                    gate.await()
+                    Result.success(true)
+                },
+            ),
         )
         val playback = RecordingRatingPlaybackController()
-        val vm = createViewModel(vmScope, subsonicServer, repo, api, playback)
+        val vm = createViewModel(vmScope, subsonicServer, repo, playback, sourceRegistry = registry)
         try {
             advanceUntilIdle()
             val song = sampleSong(subsonicServer.id, "s1", rating = 2)
             assertTrue(vm.canRateSong(song))
 
             vm.setSongRating(song, 5)
-            // Optimistic playback rating applied synchronously before network resolves
             assertEquals(listOf(Triple(subsonicServer.id, "s1", 5)), playback.ratingUpdates)
 
             testScheduler.runCurrent()
-            // Room was optimistically updated while API call is in flight
             assertEquals(listOf(Triple(subsonicServer.id, "s1", 5)), repo.ratingWrites)
-            assertEquals(listOf(Triple(subsonicServer.id, "s1", 5)), api.ratingCalls)
+            assertEquals(listOf(Triple(subsonicServer.id, "s1", 5)), ratingCalls)
 
             gate.complete(Unit)
             advanceUntilIdle()
@@ -143,15 +149,22 @@ class SongRatingMutationTest {
     }
 
     @Test
-    fun `subsonic rating rolls back Room and playback on server failure and emits error notice`() = runTest {
+    fun `full catalog sync rating rolls back Room and playback on source failure and emits error notice`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val vmScope = CoroutineScope(SupervisorJob() + dispatcher)
         val repo = RecordingRatingLibraryRepository()
-        val api = RecordingRatingSubsonicApiClient(
-            onSetRating = { _, _, _ -> throw IOException("network error") },
+        val registry = FakeRatingSourceRegistry(
+            FakeRatingPluginSource(
+                serverId = subsonicServer.id,
+                capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                    supportsFullCatalogSync = true,
+                    supportsSongRating = true,
+                ),
+                onSetSongRating = { _, _ -> Result.failure(IOException("network error")) },
+            ),
         )
         val playback = RecordingRatingPlaybackController()
-        val vm = createViewModel(vmScope, subsonicServer, repo, api, playback)
+        val vm = createViewModel(vmScope, subsonicServer, repo, playback, sourceRegistry = registry)
         try {
             advanceUntilIdle()
             val song = sampleSong(subsonicServer.id, "s1", rating = 3)
@@ -185,13 +198,26 @@ class SongRatingMutationTest {
     }
 
     @Test
-    fun `subsonic rating clear via 0 stores null in Room and playback and sends 0 to server`() = runTest {
+    fun `full catalog sync rating clear via 0 stores null in Room and playback and sends 0 to source`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val vmScope = CoroutineScope(SupervisorJob() + dispatcher)
         val repo = RecordingRatingLibraryRepository()
-        val api = RecordingRatingSubsonicApiClient()
+        val ratingCalls = mutableListOf<Triple<ServerId, String, Int>>()
+        val registry = FakeRatingSourceRegistry(
+            FakeRatingPluginSource(
+                serverId = subsonicServer.id,
+                capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                    supportsFullCatalogSync = true,
+                    supportsSongRating = true,
+                ),
+                onSetSongRating = { song, rating ->
+                    ratingCalls += Triple(song.serverId, song.id, rating)
+                    Result.success(true)
+                },
+            ),
+        )
         val playback = RecordingRatingPlaybackController()
-        val vm = createViewModel(vmScope, subsonicServer, repo, api, playback)
+        val vm = createViewModel(vmScope, subsonicServer, repo, playback, sourceRegistry = registry)
         try {
             advanceUntilIdle()
             val song = sampleSong(subsonicServer.id, "s1", rating = 4)
@@ -200,7 +226,7 @@ class SongRatingMutationTest {
 
             assertEquals(listOf(Triple(subsonicServer.id, "s1", null)), repo.ratingWrites)
             assertEquals(listOf(Triple(subsonicServer.id, "s1", null)), playback.ratingUpdates)
-            assertEquals(listOf(Triple(subsonicServer.id, "s1", 0)), api.ratingCalls)
+            assertEquals(listOf(Triple(subsonicServer.id, "s1", 0)), ratingCalls)
 
             val notice = vm.pluginMutationNotices.first()
             assertFalse(notice.isError)
@@ -211,13 +237,26 @@ class SongRatingMutationTest {
     }
 
     @Test
-    fun `subsonic offline mode blocks rating without faking server sync or mutating Room`() = runTest {
+    fun `remote offline mode blocks rating without faking server sync or mutating Room`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val vmScope = CoroutineScope(SupervisorJob() + dispatcher)
         val repo = RecordingRatingLibraryRepository()
-        val api = RecordingRatingSubsonicApiClient()
+        val ratingCalls = mutableListOf<Triple<ServerId, String, Int>>()
+        val registry = FakeRatingSourceRegistry(
+            FakeRatingPluginSource(
+                serverId = subsonicServer.id,
+                capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                    supportsFullCatalogSync = true,
+                    supportsSongRating = true,
+                ),
+                onSetSongRating = { song, rating ->
+                    ratingCalls += Triple(song.serverId, song.id, rating)
+                    Result.success(true)
+                },
+            ),
+        )
         val playback = RecordingRatingPlaybackController(offlineMode = true)
-        val vm = createViewModel(vmScope, subsonicServer, repo, api, playback)
+        val vm = createViewModel(vmScope, subsonicServer, repo, playback, sourceRegistry = registry)
         try {
             advanceUntilIdle()
             val song = sampleSong(subsonicServer.id, "s1", rating = 2)
@@ -226,7 +265,7 @@ class SongRatingMutationTest {
 
             assertTrue(repo.ratingWrites.isEmpty())
             assertTrue(playback.ratingUpdates.isEmpty())
-            assertTrue(api.ratingCalls.isEmpty())
+            assertTrue(ratingCalls.isEmpty())
 
             val notice = vm.pluginMutationNotices.first()
             assertTrue(notice.isError)
@@ -237,13 +276,12 @@ class SongRatingMutationTest {
     }
 
     @Test
-    fun `local folder rating persists directly in Room even in offline mode without calling Subsonic`() = runTest {
+    fun `local folder rating persists directly in Room even in offline mode without calling remote source`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val vmScope = CoroutineScope(SupervisorJob() + dispatcher)
         val repo = RecordingRatingLibraryRepository()
-        val api = RecordingRatingSubsonicApiClient()
         val playback = RecordingRatingPlaybackController(offlineMode = true)
-        val vm = createViewModel(vmScope, localServer, repo, api, playback)
+        val vm = createViewModel(vmScope, localServer, repo, playback)
         try {
             advanceUntilIdle()
             val song = sampleSong(localServer.id, "local-1", rating = null)
@@ -254,7 +292,6 @@ class SongRatingMutationTest {
 
             assertEquals(listOf(Triple(localServer.id, "local-1", 4)), repo.ratingWrites)
             assertEquals(listOf(Triple(localServer.id, "local-1", 4)), playback.ratingUpdates)
-            assertTrue(api.ratingCalls.isEmpty())
 
             val notice = vm.pluginMutationNotices.first()
             assertFalse(notice.isError)
@@ -269,9 +306,8 @@ class SongRatingMutationTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val vmScope = CoroutineScope(SupervisorJob() + dispatcher)
         val repo = RecordingRatingLibraryRepository()
-        val api = RecordingRatingSubsonicApiClient()
         val playback = RecordingRatingPlaybackController()
-        val vm = createViewModel(vmScope, subsonicServer, repo, api, playback)
+        val vm = createViewModel(vmScope, subsonicServer, repo, playback)
         try {
             advanceUntilIdle()
             val podcastEpisode = sampleSong(subsonicServer.id, "ep_101").copy(
@@ -281,7 +317,6 @@ class SongRatingMutationTest {
             vm.setSongRating(podcastEpisode, 5)
             advanceUntilIdle()
             assertTrue(repo.ratingWrites.isEmpty())
-            assertTrue(api.ratingCalls.isEmpty())
             assertTrue(playback.ratingUpdates.isEmpty())
 
             val pluginSong = sampleSong(pluginServer.id, "p1")
@@ -290,7 +325,6 @@ class SongRatingMutationTest {
             vmScope.cancel()
         }
 
-        // With plugin rating delegate wired, plugin songs support rating and roll back on failure
         val pluginScope = CoroutineScope(SupervisorJob() + dispatcher)
         val pluginPlayback = RecordingRatingPlaybackController()
         val pluginCalls = mutableListOf<Pair<String, Int>>()
@@ -298,7 +332,6 @@ class SongRatingMutationTest {
             vmScope = pluginScope,
             server = pluginServer,
             repo = RecordingRatingLibraryRepository(),
-            api = RecordingRatingSubsonicApiClient(),
             playback = pluginPlayback,
             pluginRatingCapabilityProvider = { it == pluginServer.id },
             pluginRatingHandler = { song, rating ->
@@ -343,7 +376,6 @@ class SongRatingMutationTest {
             vmScope = unsupportedScope,
             server = pluginServer,
             repo = RecordingRatingLibraryRepository(),
-            api = RecordingRatingSubsonicApiClient(),
             playback = unsupportedPlayback,
             sourceRegistry = unsupportedRegistry,
         )
@@ -378,7 +410,6 @@ class SongRatingMutationTest {
             vmScope = supportedScope,
             server = pluginServer,
             repo = RecordingRatingLibraryRepository(),
-            api = RecordingRatingSubsonicApiClient(),
             playback = supportedPlayback,
             sourceRegistry = supportedRegistry,
         )
@@ -431,7 +462,6 @@ class SongRatingMutationTest {
         vmScope: CoroutineScope,
         server: ServerConfig,
         repo: LibraryRepository,
-        api: SubsonicApiClient,
         playback: PlaybackController,
         sourceRegistry: SourceRegistry? = null,
         pluginRatingCapabilityProvider: ((ServerId) -> Boolean)? = sourceRegistry?.let { registry ->
@@ -469,7 +499,6 @@ class SongRatingMutationTest {
         )
         return LibraryBrowseViewModel(
             serverRepository = serverRepo,
-            subsonicApiClient = api,
             libraryRepository = repo,
             playbackPersistenceRepository = NoOpPlaybackPersistence(),
             playbackController = playback,
@@ -548,36 +577,6 @@ class SongRatingMutationTest {
         override suspend fun clearServerData(serverId: ServerId) = Unit
         override suspend fun replaceLocalFolderLibrary(serverId: ServerId, songs: List<Song>, albums: List<Album>, artists: List<Artist>, genres: List<Genre>, playlists: List<PlaylistWithSongs>) = Unit
         override suspend fun loadLocalAlbums(serverId: ServerId, listType: AlbumListType, limit: Int): ImmutableList<Album> = persistentListOf()
-    }
-
-    private class RecordingRatingSubsonicApiClient(
-        private val onSetRating: suspend (ServerId, String, Int) -> Unit = { _, _, _ -> },
-    ) : SubsonicApiClient {
-        val ratingCalls = mutableListOf<Triple<ServerId, String, Int>>()
-
-        override suspend fun setRating(serverId: ServerId, id: String, rating: Int) {
-            ratingCalls += Triple(serverId, id, rating)
-            onSetRating(serverId, id, rating)
-        }
-
-        override suspend fun getOpenSubsonicExtensions(baseUrl: String, fallbackUrl: String?, allowInsecureHttp: Boolean, pinnedCertSha256: String?) = OpenSubsonicCapabilities()
-        override suspend fun ping(server: ServerConfig, secret: String) = PingResult()
-        override suspend fun ping(serverId: ServerId) = PingResult()
-        override suspend fun getAlbumList2(serverId: ServerId, type: AlbumListType, size: Int, offset: Int, genre: String?, musicFolderId: String?, fromYear: Int?, toYear: Int?): ImmutableList<Album> = persistentListOf()
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs = error("unused")
-        override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = persistentListOf()
-        override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = error("unused")
-        override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = persistentListOf()
-        override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs = error("unused")
-        override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = persistentListOf()
-        override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?): StarredItems = StarredItems()
-        override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = persistentListOf()
-        override suspend fun getIndexes(serverId: ServerId, musicFolderId: String?, ifModifiedSince: Long?) = IndexesResult()
-        override suspend fun search3(serverId: ServerId, query: String, artistCount: Int, artistOffset: Int, albumCount: Int, albumOffset: Int, songCount: Int, songOffset: Int, musicFolderId: String?) = SearchResults()
-        override suspend fun getRandomSongs(serverId: ServerId, size: Int, genre: String?, musicFolderId: String?): ImmutableList<Song> = persistentListOf()
-        override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> = persistentListOf()
-        override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
-        override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
     }
 
     private class RecordingRatingPlaybackController(

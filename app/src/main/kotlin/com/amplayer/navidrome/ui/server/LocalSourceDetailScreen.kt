@@ -29,6 +29,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -101,6 +103,8 @@ internal fun LocalSourceDetailScreen(
     }
 
     val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
+    val scrollState = rememberScrollState()
+    RegisterAutomationScrollContainer("servers.local.detail.scroll", scrollState = scrollState)
 
     Box(
         modifier = modifier
@@ -110,7 +114,8 @@ internal fun LocalSourceDetailScreen(
                 enabled = dialogBackdropTracker.isActive,
             )
             .background(colors.bgGroupedPrimary)
-            .testTag("local_source_detail_screen"),
+            .testTag("local_source_detail_screen")
+            .automationTarget("servers.local.detail.screen"),
     ) {
         Column(
             modifier = Modifier
@@ -121,7 +126,7 @@ internal fun LocalSourceDetailScreen(
                     freezeRecording = { isNavTransitioning || dialogBackdropTracker.isActive },
                     maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                 )
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(
                     start = SettingsSubPageMetrics.HorizontalPadding,
                     end = SettingsSubPageMetrics.HorizontalPadding,
@@ -180,7 +185,8 @@ internal fun LocalSourceDetailScreen(
                         yieldToScroll = true,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("local_source_switch_active_button"),
+                            .testTag("local_source_switch_active_button")
+                            .automationTarget("servers.local.detail.activate", enabled = !isSubmitting, onClick = onSelectAsActive),
                     ) {
                         Text(
                             text = stringResource(R.string.server_settings_local_switch_action),
@@ -255,7 +261,8 @@ internal fun LocalSourceDetailScreen(
                             yieldToScroll = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("local_source_reset_button"),
+                                .testTag("local_source_reset_button")
+                                .automationTarget("servers.local.detail.reset", enabled = !isSubmitting, onClick = onRequestResetAllFolders),
                         ) {
                             Text(
                                 text = stringResource(R.string.server_settings_local_reset),

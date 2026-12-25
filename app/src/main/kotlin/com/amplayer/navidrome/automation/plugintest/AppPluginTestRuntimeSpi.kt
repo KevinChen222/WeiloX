@@ -102,6 +102,9 @@ class AppPluginTestRuntimeSpi internal constructor(
                 accountRef = resolvePluginAccountRef(plugin),
                 attachedEnhancerId = plugin.attachedEnhancerId,
                 rateLimitCooldownMs = if (rateSnap.isCoolingDown) rateSnap.remainingCooldownMs else 0L,
+                packageId = plugin.packageId,
+                instanceId = plugin.instanceId,
+                supportsMultiInstance = plugin.supportsMultiInstance,
             )
         }
 
@@ -116,6 +119,7 @@ class AppPluginTestRuntimeSpi internal constructor(
             plugin.supportedSearchTypes.forEach { add(it.musicFreeKey) }
             plugin.customSearchTabs.forEach { add(it.id) }
         }
+        val caps = sourceRegistry?.getSource(plugin.serverId)?.capabilities ?: plugin.capabilities
         return PluginTestInspectionSnapshot(
             pluginId = plugin.pluginId,
             serverId = plugin.serverId.value,
@@ -144,6 +148,11 @@ class AppPluginTestRuntimeSpi internal constructor(
             cacheEntryCount = exports.cacheEntryCount,
             manifestErrors = PluginTestSanitizer.sanitizeStringList(exports.manifestErrors),
             warnings = PluginTestSanitizer.sanitizeStringList(exports.warnings),
+            packageId = plugin.packageId,
+            instanceId = plugin.instanceId,
+            supportsMultiInstance = plugin.supportsMultiInstance,
+            supportsFullCatalogSync = caps.supportsFullCatalogSync,
+            supportsScrobble = caps.supportsScrobble,
         )
     }
 
@@ -385,8 +394,13 @@ class AppPluginTestRuntimeSpi internal constructor(
         }
     }
 
-    private fun findInstalledPlugin(pluginId: String): InstalledPlugin? =
-        pluginManager?.installedPlugins?.value?.firstOrNull { it.pluginId == pluginId }
+    private fun findInstalledPlugin(pluginId: String): InstalledPlugin? {
+        val raw = pluginId.trim()
+        val scopeKey = raw.removePrefix("plugin:")
+        return pluginManager?.installedPlugins?.value?.firstOrNull { plugin ->
+            plugin.pluginId == scopeKey || plugin.serverId.value == raw
+        }
+    }
 
     private fun isLxAction(hookName: String): Boolean {
         val cleaned = hookName.trim().lowercase(Locale.ROOT)

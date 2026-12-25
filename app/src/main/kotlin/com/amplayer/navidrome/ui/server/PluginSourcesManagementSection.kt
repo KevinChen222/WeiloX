@@ -1,21 +1,16 @@
 package com.amplayer.navidrome.ui.server
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,8 +21,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
-import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -39,22 +35,13 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.InstalledPlugin
-import com.amplayer.navidrome.core.source.PluginUpdateResult
-import com.amplayer.navidrome.ui.plugin.PluginAuthSheet
-import com.amplayer.navidrome.ui.plugin.PluginDetailScreen
-import com.amplayer.navidrome.ui.plugin.PluginDiagnosticLogExporter
+import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import com.amplayer.navidrome.ui.plugin.PluginIconBadge
-import com.amplayer.navidrome.ui.plugin.PluginImportConfirmDialog
 import com.amplayer.navidrome.ui.plugin.PluginImportOrigin
 import com.amplayer.navidrome.ui.plugin.PluginImportUiState
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
-import com.amplayer.navidrome.ui.plugin.PluginUrlImportDialog
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.list.MochiListSectionHeader
@@ -74,9 +61,13 @@ internal fun PluginSourcesManagementSection(
     val colors = AmTheme.colors
     val context = LocalContext.current
     val toastController = LocalWeiloToastController.current
+    val multiInstancePackages by pluginViewModel.multiInstancePackages.collectAsStateWithLifecycle()
+    var pendingCreatePkg by remember { mutableStateOf<InstalledPluginPackage?>(null) }
+    var isCreatingInstance by remember { mutableStateOf(false) }
+    var createError by remember { mutableStateOf<String?>(null) }
 
     Column(
-        modifier = modifier,
+        modifier = modifier.automationTarget("servers.plugin.section"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
@@ -89,38 +80,37 @@ internal fun PluginSourcesManagementSection(
                 color = colors.labelSecondary,
             )
             if (installedPlugins.isNotEmpty()) {
-                WeiloMochiButton(
-                    onClick = {
-                        pluginViewModel.checkPluginUpdates(force = true) { updates ->
-                            val availableCount = updates.count { it.hasUpdate }
-                            if (availableCount > 0) {
-                                toastController.showInfo(
-                                    context.getString(
-                                        R.string.plugin_updates_found_toast,
-                                        availableCount,
-                                    ),
-                                )
-                            } else {
-                                toastController.showInfo(
-                                    context.getString(R.string.plugin_updates_none_toast),
-                                )
-                            }
+                val checkUpdatesAction: () -> Unit = {
+                    pluginViewModel.checkPluginUpdates(force = true) { updates ->
+                        val availableCount = updates.count { it.hasUpdate }
+                        if (availableCount > 0) {
+                            toastController.showInfo(
+                                context.getString(R.string.plugin_updates_found_toast, availableCount),
+                            )
+                        } else {
+                            toastController.showInfo(context.getString(R.string.plugin_updates_none_toast))
                         }
-                    },
+                    }
+                }
+                WeiloMochiButton(
+                    onClick = checkUpdatesAction,
                     enabled = !isCheckingPluginUpdates && hasUrlInstalledPlugins,
                     loading = isCheckingPluginUpdates,
                     style = MochiButtonStyle.Tonal,
                     minHeight = 30.dp,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("plugin_check_updates_btn"),
+                    modifier = Modifier
+                        .testTag("plugin_check_updates_btn")
+                        .automationTarget(
+                            id = "servers.plugin.check_updates",
+                            enabled = !isCheckingPluginUpdates && hasUrlInstalledPlugins,
+                            onClick = checkUpdatesAction,
+                        ),
                 ) {
                     Text(
                         text = stringResource(
-                            if (isCheckingPluginUpdates) {
-                                R.string.plugin_checking_updates
-                            } else {
-                                R.string.plugin_check_updates_action
-                            },
+                            if (isCheckingPluginUpdates) R.string.plugin_checking_updates
+                            else R.string.plugin_check_updates_action,
                         ),
                         style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
                         color = if (hasUrlInstalledPlugins) colors.brandText else colors.labelTertiary,
@@ -139,10 +129,69 @@ internal fun PluginSourcesManagementSection(
             },
             onDismissError = pluginViewModel::clearImportError,
         )
+        if (multiInstancePackages.isNotEmpty()) {
+            MochiListSectionHeader(
+                text = stringResource(R.string.plugin_multi_instance_package_header),
+                color = colors.labelSecondary,
+            )
+            WeiloMochiListCard(modifier = Modifier.fillMaxWidth()) {
+                multiInstancePackages.forEach { pkg ->
+                    val count = installedPlugins.count { it.packageId == pkg.packageId }
+                    val subtitle = buildList {
+                        add(stringResource(R.string.plugin_multi_instance_count, count))
+                        pkg.version?.takeIf { it.isNotBlank() }?.let { add("v$it") }
+                    }.joinToString(" · ")
+                    WeiloMochiListRow(
+                        title = pkg.name,
+                        subtitle = subtitle,
+                        leading = {
+                            PluginIconBadge(
+                                iconFilePath = pkg.iconFilePath,
+                                size = 30.dp,
+                                isEnhancer = false,
+                                enabled = true,
+                                cacheKeyToken = pkg.updatedAtEpochMs.toString(),
+                            )
+                        },
+                        trailing = {
+                            WeiloMochiButton(
+                                onClick = {
+                                    createError = null
+                                    pendingCreatePkg = pkg
+                                },
+                                style = MochiButtonStyle.Tonal,
+                                minHeight = 32.dp,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .testTag("plugin_add_instance_${pkg.packageId}")
+                                    .automationTarget(
+                                        id = "servers.plugin.add_instance",
+                                        entryId = pkg.packageId,
+                                        onClick = {
+                                            createError = null
+                                            pendingCreatePkg = pkg
+                                        },
+                                    ),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.plugin_multi_instance_add_action),
+                                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.brandText,
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("plugin_package_row_${pkg.packageId}"),
+                    )
+                }
+            }
+        }
         if (installedPlugins.isNotEmpty()) {
             WeiloMochiListCard(modifier = Modifier.fillMaxWidth()) {
                 installedPlugins.forEach { plugin ->
                     val badgeStatus = buildList {
+                        if (plugin.instanceId != null) {
+                            add(stringResource(R.string.plugin_multi_instance_badge))
+                        }
                         if (plugin.isLxEnhancer) {
                             add(stringResource(R.string.plugin_enhancer_badge_label))
                         } else if (!plugin.enabled) {
@@ -161,9 +210,7 @@ internal fun PluginSourcesManagementSection(
                         }
                         plugin.version?.takeIf { it.isNotBlank() }?.let { add("v$it") }
                         if (plugin.hasAvailableUpdate) {
-                            plugin.availableUpdateVersion?.let { nextVer ->
-                                add("→ v$nextVer")
-                            }
+                            plugin.availableUpdateVersion?.let { nextVer -> add("→ v$nextVer") }
                         }
                     }.joinToString(" · ")
                     WeiloMochiListRow(
@@ -197,228 +244,48 @@ internal fun PluginSourcesManagementSection(
                             null
                         },
                         onClick = { onOpenPluginDetail(plugin.pluginId) },
-                        modifier = Modifier.testTag("installed_plugin_row_${plugin.pluginId}"),
+                        modifier = Modifier
+                            .testTag("installed_plugin_row_${plugin.pluginId}")
+                            .automationTarget(
+                                id = "servers.plugin.item",
+                                label = plugin.name,
+                                entryId = plugin.pluginId,
+                                onClick = { onOpenPluginDetail(plugin.pluginId) },
+                            ),
                     )
                 }
             }
         }
     }
-}
 
-@Composable
-internal fun ServerPluginDetailRouteHost(
-    targetPlugin: InstalledPlugin,
-    pluginViewModel: PluginSourceViewModel,
-    activeServerId: ServerId?,
-    enhancerPlugins: ImmutableList<InstalledPlugin>,
-    updatingPluginIds: Set<String>,
-    onCloseSubPage: () -> Unit,
-    onSelectServer: (ServerId) -> Unit,
-    onPluginAuthChanged: (ServerId) -> Unit,
-) {
-    val context = LocalContext.current
-    val toastController = LocalWeiloToastController.current
-    val scope = rememberCoroutineScope()
-    val pluginUninstalledMsg = stringResource(R.string.plugin_detail_uninstalled)
-    val pluginRouteLabel = stringResource(R.string.plugin_section_header)
-    val shareChooserTitle = stringResource(R.string.plugin_diag_share_chooser_title)
-    val exportSuccessMsg = stringResource(R.string.plugin_diag_export_success)
-    val exportFailedMsg = stringResource(R.string.plugin_diag_export_failed)
-    val shareFailedMsg = stringResource(R.string.plugin_diag_share_failed)
-    val clearedToastMsg = stringResource(R.string.plugin_diag_cleared_toast)
-
-    var diagnosticLogCount by remember(targetPlugin.pluginId) { mutableIntStateOf(0) }
-    LaunchedEffect(targetPlugin.pluginId, targetPlugin.updatedAtEpochMs) {
-        diagnosticLogCount = pluginViewModel.getDiagnosticLogCount(targetPlugin.pluginId)
-    }
-
-    val exportLogLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument(PluginDiagnosticLogExporter.FILE_MIME_TYPE),
-    ) { targetUri ->
-        if (targetUri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val writeResult = runSuspendCatching {
-                val reportText = pluginViewModel.buildDiagnosticReport(targetPlugin.pluginId)
-                withContext(Dispatchers.IO) {
-                    PluginDiagnosticLogExporter.writeReportToUri(context, targetUri, reportText).getOrThrow()
-                }
-            }
-            writeResult
-                .onSuccess { toastController.showSuccess(exportSuccessMsg) }
-                .onFailure { toastController.showError(exportFailedMsg) }
-        }
-    }
-
-    PluginDetailScreen(
-        plugin = targetPlugin,
-        isActive = targetPlugin.serverId == activeServerId,
-        availableEnhancers = enhancerPlugins,
-        isUpdating = targetPlugin.pluginId in updatingPluginIds,
-        onBack = onCloseSubPage,
-        onSelectAsActive = {
-            onSelectServer(targetPlugin.serverId)
-            toastController.showServerSwitch(
-                serverName = targetPlugin.name,
-                routeLabel = pluginRouteLabel,
-            )
-        },
-        onSetEnabled = { nextEnabled ->
-            pluginViewModel.setPluginEnabled(targetPlugin.pluginId, nextEnabled) { err ->
-                toastController.showError(err)
-            }
-        },
-        onAttachEnhancer = { enhancerId ->
-            pluginViewModel.attachEnhancer(targetPlugin.pluginId, enhancerId) { res ->
-                res.onFailure { err ->
-                    err.message?.takeIf { it.isNotBlank() }?.let(toastController::showError)
-                }
-            }
-        },
-        onUpdateFromUrl = {
-            pluginViewModel.checkPluginUpdateFromUrl(targetPlugin.pluginId) { res ->
-                res.onSuccess { outcome ->
-                    when (outcome) {
-                        PluginUpdateResult.UpToDate -> {
-                            toastController.showInfo(
-                                context.getString(R.string.plugin_detail_update_up_to_date),
-                            )
-                        }
-
-                        is PluginUpdateResult.Updated -> {
-                            toastController.showSuccess(
-                                context.getString(
-                                    R.string.plugin_detail_update_success,
-                                    outcome.plugin.version ?: "",
-                                ),
-                            )
-                        }
-
-                        is PluginUpdateResult.RequiresConfirmation -> Unit
-                    }
-                }.onFailure { err ->
-                    toastController.showError(
-                        err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName,
+    AddPluginInstanceDialog(
+        pkg = pendingCreatePkg,
+        isCreating = isCreatingInstance,
+        errorMessage = createError,
+        onCreate = { packageId, instanceName ->
+            isCreatingInstance = true
+            createError = null
+            pluginViewModel.createPluginInstance(
+                packageId = packageId,
+                instanceName = instanceName,
+                activateIfFirstSource = false,
+                onCreated = { created ->
+                    isCreatingInstance = false
+                    pendingCreatePkg = null
+                    toastController.showSuccess(
+                        context.getString(R.string.plugin_multi_instance_created_toast, created.name),
                     )
-                }
-            }
-        },
-        onUninstall = {
-            pluginViewModel.uninstallPlugin(
-                pluginId = targetPlugin.pluginId,
-                onCompleted = {
-                    onCloseSubPage()
-                    toastController.showInfo(pluginUninstalledMsg)
+                    onOpenPluginDetail(created.pluginId)
                 },
-                onError = toastController::showError,
+                onError = { err ->
+                    isCreatingInstance = false
+                    createError = err
+                },
             )
         },
-        onStartQrLogin = pluginViewModel::startQrLogin,
-        onPollQrLogin = pluginViewModel::pollQrLogin,
-        onSubmitWebAuthCookies = pluginViewModel::submitWebAuthCookies,
-        onLoadUserVariables = pluginViewModel::getUserVariables,
-        onSaveUserVariables = pluginViewModel::saveUserVariables,
-        onRefreshAuthStatus = pluginViewModel::refreshAuthStatus,
-        onLogout = pluginViewModel::logoutPlugin,
-        onAuthChanged = { onPluginAuthChanged(targetPlugin.serverId) },
-        diagnosticLogCount = diagnosticLogCount,
-        onShareDiagnosticLog = {
-            scope.launch {
-                val shareResult = runSuspendCatching {
-                    val fileName = pluginViewModel.suggestedDiagnosticFileName(targetPlugin.pluginId)
-                    val reportText = pluginViewModel.buildDiagnosticReport(targetPlugin.pluginId)
-                    withContext(Dispatchers.IO) {
-                        PluginDiagnosticLogExporter.writeShareFileAndCreateIntent(
-                            context = context,
-                            fileName = fileName,
-                            reportText = reportText,
-                            chooserTitle = shareChooserTitle,
-                        )
-                    }
-                }
-                shareResult.onSuccess { intent ->
-                    runSuspendCatching { context.startActivity(intent) }
-                        .onFailure { toastController.showError(shareFailedMsg) }
-                }.onFailure {
-                    toastController.showError(shareFailedMsg)
-                }
-            }
-        },
-        onExportDiagnosticLogToFile = {
-            runCatching {
-                exportLogLauncher.launch(pluginViewModel.suggestedDiagnosticFileName(targetPlugin.pluginId))
-            }.onFailure {
-                toastController.showError(exportFailedMsg)
-            }
-        },
-        onClearDiagnosticLogs = {
-            scope.launch {
-                pluginViewModel.clearDiagnosticLogs(targetPlugin.pluginId)
-                diagnosticLogCount = 0
-                toastController.showInfo(clearedToastMsg)
-            }
-        },
-        modifier = Modifier.fillMaxSize(),
-    )
-}
-
-@Composable
-internal fun ServerPluginManagementDialogs(
-    pluginViewModel: PluginSourceViewModel,
-    pluginImportState: PluginImportUiState,
-    showPluginUrlDialog: Boolean,
-    quickAuthPlugin: InstalledPlugin?,
-    onDismissUrlDialog: () -> Unit,
-    onDismissQuickAuth: () -> Unit,
-    onPluginAuthChanged: (ServerId) -> Unit,
-) {
-    val context = LocalContext.current
-    val toastController = LocalWeiloToastController.current
-
-    PluginUrlImportDialog(
-        visible = showPluginUrlDialog,
-        isLoading = pluginImportState.isLoading,
-        errorMessage = pluginImportState.errorMessage,
-        onFetchPreview = pluginViewModel::previewScriptUrl,
         onDismiss = {
-            onDismissUrlDialog()
-            pluginViewModel.clearImportError()
-        },
-    )
-    PluginImportConfirmDialog(
-        preview = pluginImportState.pendingPreview.takeIf { pluginImportState.origin == PluginImportOrigin.STANDARD },
-        isConfirming = pluginImportState.isConfirmingInstall,
-        errorMessage = pluginImportState.errorMessage.takeIf { pluginImportState.origin == PluginImportOrigin.STANDARD },
-        permissionDiff = pluginImportState.pendingPermissionDiff,
-        isUpdate = pluginImportState.isPendingUpdate,
-        onConfirm = {
-            val wasUpdate = pluginImportState.isPendingUpdate
-            pluginViewModel.confirmPendingImport(activateIfFirstSource = true) { installed ->
-                if (wasUpdate) {
-                    toastController.showSuccess(
-                        context.getString(R.string.plugin_detail_update_success, installed.version ?: ""),
-                    )
-                } else {
-                    toastController.showSuccess(
-                        context.getString(R.string.plugin_import_success, installed.name),
-                    )
-                }
-            }
-        },
-        onDismiss = pluginViewModel::dismissImportPreview,
-    )
-    PluginAuthSheet(
-        visible = quickAuthPlugin != null,
-        plugin = quickAuthPlugin,
-        onDismissRequest = onDismissQuickAuth,
-        onStartQrLogin = pluginViewModel::startQrLogin,
-        onPollQrLogin = pluginViewModel::pollQrLogin,
-        onSubmitWebAuthCookies = pluginViewModel::submitWebAuthCookies,
-        onLoadUserVariables = pluginViewModel::getUserVariables,
-        onSaveUserVariables = pluginViewModel::saveUserVariables,
-        onRefreshAuthStatus = pluginViewModel::refreshAuthStatus,
-        onLogout = pluginViewModel::logoutPlugin,
-        onAuthChanged = {
-            quickAuthPlugin?.let { onPluginAuthChanged(it.serverId) }
+            pendingCreatePkg = null
+            createError = null
         },
     )
 }
@@ -433,10 +300,7 @@ private fun PluginImportActionsCard(
 ) {
     val colors = AmTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        WeiloMochiListCard(
-            modifier = Modifier.fillMaxWidth(),
-            showDividers = false,
-        ) {
+        WeiloMochiListCard(modifier = Modifier.fillMaxWidth(), showDividers = false) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -455,13 +319,10 @@ private fun PluginImportActionsCard(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("plugin_import_local_btn"),
+                            .testTag("plugin_import_local_btn")
+                            .automationTarget("servers.plugin.import_file", enabled = !isParsing, onClick = onImportFile),
                     ) {
-                        WeiloMochiIcon(
-                            spec = WeiloMochiIcons.DocumentText,
-                            size = 16.dp,
-                            tint = colors.onBrandPrimary,
-                        )
+                        WeiloMochiIcon(spec = WeiloMochiIcons.DocumentText, size = 16.dp, tint = colors.onBrandPrimary)
                         Text(
                             text = stringResource(R.string.plugin_add_from_file),
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
@@ -478,13 +339,10 @@ private fun PluginImportActionsCard(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("plugin_import_url_btn"),
+                            .testTag("plugin_import_url_btn")
+                            .automationTarget("servers.plugin.import_url", enabled = !isParsing, onClick = onImportUrl),
                     ) {
-                        WeiloMochiIcon(
-                            spec = WeiloMochiIcons.Link,
-                            size = 16.dp,
-                            tint = colors.brandText,
-                        )
+                        WeiloMochiIcon(spec = WeiloMochiIcons.Link, size = 16.dp, tint = colors.brandText)
                         Text(
                             text = stringResource(R.string.plugin_add_from_url),
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),

@@ -17,7 +17,6 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.PluginPodcastDetail
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.ArtistWithAlbums
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
@@ -53,7 +52,6 @@ internal class DetailRouteCoordinator(
     private val scope: CoroutineScope,
     private val activeServer: StateFlow<ServerConfig?>,
     private val libraryRepository: LibraryRepository,
-    private val subsonicApiClient: SubsonicApiClient,
     private val sessionCoordinator: ServerSessionCoordinator,
     private val sourceRegistry: SourceRegistry?,
     private val isOfflineMode: () -> Boolean,
@@ -88,7 +86,7 @@ internal class DetailRouteCoordinator(
     val savedCheckCache = PluginCollectionSavedCheckCache(clockMs = clockMs)
 
     private val artistExtrasCoordinator = ArtistExtrasCoordinator(
-        scope = scope, libraryRepository = libraryRepository, subsonicApiClient = subsonicApiClient,
+        scope = scope, libraryRepository = libraryRepository,
         sessionCoordinator = sessionCoordinator, sourceRegistry = sourceRegistry,
         isOfflineMode = isOfflineMode, cacheLimit = BROWSE_DETAIL_CACHE_LIMIT,
         onPluginArtistAvatarResolved = ::hydrateArtistAvatar,

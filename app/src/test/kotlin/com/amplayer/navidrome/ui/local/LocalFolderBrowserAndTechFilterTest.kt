@@ -219,7 +219,6 @@ class LocalFolderBrowserAndTechFilterTest {
             )
             val vm = LibraryBrowseViewModel(
                 serverRepository = serverRepo,
-                subsonicApiClient = NoOpSubsonicApiClient(),
                 libraryRepository = libraryRepo,
                 playbackPersistenceRepository = NoOpPlaybackPersistence(),
                 playbackController = playbackController,

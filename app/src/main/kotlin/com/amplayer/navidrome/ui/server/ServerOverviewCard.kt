@@ -37,6 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
@@ -109,6 +111,8 @@ internal fun ServerManagementOverviewPane(
 ) {
     val colors = AmTheme.colors
     val isNavTransitioning = LocalIsNavTransitioning.current
+    val migrationBridge = rememberLegacyMigrationUiBridge()
+    RegisterAutomationScrollContainer("servers.manage.list", listState = listState)
     val isOverviewScrolled by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
@@ -136,7 +140,8 @@ internal fun ServerManagementOverviewPane(
                     freezeRecording = { isNavTransitioning || confirmationVisible || hasOverlay },
                     maxRecordHeightPxProvider = overviewTopBarMaxRecordHeightProvider,
                 )
-                .testTag("server_management_list"),
+                .testTag("server_management_list")
+                .automationTarget("servers.manage.list"),
             contentPadding = PaddingValues(
                 start = SettingsSubPageMetrics.HorizontalPadding,
                 end = SettingsSubPageMetrics.HorizontalPadding,
@@ -145,6 +150,13 @@ internal fun ServerManagementOverviewPane(
             ),
             verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
         ) {
+            item(key = "server_legacy_migration") {
+                LegacyMigrationBannerCard(
+                    bridge = migrationBridge,
+                    onInstallNavidromePlugin = onLaunchPluginFilePicker,
+                )
+            }
+
             if (backupStatusContent != null) {
                 item(key = "server_backup_status") {
                     backupStatusContent()
@@ -179,7 +191,7 @@ internal fun ServerManagementOverviewPane(
                                 ?.takeIf { it.authSpec.hasAnyAuthMethod }
                                 ?.let { meta -> { onOpenQuickPluginAuth(meta.pluginId) } },
                         )
-                        if (activeServer.isSubsonic) {
+                        if (activeServer.isSubsonic || activePluginMeta?.capabilities?.supportsShareManagement == true) {
                             ServerSharesEntryRow(
                                 enabled = !isSubmitting,
                                 onClick = { onOpenServerShares(activeServer) },
@@ -281,6 +293,11 @@ internal fun ServerManagementOverviewPane(
                     canSampleBackdrop = { !isNavTransitioning && isOverviewScrolled },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
+                        .automationTarget(
+                            id = "servers.manage.add_source",
+                            enabled = !isSubmitting,
+                            onClick = { onOpenAddSourceMenu(latestAddBounds) },
+                        )
                         .onGloballyPositioned { coords ->
                             if (coords.isAttached) {
                                 val rect = coords.boundsInWindow().takeIf { !it.isEmpty }
@@ -389,6 +406,13 @@ internal fun ServerOverviewCard(
             modifier = Modifier
                 .weight(1f)
                 .testTag("server_row_${server.id.value}")
+                .automationTarget(
+                    id = "servers.manage.source_row",
+                    label = server.displayName(),
+                    entryId = server.id.value,
+                    enabled = enabled,
+                    onClick = onOpenDetail,
+                )
                 .clickable(
                     enabled = enabled,
                     role = Role.Button,
@@ -499,7 +523,14 @@ internal fun ServerOverviewCard(
                     minHeight = 34.dp,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     yieldToScroll = true,
-                    modifier = Modifier.testTag("server_switch_${server.id.value}"),
+                    modifier = Modifier
+                        .testTag("server_switch_${server.id.value}")
+                        .automationTarget(
+                            id = "servers.manage.switch_source",
+                            entryId = server.id.value,
+                            enabled = enabled,
+                            onClick = onSwitchServer,
+                        ),
                 ) {
                     Text(
                         text = stringResource(R.string.server_settings_switch),
@@ -564,58 +595,24 @@ internal fun ServerOverviewCard(
 }
 
 @Composable
-private fun ServerSharesEntryRow(
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
+private fun ServerSharesEntryRow(enabled: Boolean, onClick: () -> Unit) {
     val colors = AmTheme.colors
     val cardShape = remember { MochiRoundedRectangle(22.dp) }
     val cardContainer = weiloMochiListColors().container
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("server_shares_entry_button")
-            .clip(cardShape)
-            .background(cardContainer, cardShape)
+        modifier = Modifier.fillMaxWidth().testTag("server_shares_entry_button")
+            .automationTarget("servers.manage.shares", enabled = enabled, onClick = onClick)
+            .clip(cardShape).background(cardContainer, cardShape)
             .border(0.5.dp, colors.glassBorderHighlight, cardShape)
-            .clickable(
-                enabled = enabled,
-                role = Role.Button,
-                onClickLabel = stringResource(R.string.server_shares_entry_title),
-                onClick = onClick,
-            )
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = stringResource(R.string.server_shares_entry_title), onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        WeiloMochiIcon(
-            spec = WeiloMochiIcons.Link,
-            tint = if (enabled) colors.brandText else colors.labelTertiary,
-            size = 19.dp,
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.server_shares_entry_title),
-                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                color = if (enabled) colors.labelPrimary else colors.labelTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = stringResource(R.string.server_shares_entry_subtitle),
-                style = AmTheme.typography.caption1,
-                color = colors.labelSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        WeiloMochiIcon(spec = WeiloMochiIcons.Link, tint = if (enabled) colors.brandText else colors.labelTertiary, size = 19.dp)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(text = stringResource(R.string.server_shares_entry_title), style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold), color = if (enabled) colors.labelPrimary else colors.labelTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text = stringResource(R.string.server_shares_entry_subtitle), style = AmTheme.typography.caption1, color = colors.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        WeiloMochiIcon(
-            spec = WeiloMochiIcons.ChevronForward,
-            tint = colors.labelTertiary,
-            size = 15.dp,
-        )
+        WeiloMochiIcon(spec = WeiloMochiIcons.ChevronForward, tint = colors.labelTertiary, size = 15.dp)
     }
 }

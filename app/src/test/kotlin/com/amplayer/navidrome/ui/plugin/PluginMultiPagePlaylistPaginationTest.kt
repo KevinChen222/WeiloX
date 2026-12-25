@@ -1140,7 +1140,6 @@ class PluginMultiPagePlaylistPaginationTest {
 
         return LibraryBrowseViewModel(
             serverRepository = serverRepo,
-            subsonicApiClient = subsonicClient,
             libraryRepository = libraryRepo,
             playbackPersistenceRepository = playbackPersistence,
             playbackController = playback,

@@ -684,7 +684,6 @@ class LibraryBrowseConcurrencyTest {
         )
         val browseVm = LibraryBrowseViewModel(
             serverRepository = serverRepo,
-            subsonicApiClient = MinimalSubsonicApiClient(),
             libraryRepository = libraryRepo,
             playbackPersistenceRepository = NoOpPlaybackPersistenceRepository(),
             playbackController = playback,

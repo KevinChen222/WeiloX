@@ -18,16 +18,20 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.StarredItems
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
-import com.amplayer.navidrome.core.model.SearchResults
+import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.MusicSource
+import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
+import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.ui.browse.resolveNewlyEnabledHomeSections
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -68,7 +72,8 @@ class ListenNowDemandGatingTest {
             randomSongsResult = persistentListOf(song("local-rs1")),
             starredArtistsResult = persistentListOf(artist("star-ar1")),
         )
-        val api = RecordingSubsonicApiClient(
+        val remoteSource = RecordingRandomSongsSource(
+            serverId = serverId,
             randomSongsResult = persistentListOf(song("net-rs1")),
         )
         val session = ServerSessionCoordinator(
@@ -80,8 +85,8 @@ class ListenNowDemandGatingTest {
         val epoch = session.activateServerSession(serverId, isLocalFolder = false, onSameServerRefreshReset = {})
         val loader = ListenNowLoader(
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = session,
+            sourceRegistry = SingleSourceRegistry(remoteSource),
         )
 
         var state = ListenNowSectionsState()
@@ -97,13 +102,11 @@ class ListenNowDemandGatingTest {
             onRefreshingChanged = {},
         )
 
-        // Only NEWEST was queried among album lists
         assertEquals(listOf(AlbumListType.NEWEST), repo.requestedCachedAlbumTypes)
         assertEquals(listOf(AlbumListType.NEWEST), repo.requestedStaleAlbumTypes)
-        // RANDOM_ARTISTS queried Room (0 extra network); RANDOM_SONGS and ARTIST_RADIO were NOT queried
         assertEquals(1, repo.randomArtistsCalls)
         assertEquals(0, repo.randomSongsCalls)
-        assertEquals(0, api.getRandomSongsCalls)
+        assertEquals(0, remoteSource.getRandomSongsCalls)
         assertEquals(0, repo.starredArtistsCalls)
         assertEquals(listOf("ra1"), state.randomArtists.map { it.id })
         assertTrue(state.randomSongs.isEmpty())
@@ -149,7 +152,6 @@ class ListenNowDemandGatingTest {
             randomSongsResult = persistentListOf(song("rs-cold")),
             starredArtistsResult = persistentListOf(artist("star-cold")),
         )
-        val api = RecordingSubsonicApiClient()
         val session = ServerSessionCoordinator(
             disconnectAllConnections = {},
             stopLocalWatching = {},
@@ -160,7 +162,6 @@ class ListenNowDemandGatingTest {
         val epoch = session.activateServerSession(localServerId, isLocalFolder = true, onSameServerRefreshReset = {})
         val loader = ListenNowLoader(
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = session,
         )
 
@@ -201,7 +202,8 @@ class ListenNowDemandGatingTest {
             randomArtistsResult = persistentListOf(artist("a-no-cover", coverArtId = null), artist("a-cover", coverArtId = "cov-a")),
             starredArtistsResult = persistentListOf(artist("star-1", coverArtId = "cov-star")),
         )
-        val api = RecordingSubsonicApiClient(
+        val remoteSource = RecordingRandomSongsSource(
+            serverId = serverId,
             randomSongsResult = persistentListOf(song("remote-s1")),
         )
         val session = ServerSessionCoordinator(
@@ -213,8 +215,8 @@ class ListenNowDemandGatingTest {
         val epoch = session.activateServerSession(serverId, isLocalFolder = false, onSameServerRefreshReset = {})
         val loader = ListenNowLoader(
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = session,
+            sourceRegistry = SingleSourceRegistry(remoteSource),
         )
 
         var state = ListenNowSectionsState()
@@ -229,12 +231,10 @@ class ListenNowDemandGatingTest {
             updateSections = { transform -> state = transform(state) },
         )
 
-        assertEquals(1, api.getRandomSongsCalls)
+        assertEquals(1, remoteSource.getRandomSongsCalls)
         assertEquals(listOf("remote-s1"), state.randomSongs.map { it.id })
-        // Starred with cover first, then random with cover, then without cover
         assertEquals(listOf("star-1", "a-cover", "a-no-cover"), state.artistRadioSeeds.map { it.id })
 
-        // Offline mode skips network and uses Room random songs
         var offlineState = ListenNowSectionsState()
         loader.loadMissingEnabledSections(
             serverId = serverId,
@@ -246,7 +246,7 @@ class ListenNowDemandGatingTest {
             currentSections = { offlineState },
             updateSections = { transform -> offlineState = transform(offlineState) },
         )
-        assertEquals(1, api.getRandomSongsCalls)
+        assertEquals(1, remoteSource.getRandomSongsCalls)
         assertEquals(1, repo.randomSongsCalls)
         assertEquals(listOf("room-s1"), offlineState.randomSongs.map { it.id })
     }
@@ -349,37 +349,32 @@ class ListenNowDemandGatingTest {
         override suspend fun loadLocalAlbums(serverId: ServerId, listType: AlbumListType, limit: Int): ImmutableList<Album> = persistentListOf()
     }
 
-    private class RecordingSubsonicApiClient(
+    private class SingleSourceRegistry(private val source: MusicSource) : SourceRegistry {
+        override val sources: StateFlow<ImmutableList<MusicSource>> = MutableStateFlow(persistentListOf(source))
+        override fun getSource(serverId: ServerId): MusicSource? = source.takeIf { it.serverId == serverId }
+        override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
+    }
+
+    private class RecordingRandomSongsSource(
+        override val serverId: ServerId,
         private val randomSongsResult: ImmutableList<Song> = persistentListOf(),
-    ) : SubsonicApiClient {
+    ) : MusicSource {
+        override val displayName: String = "Random Source"
+        override val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+            supportsFullCatalogSync = true,
+            supportsRandomSongs = true,
+        )
         var getRandomSongsCalls = 0
 
-        override suspend fun getRandomSongs(
-            serverId: ServerId,
-            size: Int,
-            genre: String?,
-            musicFolderId: String?,
-        ): ImmutableList<Song> {
-            getRandomSongsCalls += 1
-            return randomSongsResult.take(size).toImmutableList()
-        }
+        override suspend fun resolveStream(
+            song: Song,
+            qualityTier: AudioQualityTier,
+            forceRefresh: Boolean,
+        ): ResolvedStreamMedia? = null
 
-        override suspend fun getOpenSubsonicExtensions(baseUrl: String, fallbackUrl: String?, allowInsecureHttp: Boolean, pinnedCertSha256: String?) = OpenSubsonicCapabilities()
-        override suspend fun ping(server: ServerConfig, secret: String) = PingResult()
-        override suspend fun ping(serverId: ServerId) = PingResult()
-        override suspend fun getAlbumList2(serverId: ServerId, type: AlbumListType, size: Int, offset: Int, genre: String?, musicFolderId: String?, fromYear: Int?, toYear: Int?): ImmutableList<Album> = persistentListOf()
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs = error("unused")
-        override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = persistentListOf()
-        override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = error("unused")
-        override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = persistentListOf()
-        override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs = error("unused")
-        override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = persistentListOf()
-        override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?): StarredItems = StarredItems()
-        override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = persistentListOf()
-        override suspend fun getIndexes(serverId: ServerId, musicFolderId: String?, ifModifiedSince: Long?) = IndexesResult()
-        override suspend fun search3(serverId: ServerId, query: String, artistCount: Int, artistOffset: Int, albumCount: Int, albumOffset: Int, songCount: Int, songOffset: Int, musicFolderId: String?) = SearchResults()
-        override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> = persistentListOf()
-        override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
-        override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
+        override suspend fun getRandomSongs(request: PluginRandomSongsRequest): Result<ImmutableList<Song>> {
+            getRandomSongsCalls += 1
+            return Result.success(randomSongsResult.take(request.size).toImmutableList())
+        }
     }
 }

@@ -27,8 +27,24 @@ internal object UiAutomationSupport {
         "target", "targetId", "requestId", "expectedRevision", "via", "align", "offsetDp",
         "playlistId", "trackId", "albumId", "artistId", "genreId", "podcastId", "sectionId",
         "itemId", "entryId", "occurrence", "index", "title", "query", "tabId", "tab", "pluginId",
-        "stickyState",
+        "serverId", "packageId", "instanceId", "stickyState",
     )
+
+    fun resolvePluginScopeKey(args: Map<String, String>): String {
+        args["pluginId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.removePrefix("plugin:") }
+        args["serverId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.removePrefix("plugin:") }
+        val pkg = args["packageId"]?.trim()?.takeIf { it.isNotEmpty() } ?: return ""
+        val inst = args["instanceId"]?.trim()?.takeIf { it.isNotEmpty() }
+        return if (inst != null) "$pkg@$inst" else pkg
+    }
+
+    fun buildPluginDetailParams(args: Map<String, String>): Map<String, String> = buildMap {
+        val scopeKey = resolvePluginScopeKey(args)
+        if (scopeKey.isNotEmpty()) put("pluginId", scopeKey)
+        args["serverId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("serverId", it) }
+        args["packageId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("packageId", it) }
+        args["instanceId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("instanceId", it) }
+    }
 
     /**
      * Resolves duplicate candidates strictly in order: `entryId` -> 1-based `occurrence` ->

@@ -42,6 +42,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -443,6 +445,7 @@ internal fun PluginQrAuthPane(
     val toastController = LocalWeiloToastController.current
     val successGreen = if (colors.isDark) WeiloSwitchGreenDark else WeiloSwitchGreenLight
     val scrollState = rememberScrollState()
+    RegisterAutomationScrollContainer("servers.plugin.auth.qr.scroll", scrollState = scrollState)
     val copiedToast = stringResource(R.string.plugin_qr_copied_toast)
     val openFailedToast = stringResource(R.string.plugin_qr_open_link_failed_toast)
     val qrClipboardLabel = stringResource(R.string.plugin_qr_login_cd)
@@ -459,10 +462,7 @@ internal fun PluginQrAuthPane(
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .testTag("plugin_auth_qr_pane"),
+        modifier = Modifier.fillMaxSize().verticalScroll(scrollState).testTag("plugin_auth_qr_pane").automationTarget("servers.plugin.auth.qr.pane"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -706,9 +706,7 @@ internal fun PluginQrAuthPane(
                         style = MochiButtonStyle.Tonal,
                         minHeight = 42.dp,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("plugin_auth_qr_save_btn"),
+                        modifier = Modifier.weight(1f).testTag("plugin_auth_qr_save_btn").automationTarget("servers.plugin.auth.qr.save", enabled = canSaveQr && !isSavingQr),
                     ) {
                         WeiloMochiIcon(
                             spec = WeiloMochiIcons.Download,
@@ -728,9 +726,7 @@ internal fun PluginQrAuthPane(
                         style = MochiButtonStyle.Tonal,
                         minHeight = 42.dp,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("plugin_auth_qr_refresh_btn"),
+                        modifier = Modifier.weight(1f).testTag("plugin_auth_qr_refresh_btn").automationTarget("servers.plugin.auth.qr.refresh", enabled = state.phase != QrPanelPhase.LOADING && state.phase != QrPanelPhase.AUTHORIZED),
                     ) {
                         WeiloMochiIcon(
                             spec = WeiloMochiIcons.Reload,

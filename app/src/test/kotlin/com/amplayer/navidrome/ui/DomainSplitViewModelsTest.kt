@@ -120,8 +120,7 @@ class DomainSplitViewModelsTest {
             val serverRepo = FakeServerRepository(initialServers = listOf(srvA))
             val playbackController = FakePlaybackController()
             val localBridge = FakeLocalFolderBridge()
-            val libraryRepo = FakeLibraryRepository()
-            val apiClient = FakeSubsonicApiClient(callDelayMs = 25L)
+            val libraryRepo = FakeLibraryRepository(callDelayMs = 25L)
             val coordinator = ServerSessionCoordinator(
                 disconnectAllConnections = serverRepo::disconnectAllConnections,
                 stopLocalWatching = localBridge::stopWatching,
@@ -131,7 +130,6 @@ class DomainSplitViewModelsTest {
 
             val browseVm = LibraryBrowseViewModel(
                 serverRepository = serverRepo,
-                subsonicApiClient = apiClient,
                 libraryRepository = libraryRepo,
                 playbackPersistenceRepository = FakePlaybackPersistenceRepository(),
                 playbackController = playbackController,
@@ -148,8 +146,8 @@ class DomainSplitViewModelsTest {
             }
 
             assertTrue(
-                "Online sync max concurrency must stay <= 4 (observed ${apiClient.maxConcurrentCalls.get()})",
-                apiClient.maxConcurrentCalls.get() <= 4,
+                "Online sync max concurrency must stay <= 4 (observed ${libraryRepo.maxConcurrentCalls.get()})",
+                libraryRepo.maxConcurrentCalls.get() <= 4,
             )
             assertEquals("Cold start must NOT call stopAndClearQueue", 0, playbackController.stopAndClearCalls.get())
             assertEquals("Cold start must NOT disconnect startup HTTP connections", 0, serverRepo.disconnectCalls.get())
@@ -218,7 +216,6 @@ class DomainSplitViewModelsTest {
             )
             val browseVm = LibraryBrowseViewModel(
                 serverRepository = serverRepo,
-                subsonicApiClient = apiClient,
                 libraryRepository = libraryRepo,
                 playbackPersistenceRepository = FakePlaybackPersistenceRepository(),
                 playbackController = playbackController,
@@ -296,7 +293,6 @@ class DomainSplitViewModelsTest {
 
             val browseVm = LibraryBrowseViewModel(
                 serverRepository = serverRepo,
-                subsonicApiClient = FakeSubsonicApiClient(),
                 libraryRepository = libraryRepo,
                 playbackPersistenceRepository = FakePlaybackPersistenceRepository(),
                 playbackController = playbackController,
@@ -362,7 +358,6 @@ class DomainSplitViewModelsTest {
             )
             val browseVm = LibraryBrowseViewModel(
                 serverRepository = serverRepo,
-                subsonicApiClient = FakeSubsonicApiClient(),
                 libraryRepository = libraryRepo,
                 playbackPersistenceRepository = FakePlaybackPersistenceRepository(),
                 playbackController = playbackController,
@@ -462,7 +457,6 @@ class DomainSplitViewModelsTest {
 
             val browseVm = LibraryBrowseViewModel(
                 serverRepository = serverRepo,
-                subsonicApiClient = FakeSubsonicApiClient(),
                 libraryRepository = libraryRepo,
                 playbackPersistenceRepository = FakePlaybackPersistenceRepository(),
                 playbackController = playbackController,
@@ -546,7 +540,6 @@ class DomainSplitViewModelsTest {
 
             val browseVm = LibraryBrowseViewModel(
                 serverRepository = serverRepo,
-                subsonicApiClient = FakeSubsonicApiClient(),
                 libraryRepository = FakeLibraryRepository(),
                 playbackPersistenceRepository = FakePlaybackPersistenceRepository(),
                 playbackController = playbackController,
@@ -837,8 +830,37 @@ class DomainSplitViewModelsTest {
         private val onRefreshAlbumDetail: suspend (ServerId, String) -> Result<AlbumWithSongs> = { _, _ ->
             Result.failure(UnsupportedOperationException())
         },
+        private val callDelayMs: Long = 0L,
     ) : LibraryRepository {
         val pagedAlbumRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        private val inFlightCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxConcurrentCalls = java.util.concurrent.atomic.AtomicInteger(0)
+
+        override suspend fun loadHomeAlbumsIfStale(
+            serverId: ServerId,
+            type: AlbumListType,
+            musicFolderId: String?,
+            limit: Int,
+            force: Boolean,
+        ): Result<ImmutableList<Album>> {
+            val active = inFlightCalls.incrementAndGet()
+            maxConcurrentCalls.updateAndGet { prev -> maxOf(prev, active) }
+            return try {
+                if (callDelayMs > 0L) kotlinx.coroutines.delay(callDelayMs)
+                Result.success(
+                    persistentListOf(
+                        Album(
+                            id = "${serverId.value}-${type.name}-1",
+                            serverId = serverId,
+                            title = "Album ${type.name}",
+                            displayArtist = "Artist",
+                        ),
+                    ),
+                )
+            } finally {
+                inFlightCalls.decrementAndGet()
+            }
+        }
 
         override fun pagedAlbums(serverId: ServerId, type: AlbumListType, genre: String?, musicFolderId: String?): Flow<PagingData<Album>> {
             pagedAlbumRequests += "type:${type.name}"

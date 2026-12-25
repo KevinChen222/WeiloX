@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -204,11 +205,8 @@ fun LocalFolderManagerCard(
     }
 
     WeiloMochiListCard(
-        showDividers = false,
-        animateHeight = false,
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("local_folder_manager_card"),
+        showDividers = false, animateHeight = false,
+        modifier = modifier.fillMaxWidth().testTag("local_folder_manager_card").automationTarget("servers.local.folders.card"),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -319,9 +317,7 @@ fun LocalFolderManagerCard(
                     minHeight = 42.dp,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     yieldToScroll = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("local_folder_add_button"),
+                    modifier = Modifier.weight(1f).testTag("local_folder_add_button").automationTarget("servers.local.folders.add", enabled = !busy),
                 ) {
                     Text(
                         text = if (folders.isEmpty()) {
@@ -348,9 +344,7 @@ fun LocalFolderManagerCard(
                     minHeight = 42.dp,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     yieldToScroll = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("local_folder_rescan_button"),
+                    modifier = Modifier.weight(1f).testTag("local_folder_rescan_button").automationTarget("servers.local.folders.rescan", enabled = canRescan, onClick = onRescan),
                 ) {
                     if (isScanning) {
                         Row(

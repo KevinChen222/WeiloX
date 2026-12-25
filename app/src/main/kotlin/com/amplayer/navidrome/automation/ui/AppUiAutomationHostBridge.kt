@@ -17,10 +17,14 @@ import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
 import com.amplayer.navidrome.core.automation.spi.UiStickyMetrics
 import com.amplayer.navidrome.core.automation.spi.UiTargetInspection
 import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.data.ArtistPageStyle
 import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
+import com.amplayer.navidrome.ui.server.LegacyMigrationUiBridge
 import java.util.Locale
+import java.util.Optional
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.CoroutineContext
@@ -35,6 +39,9 @@ class AppUiAutomationHostBridge internal constructor(
     private val targetRegistry: TargetRegistry,
     stepHandlers: Set<NavigationStepHandler>,
     private val uiDispatcher: CoroutineContext,
+    private val pluginManager: PluginManager? = null,
+    private val sourceRegistry: SourceRegistry? = null,
+    private val legacyMigrationBridge: LegacyMigrationUiBridge? = null,
 ) : UiAutomationHostBridge {
 
     @Inject
@@ -43,12 +50,18 @@ class AppUiAutomationHostBridge internal constructor(
         playbackController: PlaybackController,
         targetRegistry: TargetRegistry,
         stepHandlers: Set<@JvmSuppressWildcards NavigationStepHandler>,
+        optionalPluginManager: Optional<PluginManager>,
+        optionalSourceRegistry: Optional<SourceRegistry>,
+        optionalLegacyMigrationBridge: Optional<LegacyMigrationUiBridge>,
     ) : this(
         registry = registry,
         playbackController = playbackController,
         targetRegistry = targetRegistry,
         stepHandlers = stepHandlers,
         uiDispatcher = AndroidUiDispatcher.Main,
+        pluginManager = optionalPluginManager.orElse(null),
+        sourceRegistry = optionalSourceRegistry.orElse(null),
+        legacyMigrationBridge = optionalLegacyMigrationBridge.orElse(null),
     )
 
     private val stepExecutor = AppUiAutomationStepExecutor(registry, playbackController, stepHandlers, uiDispatcher)
@@ -75,22 +88,37 @@ class AppUiAutomationHostBridge internal constructor(
             activeServerId == null -> UiSourceKind.NONE
             activeServerId.isLocalFolderId -> UiSourceKind.LOCAL
             activeServerId.isPluginId -> UiSourceKind.PLUGIN
-            else -> UiSourceKind.SUBSONIC
+            activeServerId.isSubsonicServerId -> UiSourceKind.SUBSONIC
+            else -> UiSourceKind.NONE
         }
         val pluginState = bindings.libraryBrowseViewModel.pluginLibraryState.value
             .takeIf { it.serverId == activeServerId }
+        val activeCaps = activeServerId?.let { sourceRegistry?.capabilitiesFor(it) } ?: pluginState?.capabilities
+        val supportsFullCatalogSync = activeCaps?.supportsFullCatalogSync
+            ?: (sourceKind == UiSourceKind.LOCAL || sourceKind == UiSourceKind.SUBSONIC)
+        val supportsMusicFolders = activeCaps?.supportsMusicFolders ?: (sourceKind == UiSourceKind.SUBSONIC)
+        val supportsPodcasts = activeCaps?.supportsPodcasts ?: (sourceKind == UiSourceKind.SUBSONIC)
+        val supportsShareManagement = activeCaps?.supportsShareManagement ?: (sourceKind == UiSourceKind.SUBSONIC)
+        val supportsDailyRecommendations = sourceKind == UiSourceKind.LOCAL ||
+            supportsFullCatalogSync ||
+            (activeCaps?.supportsDailyRecommendSongs == true) ||
+            (activeCaps?.supportsDailyRecommendPlaylists == true)
         val isLoggedIn = when (sourceKind) {
             UiSourceKind.PLUGIN -> pluginState?.supportsUserAuth != true || pluginState.isLoggedIn
             UiSourceKind.NONE -> false
             else -> true
         }
-        val hasLocalSource = bindings.serverSessionViewModel.servers.value.any { it.isLocalFolder }
+        val servers = bindings.serverSessionViewModel.servers.value
+        val hasLocalSource = servers.any { it.isLocalFolder }
+        val hasPendingLegacyMigration = (legacyMigrationBridge?.pendingLegacyCount?.value ?: 0) > 0 ||
+            servers.any { it.id.isSubsonicServerId }
+        val installedPluginCount = pluginManager?.installedPlugins?.value?.size ?: 0
         val playback = playbackController.playbackState.value
         val hasPlaybackQueue = playback.currentSong != null || playback.queueSnapshot.items.isNotEmpty()
         val unavailableTargets = buildSet {
             if (!hasPlaybackQueue) addAll(PLAYER_TARGET_IDS)
             val offlineMode = bindings.uiSettingsViewModel.offlineMode.value
-            val pluginSupportsDownload = pluginState?.capabilities?.supportsDownload == true
+            val pluginSupportsDownload = activeCaps?.supportsDownload == true
             if (offlineMode || sourceKind == UiSourceKind.LOCAL || (sourceKind == UiSourceKind.PLUGIN && !pluginSupportsDownload)) {
                 add("library.playlist.track.more.cache")
             }
@@ -132,6 +160,15 @@ class AppUiAutomationHostBridge internal constructor(
             bottomInsetPx = bindings.bottomInsetPxProvider(),
             imeInsetPx = bindings.imeInsetPxProvider(),
             settled = isHostSettled(bindings),
+            pluginPackageId = activeServerId?.pluginPackageIdOrNull,
+            pluginInstanceId = activeServerId?.pluginInstanceIdOrNull,
+            installedPluginCount = installedPluginCount,
+            hasPendingLegacyMigration = hasPendingLegacyMigration,
+            supportsFullCatalogSync = supportsFullCatalogSync,
+            supportsMusicFolders = supportsMusicFolders,
+            supportsPodcasts = supportsPodcasts,
+            supportsShareManagement = supportsShareManagement,
+            supportsDailyRecommendations = supportsDailyRecommendations,
         )
     }
 

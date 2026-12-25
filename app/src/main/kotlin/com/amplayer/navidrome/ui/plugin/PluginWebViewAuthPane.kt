@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
@@ -428,9 +429,7 @@ internal fun PluginWebViewAuthPane(
     }
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("plugin_auth_web_pane"),
+        modifier = modifier.fillMaxSize().testTag("plugin_auth_web_pane").automationTarget("servers.plugin.auth.web.pane"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Mochi top browser control bar
@@ -511,7 +510,7 @@ internal fun PluginWebViewAuthPane(
                 style = MochiButtonStyle.Filled,
                 minHeight = 34.dp,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.testTag("plugin_auth_web_capture_btn"),
+                modifier = Modifier.testTag("plugin_auth_web_capture_btn").automationTarget("servers.plugin.auth.web.capture", enabled = !isSubmitting && initialCookiesPurged),
             ) {
                 Text(
                     text = if (isSubmitting) {

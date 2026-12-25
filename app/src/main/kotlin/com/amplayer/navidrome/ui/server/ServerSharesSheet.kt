@@ -49,8 +49,10 @@ import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.model.ServerConfig
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.model.SubsonicShare
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.source.PluginShareRecord
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.common.ShareMediaCoordinator
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import dagger.hilt.EntryPoint
@@ -76,7 +78,7 @@ import ui.feice.mochi.shape.MochiRoundedRectangle
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 internal interface ServerSharesEntryPoint {
-    fun subsonicApiClient(): SubsonicApiClient
+    fun sourceRegistry(): SourceRegistry
 }
 
 @Immutable
@@ -84,20 +86,19 @@ internal sealed interface ServerSharesUiState {
     data object Loading : ServerSharesUiState
     data object Disabled : ServerSharesUiState
     data class Error(val message: String?) : ServerSharesUiState
-    data class Loaded(val shares: ImmutableList<SubsonicShare>) : ServerSharesUiState
+    data class Loaded(val shares: ImmutableList<PluginShareRecord>) : ServerSharesUiState
 }
 
 /**
- * Mochi bottom sheet under Server Management listing active Subsonic public shares (`getShares`),
- * with copy-link, system share, and confirmed deletion (`deleteShare`), plus empty and
- * sharing-disabled states.
+ * Mochi bottom sheet under Server Management listing active public shares (`listShares`) for
+ * capability-declaring sources, with copy-link, system share, and confirmed deletion (`deleteShare`).
  */
 @Composable
 internal fun ServerSharesSheet(
     server: ServerConfig?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    subsonicApiClientOverride: SubsonicApiClient? = null,
+    sourceRegistryOverride: SourceRegistry? = null,
 ) {
     val visible = server != null
     var renderedServer by remember { mutableStateOf<ServerConfig?>(null) }
@@ -107,28 +108,43 @@ internal fun ServerSharesSheet(
     val context = LocalContext.current
     val toastController = LocalWeiloToastController.current
     val coroutineScope = rememberCoroutineScope()
-    val apiClient = remember(context, subsonicApiClientOverride) {
-        subsonicApiClientOverride ?: EntryPointAccessors.fromApplication(
+    val sourceRegistry = remember(context, sourceRegistryOverride) {
+        sourceRegistryOverride ?: EntryPointAccessors.fromApplication(
             context.applicationContext,
             ServerSharesEntryPoint::class.java,
-        ).subsonicApiClient()
+        ).sourceRegistry()
     }
 
     var uiState by remember(activeServer.id) { mutableStateOf<ServerSharesUiState>(ServerSharesUiState.Loading) }
     var reloadNonce by remember(activeServer.id) { mutableIntStateOf(0) }
     var deletingShareIds by remember(activeServer.id) { mutableStateOf<Set<String>>(emptySet()) }
-    var pendingDeleteShare by remember(activeServer.id) { mutableStateOf<SubsonicShare?>(null) }
+    var pendingDeleteShare by remember(activeServer.id) { mutableStateOf<PluginShareRecord?>(null) }
+
+    if (visible) {
+        RegisterAutomationOverlay(
+            overlayId = "servers.shares",
+            occludedTargetPrefix = "servers.manage",
+            onBack = {
+                if (pendingDeleteShare != null) pendingDeleteShare = null else onDismiss()
+            },
+        )
+    }
 
     LaunchedEffect(visible, activeServer.id, reloadNonce) {
         if (!visible) return@LaunchedEffect
+        val caps = sourceRegistry.capabilitiesFor(activeServer.id)
+        if (sourceRegistry.getSource(activeServer.id) == null || caps?.supportsShareManagement != true) {
+            uiState = ServerSharesUiState.Disabled
+            return@LaunchedEffect
+        }
         uiState = ServerSharesUiState.Loading
         uiState = try {
-            val shares = apiClient.getShares(activeServer.id)
+            val shares = sourceRegistry.listShares(activeServer.id).getOrThrow()
             ServerSharesUiState.Loaded(shares)
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
-            if (ShareMediaCoordinator.isSubsonicSharingDisabled(err)) {
+            if (ShareMediaCoordinator.isSharingDisabled(err)) {
                 ServerSharesUiState.Disabled
             } else {
                 ServerSharesUiState.Error(err.message?.takeIf { it.isNotBlank() })
@@ -159,7 +175,9 @@ internal fun ServerSharesSheet(
                 enabled = uiState !is ServerSharesUiState.Loading,
                 style = MochiButtonStyle.Tonal,
                 size = 36.dp,
-                modifier = Modifier.testTag("server_shares_refresh"),
+                modifier = Modifier
+                    .testTag("server_shares_refresh")
+                    .automationTarget("servers.shares.refresh"),
             ) {
                 WeiloMochiIcon(
                     spec = WeiloMochiIcons.Refresh,
@@ -168,7 +186,9 @@ internal fun ServerSharesSheet(
                 )
             }
         },
-        modifier = modifier.testTag("server_shares_sheet"),
+        modifier = modifier
+            .testTag("server_shares_sheet")
+            .automationTarget("servers.shares.sheet"),
     ) {
         WeiloMochiSheetContent(
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -268,7 +288,7 @@ internal fun ServerSharesSheet(
                     deletingShareIds = deletingShareIds + target.id
                     coroutineScope.launch {
                         try {
-                            apiClient.deleteShare(activeServer.id, target.id)
+                            sourceRegistry.deleteShare(activeServer.id, target.id).getOrThrow()
                             val current = uiState
                             if (current is ServerSharesUiState.Loaded) {
                                 uiState = ServerSharesUiState.Loaded(
@@ -377,7 +397,7 @@ private fun ServerSharesMessageCard(
 
 @Composable
 private fun ServerShareItemCard(
-    share: SubsonicShare,
+    share: PluginShareRecord,
     isDeleting: Boolean,
     onCopyLink: () -> Unit,
     onShareLink: () -> Unit,
@@ -386,114 +406,47 @@ private fun ServerShareItemCard(
     val colors = AmTheme.colors
     val shape = remember { MochiRoundedRectangle(20.dp) }
     val container = weiloMochiListColors().container
-    val title = share.description
-        ?: share.entries.firstOrNull()?.title
-        ?: stringResource(R.string.server_shares_untitled)
+    val title = share.description ?: share.entries.firstOrNull()?.title ?: stringResource(R.string.server_shares_untitled)
     val visitsLabel = stringResource(R.string.server_shares_visits, share.visitCount)
-    val tracksLabel = if (share.entries.isNotEmpty()) {
-        stringResource(R.string.server_shares_tracks_count, share.entries.size)
-    } else {
-        null
-    }
-    val expiresFormatted = remember(share.expiresAtEpochMs, share.expires) {
-        formatShareDate(share.expiresAtEpochMs, share.expires)
-    }
-    val expiresLabel = if (expiresFormatted != null) {
-        stringResource(R.string.server_shares_expires, expiresFormatted)
-    } else {
-        stringResource(R.string.server_shares_never_expires)
-    }
-    val metadataLine = remember(tracksLabel, visitsLabel, expiresLabel) {
-        listOfNotNull(tracksLabel, visitsLabel, expiresLabel).joinToString(" · ")
-    }
+    val tracksLabel = share.entries.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.server_shares_tracks_count, it.size) }
+    val expiresFormatted = remember(share.expiresAtEpochMs) { formatShareDate(share.expiresAtEpochMs) }
+    val expiresLabel = expiresFormatted?.let { stringResource(R.string.server_shares_expires, it) } ?: stringResource(R.string.server_shares_never_expires)
+    val metadataLine = remember(tracksLabel, visitsLabel, expiresLabel) { listOfNotNull(tracksLabel, visitsLabel, expiresLabel).joinToString(" · ") }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("server_share_row_${share.id}")
-            .clip(shape)
-            .background(container, shape)
+        modifier = Modifier.fillMaxWidth().testTag("server_share_row_${share.id}")
+            .automationTarget("servers.shares.item", entryId = share.id)
+            .clip(shape).background(container, shape)
             .border(0.5.dp, colors.glassBorderHighlight, shape)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = title,
-            style = AmTheme.typography.headline,
-            color = colors.labelPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = share.url,
-            style = AmTheme.typography.caption1,
-            color = colors.brandText,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = metadataLine,
-            style = AmTheme.typography.caption1.tabularNumbers,
-            color = colors.labelSecondary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Text(text = title, style = AmTheme.typography.headline, color = colors.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text = share.url, style = AmTheme.typography.caption1, color = colors.brandText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text = metadataLine, style = AmTheme.typography.caption1.tabularNumbers, color = colors.labelSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             WeiloMochiButton(
-                onClick = onCopyLink,
-                enabled = !isDeleting,
-                style = MochiButtonStyle.Tonal,
-                minHeight = 34.dp,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                yieldToScroll = true,
-                modifier = Modifier.testTag("server_share_copy_${share.id}"),
+                onClick = onCopyLink, enabled = !isDeleting, style = MochiButtonStyle.Tonal,
+                minHeight = 34.dp, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), yieldToScroll = true,
+                modifier = Modifier.testTag("server_share_copy_${share.id}").automationTarget("servers.shares.copy", entryId = share.id),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    WeiloMochiIcon(
-                        spec = WeiloMochiIcons.Link,
-                        tint = if (!isDeleting) colors.brandText else colors.labelTertiary,
-                        size = 15.dp,
-                    )
-                    Text(
-                        text = stringResource(R.string.server_shares_copy_action),
-                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (!isDeleting) colors.brandText else colors.labelTertiary,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WeiloMochiIcon(spec = WeiloMochiIcons.Link, tint = if (!isDeleting) colors.brandText else colors.labelTertiary, size = 15.dp)
+                    Text(text = stringResource(R.string.server_shares_copy_action), style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold), color = if (!isDeleting) colors.brandText else colors.labelTertiary)
                 }
             }
             WeiloMochiButton(
-                onClick = onShareLink,
-                enabled = !isDeleting,
-                style = MochiButtonStyle.Tonal,
-                minHeight = 34.dp,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                yieldToScroll = true,
-                modifier = Modifier.testTag("server_share_send_${share.id}"),
+                onClick = onShareLink, enabled = !isDeleting, style = MochiButtonStyle.Tonal,
+                minHeight = 34.dp, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), yieldToScroll = true,
+                modifier = Modifier.testTag("server_share_send_${share.id}").automationTarget("servers.shares.send", entryId = share.id),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(AmIcons.Share),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(
-                            if (!isDeleting) colors.labelPrimary else colors.labelTertiary,
-                        ),
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.server_shares_share_action),
-                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (!isDeleting) colors.labelPrimary else colors.labelTertiary,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Image(painter = rememberVectorPainter(AmIcons.Share), contentDescription = null, colorFilter = ColorFilter.tint(if (!isDeleting) colors.labelPrimary else colors.labelTertiary), modifier = Modifier.size(16.dp))
+                    Text(text = stringResource(R.string.server_shares_share_action), style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold), color = if (!isDeleting) colors.labelPrimary else colors.labelTertiary)
                 }
             }
             Spacer(modifier = Modifier.weight(1f))
@@ -502,34 +455,22 @@ private fun ServerShareItemCard(
                     WeiloMochiActivityIndicator(size = 18.dp, color = colors.destructive)
                 } else {
                     WeiloMochiIconButton(
-                        onClick = onRequestDelete,
-                        contentDescription = stringResource(R.string.server_shares_delete_action),
-                        style = MochiButtonStyle.Tonal,
-                        destructive = true,
-                        size = 34.dp,
-                        yieldToScroll = true,
-                        modifier = Modifier.testTag("server_share_delete_${share.id}"),
-                    ) {
-                        WeiloMochiIcon(
-                            spec = WeiloMochiIcons.Trash,
-                            tint = colors.destructive,
-                            size = 16.dp,
-                        )
-                    }
+                        onClick = onRequestDelete, contentDescription = stringResource(R.string.server_shares_delete_action),
+                        style = MochiButtonStyle.Tonal, destructive = true, size = 34.dp, yieldToScroll = true,
+                        modifier = Modifier.testTag("server_share_delete_${share.id}").automationTarget("servers.shares.delete", entryId = share.id),
+                    ) { WeiloMochiIcon(spec = WeiloMochiIcons.Trash, tint = colors.destructive, size = 16.dp) }
                 }
             }
         }
     }
 }
 
-private fun formatShareDate(epochMs: Long?, raw: String?): String? {
-    if (epochMs != null && epochMs > 0L) {
-        return runCatching {
-            DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
-                .withLocale(Locale.getDefault())
-                .withZone(ZoneId.systemDefault())
-                .format(Instant.ofEpochMilli(epochMs))
-        }.getOrNull()
-    }
-    return raw?.trim()?.takeIf { it.isNotEmpty() }?.substringBefore('T')
+private fun formatShareDate(epochMs: Long?): String? {
+    if (epochMs == null || epochMs <= 0L) return null
+    return runCatching {
+        DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+            .withLocale(Locale.getDefault())
+            .withZone(ZoneId.systemDefault())
+            .format(Instant.ofEpochMilli(epochMs))
+    }.getOrNull()
 }

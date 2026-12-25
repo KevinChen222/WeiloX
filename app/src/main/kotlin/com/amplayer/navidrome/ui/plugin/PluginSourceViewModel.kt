@@ -2,11 +2,9 @@ package com.amplayer.navidrome.ui.plugin
 
 import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import coil3.SingletonImageLoader
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryRepository
@@ -14,6 +12,7 @@ import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackCacheController
 import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginKind
@@ -30,7 +29,6 @@ import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.ByteArrayOutputStream
 import java.util.Optional
 import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
@@ -103,13 +101,13 @@ class PluginSourceViewModel internal constructor(
         serverRepository = serverRepository,
         libraryRepository = libraryRepository,
         sessionCoordinator = sessionCoordinator,
-        readUriBytes = { uri -> readPluginBytesSafely(context, uri) },
+        readUriBytes = { uri -> PluginImportIoHelpers.readPluginBytesSafely(context, uri) },
         getString = { resId, args -> context.getString(resId, *args) },
         clearStreamCacheForServer = playbackCacheController::clearStreamCacheForServer,
         clearCoverCacheForServer = coverArtworkCache::clearForServer,
         clearOtherCacheForServer = { serverId -> otherCacheRepository.clearRemoteOtherCache(serverId) },
-        clearImageMemoryCache = { clearCoilMemoryCache(context) },
-        resolveUriDisplayName = { uri -> resolveDocumentDisplayName(context, uri) },
+        clearImageMemoryCache = { PluginImportIoHelpers.clearCoilMemoryCache(context) },
+        resolveUriDisplayName = { uri -> PluginImportIoHelpers.resolveDocumentDisplayName(context, uri) },
         diagnosticLogger = optionalDiagnosticLogger.orElse(null),
     )
 
@@ -118,27 +116,23 @@ class PluginSourceViewModel internal constructor(
 
     val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> =
         (pluginManager?.installedPlugins ?: flowOf(persistentListOf()))
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.Eagerly,
-                initialValue = pluginManager?.installedPlugins?.value ?: persistentListOf(),
-            )
+            .stateIn(viewModelScope, SharingStarted.Eagerly, pluginManager?.installedPlugins?.value ?: persistentListOf())
+
+    val installedPackages: StateFlow<ImmutableList<InstalledPluginPackage>> =
+        (pluginManager?.installedPackages ?: flowOf(persistentListOf()))
+            .stateIn(viewModelScope, SharingStarted.Eagerly, pluginManager?.installedPackages?.value ?: persistentListOf())
+
+    val multiInstancePackages: StateFlow<ImmutableList<InstalledPluginPackage>> = installedPackages
+        .map { list -> list.filter { it.supportsMultiInstance && it.kind == PluginKind.PRIMARY }.toImmutableList() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, persistentListOf())
 
     val primaryPlugins: StateFlow<ImmutableList<InstalledPlugin>> = installedPlugins
         .map { list -> list.filter { it.isPrimarySource }.toImmutableList() }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = persistentListOf(),
-        )
+        .stateIn(viewModelScope, SharingStarted.Eagerly, persistentListOf())
 
     val enhancerPlugins: StateFlow<ImmutableList<InstalledPlugin>> = installedPlugins
         .map { list -> list.filter { it.isLxEnhancer }.toImmutableList() }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = persistentListOf(),
-        )
+        .stateIn(viewModelScope, SharingStarted.Eagerly, persistentListOf())
 
     private val _importState = MutableStateFlow(PluginImportUiState())
     val importState: StateFlow<PluginImportUiState> = _importState.asStateFlow()
@@ -156,113 +150,55 @@ class PluginSourceViewModel internal constructor(
         )
     }
 
-    internal fun previewLocalPluginBytes(
+    fun previewLocalPluginBytes(
         readBytes: suspend () -> Result<ByteArray>,
         resolveDisplayName: suspend () -> String? = { null },
     ) {
-        val manager = pluginManager
-        if (manager == null) {
+        val manager = pluginManager ?: run {
             _importState.update { it.copy(errorMessage = getString(R.string.plugin_runtime_unavailable, emptyArray())) }
             return
         }
         viewModelScope.launch {
-            _importState.value = PluginImportUiState(
-                isLoading = true,
-                origin = PluginImportOrigin.STANDARD,
-            )
+            _importState.value = PluginImportUiState(isLoading = true, origin = PluginImportOrigin.STANDARD)
             val (bytesResult, displayName) = withContext(ioDispatcher) {
                 readBytes() to runSuspendCatching { resolveDisplayName() }.getOrNull()
             }
             val rawBytes = bytesResult.getOrElse { err ->
                 val message = when (err) {
                     is PluginImportTooLargeException -> getString(R.string.plugin_import_file_too_large, emptyArray())
-                    else -> err.message?.takeIf { it.isNotBlank() }
-                        ?: getString(R.string.plugin_import_file_read_error, emptyArray())
+                    else -> err.message?.takeIf { it.isNotBlank() } ?: getString(R.string.plugin_import_file_read_error, emptyArray())
                 }
                 _importState.update { it.copy(isLoading = false, errorMessage = message) }
                 return@launch
             }
-
             if (rawBytes.isEmpty()) {
-                _importState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = getString(R.string.plugin_import_file_read_error, emptyArray()),
-                    )
-                }
+                _importState.update { it.copy(isLoading = false, errorMessage = getString(R.string.plugin_import_file_read_error, emptyArray())) }
                 return@launch
             }
-
-            val previewResult = runSuspendCatching {
-                manager.previewPluginFromBytes(
-                    bytes = rawBytes,
-                    fileName = displayName,
-                    srcUrl = null,
-                ).getOrThrow()
-            }
-            previewResult.onSuccess { preview ->
-                _importState.update {
-                    it.copy(
-                        isLoading = false,
-                        pendingPreview = preview,
-                        pendingPermissionDiff = null,
-                        isPendingUpdate = false,
-                        errorMessage = null,
-                    )
+            runSuspendCatching { manager.previewPluginFromBytes(rawBytes, displayName, null).getOrThrow() }
+                .onSuccess { preview ->
+                    _importState.update { it.copy(isLoading = false, pendingPreview = preview, pendingPermissionDiff = null, isPendingUpdate = false, errorMessage = null) }
+                }.onFailure { err ->
+                    _importState.update { it.copy(isLoading = false, errorMessage = err.message?.takeIf { m -> m.isNotBlank() } ?: getString(R.string.plugin_import_file_read_error, emptyArray())) }
                 }
-            }.onFailure { err ->
-                _importState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = err.message?.takeIf { m -> m.isNotBlank() }
-                            ?: getString(R.string.plugin_import_file_read_error, emptyArray()),
-                    )
-                }
-            }
         }
     }
 
-    fun previewScriptUrl(
-        rawUrl: String,
-        origin: PluginImportOrigin = PluginImportOrigin.STANDARD,
-    ) {
-        val manager = pluginManager
-        if (manager == null) {
-            _importState.value = PluginImportUiState(
-                origin = origin,
-                errorMessage = getString(R.string.plugin_runtime_unavailable, emptyArray()),
-            )
+    fun previewScriptUrl(rawUrl: String, origin: PluginImportOrigin = PluginImportOrigin.STANDARD) {
+        val manager = pluginManager ?: run {
+            _importState.value = PluginImportUiState(origin = origin, errorMessage = getString(R.string.plugin_runtime_unavailable, emptyArray()))
             return
         }
         val cleanedUrl = rawUrl.trim()
         if (cleanedUrl.isEmpty()) return
         viewModelScope.launch {
-            _importState.value = PluginImportUiState(
-                isLoading = true,
-                origin = origin,
-            )
-            val previewResult = runSuspendCatching {
-                manager.previewPluginFromUrl(cleanedUrl).getOrThrow()
-            }
-            previewResult.onSuccess { preview ->
-                _importState.update {
-                    it.copy(
-                        isLoading = false,
-                        pendingPreview = preview,
-                        pendingPermissionDiff = null,
-                        isPendingUpdate = false,
-                        errorMessage = null,
-                    )
+            _importState.value = PluginImportUiState(isLoading = true, origin = origin)
+            runSuspendCatching { manager.previewPluginFromUrl(cleanedUrl).getOrThrow() }
+                .onSuccess { preview ->
+                    _importState.update { it.copy(isLoading = false, pendingPreview = preview, pendingPermissionDiff = null, isPendingUpdate = false, errorMessage = null) }
+                }.onFailure { err ->
+                    _importState.update { it.copy(isLoading = false, errorMessage = err.message?.takeIf { m -> m.isNotBlank() } ?: err.javaClass.simpleName) }
                 }
-            }.onFailure { err ->
-                _importState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = err.message?.takeIf { m -> m.isNotBlank() }
-                            ?: err.javaClass.simpleName,
-                    )
-                }
-            }
         }
     }
 
@@ -433,6 +369,94 @@ class PluginSourceViewModel internal constructor(
         }
     }
 
+    fun createPluginInstance(
+        packageId: String,
+        instanceName: String,
+        activateIfFirstSource: Boolean = true,
+        onCreated: (InstalledPlugin) -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        val manager = pluginManager ?: return
+        viewModelScope.launch {
+            val res = runSuspendCatching {
+                manager.createInstance(packageId = packageId, instanceName = instanceName.trim()).getOrThrow()
+            }
+            res.onSuccess { created ->
+                if (created.isPrimarySource && created.enabled) {
+                    val hasActive = runSuspendCatching { serverRepository.activeServer.first() != null }.getOrDefault(false)
+                    val shouldActivate = activateIfFirstSource && !hasActive
+                    if (shouldActivate) sessionCoordinator.prepareSwitch(created.serverId)
+                    runSuspendCatching {
+                        serverRepository.savePluginServer(created.serverId, created.name, activateImmediately = shouldActivate)
+                    }
+                }
+                onCreated(created)
+            }.onFailure { err ->
+                onError(err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName)
+            }
+        }
+    }
+
+    fun renamePluginInstance(
+        instanceScopeKey: String,
+        newName: String,
+        onRenamed: (InstalledPlugin) -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        val manager = pluginManager ?: return
+        viewModelScope.launch {
+            val res = runSuspendCatching { manager.renameInstance(instanceScopeKey, newName.trim()).getOrThrow() }
+            res.onSuccess { renamed ->
+                if (renamed.isPrimarySource && renamed.enabled) {
+                    runSuspendCatching { serverRepository.savePluginServer(renamed.serverId, renamed.name, activateImmediately = false) }
+                }
+                onRenamed(renamed)
+            }.onFailure { err ->
+                onError(err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName)
+            }
+        }
+    }
+
+    fun deletePluginInstance(
+        instanceScopeKey: String,
+        onCompleted: () -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        val manager = pluginManager ?: return
+        viewModelScope.launch {
+            val target = installedPlugins.value.firstOrNull { it.pluginId == instanceScopeKey }
+            val serverId = target?.serverId ?: ServerId.forPlugin(instanceScopeKey)
+            if (target?.isPrimarySource != false) detachPluginServerIfPresent(serverId)
+            val res = runSuspendCatching { manager.deleteInstance(instanceScopeKey).getOrThrow() }
+            res.onSuccess {
+                clearAllCachesForServer(manager, serverId)
+                onCompleted()
+            }.onFailure { err ->
+                err.message?.takeIf { it.isNotBlank() }?.let(onError)
+            }
+        }
+    }
+
+    fun uninstallPluginPackage(
+        packageId: String,
+        onCompleted: () -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        val manager = pluginManager ?: return
+        viewModelScope.launch {
+            val targets = installedPlugins.value.filter { it.packageId == packageId }
+            val serverIds = targets.map { it.serverId }.ifEmpty { listOf(ServerId.forPlugin(packageId)) }
+            serverIds.forEach { detachPluginServerIfPresent(it) }
+            val res = runSuspendCatching { manager.uninstallPackage(packageId).getOrThrow() }
+            res.onSuccess {
+                serverIds.forEach { clearAllCachesForServer(manager, it) }
+                onCompleted()
+            }.onFailure { err ->
+                err.message?.takeIf { it.isNotBlank() }?.let(onError)
+            }
+        }
+    }
+
     fun uninstallPlugin(
         pluginId: String,
         onCompleted: () -> Unit = {},
@@ -442,25 +466,25 @@ class PluginSourceViewModel internal constructor(
         viewModelScope.launch {
             val target = installedPlugins.value.firstOrNull { it.pluginId == pluginId }
             val serverId = target?.serverId ?: ServerId.forPlugin(pluginId)
-            if (target?.isPrimarySource != false) {
-                detachPluginServerIfPresent(serverId)
-            }
-            val res = runSuspendCatching {
-                manager.uninstallPlugin(pluginId).getOrThrow()
-            }
+            if (target?.isPrimarySource != false) detachPluginServerIfPresent(serverId)
+            val res = runSuspendCatching { manager.uninstallPlugin(pluginId).getOrThrow() }
             res.onSuccess {
-                withContext(Dispatchers.IO) {
-                    runSuspendCatching { libraryRepository.clearServerData(serverId) }
-                    runSuspendCatching { clearStreamCacheForServer(serverId) }
-                    runSuspendCatching { clearCoverCacheForServer(serverId) }
-                    runSuspendCatching { clearOtherCacheForServer(serverId) }
-                    runSuspendCatching { manager.clearSnapshotCache(serverId) }
-                    runSuspendCatching { clearImageMemoryCache() }
-                }
+                clearAllCachesForServer(manager, serverId)
                 onCompleted()
             }.onFailure { err ->
                 err.message?.takeIf { it.isNotBlank() }?.let(onError)
             }
+        }
+    }
+
+    private suspend fun clearAllCachesForServer(manager: PluginManager, serverId: ServerId) {
+        withContext(Dispatchers.IO) {
+            runSuspendCatching { libraryRepository.clearServerData(serverId) }
+            runSuspendCatching { clearStreamCacheForServer(serverId) }
+            runSuspendCatching { clearCoverCacheForServer(serverId) }
+            runSuspendCatching { clearOtherCacheForServer(serverId) }
+            runSuspendCatching { manager.clearSnapshotCache(serverId) }
+            runSuspendCatching { clearImageMemoryCache() }
         }
     }
 
@@ -541,50 +565,5 @@ class PluginSourceViewModel internal constructor(
 
     companion object {
         internal const val MAX_PLUGIN_IMPORT_BYTES: Int = 9 * 512 * 1024 // 4.5 MiB
-
-        private fun clearCoilMemoryCache(context: Context) {
-            runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
-        }
-
-        private fun readPluginBytesSafely(context: Context, uri: Uri): Result<ByteArray> = runCatching {
-            val stream = context.contentResolver.openInputStream(uri)
-                ?: throw IllegalStateException("Unable to open selected document")
-            stream.use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(DEFAULT_BUFFER_SIZE)
-                while (true) {
-                    val read = input.read(buf)
-                    if (read == -1) break
-                    if (out.size() + read > MAX_PLUGIN_IMPORT_BYTES) {
-                        throw PluginImportTooLargeException()
-                    }
-                    out.write(buf, 0, read)
-                }
-                out.toByteArray()
-            }
-        }
-
-        private fun resolveDocumentDisplayName(context: Context, uri: Uri): String? {
-            val queried = runCatching {
-                context.contentResolver.query(
-                    uri,
-                    arrayOf(OpenableColumns.DISPLAY_NAME),
-                    null,
-                    null,
-                    null,
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() } else null
-                    } else {
-                        null
-                    }
-                }
-            }.getOrNull()
-            return queried ?: uri.lastPathSegment
-                ?.substringAfterLast('/')
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-        }
     }
 }

@@ -31,11 +31,6 @@ import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
-import com.amplayer.navidrome.core.model.SearchResults
-import com.amplayer.navidrome.core.subsonic.model.SubsonicArtistInfo2
 import com.amplayer.navidrome.ui.DetailRouteKey
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.artist.partitionArtistAlbumsAndAppearsOn
@@ -111,34 +106,22 @@ class ArtistExtrasCoordinatorTest {
     }
 
     @Test
-    fun `subsonic online fetches top songs and artistInfo2 concurrently with server-first priority`() = runTest {
-        val gate = CompletableDeferred<Unit>()
-        val inFlight = AtomicInteger(0)
-        val maxObservedConcurrency = AtomicInteger(0)
-
-        fun recordConcurrency() {
-            val active = inFlight.incrementAndGet()
-            maxObservedConcurrency.updateAndGet { prev -> maxOf(prev, active) }
-        }
-
+    fun `catalog source online fetches top songs and artist info via SourceRegistry with deduplication`() = runTest {
         val repo = FakeLibraryRepository(
             topSongsByArtist = persistentListOf(song("room-1")),
         )
-        val api = FakeSubsonicApiClient(
-            topSongsHandler = { _, _, _ ->
-                recordConcurrency()
-                if (inFlight.get() >= 2) gate.complete(Unit)
-                gate.await()
-                inFlight.decrementAndGet()
-                persistentListOf(song("srv-1"), song("srv-2"), song("srv-1"))
-            },
-            artistInfo2Handler = { _, _, _ ->
-                recordConcurrency()
-                if (inFlight.get() >= 2) gate.complete(Unit)
-                gate.await()
-                inFlight.decrementAndGet()
-                SubsonicArtistInfo2(
+        var infoCalls = 0
+        val source = FakePluginMusicSource(
+            serverId = subsonicServerId,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsFullCatalogSync = true,
+                supportsArtistInfo = true,
+            ),
+            artistInfoHandler = {
+                infoCalls += 1
+                PluginArtistInfo(
                     biography = "<p>Indie band &amp; friends. <a href=\"https://last.fm\">Read more on Last.fm</a>.</p>",
+                    topSongs = persistentListOf(song("srv-1"), song("srv-2"), song("srv-1")),
                     similarArtists = persistentListOf(
                         artist("ar-1", "Self"),
                         artist("ar-2", "Similar Two"),
@@ -151,9 +134,8 @@ class ArtistExtrasCoordinatorTest {
         val coordinator = ArtistExtrasCoordinator(
             scope = backgroundScope,
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = newSessionCoordinator(subsonicServerId),
-            sourceRegistry = null,
+            sourceRegistry = SingleSourceRegistry(source),
             isOfflineMode = { false },
         )
 
@@ -161,37 +143,40 @@ class ArtistExtrasCoordinatorTest {
         coordinator.awaitPendingForTest()
 
         val state = coordinator.observeArtistExtras(subsonicServerId, "ar-1").value
-        assertEquals(2, maxObservedConcurrency.get())
         assertEquals(listOf("srv-1", "srv-2"), state.topSongs.map { it.id })
-        assertEquals(0, repo.getTopSongsCalls)
         assertEquals("Indie band & friends.", state.biography)
         assertEquals(listOf("ar-2", "ar-3"), state.similarArtists.map { it.id })
         assertTrue(state.hasLoaded)
         assertFalse(state.isLoadingTopSongs)
         assertFalse(state.isLoadingInfo)
 
-        // Recomposition / repeat call does not re-fetch redundantly
         coordinator.ensureLoaded(subsonicServerId, artistId = "ar-1", artistName = "Band A")
         coordinator.awaitPendingForTest()
-        assertEquals(1, api.getTopSongsCalls)
-        assertEquals(1, api.getArtistInfo2Calls)
+        assertEquals(1, infoCalls)
     }
 
     @Test
-    fun `subsonic empty top songs falls back to Room getTopSongsByArtist`() = runTest {
+    fun `catalog source empty top songs falls back to Room getTopSongsByArtist`() = runTest {
         val repo = FakeLibraryRepository(
             topSongsByArtist = persistentListOf(song("room-top-1"), song("room-top-2")),
         )
-        val api = FakeSubsonicApiClient(
-            topSongsHandler = { _, _, _ -> persistentListOf() },
-            artistInfo2Handler = { _, _, _ -> SubsonicArtistInfo2(biography = "Bio text") },
+        var infoCalls = 0
+        val source = FakePluginMusicSource(
+            serverId = subsonicServerId,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsFullCatalogSync = true,
+                supportsArtistInfo = true,
+            ),
+            artistInfoHandler = {
+                infoCalls += 1
+                PluginArtistInfo(biography = "Bio text")
+            },
         )
         val coordinator = ArtistExtrasCoordinator(
             scope = backgroundScope,
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = newSessionCoordinator(subsonicServerId),
-            sourceRegistry = null,
+            sourceRegistry = SingleSourceRegistry(source),
             isOfflineMode = { false },
         )
 
@@ -199,27 +184,30 @@ class ArtistExtrasCoordinatorTest {
         coordinator.awaitPendingForTest()
 
         val state = coordinator.observeArtistExtras(subsonicServerId, "ar-1").value
-        assertEquals(1, api.getTopSongsCalls)
+        assertEquals(1, infoCalls)
         assertEquals(1, repo.getTopSongsCalls)
         assertEquals(listOf("room-top-1", "room-top-2"), state.topSongs.map { it.id })
         assertEquals("Bio text", state.biography)
     }
 
     @Test
-    fun `subsonic getTopSongs failure gracefully falls back to Room`() = runTest {
+    fun `catalog source artist info failure gracefully falls back to Room`() = runTest {
         val repo = FakeLibraryRepository(
             topSongsByArtist = persistentListOf(song("room-fallback-1")),
         )
-        val api = FakeSubsonicApiClient(
-            topSongsHandler = { _, _, _ -> throw IOException("timeout") },
-            artistInfo2Handler = { _, _, _ -> throw IOException("timeout") },
+        val source = FakePluginMusicSource(
+            serverId = subsonicServerId,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsFullCatalogSync = true,
+                supportsArtistInfo = true,
+            ),
+            artistInfoHandler = { throw IOException("timeout") },
         )
         val coordinator = ArtistExtrasCoordinator(
             scope = backgroundScope,
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = newSessionCoordinator(subsonicServerId),
-            sourceRegistry = null,
+            sourceRegistry = SingleSourceRegistry(source),
             isOfflineMode = { false },
         )
 
@@ -233,37 +221,45 @@ class ArtistExtrasCoordinatorTest {
     }
 
     @Test
-    fun `subsonic offline uses Room directly with zero network and upgrades once online`() = runTest {
+    fun `catalog source offline uses Room directly with zero network and upgrades once online`() = runTest {
         var offline = true
+        var infoCalls = 0
         val repo = FakeLibraryRepository(
             topSongsByArtist = persistentListOf(song("room-offline-1")),
         )
-        val api = FakeSubsonicApiClient(
-            topSongsHandler = { _, _, _ -> persistentListOf(song("online-1")) },
-            artistInfo2Handler = { _, _, _ -> SubsonicArtistInfo2(biography = "Online bio") },
+        val source = FakePluginMusicSource(
+            serverId = subsonicServerId,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsFullCatalogSync = true,
+                supportsArtistInfo = true,
+            ),
+            artistInfoHandler = {
+                infoCalls += 1
+                PluginArtistInfo(
+                    biography = "Online bio",
+                    topSongs = persistentListOf(song("online-1")),
+                )
+            },
         )
         val coordinator = ArtistExtrasCoordinator(
             scope = backgroundScope,
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = newSessionCoordinator(subsonicServerId),
-            sourceRegistry = null,
+            sourceRegistry = SingleSourceRegistry(source),
             isOfflineMode = { offline },
         )
 
         coordinator.ensureLoaded(subsonicServerId, artistId = "ar-1", artistName = "Band A")
         coordinator.awaitPendingForTest()
         val offlineState = coordinator.observeArtistExtras(subsonicServerId, "ar-1").value
-        assertEquals(0, api.getTopSongsCalls)
-        assertEquals(0, api.getArtistInfo2Calls)
+        assertEquals(0, infoCalls)
         assertEquals(listOf("room-offline-1"), offlineState.topSongs.map { it.id })
 
         offline = false
         coordinator.ensureLoaded(subsonicServerId, artistId = "ar-1", artistName = "Band A")
         coordinator.awaitPendingForTest()
         val onlineState = coordinator.observeArtistExtras(subsonicServerId, "ar-1").value
-        assertEquals(1, api.getTopSongsCalls)
-        assertEquals(1, api.getArtistInfo2Calls)
+        assertEquals(1, infoCalls)
         assertEquals(listOf("online-1"), onlineState.topSongs.map { it.id })
         assertEquals("Online bio", onlineState.biography)
     }
@@ -274,11 +270,9 @@ class ArtistExtrasCoordinatorTest {
             topSongsByArtist = persistentListOf(song("local-1", localServerId)),
             appearsOnAlbums = persistentListOf(album("ao-1", artistId = "other", serverId = localServerId)),
         )
-        val api = FakeSubsonicApiClient()
         val coordinator = ArtistExtrasCoordinator(
             scope = backgroundScope,
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = newSessionCoordinator(localServerId),
             sourceRegistry = null,
             isOfflineMode = { false },
@@ -289,8 +283,6 @@ class ArtistExtrasCoordinatorTest {
 
         val state = coordinator.observeArtistExtras(localServerId, "local-ar").value
         val appearsOn = coordinator.observeAppearsOnAlbums(localServerId, "local-ar").first()
-        assertEquals(0, api.getTopSongsCalls)
-        assertEquals(0, api.getArtistInfo2Calls)
         assertEquals(listOf("local-1"), state.topSongs.map { it.id })
         assertEquals(listOf("ao-1"), appearsOn.map { it.id })
     }
@@ -298,7 +290,6 @@ class ArtistExtrasCoordinatorTest {
     @Test
     fun `plugin source calls getArtistInfo only when supported and skips topSongs`() = runTest {
         val repo = FakeLibraryRepository(topSongsByArtist = persistentListOf(song("room-x", pluginServerId)))
-        val api = FakeSubsonicApiClient()
         val pluginSource = FakePluginMusicSource(
             serverId = pluginServerId,
             capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsArtistInfo = true),
@@ -314,7 +305,6 @@ class ArtistExtrasCoordinatorTest {
         val coordinator = ArtistExtrasCoordinator(
             scope = backgroundScope,
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = newSessionCoordinator(pluginServerId),
             sourceRegistry = registry,
             isOfflineMode = { false },
@@ -325,7 +315,6 @@ class ArtistExtrasCoordinatorTest {
 
         val state = coordinator.observeArtistExtras(pluginServerId, "p-ar-1").value
         assertEquals(0, repo.getTopSongsCalls)
-        assertEquals(0, api.getTopSongsCalls)
         assertTrue(state.topSongs.isEmpty())
         assertEquals("Plugin bio", state.biography)
         assertEquals(listOf("p-sim-1"), state.similarArtists.map { it.id })
@@ -335,11 +324,9 @@ class ArtistExtrasCoordinatorTest {
     @Test
     fun `cache enforces LRU bound and clearAll resets on session switch`() = runTest {
         val repo = FakeLibraryRepository(topSongsByArtist = persistentListOf(song("room-1")))
-        val api = FakeSubsonicApiClient()
         val coordinator = ArtistExtrasCoordinator(
             scope = backgroundScope,
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = newSessionCoordinator(subsonicServerId),
             sourceRegistry = null,
             isOfflineMode = { true },
@@ -397,7 +384,6 @@ class ArtistExtrasCoordinatorTest {
     @Test
     fun `plugin artist extras clear cached auth capabilities on auth state change and reload cleanly`() = runTest {
         val repo = FakeLibraryRepository()
-        val api = FakeSubsonicApiClient()
         var loggedIn = true
         val pluginSource = FakePluginMusicSource(
             serverId = pluginServerId,
@@ -417,7 +403,6 @@ class ArtistExtrasCoordinatorTest {
         val coordinator = ArtistExtrasCoordinator(
             scope = backgroundScope,
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = newSessionCoordinator(pluginServerId),
             sourceRegistry = SingleSourceRegistry(pluginSource),
             isOfflineMode = { false },
@@ -445,7 +430,6 @@ class ArtistExtrasCoordinatorTest {
     @Test
     fun `plugin artist avatar hydrates from getArtistInfo, openArtist upgrade, and followedArtists without race loss`() = runTest {
         val repo = FakeLibraryRepository()
-        val api = FakeSubsonicApiClient()
         val artistDetailGate = CompletableDeferred<Unit>()
         val latestAlbum = album("al-2026", artistId = "ar-oasis", year = 2026, serverId = pluginServerId)
             .copy(coverArtId = "https://cdn.example.com/album_2026.jpg")
@@ -493,7 +477,6 @@ class ArtistExtrasCoordinatorTest {
             scope = backgroundScope,
             activeServer = MutableStateFlow(null),
             libraryRepository = repo,
-            subsonicApiClient = api,
             sessionCoordinator = newSessionCoordinator(pluginServerId),
             sourceRegistry = registry,
             isOfflineMode = { false },
@@ -624,42 +607,5 @@ class ArtistExtrasCoordinatorTest {
         override suspend fun clearServerData(serverId: ServerId) = Unit
         override suspend fun replaceLocalFolderLibrary(serverId: ServerId, songs: List<Song>, albums: List<Album>, artists: List<Artist>, genres: List<Genre>, playlists: List<PlaylistWithSongs>) = Unit
         override suspend fun loadLocalAlbums(serverId: ServerId, listType: AlbumListType, limit: Int): ImmutableList<Album> = persistentListOf()
-    }
-
-    private class FakeSubsonicApiClient(
-        private val topSongsHandler: suspend (ServerId, String, Int) -> ImmutableList<Song> = { _, _, _ -> persistentListOf() },
-        private val artistInfo2Handler: suspend (ServerId, String, Int) -> SubsonicArtistInfo2 = { _, _, _ -> SubsonicArtistInfo2() },
-    ) : SubsonicApiClient {
-        var getTopSongsCalls = 0
-        var getArtistInfo2Calls = 0
-
-        override suspend fun getTopSongs(serverId: ServerId, artistName: String, count: Int): ImmutableList<Song> {
-            getTopSongsCalls += 1
-            return topSongsHandler(serverId, artistName, count)
-        }
-
-        override suspend fun getArtistInfo2(serverId: ServerId, artistId: String, count: Int): SubsonicArtistInfo2 {
-            getArtistInfo2Calls += 1
-            return artistInfo2Handler(serverId, artistId, count)
-        }
-
-        override suspend fun getOpenSubsonicExtensions(baseUrl: String, fallbackUrl: String?, allowInsecureHttp: Boolean, pinnedCertSha256: String?) = OpenSubsonicCapabilities()
-        override suspend fun ping(server: ServerConfig, secret: String) = PingResult()
-        override suspend fun ping(serverId: ServerId) = PingResult()
-        override suspend fun getAlbumList2(serverId: ServerId, type: AlbumListType, size: Int, offset: Int, genre: String?, musicFolderId: String?, fromYear: Int?, toYear: Int?): ImmutableList<Album> = persistentListOf()
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs = error("unused")
-        override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = persistentListOf()
-        override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = error("unused")
-        override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = persistentListOf()
-        override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs = error("unused")
-        override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = persistentListOf()
-        override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?): StarredItems = StarredItems()
-        override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = persistentListOf()
-        override suspend fun getIndexes(serverId: ServerId, musicFolderId: String?, ifModifiedSince: Long?) = IndexesResult()
-        override suspend fun search3(serverId: ServerId, query: String, artistCount: Int, artistOffset: Int, albumCount: Int, albumOffset: Int, songCount: Int, songOffset: Int, musicFolderId: String?) = SearchResults()
-        override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> = persistentListOf()
-        override suspend fun getRandomSongs(serverId: ServerId, size: Int, genre: String?, musicFolderId: String?): ImmutableList<Song> = persistentListOf()
-        override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
-        override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
     }
 }

@@ -18,9 +18,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,25 +43,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
-import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogScrollContent
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRadioRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
-import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
@@ -77,18 +78,30 @@ import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
 import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.basic.MochiButtonStyle
-import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.list.MochiListDefaults
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiTheme
 
+@Stable
+internal class PluginDiagnosticActions(
+    val logCount: Int = 0,
+    val onShareDiagnosticLog: () -> Unit = {},
+    val onExportDiagnosticLogToFile: () -> Unit = {},
+    val onClearDiagnosticLogs: () -> Unit = {},
+)
+
+@Stable
+internal class PluginInstanceActions(
+    val openVariablesInitially: Boolean = false,
+    val onConsumedOpenVariables: () -> Unit = {},
+    val onRenameInstance: (newName: String, onDone: () -> Unit, onError: (String) -> Unit) -> Unit = { _, onDone, _ -> onDone() },
+    val onDeleteInstance: (() -> Unit)? = null,
+    val onUninstallPackage: (() -> Unit)? = null,
+)
+
 /**
- * Pure Mochi management screen for a single installed plugin (primary source or LX enhancer):
- * - Activate as active source (primary sources)
- * - Open Mochi 3-state Account Sign-In / Parameter Config sheet
- * - Attach / detach LX Music high-quality stream enhancer
- * - Enable / disable toggle, update from URL, metadata summary, and hold-to-confirm uninstall
+ * Pure Mochi management screen for a single installed plugin or multi-instance server.
  */
 @Composable
 internal fun PluginDetailScreen(
@@ -115,14 +128,11 @@ internal fun PluginDetailScreen(
     onRefreshAuthStatus: suspend (pluginId: String) -> Result<PluginAuthState>,
     onLogout: suspend (pluginId: String) -> Result<PluginAuthState>,
     onAuthChanged: () -> Unit = {},
-    diagnosticLogCount: Int = 0,
-    onShareDiagnosticLog: () -> Unit = {},
-    onExportDiagnosticLogToFile: () -> Unit = {},
-    onClearDiagnosticLogs: () -> Unit = {},
+    diagnosticActions: PluginDiagnosticActions = PluginDiagnosticActions(),
+    instanceActions: PluginInstanceActions? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
-    val toastController = LocalWeiloToastController.current
     val topBarBackdrop = rememberLiquidBackdrop()
     val dialogBackdrop = rememberLiquidBackdrop()
     val dialogBackdropTracker = rememberModalBackdropDemandTracker()
@@ -130,18 +140,32 @@ internal fun PluginDetailScreen(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val topContentClearance = computeSettingsSubPageTopClearance(statusBarTop)
+    val detailListState = rememberLazyListState()
     var showAuthSheet by rememberSaveable(plugin.pluginId) { mutableStateOf(false) }
     var authInitialTab by remember(plugin.pluginId) { mutableStateOf<PluginAuthTab?>(null) }
     var showEnhancerPicker by rememberSaveable(plugin.pluginId) { mutableStateOf(false) }
     var showUninstallConfirm by rememberSaveable(plugin.pluginId) { mutableStateOf(false) }
+    var showDeleteInstanceConfirm by rememberSaveable(plugin.pluginId) { mutableStateOf(false) }
+    var showRenameDialog by rememberSaveable(plugin.pluginId) { mutableStateOf(false) }
+    var isRenaming by remember(plugin.pluginId) { mutableStateOf(false) }
+    var renameError by remember(plugin.pluginId) { mutableStateOf<String?>(null) }
+
+    RegisterAutomationScrollContainer("servers.plugin.detail.list", listState = detailListState)
+    LaunchedEffect(plugin.pluginId, instanceActions?.openVariablesInitially) {
+        if (instanceActions?.openVariablesInitially == true && plugin.authSpec.hasUserVariables) {
+            authInitialTab = PluginAuthTab.VARIABLES
+            showAuthSheet = true
+            instanceActions.onConsumedOpenVariables()
+        }
+    }
 
     val hasActiveOverlay = showAuthSheet ||
         showEnhancerPicker ||
         showUninstallConfirm ||
+        showDeleteInstanceConfirm ||
+        showRenameDialog ||
         dialogBackdropTracker.isActive
-    BackHandler(enabled = !hasActiveOverlay) {
-        onBack()
-    }
+    BackHandler(enabled = !hasActiveOverlay) { onBack() }
 
     val attachedEnhancer = remember(plugin.attachedEnhancerId, availableEnhancers) {
         availableEnhancers.firstOrNull { it.pluginId == plugin.attachedEnhancerId }
@@ -184,7 +208,6 @@ internal fun PluginDetailScreen(
         },
         singleJsLabel = stringResource(R.string.plugin_format_single_js),
     )
-    val enhancerUpdatedToast = stringResource(R.string.plugin_detail_enhancer_updated)
     val tileShape = remember { MochiRoundedRectangle(7.dp) }
     val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
 
@@ -196,9 +219,11 @@ internal fun PluginDetailScreen(
                 enabled = dialogBackdropTracker.isActive,
             )
             .background(colors.bgGroupedPrimary)
-            .testTag("plugin_detail_screen"),
+            .testTag("plugin_detail_screen")
+            .automationTarget("servers.plugin.detail.screen"),
     ) {
         LazyColumn(
+            state = detailListState,
             modifier = Modifier
                 .fillMaxSize()
                 .liquidGlassSource(
@@ -327,7 +352,8 @@ internal fun PluginDetailScreen(
                             hapticOnClick = true,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("plugin_detail_activate_btn"),
+                                .testTag("plugin_detail_activate_btn")
+                                .automationTarget("servers.plugin.detail.activate", enabled = plugin.enabled, onClick = onSelectAsActive),
                         ) {
                             Text(
                                 text = stringResource(R.string.plugin_detail_switch_active),
@@ -374,7 +400,9 @@ internal fun PluginDetailScreen(
                                 authInitialTab = null
                                 showAuthSheet = true
                             },
-                            modifier = Modifier.testTag("plugin_detail_open_auth_row"),
+                            modifier = Modifier
+                                .testTag("plugin_detail_open_auth_row")
+                                .automationTarget("servers.plugin.detail.auth", onClick = { authInitialTab = null; showAuthSheet = true }),
                         )
                         if (plugin.authSpec.hasUserVariables) {
                             WeiloMochiListRow(
@@ -382,23 +410,17 @@ internal fun PluginDetailScreen(
                                 chevron = true,
                                 leading = {
                                     Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .background(colors.surfaceElevated, tileShape),
+                                        modifier = Modifier.size(28.dp).background(colors.surfaceElevated, tileShape),
                                         contentAlignment = Alignment.Center,
-                                    ) {
-                                        WeiloMochiIcon(
-                                            spec = WeiloMochiIcons.Key,
-                                            tint = colors.labelPrimary,
-                                            size = 16.dp,
-                                        )
-                                    }
+                                    ) { WeiloMochiIcon(spec = WeiloMochiIcons.Key, tint = colors.labelPrimary, size = 16.dp) }
                                 },
                                 onClick = {
                                     authInitialTab = PluginAuthTab.VARIABLES
                                     showAuthSheet = true
                                 },
-                                modifier = Modifier.testTag("plugin_detail_open_vars_row"),
+                                modifier = Modifier
+                                    .testTag("plugin_detail_open_vars_row")
+                                    .automationTarget("servers.plugin.detail.variables", onClick = { authInitialTab = PluginAuthTab.VARIABLES; showAuthSheet = true }),
                             )
                         }
                     }
@@ -447,6 +469,17 @@ internal fun PluginDetailScreen(
             item(key = "plugin_lifecycle_section") {
                 val unknownText = stringResource(R.string.plugin_import_unknown)
                 WeiloMochiListSection(header = stringResource(R.string.plugin_detail_script_section)) {
+                    if (plugin.isMultiInstance && instanceActions != null) {
+                        WeiloMochiListRow(
+                            title = stringResource(R.string.plugin_multi_instance_rename_action),
+                            value = plugin.name,
+                            chevron = true,
+                            onClick = { renameError = null; showRenameDialog = true },
+                            modifier = Modifier
+                                .testTag("plugin_detail_rename_instance_row")
+                                .automationTarget("servers.plugin.detail.rename_instance", onClick = { renameError = null; showRenameDialog = true }),
+                        )
+                    }
                     val enabledToggleInteraction = remember { MutableInteractionSource() }
                     WeiloMochiListRow(
                         title = stringResource(R.string.plugin_detail_enabled_title),
@@ -460,6 +493,7 @@ internal fun PluginDetailScreen(
                         },
                         modifier = Modifier
                             .testTag("plugin_detail_enabled_switch")
+                            .automationTarget("servers.plugin.detail.enabled", checked = plugin.enabled, onClick = { onSetEnabled(!plugin.enabled) })
                             .toggleable(
                                 value = plugin.enabled,
                                 interactionSource = enabledToggleInteraction,
@@ -550,6 +584,7 @@ internal fun PluginDetailScreen(
             }
 
             // Diagnostic Logs section
+            val diagnosticLogCount = diagnosticActions.logCount
             item(key = "plugin_diagnostics_section") {
                 WeiloMochiListSection(
                     header = stringResource(R.string.plugin_diag_section_header),
@@ -560,75 +595,66 @@ internal fun PluginDetailScreen(
                         value = stringResource(R.string.plugin_diag_entries_count, diagnosticLogCount),
                         chevron = true,
                         leading = {
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .background(colors.brandContainer, tileShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Image(
-                                    painter = rememberVectorPainter(AmIcons.Share),
-                                    contentDescription = null,
-                                    colorFilter = ColorFilter.tint(colors.brandPrimary),
-                                    modifier = Modifier.size(16.dp),
-                                )
+                            Box(modifier = Modifier.size(28.dp).background(colors.brandContainer, tileShape), contentAlignment = Alignment.Center) {
+                                Image(painter = rememberVectorPainter(AmIcons.Share), contentDescription = null, colorFilter = ColorFilter.tint(colors.brandPrimary), modifier = Modifier.size(16.dp))
                             }
                         },
-                        onClick = onShareDiagnosticLog,
-                        modifier = Modifier.testTag("plugin_detail_share_logs_row"),
+                        onClick = diagnosticActions.onShareDiagnosticLog,
+                        modifier = Modifier.testTag("plugin_detail_share_logs_row").automationTarget("servers.plugin.detail.share_logs", onClick = diagnosticActions.onShareDiagnosticLog),
                     )
                     WeiloMochiListRow(
                         title = stringResource(R.string.plugin_diag_export_file_action),
                         chevron = true,
                         leading = {
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .background(colors.surfaceElevated, tileShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                WeiloMochiIcon(
-                                    spec = WeiloMochiIcons.DocumentText,
-                                    tint = colors.labelPrimary,
-                                    size = 16.dp,
-                                )
+                            Box(modifier = Modifier.size(28.dp).background(colors.surfaceElevated, tileShape), contentAlignment = Alignment.Center) {
+                                WeiloMochiIcon(spec = WeiloMochiIcons.DocumentText, tint = colors.labelPrimary, size = 16.dp)
                             }
                         },
-                        onClick = onExportDiagnosticLogToFile,
-                        modifier = Modifier.testTag("plugin_detail_export_logs_row"),
+                        onClick = diagnosticActions.onExportDiagnosticLogToFile,
+                        modifier = Modifier.testTag("plugin_detail_export_logs_row").automationTarget("servers.plugin.detail.export_logs", onClick = diagnosticActions.onExportDiagnosticLogToFile),
                     )
                     WeiloMochiListRow(
                         title = stringResource(R.string.plugin_diag_clear_plugin_action),
                         enabled = diagnosticLogCount > 0,
                         leading = {
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .background(colors.surfaceElevated, tileShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                WeiloMochiIcon(
-                                    spec = WeiloMochiIcons.Trash,
-                                    tint = if (diagnosticLogCount > 0) colors.destructive else colors.labelTertiary,
-                                    size = 16.dp,
-                                )
+                            Box(modifier = Modifier.size(28.dp).background(colors.surfaceElevated, tileShape), contentAlignment = Alignment.Center) {
+                                WeiloMochiIcon(spec = WeiloMochiIcons.Trash, tint = if (diagnosticLogCount > 0) colors.destructive else colors.labelTertiary, size = 16.dp)
                             }
                         },
-                        onClick = onClearDiagnosticLogs,
-                        modifier = Modifier.testTag("plugin_detail_clear_logs_row"),
+                        onClick = diagnosticActions.onClearDiagnosticLogs,
+                        modifier = Modifier.testTag("plugin_detail_clear_logs_row").automationTarget("servers.plugin.detail.clear_logs", enabled = diagnosticLogCount > 0, onClick = diagnosticActions.onClearDiagnosticLogs),
                     )
                 }
             }
 
-            // Destructive uninstall card
+            // Destructive instance / package actions
             item(key = "plugin_uninstall_section") {
                 WeiloMochiListCard(modifier = Modifier.fillMaxWidth()) {
+                    if (plugin.isMultiInstance && instanceActions?.onDeleteInstance != null) {
+                        WeiloMochiListButton(
+                            text = stringResource(R.string.plugin_multi_instance_delete_action),
+                            destructive = true,
+                            centered = true,
+                            onClick = { showDeleteInstanceConfirm = true },
+                            modifier = Modifier
+                                .testTag("plugin_detail_delete_instance_btn")
+                                .automationTarget("servers.plugin.detail.delete_instance", onClick = { showDeleteInstanceConfirm = true }),
+                        )
+                    }
                     WeiloMochiListButton(
-                        text = stringResource(R.string.plugin_detail_uninstall),
+                        text = stringResource(
+                            if (plugin.isMultiInstance && instanceActions?.onUninstallPackage != null) {
+                                R.string.plugin_multi_instance_uninstall_package_action
+                            } else {
+                                R.string.plugin_detail_uninstall
+                            },
+                        ),
                         destructive = true,
                         centered = true,
                         onClick = { showUninstallConfirm = true },
-                        modifier = Modifier.testTag("plugin_detail_uninstall_btn"),
+                        modifier = Modifier
+                            .testTag("plugin_detail_uninstall_btn")
+                            .automationTarget("servers.plugin.detail.uninstall", onClick = { showUninstallConfirm = true }),
                     )
                 }
             }
@@ -667,7 +693,6 @@ internal fun PluginDetailScreen(
                     onLogout = onLogout,
                 )
             }
-            // Mochi 3-state Login Sheet
             PluginAuthSheet(
                 visible = showAuthSheet,
                 plugin = plugin,
@@ -677,72 +702,34 @@ internal fun PluginDetailScreen(
                 onAuthChanged = onAuthChanged,
             )
 
-            // Mochi Enhancer Picker Dialog
-            WeiloMochiDialog(
-                visible = showEnhancerPicker,
-                onDismissRequest = { showEnhancerPicker = false },
-                title = stringResource(R.string.plugin_detail_enhancer_picker_title),
-                modifier = Modifier.testTag("plugin_enhancer_picker_dialog"),
-                actions = listOf(
-                    weiloDialogAction(
-                        label = stringResource(R.string.plugin_auth_close),
-                        role = MochiDialogActionRole.Cancel,
-                    ),
+            PluginDetailSecondaryDialogs(
+                plugin = plugin,
+                availableEnhancers = availableEnhancers,
+                state = PluginDetailDialogsState(
+                    showEnhancerPicker = showEnhancerPicker,
+                    showDeleteInstanceConfirm = showDeleteInstanceConfirm,
+                    showUninstallConfirm = showUninstallConfirm,
+                    showRenameDialog = showRenameDialog,
+                    isRenaming = isRenaming,
+                    renameError = renameError,
                 ),
-            ) {
-                WeiloMochiDialogScrollContent(maxHeight = 260.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        WeiloMochiRadioRow(
-                            selected = plugin.attachedEnhancerId == null,
-                            title = stringResource(R.string.plugin_detail_enhancer_detach),
-                            subtitle = stringResource(R.string.plugin_detail_enhancer_none),
-                            onClick = {
-                                showEnhancerPicker = false
-                                onAttachEnhancer(null)
-                                toastController.showInfo(enhancerUpdatedToast)
-                            },
+                instanceActions = instanceActions,
+                callbacks = PluginDetailDialogsCallbacks(
+                    onAttachEnhancer = onAttachEnhancer,
+                    onUninstall = onUninstall,
+                    onDismissEnhancerPicker = { showEnhancerPicker = false },
+                    onDismissDeleteInstance = { showDeleteInstanceConfirm = false },
+                    onDismissUninstall = { showUninstallConfirm = false },
+                    onConfirmRename = { newName ->
+                        isRenaming = true
+                        renameError = null
+                        instanceActions?.onRenameInstance?.invoke(
+                            newName,
+                            { isRenaming = false; showRenameDialog = false },
+                            { err -> isRenaming = false; renameError = err },
                         )
-                        availableEnhancers.forEach { enhancer ->
-                            WeiloMochiRadioRow(
-                                selected = plugin.attachedEnhancerId == enhancer.pluginId,
-                                title = enhancer.name,
-                                subtitle = listOfNotNull(
-                                    enhancer.version?.takeIf { it.isNotBlank() }?.let { "v$it" },
-                                    enhancer.author?.takeIf { it.isNotBlank() },
-                                ).joinToString(" · ").takeIf { it.isNotBlank() },
-                                enabled = enhancer.enabled,
-                                onClick = {
-                                    showEnhancerPicker = false
-                                    onAttachEnhancer(enhancer.pluginId)
-                                    toastController.showSuccess(enhancerUpdatedToast)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Mochi Uninstall Hold-to-Confirm Dialog
-            WeiloMochiDialog(
-                visible = showUninstallConfirm,
-                onDismissRequest = { showUninstallConfirm = false },
-                title = stringResource(R.string.plugin_detail_uninstall_title),
-                message = stringResource(R.string.plugin_detail_uninstall_body, plugin.name),
-                modifier = Modifier.testTag("plugin_uninstall_confirm_dialog"),
-                actions = listOf(
-                    weiloDialogAction(
-                        label = stringResource(R.string.server_settings_cancel),
-                        role = MochiDialogActionRole.Cancel,
-                    ),
-                    weiloDialogAction(
-                        label = stringResource(R.string.plugin_detail_uninstall),
-                        role = MochiDialogActionRole.Destructive,
-                        holdToConfirm = true,
-                        onClick = {
-                            showUninstallConfirm = false
-                            onUninstall()
-                        },
-                    ),
+                    },
+                    onDismissRename = { showRenameDialog = false; renameError = null },
                 ),
             )
         }

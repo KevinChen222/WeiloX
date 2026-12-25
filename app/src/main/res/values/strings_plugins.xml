@@ -322,4 +322,29 @@
     <string name="plugin_diag_export_failed">Could not export diagnostic log</string>
     <string name="plugin_diag_share_failed">Could not share diagnostic log</string>
     <string name="plugin_diag_cleared_toast">Diagnostic logs cleared</string>
+
+    <!-- Multi-instance plugin management & endpoint list variables -->
+    <string name="plugin_multi_instance_add_action">Add Instance</string>
+    <string name="plugin_multi_instance_add_for_package">Add %1$s Server</string>
+    <string name="plugin_multi_instance_dialog_title">New %1$s Instance</string>
+    <string name="plugin_multi_instance_dialog_message">Each instance stores its own endpoints, credentials, library cache, and playback state independently.</string>
+    <string name="plugin_multi_instance_name_placeholder">Instance name (e.g. Home NAS)</string>
+    <string name="plugin_multi_instance_create_confirm">Create &amp; Configure</string>
+    <string name="plugin_multi_instance_created_toast">Created instance: %1$s</string>
+    <string name="plugin_multi_instance_badge">Multi-Instance</string>
+    <string name="plugin_multi_instance_package_header">Multi-Instance Packages</string>
+    <string name="plugin_multi_instance_count">%1$d instances</string>
+    <string name="plugin_multi_instance_rename_action">Rename Instance</string>
+    <string name="plugin_multi_instance_rename_title">Rename Instance</string>
+    <string name="plugin_multi_instance_rename_save">Save Name</string>
+    <string name="plugin_multi_instance_renamed_toast">Renamed to %1$s</string>
+    <string name="plugin_multi_instance_delete_action">Delete This Instance</string>
+    <string name="plugin_multi_instance_delete_title">Delete Instance?</string>
+    <string name="plugin_multi_instance_delete_body">Removes \"%1$s\" and its local cache and credentials. Other instances and the installed package stay intact.</string>
+    <string name="plugin_multi_instance_deleted_toast">Instance deleted</string>
+    <string name="plugin_multi_instance_uninstall_package_action">Uninstall Entire Package</string>
+    <string name="plugin_multi_instance_uninstall_package_title">Uninstall Package &amp; All Instances?</string>
+    <string name="plugin_multi_instance_uninstall_package_body">Uninstalls package \"%1$s\" and removes all configured instances bound to it.</string>
+    <string name="plugin_endpoint_list_max_reached">Maximum of %1$d endpoints reached</string>
+    <string name="plugin_endpoint_list_http_disabled_hint">Cleartext HTTP is disabled by this plugin</string>
 </resources>

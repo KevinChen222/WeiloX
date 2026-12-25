@@ -25,6 +25,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogScrollContent
@@ -89,21 +91,18 @@ internal fun PluginUrlImportDialog(
         }
     }
 
+    if (visible) {
+        RegisterAutomationOverlay("servers.plugin.import_url", "servers.manage") { if (!isLoading) onDismiss() }
+    }
     WeiloMochiDialog(
         visible = visible,
         onDismissRequest = { if (!isLoading) onDismiss() },
         title = stringResource(R.string.plugin_import_url_title),
         message = stringResource(R.string.plugin_import_url_message),
-        icon = {
-            WeiloMochiIcon(
-                spec = WeiloMochiIcons.Link,
-                tint = colors.brandPrimary,
-                size = 26.dp,
-            )
-        },
+        icon = { WeiloMochiIcon(spec = WeiloMochiIcons.Link, tint = colors.brandPrimary, size = 26.dp) },
         dismissOnOutsideTap = !isLoading,
         dismissOnBack = !isLoading,
-        modifier = Modifier.testTag("plugin_url_import_dialog"),
+        modifier = Modifier.testTag("plugin_url_import_dialog").automationTarget("servers.plugin.import_url.dialog"),
         actions = listOf(
             weiloDialogAction(
                 label = stringResource(R.string.server_settings_cancel),
@@ -134,7 +133,7 @@ internal fun PluginUrlImportDialog(
                 imeAction = ImeAction.Done,
             ),
             keyboardActions = KeyboardActions(onDone = { trySubmit() }),
-            modifier = Modifier.testTag("plugin_url_import_field"),
+            modifier = Modifier.testTag("plugin_url_import_field").automationTarget("servers.plugin.import_url.field", enabled = !isLoading),
         )
         if (isLoading) {
             Row(
@@ -253,22 +252,22 @@ internal fun PluginImportConfirmDialog(
         stringResource(R.string.plugin_import_confirm_action)
     }
 
+    if (preview != null) {
+        RegisterAutomationOverlay("servers.plugin.import_confirm", "servers.manage") { if (!isConfirming) onDismiss() }
+    }
     WeiloMochiDialog(
         visible = preview != null,
         onDismissRequest = { if (!isConfirming) onDismiss() },
         title = dialogTitle,
         icon = {
             PluginIconBadge(
-                iconBase64 = shown.iconBase64,
-                size = 44.dp,
-                isEnhancer = shown.kind == PluginKind.LX_ENHANCER,
-                hasPermissionWarning = hasPermissionExpansion,
-                modifier = Modifier.testTag("plugin_import_confirm_icon"),
+                iconBase64 = shown.iconBase64, size = 44.dp, isEnhancer = shown.kind == PluginKind.LX_ENHANCER,
+                hasPermissionWarning = hasPermissionExpansion, modifier = Modifier.testTag("plugin_import_confirm_icon"),
             )
         },
         dismissOnOutsideTap = !isConfirming,
         dismissOnBack = !isConfirming,
-        modifier = Modifier.testTag("plugin_import_confirm_dialog"),
+        modifier = Modifier.testTag("plugin_import_confirm_dialog").automationTarget("servers.plugin.import_confirm.dialog"),
         actions = listOf(
             weiloDialogAction(
                 label = stringResource(R.string.server_settings_cancel),

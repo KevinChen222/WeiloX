@@ -13,6 +13,8 @@ import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
 import com.amplayer.navidrome.core.automation.spi.EmptyAutomationHostStateProvider
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestContractCheck
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRootCauseCategory
 import java.util.Locale
@@ -32,6 +34,8 @@ class AppPluginIntegrationTestSpi internal constructor(
     private val hostStateProvider: AutomationHostStateProvider,
     private val playbackController: PlaybackController,
     private val clock: MonotonicClock,
+    private val pluginManager: PluginManager? = null,
+    private val sourceRegistry: SourceRegistry? = null,
 ) : PluginIntegrationTestSpi {
 
     @Inject
@@ -41,18 +45,30 @@ class AppPluginIntegrationTestSpi internal constructor(
         optionalHostStateProvider: Optional<AutomationHostStateProvider>,
         playbackController: PlaybackController,
         clock: MonotonicClock,
+        optionalPluginManager: Optional<PluginManager>,
+        optionalSourceRegistry: Optional<SourceRegistry>,
     ) : this(
         uiAutomationEngine = uiAutomationEngine,
         diagnosticsCoordinator = diagnosticsCoordinator,
         hostStateProvider = optionalHostStateProvider.orElse(EmptyAutomationHostStateProvider),
         playbackController = playbackController,
         clock = clock,
+        pluginManager = optionalPluginManager.orElse(null),
+        sourceRegistry = optionalSourceRegistry.orElse(null),
     )
 
     override suspend fun runIntegrationCheck(
         request: PluginIntegrationCheckRequest,
     ): PluginIntegrationCheckOutcome {
         val startMono = clock.elapsedRealtimeMillis()
+        if (AppPluginSelfHostedIntegrationChecks.supports(request.checkKind)) {
+            return AppPluginSelfHostedIntegrationChecks.run(
+                request = request,
+                pluginManager = pluginManager,
+                sourceRegistry = sourceRegistry,
+                elapsedMs = { elapsedSince(startMono) },
+            )
+        }
         val targetId = resolveTargetId(request)
         val guardDecision = SelfElevationGuard.checkReadTarget(targetId).takeIf { !it.allowed }
             ?: SelfElevationGuard.checkAction(action = "goto", target = targetId, arguments = request.params)

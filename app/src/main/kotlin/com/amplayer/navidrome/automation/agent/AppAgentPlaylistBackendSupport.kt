@@ -57,7 +57,7 @@ internal fun mapAgentPluginFailure(
         }
         return when (pluginErr.code) {
             PluginErrorCode.RATE_LIMITED -> {
-                val snapshot = serverId.pluginIdOrNull?.let(rateLimitInspector::rateLimitSnapshot)
+                val snapshot = serverId.pluginScopeKeyOrNull?.let(rateLimitInspector::rateLimitSnapshot)
                 val retryAfter = pluginErr.retryAfterMs
                     ?: snapshot?.takeIf { it.isCoolingDown && !it.unknownRecovery }?.remainingCooldownMs
                 val unknownRecovery = pluginErr.unknownRecovery ||

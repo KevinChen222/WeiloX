@@ -18,9 +18,8 @@ class OnboardingAndSettingsNavigationTest {
 
     @Test
     fun onboardingStepDirectionPushesFromHubAndPopsBackToHub() {
-        assertTrue(resolveOnboardingStepDirection(OnboardingStep.HUB, OnboardingStep.SUBSONIC_SERVER))
+        assertEquals(listOf(OnboardingStep.HUB, OnboardingStep.PLUGIN_IMPORT), OnboardingStep.entries)
         assertTrue(resolveOnboardingStepDirection(OnboardingStep.HUB, OnboardingStep.PLUGIN_IMPORT))
-        assertFalse(resolveOnboardingStepDirection(OnboardingStep.SUBSONIC_SERVER, OnboardingStep.HUB))
         assertFalse(resolveOnboardingStepDirection(OnboardingStep.PLUGIN_IMPORT, OnboardingStep.HUB))
         assertFalse(resolveOnboardingStepDirection(OnboardingStep.HUB, OnboardingStep.HUB))
     }
@@ -37,14 +36,6 @@ class OnboardingAndSettingsNavigationTest {
         )
         assertTrue(
             canHandleOnboardingSubStepBack(
-                step = OnboardingStep.SUBSONIC_SERVER,
-                isSubmitting = false,
-                hasPendingPluginPreview = false,
-                isUrlDialogOpen = false,
-            ),
-        )
-        assertTrue(
-            canHandleOnboardingSubStepBack(
                 step = OnboardingStep.PLUGIN_IMPORT,
                 isSubmitting = false,
                 hasPendingPluginPreview = false,
@@ -53,7 +44,7 @@ class OnboardingAndSettingsNavigationTest {
         )
         assertFalse(
             canHandleOnboardingSubStepBack(
-                step = OnboardingStep.SUBSONIC_SERVER,
+                step = OnboardingStep.PLUGIN_IMPORT,
                 isSubmitting = true,
                 hasPendingPluginPreview = false,
                 isUrlDialogOpen = false,

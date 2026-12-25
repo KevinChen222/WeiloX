@@ -20,26 +20,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.LocalServersAutomationController
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
-import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
@@ -50,6 +44,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.local.LocalFolderStats
 import com.amplayer.navidrome.ui.local.ConfirmedLocalFolderRemoval
@@ -57,20 +52,18 @@ import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.plugin.PLUGIN_SCRIPT_MIME_TYPES
 import com.amplayer.navidrome.ui.plugin.PluginImportUiState
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
+import com.amplayer.navidrome.ui.server.AddPluginInstanceDialog
 import com.amplayer.navidrome.ui.server.AddSourceChooserOverlay
 import com.amplayer.navidrome.ui.server.LocalSourceDetailScreen
 import com.amplayer.navidrome.ui.server.QuickRoutePickerOverlay
 import com.amplayer.navidrome.ui.server.ServerManagementOverviewPane
 import com.amplayer.navidrome.ui.server.ServerPluginDetailRouteHost
 import com.amplayer.navidrome.ui.server.ServerPluginManagementDialogs
-import com.amplayer.navidrome.ui.server.ServerRemovalImpact
 import com.amplayer.navidrome.ui.server.ServerSharesSheet
 import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
-import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
 
 @Immutable
@@ -223,13 +216,19 @@ fun ServerManagementScreen(
     var showPluginUrlDialog by rememberSaveable { mutableStateOf(false) }
     var editId by rememberSaveable { mutableStateOf<String?>(null) }
     var editPluginId by rememberSaveable { mutableStateOf<String?>(null) }
+    var openPluginVariablesForId by rememberSaveable { mutableStateOf<String?>(null) }
     var quickAuthPluginId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCreateInstancePkg by remember { mutableStateOf<InstalledPluginPackage?>(null) }
+    var isCreatingInstance by remember { mutableStateOf(false) }
+    var createInstanceError by remember { mutableStateOf<String?>(null) }
     var routePickerServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var sharesServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     var resetId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val installedPlugins = pluginViewModel?.installedPlugins?.collectAsStateWithLifecycle()?.value
+        ?: persistentListOf()
+    val multiInstancePackages = pluginViewModel?.multiInstancePackages?.collectAsStateWithLifecycle()?.value
         ?: persistentListOf()
     val enhancerPlugins = pluginViewModel?.enhancerPlugins?.collectAsStateWithLifecycle()?.value
         ?: persistentListOf()
@@ -253,7 +252,10 @@ fun ServerManagementScreen(
         installedPlugins.firstOrNull { it.pluginId == id }
     }
     val routePickerServer = servers.firstOrNull { it.id.value == routePickerServerId && it.isSubsonic }
-    val sharesServer = servers.firstOrNull { it.id.value == sharesServerId && it.isSubsonic }
+    val sharesServer = servers.firstOrNull { srv ->
+        srv.id.value == sharesServerId &&
+            (srv.isSubsonic || pluginsByServerId[srv.id]?.capabilities?.supportsShareManagement == true)
+    }
     val deleting = servers.firstOrNull { it.id.value == deleteId }
     val resetting = servers.firstOrNull { it.id.value == resetId && it.isLocalFolder }
     val remoteEditId = editing?.takeIf { it.isSubsonic }?.id
@@ -371,6 +373,7 @@ fun ServerManagementScreen(
         showPluginUrlDialog ||
         pluginImportState.pendingPreview != null ||
         quickAuthPlugin != null ||
+        pendingCreateInstancePkg != null ||
         serverBackdropTracker.isActive
     val isCollapsingAnchoredMenu = deleting == null &&
         resetting == null &&
@@ -477,6 +480,8 @@ fun ServerManagementScreen(
                                             activeServerId = activeServerId,
                                             enhancerPlugins = enhancerPlugins,
                                             updatingPluginIds = updatingPluginIds,
+                                            openVariablesInitially = openPluginVariablesForId == targetPlugin.pluginId,
+                                            onConsumedOpenVariables = { openPluginVariablesForId = null },
                                             onCloseSubPage = closeSubPage,
                                             onSelectServer = onSelectServer,
                                             onPluginAuthChanged = onPluginAuthChanged,
@@ -495,33 +500,24 @@ fun ServerManagementScreen(
                                         AddServerScreen(
                                             formState = formState,
                                             onBack = goBack,
-                                            onSubmitDraft = { draft, folder ->
-                                                onSubmitDraft(draft, folder, draft.id == null, closeSubPage)
-                                            },
-                                            onConfirmTofuCert = {
-                                                onConfirmTofuCert(closeSubPage)
-                                            },
-                                            onDismissTofuCert = onDismissTofuCert,
                                             modifier = Modifier.fillMaxSize(),
                                             server = targetServer,
-                                            onTestDraft = onTestDraft,
-                                            onInputChanged = onFormInputChanged ?: onClearForm,
                                             onDelete = {
                                                 targetServer?.let { onDeleteServer(it.id) }
                                                 editId = null
                                             },
-                                            existingServerCount = servers.size,
-                                            runtimeState = targetServer?.let { routeRuntimeStates[it.id] },
-                                            isServerProbing = targetServer?.id in probingServerIds,
-                                            onSubmitDraftWithActivation = { draft, folder, activateImmediately ->
-                                                onSubmitDraft(draft, folder, activateImmediately, closeSubPage)
-                                            },
-                                            onUpdateRouteSelection = onUpdateRouteSelection,
-                                            onProbeServerEndpoints = onProbeServerEndpoints,
-                                            onProbeDraftEndpoints = onProbeDraftEndpoints,
-                                            onPromptEndpointTofu = onPromptEndpointTofu,
                                             onRequestServerRemoval = onRequestServerRemoval,
-                                            onSetBackgroundCatalogSyncEnabled = onSetBackgroundCatalogSyncEnabled,
+                                            onAddLocalFolder = { pickFolder() },
+                                            onImportPluginFile = { pluginFilePicker.launch(PLUGIN_SCRIPT_MIME_TYPES) },
+                                            onImportPluginUrl = {
+                                                pluginViewModel?.clearImportError()
+                                                showPluginUrlDialog = true
+                                            },
+                                            multiInstancePackages = multiInstancePackages,
+                                            onAddPluginInstance = { pkg ->
+                                                createInstanceError = null
+                                                pendingCreateInstancePkg = pkg
+                                            },
                                         )
                                     }
                                 }
@@ -622,11 +618,6 @@ fun ServerManagementScreen(
                         backdrop = backdrop,
                         anchorBoundsInWindow = addSourceAnchorBounds,
                         controller = addSourceController,
-                        onAddRemote = {
-                            showAddSourceMenu = false
-                            onClearForm()
-                            showAddServer = true
-                        },
                         onAddLocal = {
                             showAddSourceMenu = false
                             pickFolder()
@@ -645,6 +636,12 @@ fun ServerManagementScreen(
                             onImportBackup?.invoke()
                         },
                         onDismiss = { showAddSourceMenu = false },
+                        multiInstancePackages = multiInstancePackages,
+                        onAddPluginInstance = { pkg ->
+                            showAddSourceMenu = false
+                            createInstanceError = null
+                            pendingCreateInstancePkg = pkg
+                        },
                     )
 
                     if (pluginViewModel != null) {
@@ -656,6 +653,37 @@ fun ServerManagementScreen(
                             onDismissUrlDialog = { showPluginUrlDialog = false },
                             onDismissQuickAuth = { quickAuthPluginId = null },
                             onPluginAuthChanged = onPluginAuthChanged,
+                        )
+                        AddPluginInstanceDialog(
+                            pkg = pendingCreateInstancePkg,
+                            isCreating = isCreatingInstance,
+                            errorMessage = createInstanceError,
+                            onCreate = { packageId, instanceName ->
+                                isCreatingInstance = true
+                                createInstanceError = null
+                                pluginViewModel.createPluginInstance(
+                                    packageId = packageId,
+                                    instanceName = instanceName,
+                                    activateIfFirstSource = servers.isEmpty(),
+                                    onCreated = { created ->
+                                        isCreatingInstance = false
+                                        pendingCreateInstancePkg = null
+                                        toastController.showSuccess(
+                                            context.getString(R.string.plugin_multi_instance_created_toast, created.name),
+                                        )
+                                        openPluginVariablesForId = created.pluginId
+                                        editPluginId = created.pluginId
+                                    },
+                                    onError = { err ->
+                                        isCreatingInstance = false
+                                        createInstanceError = err
+                                    },
+                                )
+                            },
+                            onDismiss = {
+                                pendingCreateInstancePkg = null
+                                createInstanceError = null
+                            },
                         )
                     }
 
@@ -685,184 +713,4 @@ fun ServerManagementScreen(
             }
         }
     }
-}
-
-/**
- * Thread-safe single-execution guard for dangerous confirmation overlays.
- *
- * Ensures at most one terminal action (confirm or cancel/dismiss) can execute per presentation
- * even under rapid double-taps, while rejecting confirm attempts during [isSubmitting] without
- * consuming the guard.
- */
-internal class ConfirmationActionGuard {
-    private val committed = AtomicBoolean(false)
-
-    val isCommitted: Boolean
-        get() = committed.get()
-
-    fun tryConfirm(isVisible: Boolean, isSubmitting: Boolean): Boolean {
-        if (!isVisible || isSubmitting) return false
-        return committed.compareAndSet(false, true)
-    }
-
-    fun tryDismiss(isVisible: Boolean): Boolean {
-        if (!isVisible) return false
-        return committed.compareAndSet(false, true)
-    }
-}
-
-@Immutable
-internal data class ServerConfirmation(
-    val titleRes: Int,
-    val bodyRes: Int,
-    val name: String,
-    val actionRes: Int = R.string.server_settings_confirm_delete,
-    val titleText: String? = null,
-    val bodyText: String? = null,
-    val actionText: String? = null,
-    val cancelText: String? = null,
-    val bodyFormatArgs: List<Any> = emptyList(),
-    val holdToConfirm: Boolean = true,
-) {
-    companion object {
-        fun deleteLibrary(name: String) = ServerConfirmation(
-            R.string.server_settings_delete_server_title,
-            R.string.server_settings_delete_server_body,
-            name,
-            holdToConfirm = true,
-        )
-
-        fun deleteLibraryWithImpact(
-            name: String,
-            impact: ServerRemovalImpact,
-        ) = ServerConfirmation(
-            titleRes = R.string.server_settings_delete_server_title,
-            bodyRes = R.string.server_settings_delete_server_impact_body,
-            name = name,
-            bodyFormatArgs = listOf(
-                name,
-                impact.offlineDownloadCount,
-                impact.devicePlaylistCount,
-                impact.pendingSyncCount,
-            ),
-            holdToConfirm = true,
-        )
-
-        fun text(
-            title: String,
-            body: String,
-            actionLabel: String,
-            cancelLabel: String? = null,
-            holdToConfirm: Boolean = true,
-        ) = ServerConfirmation(
-            titleRes = 0,
-            bodyRes = 0,
-            name = "",
-            actionRes = 0,
-            titleText = title,
-            bodyText = body,
-            actionText = actionLabel,
-            cancelText = cancelLabel,
-            holdToConfirm = holdToConfirm,
-        )
-    }
-}
-
-@Composable
-internal fun ServerConfirmationHost(
-    confirmation: ServerConfirmation?,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-    modifier: Modifier = Modifier,
-    backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
-    isSubmitting: Boolean = false,
-    content: @Composable (confirmationVisible: Boolean) -> Unit,
-) {
-    var rendered by remember { mutableStateOf<ServerConfirmation?>(null) }
-    if (confirmation != null) rendered = confirmation
-    val activeConfirmation = confirmation ?: rendered
-    val visible = confirmation != null
-    Box(modifier) {
-        val contentSemantics = if (visible) Modifier.clearAndSetSemantics {} else Modifier
-        Box(Modifier.fillMaxSize().then(contentSemantics)) {
-            content(visible)
-        }
-        if (activeConfirmation != null) {
-            ProvideWeiloMochiBackdrop(backdrop) {
-                CompositionLocalProvider(LocalLiquidBackdrop provides backdrop) {
-                    ServerDestructiveDialog(
-                        confirmation = activeConfirmation,
-                        visible = visible,
-                        isSubmitting = isSubmitting,
-                        onDismiss = onDismiss,
-                        onConfirm = onConfirm,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ServerDestructiveDialog(
-    confirmation: ServerConfirmation,
-    visible: Boolean,
-    isSubmitting: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    val title = confirmation.titleText ?: stringResource(confirmation.titleRes)
-    val body = confirmation.bodyText ?: if (confirmation.bodyFormatArgs.isNotEmpty()) {
-        stringResource(confirmation.bodyRes, *confirmation.bodyFormatArgs.toTypedArray())
-    } else {
-        stringResource(confirmation.bodyRes, confirmation.name)
-    }
-    val cancelLabel = confirmation.cancelText ?: stringResource(R.string.server_settings_cancel)
-    val actionLabel = confirmation.actionText ?: stringResource(confirmation.actionRes)
-    val actionGuard = remember(confirmation, visible) { ConfirmationActionGuard() }
-    var actionCommitted by remember(confirmation, visible) { mutableStateOf(false) }
-    val currentVisible by rememberUpdatedState(visible)
-    val currentIsSubmitting by rememberUpdatedState(isSubmitting)
-    val currentOnConfirm by rememberUpdatedState(onConfirm)
-    val currentOnDismiss by rememberUpdatedState(onDismiss)
-    val confirmEnabled = visible && !isSubmitting && !actionCommitted
-    val cancelEnabled = visible && !actionCommitted
-
-    val handleDismiss: () -> Unit = {
-        if (actionGuard.tryDismiss(isVisible = currentVisible)) {
-            actionCommitted = true
-            currentOnDismiss()
-        }
-    }
-    val handleConfirm: () -> Unit = {
-        if (actionGuard.tryConfirm(isVisible = currentVisible, isSubmitting = currentIsSubmitting)) {
-            actionCommitted = true
-            currentOnConfirm()
-        }
-    }
-
-    WeiloMochiDialog(
-        visible = visible,
-        onDismissRequest = handleDismiss,
-        title = title,
-        message = body,
-        dismissOnOutsideTap = cancelEnabled,
-        dismissOnBack = cancelEnabled,
-        modifier = Modifier.testTag("server_delete_confirmation"),
-        actions = listOf(
-            weiloDialogAction(
-                label = cancelLabel,
-                role = MochiDialogActionRole.Cancel,
-                enabled = cancelEnabled,
-                onClick = handleDismiss,
-            ),
-            weiloDialogAction(
-                label = actionLabel,
-                role = MochiDialogActionRole.Destructive,
-                holdToConfirm = confirmation.holdToConfirm,
-                enabled = confirmEnabled,
-                onClick = handleConfirm,
-            ),
-        ),
-    )
 }

@@ -10,7 +10,6 @@ import com.amplayer.navidrome.core.network.DuplicateServerUrlsException
 import com.amplayer.navidrome.core.network.InsecureHttpNotAllowedException
 import com.amplayer.navidrome.core.network.InvalidServerUrlQueryOrFragmentException
 import com.amplayer.navidrome.core.network.ServerIdentityConflictException
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.util.findCause
 import java.io.IOException
 import java.net.ConnectException
@@ -70,20 +69,7 @@ internal object ErrorMessages {
                     customMsg ?: getString(R.string.detail_load_error_generic, emptyArray())
             }
         }
-        val apiError = error.findCause<SubsonicApiException>()
         return when {
-            apiError?.isAuthenticationError == true ->
-                getString(R.string.detail_load_error_auth, arrayOf(apiError.code))
-            apiError?.code == SubsonicApiException.ERROR_NOT_FOUND ->
-                getString(R.string.detail_load_error_not_found, emptyArray())
-            apiError != null -> {
-                val detailMsg = apiError.message?.trim()?.takeIf { it.isNotEmpty() }
-                if (detailMsg != null) {
-                    getString(R.string.detail_load_error_api_with_message, arrayOf<Any>(apiError.code, detailMsg))
-                } else {
-                    getString(R.string.detail_load_error_api, arrayOf<Any>(apiError.code))
-                }
-            }
             error.findCause<SocketTimeoutException>() != null ->
                 getString(R.string.detail_load_error_timeout, emptyArray())
             error.findCause<UnknownHostException>() != null ||
@@ -108,12 +94,15 @@ internal object ErrorMessages {
         error: Throwable,
         getString: StringResourceResolver,
     ): String {
-        val apiError = error.findCause<SubsonicApiException>()
+        val pluginError = error.findCause<PluginSourceException>()
         return when {
-            apiError?.isAuthenticationError == true ->
-                getString(R.string.server_settings_auth_error, arrayOf(apiError.code))
-            apiError != null ->
-                getString(R.string.server_settings_api_error, arrayOf<Any>(apiError.code, apiError.message.orEmpty()))
+            pluginError?.code == PluginErrorCode.AUTH_REQUIRED ||
+                pluginError?.code == PluginErrorCode.AUTH_EXPIRED ->
+                pluginError.message?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: getString(R.string.plugin_error_auth_required, emptyArray())
+            pluginError != null ->
+                pluginError.message?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: getString(R.string.server_settings_connection_error, arrayOf(pluginError.code.name))
             error.findCause<ServerIdentityConflictException>() != null ->
                 getString(R.string.daily_recommendations_new_source_required, emptyArray())
             error.findCause<CertificatePinMismatchException>() != null ->

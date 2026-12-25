@@ -482,7 +482,6 @@ class AlbumCacheCompletenessTest {
         )
         val viewModel = LibraryBrowseViewModel(
             serverRepository = StubServerRepository(),
-            subsonicApiClient = unusedProxy<SubsonicApiClient>(),
             libraryRepository = library,
             playbackPersistenceRepository = unusedProxy<PlaybackPersistenceRepository>(),
             playbackController = playback,

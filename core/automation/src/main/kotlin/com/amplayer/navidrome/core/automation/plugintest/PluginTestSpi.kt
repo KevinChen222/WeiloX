@@ -27,6 +27,9 @@ data class PluginTestPluginSummary(
     val accountRef: String? = null,
     val attachedEnhancerId: String? = null,
     val rateLimitCooldownMs: Long = 0L,
+    val packageId: String = pluginId.substringBefore('@'),
+    val instanceId: String? = pluginId.substringAfter('@', "").takeIf { it.isNotEmpty() },
+    val supportsMultiInstance: Boolean = false,
 )
 
 /**
@@ -62,6 +65,11 @@ data class PluginTestInspectionSnapshot(
     val cacheEntryCount: Int = 0,
     val manifestErrors: List<String> = emptyList(),
     val warnings: List<String> = emptyList(),
+    val packageId: String = pluginId.substringBefore('@'),
+    val instanceId: String? = pluginId.substringAfter('@', "").takeIf { it.isNotEmpty() },
+    val supportsMultiInstance: Boolean = false,
+    val supportsFullCatalogSync: Boolean = false,
+    val supportsScrobble: Boolean = false,
 )
 
 /**

@@ -186,4 +186,17 @@
         <item quantity="other">%1$d 个文件夹 · %2$s</item>
     </plurals>
     <string name="local_folders_partial_summary">已启用 %1$d/%2$d 个文件夹 · %3$s</string>
+    <!-- Local-first pure host shell & legacy Subsonic migration -->
+    <string name="server_local_first_add_header">选择音乐来源</string>
+    <string name="server_local_first_add_subtitle">无需任何插件即可直接播放本机音乐文件夹，也可导入音源插件（如 Navidrome / OpenSubsonic）扩展在线曲库。</string>
+    <string name="server_legacy_readonly_title">旧版服务器配置</string>
+    <string name="server_legacy_readonly_body">内置 Subsonic 服务器已迁移至 Navidrome 插件。请使用下方无损迁移功能，完整保留收藏、播放历史、歌单与离线下载。</string>
+    <string name="server_legacy_migration_title">可无损迁移 %1$d 个旧版服务器</string>
+    <string name="server_legacy_migration_ready_body">将旧版 Navidrome / Subsonic 服务器无损迁移为插件实例，完整保留多线路地址、凭据、歌单、历史与离线下载。</string>
+    <string name="server_legacy_migration_install_body">请先导入 Navidrome / OpenSubsonic 插件（.wlxplugin），即可无损迁移这 %1$d 个旧版服务器并保留全部曲库数据。</string>
+    <string name="server_legacy_migration_action">立即无损迁移</string>
+    <string name="server_legacy_migration_install_action">导入插件</string>
+    <string name="server_legacy_migration_working">正在迁移…</string>
+    <string name="server_legacy_migration_success">已成功迁移 %1$d 个服务器</string>
+    <string name="server_legacy_migration_failed">迁移失败：%1$s</string>
 </resources>

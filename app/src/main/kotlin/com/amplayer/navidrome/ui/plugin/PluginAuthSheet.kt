@@ -29,6 +29,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
 import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
@@ -205,6 +207,9 @@ internal fun PluginAuthSheet(
         onDismissRequest = onDismissRequest,
     )
 
+    if (visible) {
+        RegisterAutomationOverlay("servers.plugin.auth", "servers.plugin.detail", onDismissRequest)
+    }
     WeiloMochiSheet(
         visible = visible,
         onDismissRequest = onDismissRequest,
@@ -214,21 +219,16 @@ internal fun PluginAuthSheet(
         navigationIcon = {
             MochiBarIconButton(
                 onClick = onDismissRequest,
-                modifier = Modifier.testTag("plugin_auth_close_btn"),
+                modifier = Modifier.testTag("plugin_auth_close_btn").automationTarget("servers.plugin.auth.close", onClick = onDismissRequest),
             ) {
-                WeiloMochiIcon(
-                    spec = WeiloMochiIcons.Close,
-                    size = 18.dp,
-                    tint = colors.labelPrimary,
-                    contentDescription = stringResource(R.string.plugin_auth_close),
-                )
+                WeiloMochiIcon(spec = WeiloMochiIcons.Close, size = 18.dp, tint = colors.labelPrimary, contentDescription = stringResource(R.string.plugin_auth_close))
             }
         },
         actions = {
             MochiBarButton(
                 text = stringResource(R.string.plugin_auth_done),
                 onClick = onDismissRequest,
-                modifier = Modifier.testTag("plugin_auth_done_btn"),
+                modifier = Modifier.testTag("plugin_auth_done_btn").automationTarget("servers.plugin.auth.done", onClick = onDismissRequest),
             )
         },
     ) {
@@ -252,7 +252,8 @@ internal fun PluginAuthSheet(
                             enabled = sheetMenuState.isOverlayActive,
                         )
                         .padding(horizontal = 18.dp, vertical = 12.dp)
-                        .testTag("plugin_auth_sheet"),
+                        .testTag("plugin_auth_sheet")
+                        .automationTarget("servers.plugin.auth.sheet"),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     PluginAccountStatusCard(
@@ -333,9 +334,7 @@ internal fun PluginAuthSheet(
                                 optionTestTag = { idx ->
                                     "plugin_auth_tab_${availableTabs[idx].name.lowercase()}"
                                 },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("plugin_auth_mode_segmented"),
+                                modifier = Modifier.fillMaxWidth().testTag("plugin_auth_mode_segmented").automationTarget("servers.plugin.auth.mode_tabs"),
                             )
                         }
 

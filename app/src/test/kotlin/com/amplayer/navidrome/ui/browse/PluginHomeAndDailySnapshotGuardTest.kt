@@ -113,7 +113,6 @@ class PluginHomeAndDailySnapshotGuardTest {
             }
             val loader = ListenNowLoader(
                 libraryRepository = unusedProxy<LibraryRepository>(),
-                subsonicApiClient = unusedProxy<SubsonicApiClient>(),
                 sessionCoordinator = sessionCoordinator,
                 sourceRegistry = MultiPluginSourceRegistry(listOf(directSource)),
                 snapshotStorage = storageBetween,

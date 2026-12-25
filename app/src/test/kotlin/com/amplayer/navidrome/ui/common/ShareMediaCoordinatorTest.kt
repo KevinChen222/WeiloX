@@ -1,59 +1,51 @@
 package com.amplayer.navidrome.ui.common
 
-import com.amplayer.navidrome.core.model.Album
-import com.amplayer.navidrome.core.model.Artist
-import com.amplayer.navidrome.core.model.Genre
-import com.amplayer.navidrome.core.model.MusicFolder
-import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
-import com.amplayer.navidrome.core.model.Playlist
-import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.MusicSource
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginShareCreateOptions
 import com.amplayer.navidrome.core.source.PluginShareLinkResult
 import com.amplayer.navidrome.core.source.PluginShareTargetType
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
-import com.amplayer.navidrome.core.model.AlbumListType
-import com.amplayer.navidrome.core.model.AlbumWithSongs
-import com.amplayer.navidrome.core.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
-import com.amplayer.navidrome.core.model.PlaylistWithSongs
-import com.amplayer.navidrome.core.model.SearchResults
-import com.amplayer.navidrome.core.model.StarredItems
-import com.amplayer.navidrome.core.subsonic.model.SubsonicShare
 import java.io.IOException
-import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShareMediaCoordinatorTest {
 
     @Test
-    fun `online Subsonic song creates server share link and returns ShareLink decision`() = runTest {
-        val subsonicServerId = ServerId("srv-1")
-        val api = FakeShareSubsonicApiClient(
-            onCreateShare = { _, ids, desc ->
-                SubsonicShare(
-                    id = "sh-1",
-                    url = "https://music.example.com/share/sh-1",
-                    description = desc,
+    fun `online share-managed source creates server share link and returns ShareLink decision`() = runTest {
+        val serverId = ServerId.forPlugin("weilox.navidrome@home")
+        val source = FakePluginSource(
+            serverId = serverId,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsShareLink = true,
+                supportsShareManagement = true,
+            ),
+            shareHandler = { _, _, _, _ ->
+                Result.success(
+                    PluginShareLinkResult(
+                        url = "https://music.example.com/share/sh-1",
+                        title = "Night Drive",
+                        text = "Night Drive - Synthwave",
+                    ),
                 )
             },
         )
-        val coordinator = ShareMediaCoordinator(api, FakeSourceRegistry())
+        val coordinator = ShareMediaCoordinator(FakeSourceRegistry(source))
 
         val decision = coordinator.resolveShareDecision(
-            serverId = subsonicServerId,
+            serverId = serverId,
             targetType = PluginShareTargetType.SONG,
             itemId = "song-1",
             itemTitle = "Night Drive",
@@ -69,19 +61,25 @@ class ShareMediaCoordinatorTest {
     }
 
     @Test
-    fun `online Subsonic falls back with SERVER_SHARING_DISABLED on error 50 and NETWORK_OR_API_ERROR on IO`() = runTest {
-        val subsonicServerId = ServerId("srv-1")
+    fun `online source falls back with SERVER_SHARING_DISABLED on unsupported and NETWORK_OR_API_ERROR on IO`() = runTest {
+        val serverId = ServerId.forPlugin("weilox.navidrome@home")
         val disabledCoordinator = ShareMediaCoordinator(
-            FakeShareSubsonicApiClient(
-                onCreateShare = { _, _, _ ->
-                    throw SubsonicApiException(SubsonicApiException.ERROR_NOT_AUTHORIZED, "Sharing disabled")
-                },
+            FakeSourceRegistry(
+                FakePluginSource(
+                    serverId = serverId,
+                    capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                        supportsShareLink = true,
+                        supportsShareManagement = true,
+                    ),
+                    shareHandler = { _, _, _, _ ->
+                        Result.failure(PluginSourceException(PluginErrorCode.UNSUPPORTED, "Sharing disabled"))
+                    },
+                ),
             ),
-            FakeSourceRegistry(),
         )
 
         val disabledDecision = disabledCoordinator.resolveShareDecision(
-            serverId = subsonicServerId,
+            serverId = serverId,
             targetType = PluginShareTargetType.ALBUM,
             itemId = "alb-1",
             itemTitle = "Album",
@@ -95,11 +93,16 @@ class ShareMediaCoordinatorTest {
         )
 
         val networkCoordinator = ShareMediaCoordinator(
-            FakeShareSubsonicApiClient(onCreateShare = { _, _, _ -> throw IOException("timeout") }),
-            FakeSourceRegistry(),
+            FakeSourceRegistry(
+                FakePluginSource(
+                    serverId = serverId,
+                    capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsShareLink = true),
+                    shareHandler = { _, _, _, _ -> Result.failure(IOException("timeout")) },
+                ),
+            ),
         )
         val networkDecision = networkCoordinator.resolveShareDecision(
-            serverId = subsonicServerId,
+            serverId = serverId,
             targetType = PluginShareTargetType.PLAYLIST,
             itemId = "pl-1",
             itemTitle = "Mix",
@@ -119,18 +122,17 @@ class ShareMediaCoordinatorTest {
         val hookSource = FakePluginSource(
             serverId = pluginServerId,
             capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsShareLink = true),
-            shareResult = Result.success(
-                PluginShareLinkResult(
-                    url = "https://plugin.example.com/track/42",
-                    title = "Plugin Title",
-                    text = "Shared via Plugin",
-                ),
-            ),
+            shareHandler = { _, _, _, _ ->
+                Result.success(
+                    PluginShareLinkResult(
+                        url = "https://plugin.example.com/track/42",
+                        title = "Plugin Title",
+                        text = "Shared via Plugin",
+                    ),
+                )
+            },
         )
-        val hookCoordinator = ShareMediaCoordinator(
-            FakeShareSubsonicApiClient(),
-            FakeSourceRegistry(hookSource),
-        )
+        val hookCoordinator = ShareMediaCoordinator(FakeSourceRegistry(hookSource))
         val hookDecision = hookCoordinator.resolveShareDecision(
             serverId = pluginServerId,
             targetType = PluginShareTargetType.SONG,
@@ -150,15 +152,11 @@ class ShareMediaCoordinatorTest {
             hookDecision,
         )
 
-        // Plugin without hook uses entity payload shareUrl/webUrl
         val payloadOnlySource = FakePluginSource(
             serverId = pluginServerId,
             capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsShareLink = false),
         )
-        val payloadCoordinator = ShareMediaCoordinator(
-            FakeShareSubsonicApiClient(),
-            FakeSourceRegistry(payloadOnlySource),
-        )
+        val payloadCoordinator = ShareMediaCoordinator(FakeSourceRegistry(payloadOnlySource))
         val payloadDecision = payloadCoordinator.resolveShareDecision(
             serverId = pluginServerId,
             targetType = PluginShareTargetType.SONG,
@@ -178,7 +176,6 @@ class ShareMediaCoordinatorTest {
             payloadDecision,
         )
 
-        // Unsafe javascript: scheme falls back cleanly to text
         val unsafeDecision = payloadCoordinator.resolveShareDecision(
             serverId = pluginServerId,
             targetType = PluginShareTargetType.SONG,
@@ -196,19 +193,23 @@ class ShareMediaCoordinatorTest {
 
     @Test
     fun `offline mode and local folder fall back directly to text without hitting network`() = runTest {
-        var apiCalled = false
+        var hookCalled = false
+        val remoteId = ServerId.forPlugin("weilox.navidrome@home")
         val coordinator = ShareMediaCoordinator(
-            FakeShareSubsonicApiClient(
-                onCreateShare = { _, _, _ ->
-                    apiCalled = true
-                    error("should not be called")
-                },
+            FakeSourceRegistry(
+                FakePluginSource(
+                    serverId = remoteId,
+                    capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsShareLink = true),
+                    shareHandler = { _, _, _, _ ->
+                        hookCalled = true
+                        error("should not be called")
+                    },
+                ),
             ),
-            FakeSourceRegistry(),
         )
 
         val offlineDecision = coordinator.resolveShareDecision(
-            serverId = ServerId("srv-1"),
+            serverId = remoteId,
             targetType = PluginShareTargetType.SONG,
             itemId = "s-1",
             itemTitle = "Offline Track",
@@ -234,75 +235,18 @@ class ShareMediaCoordinatorTest {
             ShareResolutionDecision.FallbackToText(ShareResolutionDecision.FallbackReason.DIRECT_TEXT),
             localDecision,
         )
-        assertEquals(false, apiCalled)
-    }
-
-    private class FakeShareSubsonicApiClient(
-        private val onCreateShare: suspend (ServerId, List<String>, String?) -> SubsonicShare = { _, _, _ ->
-            error("unused")
-        },
-    ) : SubsonicApiClient {
-        override suspend fun createShare(
-            serverId: ServerId,
-            ids: List<String>,
-            description: String?,
-            expiresEpochMs: Long?,
-        ): SubsonicShare = onCreateShare(serverId, ids, description)
-
-        override suspend fun getOpenSubsonicExtensions(
-            baseUrl: String,
-            fallbackUrl: String?,
-            allowInsecureHttp: Boolean,
-            pinnedCertSha256: String?,
-        ): OpenSubsonicCapabilities = error("unused")
-
-        override suspend fun ping(server: ServerConfig, secret: String): PingResult = error("unused")
-        override suspend fun ping(serverId: ServerId): PingResult = error("unused")
-        override suspend fun getAlbumList2(
-            serverId: ServerId,
-            type: AlbumListType,
-            size: Int,
-            offset: Int,
-            genre: String?,
-            musicFolderId: String?,
-            fromYear: Int?,
-            toYear: Int?,
-        ): ImmutableList<Album> = persistentListOf()
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs = error("unused")
-        override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = persistentListOf()
-        override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = error("unused")
-        override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = persistentListOf()
-        override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs = error("unused")
-        override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = persistentListOf()
-        override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?): StarredItems = StarredItems()
-        override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = persistentListOf()
-        override suspend fun getIndexes(serverId: ServerId, musicFolderId: String?, ifModifiedSince: Long?): IndexesResult = IndexesResult()
-        override suspend fun search3(
-            serverId: ServerId,
-            query: String,
-            artistCount: Int,
-            artistOffset: Int,
-            albumCount: Int,
-            albumOffset: Int,
-            songCount: Int,
-            songOffset: Int,
-            musicFolderId: String?,
-        ): SearchResults = SearchResults()
-        override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> = persistentListOf()
-        override suspend fun getRandomSongs(
-            serverId: ServerId,
-            size: Int,
-            genre: String?,
-            musicFolderId: String?,
-        ): ImmutableList<Song> = persistentListOf()
-        override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
-        override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
+        assertFalse(hookCalled)
     }
 
     private class FakePluginSource(
         override val serverId: ServerId,
         override val capabilities: SourceCapabilities,
-        private val shareResult: Result<PluginShareLinkResult?> = Result.success(null),
+        private val shareHandler: suspend (
+            PluginShareTargetType,
+            String,
+            String?,
+            PluginShareCreateOptions?,
+        ) -> Result<PluginShareLinkResult?> = { _, _, _, _ -> Result.success(null) },
     ) : MusicSource {
         override val displayName: String = "Fake Plugin"
         override suspend fun resolveStream(
@@ -315,7 +259,8 @@ class ShareMediaCoordinatorTest {
             targetType: PluginShareTargetType,
             targetId: String,
             targetPayloadJson: String?,
-        ): Result<PluginShareLinkResult?> = shareResult
+            options: PluginShareCreateOptions?,
+        ): Result<PluginShareLinkResult?> = shareHandler(targetType, targetId, targetPayloadJson, options)
     }
 
     private class FakeSourceRegistry(
