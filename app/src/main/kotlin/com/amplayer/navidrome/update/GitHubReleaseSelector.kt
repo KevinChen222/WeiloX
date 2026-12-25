@@ -105,7 +105,9 @@ object GitHubReleaseSelector {
                 exactInChannel != null -> exactInChannel.isPrerelease
                 exactInAll != null -> exactInAll.isPrerelease
                 highestIsSameCoreSemverPrerelease -> false
-                else -> currentVersion.isPrerelease || (includePrereleases && highestInChannel?.isPrerelease == true)
+                currentVersion.isPrerelease -> true
+                // Unreleased or pruned build ahead of published releases follows the checked beta/stable channel.
+                else -> includePrereleases
             }
             val resolvedChannelIsPrerelease = when {
                 exactInChannel != null -> exactInChannel.isPrerelease
