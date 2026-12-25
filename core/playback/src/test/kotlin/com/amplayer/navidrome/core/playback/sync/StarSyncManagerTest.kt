@@ -13,12 +13,17 @@ import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.ArtistWithAlbums
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.StarredItems
+import com.amplayer.navidrome.core.source.PluginCollectionType
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginScrobbleRequest
+import com.amplayer.navidrome.core.source.PluginSourceException
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.SourceRegistry
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.Flow
@@ -40,7 +45,7 @@ import java.io.IOException
 
 class StarSyncManagerTest {
 
-    private val serverId = ServerId("srv-1")
+    private val serverId = ServerId.forPlugin("weilox.navidrome@home")
 
     @Test
     fun offlineMutationsWriteLocalRoomImmediatelyAndReplayChronologicallyWithStarredAlignment() = runTest {
@@ -55,7 +60,7 @@ class StarSyncManagerTest {
             persistenceRepository = persistence,
             syncMutationRepository = syncRepo,
             libraryRepository = libraryRepo,
-            subsonicApiClient = api,
+            sourceRegistry = api,
             syncScheduler = { scheduledCount++ },
             isOfflineMode = { !api.online },
             clockMs = { clock.also { clock += 1_000L } },
@@ -121,7 +126,7 @@ class StarSyncManagerTest {
             persistenceRepository = persistence,
             syncMutationRepository = syncRepo,
             libraryRepository = libraryRepo,
-            subsonicApiClient = api,
+            sourceRegistry = api,
             syncScheduler = { scheduled++ },
             isOfflineMode = { false },
         )
@@ -145,7 +150,7 @@ class StarSyncManagerTest {
             persistenceRepository = persistence,
             syncMutationRepository = syncRepo,
             libraryRepository = libraryRepo,
-            subsonicApiClient = api,
+            sourceRegistry = api,
             syncScheduler = { scheduled++ },
             isOfflineMode = { false },
         )
@@ -166,8 +171,8 @@ class StarSyncManagerTest {
     @Test
     fun replayFairlyDrainsMultiplePagesAndKeepsFailedServerRows() = runTest {
         val repo = InMemorySyncMutationRepository()
-        val unavailable = ServerId("unavailable")
-        val otherServer = ServerId("other")
+        val unavailable = ServerId.forPlugin("weilox.navidrome@unavailable")
+        val otherServer = ServerId.forPlugin("weilox.navidrome@other")
         val local = ServerId("${ServerId.LOCAL_PREFIX}local")
         repeat(215) { repo.enqueueScrobble(serverId, "song-$it", it.toLong()) }
         repeat(205) { repo.enqueueStarMutation(serverId, StarTargetType.SONG, "star-$it", true, it.toLong()) }
@@ -262,19 +267,29 @@ class StarSyncManagerTest {
     }
 
     @Test
-    fun pluginServerIdPersistsStarsLocallyAndSkipsSubsonicSyncAndScrobbles() = runTest {
-        val pluginServerId = ServerId("${ServerId.PLUGIN_PREFIX}netease")
+    fun unsupportedPluginSkipsRemoteSyncRoomCatalogWritesAndScrobbles() = runTest {
+        val pluginServerId = ServerId.forPlugin("netease")
         val persistence = FakePersistenceRepo()
         val syncRepo = InMemorySyncMutationRepository()
         val libraryRepo = FakeLibraryRepo()
-        val api = RecordingStarAndScrobbleApi(online = true)
+        val api = RecordingStarAndScrobbleApi(
+            online = true,
+            capabilitiesOverride = mapOf(
+                pluginServerId to SourceCapabilities.PLUGIN_DEFAULT.copy(
+                    supportsSongLikeMutation = false,
+                    supportsCollectionSaveMutation = false,
+                    supportsScrobble = false,
+                    supportsFullCatalogSync = false,
+                ),
+            ),
+        )
         var scheduledCount = 0
 
         val manager = StarSyncManager(
             persistenceRepository = persistence,
             syncMutationRepository = syncRepo,
             libraryRepository = libraryRepo,
-            subsonicApiClient = api,
+            sourceRegistry = api,
             syncScheduler = { scheduledCount++ },
             isOfflineMode = { false },
             clockMs = { 5_000L },
@@ -284,15 +299,19 @@ class StarSyncManagerTest {
         manager.setStarred(pluginServerId, StarTargetType.ALBUM, "p-alb-1", isStarred = true)
         manager.setStarred(pluginServerId, StarTargetType.ARTIST, "p-art-1", isStarred = true)
 
-        assertEquals(true, persistence.songStarred["p-song-1"])
-        assertEquals(true, syncRepo.albumStarredLocal["p-alb-1"])
-        assertEquals(true, syncRepo.artistStarredLocal["p-art-1"])
+        assertTrue(persistence.songStarred.isEmpty())
+        assertTrue(syncRepo.albumStarredLocal.isEmpty())
+        assertTrue(syncRepo.artistStarredLocal.isEmpty())
         assertTrue(syncRepo.starMutations.isEmpty())
         assertEquals(0, scheduledCount)
         assertTrue(api.starEvents.isEmpty())
 
         val delivery = OfflineSyncDelivery(syncRepo, api, manager)
-        val reporter = ScrobbleReporter(syncRepo, { scheduledCount++ }) { server ->
+        val reporter = ScrobbleReporter(
+            repository = syncRepo,
+            scheduler = { scheduledCount++ },
+            supportsScrobble = { id -> api.capabilitiesFor(id)?.supportsScrobble == true },
+        ) { server ->
             delivery.sendOnlinePage(server) { true }
         }
         reporter.submit(pluginServerId, "p-song-1", 10_000L)
@@ -305,7 +324,7 @@ class StarSyncManagerTest {
     @Test
     fun onlineDeliveryReleasesRoomWriteLockAndDoesNotWaitForOtherServers() = runTest {
         val repo = InMemorySyncMutationRepository()
-        val other = ServerId("other")
+        val other = ServerId.forPlugin("weilox.navidrome@other")
         val api = RecordingStarAndScrobbleApi(online = true)
         val entered = CompletableDeferred<Unit>()
         val resume = CompletableDeferred<Unit>()
@@ -336,12 +355,18 @@ class StarSyncManagerTest {
     @Test
     fun diagnosticsReportBatchesAndSafeErrorCodesWithoutIdentifiersOrMessages() = runTest {
         val repo = InMemorySyncMutationRepository()
-        val other = ServerId("private-server")
+        val other = ServerId.forPlugin("weilox.navidrome@private-server")
         repeat(51) { repo.enqueueScrobble(serverId, "private-song-$it", it.toLong()) }
         repo.enqueueScrobble(other, "other-private-song", 1L)
         val api = RecordingStarAndScrobbleApi(online = true)
         api.beforeScrobble = { server, _ ->
-            if (server == other) throw SubsonicApiException(40, "https://secret.example?password=secret", 401)
+            if (server == other) {
+                throw PluginSourceException(
+                    code = PluginErrorCode.AUTH_EXPIRED,
+                    message = "https://secret.example?password=secret",
+                    httpStatus = 401,
+                )
+            }
         }
         val logs = mutableListOf<String>()
         val delivery = delivery(repo, api, ScrobbleDiagnostics { logs += it })
@@ -349,7 +374,7 @@ class StarSyncManagerTest {
         delivery.drain(listOf(serverId))
         assertEquals(
             listOf(
-                "outbox_retained batches=1 items=1 category=subsonic_authentication subsonic_code=40 http_status=401",
+                "outbox_retained batches=1 items=1 category=source_authentication source_code=AUTH_EXPIRED http_status=401",
                 "outbox_delivered batches=2 items=51",
             ),
             logs,
@@ -407,7 +432,7 @@ class StarSyncManagerTest {
             repo.enqueueStarMutation(serverId, StarTargetType.SONG, id, true, index.toLong())
             repo.enqueueScrobble(serverId, id, index.toLong())
         }
-        val notFound = SubsonicApiException(70, "missing", 404)
+        val notFound = PluginSourceException(PluginErrorCode.UNAVAILABLE, "missing", httpStatus = 404)
         api.beforeStar = { if (it.endsWith(":missing")) throw notFound }
         val attempts = mutableListOf<List<String>>()
         api.beforeScrobble = { _, ids -> attempts.add(ids); if ("missing" in ids) throw notFound }
@@ -427,12 +452,12 @@ class StarSyncManagerTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun accountFailuresRetainBothQueuesAcrossWakeupsThenSendAfterRepair() = runTest {
-        for ((code, status) in listOf(40 to 401, 50 to 403)) {
+        for ((code, status) in listOf(PluginErrorCode.AUTH_EXPIRED to 401, PluginErrorCode.AUTH_REQUIRED to 403)) {
             val repo = InMemorySyncMutationRepository()
             val api = RecordingStarAndScrobbleApi(online = true)
             repo.enqueueStarMutation(serverId, StarTargetType.SONG, "starred", true, 0L)
             repo.enqueueScrobble(serverId, "played", 0L)
-            var failure: Exception? = SubsonicApiException(code, "account", status)
+            var failure: Exception? = PluginSourceException(code, "account", httpStatus = status)
             api.beforeScrobble = { _, _ -> failure?.let { throw it } }
             val delivery = delivery(repo, api)
             repeat(20) { assertEquals(OfflineSyncDelivery.Outcome.RETRY, delivery.drain(listOf(serverId))) }
@@ -456,7 +481,7 @@ class StarSyncManagerTest {
         val repo = InMemorySyncMutationRepository()
         val api = RecordingStarAndScrobbleApi(online = true)
         var attempts = 0
-        api.beforeStar = { if (attempts++ == 0) throw SubsonicApiException(0, "rate limited", 429, 75_000L) }
+        api.beforeStar = { if (attempts++ == 0) throw PluginSourceException(PluginErrorCode.RATE_LIMITED, "rate limited", httpStatus = 429, retryAfterMs = 75_000L) }
         val manager = StarSyncManager(FakePersistenceRepo(), repo, FakeLibraryRepo(), api, {}).also {
             it.deliveryBudget = SyncRequestBudget(clockMs = { testScheduler.currentTime })
         }
@@ -516,47 +541,67 @@ class StarSyncManagerTest {
     private class RecordingStarAndScrobbleApi(
         var online: Boolean,
         var failRemote: Boolean = false,
-    ) : BaseStubSubsonicApiClient() {
+        private val capabilitiesOverride: Map<ServerId, SourceCapabilities> = emptyMap(),
+    ) : SourceRegistry {
         val starEvents = mutableListOf<String>()
         val scrobbleBatches = mutableListOf<Pair<List<String>, List<Long>>>()
         val scrobbleServers = mutableListOf<ServerId>()
         var beforeScrobble: suspend (ServerId, List<String>) -> Unit = { _, _ -> }
         var beforeStar: suspend (String) -> Unit = {}
 
-        override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) {
-            if (!online || failRemote) throw IOException("offline")
-            val label = when {
-                songId != null -> "star:song:$songId"
-                albumId != null -> "star:album:$albumId"
-                else -> "star:artist:$artistId"
-            }
-            beforeStar(label)
-            starEvents.add(label)
-        }
+        private val delegate = MapSourceRegistry(
+            dynamicFactory = { sid ->
+                if (sid.isLocalFolderId) null else object : StubMusicSource(
+                    serverId = sid,
+                    capabilities = capabilitiesOverride[sid] ?: StubMusicSource.NAVIDROME_LIKE_CAPABILITIES,
+                ) {
+                    override suspend fun setSongLiked(song: Song, liked: Boolean): Result<Boolean> =
+                        recordStar(if (liked) "star:song:${song.id}" else "unstar:song:${song.id}")
 
-        override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) {
-            if (!online || failRemote) throw IOException("offline")
-            val label = when {
-                songId != null -> "unstar:song:$songId"
-                albumId != null -> "unstar:album:$albumId"
-                else -> "unstar:artist:$artistId"
-            }
-            beforeStar(label)
-            starEvents.add(label)
-        }
+                    override suspend fun setCollectionSaved(
+                        type: PluginCollectionType,
+                        targetId: String,
+                        saved: Boolean,
+                    ): Result<Boolean> {
+                        val kind = if (type == PluginCollectionType.ALBUM) "album" else "artist"
+                        return recordStar(if (saved) "star:$kind:$targetId" else "unstar:$kind:$targetId")
+                    }
 
-        override suspend fun scrobble(
-            serverId: ServerId,
-            songIds: List<String>,
-            timesEpochMs: List<Long>,
-            submission: Boolean,
-        ) {
-            assertTrue(submission)
-            scrobbleServers.add(serverId)
-            beforeScrobble(serverId, songIds)
-            if (!online || failRemote) throw IOException("offline")
-            scrobbleBatches.add(songIds to timesEpochMs)
-        }
+                    override suspend fun scrobble(request: PluginScrobbleRequest): Result<Boolean> {
+                        assertTrue(request.submission)
+                        val songIds = request.items.map { it.song.id }
+                        val times = request.items.map { it.playedAtEpochMs ?: 0L }
+                        scrobbleServers.add(sid)
+                        return try {
+                            beforeScrobble(sid, songIds)
+                            if (!online || failRemote) throw IOException("offline")
+                            scrobbleBatches.add(songIds to times)
+                            Result.success(true)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(e)
+                        }
+                    }
+
+                    private suspend fun recordStar(label: String): Result<Boolean> = try {
+                        if (!online || failRemote) throw IOException("offline")
+                        beforeStar(label)
+                        starEvents.add(label)
+                        Result.success(true)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+            },
+        )
+
+        override val sources = delegate.sources
+        override fun getSource(serverId: ServerId) = delegate.getSource(serverId)
+        override fun capabilitiesFor(serverId: ServerId) = delegate.capabilitiesFor(serverId)
+        override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
     }
 
     private class FakePersistenceRepo : PlaybackPersistenceRepository {

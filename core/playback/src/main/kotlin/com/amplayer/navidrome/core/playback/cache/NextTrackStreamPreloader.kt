@@ -120,7 +120,7 @@ internal class Media3CacheWriterExecutor(
  *   100% bandwidth priority.
  * - Uses the exact same `SimpleCache`, cache key (`AudioCacheKeyFactory`), and `amplayer://stream`
  *   descriptor as `UnifiedAudioDataSourceFactory`.
- * - Runs on [ioDispatcher] with `SubsonicTraffic.BACKGROUND` upstream priority so it never
+ * - Runs on [ioDispatcher] with `SourceTrafficPriority.BACKGROUND` upstream priority so it never
  *   occupies the reserved playback slot or starves interactive browsing.
  * - Immediately cancels any in-flight `CacheWriter` when the current track changes, queue order
  *   changes, playback pauses/buffers/stops, cache is disabled/cleared, or the service is destroyed.

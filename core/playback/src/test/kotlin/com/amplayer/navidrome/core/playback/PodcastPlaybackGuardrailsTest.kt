@@ -17,16 +17,17 @@ import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
 import com.amplayer.navidrome.core.playback.crossfade.CrossfadePolicy
 import com.amplayer.navidrome.core.playback.media.MediaMetadataMapper
 import com.amplayer.navidrome.core.playback.queue.DualTierQueueManager
+import com.amplayer.navidrome.core.playback.sync.MapSourceRegistry
 import com.amplayer.navidrome.core.playback.sync.ScrobbleSubmissionSink
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
-import com.amplayer.navidrome.core.network.CoverArtUrlProvider
-import com.amplayer.navidrome.core.network.CoverArtworkCache
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import java.lang.reflect.Proxy
+import com.amplayer.navidrome.core.playback.sync.StubMusicSource
+import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
+import com.amplayer.navidrome.core.source.PluginScrobbleRequest
+import com.amplayer.navidrome.core.source.SourceRegistry
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -36,9 +37,9 @@ import org.junit.Test
 class PodcastPlaybackGuardrailsTest {
 
     private val pluginServerId = ServerId.forPlugin("demo_podcast")
-    private val subsonicServerId = ServerId("srv_1")
+    private val navidromeServerId = ServerId.forPlugin("weilox.navidrome@home")
 
-    private fun musicSong(id: String, serverId: ServerId = subsonicServerId): Song = Song(
+    private fun musicSong(id: String, serverId: ServerId = navidromeServerId): Song = Song(
         id = id,
         serverId = serverId,
         title = "Track $id",
@@ -67,26 +68,27 @@ class PodcastPlaybackGuardrailsTest {
         """.trimIndent(),
     )
 
-    private fun recordingSubsonicApi(invocations: AtomicInteger): SubsonicApiClient =
-        Proxy.newProxyInstance(
-            SubsonicApiClient::class.java.classLoader,
-            arrayOf(SubsonicApiClient::class.java),
-        ) { _, method, _ ->
-            if (method.name == "toString") return@newProxyInstance "RecordingSubsonicApi"
-            invocations.incrementAndGet()
-            throw AssertionError("Unexpected SubsonicApiClient invocation: ${method.name}")
-        } as SubsonicApiClient
+    private fun recordingSourceRegistry(invocations: AtomicInteger): SourceRegistry =
+        MapSourceRegistry(
+            dynamicFactory = { id ->
+                object : StubMusicSource(serverId = id) {
+                    override suspend fun scrobble(request: PluginScrobbleRequest): Result<Boolean> {
+                        invocations.incrementAndGet()
+                        throw AssertionError("Unexpected scrobble invocation")
+                    }
 
-    private object UnusedCoverArtUrlProvider : CoverArtUrlProvider {
-        override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
-        override suspend fun buildStreamUrl(
-            serverId: ServerId,
-            songId: String,
-            transcodeProfile: TranscodeProfile,
-            timeOffsetSec: Int?,
-            estimateContentLength: Boolean,
-        ): String? = null
-    }
+                    override suspend fun getSimilarSongs(song: Song, count: Int): Result<ImmutableList<Song>> {
+                        invocations.incrementAndGet()
+                        throw AssertionError("Unexpected getSimilarSongs invocation")
+                    }
+
+                    override suspend fun getRandomSongs(request: PluginRandomSongsRequest): Result<ImmutableList<Song>> {
+                        invocations.incrementAndGet()
+                        throw AssertionError("Unexpected getRandomSongs invocation")
+                    }
+                }
+            },
+        )
 
     @Test
     fun crossfadePolicyDisablesCrossfadeWheneverEitherTrackIsPodcastEpisode() {
@@ -146,19 +148,19 @@ class PodcastPlaybackGuardrailsTest {
     }
 
     @Test
-    fun scrobbleTrackerExplicitlySkipsPodcastEpisodesEvenOnSubsonicServer() {
+    fun scrobbleTrackerExplicitlySkipsPodcastEpisodesEvenOnScrobbleCapableSource() {
         val apiCalls = AtomicInteger(0)
-        val api = recordingSubsonicApi(apiCalls)
+        val registry = recordingSourceRegistry(apiCalls)
         val submitted = mutableListOf<String>()
         var elapsedMs = 0L
         val tracker = ScrobbleTracker(
-            subsonicApiClient = api,
+            sourceRegistry = registry,
             submissionSink = ScrobbleSubmissionSink { _, songId, _ -> submitted.add(songId) },
             elapsedClockMs = { elapsedMs },
             epochClockMs = { 1_700_000_000_000L + elapsedMs },
         )
 
-        val episode = podcastEpisode("301", serverId = subsonicServerId)
+        val episode = podcastEpisode("301", serverId = navidromeServerId)
         tracker.onTrackSelected(episode)
         tracker.onPlaybackSample(positionMs = 0L, isPlaying = true, durationMs = episode.durationMs)
         elapsedMs = 300_000L
@@ -174,10 +176,10 @@ class PodcastPlaybackGuardrailsTest {
     @Test
     fun autoplayRadioControllerSkipsPodcastQueueAndPodcastEpisodes() = runBlocking {
         val apiCalls = AtomicInteger(0)
-        val api = recordingSubsonicApi(apiCalls)
-        val controller = AutoplayRadioController(api)
+        val registry = recordingSourceRegistry(apiCalls)
+        val controller = AutoplayRadioController(registry)
 
-        val ep = podcastEpisode("401", serverId = subsonicServerId)
+        val ep = podcastEpisode("401", serverId = navidromeServerId)
         val podcastContextSnapshot = PlaybackQueueSnapshot(
             items = persistentListOf(
                 PlaybackQueueItem("q1", musicSong("m1"), QueueSection.CURRENT, 0),

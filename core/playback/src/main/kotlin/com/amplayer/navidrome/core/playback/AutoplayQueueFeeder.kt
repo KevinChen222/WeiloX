@@ -64,8 +64,8 @@ internal class AutoplayQueueFeeder(
         val seed = snapshot.currentItem
         if (seed?.queueItemId != autoplaySeedItemId) cancel()
         if (seed == null ||
-            host.currentSettings.offlineMode ||
-            !seed.song.serverId.isSubsonicServerId ||
+            (!seed.song.serverId.isLocalFolderId && host.currentSettings.offlineMode) ||
+            !autoplayRadioController.supportsAutoplay(seed.song.serverId) ||
             seed.song.isPodcastEpisode ||
             snapshot.sourceContext?.type == QueueSourceType.PODCAST ||
             !autoplayRadioController.shouldFetchMore(snapshot)
@@ -85,7 +85,7 @@ internal class AutoplayQueueFeeder(
             ensureActive()
             val latest = host.queueManager.currentSnapshot
             if (host.player !== exo || queueRestoreCoordinator.sessionGeneration != generation ||
-                host.currentSettings.offlineMode ||
+                (!seed.song.serverId.isLocalFolderId && host.currentSettings.offlineMode) ||
                 latest.currentItem?.queueItemId != seed.queueItemId || exo.currentMediaItem?.mediaId != seed.queueItemId ||
                 !autoplayRadioController.shouldFetchMore(latest) || exo.mediaItemCount != latest.items.size ||
                 latest.items.indices.any { exo.getMediaItemAt(it).mediaId != latest.items[it].queueItemId }

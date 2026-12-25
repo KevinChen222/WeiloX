@@ -1,8 +1,8 @@
 package com.amplayer.navidrome.core.playback.sync
 
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
-import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginSourceException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
@@ -62,27 +62,40 @@ internal class SyncRequestBudget(
 }
 
 /** Only a structured target rejection proves that isolating an item is safe. */
-internal fun Exception.isDefinitiveItemRejection(): Boolean = this is SubsonicApiException &&
-    code == SubsonicApiException.ERROR_NOT_FOUND && (httpStatusCode == null || httpStatusCode in listOf(400, 404, 410, 422))
+internal fun Exception.isDefinitiveItemRejection(): Boolean =
+    this is PluginSourceException &&
+        code == PluginErrorCode.UNAVAILABLE &&
+        (httpStatus == null || httpStatus in DEFINITIVE_REJECTION_HTTP_STATUSES)
 
 internal fun Exception.isTransientSyncFailure(): Boolean = when (this) {
-    is SubsonicApiException -> !isAuthenticationError && !isAuthorizationError && syncHttpStatus().isTransientStatus()
-    is SubsonicHttpStatusException -> statusCode.isTransientStatus()
+    is PluginSourceException -> when (code) {
+        PluginErrorCode.AUTH_REQUIRED,
+        PluginErrorCode.AUTH_EXPIRED,
+        PluginErrorCode.VERIFICATION_REQUIRED,
+        PluginErrorCode.SUBSCRIPTION_REQUIRED,
+        PluginErrorCode.GEO_RESTRICTED,
+        PluginErrorCode.STREAM_PROTECTION_REQUIRED,
+        PluginErrorCode.SETUP_REQUIRED,
+        PluginErrorCode.UNSUPPORTED,
+        PluginErrorCode.UNAVAILABLE,
+        -> false
+        PluginErrorCode.RATE_LIMITED,
+        PluginErrorCode.TIMEOUT,
+        PluginErrorCode.NETWORK,
+        -> httpStatus == null || httpStatus.isTransientStatus()
+        PluginErrorCode.INVALID_RESPONSE,
+        PluginErrorCode.SCRIPT_ERROR,
+        -> httpStatus != null && httpStatus.isTransientStatus()
+    }
     is SSLException -> false
     is IOException -> generateSequence<Throwable>(this) { it.cause }.none { it is SSLException }
     else -> false
 }
 
+private val DEFINITIVE_REJECTION_HTTP_STATUSES = listOf(400, 404, 410, 422)
+
 private fun Int?.isTransientStatus(): Boolean = this == 408 || this == 429 || (this != null && this in 500..599)
 
-private fun Exception.syncHttpStatus(): Int? = when (this) {
-    is SubsonicApiException -> httpStatusCode
-    is SubsonicHttpStatusException -> statusCode
-    else -> null
-}
+private fun Exception.syncHttpStatus(): Int? = (this as? PluginSourceException)?.httpStatus
 
-private fun Exception.syncRetryAfterMs(): Long? = when (this) {
-    is SubsonicApiException -> retryAfterMs
-    is SubsonicHttpStatusException -> retryAfterMs
-    else -> null
-}
+private fun Exception.syncRetryAfterMs(): Long? = (this as? PluginSourceException)?.retryAfterMs

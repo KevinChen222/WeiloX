@@ -10,7 +10,6 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
-import com.amplayer.navidrome.core.playback.cache.SubsonicResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.stream.PluginMediaDrmCallback
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogEntry
@@ -87,21 +86,6 @@ class PluginPlaybackDiagnosticsHookTest {
             }
         }
         val factory = StreamResolvingDataSourceFactory(
-            subsonicFactory = SubsonicResolvingDataSourceFactory(
-                okHttpClient = OkHttpClient(),
-                coverArtUrlProvider = object : com.amplayer.navidrome.core.network.CoverArtUrlProvider {
-                    override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
-                    override suspend fun buildStreamUrl(
-                        serverId: ServerId,
-                        songId: String,
-                        transcodeProfile: com.amplayer.navidrome.core.model.TranscodeProfile,
-                        timeOffsetSec: Int?,
-                        estimateContentLength: Boolean,
-                    ): String? = null
-                    override suspend fun buildDownloadUrl(serverId: ServerId, songId: String): String? = null
-                },
-                serverRepository = null,
-            ),
             pluginOkHttpClient = OkHttpClient(),
             streamUrlResolver = resolver,
             diagnosticLogger = logger,

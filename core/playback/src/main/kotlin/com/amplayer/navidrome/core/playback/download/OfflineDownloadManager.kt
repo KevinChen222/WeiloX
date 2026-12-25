@@ -8,24 +8,19 @@ import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
 import com.amplayer.navidrome.core.model.Album
-import com.amplayer.navidrome.core.model.AudioFormat
-import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.playback.R
-import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.PluginUninstallCleanupListener
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamUrlResolver
 import com.amplayer.navidrome.core.network.CoverArtUrlProvider
-import com.amplayer.navidrome.core.network.ResolvedMediaUrl
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -44,16 +39,16 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
-import java.net.ProtocolException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Singleton
 
 /**
  * Offline download queue & persistence manager.
  *
- * Supports single song / album / playlist downloads, original lossless (`/rest/download`) or
- * 128 kbps Opus transcoding, zero-traffic copy from `SimpleCache`, HTTP `Range` resumable `.part`
- * transfers, max concurrency `2`, Wi-Fi-only guard, and `< 1ms` local file lookup.
+ * Supports single song / album / playlist downloads through [StreamUrlResolver] with
+ * [SourceTrafficPriority.DOWNLOAD] tagging, zero-traffic copy from `SimpleCache`, HTTP `Range`
+ * resumable `.part` transfers, max concurrency `2`, Wi-Fi-only guard, and `< 1ms` local file
+ * lookup even when the originating plugin is absent or offline.
  */
 @UnstableApi
 @Singleton
@@ -134,6 +129,7 @@ class OfflineDownloadManager internal constructor(
         streamUrlResolver = streamUrlResolver,
         sourceCapabilitiesLookup = sourceCapabilitiesLookup,
         pluginOkHttpClient = pluginOkHttpClient,
+        coverArtUrlProvider = coverArtUrlProvider,
         localizedMessage = ::localizedMessage,
         streamingQualityCeilingProvider = { latestSettings.streamingQualityCeiling },
         lookupPendingSong = { key -> pendingSongsByKey[key] },
@@ -207,12 +203,8 @@ class OfflineDownloadManager internal constructor(
         songs.forEach { enqueueSong(it, quality, playlistId = playlist.id) }
     }
 
-    internal fun supportsDownload(serverId: ServerId): Boolean = when {
-        serverId.isLocalFolderId -> false
-        serverId.isSubsonicServerId -> true
-        serverId.isPluginId -> pluginExecutor.supportsPluginDownload(serverId)
-        else -> false
-    }
+    internal fun supportsDownload(serverId: ServerId): Boolean =
+        !serverId.isLocalFolderId && pluginExecutor.supportsPluginDownload(serverId)
 
     fun pause(serverId: ServerId, songId: String) {
         val key = OfflineDownloadKey(serverId, songId)
@@ -398,50 +390,7 @@ class OfflineDownloadManager internal constructor(
         val profile = record.toTranscodeProfile()
         val cacheStage = File(targetFile.parentFile, "${targetFile.name}.cache.part")
         try {
-            if (record.serverId.isPluginId) {
-                pluginExecutor.execute(record, profile, targetFile, cacheStage)
-                return@withContext
-            }
-
-            // Keep the saved network prefix intact until a complete cache copy is ready.
-            val cacheKey = AudioCacheKeyFactory.createKey(record.serverId, record.songId, profile)
-            val copied = streamCacheController.copyCompleteCachedTrackToFile(cacheKey, cacheStage)
-            if (copied != null && copied > 0L) {
-                completedIndex.publishAndCommit(record, cacheStage, targetFile, copied)
-                return@withContext
-            }
-
-            if (pauseForWifiIfDisallowed(key, record)) return@withContext
-
-            val candidates = resolveDownloadCandidates(record, profile)
-            if (candidates.isEmpty()) {
-                downloadStore.markStatus(
-                    record.serverId,
-                    record.songId,
-                    DownloadStatus.FAILED,
-                    localizedMessage(R.string.playback_download_url_failed, URL_GENERATION_FAILED_MESSAGE),
-                )
-                return@withContext
-            }
-            var total = -1L
-            for ((index, candidate) in candidates.withIndex()) {
-                val startNs = System.nanoTime()
-                try {
-                    total = rangeDownloader.downloadToPart(candidate.url, targetFile, record.totalBytes) { done, size ->
-                        downloadStore.updateProgress(record.serverId, record.songId, done, size, DownloadStatus.DOWNLOADING)
-                    }
-                    val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
-                    coverArtUrlProvider.reportEndpointSuccess(record.serverId, candidate.endpointId, latencyMs)
-                    break
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (error: Exception) {
-                    ensureActive()
-                    coverArtUrlProvider.reportEndpointFailure(record.serverId, candidate.endpointId, error)
-                    if (!canFailoverDownload(error, candidate, index < candidates.lastIndex)) throw error
-                }
-            }
-            completedIndex.publishAndCommit(record, storageDirs.tempPartFileFor(targetFile), targetFile, total)
+            pluginExecutor.execute(record, profile, targetFile, cacheStage)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: PublishCommitFailedException) {
@@ -480,30 +429,6 @@ class OfflineDownloadManager internal constructor(
         }
         if (downloadsAllowedOnCurrentNetwork()) resumeWifiPausedDownloads()
         return true
-    }
-
-    private suspend fun resolveDownloadCandidates(
-        record: OfflineDownloadRecord,
-        profile: TranscodeProfile,
-    ): List<ResolvedMediaUrl> =
-        if (record.format.equals(AudioFormat.RAW.apiFormatParam, ignoreCase = true) && record.maxBitRateKbps == 0) {
-            coverArtUrlProvider.buildDownloadCandidates(record.serverId, record.songId)
-                .ifEmpty {
-                    coverArtUrlProvider.buildStreamCandidates(record.serverId, record.songId, TranscodeProfile.WiFiDefault)
-                }
-        } else {
-            coverArtUrlProvider.buildStreamCandidates(record.serverId, record.songId, profile, estimateContentLength = true)
-        }
-
-    private fun canFailoverDownload(
-        error: Throwable,
-        candidate: ResolvedMediaUrl,
-        hasNext: Boolean,
-    ): Boolean {
-        if (!hasNext || candidate.routeMode == EndpointRouteMode.LOCK_PINNED || error is ProtocolException) return false
-        val httpCode = parseDownloadHttpStatusCode(error)
-        if (httpCode != null) return httpCode in 502..504
-        return coverArtUrlProvider.isFailoverEligible(error)
     }
 
     private fun resumeWifiPausedDownloads() {

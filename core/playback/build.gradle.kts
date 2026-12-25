@@ -19,7 +19,6 @@ dependencies {
     api(projects.core.source)
     implementation(projects.core.common)
     implementation(projects.core.network)
-    implementation(projects.core.subsonic)
     api(projects.core.database)
     implementation(project(":core:media-container"))
     implementation(libs.kotlinx.collections.immutable)

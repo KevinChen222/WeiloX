@@ -21,6 +21,11 @@ import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.network.CoverArtUrlProvider
 import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
 import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.StreamResolutionHints
+import com.amplayer.navidrome.core.source.StreamUrlResolver
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
@@ -87,7 +92,7 @@ class OfflineDownloadManagerTest {
 
     @Test
     fun rangeResumableDownload_appendsToPartFileAndAtomicallyRenames() = runBlocking {
-        val serverId = ServerId("srv-nas")
+        val serverId = ServerId.forPlugin("weilox.navidrome@nas")
         val storageDirs = OfflineStorageDirs(
             offlineDownloadsDir = tempFolder.newFolder("offline_downloads"),
             streamCacheDir = tempFolder.newFolder("audio_stream_cache"),
@@ -113,25 +118,20 @@ class OfflineDownloadManagerTest {
         val settingsRepo = InMemoryPlaybackSettingsRepo(PlaybackSettings(wifiOnlyDownloads = false))
         val networkPolicy = MutableNetworkPolicy(isMetered = false)
         val sharedClient = SharedOkHttpClientFactory.create(TofuCertificateRegistry(), "2.7.13-test")
+        val streamingClient = SharedOkHttpClientFactory.createStreamingClient(sharedClient)
         val manager = OfflineDownloadManager(
             downloadStore = store,
-            coverArtUrlProvider = object : CoverArtUrlProvider {
-                override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
-                override suspend fun buildStreamUrl(
-                    serverId: ServerId,
-                    songId: String,
-                    transcodeProfile: TranscodeProfile,
-                    timeOffsetSec: Int?,
-                    estimateContentLength: Boolean,
-                ): String? = null
-                override suspend fun buildDownloadUrl(serverId: ServerId, songId: String): String =
-                    mockWebServer.url("/rest/download?id=$songId").toString()
-            },
-            streamingOkHttpClient = SharedOkHttpClientFactory.createStreamingClient(sharedClient),
+            coverArtUrlProvider = NoOpCoverArtUrlProvider,
+            streamingOkHttpClient = streamingClient,
             streamCacheController = StreamCacheController(EmptyCache(), DynamicLruCacheEvictor(1024 * 1024), storageDirs),
             storageDirs = storageDirs,
             settingsRepository = settingsRepo,
             networkStreamPolicy = networkPolicy,
+            streamUrlResolver = testStreamResolver { _, songId, _ ->
+                mockWebServer.url("/rest/download?id=$songId").toString()
+            },
+            sourceCapabilitiesLookup = ::defaultTestCapabilities,
+            pluginOkHttpClient = streamingClient,
         )
 
         val song = Song(
@@ -169,7 +169,7 @@ class OfflineDownloadManagerTest {
 
     @Test
     fun pauseThenImmediateResume_waitsForOldBodyCloseAndReusesPrefix() = runBlocking {
-        val serverId = ServerId("srv-pause")
+        val serverId = ServerId.forPlugin("weilox.navidrome@pause")
         val song = Song(id = "song-pause", serverId = serverId, title = "Pause", displayArtist = "A", suffix = "flac")
         val storageDirs = OfflineStorageDirs(tempFolder.newFolder("offline_pause"), tempFolder.newFolder("cache_pause"))
         val store = InMemoryOfflineDownloadStore()
@@ -215,20 +215,17 @@ class OfflineDownloadManagerTest {
         }.build()
         val manager = OfflineDownloadManager(
             downloadStore = store,
-            coverArtUrlProvider = object : CoverArtUrlProvider {
-                override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
-                override suspend fun buildStreamUrl(
-                    serverId: ServerId, songId: String, transcodeProfile: TranscodeProfile,
-                    timeOffsetSec: Int?, estimateContentLength: Boolean,
-                ): String? = null
-                override suspend fun buildDownloadUrl(serverId: ServerId, songId: String): String =
-                    mockWebServer.url("/rest/download").toString()
-            },
+            coverArtUrlProvider = NoOpCoverArtUrlProvider,
             streamingOkHttpClient = client,
             streamCacheController = StreamCacheController(EmptyCache(), DynamicLruCacheEvictor(1024 * 1024), storageDirs),
             storageDirs = storageDirs,
             settingsRepository = InMemoryPlaybackSettingsRepo(PlaybackSettings(wifiOnlyDownloads = false)),
             networkStreamPolicy = MutableNetworkPolicy(isMetered = false),
+            streamUrlResolver = testStreamResolver { _, _, _ ->
+                mockWebServer.url("/rest/download").toString()
+            },
+            sourceCapabilitiesLookup = ::defaultTestCapabilities,
+            pluginOkHttpClient = client,
         )
         try {
             manager.enqueueSong(song, OfflineDownloadQuality.ORIGINAL_LOSSLESS)
@@ -258,7 +255,7 @@ class OfflineDownloadManagerTest {
 
     @Test
     fun wifiOnlyGuard_pausesOnMeteredNetworkAndAutoResumesOnWifi() = runBlocking {
-        val serverId = ServerId("srv-nas")
+        val serverId = ServerId.forPlugin("weilox.navidrome@wifi")
         val storageDirs = OfflineStorageDirs(
             offlineDownloadsDir = tempFolder.newFolder("offline_downloads_wifi"),
             streamCacheDir = tempFolder.newFolder("audio_stream_cache_wifi"),
@@ -274,24 +271,21 @@ class OfflineDownloadManagerTest {
 
         val settingsRepo = InMemoryPlaybackSettingsRepo(PlaybackSettings(wifiOnlyDownloads = true))
         val networkPolicy = MutableNetworkPolicy(isMetered = true)
+        val httpClient = OkHttpClient()
         val manager = OfflineDownloadManager(
             downloadStore = store,
-            coverArtUrlProvider = object : CoverArtUrlProvider {
-                override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
-                override suspend fun buildStreamUrl(
-                    serverId: ServerId,
-                    songId: String,
-                    transcodeProfile: TranscodeProfile,
-                    timeOffsetSec: Int?,
-                    estimateContentLength: Boolean,
-                ): String = mockWebServer.url("/rest/stream?id=$songId&format=opus").toString()
-                override suspend fun buildDownloadUrl(serverId: ServerId, songId: String): String? = null
-            },
-            streamingOkHttpClient = OkHttpClient(),
+            coverArtUrlProvider = NoOpCoverArtUrlProvider,
+            streamingOkHttpClient = httpClient,
             streamCacheController = StreamCacheController(EmptyCache(), DynamicLruCacheEvictor(1024 * 1024), storageDirs),
             storageDirs = storageDirs,
             settingsRepository = settingsRepo,
             networkStreamPolicy = networkPolicy,
+            streamUrlResolver = testStreamResolver { _, songId, hints ->
+                val fmt = hints.transcodeProfile?.format ?: "raw"
+                mockWebServer.url("/rest/stream?id=$songId&format=$fmt").toString()
+            },
+            sourceCapabilitiesLookup = ::defaultTestCapabilities,
+            pluginOkHttpClient = httpClient,
         )
 
         val song = Song(id = "song-wifi", serverId = serverId, title = "WiFi Guard", displayArtist = "A")
@@ -925,6 +919,67 @@ class OfflineDownloadManagerTest {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun completedLocalFileRemainsPlayableAndDeletableWhenOriginatingPluginAbsent() = runBlocking {
+        val absentPluginId = ServerId.forPlugin("removed.plugin@home")
+        val dirs = OfflineStorageDirs(tempFolder.newFolder("absent_dl"), tempFolder.newFolder("absent_cache"))
+        val store = InMemoryOfflineDownloadStore()
+        val dispatcher = StandardTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val manager = OfflineDownloadManager(
+            downloadStore = store,
+            coverArtUrlProvider = NoOpCoverArtUrlProvider,
+            streamingOkHttpClient = OkHttpClient(),
+            streamCacheController = StreamCacheController(EmptyCache(), DynamicLruCacheEvictor(1024), dirs),
+            storageDirs = dirs,
+            settingsRepository = InMemoryPlaybackSettingsRepo(PlaybackSettings()),
+            networkStreamPolicy = MutableNetworkPolicy(false),
+            scope = scope,
+            streamUrlResolver = null,
+            sourceCapabilitiesLookup = { null },
+            pluginOkHttpClient = null,
+        )
+
+        val completedFile = dirs.targetFileFor(absentPluginId, "song-kept", "flac").apply {
+            writeBytes("LOCAL_OFFLINE_FLAC".toByteArray())
+        }
+        store.upsert(
+            OfflineDownloadRecord(
+                serverId = absentPluginId,
+                songId = "song-kept",
+                localFilePath = completedFile.absolutePath,
+                format = AudioFormat.RAW.apiFormatParam,
+                maxBitRateKbps = 0,
+                status = DownloadStatus.COMPLETED,
+                totalBytes = completedFile.length(),
+            ),
+        )
+
+        try {
+            manager.bindCompletedIndex(absentPluginId)
+            dispatcher.scheduler.runCurrent()
+
+            assertEquals(completedFile, manager.resolveCompletedOfflineFile(absentPluginId, "song-kept"))
+            assertEquals(true, manager.completedFileIsSourceOriginal(absentPluginId, "song-kept", completedFile))
+
+            // Enqueueing a brand-new download while plugin is absent is rejected cleanly.
+            manager.enqueueSong(Song(id = "song-new", serverId = absentPluginId, title = "New", displayArtist = "A"))
+            dispatcher.scheduler.runCurrent()
+            assertNull(store.getDownload(absentPluginId, "song-new"))
+
+            // Deleting the already-downloaded file still works cleanly without the plugin.
+            manager.delete(absentPluginId, "song-kept")
+            dispatcher.scheduler.runCurrent()
+            assertTrue(!completedFile.exists())
+            assertNull(store.getDownload(absentPluginId, "song-kept"))
+            assertNull(manager.resolveCompletedOfflineFile(absentPluginId, "song-kept"))
+        } finally {
+            scope.cancel()
+            dispatcher.scheduler.runCurrent()
+        }
+    }
+
     private fun newManager(
         dirs: OfflineStorageDirs,
         store: OfflineDownloadStore,
@@ -933,29 +988,69 @@ class OfflineDownloadManagerTest {
         scope: CoroutineScope? = null,
         fileSystem: OfflineFileSystem = DefaultOfflineFileSystem,
     ): OfflineDownloadManager {
-        val urls = object : CoverArtUrlProvider {
-            override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
-            override suspend fun buildStreamUrl(
-                serverId: ServerId, songId: String, transcodeProfile: TranscodeProfile,
-                timeOffsetSec: Int?, estimateContentLength: Boolean,
-            ) = buildDownloadUrl(serverId, songId)
-            override suspend fun buildDownloadUrl(serverId: ServerId, songId: String): String =
-                mockWebServer.url("/rest/download").newBuilder()
-                    .addQueryParameter("server", serverId.value)
-                    .addQueryParameter("id", songId)
-                    .build().toString()
-        }
+        val httpClient = OkHttpClient()
         return OfflineDownloadManager(
             downloadStore = store,
-            coverArtUrlProvider = urls,
-            streamingOkHttpClient = OkHttpClient(),
+            coverArtUrlProvider = NoOpCoverArtUrlProvider,
+            streamingOkHttpClient = httpClient,
             streamCacheController = StreamCacheController(EmptyCache(), DynamicLruCacheEvictor(1024), dirs),
             storageDirs = dirs,
             settingsRepository = InMemoryPlaybackSettingsRepo(PlaybackSettings(wifiOnlyDownloads = wifiOnly)),
             networkStreamPolicy = network,
             scope = scope ?: CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.IO),
             fileSystem = fileSystem,
+            streamUrlResolver = testStreamResolver { serverId, songId, _ ->
+                mockWebServer.url("/rest/download").newBuilder()
+                    .addQueryParameter("server", serverId.value)
+                    .addQueryParameter("id", songId)
+                    .build().toString()
+            },
+            sourceCapabilitiesLookup = ::defaultTestCapabilities,
+            pluginOkHttpClient = httpClient,
         )
+    }
+
+    private fun defaultTestCapabilities(serverId: ServerId): SourceCapabilities =
+        if (serverId.isLocalFolderId) {
+            SourceCapabilities.LOCAL_FOLDER_DEFAULT
+        } else {
+            SourceCapabilities.PLUGIN_DEFAULT.copy(supportsDownload = true)
+        }
+
+    private fun testStreamResolver(
+        urlBuilder: (ServerId, String, StreamResolutionHints) -> String,
+    ): StreamUrlResolver = object : StreamUrlResolver {
+        override fun supports(serverId: ServerId): Boolean = !serverId.isLocalFolderId
+
+        override suspend fun resolveStream(
+            song: Song,
+            qualityTier: AudioQualityTier,
+            forceRefresh: Boolean,
+        ): ResolvedStreamMedia = ResolvedStreamMedia(
+            uri = urlBuilder(song.serverId, song.id, StreamResolutionHints(forceRefresh = forceRefresh)),
+            allowDownload = true,
+        )
+
+        override suspend fun resolveStream(
+            song: Song,
+            qualityTier: AudioQualityTier,
+            hints: StreamResolutionHints,
+        ): ResolvedStreamMedia = ResolvedStreamMedia(
+            uri = urlBuilder(song.serverId, song.id, hints),
+            allowDownload = true,
+        )
+    }
+
+    private object NoOpCoverArtUrlProvider : CoverArtUrlProvider {
+        override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
+        override suspend fun buildStreamUrl(
+            serverId: ServerId,
+            songId: String,
+            transcodeProfile: TranscodeProfile,
+            timeOffsetSec: Int?,
+            estimateContentLength: Boolean,
+        ): String? = null
+        override suspend fun buildDownloadUrl(serverId: ServerId, songId: String): String? = null
     }
 
     private class ControllableOfflineFileSystem : OfflineFileSystem {

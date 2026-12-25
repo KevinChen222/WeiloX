@@ -150,7 +150,7 @@ internal class ScrobbleRecommendationSync(
         if (isInternalMutation || scrobblePosition(exo) == null) return null
         samplePlayback(exo)
         return if (song != null &&
-            song.serverId.isSubsonicServerId &&
+            scrobbleTracker.supportsScrobble(song.serverId) &&
             !song.isPodcastEpisode &&
             !scrobbleTracker.hasSubmittedCurrentTrack
         ) {

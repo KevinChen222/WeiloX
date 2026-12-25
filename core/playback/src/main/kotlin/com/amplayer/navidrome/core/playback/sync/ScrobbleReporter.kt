@@ -14,13 +14,14 @@ internal class ScrobbleReporter(
     private val repository: SyncMutationRepository,
     private val scheduler: OfflineSyncScheduler,
     private val diagnostics: ScrobbleDiagnostics = ScrobbleDiagnostics(),
+    private val supportsScrobble: (ServerId) -> Boolean = { !it.isLocalFolderId },
     private val deliverOnlinePage: suspend (ServerId) -> Unit = {},
 ) : ScrobbleSubmissionSink {
     private val writeMutex = Mutex()
     private val recentlyAccepted = LinkedHashSet<Event>()
 
     override suspend fun submit(serverId: ServerId, songId: String, playedAtEpochMs: Long) {
-        if (!serverId.isSubsonicServerId) return
+        if (serverId.isLocalFolderId || !supportsScrobble(serverId)) return
         require(songId.isNotBlank())
         val event = Event(serverId, songId, playedAtEpochMs)
         var retryDelayMs = 1_000L

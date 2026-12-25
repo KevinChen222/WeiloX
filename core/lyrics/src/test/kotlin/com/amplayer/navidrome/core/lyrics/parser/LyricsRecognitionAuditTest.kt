@@ -2,34 +2,17 @@ package com.amplayer.navidrome.core.lyrics.parser
 
 import com.amplayer.navidrome.core.lyrics.provider.EmbeddedAudioLyricsExtractor
 import com.amplayer.navidrome.core.lyrics.provider.LyricsFetchOptions
-import com.amplayer.navidrome.core.lyrics.provider.OpenSubsonicLyricsProvider
-import com.amplayer.navidrome.core.model.Album
-import com.amplayer.navidrome.core.model.Artist
-import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.lyrics.provider.PluginLyricsProvider
 import com.amplayer.navidrome.core.model.LyricsSource
-import com.amplayer.navidrome.core.model.MusicFolder
-import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
-import com.amplayer.navidrome.core.model.Playlist
-import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.model.AlbumListType
-import com.amplayer.navidrome.core.model.AlbumWithSongs
-import com.amplayer.navidrome.core.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
-import com.amplayer.navidrome.core.model.PlaylistWithSongs
-import com.amplayer.navidrome.core.model.SearchResults
-import com.amplayer.navidrome.core.model.StarredItems
-import com.amplayer.navidrome.core.subsonic.model.SubsonicLegacyLyrics
-import com.amplayer.navidrome.core.subsonic.model.SubsonicLyricLine
-import com.amplayer.navidrome.core.subsonic.model.SubsonicStructuredLyrics
+import com.amplayer.navidrome.core.source.PluginLyricsResolver
+import com.amplayer.navidrome.core.source.PluginRawLyrics
+import com.amplayer.navidrome.core.source.PluginStructuredLyricLine
+import com.amplayer.navidrome.core.source.PluginStructuredLyricTrack
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,7 +24,7 @@ import org.junit.Test
 class LyricsRecognitionAuditTest {
 
     private val registry = LyricsParserRegistry()
-    private val serverId = ServerId("srv-audit")
+    private val serverId = ServerId.forPlugin("weilox.navidrome@audit")
     private val parseContext = LyricsParseContext(
         songId = "song-audit",
         serverId = serverId,
@@ -161,7 +144,7 @@ class LyricsRecognitionAuditTest {
     }
 
     @Test
-    fun `OpenSubsonicLyricsProvider preserves synced inline ELRC tags, parses wrapped LRC, respects blank end markers, and ignores duplicate main tracks`() = runTest {
+    fun `PluginLyricsProvider preserves synced inline ELRC tags, parses wrapped LRC, respects blank end markers, and ignores duplicate main tracks`() = runTest {
         val song = Song(
             id = "song-os-audit",
             serverId = serverId,
@@ -171,32 +154,34 @@ class LyricsRecognitionAuditTest {
             durationMs = 314_000L,
         )
 
-        // Case 1: Synced track with inline `<mm:ss.xx>` inside `line.value` (without `[mm:ss.xx]`)
-        val inlineElrcApi = StubLyricsApi(
-            structured = persistentListOf(
-                SubsonicStructuredLyrics(
-                    lang = "en",
-                    synced = true,
-                    kind = "main",
-                    lines = persistentListOf(
-                        SubsonicLyricLine(startMs = 10_000L, value = "<00:10.00>Hello <00:10.50>world<00:11.20>"),
-                        SubsonicLyricLine(startMs = 12_000L, value = ""), // explicit blank end marker
-                        SubsonicLyricLine(startMs = 20_000L, value = "Plain line after interlude"),
+        // Case 1: Synced track with inline `<mm:ss.xx>` inside `line.text` (without `[mm:ss.xx]`)
+        val inlineElrcResolver = stubLyricsResolver(
+            PluginRawLyrics(
+                structuredTracks = listOf(
+                    PluginStructuredLyricTrack(
+                        lang = "en",
+                        synced = true,
+                        kind = "main",
+                        lines = listOf(
+                            PluginStructuredLyricLine(startMs = 10_000L, text = "<00:10.00>Hello <00:10.50>world<00:11.20>"),
+                            PluginStructuredLyricLine(startMs = 12_000L, text = ""), // explicit blank end marker
+                            PluginStructuredLyricLine(startMs = 20_000L, text = "Plain line after interlude"),
+                        ),
                     ),
-                ),
-                // Duplicate unsynced main track in same language must NOT become fake translation!
-                SubsonicStructuredLyrics(
-                    lang = "en",
-                    synced = false,
-                    kind = "main",
-                    lines = persistentListOf(
-                        SubsonicLyricLine(value = "Hello world"),
-                        SubsonicLyricLine(value = "Plain line after interlude"),
+                    // Duplicate unsynced main track in same language must NOT become fake translation!
+                    PluginStructuredLyricTrack(
+                        lang = "en",
+                        synced = false,
+                        kind = "main",
+                        lines = listOf(
+                            PluginStructuredLyricLine(startMs = 0L, text = "Hello world"),
+                            PluginStructuredLyricLine(startMs = 0L, text = "Plain line after interlude"),
+                        ),
                     ),
                 ),
             ),
         )
-        val inlineTrack = OpenSubsonicLyricsProvider(inlineElrcApi).fetch(song, LyricsFetchOptions())
+        val inlineTrack = PluginLyricsProvider(inlineElrcResolver).fetch(song, LyricsFetchOptions())
         assertNotNull(inlineTrack)
         assertTrue(inlineTrack!!.isSynced)
         assertTrue(inlineTrack.isWordByWord)
@@ -207,40 +192,44 @@ class LyricsRecognitionAuditTest {
         assertEquals(2, contentLines[0].words.size)
         assertTrue(inlineTrack.lines.any { it.isInterlude && it.startTimeMs >= 11_000L })
 
-        // Case 2: Navidrome serving U+2009 bilingual lines in structuredLyrics
-        val bilingualApi = StubLyricsApi(
-            structured = persistentListOf(
-                SubsonicStructuredLyrics(
-                    lang = "xxx",
-                    synced = true,
-                    lines = persistentListOf(
-                        SubsonicLyricLine(startMs = 28_840L, value = "Baby, baby, baby\u2009宝贝，宝贝，宝贝"),
-                        SubsonicLyricLine(startMs = 35_440L, value = "What's it gonna be?\u2009事情会变成什么样子？"),
+        // Case 2: Navidrome serving U+2009 bilingual lines in structuredTracks
+        val bilingualResolver = stubLyricsResolver(
+            PluginRawLyrics(
+                structuredTracks = listOf(
+                    PluginStructuredLyricTrack(
+                        lang = "xxx",
+                        synced = true,
+                        lines = listOf(
+                            PluginStructuredLyricLine(startMs = 28_840L, text = "Baby, baby, baby\u2009宝贝，宝贝，宝贝"),
+                            PluginStructuredLyricLine(startMs = 35_440L, text = "What's it gonna be?\u2009事情会变成什么样子？"),
+                        ),
                     ),
                 ),
             ),
         )
-        val bilingualTrack = OpenSubsonicLyricsProvider(bilingualApi).fetch(song, LyricsFetchOptions())
+        val bilingualTrack = PluginLyricsProvider(bilingualResolver).fetch(song, LyricsFetchOptions())
         assertNotNull(bilingualTrack)
         assertTrue(bilingualTrack!!.hasTranslation)
         val bLines = bilingualTrack.lines.filterNot { it.isInterlude }
         assertEquals("Baby, baby, baby", bLines[0].text)
         assertEquals("宝贝，宝贝，宝贝", bLines[0].translation)
 
-        // Case 3: Unsynced structuredLyrics wrapping raw LRC lines -> parsed as synced!
-        val wrappedLrcApi = StubLyricsApi(
-            structured = persistentListOf(
-                SubsonicStructuredLyrics(
-                    lang = "xxx",
-                    synced = false,
-                    lines = persistentListOf(
-                        SubsonicLyricLine(value = "[00:28.84]Baby, baby, baby\u2009宝贝，宝贝，宝贝"),
-                        SubsonicLyricLine(value = "[00:35.44]What's it gonna be?\u2009事情会变成什么样子？"),
+        // Case 3: Unsynced structuredTracks wrapping raw LRC lines -> parsed as synced!
+        val wrappedLrcResolver = stubLyricsResolver(
+            PluginRawLyrics(
+                structuredTracks = listOf(
+                    PluginStructuredLyricTrack(
+                        lang = "xxx",
+                        synced = false,
+                        lines = listOf(
+                            PluginStructuredLyricLine(startMs = 0L, text = "[00:28.84]Baby, baby, baby\u2009宝贝，宝贝，宝贝"),
+                            PluginStructuredLyricLine(startMs = 0L, text = "[00:35.44]What's it gonna be?\u2009事情会变成什么样子？"),
+                        ),
                     ),
                 ),
             ),
         )
-        val wrappedTrack = OpenSubsonicLyricsProvider(wrappedLrcApi).fetch(song, LyricsFetchOptions())
+        val wrappedTrack = PluginLyricsProvider(wrappedLrcResolver).fetch(song, LyricsFetchOptions())
         assertNotNull(wrappedTrack)
         assertTrue(wrappedTrack!!.isSynced)
         assertTrue(wrappedTrack.hasTranslation)
@@ -316,49 +305,53 @@ class LyricsRecognitionAuditTest {
             durationMs = 314_000L,
         )
 
-        // OpenSubsonic structured line with embedded `\n` bilingual cue
-        val newlineApi = StubLyricsApi(
-            structured = persistentListOf(
-                SubsonicStructuredLyrics(
-                    lang = "en",
-                    synced = true,
-                    lines = persistentListOf(
-                        SubsonicLyricLine(startMs = 10_000L, value = "Baby, baby, baby\n宝贝，宝贝，宝贝"),
-                        SubsonicLyricLine(startMs = 15_000L, value = "What's it gonna be?\n事情会变成什么样子？"),
+        // Structured line with embedded `\n` bilingual cue
+        val newlineResolver = stubLyricsResolver(
+            PluginRawLyrics(
+                structuredTracks = listOf(
+                    PluginStructuredLyricTrack(
+                        lang = "en",
+                        synced = true,
+                        lines = listOf(
+                            PluginStructuredLyricLine(startMs = 10_000L, text = "Baby, baby, baby\n宝贝，宝贝，宝贝"),
+                            PluginStructuredLyricLine(startMs = 15_000L, text = "What's it gonna be?\n事情会变成什么样子？"),
+                        ),
                     ),
                 ),
             ),
         )
-        val newlineTrack = OpenSubsonicLyricsProvider(newlineApi).fetch(song, LyricsFetchOptions())
+        val newlineTrack = PluginLyricsProvider(newlineResolver).fetch(song, LyricsFetchOptions())
         assertNotNull(newlineTrack)
         assertTrue(newlineTrack!!.hasTranslation)
         val nlContent = newlineTrack.lines.filterNot { it.isInterlude }
         assertEquals("Baby, baby, baby", nlContent[0].text)
         assertEquals("宝贝，宝贝，宝贝", nlContent[0].translation)
 
-        // Raw LRC primary wrapped in unsynced structuredLyrics + synced secondary translation track
-        val rawWithSecondaryApi = StubLyricsApi(
-            structured = persistentListOf(
-                SubsonicStructuredLyrics(
-                    lang = "en",
-                    synced = false,
-                    kind = "main",
-                    lines = persistentListOf(
-                        SubsonicLyricLine(value = "[00:10.00]Hello world\n[00:15.00]Second line"),
+        // Raw LRC primary wrapped in unsynced structuredTracks + synced secondary translation track
+        val rawWithSecondaryResolver = stubLyricsResolver(
+            PluginRawLyrics(
+                structuredTracks = listOf(
+                    PluginStructuredLyricTrack(
+                        lang = "en",
+                        synced = false,
+                        kind = "main",
+                        lines = listOf(
+                            PluginStructuredLyricLine(startMs = 0L, text = "[00:10.00]Hello world\n[00:15.00]Second line"),
+                        ),
                     ),
-                ),
-                SubsonicStructuredLyrics(
-                    lang = "zh",
-                    synced = true,
-                    kind = "translation",
-                    lines = persistentListOf(
-                        SubsonicLyricLine(startMs = 10_000L, value = "你好世界"),
-                        SubsonicLyricLine(startMs = 15_000L, value = "第二行"),
+                    PluginStructuredLyricTrack(
+                        lang = "zh",
+                        synced = true,
+                        kind = "translation",
+                        lines = listOf(
+                            PluginStructuredLyricLine(startMs = 10_000L, text = "你好世界"),
+                            PluginStructuredLyricLine(startMs = 15_000L, text = "第二行"),
+                        ),
                     ),
                 ),
             ),
         )
-        val delegatedWithSecondary = OpenSubsonicLyricsProvider(rawWithSecondaryApi).fetch(song, LyricsFetchOptions())
+        val delegatedWithSecondary = PluginLyricsProvider(rawWithSecondaryResolver).fetch(song, LyricsFetchOptions())
         assertNotNull(delegatedWithSecondary)
         assertTrue(delegatedWithSecondary!!.isSynced)
         assertTrue(delegatedWithSecondary.hasTranslation)
@@ -506,30 +499,8 @@ class LyricsRecognitionAuditTest {
         }
         return oggPage(opusHead) + oggPage(tags.toByteArray())
     }
-}
 
-private class StubLyricsApi(
-    private val structured: ImmutableList<SubsonicStructuredLyrics> = persistentListOf(),
-    private val legacy: SubsonicLegacyLyrics? = null,
-) : SubsonicApiClient {
-    override suspend fun getLyricsBySongId(serverId: ServerId, songId: String): ImmutableList<SubsonicStructuredLyrics> = structured
-    override suspend fun getLyrics(serverId: ServerId, artist: String?, title: String?): SubsonicLegacyLyrics? = legacy
-    override suspend fun getOpenSubsonicExtensions(baseUrl: String, fallbackUrl: String?, allowInsecureHttp: Boolean, pinnedCertSha256: String?): OpenSubsonicCapabilities = error("unused")
-    override suspend fun ping(server: ServerConfig, secret: String): PingResult = error("unused")
-    override suspend fun ping(serverId: ServerId): PingResult = error("unused")
-    override suspend fun getAlbumList2(serverId: ServerId, type: AlbumListType, size: Int, offset: Int, genre: String?, musicFolderId: String?, fromYear: Int?, toYear: Int?): ImmutableList<Album> = error("unused")
-    override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs = error("unused")
-    override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = error("unused")
-    override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = error("unused")
-    override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = error("unused")
-    override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs = error("unused")
-    override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = error("unused")
-    override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?): StarredItems = error("unused")
-    override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = error("unused")
-    override suspend fun getIndexes(serverId: ServerId, musicFolderId: String?, ifModifiedSince: Long?): IndexesResult = error("unused")
-    override suspend fun search3(serverId: ServerId, query: String, artistCount: Int, artistOffset: Int, albumCount: Int, albumOffset: Int, songCount: Int, songOffset: Int, musicFolderId: String?): SearchResults = error("unused")
-    override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> = error("unused")
-    override suspend fun getRandomSongs(serverId: ServerId, size: Int, genre: String?, musicFolderId: String?): ImmutableList<Song> = error("unused")
-    override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = error("unused")
-    override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = error("unused")
+    private fun stubLyricsResolver(raw: PluginRawLyrics): PluginLyricsResolver = object : PluginLyricsResolver {
+        override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics = raw
+    }
 }

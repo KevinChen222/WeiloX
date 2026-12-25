@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.playback.download
 
-import com.amplayer.navidrome.core.network.SubsonicTraffic
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.network.budget.SourceTrafficPriority
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -37,7 +38,8 @@ internal class OfflineRangeDownloader(
         expectedTotalBytes: Long,
         headers: Map<String, String> = emptyMap(),
         clientOverride: OkHttpClient? = null,
-        useSubsonicTrafficTag: Boolean = true,
+        trafficPriority: SourceTrafficPriority = SourceTrafficPriority.DOWNLOAD,
+        serverId: ServerId? = null,
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Long {
         targetFile.parentFile?.mkdirs()
@@ -59,7 +61,8 @@ internal class OfflineRangeDownloader(
             expectedTotalBytes = expectedTotalBytes,
             headers = headers,
             clientOverride = clientOverride,
-            useSubsonicTrafficTag = useSubsonicTrafficTag,
+            trafficPriority = trafficPriority,
+            serverId = serverId,
             onProgress = onProgress,
         )
         if (resumed != null) return resumed
@@ -78,7 +81,8 @@ internal class OfflineRangeDownloader(
                 expectedTotalBytes = expectedTotalBytes,
                 headers = headers,
                 clientOverride = clientOverride,
-                useSubsonicTrafficTag = useSubsonicTrafficTag,
+                trafficPriority = trafficPriority,
+                serverId = serverId,
                 onProgress = onProgress,
             ),
         )
@@ -94,13 +98,15 @@ internal class OfflineRangeDownloader(
         expectedTotalBytes: Long,
         headers: Map<String, String>,
         clientOverride: OkHttpClient?,
-        useSubsonicTrafficTag: Boolean,
+        trafficPriority: SourceTrafficPriority,
+        serverId: ServerId?,
         onProgress: suspend (Long, Long) -> Unit,
     ): Long? = coroutineScope {
         val request = Request.Builder().url(url)
             .apply {
-                if (useSubsonicTrafficTag) {
-                    tag(SubsonicTraffic::class.java, SubsonicTraffic.DOWNLOAD)
+                tag(SourceTrafficPriority::class.java, trafficPriority)
+                if (serverId != null) {
+                    tag(ServerId::class.java, serverId)
                 }
                 headers.forEach { (name, value) ->
                     if (name.isNotBlank() &&

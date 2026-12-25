@@ -18,6 +18,7 @@ data class ResolvedPluginStreamTelemetry(
     val sampleRateHz: Int? = null,
     val bitDepth: Int? = null,
     val isPreview: Boolean = false,
+    val supportsTranscodeOffsetSeek: Boolean = false,
 )
 
 /**
@@ -41,6 +42,8 @@ internal class PluginStreamResolutionCache(
         val serverId: ServerId,
         val songId: String,
         val qualityTier: AudioQualityTier,
+        val transcodeProfileKey: String,
+        val timeOffsetSec: Int?,
     )
 
     private data class CachedPluginStream(
@@ -188,7 +191,13 @@ internal class PluginStreamResolutionCache(
     }
 
     private fun PlaybackStreamRequest.toCacheKey(): StreamCacheKey =
-        StreamCacheKey(serverId, songId, effectiveQualityTier)
+        StreamCacheKey(
+            serverId = serverId,
+            songId = songId,
+            qualityTier = effectiveQualityTier,
+            transcodeProfileKey = transcodeProfile.cacheKeySegment,
+            timeOffsetSec = timeOffsetSec,
+        )
 
     private fun recordResolvedTelemetry(key: StreamCacheKey, media: ResolvedStreamMedia) {
         val telemetry = ResolvedPluginStreamTelemetry(
@@ -198,6 +207,7 @@ internal class PluginStreamResolutionCache(
             sampleRateHz = media.sampleRateHz?.takeIf { it > 0 },
             bitDepth = media.bitDepth?.takeIf { it > 0 },
             isPreview = media.isPreview,
+            supportsTranscodeOffsetSeek = media.supportsTranscodeOffsetSeek,
         )
         synchronized(streamCacheLock) {
             lastResolvedTelemetry[key] = telemetry

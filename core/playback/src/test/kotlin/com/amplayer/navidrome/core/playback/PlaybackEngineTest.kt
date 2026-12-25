@@ -63,14 +63,15 @@ import com.amplayer.navidrome.core.playback.stream.DrmNetworkStage
 import com.amplayer.navidrome.core.playback.stream.DrmRequestPhase
 import com.amplayer.navidrome.core.playback.stream.PlaybackStringResolver
 import com.amplayer.navidrome.core.playback.stream.playbackFailureDetails
-import com.amplayer.navidrome.core.playback.sync.BaseStubSubsonicApiClient
 import com.amplayer.navidrome.core.playback.sync.InMemorySyncMutationRepository
+import com.amplayer.navidrome.core.playback.sync.MapSourceRegistry
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
 import com.amplayer.navidrome.core.playback.sync.RecommendationListenResult
 import com.amplayer.navidrome.core.playback.sync.RecommendationListenStore
 import com.amplayer.navidrome.core.playback.sync.ScrobbleSubmissionSink
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
+import com.amplayer.navidrome.core.playback.sync.StubMusicSource
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.network.CoverArtUrlProvider
@@ -1106,10 +1107,14 @@ class PlaybackEngineTest {
             networkStreamPolicy = networkPolicy,
             scope = managerScope,
         )
-        val apiClient = object : BaseStubSubsonicApiClient() {
-            override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> =
-                similarSongs()
-        }
+        val sourceRegistry = MapSourceRegistry(
+            dynamicFactory = { sid ->
+                if (sid.isLocalFolderId) null else object : StubMusicSource(serverId = sid) {
+                    override suspend fun getSimilarSongs(song: Song, count: Int): Result<ImmutableList<Song>> =
+                        Result.success(similarSongs())
+                }
+            },
+        )
         val noOpLibrary = Proxy.newProxyInstance(
             LibraryRepository::class.java.classLoader,
             arrayOf(LibraryRepository::class.java),
@@ -1132,7 +1137,7 @@ class PlaybackEngineTest {
         val engine = PlaybackEngine(
             settingsRepository = settingsRepo,
             networkStreamPolicy = networkPolicy,
-            autoplayRadioController = AutoplayRadioController(apiClient),
+            autoplayRadioController = AutoplayRadioController(sourceRegistry),
             mediaMetadataMapper = metadataMapper,
             persistenceRepository = persistence,
             serverRepository = servers,
@@ -1148,7 +1153,7 @@ class PlaybackEngineTest {
             ),
             statusBarLyricsBridge = StatusBarLyricsBridge(initialSinks = emptyList()),
             scrobbleTracker = ScrobbleTracker(
-                subsonicApiClient = apiClient,
+                sourceRegistry = sourceRegistry,
                 submissionSink = ScrobbleSubmissionSink { _, _, _ -> },
                 scope = scrobbleScope,
             ),
@@ -1156,7 +1161,7 @@ class PlaybackEngineTest {
                 persistenceRepository = persistence,
                 syncMutationRepository = InMemorySyncMutationRepository(),
                 libraryRepository = noOpLibrary,
-                subsonicApiClient = apiClient,
+                sourceRegistry = sourceRegistry,
                 syncScheduler = OfflineSyncScheduler {},
             ),
             offlineDownloadManager = offlineDownloadManager,

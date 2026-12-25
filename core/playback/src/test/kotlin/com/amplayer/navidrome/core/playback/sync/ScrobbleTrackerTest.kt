@@ -4,27 +4,13 @@ import com.amplayer.navidrome.core.database.PendingScrobbleRecord
 import com.amplayer.navidrome.core.database.PendingStarMutation
 import com.amplayer.navidrome.core.database.StarTargetType
 import com.amplayer.navidrome.core.database.SyncMutationRepository
-import com.amplayer.navidrome.core.model.Album
-import com.amplayer.navidrome.core.model.Artist
-import com.amplayer.navidrome.core.model.Genre
-import com.amplayer.navidrome.core.model.MusicFolder
-import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
-import com.amplayer.navidrome.core.model.Playlist
-import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
-import com.amplayer.navidrome.core.model.AlbumListType
-import com.amplayer.navidrome.core.model.AlbumWithSongs
-import com.amplayer.navidrome.core.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
-import com.amplayer.navidrome.core.model.PlaylistWithSongs
-import com.amplayer.navidrome.core.model.SearchResults
-import com.amplayer.navidrome.core.model.StarredItems
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginScrobbleRequest
+import com.amplayer.navidrome.core.source.PluginSourceException
+import com.amplayer.navidrome.core.source.SourceCapabilities
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -45,7 +31,7 @@ import java.io.IOException
 @OptIn(ExperimentalCoroutinesApi::class)
 class ScrobbleTrackerTest {
 
-    private val serverId = ServerId("srv-nas")
+    private val serverId = ServerId.forPlugin("weilox.navidrome@nas")
 
     @Test
     fun submissionThresholdMatchesHalfDurationCappedAtFourMinutes() {
@@ -127,7 +113,7 @@ class ScrobbleTrackerTest {
     fun cachedServerSong_usesItsOwnServerAndResumesImmediatelyAfterPause() = runTest {
         val fixture = Fixture(this)
         val tracker = fixture.tracker
-        val cachedSong = song(server = ServerId("cache-origin"), durationMs = 60_000L)
+        val cachedSong = song(server = ServerId.forPlugin("weilox.navidrome@cache-origin"), durationMs = 60_000L)
         tracker.onTrackSelected(cachedSong)
         val startedAt = fixture.epochMs
         tracker.onPlaybackSample(10_000L, isPlaying = true) // Restored partway through the item.
@@ -379,12 +365,12 @@ class ScrobbleTrackerTest {
     fun retryAfterSuppressesSameServerAcrossTrackChangesWithoutBlockingAnotherServer() = runTest {
         val fixture = Fixture(this)
         val tracker = fixture.tracker
-        fixture.api.failure = SubsonicApiException(0, "busy", 429, 90_000L)
+        fixture.api.failure = PluginSourceException(PluginErrorCode.RATE_LIMITED, "busy", httpStatus = 429, retryAfterMs = 90_000L)
         tracker.onTrackSelected(song(id = "limited"))
         tracker.onPlaybackSample(0L, isPlaying = true)
         runCurrent()
         fixture.api.failure = null
-        tracker.onTrackSelected(song(id = "healthy", server = ServerId("other")))
+        tracker.onTrackSelected(song(id = "healthy", server = ServerId.forPlugin("weilox.navidrome@other")))
         tracker.onPlaybackSample(0L, isPlaying = true)
         runCurrent()
         tracker.onTrackSelected(song(id = "current"))
@@ -400,7 +386,7 @@ class ScrobbleTrackerTest {
     @Test
     fun authenticationErrorStopsAnnouncementsForThePlaybackRound() = runTest {
         val fixture = Fixture(this)
-        fixture.api.failure = SubsonicApiException(40, "credentials", 401)
+        fixture.api.failure = PluginSourceException(PluginErrorCode.AUTH_EXPIRED, "credentials", httpStatus = 401)
         fixture.tracker.onTrackSelected(song())
         fixture.tracker.onPlaybackSample(0L, isPlaying = true)
         runCurrent()
@@ -478,7 +464,7 @@ class ScrobbleTrackerTest {
         var elapsedMs = 0L
         val epochMs = 1_760_000_000_000L
         val tracker = ScrobbleTracker(
-            subsonicApiClient = RecordingScrobbleApi(),
+            sourceRegistry = RecordingScrobbleRegistry(),
             submissionSink = ScrobbleReporter(repository, scheduler = { scheduledCount++ }),
             epochClockMs = { epochMs },
             elapsedClockMs = { elapsedMs },
@@ -500,6 +486,34 @@ class ScrobbleTrackerTest {
         assertEquals(1, scheduledCount)
     }
 
+    @Test
+    fun sourceWithoutScrobbleCapability_skipsNowPlayingAndSubmission() = runTest {
+        val unsupportedId = ServerId.forPlugin("plain_plugin")
+        val registry = MapSourceRegistry(
+            mapOf(
+                unsupportedId to StubMusicSource(
+                    serverId = unsupportedId,
+                    capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsScrobble = false),
+                ),
+            ),
+        )
+        val submissions = mutableListOf<Submission>()
+        var elapsed = 0L
+        val tracker = ScrobbleTracker(
+            sourceRegistry = registry,
+            submissionSink = { s, id, t -> submissions.add(Submission(s, id, t)) },
+            elapsedClockMs = { elapsed },
+            scope = backgroundScope,
+        )
+        tracker.onTrackSelected(song(id = "no-scrobble", server = unsupportedId, durationMs = 2_000L))
+        tracker.onPlaybackSample(0L, isPlaying = true)
+        elapsed += 1_500L
+        tracker.onPlaybackSample(1_500L, isPlaying = true)
+        runCurrent()
+        assertFalse(tracker.hasSubmittedCurrentTrack)
+        assertTrue(submissions.isEmpty())
+    }
+
     private fun song(id: String = "song-1", server: ServerId = serverId, durationMs: Long = 60_000L) = Song(
         id = id,
         serverId = server,
@@ -513,10 +527,10 @@ class ScrobbleTrackerTest {
         private var elapsedMs = 20_000L
         val offlineMode = MutableStateFlow(offline)
         val connected = MutableStateFlow(connected)
-        val api = RecordingScrobbleApi(shouldFail)
+        val api = RecordingScrobbleRegistry(shouldFail)
         val submissions = mutableListOf<Submission>()
         val tracker = ScrobbleTracker(
-            subsonicApiClient = api,
+            sourceRegistry = api,
             submissionSink = { server, song, time -> submissions.add(Submission(server, song, time)) },
             canSendNowPlaying = combine(offlineMode, this.connected) { offlineMode, connected -> !offlineMode && connected },
             epochClockMs = { epochMs },
@@ -539,35 +553,49 @@ class ScrobbleTrackerTest {
         val submission: Boolean,
     )
 
-    private class RecordingScrobbleApi(
+    private class RecordingScrobbleRegistry(
         private val shouldFail: Boolean = false,
-    ) : BaseStubSubsonicApiClient() {
+    ) : com.amplayer.navidrome.core.source.SourceRegistry {
         val calls = mutableListOf<ScrobbleCall>()
         var failuresLeft = 0
         var failure: Exception? = null
         var holdRequests = false
         var cancelledRequests = 0
 
-        override suspend fun scrobble(
-            serverId: ServerId,
-            songIds: List<String>,
-            timesEpochMs: List<Long>,
-            submission: Boolean,
-        ) {
-            calls.add(ScrobbleCall(serverId, songIds, timesEpochMs, submission))
-            if (holdRequests) {
-                try {
-                    awaitCancellation()
-                } finally {
-                    cancelledRequests++
+        private val delegate = MapSourceRegistry(
+            dynamicFactory = { sid ->
+                if (sid.isLocalFolderId) null else object : StubMusicSource(serverId = sid) {
+                    override suspend fun scrobble(request: PluginScrobbleRequest): Result<Boolean> {
+                        calls.add(
+                            ScrobbleCall(
+                                serverId = sid,
+                                songIds = request.items.map { it.song.id },
+                                timesEpochMs = request.items.map { it.playedAtEpochMs ?: 0L },
+                                submission = request.submission,
+                            ),
+                        )
+                        if (holdRequests) {
+                            try {
+                                awaitCancellation()
+                            } finally {
+                                cancelledRequests++
+                            }
+                        }
+                        failure?.let { return Result.failure(it) }
+                        if (shouldFail || failuresLeft > 0) {
+                            if (failuresLeft > 0) failuresLeft--
+                            return Result.failure(IOException("NAS unreachable"))
+                        }
+                        return Result.success(true)
+                    }
                 }
-            }
-            failure?.let { throw it }
-            if (shouldFail || failuresLeft > 0) {
-                if (failuresLeft > 0) failuresLeft--
-                throw IOException("NAS unreachable")
-            }
-        }
+            },
+        )
+
+        override val sources = delegate.sources
+        override fun getSource(serverId: ServerId) = delegate.getSource(serverId)
+        override fun capabilitiesFor(serverId: ServerId) = delegate.capabilitiesFor(serverId)
+        override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
     }
 }
 
@@ -694,84 +722,4 @@ internal class InMemorySyncMutationRepository : SyncMutationRepository {
     override fun observeAllLyricsOffsets(serverId: ServerId): Flow<Map<String, Long>> = flowOf(emptyMap())
 
     override suspend fun restoreLyricsOffsets(serverId: ServerId, offsetsBySongId: Map<String, Long>) = Unit
-}
-
-internal open class BaseStubSubsonicApiClient : SubsonicApiClient {
-    override suspend fun getOpenSubsonicExtensions(
-        baseUrl: String,
-        fallbackUrl: String?,
-        allowInsecureHttp: Boolean,
-        pinnedCertSha256: String?,
-    ): OpenSubsonicCapabilities = OpenSubsonicCapabilities()
-
-    override suspend fun ping(server: ServerConfig, secret: String): PingResult =
-        PingResult(isOpenSubsonic = true, type = "Navidrome", serverVersion = "0.55.0", apiVersion = "1.16.1")
-
-    override suspend fun ping(serverId: ServerId): PingResult =
-        PingResult(isOpenSubsonic = true, type = "Navidrome", serverVersion = "0.55.0", apiVersion = "1.16.1")
-
-    override suspend fun getAlbumList2(
-        serverId: ServerId,
-        type: AlbumListType,
-        size: Int,
-        offset: Int,
-        genre: String?,
-        musicFolderId: String?,
-        fromYear: Int?,
-        toYear: Int?,
-    ): ImmutableList<Album> = persistentListOf()
-
-    override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs =
-        throw UnsupportedOperationException()
-
-    override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> =
-        persistentListOf()
-
-    override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums =
-        throw UnsupportedOperationException()
-
-    override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> =
-        persistentListOf()
-
-    override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs =
-        throw UnsupportedOperationException()
-
-    override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = persistentListOf()
-
-    override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?): StarredItems =
-        StarredItems()
-
-    override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = persistentListOf()
-
-    override suspend fun getIndexes(
-        serverId: ServerId,
-        musicFolderId: String?,
-        ifModifiedSince: Long?,
-    ): IndexesResult = IndexesResult()
-
-    override suspend fun search3(
-        serverId: ServerId,
-        query: String,
-        artistCount: Int,
-        artistOffset: Int,
-        albumCount: Int,
-        albumOffset: Int,
-        songCount: Int,
-        songOffset: Int,
-        musicFolderId: String?,
-    ): SearchResults = SearchResults()
-
-    override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> =
-        persistentListOf()
-
-    override suspend fun getRandomSongs(
-        serverId: ServerId,
-        size: Int,
-        genre: String?,
-        musicFolderId: String?,
-    ): ImmutableList<Song> = persistentListOf()
-
-    override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
-
-    override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
 }

@@ -71,7 +71,6 @@ import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginSandboxKeepAlive
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CompletableDeferred
@@ -147,7 +146,6 @@ internal class PlaybackEngine(
     private val onNetworkSwitched: (() -> Unit)? = null,
     private val pluginSandboxKeepAlive: PluginSandboxKeepAlive? = null,
     private val pluginDiagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
-    private val subsonicApiClient: SubsonicApiClient? = null,
     private val sourceRegistry: SourceRegistry? = null,
     private val localQueueUpdatedAtProvider: (suspend (ServerId) -> Long)? = null,
     private val automixAnalyzer: AutomixTransitionAnalyzer? = null,
@@ -375,10 +373,8 @@ internal class PlaybackEngine(
 
     private val remotePlayQueueSyncCoordinator: RemotePlayQueueSyncCoordinator = RemotePlayQueueSyncCoordinator(
         ioScope = ioScope,
-        subsonicApiClient = subsonicApiClient,
         sourceRegistry = sourceRegistry,
         persistenceRepository = persistenceRepository,
-        serverConfigProvider = { serverId -> serversById[serverId] },
         capabilitiesProvider = { serverId -> sourceRegistry?.capabilitiesFor(serverId) },
         isOfflineModeProvider = { currentSettings.offlineMode },
         hasNetworkProvider = { hasNetwork },

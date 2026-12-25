@@ -917,38 +917,7 @@ class AdaptiveNextTrackPrewarmerTest {
         nowMs: () -> Long,
         adaptivePrefetchCache: InMemoryAdaptivePrefetchCache,
     ): StreamResolvingDataSourceFactory {
-        val emptyRepo = object : ServerRepository {
-            override val servers: StateFlow<ImmutableList<com.amplayer.navidrome.core.model.ServerConfig>> =
-                MutableStateFlow(persistentListOf())
-            override val activeServer: StateFlow<com.amplayer.navidrome.core.model.ServerConfig?> =
-                MutableStateFlow(null)
-            override suspend fun saveLocalFolderServer(
-                name: String,
-                folderUri: String,
-                existingId: ServerId?,
-            ) = error("unused")
-            override suspend fun setActiveServer(serverId: ServerId) = Unit
-            override suspend fun deleteServer(serverId: ServerId) = Unit
-            override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?) = Unit
-            override suspend fun getDecryptedSecret(serverId: ServerId): String? = null
-        }
-        val emptyUrlProvider = object : CoverArtUrlProvider {
-            override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
-            override suspend fun buildStreamUrl(
-                serverId: ServerId,
-                songId: String,
-                transcodeProfile: TranscodeProfile,
-                timeOffsetSec: Int?,
-                estimateContentLength: Boolean,
-            ): String? = null
-        }
-        val subsonic = SubsonicResolvingDataSourceFactory(
-            okHttpClient = OkHttpClient(),
-            coverArtUrlProvider = emptyUrlProvider,
-            serverRepository = emptyRepo,
-        )
         return StreamResolvingDataSourceFactory(
-            subsonicFactory = subsonic,
             pluginUpstreamFactory = androidx.media3.datasource.DataSource.Factory { error("unused") },
             streamUrlResolver = resolver,
             sourceCapabilitiesLookup = { capabilities },

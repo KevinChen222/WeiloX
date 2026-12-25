@@ -13,7 +13,6 @@ dependencies {
     api(projects.core.model)
     implementation(projects.core.source)
     implementation(projects.core.network)
-    implementation(projects.core.subsonic)
     implementation(projects.core.database)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.datastore.preferences)

@@ -27,7 +27,6 @@ import com.amplayer.navidrome.core.playback.cache.InMemoryAdaptivePrefetchCache
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.ResolvedPluginStreamTelemetry
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
-import com.amplayer.navidrome.core.playback.cache.SubsonicResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.network.NasResilientLoadErrorPolicy
 import com.amplayer.navidrome.core.playback.stream.AdaptiveMediaUrlExpiredException
 import com.amplayer.navidrome.core.playback.stream.AudioExtractorsFactory
@@ -1392,7 +1391,8 @@ class Stage4AdaptiveDrmAndHandoffTest {
         factory.resolvePluginStream(req)
         assertNotNull(factory.peekFreshPluginStream(req))
         assertEquals(1, calls.size)
-        assertNull(calls[0].hints)
+        assertEquals(false, calls[0].hints?.preferCompatibleAudio)
+        assertTrue(calls[0].hints?.excludeCodecs.isNullOrEmpty())
         assertEquals(AudioQualityTier.LOSSLESS, calls[0].qualityTier)
 
         // 2. Request compatible fallback -> immediately invalidates cached stream + in-memory prefetch cache.
@@ -1426,7 +1426,8 @@ class Stage4AdaptiveDrmAndHandoffTest {
         assertEquals(3, calls.size)
         assertEquals(AudioQualityTier.LOSSLESS, calls[2].qualityTier)
         assertFalse(calls[2].forceRefresh)
-        assertNull(calls[2].hints)
+        assertEquals(false, calls[2].hints?.preferCompatibleAudio)
+        assertTrue(calls[2].hints?.excludeCodecs.isNullOrEmpty())
 
         // 5. Manual retry (requestForceRefreshNext) clears any pending compatible fallback override.
         factory.requestCompatibleFallbackNext(
@@ -1440,7 +1441,12 @@ class Stage4AdaptiveDrmAndHandoffTest {
         assertEquals(4, calls.size)
         assertEquals(AudioQualityTier.LOSSLESS, calls[3].qualityTier)
         assertTrue(calls[3].forceRefresh)
-        assertNull("requestForceRefreshNext must clear pending compatible fallback", calls[3].hints)
+        assertEquals(
+            "requestForceRefreshNext must clear pending compatible fallback",
+            false,
+            calls[3].hints?.preferCompatibleAudio,
+        )
+        assertTrue(calls[3].hints?.excludeCodecs.isNullOrEmpty())
 
         // 6. Server-wide invalidation clears pending compatible fallback override.
         factory.requestCompatibleFallbackNext(
@@ -1454,7 +1460,8 @@ class Stage4AdaptiveDrmAndHandoffTest {
         assertEquals(5, calls.size)
         assertEquals(AudioQualityTier.LOSSLESS, calls[4].qualityTier)
         assertFalse(calls[4].forceRefresh)
-        assertNull(calls[4].hints)
+        assertEquals(false, calls[4].hints?.preferCompatibleAudio)
+        assertTrue(calls[4].hints?.excludeCodecs.isNullOrEmpty())
 
         // 7. Helper expands all Dolby family MIME aliases consistently.
         assertEquals(
@@ -1577,38 +1584,7 @@ class Stage4AdaptiveDrmAndHandoffTest {
         capabilities: SourceCapabilities,
         adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
     ): StreamResolvingDataSourceFactory {
-        val emptyRepo = object : ServerRepository {
-            override val servers: StateFlow<ImmutableList<com.amplayer.navidrome.core.model.ServerConfig>> =
-                MutableStateFlow(persistentListOf())
-            override val activeServer: StateFlow<com.amplayer.navidrome.core.model.ServerConfig?> =
-                MutableStateFlow(null)
-            override suspend fun saveLocalFolderServer(
-                name: String,
-                folderUri: String,
-                existingId: ServerId?,
-            ) = error("unused")
-            override suspend fun setActiveServer(serverId: ServerId) = Unit
-            override suspend fun deleteServer(serverId: ServerId) = Unit
-            override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?) = Unit
-            override suspend fun getDecryptedSecret(serverId: ServerId): String? = null
-        }
-        val emptyUrlProvider = object : CoverArtUrlProvider {
-            override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
-            override suspend fun buildStreamUrl(
-                serverId: ServerId,
-                songId: String,
-                transcodeProfile: TranscodeProfile,
-                timeOffsetSec: Int?,
-                estimateContentLength: Boolean,
-            ): String? = null
-        }
-        val subsonic = SubsonicResolvingDataSourceFactory(
-            okHttpClient = OkHttpClient(),
-            coverArtUrlProvider = emptyUrlProvider,
-            serverRepository = emptyRepo,
-        )
         return StreamResolvingDataSourceFactory(
-            subsonicFactory = subsonic,
             pluginUpstreamFactory = androidx.media3.datasource.DataSource.Factory { error("unused") },
             streamUrlResolver = resolver,
             sourceCapabilitiesLookup = { capabilities },

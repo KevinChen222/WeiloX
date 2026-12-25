@@ -322,20 +322,10 @@ class StreamResolvingAndPluginPlaybackTest {
     }
 
     @Test
-    fun subsonicZeroRegression_subsonicServerBypassesPluginResolverAndUsesNonBlockingSubsonicPath() {
-        val subsonicServerId = ServerId("srv-home")
+    fun localFolderServer_neverInvokesPluginStreamUrlResolver() {
+        val localServerId = ServerId("${ServerId.LOCAL_PREFIX}music")
         val pluginResolveCalls = AtomicInteger(0)
-        val dispatcher = StandardTestDispatcher()
-        val scope = CoroutineScope(SupervisorJob() + dispatcher)
-        val repo = FakeServerRepository(mapOf(subsonicServerId to "api-key-xyz"))
-        val subsonicFactory = SubsonicResolvingDataSourceFactory(
-            upstreamFactory = DataSource.Factory { NoOpDataSource() },
-            coverArtUrlProvider = NoOpCoverArtUrlProvider,
-            serverRepository = repo,
-            scope = scope,
-        )
         val composite = StreamResolvingDataSourceFactory(
-            subsonicFactory = subsonicFactory,
             pluginUpstreamFactory = DataSource.Factory { NoOpDataSource() },
             streamUrlResolver = object : StreamUrlResolver {
                 override suspend fun resolveStream(
@@ -349,27 +339,12 @@ class StreamResolvingAndPluginPlaybackTest {
             },
         )
         try {
-            repo.setServers(
-                listOf(
-                    ServerConfig(
-                        id = subsonicServerId,
-                        name = "Home NAS",
-                        primaryUrl = "https://nas.example.com",
-                        username = "alice",
-                        authMode = AuthMode.OPEN_SUBSONIC_API_KEY,
-                    ),
-                ),
-            )
-            dispatcher.scheduler.runCurrent()
-
-            val subsonicReq = PlaybackStreamRequest(subsonicServerId, "s-1", TranscodeProfile.WiFiDefault)
-            assertFalse(composite.shouldBypassStreamCache(subsonicReq))
-            assertTrue(composite.resolveAllowsDiskCacheBlocking(subsonicReq))
+            val localReq = PlaybackStreamRequest(localServerId, "s-1", TranscodeProfile.WiFiDefault)
+            assertFalse(composite.shouldBypassStreamCache(localReq))
+            assertTrue(composite.resolveAllowsDiskCacheBlocking(localReq))
             assertEquals(0, pluginResolveCalls.get())
-            assertEquals(1, subsonicFactory.resolveCandidatesNonBlocking(subsonicReq).size)
         } finally {
             composite.close()
-            scope.cancel()
         }
     }
 
@@ -489,12 +464,22 @@ class StreamResolvingAndPluginPlaybackTest {
         val noStorePayload = ByteArray(4_096) { idx -> ((idx * 13) and 0xFF).toByte() }
         val subsonicPayload = ByteArray(8_192) { idx -> ((idx * 17) and 0xFF).toByte() }
 
+        val pluginB = ServerId.forPlugin("weilox.navidrome@x")
         val resolver = object : StreamUrlResolver {
             override suspend fun resolveStream(
                 song: Song,
                 qualityTier: AudioQualityTier,
                 forceRefresh: Boolean,
             ): ResolvedStreamMedia {
+                if (song.serverId == pluginB) {
+                    return ResolvedStreamMedia(
+                        uri = "https://cdn.example.invalid/sourceB.flac",
+                        expiresAtMs = now + 120_000L,
+                        actualQuality = qualityTier,
+                        cachePolicy = StreamCachePolicy.ALLOW,
+                        audioByteCachePolicy = StreamCachePolicy.ALLOW,
+                    )
+                }
                 pluginResolveCalls.incrementAndGet()
                 return when (song.id) {
                     "song-full", "song-ephemeral-expiry" -> ResolvedStreamMedia(
@@ -533,13 +518,18 @@ class StreamResolvingAndPluginPlaybackTest {
                 private var uri: Uri? = null
 
                 override fun open(dataSpec: DataSpec): Long {
-                    pluginUpstreamOpens.incrementAndGet()
                     uri = dataSpec.uri
                     val url = dataSpec.uri.toString()
-                    data = when {
-                        url.contains("preview") -> previewPayload
-                        url.contains("nostore") -> noStorePayload
-                        else -> fullTrackPayload
+                    if (url.contains("sourceB")) {
+                        subsonicUpstreamOpens.incrementAndGet()
+                        data = subsonicPayload
+                    } else {
+                        pluginUpstreamOpens.incrementAndGet()
+                        data = when {
+                            url.contains("preview") -> previewPayload
+                            url.contains("nostore") -> noStorePayload
+                            else -> fullTrackPayload
+                        }
                     }
                     offset = dataSpec.position.toInt().coerceIn(0, data.size)
                     return (data.size - offset).toLong()
@@ -558,59 +548,11 @@ class StreamResolvingAndPluginPlaybackTest {
             }
         }
 
-        val subsonicUpstream = DataSource.Factory {
-            object : BaseDataSource(true) {
-                private var offset = 0
-                private var uri: Uri? = null
-
-                override fun open(dataSpec: DataSpec): Long {
-                    subsonicUpstreamOpens.incrementAndGet()
-                    uri = dataSpec.uri
-                    offset = dataSpec.position.toInt().coerceIn(0, subsonicPayload.size)
-                    return (subsonicPayload.size - offset).toLong()
-                }
-
-                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                    if (this.offset >= subsonicPayload.size) return C.RESULT_END_OF_INPUT
-                    val count = minOf(length, subsonicPayload.size - this.offset)
-                    System.arraycopy(subsonicPayload, this.offset, buffer, offset, count)
-                    this.offset += count
-                    return count
-                }
-
-                override fun getUri(): Uri? = uri
-                override fun close() = Unit
-            }
-        }
-
-        val subsonicDispatcher = StandardTestDispatcher()
-        val subsonicScope = CoroutineScope(SupervisorJob() + subsonicDispatcher)
-        val subsonicRepo = FakeServerRepository(mapOf(subsonicX to "api-key-sub"))
-        val subsonicFactory = SubsonicResolvingDataSourceFactory(
-            upstreamFactory = subsonicUpstream,
-            coverArtUrlProvider = NoOpCoverArtUrlProvider,
-            serverRepository = subsonicRepo,
-            scope = subsonicScope,
-            uriParser = ::TestStringUri,
-        )
-        subsonicRepo.setServers(
-            listOf(
-                ServerConfig(
-                    id = subsonicX,
-                    name = "Subsonic X",
-                    primaryUrl = "https://subsonic.example.invalid",
-                    username = "tester",
-                    authMode = AuthMode.OPEN_SUBSONIC_API_KEY,
-                ),
-            ),
-        )
-        subsonicDispatcher.scheduler.runCurrent()
         val composite = StreamResolvingDataSourceFactory(
-            subsonicFactory = subsonicFactory,
             pluginUpstreamFactory = pluginUpstream,
             streamUrlResolver = resolver,
             sourceCapabilitiesLookup = { sid ->
-                if (sid == pluginA) SourceCapabilities.PLUGIN_DEFAULT.copy(supportsStreamCache = true) else null
+                if (sid == pluginA || sid == pluginB) SourceCapabilities.PLUGIN_DEFAULT.copy(supportsStreamCache = true) else null
             },
             nowMs = { now },
             uriParser = ::TestStringUri,
@@ -653,7 +595,7 @@ class StreamResolvingAndPluginPlaybackTest {
 
         try {
             val pluginFullReq = PlaybackStreamRequest(pluginA, "song-full", TranscodeProfile.WiFiDefault, qualityTier = AudioQualityTier.HI_RES)
-            val subsonicReq = PlaybackStreamRequest(subsonicX, "sub-1", TranscodeProfile.WiFiDefault)
+            val subsonicReq = PlaybackStreamRequest(pluginB, "sub-1", TranscodeProfile.WiFiDefault)
 
             // 1. First play on plugin:a -> resolves URL ONCE (handoff avoids duplicate call) and writes full track to SimpleCache.
             val firstPlay = readAll(pluginFullReq)
@@ -720,7 +662,6 @@ class StreamResolvingAndPluginPlaybackTest {
             }
         } finally {
             composite.close()
-            subsonicScope.cancel()
         }
     }
 
@@ -1051,13 +992,7 @@ class StreamResolvingAndPluginPlaybackTest {
         capabilitiesProvider: () -> SourceCapabilities = { capabilities },
         nowMs: () -> Long = { System.currentTimeMillis() },
     ): StreamResolvingDataSourceFactory {
-        val subsonicFactory = SubsonicResolvingDataSourceFactory(
-            upstreamFactory = DataSource.Factory { NoOpDataSource() },
-            coverArtUrlProvider = NoOpCoverArtUrlProvider,
-            serverRepository = null,
-        )
         return StreamResolvingDataSourceFactory(
-            subsonicFactory = subsonicFactory,
             pluginUpstreamFactory = DataSource.Factory { NoOpDataSource() },
             streamUrlResolver = resolver,
             sourceCapabilitiesLookup = { capabilitiesProvider() },

@@ -10,20 +10,41 @@ import androidx.media3.datasource.cache.DefaultContentMetadata
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
-import com.amplayer.navidrome.core.model.EndpointRouteMode
+import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.ServerEndpoint
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.NetworkRouteInfo
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
+import com.amplayer.navidrome.core.network.budget.SourceTrafficPriority
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
-import com.amplayer.navidrome.core.playback.cache.SubsonicResolvingDataSourceFactory
+import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
-import com.amplayer.navidrome.core.network.CoverArtUrlProvider
-import com.amplayer.navidrome.core.network.ResolvedMediaUrl
-import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
-import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.PluginEndpointListConfig
+import com.amplayer.navidrome.core.source.ResolvedStreamCandidate
+import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.StreamNetworkType
+import com.amplayer.navidrome.core.source.StreamPurpose
+import com.amplayer.navidrome.core.source.StreamResolutionHints
+import com.amplayer.navidrome.core.source.StreamUrlResolver
+import java.io.File
+import java.io.IOException
+import java.net.ConnectException
+import java.util.NavigableSet
+import java.util.TreeSet
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.SSLHandshakeException
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
@@ -33,24 +54,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
-import java.io.IOException
-import java.net.ConnectException
-import java.util.NavigableSet
-import java.util.TreeSet
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLHandshakeException
 
 @UnstableApi
 class MultiEndpointPlaybackAndDownloadRoutingTest {
@@ -59,103 +73,104 @@ class MultiEndpointPlaybackAndDownloadRoutingTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun streamResolver_recordsPlaybackEndpointAndFailsOverExceptOnLockOrSsl() {
-        val serverId = ServerId("srv-stream")
-        val request = PlaybackStreamRequest(serverId, "song-1", TranscodeProfile.WiFiDefault)
-        val recordedPlaybackEndpoints = CopyOnWriteArrayList<String>()
-        val recordedSuccessEndpoints = CopyOnWriteArrayList<String>()
-        val recordedFailureEndpoints = CopyOnWriteArrayList<String>()
+    fun streamResolver_populatesHintsRecordsEndpointAndFailsOverExceptOnSsl() {
+        val serverId = ServerId.forPlugin("weilox.navidrome@stream")
+        val endpointResolver = ServerEndpointResolver()
+        endpointResolver.registerEndpoints(
+            serverId,
+            PluginEndpointListConfig(
+                endpoints = listOf(
+                    ServerEndpoint(id = "ep-lan", url = "https://lan.local"),
+                    ServerEndpoint(id = "ep-wan", url = "https://wan.example.com"),
+                ),
+            ),
+        )
+        endpointResolver.onNetworkChanged(
+            networkTypeLabel = "Wi-Fi",
+            routeInfo = NetworkRouteInfo(type = NetworkRouteInfo.TYPE_WIFI, isMetered = false, label = "Wi-Fi"),
+        )
 
-        val urlProvider = object : CoverArtUrlProvider {
-            override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
-            override suspend fun buildStreamUrl(
-                serverId: ServerId,
-                songId: String,
-                transcodeProfile: TranscodeProfile,
-                timeOffsetSec: Int?,
-                estimateContentLength: Boolean,
-            ): String? = null
-            override fun reportPlaybackEndpoint(serverId: ServerId, endpointId: String) {
-                recordedPlaybackEndpoints.add(endpointId)
-            }
-            override fun reportEndpointSuccess(serverId: ServerId, endpointId: String, latencyMs: Long?) {
-                recordedSuccessEndpoints.add(endpointId)
-            }
-            override fun reportEndpointFailure(serverId: ServerId, endpointId: String, throwable: Throwable) {
-                recordedFailureEndpoints.add(endpointId)
+        val observedHints = CopyOnWriteArrayList<StreamResolutionHints>()
+        val resolver = object : StreamUrlResolver {
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia? = null
+
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                hints: StreamResolutionHints,
+            ): ResolvedStreamMedia {
+                observedHints.add(hints)
+                return ResolvedStreamMedia(
+                    uri = "https://lan.local/rest/stream?id=${song.id}",
+                    endpointId = "ep-lan",
+                    supportsTranscodeOffsetSeek = true,
+                    fallbackCandidates = listOf(
+                        ResolvedStreamCandidate(
+                            uri = "https://wan.example.com/rest/stream?id=${song.id}",
+                            endpointId = "ep-wan",
+                        ),
+                    ),
+                )
             }
         }
-        val factory = SubsonicResolvingDataSourceFactory(
-            upstreamFactory = DataSource.Factory { error("unused") },
-            coverArtUrlProvider = urlProvider,
+
+        val factory = StreamResolvingDataSourceFactory(
+            pluginUpstreamFactory = DataSource.Factory { error("unused") },
+            streamUrlResolver = resolver,
+            endpointResolver = endpointResolver,
         )
 
-        // 1. AUTO mode: reachability failure on ep-lan fails over to ep-wan and records playbackEndpointId = ep-wan
-        val autoCandidates = listOf(
-            ResolvedMediaUrl("ep-lan", "https://lan.local", "https://lan.local/rest/stream?id=song-1", EndpointRouteMode.AUTO),
-            ResolvedMediaUrl("ep-wan", "https://wan.example.com", "https://wan.example.com/rest/stream?id=song-1", EndpointRouteMode.AUTO),
+        val request = PlaybackStreamRequest(
+            serverId = serverId,
+            songId = "song-1",
+            transcodeProfile = TranscodeProfile(format = AudioFormat.OPUS, maxBitRateKbps = 128),
+            timeOffsetSec = 45,
+            estimateContentLength = false,
         )
+
+        // 1. Reachability failure on ep-lan fails over to ep-wan and records playbackEndpointId = ep-wan
         val attemptedAuto = mutableListOf<String>()
-        val openedLength = factory.executeOpenWithFailover(request, autoCandidates) { candidate ->
-            attemptedAuto.add(candidate.endpointId)
+        val openedLength = factory.executePluginOpenWithReResolve(request) { candidate, _ ->
+            attemptedAuto.add(candidate.endpointId ?: candidate.uri)
             if (candidate.endpointId == "ep-lan") throw ConnectException("LAN unreachable")
             1024L
         }
         assertEquals(1024L, openedLength)
         assertEquals(listOf("ep-lan", "ep-wan"), attemptedAuto)
-        assertEquals(listOf("ep-wan"), recordedPlaybackEndpoints)
-        assertEquals(listOf("ep-wan"), recordedSuccessEndpoints)
-        assertEquals(listOf("ep-lan"), recordedFailureEndpoints)
+        assertEquals("ep-wan", endpointResolver.routeRuntimeStates.value[serverId]?.playbackEndpointId)
+        assertEquals(true, factory.peekResolvedStreamTelemetry(request)?.supportsTranscodeOffsetSeek)
 
-        // 2. LOCK_PINNED: MUST NOT switch to ep-wan even if passed multiple entries
-        val lockedCandidates = listOf(
-            ResolvedMediaUrl("ep-lan", "https://lan.local", "https://lan.local/rest/stream?id=song-1", EndpointRouteMode.LOCK_PINNED),
-            ResolvedMediaUrl("ep-wan", "https://wan.example.com", "https://wan.example.com/rest/stream?id=song-1", EndpointRouteMode.LOCK_PINNED),
-        )
-        val attemptedLocked = mutableListOf<String>()
-        val lockErr = runCatching {
-            factory.executeOpenWithFailover(request, lockedCandidates) { candidate ->
-                attemptedLocked.add(candidate.endpointId)
-                throw ConnectException("Locked route unreachable")
-            }
-        }.exceptionOrNull()
-        assertTrue(lockErr is ConnectException)
-        assertEquals(listOf("ep-lan"), attemptedLocked)
+        val hint = observedHints.single()
+        assertEquals(StreamPurpose.PLAY, hint.purpose)
+        assertEquals(StreamNetworkType.WIFI, hint.networkType)
+        assertEquals("opus", hint.transcodeProfile?.format)
+        assertEquals(128, hint.transcodeProfile?.maxBitRateKbps)
+        assertEquals(45, hint.timeOffsetSec)
 
-        // 3. SSLException MUST stop failover immediately even in AUTO mode
+        // 2. SSLException MUST stop failover immediately without trying ep-wan
         val attemptedSsl = mutableListOf<String>()
         val sslErr = runCatching {
-            factory.executeOpenWithFailover(request, autoCandidates) { candidate ->
-                attemptedSsl.add(candidate.endpointId)
+            factory.executePluginOpenWithReResolve(request) { candidate, _ ->
+                attemptedSsl.add(candidate.endpointId ?: candidate.uri)
                 throw IOException("Wrapped TLS error", SSLHandshakeException("untrusted"))
             }
         }.exceptionOrNull()
         assertTrue(sslErr is IOException)
         assertEquals(listOf("ep-lan"), attemptedSsl)
-
-        // 4. HTTP 401/403/429/503+Retry-After MUST NOT failover; 502/503/504 without Retry-After may failover
-        assertFalse(SubsonicResolvingDataSourceFactory.isRetryableHttpStatus(401))
-        assertFalse(SubsonicResolvingDataSourceFactory.isRetryableHttpStatus(403))
-        assertFalse(SubsonicResolvingDataSourceFactory.isRetryableHttpStatus(429))
-        assertFalse(
-            SubsonicResolvingDataSourceFactory.isRetryableHttpStatus(
-                503,
-                mapOf("Retry-After" to listOf("10")),
-            ),
-        )
-        assertTrue(SubsonicResolvingDataSourceFactory.isRetryableHttpStatus(502))
-        assertTrue(SubsonicResolvingDataSourceFactory.isRetryableHttpStatus(503))
-        assertTrue(SubsonicResolvingDataSourceFactory.isRetryableHttpStatus(504))
     }
 
     @Test
-    fun offlineDownload_crossEndpointResumeValidatesContentRangeAndRespectsLockMode() = runBlocking {
+    fun offlineDownload_crossEndpointResumePassesDownloadHintsAndTrafficPriorityTag() = runBlocking {
         MockWebServer().use { ep1 ->
             MockWebServer().use { ep2 ->
                 ep1.start()
                 ep2.start()
 
-                val serverId = ServerId("srv-dl-multi")
+                val serverId = ServerId.forPlugin("weilox.navidrome@dl-multi")
                 val storageDirs = OfflineStorageDirs(
                     offlineDownloadsDir = tempFolder.newFolder("offline_multi"),
                     streamCacheDir = tempFolder.newFolder("cache_multi"),
@@ -163,7 +178,9 @@ class MultiEndpointPlaybackAndDownloadRoutingTest {
                 val store = InMemoryStore()
                 val succeededEndpoints = CopyOnWriteArrayList<String>()
                 val failedEndpoints = CopyOnWriteArrayList<String>()
-                var currentRouteMode = EndpointRouteMode.AUTO
+                val observedHints = CopyOnWriteArrayList<StreamResolutionHints>()
+                val observedPriority = AtomicReference<SourceTrafficPriority?>(null)
+                val observedServerTag = AtomicReference<ServerId?>(null)
 
                 val fullPayloadText = "0123456789_CROSS_ENDPOINT_FLAC_PAYLOAD"
                 val fullPayload = fullPayloadText.toByteArray()
@@ -171,10 +188,8 @@ class MultiEndpointPlaybackAndDownloadRoutingTest {
                 val etag = "\"flac-v1-strong\""
                 val targetFile = storageDirs.targetFileFor(serverId, "song-cross-resume", "flac")
 
-                // Seed interrupted 10-byte prefix from ep-1 with a strong ETag validator
                 ep1.seedInterruptedDownload(storageDirs, targetFile, fullPayloadText, prefixBytes = 10L, etag = etag)
 
-                // On resume: ep-1 returns 502 -> fails over to ep-2, which receives Range + If-Range and returns valid 206
                 ep1.enqueue(MockResponse().setResponseCode(502))
                 ep2.enqueue(
                     MockResponse()
@@ -186,6 +201,41 @@ class MultiEndpointPlaybackAndDownloadRoutingTest {
                 )
 
                 val sharedClient = SharedOkHttpClientFactory.create(TofuCertificateRegistry(), "2.7.13-test")
+                val taggedPluginClient: OkHttpClient = sharedClient.newBuilder()
+                    .addInterceptor { chain ->
+                        observedPriority.set(chain.request().tag(SourceTrafficPriority::class.java))
+                        observedServerTag.set(chain.request().tag(ServerId::class.java))
+                        chain.proceed(chain.request())
+                    }
+                    .build()
+
+                val streamResolver = object : StreamUrlResolver {
+                    override suspend fun resolveStream(
+                        song: Song,
+                        qualityTier: AudioQualityTier,
+                        forceRefresh: Boolean,
+                    ): ResolvedStreamMedia? = null
+
+                    override suspend fun resolveStream(
+                        song: Song,
+                        qualityTier: AudioQualityTier,
+                        hints: StreamResolutionHints,
+                    ): ResolvedStreamMedia {
+                        observedHints.add(hints)
+                        return ResolvedStreamMedia(
+                            uri = ep1.url("/rest/download?id=${song.id}").toString(),
+                            endpointId = "ep-1",
+                            allowDownload = true,
+                            fallbackCandidates = listOf(
+                                ResolvedStreamCandidate(
+                                    uri = ep2.url("/rest/download?id=${song.id}").toString(),
+                                    endpointId = "ep-2",
+                                ),
+                            ),
+                        )
+                    }
+                }
+
                 val manager = OfflineDownloadManager(
                     downloadStore = store,
                     coverArtUrlProvider = object : CoverArtUrlProvider {
@@ -197,13 +247,6 @@ class MultiEndpointPlaybackAndDownloadRoutingTest {
                             timeOffsetSec: Int?,
                             estimateContentLength: Boolean,
                         ): String? = null
-                        override suspend fun buildDownloadCandidates(
-                            serverId: ServerId,
-                            songId: String,
-                        ): List<ResolvedMediaUrl> = listOf(
-                            ResolvedMediaUrl("ep-1", ep1.url("/").toString(), ep1.url("/rest/download?id=$songId").toString(), currentRouteMode),
-                            ResolvedMediaUrl("ep-2", ep2.url("/").toString(), ep2.url("/rest/download?id=$songId").toString(), currentRouteMode),
-                        )
                         override fun reportEndpointSuccess(serverId: ServerId, endpointId: String, latencyMs: Long?) {
                             succeededEndpoints.add(endpointId)
                         }
@@ -211,11 +254,14 @@ class MultiEndpointPlaybackAndDownloadRoutingTest {
                             failedEndpoints.add(endpointId)
                         }
                     },
-                    streamingOkHttpClient = SharedOkHttpClientFactory.createStreamingClient(sharedClient),
+                    streamingOkHttpClient = sharedClient,
                     streamCacheController = StreamCacheController(EmptyCache(), DynamicLruCacheEvictor(1024 * 1024), storageDirs),
                     storageDirs = storageDirs,
                     settingsRepository = StaticSettingsRepo(PlaybackSettings(wifiOnlyDownloads = false)),
                     networkStreamPolicy = StaticNetworkPolicy(isMetered = false),
+                    streamUrlResolver = streamResolver,
+                    sourceCapabilitiesLookup = { SourceCapabilities.PLUGIN_DEFAULT.copy(supportsDownload = true) },
+                    pluginOkHttpClient = taggedPluginClient,
                 )
 
                 val song1 = Song(
@@ -238,34 +284,52 @@ class MultiEndpointPlaybackAndDownloadRoutingTest {
                 assertArrayEquals(fullPayload, File(completed!!.localFilePath).readBytes())
                 assertEquals(listOf("ep-1"), failedEndpoints)
                 assertEquals(listOf("ep-2"), succeededEndpoints)
+                assertEquals(SourceTrafficPriority.DOWNLOAD, observedPriority.get())
+                assertEquals(serverId, observedServerTag.get())
+                assertEquals(StreamPurpose.DOWNLOAD, observedHints.single().purpose)
+                assertEquals(true, observedHints.single().transcodeProfile?.isOriginalStream)
+                assertEquals(false, observedHints.single().estimateContentLength)
 
-                // Verify ep-2 received proper Range + If-Range headers
                 val req2 = requireNotNull(ep2.takeRequest(2, TimeUnit.SECONDS))
                 assertEquals("bytes=10-", req2.getHeader("Range"))
                 assertEquals(etag, req2.getHeader("If-Range"))
 
-                // Now switch to LOCK_PINNED: ep-1 502 MUST fail without ever hitting ep-2
-                currentRouteMode = EndpointRouteMode.LOCK_PINNED
-                ep1.enqueue(MockResponse().setResponseCode(502))
-                ep2.enqueue(MockResponse().setBody("should-not-download"))
-
-                val song2 = Song(
-                    id = "song-locked-fail",
-                    serverId = serverId,
-                    title = "Locked Fail",
-                    displayArtist = "Artist",
-                    suffix = "flac",
-                    sizeBytes = 64L,
-                )
-                manager.enqueueSong(song2, quality = OfflineDownloadQuality.ORIGINAL_LOSSLESS)
-
+                // Verify OPUS_SPACE_SAVER sends transcode profile + estimateContentLength = true
+                ep1.enqueue(MockResponse().setBody("OPUS_BYTES"))
+                val song2 = song1.copy(id = "song-opus-dl")
+                manager.enqueueSong(song2, quality = OfflineDownloadQuality.OPUS_SPACE_SAVER)
                 repeat(80) {
-                    if (store.getDownload(serverId, "song-locked-fail")?.status == DownloadStatus.FAILED) return@repeat
+                    if (store.getDownload(serverId, "song-opus-dl")?.status == DownloadStatus.COMPLETED) return@repeat
                     delay(50L)
                 }
+                assertEquals(DownloadStatus.COMPLETED, store.getDownload(serverId, "song-opus-dl")?.status)
+                val opusHint = observedHints.last()
+                assertEquals(StreamPurpose.DOWNLOAD, opusHint.purpose)
+                assertEquals("opus", opusHint.transcodeProfile?.format)
+                assertEquals(128, opusHint.transcodeProfile?.maxBitRateKbps)
+                assertEquals(true, opusHint.estimateContentLength)
 
-                assertEquals(DownloadStatus.FAILED, store.getDownload(serverId, "song-locked-fail")?.status)
-                assertEquals("LOCK_PINNED download must never switch to ep-2", 1, ep2.requestCount)
+                // Verify completed local files remain playable/readable even when originating plugin is absent
+                val absentPluginManager = OfflineDownloadManager(
+                    downloadStore = store,
+                    coverArtUrlProvider = object : CoverArtUrlProvider {
+                        override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
+                        override suspend fun buildStreamUrl(serverId: ServerId, songId: String, transcodeProfile: TranscodeProfile, timeOffsetSec: Int?, estimateContentLength: Boolean): String? = null
+                    },
+                    streamingOkHttpClient = sharedClient,
+                    streamCacheController = StreamCacheController(EmptyCache(), DynamicLruCacheEvictor(1024 * 1024), storageDirs),
+                    storageDirs = storageDirs,
+                    settingsRepository = StaticSettingsRepo(PlaybackSettings(offlineMode = true)),
+                    networkStreamPolicy = StaticNetworkPolicy(isMetered = true),
+                    streamUrlResolver = null,
+                    sourceCapabilitiesLookup = { null },
+                )
+                absentPluginManager.bindCompletedIndex(serverId)
+                repeat(40) {
+                    if (absentPluginManager.resolveCompletedOfflineFile(serverId, "song-cross-resume") != null) return@repeat
+                    delay(25L)
+                }
+                assertNotNull(absentPluginManager.resolveCompletedOfflineFile(serverId, "song-cross-resume"))
             }
         }
     }

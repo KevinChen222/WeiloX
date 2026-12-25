@@ -186,8 +186,8 @@ internal class AudioOutputFallbackCoordinator(
         }
         val shouldReloadForQuality = !repreparedCurrentTrack && activeSong != null && when {
             activeSong.serverId.isPluginId -> pluginQualityChanged
-            activeSong.serverId.isSubsonicServerId -> subsonicProfileChanged
-            else -> false
+            activeSong.serverId.isLocalFolderId -> false
+            else -> subsonicProfileChanged
         }
         if (shouldReloadForQuality) {
             val exo = host.player
@@ -617,13 +617,9 @@ internal class AudioOutputFallbackCoordinator(
         val local = exo.currentMediaItem?.localConfiguration
         val request = local?.uri?.toString()?.let(PlaybackStreamUri::decode)
         val source = local?.tag as? PlaybackAudioSourceObservation
-        val isPluginTrack = song.serverId.isPluginId
-        val isTranscoded = !isPluginTrack &&
-            request?.transcodeProfile?.isOriginalStream == false &&
-            source?.routedToStream == true
-        val supportsTranscodeOffset = !isPluginTrack &&
-            !host.currentSettings.offlineMode &&
-            host.serversById[song.serverId]?.capabilities?.supportsTranscodeOffset == true
+        val isRemoteTrack = !song.serverId.isLocalFolderId
+        val isTranscoded = isRemoteTrack && request?.transcodeProfile?.isOriginalStream == false && source?.routedToStream == true
+        val supportsTranscodeOffset = isRemoteTrack && !host.currentSettings.offlineMode && supportsTranscodeOffsetFor(song.serverId, source)
 
         val bufferedPositionMs = exo.bufferedPosition.coerceAtLeast(0L)
         val baseOffsetMs = host.seekController.seekBaseOffsetMs
@@ -734,6 +730,10 @@ internal class AudioOutputFallbackCoordinator(
         return song?.durationMs ?: 0L
     }
 
+    private fun supportsTranscodeOffsetFor(serverId: ServerId, source: PlaybackAudioSourceObservation?): Boolean =
+        source?.pluginStreamTelemetry?.supportsTranscodeOffsetSeek == true ||
+            host.serversById[serverId]?.capabilities?.supportsTranscodeOffset == true
+
     fun resolveCurrentItemSeekable(exo: Player?, song: Song?): Boolean {
         if (song == null) return false
         val currentId = host.queueManager.currentSnapshot.currentItem?.queueItemId ?: return false
@@ -741,14 +741,13 @@ internal class AudioOutputFallbackCoordinator(
             return true
         }
         if (exo.isCurrentMediaItemSeekable) return true
-        // Non-plugin Subsonic transcoded streams remain seekable via server-side timeOffsetSec.
-        if (!song.serverId.isPluginId && !host.currentSettings.offlineMode) {
+        // Remote transcoded streams remain seekable when server-side timeOffsetSec is supported.
+        if (!song.serverId.isLocalFolderId && !host.currentSettings.offlineMode) {
             val local = exo.currentMediaItem?.localConfiguration
             val request = local?.uri?.toString()?.let(PlaybackStreamUri::decode)
             val source = local?.tag as? PlaybackAudioSourceObservation
             val isTranscoded = request?.transcodeProfile?.isOriginalStream == false && source?.routedToStream == true
-            val supportsTranscodeOffset = host.serversById[song.serverId]?.capabilities?.supportsTranscodeOffset == true
-            if (isTranscoded && supportsTranscodeOffset) return true
+            if (isTranscoded && supportsTranscodeOffsetFor(song.serverId, source)) return true
         }
         return false
     }
@@ -841,8 +840,7 @@ internal class AudioOutputFallbackCoordinator(
                 playerPositionMs = exo.currentPosition,
                 request = request,
                 routedToStream = source?.routedToStream == true,
-                supportsTranscodeOffset = !host.currentSettings.offlineMode &&
-                    host.serversById[queueItem.song.serverId]?.capabilities?.supportsTranscodeOffset == true,
+                supportsTranscodeOffset = !host.currentSettings.offlineMode && supportsTranscodeOffsetFor(queueItem.song.serverId, source),
             )
             val index = exo.currentMediaItemIndex
             host.withInternalMutation {

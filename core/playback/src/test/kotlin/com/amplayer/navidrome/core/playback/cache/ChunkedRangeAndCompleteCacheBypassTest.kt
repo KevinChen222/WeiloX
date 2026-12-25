@@ -262,24 +262,7 @@ class ChunkedRangeAndCompleteCacheBypassTest {
             }
         }
 
-        val subsonicFactory = SubsonicResolvingDataSourceFactory(
-            okHttpClient = okHttpClient,
-            coverArtUrlProvider = object : CoverArtUrlProvider {
-                override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
-                override suspend fun buildStreamUrl(
-                    serverId: ServerId,
-                    songId: String,
-                    transcodeProfile: TranscodeProfile,
-                    timeOffsetSec: Int?,
-                    estimateContentLength: Boolean,
-                ): String? = null
-
-                override suspend fun buildDownloadUrl(serverId: ServerId, songId: String): String? = null
-            },
-            serverRepository = null,
-        )
         val factory = StreamResolvingDataSourceFactory(
-            subsonicFactory = subsonicFactory,
             pluginUpstreamFactory = OkHttpDataSource.Factory(Call.Factory { okHttpClient.newCall(it) }),
             streamUrlResolver = resolver,
             sourceCapabilitiesLookup = { SourceCapabilities.PLUGIN_DEFAULT },
@@ -337,24 +320,7 @@ class ChunkedRangeAndCompleteCacheBypassTest {
                 return ResolvedStreamMedia(uri = "https://cdn.example.test/resolved.flac")
             }
         }
-        val subsonicFactory = SubsonicResolvingDataSourceFactory(
-            okHttpClient = okHttpClient,
-            coverArtUrlProvider = object : CoverArtUrlProvider {
-                override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
-                override suspend fun buildStreamUrl(
-                    serverId: ServerId,
-                    songId: String,
-                    transcodeProfile: TranscodeProfile,
-                    timeOffsetSec: Int?,
-                    estimateContentLength: Boolean,
-                ): String? = null
-
-                override suspend fun buildDownloadUrl(serverId: ServerId, songId: String): String? = null
-            },
-            serverRepository = null,
-        )
         val streamResolvingFactory = StreamResolvingDataSourceFactory(
-            subsonicFactory = subsonicFactory,
             pluginUpstreamFactory = OkHttpDataSource.Factory(Call.Factory { okHttpClient.newCall(it) }),
             streamUrlResolver = resolver,
             sourceCapabilitiesLookup = { SourceCapabilities.PLUGIN_DEFAULT.copy(supportsStreamCache = true) },

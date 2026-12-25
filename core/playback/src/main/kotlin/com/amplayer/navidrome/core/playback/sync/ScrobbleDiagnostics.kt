@@ -1,8 +1,8 @@
 package com.amplayer.navidrome.core.playback.sync
 
 import com.amplayer.navidrome.core.network.InsecureHttpNotAllowedException
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
-import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginSourceException
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -24,16 +24,17 @@ internal class ScrobbleDiagnostics(private val write: (String) -> Unit = {}) {
     fun quarantined(error: Exception) = write("outbox_quarantined items=1 ${reason(error)}")
 
     private fun reason(error: Exception): String = when (error) {
-        is SubsonicApiException -> {
-            val category = when {
-                error.isAuthenticationError -> "subsonic_authentication"
-                error.isAuthorizationError -> "subsonic_authorization"
-                else -> "subsonic"
+        is PluginSourceException -> {
+            val category = when (error.code) {
+                PluginErrorCode.AUTH_REQUIRED, PluginErrorCode.AUTH_EXPIRED -> "source_authentication"
+                PluginErrorCode.RATE_LIMITED -> "rate_limited"
+                PluginErrorCode.TIMEOUT -> "timeout"
+                PluginErrorCode.NETWORK -> "network_io"
+                else -> "source"
             }
-            "category=$category subsonic_code=${error.code}" +
-                (error.httpStatusCode?.let { " http_status=$it" } ?: "")
+            "category=$category source_code=${error.code.name}" +
+                (error.httpStatus?.let { " http_status=$it" } ?: "")
         }
-        is SubsonicHttpStatusException -> "category=http http_status=${error.statusCode}"
         is SSLException -> "category=tls"
         is InsecureHttpNotAllowedException -> "category=insecure_http"
         is SocketTimeoutException -> "category=timeout"

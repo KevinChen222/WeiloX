@@ -16,7 +16,6 @@ import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
-import com.amplayer.navidrome.core.playback.sync.BaseStubSubsonicApiClient
 import com.amplayer.navidrome.core.playback.sync.InMemorySyncMutationRepository
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.model.AlbumListType
@@ -177,7 +176,7 @@ class PlaybackSecondaryConcurrencyTest {
             persistenceRepository = persistence,
             syncMutationRepository = syncRepo,
             libraryRepository = NoOpLibraryRepository(),
-            subsonicApiClient = object : BaseStubSubsonicApiClient() {},
+            sourceRegistry = null,
             syncScheduler = { throw AssertionError("Local folder star must not schedule remote sync") },
         )
 

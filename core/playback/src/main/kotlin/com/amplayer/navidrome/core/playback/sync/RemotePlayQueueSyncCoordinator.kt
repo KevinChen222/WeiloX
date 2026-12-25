@@ -2,12 +2,10 @@ package com.amplayer.navidrome.core.playback.sync
 
 import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
-import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.PluginSavePlayQueueRequest
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -22,18 +20,15 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Coordinates cross-player cloud play queue synchronization for OpenSubsonic servers
- * (`getPlayQueue`/`savePlayQueue` + `indexBasedQueue` v1 extension) and capable plugins
+ * Coordinates cross-player cloud play queue synchronization through [SourceRegistry]
  * (`getPlayQueue`/`savePlayQueue`).
  *
  * Strictly zero Compose dependencies and zero idle timers when paused or stopped.
  */
 internal class RemotePlayQueueSyncCoordinator(
     private val ioScope: CoroutineScope,
-    private val subsonicApiClient: SubsonicApiClient?,
     private val sourceRegistry: SourceRegistry?,
     private val persistenceRepository: PlaybackPersistenceRepository,
-    private val serverConfigProvider: (ServerId) -> ServerConfig?,
     private val capabilitiesProvider: (ServerId) -> SourceCapabilities?,
     private val isOfflineModeProvider: () -> Boolean,
     private val hasNetworkProvider: () -> Boolean,
@@ -111,9 +106,9 @@ internal class RemotePlayQueueSyncCoordinator(
         lastAdoptedSignatureByServer[prompt.serverId] = prompt.signature
         val effectiveLocalMs = maxOf(clockMs(), prompt.changedEpochMs ?: 0L)
         localUpdatedAtByServer[prompt.serverId] = effectiveLocalMs
-        // Hydrate Room song stubs for Subsonic servers so covers & metadata resolve immediately;
-        // plugin tracks stay strictly out of Room catalog tables.
-        if (prompt.serverId.isSubsonicServerId) {
+        // Hydrate Room song stubs only for libraries that mirror into Room; ordinary streaming
+        // plugins keep tracks strictly out of Room catalog tables.
+        if (resolveCapabilities(prompt.serverId)?.supportsFullCatalogSync == true) {
             try {
                 persistenceRepository.ensureSongStubs(prompt.entries)
             } catch (ce: CancellationException) {
@@ -417,53 +412,17 @@ internal class RemotePlayQueueSyncCoordinator(
     }
 
     private suspend fun fetchRemotePlayQueue(serverId: ServerId): NormalizedRemotePlayQueue? {
-        if (serverId.isPluginId) {
-            val remote = sourceRegistry?.getPlayQueue(serverId)?.getOrNull() ?: return null
-            return NormalizedRemotePlayQueue(
-                serverId = serverId,
-                entries = remote.entries,
-                currentIndex = remote.currentIndex,
-                currentSongId = remote.currentSongId,
-                positionMs = remote.positionMs,
-                changedEpochMs = remote.changedEpochMs,
-                changedBy = remote.changedBy,
-            )
-        }
-        if (!serverId.isSubsonicServerId) return null
-        val client = subsonicApiClient ?: return null
-        val useByIndex = RemotePlayQueueSyncPolicy.supportsPlayQueueByIndex(
-            serverConfigProvider(serverId)?.capabilities,
-        )
-        val raw = try {
-            if (useByIndex) {
-                client.getPlayQueueByIndex(serverId)
-            } else {
-                client.getPlayQueue(serverId)
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            if (useByIndex) {
-                try {
-                    client.getPlayQueue(serverId)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    null
-                }
-            } else {
-                null
-            }
-        } ?: return null
-
+        val registry = sourceRegistry ?: return null
+        if (resolveCapabilities(serverId)?.supportsRemotePlayQueue != true) return null
+        val remote = registry.getPlayQueue(serverId).getOrNull() ?: return null
         return NormalizedRemotePlayQueue(
             serverId = serverId,
-            entries = raw.entries,
-            currentIndex = raw.currentIndex,
-            currentSongId = raw.currentSongId,
-            positionMs = raw.positionMs,
-            changedEpochMs = raw.changedEpochMs,
-            changedBy = raw.changedBy,
+            entries = remote.entries,
+            currentIndex = remote.currentIndex,
+            currentSongId = remote.currentSongId,
+            positionMs = remote.positionMs,
+            changedEpochMs = remote.changedEpochMs,
+            changedBy = remote.changedBy,
         )
     }
 
@@ -472,38 +431,15 @@ internal class RemotePlayQueueSyncCoordinator(
         window: BoundedSyncQueueWindow,
         positionMs: Long,
     ): Boolean {
-        if (serverId.isPluginId) {
-            val registry = sourceRegistry ?: return false
-            val request = PluginSavePlayQueueRequest(
-                songs = window.songs,
-                currentIndex = window.currentIndex.takeIf { it >= 0 },
-                currentSongId = window.currentSongId,
-                positionMs = positionMs,
-            )
-            return registry.savePlayQueue(serverId, request).getOrDefault(false)
-        }
-        if (!serverId.isSubsonicServerId) return false
-        val client = subsonicApiClient ?: return false
-        val songIds = window.songs.map { it.id }
-        val useByIndex = RemotePlayQueueSyncPolicy.supportsPlayQueueByIndex(
-            serverConfigProvider(serverId)?.capabilities,
+        val registry = sourceRegistry ?: return false
+        if (resolveCapabilities(serverId)?.supportsRemotePlayQueue != true) return false
+        val request = PluginSavePlayQueueRequest(
+            songs = window.songs,
+            currentIndex = window.currentIndex.takeIf { it >= 0 },
+            currentSongId = window.currentSongId,
+            positionMs = positionMs,
         )
-        if (useByIndex) {
-            client.savePlayQueueByIndex(
-                serverId = serverId,
-                songIds = songIds,
-                currentIndex = window.currentIndex.takeIf { it >= 0 },
-                positionMs = positionMs,
-            )
-        } else {
-            client.savePlayQueue(
-                serverId = serverId,
-                songIds = songIds,
-                currentSongId = window.currentSongId,
-                positionMs = positionMs,
-            )
-        }
-        return true
+        return registry.savePlayQueue(serverId, request).getOrDefault(false)
     }
 
     internal fun hasActiveHeartbeatForTesting(): Boolean = synchronized(jobLock) {

@@ -38,7 +38,6 @@ import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import com.amplayer.navidrome.core.playback.cache.InMemoryAdaptivePrefetchCache
 import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
-import com.amplayer.navidrome.core.playback.cache.SubsonicResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.crossfade.AndroidMediaCodecAutomixDecoder
 import com.amplayer.navidrome.core.playback.crossfade.AutomixAnalysisCoordinator
 import com.amplayer.navidrome.core.playback.download.DynamicLruCacheEvictor
@@ -81,10 +80,10 @@ import com.amplayer.navidrome.core.source.StreamUrlResolver
 import com.amplayer.navidrome.core.network.CoverArtUrlProvider
 import com.amplayer.navidrome.core.network.CoverArtworkCache
 import com.amplayer.navidrome.core.network.PluginOkHttpClient
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.network.SharedOkHttpClient
 import com.amplayer.navidrome.core.network.StreamingOkHttpClient
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import dagger.BindsOptionalOf
 import dagger.Module
 import dagger.Provides
@@ -232,18 +231,6 @@ internal object PlaybackModule {
 
     @Provides
     @Singleton
-    fun provideSubsonicResolvingDataSourceFactory(
-        @StreamingOkHttpClient streamingOkHttpClient: OkHttpClient,
-        coverArtUrlProvider: CoverArtUrlProvider,
-        serverRepository: ServerRepository,
-    ): SubsonicResolvingDataSourceFactory = SubsonicResolvingDataSourceFactory(
-        okHttpClient = streamingOkHttpClient,
-        coverArtUrlProvider = coverArtUrlProvider,
-        serverRepository = serverRepository,
-    )
-
-    @Provides
-    @Singleton
     fun provideInMemoryAdaptivePrefetchCache(): InMemoryAdaptivePrefetchCache =
         InMemoryAdaptivePrefetchCache()
 
@@ -260,23 +247,23 @@ internal object PlaybackModule {
     @Provides
     @Singleton
     fun provideStreamResolvingDataSourceFactory(
-        subsonicResolvingDataSourceFactory: SubsonicResolvingDataSourceFactory,
         @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
         streamUrlResolver: Optional<StreamUrlResolver>,
         sourceRegistry: Optional<SourceRegistry>,
         downloadStore: OfflineDownloadStore,
         adaptivePrefetchCache: InMemoryAdaptivePrefetchCache,
         diagnosticLogger: Optional<PluginDiagnosticLogger>,
+        endpointResolver: ServerEndpointResolver,
     ): StreamResolvingDataSourceFactory {
         val registry = sourceRegistry.orElse(null)
         return StreamResolvingDataSourceFactory(
-            subsonicFactory = subsonicResolvingDataSourceFactory,
             pluginOkHttpClient = pluginOkHttpClient,
             streamUrlResolver = streamUrlResolver.orElse(null),
             sourceCapabilitiesLookup = { serverId -> registry?.capabilitiesFor(serverId) },
             songLookup = downloadStore::getSong,
             adaptivePrefetchCache = adaptivePrefetchCache,
             diagnosticLogger = diagnosticLogger.orElse(NoOpPluginDiagnosticLogger),
+            endpointResolver = endpointResolver,
         )
     }
 
@@ -371,7 +358,7 @@ internal object PlaybackModule {
     internal fun provideNextTrackStreamPreloader(
         simpleCache: SimpleCache,
         upstreamFactory: StreamResolvingDataSourceFactory,
-        @StreamingOkHttpClient streamingOkHttpClient: OkHttpClient,
+        @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
         cacheKeyFactory: AudioCacheKeyFactory,
         offlineDownloadManager: OfflineDownloadManager,
         streamCacheController: StreamCacheController,
@@ -381,7 +368,7 @@ internal object PlaybackModule {
         val registry = sourceRegistry.orElse(null)
         return NextTrackStreamPreloader(
             cache = simpleCache,
-            backgroundUpstreamFactory = upstreamFactory.createBackgroundPreloadFactory(streamingOkHttpClient),
+            backgroundUpstreamFactory = upstreamFactory.createBackgroundPreloadFactory(pluginOkHttpClient),
             cacheKeyFactory = cacheKeyFactory,
             offlineFileLookup = { serverId, songId ->
                 offlineDownloadManager.resolveCompletedOfflineFile(serverId, songId)
@@ -457,22 +444,31 @@ internal object PlaybackModule {
         delivery: OfflineSyncDelivery,
         settingsRepository: PlaybackSettingsRepository,
         networkStreamPolicy: NetworkStreamPolicy,
-    ): ScrobbleSubmissionSink = ScrobbleReporter(syncMutationRepository, syncScheduler, diagnostics) { serverId ->
-        delivery.sendOnlinePage(serverId) {
-            !settingsRepository.settings.first().offlineMode && networkStreamPolicy.hasNetwork.first()
+        sourceRegistry: Optional<SourceRegistry>,
+    ): ScrobbleSubmissionSink {
+        val registry = sourceRegistry.orElse(null)
+        return ScrobbleReporter(
+            repository = syncMutationRepository,
+            scheduler = syncScheduler,
+            diagnostics = diagnostics,
+            supportsScrobble = { serverId -> registry?.capabilitiesFor(serverId)?.supportsScrobble == true },
+        ) { serverId ->
+            delivery.sendOnlinePage(serverId) {
+                !settingsRepository.settings.first().offlineMode && networkStreamPolicy.hasNetwork.first()
+            }
         }
     }
 
     @Provides
     @Singleton
     fun provideScrobbleTracker(
-        subsonicApiClient: SubsonicApiClient,
+        sourceRegistry: Optional<SourceRegistry>,
         submissionSink: ScrobbleSubmissionSink,
         diagnostics: ScrobbleDiagnostics,
         settingsRepository: PlaybackSettingsRepository,
         networkStreamPolicy: NetworkStreamPolicy,
     ): ScrobbleTracker = ScrobbleTracker(
-        subsonicApiClient = subsonicApiClient,
+        sourceRegistry = sourceRegistry.orElse(null),
         submissionSink = submissionSink,
         reportNowPlaying = diagnostics::nowPlaying,
         canSendNowPlaying = combine(settingsRepository.settings, networkStreamPolicy.hasNetwork) { settings, hasNetwork ->
@@ -486,14 +482,14 @@ internal object PlaybackModule {
         persistenceRepository: PlaybackPersistenceRepository,
         syncMutationRepository: SyncMutationRepository,
         libraryRepository: LibraryRepository,
-        subsonicApiClient: SubsonicApiClient,
+        sourceRegistry: Optional<SourceRegistry>,
         syncScheduler: OfflineSyncScheduler,
         offlineModeFlagHolder: OfflineModeFlagHolder,
     ): StarSyncManager = StarSyncManager(
         persistenceRepository = persistenceRepository,
         syncMutationRepository = syncMutationRepository,
         libraryRepository = libraryRepository,
-        subsonicApiClient = subsonicApiClient,
+        sourceRegistry = sourceRegistry.orElse(null),
         syncScheduler = syncScheduler,
         isOfflineMode = { offlineModeFlagHolder.isOfflineMode },
     )
@@ -501,8 +497,12 @@ internal object PlaybackModule {
     @Provides
     @Singleton
     fun provideAutoplayRadioController(
-        subsonicApiClient: SubsonicApiClient,
-    ): AutoplayRadioController = AutoplayRadioController(subsonicApiClient)
+        sourceRegistry: Optional<SourceRegistry>,
+        libraryRepository: LibraryRepository,
+    ): AutoplayRadioController = AutoplayRadioController(
+        sourceRegistry = sourceRegistry.orElse(null),
+        libraryRepository = libraryRepository,
+    )
 
     @Provides
     @Singleton
@@ -511,13 +511,13 @@ internal object PlaybackModule {
         serverRepository: ServerRepository,
         persistenceRepository: PlaybackPersistenceRepository,
         libraryRepository: LibraryRepository,
-        subsonicApiClient: SubsonicApiClient,
+        sourceRegistry: Optional<SourceRegistry>,
         coverArtUrlProvider: CoverArtUrlProvider,
     ): AndroidAutoMediaTree = AndroidAutoMediaTree(
         serverRepository = serverRepository,
         persistenceRepository = persistenceRepository,
         libraryRepository = libraryRepository,
-        subsonicApiClient = subsonicApiClient,
+        sourceRegistry = sourceRegistry.orElse(null),
         coverArtUrlProvider = coverArtUrlProvider,
         context = context,
     )
@@ -587,7 +587,6 @@ internal object PlaybackModule {
         pluginManager: Optional<PluginManager>,
         pluginSandboxKeepAlive: Optional<PluginSandboxKeepAlive>,
         diagnosticLogger: Optional<PluginDiagnosticLogger>,
-        subsonicApiClient: SubsonicApiClient,
         sourceRegistry: Optional<SourceRegistry>,
         playbackPersistenceDao: PlaybackPersistenceDao,
         automixAnalysisCoordinator: AutomixAnalysisCoordinator,
@@ -657,7 +656,6 @@ internal object PlaybackModule {
         },
         pluginSandboxKeepAlive = pluginSandboxKeepAlive.orElse(null),
         pluginDiagnosticLogger = diagnosticLogger.orElse(NoOpPluginDiagnosticLogger),
-        subsonicApiClient = subsonicApiClient,
         sourceRegistry = sourceRegistry.orElse(null),
         localQueueUpdatedAtProvider = { serverId ->
             playbackPersistenceDao.getQueueState(serverId.value)?.updatedAtEpochMs ?: 0L

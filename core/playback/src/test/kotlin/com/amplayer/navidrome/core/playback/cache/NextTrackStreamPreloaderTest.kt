@@ -20,7 +20,9 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamMediaFormat
 import com.amplayer.navidrome.core.network.CoverArtUrlProvider
 import com.amplayer.navidrome.core.network.ResolvedMediaUrl
-import com.amplayer.navidrome.core.network.SubsonicTraffic
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
+import com.amplayer.navidrome.core.network.budget.SourceTrafficPriority
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import java.io.File
 import java.io.IOException
 import java.util.NavigableSet
@@ -411,47 +413,48 @@ class NextTrackStreamPreloaderTest {
             }
         }
 
-        val factory = SubsonicResolvingDataSourceFactory(
-            upstreamFactory = androidx.media3.datasource.DataSource.Factory {
-                error("unused")
+        val pluginServerId = ServerId.forPlugin("weilox.navidrome@bg")
+        val endpointResolver = ServerEndpointResolver()
+        val factory = StreamResolvingDataSourceFactory(
+            pluginUpstreamFactory = androidx.media3.datasource.DataSource.Factory { error("unused") },
+            streamUrlResolver = object : com.amplayer.navidrome.core.source.StreamUrlResolver {
+                override suspend fun resolveStream(
+                    song: Song,
+                    qualityTier: AudioQualityTier,
+                    forceRefresh: Boolean,
+                ): ResolvedStreamMedia = ResolvedStreamMedia(
+                    uri = "https://nas.example.com/rest/stream?id=${song.id}",
+                    endpointId = "ep-1",
+                )
             },
-            coverArtUrlProvider = provider,
-            serverRepository = null,
+            endpointResolver = endpointResolver,
         )
-        val request = PlaybackStreamRequest(serverId, "song-bg", TranscodeProfile.WiFiDefault)
-        val candidate = ResolvedMediaUrl(
-            endpointId = "ep-1",
-            baseUrl = "https://nas.example.com",
-            url = "https://nas.example.com/rest/stream?id=song-bg",
-        )
+        val request = PlaybackStreamRequest(pluginServerId, "song-bg", TranscodeProfile.WiFiDefault)
 
         // With reportEndpointMetrics = false, neither failure nor success touches endpoint health
         val failure = runCatching {
-            factory.executeOpenWithFailover(
+            factory.executePluginOpenWithReResolve(
                 request = request,
-                candidates = listOf(candidate),
                 reportEndpointMetrics = false,
-            ) {
+            ) { _, _ ->
                 throw IOException("simulated timeout")
             }
         }.exceptionOrNull()
         assertTrue(failure is IOException)
-        assertEquals(0, reportedFailures.get())
+        assertEquals(null, endpointResolver.routeRuntimeStates.value[pluginServerId])
 
-        val okResult = factory.executeOpenWithFailover(
+        val okResult = factory.executePluginOpenWithReResolve(
             request = request,
-            candidates = listOf(candidate),
             reportEndpointMetrics = false,
-        ) { 42L }
+        ) { _, _ -> 42L }
         assertEquals(42L, okResult)
-        assertEquals(0, reportedPlaybackEndpoints.get())
-        assertEquals(0, reportedSuccesses.get())
+        assertEquals(null, endpointResolver.routeRuntimeStates.value[pluginServerId])
 
-        // Verify background preload OkHttp factory tags requests with SubsonicTraffic.BACKGROUND
-        val observedTag = AtomicReference<SubsonicTraffic?>(null)
+        // Verify background preload OkHttp factory tags requests with SourceTrafficPriority.BACKGROUND
+        val observedTag = AtomicReference<SourceTrafficPriority?>(null)
         val inspectingClient = OkHttpClient.Builder()
             .addInterceptor { chain ->
-                observedTag.set(chain.request().tag(SubsonicTraffic::class.java))
+                observedTag.set(chain.request().tag(SourceTrafficPriority::class.java))
                 Response.Builder()
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)
@@ -462,19 +465,17 @@ class NextTrackStreamPreloaderTest {
             }
             .build()
         val bgFactory = factory.createBackgroundPreloadFactory(inspectingClient)
-        // Confirm factory builds a DataSource cleanly
         val ds = bgFactory.createDataSource()
         assertFalse(ds === factory.createDataSource())
 
-        // Directly verify the Call.Factory tag behavior on a raw HTTP request through inspectingClient
         val directCall = inspectingClient.newCall(
             okhttp3.Request.Builder()
                 .url("https://nas.example.com/rest/stream?id=song-bg")
-                .tag(SubsonicTraffic::class.java, SubsonicTraffic.BACKGROUND)
+                .tag(SourceTrafficPriority::class.java, SourceTrafficPriority.BACKGROUND)
                 .build(),
         )
         directCall.execute().close()
-        assertEquals(SubsonicTraffic.BACKGROUND, observedTag.get())
+        assertEquals(SourceTrafficPriority.BACKGROUND, observedTag.get())
     }
 
     @Test

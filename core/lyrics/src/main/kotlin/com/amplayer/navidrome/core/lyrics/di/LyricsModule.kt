@@ -21,11 +21,9 @@ import com.amplayer.navidrome.core.lyrics.provider.EmbeddedLyricsReader
 import com.amplayer.navidrome.core.lyrics.provider.EmbeddedTagLyricsProvider
 import com.amplayer.navidrome.core.lyrics.provider.LrcLibLyricsProvider
 import com.amplayer.navidrome.core.lyrics.provider.LyricsProvider
-import com.amplayer.navidrome.core.lyrics.provider.OpenSubsonicLyricsProvider
 import com.amplayer.navidrome.core.lyrics.provider.PluginLyricsProvider
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.network.SharedOkHttpClient
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import dagger.BindsOptionalOf
 import dagger.Module
 import dagger.Provides
@@ -138,17 +136,6 @@ internal object LyricsModule {
     }
 
     private val SIDECAR_LYRIC_EXTENSIONS = listOf("ttml", "elrc", "lrc", "srt")
-
-    @Provides
-    @Singleton
-    @IntoSet
-    fun provideOpenSubsonicLyricsProvider(
-        subsonicApiClient: SubsonicApiClient,
-        parserRegistry: LyricsParserRegistry,
-    ): LyricsProvider = OpenSubsonicLyricsProvider(
-        subsonicApiClient = subsonicApiClient,
-        parserRegistry = parserRegistry,
-    )
 
     @Provides
     @Singleton

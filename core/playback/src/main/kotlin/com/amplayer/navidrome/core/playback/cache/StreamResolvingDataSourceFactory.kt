@@ -7,9 +7,10 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
+import com.amplayer.navidrome.core.network.budget.SourceTrafficPriority
 import com.amplayer.navidrome.core.playback.stream.sabr.SabrErrorKind
 import com.amplayer.navidrome.core.playback.stream.sabr.SabrSessionController
 import com.amplayer.navidrome.core.playback.stream.sabr.SabrSessionException
@@ -23,34 +24,31 @@ import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SabrResolutionHints
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamMediaFormat
+import com.amplayer.navidrome.core.source.StreamNetworkType
+import com.amplayer.navidrome.core.source.StreamPurpose
 import com.amplayer.navidrome.core.source.StreamResolutionHints
 import com.amplayer.navidrome.core.source.StreamUrlResolver
-import java.util.Locale
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import okhttp3.Call
-import okhttp3.OkHttpClient
 import java.io.Closeable
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 
 /**
- * Composite [DataSource.Factory] for logical `amplayer://stream` URIs:
- * - Delegates Subsonic servers (`!serverId.isPluginId`) directly to [SubsonicResolvingDataSourceFactory]
- *   (preserving non-blocking auth cache, 4-slot request budget, multi-endpoint failover, and TOFU TLS).
- * - Lazily resolves plugin sources (`serverId.isPluginId`) via `:core:source`'s [StreamUrlResolver]
- *   with short-TTL caching, automatic single re-resolution on HTTP 403/410, custom HTTP header
- *   propagation via `DataSpec.setHttpRequestHeaders`, `NO_STORE` / preview cache bypass helpers,
- *   and an isolated `@PluginOkHttpClient` pool separate from Subsonic's 4-slot budget and TOFU TLS.
+ * Unified [DataSource.Factory] for logical `amplayer://stream` URIs:
+ * resolves all remote sources via `:core:source`'s [StreamUrlResolver] with short-TTL caching,
+ * `StreamResolutionHints`, multi-candidate endpoint failover, single re-resolution on HTTP
+ * 403/410, custom header propagation, and `PerSourceTrafficBudget` priority tagging.
  */
 @UnstableApi
 class StreamResolvingDataSourceFactory internal constructor(
-    private val subsonicFactory: SubsonicResolvingDataSourceFactory,
     private val pluginUpstreamFactory: DataSource.Factory,
     private val streamUrlResolver: StreamUrlResolver? = null,
     private val sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
@@ -63,26 +61,31 @@ class StreamResolvingDataSourceFactory internal constructor(
     private val uriParser: (String) -> Uri = Uri::parse,
     private val adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val endpointResolver: ServerEndpointResolver? = null,
+    private val networkTypeProvider: () -> StreamNetworkType = {
+        endpointResolver?.currentNetworkTypeInfo().toStreamNetworkType()
+    },
 ) : DataSource.Factory, Closeable {
 
     constructor(
-        subsonicFactory: SubsonicResolvingDataSourceFactory,
         pluginOkHttpClient: OkHttpClient,
         streamUrlResolver: StreamUrlResolver? = null,
         sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
         songLookup: suspend (ServerId, String) -> Song? = { _, _ -> null },
         adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
         diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+        endpointResolver: ServerEndpointResolver? = null,
     ) : this(
-        subsonicFactory = subsonicFactory,
-        pluginUpstreamFactory = OkHttpDataSource.Factory(
-            Call.Factory { request -> pluginOkHttpClient.newCall(request) },
+        pluginUpstreamFactory = buildTaggedOkHttpDataSourceFactory(
+            okHttpClient = pluginOkHttpClient,
+            priority = SourceTrafficPriority.PLAYBACK,
         ),
         streamUrlResolver = streamUrlResolver,
         sourceCapabilitiesLookup = sourceCapabilitiesLookup,
         songLookup = songLookup,
         adaptivePrefetchCache = adaptivePrefetchCache,
         diagnosticLogger = diagnosticLogger,
+        endpointResolver = endpointResolver,
     )
 
     private val resolutionCache = PluginStreamResolutionCache(
@@ -92,6 +95,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         maxShortTtlMs = maxShortTtlMs,
         noStoreUrlHandoffTtlMs = noStoreUrlHandoffTtlMs,
     )
+
     private data class PendingCompatibleFallback(
         val excludeCodecs: List<String>,
         val qualityOverride: AudioQualityTier? = null,
@@ -105,13 +109,10 @@ class StreamResolvingDataSourceFactory internal constructor(
             size > MAX_CHUNKED_UNSUPPORTED_URIS
     }
 
-    /**
-     * Records a plugin [Song] (preserving `sourcePayloadJson`) in a bounded hot map before
-     * Media3 opens `amplayer://stream`, avoiding any race with asynchronous Room stub persistence.
-     */
+    /** Records a plugin [Song] in a bounded hot map before Media3 opens `amplayer://stream`. */
     fun registerSong(song: Song) = resolutionCache.registerSong(song)
 
-    /** Invalidates cached short-TTL plugin stream URLs for [serverId], or all plugins if `null`. */
+    /** Invalidates cached short-TTL stream URLs for [serverId], or all sources if `null`. */
     fun invalidateCachedStreams(serverId: ServerId? = null) {
         if (serverId == null) {
             pendingForceRefreshKeys.clear()
@@ -137,11 +138,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         streamUrlResolver?.invalidateCachedStream(serverId, songId)
     }
 
-    /**
-     * Invalidates any cached stream for `(serverId, songId)` and marks the very next
-     * [resolvePluginStream] call for that track to pass `forceRefresh = true` to the plugin
-     * resolver (used by explicit user retry and single-shot HLS/DASH 403/410 recovery).
-     */
+    /** Forces the next [resolvePluginStream] call for `(serverId, songId)` to bypass caches. */
     fun requestForceRefreshNext(serverId: ServerId, songId: String) {
         if (!serverId.isPluginId || songId.isBlank()) return
         val key = serverId to songId
@@ -152,11 +149,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         pendingForceRefreshKeys.add(key)
     }
 
-    /**
-     * Invalidates cached stream and in-memory adaptive prefetch state for `(serverId, songId)`
-     * and schedules a one-shot compatible-audio resolution hint for the next [resolvePluginStream]
-     * call on that track.
-     */
+    /** Schedules a one-shot compatible-audio resolution hint for the next stream resolve. */
     fun requestCompatibleFallbackNext(
         serverId: ServerId,
         songId: String,
@@ -181,11 +174,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         )
     }
 
-    /**
-     * Retains a pre-warmed adaptive/DRM [ResolvedStreamMedia] strictly in RAM for up to 180s
-     * (bounded by [ResolvedStreamMedia.expiresAtMs]) so switching to the pre-warmed track avoids
-     * re-invoking stream resolution.
-     */
+    /** Retains a pre-warmed adaptive/DRM [ResolvedStreamMedia] strictly in RAM. */
     fun retainPrewarmedAdaptiveStream(request: PlaybackStreamRequest, media: ResolvedStreamMedia) {
         if (!request.serverId.isPluginId || request.songId.isBlank()) return
         resolutionCache.recordPrewarmedAdaptiveResolution(request, media)
@@ -196,14 +185,13 @@ class StreamResolvingDataSourceFactory internal constructor(
         return resolutionCache.peekFreshStream(request)
     }
 
-    /** Returns non-sensitive audio telemetry from the last plugin resolution for [request]. */
+    /** Returns non-sensitive audio telemetry from the last stream resolution for [request]. */
     fun peekResolvedStreamTelemetry(request: PlaybackStreamRequest): ResolvedPluginStreamTelemetry? {
         if (!request.serverId.isPluginId || request.songId.isBlank()) return null
         return resolutionCache.peekTelemetry(request)
     }
 
     override fun close() {
-        subsonicFactory.close()
         pendingForceRefreshKeys.clear()
         pendingCompatibleFallbacks.clear()
         synchronized(chunkedRangeUnsupportedLock) {
@@ -214,36 +202,29 @@ class StreamResolvingDataSourceFactory internal constructor(
     }
 
     override fun createDataSource(): DataSource = CompositeResolvingDataSource(
-        subsonicDataSourceFactory = subsonicFactory,
-        pluginDataSourceFactory = pluginUpstreamFactory,
+        upstreamDataSourceFactory = pluginUpstreamFactory,
+        reportEndpointMetrics = true,
     )
 
     /**
-     * Creates a background preload [DataSource.Factory]: Subsonic streams use
-     * `SubsonicTraffic.BACKGROUND` without endpoint health reporting, while plugin streams
-     * continue using the isolated plugin OkHttp pool.
+     * Creates a background preload [DataSource.Factory] tagged with
+     * [SourceTrafficPriority.BACKGROUND] and without endpoint health reporting so speculative
+     * preloads never starve active playback or mark healthy endpoints down.
      */
-    fun createBackgroundPreloadFactory(
-        subsonicStreamingOkHttpClient: OkHttpClient,
-    ): DataSource.Factory {
-        val subsonicBg = subsonicFactory.createBackgroundPreloadFactory(subsonicStreamingOkHttpClient)
+    fun createBackgroundPreloadFactory(okHttpClient: OkHttpClient): DataSource.Factory {
+        val backgroundUpstream = buildTaggedOkHttpDataSourceFactory(
+            okHttpClient = okHttpClient,
+            priority = SourceTrafficPriority.BACKGROUND,
+        )
         return DataSource.Factory {
             CompositeResolvingDataSource(
-                subsonicDataSourceFactory = subsonicBg,
-                pluginDataSourceFactory = pluginUpstreamFactory,
+                upstreamDataSourceFactory = backgroundUpstream,
+                reportEndpointMetrics = false,
             )
         }
     }
 
-    /**
-     * Non-blocking check used during `UnifiedAudioDataSourceFactory.resolvePlan` to bypass
-     * `SimpleCache` whenever a plugin source disables stream caching, uses delegated DRM, or
-     * has a cached resolution marked `audioByteCachePolicy == NO_STORE` / preview.
-     *
-     * Note: Ephemeral stream URL `cachePolicy == NO_STORE` (plugin `cacheControl: "no-store"`)
-     * does NOT disable `SimpleCache` audio byte caching as long as `audioByteCachePolicy == ALLOW`
-     * and `isPreview == false`.
-     */
+    /** Non-blocking check to bypass `SimpleCache` for non-cacheable or delegated DRM sources. */
     fun shouldBypassStreamCache(request: PlaybackStreamRequest): Boolean {
         if (!request.serverId.isPluginId) return false
         val capabilities = sourceCapabilitiesLookup(request.serverId)
@@ -260,9 +241,6 @@ class StreamResolvingDataSourceFactory internal constructor(
         val preferCompatibleAudio: Boolean = false,
     )
 
-    /**
-     * Resolves a plugin stream lazily (consulting short-TTL cache unless [forceRefresh] is true).
-     */
     suspend fun resolvePluginStream(
         request: PlaybackStreamRequest,
         forceRefresh: Boolean = false,
@@ -272,11 +250,6 @@ class StreamResolvingDataSourceFactory internal constructor(
         sabrHints = null,
     )?.media
 
-    /**
-     * Resolves a plugin stream with optional SABR capability/reload [sabrHints] and returns the
-     * effective selection hints (`effectiveQualityTier`, `excludeCodecs`, `preferCompatibleAudio`)
-     * applied during resolution so adaptive/SABR media sources can honor them locally.
-     */
     internal suspend fun resolvePluginStreamWithContext(
         request: PlaybackStreamRequest,
         forceRefresh: Boolean = false,
@@ -310,24 +283,22 @@ class StreamResolvingDataSourceFactory internal constructor(
 
         val resolver = streamUrlResolver?.takeIf { it.supports(request.serverId) } ?: return null
         val song = resolutionCache.resolveSong(request.serverId, request.songId)
-        val resolved = if (pendingFallback != null || sabrHints != null) {
-            resolver.resolveStream(
-                song = song,
-                qualityTier = effectiveQuality,
-                hints = StreamResolutionHints(
-                    forceRefresh = effectiveForceRefresh,
-                    excludeCodecs = effectiveExcludeCodecs,
-                    preferCompatibleAudio = effectivePreferCompatible,
-                    sabr = sabrHints,
-                ),
-            )
-        } else {
-            resolver.resolveStream(
-                song = song,
-                qualityTier = effectiveQuality,
-                forceRefresh = effectiveForceRefresh,
-            )
-        } ?: return null
+        val hints = StreamResolutionHints(
+            forceRefresh = effectiveForceRefresh,
+            excludeCodecs = effectiveExcludeCodecs,
+            preferCompatibleAudio = effectivePreferCompatible,
+            sabr = sabrHints,
+            purpose = StreamPurpose.PLAY,
+            networkType = networkTypeProvider(),
+            transcodeProfile = request.transcodeProfile.toStreamTranscodeHint(),
+            timeOffsetSec = request.timeOffsetSec,
+            estimateContentLength = request.estimateContentLength,
+        )
+        val resolved = resolver.resolveStream(
+            song = song,
+            qualityTier = effectiveQuality,
+            hints = hints,
+        ) ?: return null
 
         resolutionCache.recordResolution(request, resolved)
         return ResolvedPluginStreamOutcome(
@@ -338,10 +309,6 @@ class StreamResolvingDataSourceFactory internal constructor(
         )
     }
 
-    /**
-     * Loader-thread bridge for [resolvePluginStream]. Converts thread interruption cleanly into
-     * [InterruptedIOException] and timeouts into [IOException] without leaking URLs or headers.
-     */
     internal fun resolvePluginStreamBlocking(
         request: PlaybackStreamRequest,
         forceRefresh: Boolean = false,
@@ -354,7 +321,7 @@ class StreamResolvingDataSourceFactory internal constructor(
     } catch (interrupted: InterruptedException) {
         Thread.currentThread().interrupt()
         throw InterruptedIOException(
-            "Interrupted while resolving plugin stream for server=${request.serverId.value}",
+            "Interrupted while resolving stream for server=${request.serverId.value}",
         ).apply { initCause(interrupted) }
     } catch (timeout: TimeoutCancellationException) {
         diagnosticLogger.log(
@@ -365,20 +332,15 @@ class StreamResolvingDataSourceFactory internal constructor(
             message = "Timed out resolving plugin stream for song=${request.songId} (${resolveTimeoutMs}ms)",
         )
         throw IOException(
-            "Timed out resolving plugin stream for server=${request.serverId.value}",
+            "Timed out resolving stream for server=${request.serverId.value}",
             timeout,
         )
     } catch (cancel: CancellationException) {
         throw InterruptedIOException(
-            "Canceled while resolving plugin stream for server=${request.serverId.value}",
+            "Canceled while resolving stream for server=${request.serverId.value}",
         ).apply { initCause(cancel) }
     }
 
-    /**
-     * Resolves the plugin stream (populating the short-TTL handoff cache so the immediately
-     * following `open()` reuses it without a duplicate plugin call) and returns whether
-     * `SimpleCache` audio-byte storage is allowed for this stream (`allowAudioByteCache`).
-     */
     internal fun resolveAllowsDiskCacheBlocking(request: PlaybackStreamRequest): Boolean {
         if (!request.serverId.isPluginId) return true
         if (shouldBypassStreamCache(request)) return false
@@ -388,21 +350,28 @@ class StreamResolvingDataSourceFactory internal constructor(
             resolved.effectiveStreamFormat == StreamMediaFormat.PROGRESSIVE
     }
 
-    /**
-     * Pure-Kotlin execution core for plugin stream opening with HTTP 403/410 single re-resolve.
-     */
     internal fun <T> executePluginOpenWithReResolve(
         request: PlaybackStreamRequest,
         existingHeaders: Map<String, String> = emptyMap(),
+        reportEndpointMetrics: Boolean = true,
         attemptOpen: (resolved: ResolvedStreamMedia, mergedHeaders: Map<String, String>) -> T,
     ): T {
         val initial = resolvePluginStreamBlocking(request, forceRefresh = false)
             ?: throw IOException(
-                "Unable to resolve plugin stream for song=${request.songId} server=${request.serverId.value}",
+                "Unable to resolve stream for song=${request.songId} server=${request.serverId.value}",
             )
 
         return try {
-            attemptOpen(initial, mergeHttpHeaders(existingHeaders, initial.headers))
+            attemptStreamCandidatesWithFailover(
+                serverId = request.serverId,
+                songId = request.songId,
+                resolved = initial,
+                existingHeaders = existingHeaders,
+                reportEndpointMetrics = reportEndpointMetrics,
+                endpointResolver = endpointResolver,
+                isReResolvable = { extractReResolvableHttpStatus(it) != null },
+                attemptOpen = attemptOpen,
+            )
         } catch (error: Throwable) {
             val statusCode = extractReResolvableHttpStatus(error) ?: throw error
             val pluginId = request.serverId.pluginIdOrNull
@@ -429,13 +398,22 @@ class StreamResolvingDataSourceFactory internal constructor(
                 null
             } ?: throw error
 
-            attemptOpen(refreshed, mergeHttpHeaders(existingHeaders, refreshed.headers))
+            attemptStreamCandidatesWithFailover(
+                serverId = request.serverId,
+                songId = request.songId,
+                resolved = refreshed,
+                existingHeaders = existingHeaders,
+                reportEndpointMetrics = reportEndpointMetrics,
+                endpointResolver = endpointResolver,
+                isReResolvable = { extractReResolvableHttpStatus(it) != null },
+                attemptOpen = attemptOpen,
+            )
         }
     }
 
     private inner class CompositeResolvingDataSource(
-        private val subsonicDataSourceFactory: DataSource.Factory,
-        private val pluginDataSourceFactory: DataSource.Factory,
+        private val upstreamDataSourceFactory: DataSource.Factory,
+        private val reportEndpointMetrics: Boolean,
     ) : DataSource {
         private val transferListeners = ArrayList<TransferListener>(2)
         private var activeSource: DataSource? = null
@@ -449,11 +427,15 @@ class StreamResolvingDataSourceFactory internal constructor(
             close()
             val request = PlaybackStreamUri.decode(dataSpec.uri.toString())
             if (request == null || !request.serverId.isPluginId) {
-                return openDelegate(subsonicDataSourceFactory, dataSpec)
+                if (request != null) {
+                    throw IOException("Unsupported non-plugin stream source: server=${request.serverId.value}")
+                }
+                return openDelegate(upstreamDataSourceFactory, dataSpec)
             }
             return executePluginOpenWithReResolve(
                 request = request,
                 existingHeaders = dataSpec.httpRequestHeaders,
+                reportEndpointMetrics = reportEndpointMetrics,
             ) { resolved, mergedHeaders ->
                 if (resolved.isSabr) {
                     throw SabrSessionException(
@@ -473,11 +455,11 @@ class StreamResolvingDataSourceFactory internal constructor(
             val useChunkedRange = resolved.effectivePreferChunkedRange &&
                 isHttpOrHttpsUrl(resolved.uri) &&
                 !isChunkedRangeKnownUnsupported(resolved.uri)
-            if (!useChunkedRange) return pluginDataSourceFactory
+            if (!useChunkedRange) return upstreamDataSourceFactory
             val chunkBytes = resolved.effectiveChunkSizeBytes
             return DataSource.Factory {
                 ChunkedRangeDataSource(
-                    delegateFactory = pluginDataSourceFactory,
+                    delegateFactory = upstreamDataSourceFactory,
                     chunkSizeBytes = chunkBytes,
                     onChunkingUnsupported = { markChunkedRangeUnsupported(resolved.uri) },
                 )

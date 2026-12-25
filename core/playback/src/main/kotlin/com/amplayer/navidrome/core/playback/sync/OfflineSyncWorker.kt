@@ -16,10 +16,12 @@ import androidx.work.await
 import androidx.work.workDataOf
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.network.ServerRepository
+import com.amplayer.navidrome.core.source.SourceRegistry
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import java.util.Optional
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -142,6 +144,7 @@ internal class CoalescedSyncWakeups {
 @InstallIn(SingletonComponent::class)
 internal interface OfflineSyncWorkerEntryPoint {
     fun serverRepository(): ServerRepository
+    fun sourceRegistry(): Optional<SourceRegistry>
     fun settingsRepository(): PlaybackSettingsRepository
     fun offlineSyncDelivery(): OfflineSyncDelivery
 }
@@ -153,7 +156,9 @@ class OfflineSyncWorker(appContext: Context, workerParams: WorkerParameters) : C
             val entryPoint = EntryPointAccessors.fromApplication(applicationContext, OfflineSyncWorkerEntryPoint::class.java)
             val settings = entryPoint.settingsRepository()
             if (settings.settings.first().offlineMode) return Result.success()
-            val serverIds = entryPoint.serverRepository().servers.first().map { it.id }
+            val configuredIds = entryPoint.serverRepository().servers.first().map { it.id }
+            val activeSourceIds = entryPoint.sourceRegistry().orElse(null)?.sources?.value?.map { it.serverId }.orEmpty()
+            val serverIds = (configuredIds + activeSourceIds).distinct()
             entryPoint.offlineSyncDelivery().drain(serverIds) { !settings.settings.first().offlineMode }
         } catch (e: CancellationException) {
             throw e

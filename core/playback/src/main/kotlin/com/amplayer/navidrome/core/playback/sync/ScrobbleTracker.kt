@@ -1,8 +1,11 @@
 package com.amplayer.navidrome.core.playback.sync
 
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.source.PluginScrobbleItem
+import com.amplayer.navidrome.core.source.PluginScrobbleRequest
+import com.amplayer.navidrome.core.source.SourceRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Tracks one playback round. Player callbacks and samples must run on the player's looper. */
 class ScrobbleTracker(
-    private val subsonicApiClient: SubsonicApiClient,
+    private val sourceRegistry: SourceRegistry?,
     private val submissionSink: ScrobbleSubmissionSink,
     private val canSendNowPlaying: Flow<Boolean> = flowOf(true),
     private val epochClockMs: () -> Long = System::currentTimeMillis,
@@ -41,9 +44,12 @@ class ScrobbleTracker(
     val hasSubmittedCurrentTrack: Boolean
         get() = activeSession?.submissionTriggered == true
 
+    fun supportsScrobble(serverId: ServerId): Boolean =
+        sourceRegistry?.capabilitiesFor(serverId)?.supportsScrobble == true
+
     fun onTrackSelected(song: Song) {
         onTrackEnded()
-        if (song.serverId.isSubsonicServerId && !song.isPodcastEpisode) {
+        if (supportsScrobble(song.serverId) && !song.isPodcastEpisode) {
             activeSession = TrackScrobbleSession(song)
         }
     }
@@ -128,12 +134,14 @@ class ScrobbleTracker(
                 continue
             }
             try {
-                subsonicApiClient.scrobble(
+                val registry = sourceRegistry ?: return
+                registry.scrobble(
                     serverId = serverId,
-                    songIds = listOf(session.song.id),
-                    timesEpochMs = listOf(epochClockMs()),
-                    submission = false,
-                )
+                    request = PluginScrobbleRequest(
+                        items = listOf(PluginScrobbleItem(song = session.song, playedAtEpochMs = epochClockMs())),
+                        submission = false,
+                    ),
+                ).getOrThrow()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {

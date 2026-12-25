@@ -5,8 +5,10 @@ import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.database.StarTargetType
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncDelivery.Outcome
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.source.PluginCollectionType
+import com.amplayer.navidrome.core.source.SourceRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -19,7 +21,7 @@ class StarSyncManager(
     private val persistenceRepository: PlaybackPersistenceRepository,
     private val syncMutationRepository: SyncMutationRepository,
     private val libraryRepository: LibraryRepository,
-    private val subsonicApiClient: SubsonicApiClient,
+    private val sourceRegistry: SourceRegistry?,
     private val syncScheduler: OfflineSyncScheduler,
     private val isOfflineMode: () -> Boolean = { false },
     private val clockMs: () -> Long = System::currentTimeMillis,
@@ -37,9 +39,11 @@ class StarSyncManager(
 
     suspend fun setStarred(serverId: ServerId, targetType: StarTargetType, targetId: String, isStarred: Boolean) {
         val state = servers.computeIfAbsent(serverId) { ServerState() }
-        if (!serverId.isSubsonicServerId) {
+        if (!supportsRemoteStar(serverId, targetType)) {
             state.queue.withLock {
-                setLocalStarred(serverId, targetType, targetId, isStarred, clockMs())
+                if (supportsLocalCatalog(serverId)) {
+                    setLocalStarred(serverId, targetType, targetId, isStarred, clockMs())
+                }
             }
             return
         }
@@ -49,7 +53,9 @@ class StarSyncManager(
                 // Register the intent before changing local flags so library reconciliation sees it.
                 syncMutationRepository.enqueueStarMutation(serverId, targetType, targetId, isStarred, now, state.inFlightId)
                 try {
-                    setLocalStarred(serverId, targetType, targetId, isStarred, now)
+                    if (supportsLocalCatalog(serverId)) {
+                        setLocalStarred(serverId, targetType, targetId, isStarred, now)
+                    }
                 } finally {
                     attemptSync { syncScheduler.scheduleSync() }
                 }
@@ -65,7 +71,7 @@ class StarSyncManager(
     }
 
     internal suspend fun replayStarPage(serverId: ServerId, canSend: suspend () -> Boolean): Outcome {
-        if (!serverId.isSubsonicServerId) return Outcome.COMPLETE
+        if (!supportsAnyRemoteStar(serverId)) return Outcome.COMPLETE
         val state = servers.computeIfAbsent(serverId) { ServerState() }
         return state.replay.withLock { replayLocked(serverId, state, STAR_PAGE_SIZE, canSend) }
     }
@@ -126,6 +132,10 @@ class StarSyncManager(
 
     private suspend fun reconcileIfNeeded(serverId: ServerId, state: ServerState, canSend: suspend () -> Boolean): Outcome {
         if (!state.needsReconciliation || isOfflineMode() || !canSend()) return Outcome.COMPLETE
+        if (!supportsLocalCatalog(serverId)) {
+            state.needsReconciliation = false
+            return Outcome.COMPLETE
+        }
         if (!deliveryBudget.tryAcquire(serverId)) return Outcome.RETRY
         try {
             libraryRepository.reconcileStarred(serverId, afterQueueDrain = true).getOrThrow()
@@ -149,12 +159,43 @@ class StarSyncManager(
         }
     }
 
+    private fun supportsLocalCatalog(serverId: ServerId): Boolean =
+        serverId.isLocalFolderId || sourceRegistry?.capabilitiesFor(serverId)?.supportsFullCatalogSync == true
+
+    internal fun supportsRemoteStar(serverId: ServerId, targetType: StarTargetType): Boolean {
+        val caps = sourceRegistry?.capabilitiesFor(serverId) ?: return false
+        return when (targetType) {
+            StarTargetType.SONG -> caps.supportsSongLikeMutation
+            StarTargetType.ALBUM, StarTargetType.ARTIST -> caps.supportsCollectionSaveMutation
+        }
+    }
+
+    internal fun supportsAnyRemoteStar(serverId: ServerId): Boolean {
+        val caps = sourceRegistry?.capabilitiesFor(serverId) ?: return false
+        return caps.supportsSongLikeMutation || caps.supportsCollectionSaveMutation
+    }
+
     private suspend fun executeRemoteStar(serverId: ServerId, targetType: StarTargetType, targetId: String, isStarred: Boolean) {
-        val songId = targetId.takeIf { targetType == StarTargetType.SONG }
-        val albumId = targetId.takeIf { targetType == StarTargetType.ALBUM }
-        val artistId = targetId.takeIf { targetType == StarTargetType.ARTIST }
-        if (isStarred) subsonicApiClient.star(serverId, songId, albumId, artistId)
-        else subsonicApiClient.unstar(serverId, songId, albumId, artistId)
+        val registry = sourceRegistry ?: error("No SourceRegistry available for ${serverId.value}")
+        when (targetType) {
+            StarTargetType.SONG -> registry.setSongLiked(
+                serverId = serverId,
+                song = Song(id = targetId, serverId = serverId, title = targetId, displayArtist = ""),
+                liked = isStarred,
+            ).getOrThrow()
+            StarTargetType.ALBUM -> registry.setCollectionSaved(
+                serverId = serverId,
+                type = PluginCollectionType.ALBUM,
+                targetId = targetId,
+                saved = isStarred,
+            ).getOrThrow()
+            StarTargetType.ARTIST -> registry.setCollectionSaved(
+                serverId = serverId,
+                type = PluginCollectionType.ARTIST,
+                targetId = targetId,
+                saved = isStarred,
+            ).getOrThrow()
+        }
     }
 
     private companion object {

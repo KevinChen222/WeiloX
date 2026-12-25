@@ -3,7 +3,11 @@ package com.amplayer.navidrome.core.playback.sync
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.PluginScrobbleItem
+import com.amplayer.navidrome.core.source.PluginScrobbleRequest
+import com.amplayer.navidrome.core.source.SourceRegistry
+import java.util.Optional
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -15,12 +19,24 @@ import javax.inject.Singleton
 
 /** Shares the read, send and ACK path between WorkManager and in-process submissions. */
 @Singleton
-internal class OfflineSyncDelivery @Inject constructor(
+internal class OfflineSyncDelivery internal constructor(
     private val repository: SyncMutationRepository,
-    private val api: SubsonicApiClient,
+    private val sourceRegistry: SourceRegistry?,
     private val starSyncManager: StarSyncManager,
     private val diagnostics: ScrobbleDiagnostics = ScrobbleDiagnostics(),
 ) {
+    @Inject
+    constructor(
+        repository: SyncMutationRepository,
+        sourceRegistry: Optional<SourceRegistry>,
+        starSyncManager: StarSyncManager,
+        diagnostics: ScrobbleDiagnostics,
+    ) : this(
+        repository = repository,
+        sourceRegistry = sourceRegistry.orElse(null),
+        starSyncManager = starSyncManager,
+        diagnostics = diagnostics,
+    )
     private val drainMutex = Mutex()
     private val serverScrobbleLocks = ConcurrentHashMap<ServerId, Mutex>()
     private val isolateScrobbles = ConcurrentHashMap.newKeySet<ServerId>()
@@ -38,8 +54,11 @@ internal class OfflineSyncDelivery @Inject constructor(
             }
         }
 
+    private fun supportsScrobble(serverId: ServerId): Boolean =
+        sourceRegistry?.capabilitiesFor(serverId)?.supportsScrobble == true
+
     suspend fun sendOnlinePage(serverId: ServerId, canSend: suspend () -> Boolean) {
-        if (!serverId.isSubsonicServerId || !canSend()) return
+        if (!supportsScrobble(serverId) || !canSend()) return
         val stats = DeliveryStats()
         try {
             sendScrobblePage(serverId, stats, canSend)
@@ -53,9 +72,11 @@ internal class OfflineSyncDelivery @Inject constructor(
         canSend: suspend () -> Boolean,
         stats: DeliveryStats,
     ): Outcome {
-        val servers = serverIds.filter { it.isSubsonicServerId }.distinct()
-        val scrobbleServers = servers.toMutableSet()
-        val starServers = servers.toMutableSet()
+        val servers = serverIds.filter {
+            supportsScrobble(it) || starSyncManager.supportsAnyRemoteStar(it)
+        }.distinct()
+        val scrobbleServers = servers.filter(::supportsScrobble).toMutableSet()
+        val starServers = servers.filter(starSyncManager::supportsAnyRemoteStar).toMutableSet()
         var failed = false
 
         // Give every server and both queues a turn before taking another page on any server.
@@ -107,12 +128,19 @@ internal class OfflineSyncDelivery @Inject constructor(
         val batch = page.take(pageSize)
         val ids = batch.map { it.id }
         try {
-            api.scrobble(
+            val registry = sourceRegistry ?: return Outcome.COMPLETE
+            registry.scrobble(
                 serverId = serverId,
-                songIds = batch.map { it.songId },
-                timesEpochMs = batch.map { it.playedAtEpochMs },
-                submission = true,
-            )
+                request = PluginScrobbleRequest(
+                    items = batch.map { record ->
+                        PluginScrobbleItem(
+                            song = Song(id = record.songId, serverId = serverId, title = record.songId, displayArtist = ""),
+                            playedAtEpochMs = record.playedAtEpochMs,
+                        )
+                    },
+                    submission = true,
+                ),
+            ).getOrThrow()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
