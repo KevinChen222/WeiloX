@@ -121,7 +121,7 @@ internal fun PlayPauseFadeSettingsSection(
                 origin = defaultMs.toFloat(),
                 detents = listOf(defaultMs.toFloat()),
                 onValueChangeFinished = { draftMs?.let(::commitDuration) },
-                contentPadding = PaddingValues(top = 6.dp, bottom = 0.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
                 headerTrailing = {
                     WeiloMochiButton(
                         onClick = { commitDuration(defaultMs) },
