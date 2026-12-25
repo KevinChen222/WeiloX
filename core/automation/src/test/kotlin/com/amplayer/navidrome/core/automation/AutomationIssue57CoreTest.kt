@@ -2,6 +2,8 @@ package com.amplayer.navidrome.core.automation
 
 import com.amplayer.navidrome.core.automation.navigation.UiAutomationEngine
 import com.amplayer.navidrome.core.automation.navigation.UiNavActions
+import com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner
+import com.amplayer.navidrome.core.automation.navigation.UiNavigationPlannerOverlays
 import com.amplayer.navidrome.core.automation.navigation.UiTargetCatalogSpec
 import com.amplayer.navidrome.core.automation.navigation.UiTargetDescriptor
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
@@ -123,5 +125,59 @@ class AutomationIssue57CoreTest {
         assertTrue(UiNavActions.CLICK in desc.supportedActions)
         assertTrue(UiNavActions.SCROLL in desc.supportedActions)
         assertFalse("toggle" in desc.supportedActions)
+    }
+
+    @Test
+    fun `planning from library_downloads to another library subpage closes downloads without redundant navigate_back`() {
+        val onDownloads = UiHostSnapshot(
+            currentPage = "library.downloads",
+            currentTab = "library",
+            isDownloadsOpen = true,
+        )
+
+        val toSongs = UiNavigationPlanner.plan(onDownloads, "library.songs")
+        assertTrue(toSongs.ok)
+        assertTrue(toSongs.reachable)
+        assertEquals(
+            listOf(
+                UiNavigationPlannerOverlays.STEP_CLOSE_DOWNLOADS,
+                UiNavigationPlanner.STEP_OPEN_SUBPAGE,
+            ),
+            toSongs.steps.map { it.action },
+        )
+        assertEquals("library.songs", toSongs.steps.last().params["subPage"])
+
+        val toAlbumDetail = UiNavigationPlanner.plan(
+            onDownloads,
+            "library.album.detail",
+            args = mapOf("albumId" to "alb-7"),
+        )
+        assertTrue(toAlbumDetail.ok)
+        assertEquals(
+            listOf(
+                UiNavigationPlannerOverlays.STEP_CLOSE_DOWNLOADS,
+                UiNavigationPlanner.STEP_OPEN_SUBPAGE,
+                UiNavigationPlanner.STEP_OPEN_ITEM,
+            ),
+            toAlbumDetail.steps.map { it.action },
+        )
+
+        val toLibraryRoot = UiNavigationPlanner.plan(onDownloads, "library")
+        assertTrue(toLibraryRoot.ok)
+        assertEquals(
+            listOf(UiNavigationPlannerOverlays.STEP_CLOSE_DOWNLOADS),
+            toLibraryRoot.steps.map { it.action },
+        )
+
+        val alreadyOnDownloads = UiNavigationPlanner.plan(onDownloads, "library.downloads")
+        assertTrue(alreadyOnDownloads.ok)
+        assertTrue(alreadyOnDownloads.steps.isEmpty())
+
+        val toOfflineToggle = UiNavigationPlanner.plan(onDownloads, "library.downloads.offline_mode")
+        assertTrue(toOfflineToggle.ok)
+        assertEquals(
+            listOf(UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            toOfflineToggle.steps.map { it.action },
+        )
     }
 }
