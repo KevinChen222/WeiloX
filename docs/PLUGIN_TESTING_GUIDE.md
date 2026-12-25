@@ -2,7 +2,7 @@
 
 > **插件测试文档导航（按用途查阅）**
 > - **日常测试与工作流（本文）**：离线 JVM 契约测试 CLI（`:core:plugin-runtime:testPluginContract`）、12 个真机 `plugin.*` ADB/MCP 工具、内置用例 ID，以及可直接复制的 Bash/zsh、Windows CMD 与回环 MCP 工作流。
-> - **深度参考与框架扩展**：[PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) — 模块分层、安全保证、三层/五类能力/九大套件/根因分类体系、完整 51 钩子 + 2 LX 矩阵、`entityRef` 链式引用、播放上下文恢复、`PluginLyricsParseInspector`、JSON Schema，以及贡献者新增钩子 6 文件对齐清单。
+> - **深度参考与框架扩展**：[PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) — 模块分层、安全保证、三层/五类能力/九大套件/根因分类体系、完整 62 钩子 + 2 LX（共 64 项）矩阵、多实例与自建服校验、`entityRef` 链式引用、播放上下文恢复、`PluginLyricsParseInspector`、JSON Schema，以及贡献者新增钩子 6 文件对齐清单。
 > - **相关指南**：[WeiloX-Plugin-SDK](https://github.com/KevinChen222/WeiloX-Plugin-SDK) · [ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md) · [ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md) · [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](./PLUGIN_DEVELOPMENT_GUIDE.en.md) · [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)。
 
 ---
@@ -13,7 +13,7 @@
 - **权限 Scope**：
   - `plugin_test_read` — 全部 12 个 `plugin.*` 工具的基础必需权限（支持按 `pluginId` 可选预授权，范围受 `allowedPluginTestIds` 约束）。
   - `plugin_test_playback` — 真实播放端到端验证必需（`runtime.playback.e2e` / `integration.ui.playback_sync`，自动恢复原播放上下文）；**严禁**预授权。
-  - `playlist_write` + 按 `(serverId, accountRef)` 维度的写入授权 — 10 个账号/歌单写操作钩子必需；**严禁**预授权。
+  - `playlist_write` + 按 `(serverId, accountRef)` 维度的写入授权 — 14 个账号/歌单/分享/播放记录写操作钩子必需；**严禁**预授权。
 - **零任意代码执行与零凭据泄漏**：仅执行宿主已注册的 `caseId`；所有日志与报告自动剥离密钥、Cookie、Token、明文 `userVariables`、`sourcePayloadJson` 与 DRM 密钥。测试按 `LOW` 优先级流量串行执行，遇到 `RATE_LIMITED` / `429`、`VERIFICATION_REQUIRED` 或 `AUTH_EXPIRED` 立即熔断。
 
 完整安全架构、权限规则与分类体系详见 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md)。
@@ -38,9 +38,11 @@
 
 **Bash / zsh**：
 ```bash
-# 1. 沙箱脚本与清单校验
+# 1. 沙箱脚本与清单校验（支持 demo-plugin-pkg 与独立多实例自建参考插件 plugins/navidrome）
 ./gradlew :core:plugin-runtime:verifyPluginScript \
   -PpluginFile=docs/plugin-sdk/demo-plugin-pkg
+./gradlew :core:plugin-runtime:verifyPluginScript \
+  -PpluginFile=plugins/navidrome
 
 # 2. 离线契约测试并输出统一 PluginTestRunReport JSON
 ./gradlew :core:plugin-runtime:testPluginContract \
@@ -48,11 +50,19 @@
   -Plang=en \
   -PoutputReport=build/reports/demo-contract-report.json \
   -Pjson=true
+./gradlew :core:plugin-runtime:testPluginContract \
+  -PpluginFile=plugins/navidrome \
+  -Plang=zh-CN \
+  -PoutputReport=build/reports/navidrome-contract-report.json \
+  -Pjson=true
 
 # 3. 校验并将模块化目录打包为规范 .zip 插件包
 ./gradlew :core:plugin-runtime:packPluginZip \
   -PpluginDir=docs/plugin-sdk/demo-plugin-pkg \
   -PoutputZip=build/outputs/demo-plugin.zip
+./gradlew :core:plugin-runtime:packPluginZip \
+  -PpluginDir=plugins/navidrome \
+  -PoutputZip=build/outputs/navidrome-plugin.zip
 ```
 
 **Windows CMD**：
@@ -60,6 +70,9 @@
 gradlew.bat :core:plugin-runtime:verifyPluginScript -PpluginFile=docs\plugin-sdk\demo-plugin-pkg
 gradlew.bat :core:plugin-runtime:testPluginContract -PpluginFile=docs\plugin-sdk\demo-plugin-pkg -Plang=en -PoutputReport=build\reports\demo-contract-report.json -Pjson=true
 gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=docs\plugin-sdk\demo-plugin-pkg -PoutputZip=build\outputs\demo-plugin.zip
+gradlew.bat :core:plugin-runtime:verifyPluginScript -PpluginFile=plugins\navidrome
+gradlew.bat :core:plugin-runtime:testPluginContract -PpluginFile=plugins\navidrome -Plang=zh-CN -PoutputReport=build\reports\navidrome-contract-report.json -Pjson=true
+gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=plugins\navidrome -PoutputZip=build\outputs\navidrome-plugin.zip
 ```
 
 ---
@@ -76,7 +89,7 @@ gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=docs\plugin-sdk\demo-
 | 工具 ID | 基础必需 Scope | 副作用等级 | 参数（`*` = 必填） | 返回 DTO |
 | :--- | :--- | :--- | :--- | :--- |
 | `plugin.list` | `plugin_test_read` | `read_only` | *(无)* — 预授权上限生效时（`preAuthCeilingActive: true`）自动按 `allowedPluginTestIds` 过滤。 | `PluginListToolResponse` |
-| `plugin.inspect` | `plugin_test_read` | `read_only` | `pluginId`*（`string`）— 返回清单元数据、实际 `exportedHooks` / `lxEnhancerActions`、`networkPolicyAllowedHosts`、认证/限流/缓存状态及 `userVariablePresence`（零明文凭据）。 | `PluginInspectToolResponse` |
+| `plugin.inspect` | `plugin_test_read` | `read_only` | `pluginId`*（`string`，多实例插件传入实例 `scopeKey` `<packageId>@<instanceId>`）— 返回清单元数据、`supportsMultiInstance` / `supportsFullCatalogSync`、实际 `exportedHooks` / `lxEnhancerActions`、`networkPolicyAllowedHosts`、认证/限流/缓存状态及 `userVariablePresence`（零明文凭据）。 | `PluginInspectToolResponse` |
 | `plugin.capabilities` | `plugin_test_read` | `read_only` | `pluginId`*（`string`）、`hasSeedData`（`bool`，可选，默认 `false`）— 基于真实导出生成的逐钩子 `PluginHookAvailability` 列表。 | `PluginCapabilitiesToolResponse` |
 | `plugin.test.catalog` | `plugin_test_read` | `read_only` | `suite`（`smoke`\|`search`\|`playback`\|`lyrics`\|`library`\|`auth`\|`compatibility`\|`regression`\|`full`）、`layer`（`contract`\|`runtime`\|`integration`）、`pluginKind`（`PRIMARY`\|`LX_ENHANCER`）— 均为可选过滤条件。 | `PluginTestCatalogToolResponse` |
 | `plugin.test.schema` | `plugin_test_read` | `read_only` | *(无)* — 返回 `schemaVersion`（`1`）、枚举清单及 Draft-07 JSON Schema（`declarativePlanSchemaJson`、`reportSchemaJson`）。 | `PluginTestSchemaToolResponse` |
@@ -88,9 +101,9 @@ gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=docs\plugin-sdk\demo-
 | `plugin.test.report` | `plugin_test_read` | `read_only` | `runId` 或 `targetRequestId`（至少填一项）、`format`（`json`\|`markdown`\|`both`，默认 `json`）。 | `PluginTestReportToolResponse` |
 | `plugin.logs` | `plugin_test_read` | `read_only` | `pluginId`（可选）、`startMs`（`int` 毫秒时间戳，可选）、`endMs`（`int` 毫秒时间戳，可选）、`limit`（`int`，`1..1000`，默认 `200`）。 | `PluginLogsToolResponse` |
 
-### 3.1 内置测试用例 ID 命名规范
+### 3.1 内置测试用例 ID 命名规范（62 项主钩子 + 2 项 LX = 64 项）
 
-- **一级音源钩子用例**（51 个钩子 × 2 层 = 102 个用例）：`contract.hook.<hookName>` 与 `runtime.hook.<hookName>`（如 `contract.hook.search`、`runtime.hook.getMediaSource`、`contract.hook.qrAuth.createQr`）。
+- **一级音源钩子用例**（62 个钩子 × 2 层 = 124 个用例）：`contract.hook.<hookName>` 与 `runtime.hook.<hookName>`（如 `contract.hook.search`、`runtime.hook.getMediaSource`、`runtime.hook.syncCatalogPage`、`runtime.hook.getCoverArt`、`contract.hook.qrAuth.createQr`）。
 - **LX Music v2.0+ 增强器用例**（2 个动作 × 2 层 = 4 个用例）：`contract.lx.musicUrl`、`runtime.lx.musicUrl`、`contract.lx.lyric`、`runtime.lx.lyric`。
 - **非钩子契约用例**：`contract.manifest`、`contract.capabilities`、`contract.compatibility`、`contract.lx.manifest`、`contract.lx.capabilities`、`contract.lx.compatibility`。
 - **专项运行时用例**：
@@ -311,4 +324,4 @@ curl -sS -X POST "http://localhost:<LOCAL_PORT>/mcp" -H "Authorization: Bearer <
 
 离线与真机测试均输出统一的 `PluginTestRunReport` Schema，包含 `layerSummaries`、`rootCauseCounts`、逐步骤的 `failedStage` / `rootCauseCategory` / `verifiableFixHints`，以及用于精确关联 `plugin.logs` 的 `logWindowStartMs`..`logWindowEndMs`。
 
-如需查阅完整 JSON Schema、51 钩子覆盖矩阵、不透明 `entityRef` 链式规则、播放上下文恢复语义、`PluginLyricsParseInspector` 及新增钩子测试的贡献者指南，请见 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md)。
+如需查阅完整 JSON Schema、62 主钩子 + 2 LX（共 64 项）覆盖矩阵、多实例与自建全库同步插件集成校验、不透明 `entityRef` 链式规则、播放上下文恢复语义、`PluginLyricsParseInspector` 及新增钩子测试的 6 文件同步贡献者指南，请见 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md)。

@@ -4,7 +4,7 @@
 
 <img src="docs/logo.png" width="120px" alt="WeiloX Logo" />
 
-### 高仿 Apple Music 体验的原生 Android 音乐播放器（Navidrome / OpenSubsonic · 本地无损 · 隔离插件宿主）
+### 高仿 Apple Music 体验的原生 Android 本地无损播放器与模块化插件宿主
 
 ![Platform](https://img.shields.io/badge/Platform-Android%2014%2B%20(API%2034%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.3.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
@@ -18,12 +18,12 @@
 
 ---
 
-**WeiloX** 是一款**高仿 Apple Music 视觉与交互体验**的原生 Android 音乐播放器，支持 **Navidrome / OpenSubsonic** 音乐服务器、**本地无损音频库**以及**按需导入的隔离音源插件运行时**。项目采用 **Kotlin + Jetpack Compose + Mochi Compose（iOS 26 设计基线）+ AndroidX Media3** 独立构建，专注于 120Hz 高刷新率手感、Liquid Glass 液态玻璃质感、流体背景逐字歌词与离线优先（Offline-First）日常主力听歌体验。
+**WeiloX** 是一款**高仿 Apple Music 视觉与交互体验**的**纯本地无损优先（Local-First）原生 Android 音乐播放器宿主与模块化隔离插件生态**。**零插件安装即可作为完整的本地无损音频播放器开箱即用**；所有远端、自建（如仓库随附的独立多实例 **Navidrome / OpenSubsonic 参考插件** [`plugins/navidrome/`](./plugins/navidrome/plugin.json)）与社区音源均通过进程隔离的插件运行时按需接入。项目采用 **Kotlin + Jetpack Compose + Mochi Compose（iOS 26 设计基线）+ AndroidX Media3** 独立构建，专注于 120Hz 高刷新率手感、Liquid Glass 液态玻璃质感、流体背景逐字歌词与离线优先（Offline-First）日常主力听歌体验。
 
 > [!NOTE]
-> **项目说明、净室宿主定位与灵感来源**
+> **项目说明、纯本地宿主定位与灵感来源**
 > - 本项目旨在原生 Android 平台上还原高质感、流畅细腻的 **Apple Music 风格**界面排版、转场动效与播放体验；部分视觉与交互细节灵感亦来源于 **MeiloX**，在此向 MeiloX 致敬。
-> - **纯开源播放器宿主定位**：**WeiloX 仅作为纯开源播放器宿主，不内置、不提供、不托管任何第三方平台脚本或音源接口；所有音源插件均由社区或用户自主开发并按需导入。** 插件开发、模板、校验打包工具与真机联调文档请直接前往独立仓库 [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK)（无需克隆 Android 宿主工程）。
+> - **纯本地开源播放器宿主定位**：**WeiloX APK 仅内置本地文件夹曲库与高保真播放能力，不硬编码任何远端音乐服务器协议，亦不内置、不提供、不托管任何第三方商业平台脚本或音源接口；所有远端/自建/在线音源均以独立插件按需导入。** 仓库内另提供净室开源的独立多实例 Navidrome / OpenSubsonic 插件源码（[`plugins/navidrome/`](./plugins/navidrome/plugin.json)）作为全功能自建服插件参考实现；插件开发模板、校验打包工具与联调文档见独立仓库 [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK)（无需克隆 Android 宿主工程）。
 > - **WeiloX** 是完全独立的开源个人娱乐向作品（Just for fun），**与 Apple Inc. 或 Apple Music 无任何官方关联、授权或隶属关系**；非商业产品，随缘更新、不提供任何 SLA 承诺，欢迎各位同好交流体验与二次探索。
 
 ---
@@ -70,7 +70,7 @@
 
 面向社区开发者与 AI Agent 的插件开发文档、模板、Schema、类型声明、离线 QuickJS 校验打包工具及真机联调手册已独立迁移至 **[`KevinChen222/WeiloX-Plugin-SDK`](https://github.com/KevinChen222/WeiloX-Plugin-SDK)**，**无需克隆整个 WeiloX Android 工程**：
 
-- **开箱模板与完整规范**：内置 6 套模板（`standard` / `minimal` / `advanced` / `typescript` / `podcast` / `lx-enhancer`）、全量 49 项主音源钩子 + 2 项 LX 增强器动作契约、专项示例（`examples/recipes`）、JSON Schema、TypeScript 声明与 AI Agent 协作手册（`AGENTS.md`）。
+- **开箱模板与完整规范**：内置 6 套模板（`standard` / `minimal` / `advanced` / `typescript` / `podcast` / `lx-enhancer`）、全量 62 项主音源钩子 + 2 项 LX 增强器动作（共 64 项）契约、多实例与 `endpoint_list` / `CatalogSyncFacet` 支持、专项示例（`examples/recipes`）、JSON Schema、TypeScript 声明与 AI Agent 协作手册（`AGENTS.md`）。
 - **离线 QuickJS 校验、契约测试与一键打包**：从 [WeiloX-Plugin-SDK Releases](https://github.com/KevinChen222/WeiloX-Plugin-SDK/releases) 下载带运行库的发行包（需 Python 3.10+ 与 JDK 17），即可完成全流程离线开发与原生 ADB 真机热更新联调：
   ```bash
   python3 tools/sdk.py new standard ../my-plugin --id org.example.myplugin
@@ -85,19 +85,19 @@ WeiloX 内置面向开发者与电脑端 AI Agent 的原生 ADB 自动化与可�
 
 - **默认关闭、正式版直接可用、零静置开销**：在应用内「设置 → 系统 → ADB 测试会话」中按需开启，仅允许 `adb shell`（UID `2000`）调用；内置 12 项细粒度权限、私密 `noBackupFilesDir` 按需预授权、防自提权守卫（`SelfElevationGuard`，禁止自动化自行扩大权限或预授权高危写/播放/桥接作用域）以及关闭期零帧回调。
 - **页面自发现、语义导航与多维诊断包**：提供 `/v1/capabilities`、`/v1/targets`、`/v1/actions`、`/v1/tools`、`/v1/diagnostics/sources` 能力自描述接口与 `plan` / `goto` / `act` / `wait` / `assert` 语义控制；支持 `trace`（增量帧耗时/转场/日志时间轴）、`shots`（关键节点无损截图）与 `video`（无弹窗 `screenrecord` + `MediaExtractor` 零解码 PTS 对齐）流式诊断 ZIP 导出。
-- **插件开发热更新与接口测试闭环**：支持原生 ADB 二进制干跑预览与同版本热更新安装，提供 12 项 `plugin.*` 测试工具（`contract` / `runtime` / `integration` 三层分离、覆盖全量 49 主钩子 + 2 LX 动作、9 套内置套件、不透明 `entityRef` 串联、宿主歌词解析核对、带自动上下文恢复的真实 Media3 起播/Seek 测试与限流熔断）及可选本地 Loopback MCP 桥接。详见 [《ADB 自动化与诊断指南》](./docs/ADB_AUTOMATION_GUIDE.md) 与 [《插件自动化测试指南》](./docs/PLUGIN_TESTING_GUIDE.md)。
+- **插件开发热更新与接口测试闭环**：支持原生 ADB 二进制干跑预览与同版本热更新安装，提供 12 项 `plugin.*` 测试工具（`contract` / `runtime` / `integration` 三层分离、覆盖全量 62 主钩子 + 2 LX 动作共 64 项、9 套内置套件、不透明 `entityRef` 串联、宿主歌词解析核对、带自动上下文恢复的真实 Media3 起播/Seek 测试与限流熔断）及可选本地 Loopback MCP 桥接。详见 [《ADB 自动化与诊断指南》](./docs/ADB_AUTOMATION_GUIDE.md) 与 [《插件自动化测试指南》](./docs/PLUGIN_TESTING_GUIDE.md)。
 
 ---
 
 ## 核心特性
 
-### 1. Navidrome / OpenSubsonic 完整支持
-- **OpenSubsonic REST 协议与双鉴权**：支持传统随机盐 MD5 (`u` / `t` / `s`) 与 OpenSubsonic `apiKey` 鉴权，敏感凭据通过 Android Keystore AES-GCM 本地加密存储。
-- **家庭 NAS 与反代友好**：支持局域网 HTTP、自签 HTTPS 证书首次信任指纹钉扎（TOFU TLS）、反向代理子路径规范化，以及「内网直连 + 外网备选」双地址自动故障转移。
-- **多服务器与可靠同步**：支持多服务器数据隔离、歌单读写与权限校验（远端只读或 403/50 时自动降级为设备本地歌单兜底）、星标同步，以及持久化优先的 Scrobble / Now Playing 断网补发队列。
+### 1. 纯本地宿主壳 + 独立多实例自建服插件生态（含 Navidrome / OpenSubsonic 参考插件）
+- **零插件即完整本地播放器**：冷启引导优先面向本地无损音乐文件夹，无需配置任何远端账号或服务器即可直接使用完整资料库、播放、DSP 与动态歌词体验。
+- **独立多实例 Navidrome / OpenSubsonic 插件（`plugins/navidrome/`）**：原内置服务器能力已完全解耦为独立净室插件包，支持 `supportsMultiInstance` 多服务器实例隔离（`plugin:<pkg>@<inst>`）、随机盐 MD5 与 OpenSubsonic `apiKey` 双鉴权、原生 `endpoint_list` 内网/外网多地址自动故障转移、通用自签 HTTPS TOFU 证书指纹钉扎、反向代理子路径规范化、全库镜像同步（`CatalogSyncFacet`）、歌单/评分/星标/云队列/公开分享管理，以及持久化优先的 Scrobble 断网补发队列。
+- **旧版无损平滑迁移**：升级自早期内置 Subsonic 版本的用户可通过 Room v16 `source_migration_ledger` 与迁移引导，将历史曲库记录、本地歌单、评分、听歌画像、离线下载文件与封面缓存无损重映射至独立 Navidrome 插件实例。
 
-### 2. 离线优先曲库与可定制资料库
-- **Room v15 单一可信源（SSOT）**：结合 **Paging 3 (`RemoteMediator`)** 分页加载与 **FTS4** 本地全文检索，曲库浏览与搜索即时响应。
+### 2. 离线优先曲库、能力门控全库镜像与可定制资料库
+- **Room v16 单一可信源（SSOT）**：结合 **Paging 3 (`RemoteMediator`)** 分页加载与 **FTS4** 本地全文检索，曲库浏览与搜索即时响应；本地曲库与显式声明 `supportsFullCatalogSync` 的自建插件经宿主清洗后按 `serverId` 隔离镜像入库，而普通在线插件严格保持 **0 Room 写入**。
 - **可编辑分类与多视图浏览**：支持资料库分类自由排序与显隐（含「已下载与缓存」入口）、专辑网格/列表视图切换、常驻贴边字母快速索引条与本地文件夹目录树直览。
 - **双层缓存隔离与按音源精细管控**：严格区分「边听边存 `SimpleCache`」与「永久离线下载文件」，支持跨音源完整曲目字节缓存复用、按音源查看缓存占用明细及「仅清理当前音源 / 清理全部音源」按需清理，清理或限容时 100% 保护离线曲目、设备本地歌单与歌词偏移。
 
@@ -112,7 +112,7 @@ WeiloX 内置面向开发者与电脑端 AI Agent 的原生 ADB 自动化与可�
 - 支持 **Gapless 无缝播放**、**ReplayGain** 响度平衡、**Crossfade** 淡入淡出、倍速/变调、睡眠定时器、可持久化恢复的播放队列与 **Android Auto** 车载媒体浏览。
 
 ### 5. 120Hz 零重组动态逐字歌词
-- 支持 **TTML / ELRC / YRC / QRC / LRC** 及 OpenSubsonic `songLyrics` v2 逐字/多声部歌词（主唱、和声、背景人声分离），并支持用户按需开启 **LRCLIB** 与 **AMLL (`amll-dev/amll-ttml-db`)** 外部在线歌词源（仅运行时拉取，不内置歌词资产）。
+- 支持 **TTML / ELRC / YRC / QRC / LRC** 及插件多轨 `structuredTracks` 逐字/多声部歌词（主唱、和声、背景人声、翻译与音译分离），并支持用户按需开启 **LRCLIB** 与 **AMLL (`amll-dev/amll-ttml-db`)** 外部在线歌词源（仅运行时拉取，不内置歌词资产）。
 - **120Hz 零重组渲染与精雕排版**：切行零额外重组、PLL 平滑锁相时钟、动态规划均衡换行与中英文微距排版、点击行乐观预览跳转、节奏自适应弹簧滚动、长音节柔和辉光、单曲时间偏移微调、双 5 秒自动隐藏焦点模式与歌词分享卡片。
 - 可选状态栏歌词广播（默认关闭，支持 Lyricon / Lyric-Getter / SuperLyricApi）。
 
@@ -123,12 +123,12 @@ WeiloX 内置面向开发者与电脑端 AI Agent 的原生 ADB 自动化与可�
 
 ### 7. 隔离音源插件运行时（纯开源宿主，零内置第三方音源）
 - **多文件模块化 `.zip` / `.wlxplugin` 插件包与单文件脚本双兼容**：原生支持模块化 `.zip` / `.wlxplugin` 插件包（含 `plugin.json` 声明式清单、`icon.png` 自定义光栅图标、`locales/*.json` 外置多语言与**零构建原生相对 `require('./...')`**，支持从旧单文件 `.js` 同名原地无损升级并 100% 保留登录态），同时完全向后兼容存量单文件 MusicFree `.js` 与 LX Music v2.0+ 脚本。
-- **系统级进程隔离、强制网络白名单与流控保护**：用户按需导入的插件运行于独立 `isolatedProcess`（`:source_sandbox`）QuickJS 沙箱进程（按模块内容 SHA-256 预编译字节码 LRU 缓存，仍保持每次调用纯净隔离 VM），内核剥离网络与文件权限；受单次 3 秒 / 总计 20 秒双看门狗、32 MiB 堆 / 1 MiB 栈、`.zip` 解压安全红线（`<= 4 MiB` / `64` 文件 / 禁二进制与 Zip Slip / 图标 `<= 128 KiB`）、强制 `networkPolicy` 域名白名单与逐跳重定向/SSRF 防护、跨主机敏感头剥离、更新增权差异确认、按插件并发与 HTTP 429 `Retry-After` 退避、匿名请求 Cookie 隔离及同曲单飞去重保护。
-- **全功能曲库同步、一级播客与灵活声明式扩展**：兼容 MusicFree CommonJS 一级音源插件（含无损 `sourcePayloadJson` 透传、声明式 `requestHeaders` 与 `{size}` 封面缩放、HTTP 403/410 自动刷新、结构化逐字歌词 JSON / YRC、`fetch` / `AbortController` 与 `locales/*.json` / 内联 `i18n`）、可选 LX Music v2.0+ 高音质增强器挂载与原生 Mochi 三态登录（匿名扫码与相册保存 / 隔离 WebView / 类型化 `userVariables` 表单与 `SETUP_REQUIRED` 一键跳转）；支持纯内存零 Room 污染的账号资料库同步（我喜欢的音乐 / 自建与收藏歌单 / 收藏专辑 / 关注艺人 / 最近播放）、艺人详情多页全量专辑分页、主页首卡官方每日推荐、搜索联想与双向收藏/歌单重命名/曲目排序；**原生支持一级播客（Podcast & Episode）**——覆盖播客/单集搜索、播客详情与最新/最早排序、双向订阅与资料库/收藏同步、单集断点续播、`-15s / +30s` 跳跃、最高 `3.0×` 倍速、无歌词自动展示 **Show Notes 单集简介**，并自动绕过 LX 增强器与音乐推荐隔离；提供**灵活插件扩展框架**，允许插件通过声明式清单与钩子自由扩展自定义资料库栏目（17 枚安全策划 Mochi 图标、最多 12 栏、支持挂入「收藏」）、隐藏多余内置资料库分类、追加自定义搜索标签（最多 6 栏）及组合声明式主页货架；支持 24 小时节流检查更新与确认式 `weilox://install-plugin` Deep Link，并在正在播放页「信号路径」顶置**液态玻璃音质上限菜单**（`Hi-Res` / 无损 / 极高 / 标准 / 流畅，与设置页 1:1 双向同步并支持原位无缝切流）。
-- **零泄漏安全存储与版本化原子安装**：插件安装包采用版本化目录原子切换与启动期未完成事务恢复；插件 Cookie（自动去重与父域收敛）、`userVariables` 与加密 KV `env.storage`（`kv_storage.enc`）按插件隔离并经 Android Keystore AES-256-GCM 加密存放于 `noBackupFilesDir`，绝不纳入云同步或 Backup v5 备份。插件开发模板、契约与工具请前往 [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK)。
+- **系统级进程隔离、强制网络白名单、通用 TOFU 与跨通道流量预算**：用户按需导入的插件运行于独立 `isolatedProcess`（`:source_sandbox`）QuickJS 沙箱进程（按模块内容 SHA-256 预编译字节码 LRU 缓存，仍保持每次调用纯净隔离 VM），内核剥离网络与文件权限；受单次 3 秒 / 总计 20 秒双看门狗、32 MiB 堆 / 1 MiB 栈、`.zip` 解压安全红线（`<= 4 MiB` / `64` 文件 / 禁二进制与 Zip Slip / 图标 `<= 128 KiB`）、强制 `networkPolicy` 静态或动态端点派生域名白名单（`deriveHostsFromEndpointVariables`）与逐跳重定向/SSRF 防护、通用 TOFU TLS 证书指纹钉扎、跨主机敏感头剥离、更新增权差异确认、跨通道四级 `PerSourceTrafficBudget`（`PLAYBACK > INTERACTIVE > DOWNLOAD > BACKGROUND`）与 HTTP 429 `Retry-After` 退避、匿名请求 Cookie 隔离及同曲单飞去重保护。
+- **全量 62 主钩子、多实例自建服、一级播客与灵活声明式扩展**：覆盖 62 项一级音源钩子 + 2 项 LX 增强器动作（共 64 项），支持 `supportsMultiInstance` 多服务器/账号实例隔离（`plugin:<pkg>@<inst>`）、原生 `endpoint_list` 路由变量与 `env.endpoints`/`env.network`/`env.reportEndpointOutcome`、能力门控全库镜像同步（`CatalogSyncFacet`，仅显式导出 `syncCatalogPage` 的自建插件写入宿主清洗后的 Room 镜像，常规在线插件保持 0 Room 写入）、无损 `sourcePayloadJson` 透传、声明式 `requestHeaders` 与 `{size}` 封面缩放、HTTP 403/410 自动刷新、多轨 `structuredTracks` 逐字歌词、`fetch` / `AbortController`、`locales/*.json` / 内联 `i18n`、可选 LX Music v2.0+ 高音质增强器挂载与原生 Mochi 三态登录；支持账号资料库同步、艺人详情多页全量专辑分页、主页首卡官方每日推荐、搜索联想与双向收藏/歌单/评分/云队列/公开分享管理；**原生支持一级播客（Podcast & Episode）**与**灵活插件扩展框架**（自定义资料库栏目/隐藏内置分类/自定义搜索标签/声明式主页货架）；支持 24 小时节流检查更新、确认式 `weilox://install-plugin` Deep Link 及播放页液态玻璃音质上限菜单。
+- **零泄漏安全存储与版本化原子安装**：插件安装包采用版本化目录原子切换与启动期未完成事务恢复；插件 Cookie（自动去重与父域收敛）、`userVariables` 与加密 KV `env.storage`（`kv_storage.enc`）按实例隔离并经 Android Keystore AES-256-GCM 加密存放于 `noBackupFilesDir`，绝不纳入云同步或 Backup v6 备份。插件开发模板、契约与工具请前往 [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK)。
 
-### 8. 桌面小组件、四款图标切换与可选分项备份 v5
-- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的**六大分类可选备份与恢复（v5）**：导出与恢复均支持按需勾选「外观与界面偏好 / 音频、音质与 Hi-Fi / 音乐服务器配置 / 本地曲库目录 / 已安装插件清单（可选包含无凭据本地 `.zip` / `.js` 插件包，默认关闭） / 每日推荐与听歌画像」，完整兼容 v1–v4，且绝不导出任何插件 Cookie、Token 或变量凭据。
+### 8. 桌面小组件、四款图标切换与可选分项备份 v6
+- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的**六大分类可选备份与恢复（v6）**：导出与恢复均支持按需勾选「外观与界面偏好 / 音频、音质与 Hi-Fi / 音乐服务器与多实例插件配置 / 本地曲库目录 / 已安装插件清单（可选包含无凭据本地 `.zip` / `.js` 插件包，默认关闭） / 每日推荐与听歌画像」，完整兼容 v1–v5，且绝不导出任何插件 Cookie、Token、密码或加密变量凭据。
 
 ---
 
@@ -138,19 +138,19 @@ WeiloX 内置面向开发者与电脑端 AI Agent 的原生 ADB 自动化与可�
 
 | 模块 | 职责说明 |
 | :--- | :--- |
-| `:app` | 应用主壳、导航与页面、ViewModel、插件管理与三态登录 UI、ADB 自动化宿主 SPI 与设置页、Glance 小组件、App Shortcuts 与 SAF 备份 v5 |
+| `:app` | 纯本地优先应用主壳、导航与页面、ViewModel、多实例插件管理与三态登录 UI、ADB 自动化宿主 SPI 与设置页、Glance 小组件、App Shortcuts 与 SAF 备份 v6 |
 | `:core:common` | 0-Compose 跨模块共享协程限定符、安全挂起捕获（`runSuspendCatching`）与零开销诊断门控（`DiagnosticsGate`） |
 | `:core:automation` | 0-Compose 原生 ADB 自动化与可观测性框架：会话/预授权与防自提权、五大可扩展注册表、页面发现与导航引擎、诊断时间轴与流式 ZIP、插件测试编排器与零依赖 Loopback MCP 桥接 |
-| `:core:model` | 纯 Kotlin JVM 领域模型（0 Android 依赖），包含曲库、服务器/插件标识、音质、Hi-Fi、播放队列与歌词值对象 |
-| `:core:source` | 纯 Kotlin JVM 音源与插件测试抽象契约（0 Android 依赖），定义 `MusicSource`、`PluginManager`、`SourceRegistry`、三态认证与 49+2 插件测试共享 Schema |
-| `:core:plugin-runtime` | 0-Compose 隔离插件运行时：`isolatedProcess` QuickJS 沙箱、版本化原子热装、宿主 OkHttp 代理、流控与限流状态库、MusicFree/LX 适配器、Keystore AES-256-GCM 存储及离线契约校验 CLI |
+| `:core:model` | 纯 Kotlin JVM 领域模型（0 Android 依赖），包含曲库、多实例服务器/插件标识、音质、Hi-Fi、播放队列与歌词值对象 |
+| `:core:source` | 纯 Kotlin JVM 音源与插件测试抽象契约（0 Android 依赖），定义 `MusicSource`、`CatalogSyncFacet`、`PluginManager`、`SourceRegistry`、三态认证与 62+2（共 64 项）插件测试共享 Schema |
+| `:core:plugin-runtime` | 0-Compose 隔离插件运行时：`isolatedProcess` QuickJS 沙箱、多实例生命周期、版本化原子热装、宿主 OkHttp 代理、流控与限流状态库、MusicFree/LX 适配器、Keystore AES-256-GCM 存储及离线契约校验 CLI |
 | `:core:recommendations` | 纯 Kotlin JVM 每日推荐排序器与离线评估器（0 Android 依赖） |
 | `:core:media-container` | 纯 Kotlin JVM 媒体容器解析（0 Android 依赖），包含 ISO BMFF、WAV 内嵌封面、FLAC `CUESHEET`/`PICTURE` 与 DSD 头部读取 |
-| `:core:subsonic` | OpenSubsonic REST 客户端、动态鉴权、Keystore 凭据加密、TOFU TLS、双地址容灾、共享 OkHttp 池与独立插件媒体池 |
-| `:core:database` | Room v15 本地数据库（SSOT，含 `sourcePayloadJson`）、Paging 3 `RemoteMediator`、FTS4 全文检索、迁移脚本与本地歌单兜底 |
-| `:core:playback` | 0-Compose 的 Media3 `MediaLibraryService`、Subsonic/插件复合流解析、AAudio/Bit-Perfect、低功耗后台播放、DSP、DSD/WavPack/APE 与 FFmpeg 解码 |
+| `:core:network` | 0-Compose 宿主网络基础设施：通用 TOFU TLS 证书指纹钉扎、多端点路由与故障转移、动态域名白名单、跨通道四级 `PerSourceTrafficBudget`、Keystore 凭据加密、共享/插件 OkHttp 池与封面磁盘缓存 |
+| `:core:database` | Room v16 本地数据库（SSOT，含 `sourcePayloadJson` 与 `source_migration_ledger` 无损迁移账本）、Paging 3 `RemoteMediator`、FTS4 全文检索、能力门控全库同步镜像与本地歌单兜底 |
+| `:core:playback` | 0-Compose 的 Media3 `MediaLibraryService`、插件/本地复合流解析与多端点容灾、AAudio/Bit-Perfect、低功耗后台播放、DSP、DSD/WavPack/APE 与 FFmpeg 解码 |
 | `:core:local-scanner` | 0-Compose 本地多文件夹扫描、4 路并行元数据解析、Poweramp 风格分隔/编码规则与 `.cue`/`.m3u`/`.dsf`/`.dff` 解析 |
-| `:core:lyrics` | 0-Compose 歌词解析器（TTML/ELRC/YRC/QRC/LRC）、多源提供者链路（OpenSubsonic/插件/内嵌/AMLL/LRCLIB）、Room 缓存与 `PluginLyricsParseInspector` |
+| `:core:lyrics` | 0-Compose 歌词解析器（多轨 `structuredTracks`/TTML/ELRC/YRC/QRC/LRC）、多源提供者链路（插件/内嵌/AMLL/LRCLIB）、Room 缓存与 `PluginLyricsParseInspector` |
 | `:core:jelly` | Layer-0 纯果冻弹簧物理、时间缩放与弹性散开数学内核（无业务与 UI 框架依赖） |
 | `:core:liquidglass` | 底层液态玻璃光学折射透镜、自适应顶部渐进模糊、量化模糊池与触控物理封装（统一隔离外部 backdrop 实现） |
 | `:core:liquidmenu` | 独立可复用液态玻璃浮层菜单引擎（触发泛光、水滴形变、拖拽滑动胶囊与橡皮筋回弹） |
@@ -245,8 +245,8 @@ WeiloX 内置面向开发者与电脑端 AI Agent 的原生 ADB 自动化与可�
 
 | 分类 | 适用范围 | 必填信息 | 必备佐证 |
 | :--- | :--- | :--- | :--- |
-| **`[Bug]` 缺陷反馈** | 崩溃、卡顿、音频播放/解码异常、UI/动效错位、同步或备份异常 | 1. **WeiloX 版本号**（如 `v2.0.x`）<br>2. **设备型号与系统版本**（如 Android 15 / 定制系统版本）<br>3. **音源类型与服务端/插件版本**（Navidrome / OpenSubsonic / 本地曲库 / 插件名称与版本）<br>4. **详细复现步骤与复现概率**（必现 / 偶现频率）<br>5. **实际表现 vs 预期表现** | - **UI / 视觉 / 动效问题**：附完整截图或短录屏<br>- **崩溃 / 播放 / 插件 / DRM / SABR 故障**：附应用内脱敏导出的诊断日志 |
-| **`[Feat]` 功能建议** | 新交互、新设置项、体验优化与动效增强 | 1. **具体使用场景与痛点**（为什么需要该功能）<br>2. **期望的交互方式与边界行为**（说明在 Navidrome / 本地曲库 / 插件音源下的预期表现）<br>3. **是否影响现有默认行为** | - 涉及 UI 或动效调整时，附参考图、草图或短视频 |
+| **`[Bug]` 缺陷反馈** | 崩溃、卡顿、音频播放/解码异常、UI/动效错位、同步或备份异常 | 1. **WeiloX 版本号**（如 `v2.0.x`）<br>2. **设备型号与系统版本**（如 Android 15 / 定制系统版本）<br>3. **音源类型与插件版本**（本地曲库 / 独立 Navidrome 插件或其他社区插件名称与版本）<br>4. **详细复现步骤与复现概率**（必现 / 偶现频率）<br>5. **实际表现 vs 预期表现** | - **UI / 视觉 / 动效问题**：附完整截图或短录屏<br>- **崩溃 / 播放 / 插件 / DRM / SABR 故障**：附应用内脱敏导出的诊断日志 |
+| **`[Feat]` 功能建议** | 新交互、新设置项、体验优化与动效增强 | 1. **具体使用场景与痛点**（为什么需要该功能）<br>2. **期望的交互方式与边界行为**（说明在本地曲库 / 自建全库同步插件 / 在线插件下的预期表现）<br>3. **是否影响现有默认行为** | - 涉及 UI 或动效调整时，附参考图、草图或短视频 |
 | **`[Plugin]` 插件与播放兼容** | **仅受理宿主侧问题**：插件宿主契约、`:source_sandbox` 沙箱、登录捕获、自适应流 / DRM / SABR 宿主链路（第三方插件自身接口变动或风控请联系对应插件作者） | 1. **WeiloX 宿主版本号**<br>2. **插件名称、版本号与包类型**（`.zip` / `.wlxplugin` / `.js`）<br>3. **触发的钩子或场景与具体错误表现** | - 必附应用内脱敏导出的诊断日志，必要时附最小复现片段 |
 
 ### 提交前自查清单

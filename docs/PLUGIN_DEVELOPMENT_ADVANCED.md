@@ -3,17 +3,18 @@
 > **Language / 语言**：简体中文（当前） · [English Advanced Guide (`PLUGIN_DEVELOPMENT_ADVANCED.en.md`)](./PLUGIN_DEVELOPMENT_ADVANCED.en.md)
 >
 > **插件开发文档导航（按用途查阅）**：
-> - **进阶契约与排障（本文）**：`getMediaSource`（HLS/DASH/SABR v1/MediaDrm/分段 Range/预热）、`getLyric`、播客与灵活 UI 扩展、三态认证、LX 增强器、`requestPolicy`、沙箱内置垫片、运行诊断日志脱敏导出、高频故障速查与交付前自检。
-> - **入门、清单、核心 49 钩子与 ADB 热重载**：[PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md)
+> - **进阶契约与排障（本文）**：`getMediaSource`（HLS/DASH/SABR v1/MediaDrm/多端点容灾/转码偏移跳转/分段 Range/预热）、`getLyric`（多轨 `structuredTracks`）、多实例与 `CatalogSyncFacet` 全库同步、播客与灵活 UI 扩展、三态认证与 `endpoint_list`、LX 增强器、`PerSourceTrafficBudget` 与 `requestPolicy`、沙箱内置垫片、运行诊断日志脱敏导出、高频故障速查与交付前自检。
+> - **入门、清单、核心 62 钩子与 ADB 热重载**：[PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md) · **自建多实例参考插件**：[`plugins/navidrome/`](../plugins/navidrome/plugin.json)
 > - **插件自动化测试**：[PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) · [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md)
 
 ---
 
 ## 1. 音频流解析 `getMediaSource`、SABR v1 与 MediaDrm
 
-- **入参**：`getMediaSource(musicItem, quality, options)` 中 `quality` 为 MusicFree 4 档（`low`/`standard`/`high`/`super`）；第 3 参 `options` 含 `{ qualityTier, maxTier, forceRefresh, deviceAudioCapabilities, excludeCodecs, preferCompatibleAudio, sabr? }`：
+- **入参**：`getMediaSource(musicItem, quality, options)` 中 `quality` 为 MusicFree 4 档（`low`/`standard`/`high`/`super`）；第 3 参 `options` 含 `{ qualityTier, maxTier, forceRefresh, deviceAudioCapabilities, excludeCodecs, preferCompatibleAudio, sabr?, purpose?, networkType?, transcodeProfile?, timeOffsetSec?, estimateContentLength? }`：
   - **档位上限（Ceiling）**：`const tier = (options && (options.qualityTier || options.maxTier)) || quality || "high";` — 对应 `hires`(`super`/LX `flac24bit`) → `lossless`(`super`/`flac`) → `high`(`high`/`320k`) → `standard`(`standard`/`128k`) → `low`(`low`/`128k`)，无高档顺次向下回落。
   - **`forceRefresh`**：HTTP 403/410 单次自动刷新、SABR 会话重载、解码回退或手动重试时为 `true`，须绕过短时效缓存。
+  - **自建转码与用途提示**：`purpose`（`"play"` | `"download"`）、`networkType`（`"wifi"` | `"cellular"` | `"vpn"` | `"ethernet"` | `"offline"` | `"unknown"`）、`transcodeProfile`（`{ format, maxBitRateKbps }`）、`timeOffsetSec`（服务端转码偏移跳转秒数）与 `estimateContentLength`（请求估算 `Content-Length`）。
   - **本机解码/DRM 能力**：`deviceAudioCapabilities = { supportedMimeTypes, supportsDolbyAtmos, supportsAc3, supportsEac3, supportsAlac, drmSchemes, supportedSabrVersion?, sabrAudioContainers? }`；收到 `excludeCodecs`（小写 MIME 列表）或 `preferCompatibleAudio: true` 时应避开失败编码并降级通用立体声（HLS 优先返回含多音轨的 Master Playlist）。
   - **SABR 能力与重载提示（`options.sabr`）**：**仅当当前播放链路完整支持 SABR 点播音频时**下发 `{ version: 1, audioContainers: ["audio/mp4", "audio/webm"], positionMs?, reloadContextBase64?, reloadToken? }`；会话重载时会携带当前播放位置 `positionMs` 及上游 `RELOAD_PLAYER_RESPONSE` 下发的 `reloadContextBase64` 与解码后的便捷字段 `reloadToken`（此时自动跳过 LX 增强器）。
 - **返回值 `MediaSourceResult | null`**：
@@ -30,19 +31,21 @@
 | `allowDownload` / `allowPreload` | — | 单曲覆盖（非试听 HLS/DASH/DRM 支持受限纯内存下一曲预热：`<= 1` 曲、`<= 4 MiB`、零磁盘写入；**SABR 恒禁预热与离线下载**） |
 | `preferChunkedRange` / `chunkSizeBytes` | — | 渐进 HTTP(S) 流分段 `Range` 读取开关与分片字节数：`preferChunkedRange` 缺省（`null`/`true`）启用分段 `Range` 并对 `200 OK` 无感回退，设 `false` 强制单次无界 `GET`；`chunkSizeBytes` 钳位 **`[256 KiB, 4 MiB]`**（默认 **`1 MiB`**；SABR 恒关闭） |
 | `expiresInSec`, `quality`, `mimeType`, `bitrateBps`, `sampleRateHz`, `bitDepth` | `expires`, `contentType`, `bitrate`/`br`/`bitrateKbps`(×1000), `sampleRate`/`sr`, `bitsPerSample` | 有效期（常规默认 600s，SABR 必填 `>= 10s` 上限 `21600s`）与信号路径元数据 |
+| `endpointId` / `supportsTranscodeOffsetSeek` / `fallbackCandidates` | — | 标识来自 `env.endpoints` 的当前端点、声明服务端转码支持 `timeOffsetSec` 偏移跳转，以及多端点容灾候选项 `[{ url, endpointId?, headers? }]` |
 
 - **完整缓存直通与歌词延迟预载**：当渐进流已 **100% 完整命中 `SimpleCache`** 时，播放直接读本地缓存并绕过 `getMediaSource`（仅 15s 局部预载绝不绕过）；自动歌词预载延迟至播放器进入 `STATE_READY` 后触发，避免首帧与取流争抢带宽。
 - **`acquireDrmLicense(request)`**：当 `drm.usePluginLicenseHook === true` 时**必须导出**（否则报 `UNSUPPORTED`）。Widevine 设备激活（Provisioning）始终由宿主原生执行，绝不调用此钩子；仅歌曲密钥挑战路由至此。`request = { scheme, keyRequestBase64, defaultUrl, requestType, context, licenseUrl?, keyServerUrl?, initDataBase64?, keyIds? }`，返回 Base64 字符串或 `{ licenseBase64 | license }`（全程脱敏不打日志；`cbcs` 全零 `default_KID` 宿主自动从 PSSH 回退替换）。
 
 ---
 
-## 2. 歌词契约 `getLyric(musicItem)`
+## 2. 歌词契约 `getLyric(musicItem)`（含多轨 `structuredTracks`）
 
 返回 `LyricResult | null`（播客单集无字幕时**直接返回 `null`** 触发 Show Notes 展示 `episodeDescription`）：
-1. **`lines`**（优先级 1，**毫秒**结构化逐字 JSON）：`[{ startMs(start|time), endMs(end|dur), text?, translation?(tlyric), words?: [{ startMs(start), endMs(end|dur), text(word) }] }]`（英文词间空格留在 `text` 末尾，如 `"Glass "`）。
+0. **`structuredTracks`**（**最高优先级 0**，多轨结构化逐字/多声部歌词，与 OpenSubsonic `getLyricsBySongId` v1/v2 对等，参考 [`plugins/navidrome/src/lyrics.js`](../plugins/navidrome/src/lyrics.js)）：`[{ lang?, kind?: "lyrics"|"translation"|"romanization", synced?, offsetMs?, displayTitle?, displayArtist?, lines: [{ startMs, endMs?, text?, translation?, romanization?, voiceAgent?, backgroundLines?, words?: [{ startMs, endMs?, text }] }] }]`。
+1. **`lines`**（优先级 1，单轨**毫秒**结构化逐字 JSON）：`[{ startMs(start|time), endMs(end|dur), text?, translation?(tlyric), romanization?, voiceAgent?, backgroundLines?, words?: [{ startMs(start), endMs(end|dur), text(word) }] }]`（英文词间空格留在 `text` 末尾，如 `"Glass "`）。
 2. **`rawYrc`**（优先级 2，别名 `yrc`）：`[lineStartMs,dur](wordStartMs,dur,0)词`。
 3. **`rawLrc`**（优先级 3，别名 `lrc`）：LRC / Enhanced LRC（支持 `v1:`/`v2:`/`bg:`）/ TTML / SRT / 纯文本。
-4. **`translation`**（别名 `tlyric`）：标准 LRC 译文，按最邻近时间戳合并（最大容差 **`±600 ms`**）。
+4. **`translation`**（别名 `tlyric`）与 **`romanization`**（别名 `romalrc`）：标准 LRC 译文/音译，按最邻近时间戳合并（最大容差 **`±600 ms`**）。
 
 ---
 
@@ -63,7 +66,7 @@
 
 ## 4. 三态认证契约（原生 Mochi 登录 UI）
 
-1. **`userVariables`（参数与凭据表单）**：支持 `type`: `"text"`(默认) / `"password"`(或 `secret: true`) / `"boolean"`(存为 `"true"`/`"false"`) / `"select"`(`options`: `string` 或 `{ value, label }`)，及仅限 `https://` 的 `helpUrl`(别名 `link`)。脚本通过 `env.getUserVariables()` 同步读取；若声明了 `webAuth.cookieDomains`，保存时自动同步 Cookie 字段至 `CookieJar`。
+1. **`userVariables`（参数、凭据与多端点表单）**：支持 `type`: `"text"`(默认) / `"password"`(或 `secret: true`) / `"boolean"`(存为 `"true"`/`"false"`) / `"select"`(`options`: `string` 或 `{ value, label }`) / **`"endpoint_list"`**（原生多端点路由编辑器，配合 `endpointListSpec: { maxEndpoints?, allowInsecureHttp?, supportsTofuPinning?, defaultRouteMode?: "AUTO"|"PREFER_PINNED"|"LOCK_PINNED", defaultUrlPlaceholder? }` 与 `networkPolicy.deriveHostsFromEndpointVariables: true`，支持通用自签 HTTPS TOFU 证书指纹钉扎与多实例按 `scopeKey` 隔离），及仅限 `https://` 的 `helpUrl`(别名 `link`)。脚本通过 `env.getUserVariables()` 与 `env.endpoints` 同步读取；若声明了 `webAuth.cookieDomains`，保存时自动同步 Cookie 字段至 `CookieJar`。
 2. **`webAuth`（隔离 WebView 提取）**：`{ loginUrl (必填), userAgent?, cookieDomains?, requiredCookies?, captureCookies?, targetCookieVariable?, successUrlPatterns?, autoCapture?, hint? }`。每次开关自动清空系统 WebView Cookie/Storage、阻断非 `http(s)://` 外跳并把 SSO/OAuth 弹窗（`window.open`）安全收拢到同一隔离 WebView。缺省 `userAgent` 时宿主自动剥离 `; wv` 与 `Version/4.0` 防止 OAuth 拒登，并在提取 Cookie 时同步保存当次会话的 `User-Agent` 与 `Accept-Language` 供后续插件请求沿用，同时先清空旧账号 Cookie（防串号）再写入新 Cookie。多步 SSO/2FA/账号选择流程可配 `successUrlPatterns`（前缀/子串/`*` 通配）或设 `autoCapture: false` 防止中途误提取。`cookieDomains` **强烈建议只填单一公共父根域**（如 `["example.com"]`）。
 3. **`qrAuth`（本地二维码与五态轮询）**：`plugin.json` 配 `{ pollIntervalMs? (>=500, UI 下限 1000, 默认 2000), hint? }`，JS 导出 `qrAuth: { createQr, pollQr }`：
    - `createQr()` → `{ key, qrUrl (纯端侧编码，最大 520 UTF-8 字节), expiresInSec? }`。
@@ -83,9 +86,11 @@
 
 ---
 
-## 6. 并发控制、高优先通道与防风控（`requestPolicy`）
+## 6. 跨通道流量预算（`PerSourceTrafficBudget`）、并发控制、多端点路由与 `CatalogSyncFacet`
 
-宿主内置多层防护与调度：每插件独立并发信号量（默认 3，钳位 `1..8`）、**三级优先通道**（`HIGH` 播放/鉴权 > `NORMAL` 交互浏览/歌词 > `LOW` 后台自动化，保留专属高优槽位）、**引用计数取消传播的宿主级单飞去重**（同曲同档取流/取歌词合并，全部等待者取消时级联取消在途执行）以及**完整 `Retry-After` 冷却执行**——宿主完整尊重上游 HTTP 429 或插件上报的 `Retry-After` 冷却时长（绝不截断缩短），当剩余冷却时间超过单次任务等待上限时立即快速失败并回传 `retryAfterMs`，无恢复时间（`unknownRecovery: true`）时立即停止自动重试并阻止冷却期内隐式刷新。可通过 `requestPolicy` 细调 `maxConcurrentRequests`、`minRequestIntervalMs`（交互基线 `0..5000`，更严格声明按原值生效；后台自动化额外叠加保守间隔下限）、`respectRetryAfter`、`allowPreload`、`allowDownload` 与 `maxPlaylistBatchSize`（歌单批量写入单批曲目上限，钳位 `1..100`，默认 `25`）。列表页严禁 `Promise.all` 批量预调 `getMediaSource`。
+- **跨通道四级流量预算（`PerSourceTrafficBudget`）**：QuickJS HTTP 代理、Media3 音频流、Coil 封面拉取与离线下载按 `ServerId` 统一共享四级优先级通道（`PLAYBACK > INTERACTIVE > DOWNLOAD > BACKGROUND`，默认单源 4 并发、预留播放专属槽位、下载受限于 `max(1, total - 2)`）；同时叠加沙箱侧三级优先队列（`HIGH` 播放/鉴权 > `NORMAL` 交互浏览/歌词 > `LOW` 后台自动化）、**引用计数取消传播的宿主级单飞去重**与**完整 `Retry-After` 冷却执行**（宿主绝不截断服务端冷却时长，剩余冷却超预算时立即快速失败回传 `retryAfterMs`，`unknownRecovery: true` 时停重试并抑制隐式刷新）。可通过 `requestPolicy` 细调 `maxConcurrentRequests`（`1..8`）、`minRequestIntervalMs`（`0..5000`）、`respectRetryAfter`、`allowPreload`、`allowDownload` 与 `maxPlaylistBatchSize`（`1..100`，默认 `25`）。列表页严禁 `Promise.all` 批量预调 `getMediaSource`。
+- **多端点健康路由与反馈**：声明 `endpoint_list` 后，宿主向脚本注入已按健康度与当前网络（`env.network = { type, isMetered, label }`）排好序的只读 `env.endpoints`（索引 0 为当前最佳端点），脚本在每次非 TLS 请求完成后调用 `env.reportEndpointOutcome(endpointId, { ok, latencyMs?, statusCode?, errorCode? })` 回报延迟与可达性以驱动自动故障转移。
+- **能力门控全库同步（`CatalogSyncFacet`）**：仅当插件导出 `syncCatalogPage`（及可选 `getMusicFolders`/`getGenres`）时启用 `supportsFullCatalogSync = true`，宿主通过游标分页将清洗后的歌曲/专辑/艺人/歌单/星标按 `serverId`（多实例为 `plugin:<pkg>@<inst>`）镜像至 Room v16；未导出的常规流媒体插件保持 `supportsFullCatalogSync = false` 与 **0 Room 写入**。完整自建多实例参考实现见 [`plugins/navidrome/`](../plugins/navidrome/plugin.json)。
 
 ---
 
@@ -97,7 +102,7 @@
   - `crypto-js`（Java JCA 原生实现）：`MD5`/`SHA1`/`SHA256`/`SHA384`/`SHA512`、`Hmac*`、`PBKDF2`（上限 500k 轮）、`AES`（模式 `CBC`/`ECB`/`CTR`/`CFB`/`OFB`/`GCM`；填充 `Pkcs7`/`NoPadding`/`ZeroPadding`/`Iso10126`/`Iso97971`）、`enc.{Utf8,Hex,Base64,Base64url,Latin1}`、`format.{OpenSSL,Hex}`、`lib.{WordArray,CipherParams}`、`algo.*`；以及 **19 个精确子路径**：`crypto-js/{md5,sha1,sha256,sha512,hmac-md5,hmac-sha1,hmac-sha256,hmac-sha512,aes,enc-utf8,enc-hex,enc-base64,enc-latin1,mode-cbc,mode-ecb,mode-ctr,pad-pkcs7,pad-nopadding,pad-zeropadding}`。
   - `cheerio`（Jsoup 原生，单次最多 32 份文档）：`load`、选择器与常用遍历/取值方法。
   - `qs` / `querystring`、`he`、`dayjs`、`big-integer`（ES2020 `BigInt`）、`buffer`（`{ Buffer }`）、`url`（`{ URL, URLSearchParams }`）。
-- **全局对象**：`env`（`os`, `language`, `userAgent`, `acceptLanguage`, `getUserVariables()`, `t()`, `storage`, `cookies.{get,getHeader}`）、`fetch`（HLS/DASH MIME 按 UTF-8 文本解码，支持二进制 `body` 与 `bytes()`/`arrayBuffer()`）、`Headers`（含 `getSetCookie()`）、`Response`、`AbortController` / `AbortSignal`（含 `.abort`/`.timeout`）、`Buffer`、`URL`（`hostname` 规范小写）/ `URLSearchParams`、`TextEncoder` / `TextDecoder`、`atob` / `btoa`、`setTimeout` / `clearTimeout`（`0..5000 ms`，最多 64 个）、`process`（`env`/`version`/`platform`/`nextTick`）、`console`（`log`/`info`/`warn`/`error`/`debug`，单次调用保留最近 64 条、单条上限 **1024 字符**并自动归入宿主诊断日志）、`__filename` / `__dirname`、`lx`（含原生 `lx.utils.zlib.{inflate, deflate}`）。
+- **全局对象**：`env`（`os`, `language`, `userAgent`, `acceptLanguage`, `packageId`, `instanceId`, `endpoints`, `network`, `reportEndpointOutcome()`, `getUserVariables()`, `t()`, `storage`, `cookies.{get,getHeader}`）、`fetch`（HLS/DASH MIME 按 UTF-8 文本解码，支持二进制 `body` 与 `bytes()`/`arrayBuffer()`）、`Headers`（含 `getSetCookie()`）、`Response`、`AbortController` / `AbortSignal`（含 `.abort`/`.timeout`）、`Buffer`、`URL`（`hostname` 规范小写）/ `URLSearchParams`、`TextEncoder` / `TextDecoder`、`atob` / `btoa`、`setTimeout` / `clearTimeout`（`0..5000 ms`，最多 64 个）、`process`（`env`/`version`/`platform`/`nextTick`）、`console`（`log`/`info`/`warn`/`error`/`debug`，单次调用保留最近 64 条、单条上限 **1024 字符**并自动归入宿主诊断日志）、`__filename` / `__dirname`、`lx`（含原生 `lx.utils.zlib.{inflate, deflate}`）。
 - **明确禁用 / 不存在**：`fs`、`path`、`os`、`child_process`、`cluster`、`vm`、`worker_threads`、`stream`、`events`、`zlib`（`require('zlib')` 不可用；需要解压可用 `lx.utils.zlib` 或纯 JS 实现）、`net`、`tls`、`http`、`https`、`dns`、`dgram`、Node 原生 `crypto`、`XMLHttpRequest`、`WebSocket`、`ReadableStream`、`window`、`document`、`localStorage`、`sessionStorage`、`navigator`、`crypto.subtle`、`setInterval`/`clearInterval`。
 
 ### 7.2 运行时诊断日志导出与自动脱敏（远程排障）

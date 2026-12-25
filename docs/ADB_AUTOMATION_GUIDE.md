@@ -17,7 +17,7 @@ Debug 自动化使用 ContentProvider Authority `com.amplayer.navidrome.debug`�
 | 端点 | 所需权限范围 | 行为说明 |
 | :--- | :--- | :--- |
 | `/v1/capabilities` | 无（合法 UID 即可） | 上报 `sessionActive`、`sessionId`、`remainingDurationMs`、`grantedScopes`、支持的端点/方法、`mcpBridgeEnabled`、`diagnosticsGateMask` 以及已注册的诊断源/扩展。 |
-| `/v1/state` | `ui_read_nav` | 上报会话状态、生命周期标志（`isForeground`、`hasWindowFocus`、`isKeyguardLocked`、`isInteractive`、`sensitiveScreenActive`、`awaitingUserConfirmationCount`）、`navigationStatus`、`captureStatus`、`mutationStatus`、`currentRoute`、`activeServerId`、`playbackState` 与 `activeRequestCount`。 |
+| `/v1/state` | `ui_read_nav` | 上报会话状态、生命周期标志（`isForeground`、`hasWindowFocus`、`isKeyguardLocked`、`isInteractive`、`sensitiveScreenActive`、`awaitingUserConfirmationCount`）、`navigationStatus`、`captureStatus`、`mutationStatus`、`currentRoute`、`activeServerId`、`playbackState`、`activeRequestCount` 与宿主 `extras`（含 `serverKind`=`none`\|`local_folder`\|`plugin`\|`legacy_subsonic`、`pluginPackageId`、`pluginInstanceId`、`installedPluginCount`、`hasPendingLegacyMigration`、`supportsFullCatalogSync`、`playbackConnected`、`queueSize`、`offlineMode`、`uiRevision`、`artistPageStyle`）。 |
 | `/v1/requests` | 活跃会话 + 任意范围 | 列出近期追踪的自动化请求（可选 `?limit=<n>`）。 |
 | `/v1/result/<id>` | 活跃会话 + 任意范围 | 返回 `<id>` 的已完成 JSON 结果（可选 `?waitMs=<ms>`）。进行中返回 `202`（`result_not_ready`），不存在返回 `404`（`request_not_found`）。 |
 | `/v1/diagnostics/sources` | `diagnostics` | 返回 `activeGateMask` 与所有已注册 `@IntoSet DiagnosticsSource` 的元数据。 |
@@ -27,7 +27,7 @@ Debug 自动化使用 ContentProvider Authority `com.amplayer.navidrome.debug`�
 | `/v1/artifacts/<requestId>` | `diagnostics`、`screenshots` 或 `screenrecord` | 通过 Provider 管道流式输出已落定的二进制 ZIP（`application/zip`）（`adb -s <SERIAL> exec-out ... > diag.zip`）。 |
 | `/v1/shots/<requestId>/<node>`（`content write`，`w`） | `screenshots` | 接收对应正整数 `<node>` 的原始 PNG 截图流（`screencap -p`）。 |
 | `/v1/recording/<id>`（`content write`，`w`） | `screenrecord` | 一次性二进制 MP4 上传流（`<= 100 MiB`；绝不接受本地文件路径）。 |
-| `/v1/targets` | `ui_read_nav` | 列出规范 UI 目标及其当前可达性（`?q=<filter>&cursor=<c>&limit=<n>`）。 |
+| `/v1/targets` | `ui_read_nav` | 列出规范 UI 目标及其当前可达性（`?q=<filter>&cursor=<c>&limit=<n>`），涵盖资料库、播放页、设置、本地优先引导（`onboarding.*`）、音源管理与公开分享（`servers.manage.*`、`servers.shares.*`、`servers.legacy_migration.*`）以及多实例插件详情与端点变量编辑器（`servers.plugin.detail.*`、`servers.plugin.variables.*`）。 |
 | `/v1/targets/<targetId>` | `ui_read_nav` | 返回单个目标的完整参数规范、支持的动作以及实时可用状态。 |
 | `/v1/visible` | `ui_read_nav` | 返回当前可见目标及已打开的上下文菜单项，含 dp 边界框、`entryId`、`occurrence` 与 `menuOwner`。 |
 | `/v1/children/<parentId>` | `ui_read_nav` | 动态子项的分页只读列表（`plugin.library.section`、`plugin.library.section.item`、`library.playlists`、`library.playlist.track`、`library.albums`、`library.artists`、`library.songs`、`player.queue.item`）。 |
@@ -180,12 +180,14 @@ adb -s <SERIAL> forward tcp:<LOCAL_PORT> tcp:<DEVICE_LOCALHOST_PORT>
 
 ---
 
-## 3. 宿主审计的代理歌单工具（`--method invoke`）
+## 3. 宿主审计的代理歌单工具（`--method invoke`，Local-First + 多实例插件）
 
-可通过 `/v1/tools` 发现全部六项歌单工具及其参数 Schema。按 `(serverId, accountRef)` 维度的内存态授权、幂等账本（`adb_mutation_ledger.json`）与 `Retry-After` 冷却规则详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#6-歌单工具授权幂等账本与-retry-after-解耦)。
+可通过 `/v1/tools` 发现全部六项歌单工具及其参数 Schema。`AppAgentPlaylistBackend` 原生遵循 **Local-First 纯宿主壳**模型，同时支持**本地文件夹曲库歌单**（`sourceKind = "local_folder"`，直连 `LibraryRepository`）与**已启用的一级插件实例**（`sourceKind = "plugin"`，`serverId = "plugin:<packageId>"` 或多实例 `"plugin:<packageId>@<instanceId>"`），不再假定存在内置 Subsonic 服务器。按 `(serverId, accountRef)` 维度的内存态授权、幂等账本（`adb_mutation_ledger.json`）与 `Retry-After` 冷却规则详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#6-歌单工具授权幂等账本与-retry-after-解耦)。
 
 ```bash
 SERIAL="<DEVICE_IP>:<DEBUG_PORT>"
+# 本地源示例：SERVER_ID="local_folder"（或通过 list_sources 查询实际 ID）
+# 多实例插件示例：SERVER_ID="plugin:<PACKAGE_ID>@<INSTANCE_ID>"
 SERVER_ID="plugin:<PLUGIN_ID>"
 ACCOUNT_REF="<ACCOUNT_REF>"
 
@@ -267,7 +269,16 @@ adb -s "$SERIAL" shell content call \
 
 `:core:automation` 注册了 **12 项宿主审计的 `plugin.*` 工具**（`plugin.list`、`plugin.inspect`、`plugin.capabilities`、`plugin.test.catalog`、`plugin.test.schema`、`plugin.logs`、`plugin.test.run`、`plugin.test.suite`、`plugin.test.status`、`plugin.test.result`、`plugin.test.cancel`、`plugin.test.report`），并通过 `/v1/tools`、ADB `--method invoke` 与回环 MCP 以完全一致的方式暴露。全部 12 项工具均需 `plugin_test_read`（预授权模式下严格限定于 `allowedPluginTestIds`）；真实播放端到端验证（`runtime.playback.e2e`）还需额外手动授予 `plugin_test_playback`。
 
-日常离线/真机测试命令见 [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)；51 项钩子测试矩阵与 Schema 见 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md)。
+日常离线/真机测试命令见 [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)；全量 62 项一级钩子 + 2 项 LX 动作（共 64 项）测试矩阵与 Schema 见 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md)。
+
+### 4.1 引导、音源管理、分享与多实例插件常用目标速查（`ServersAndOnboardingAutomation`）
+
+| 区域 | 代表规范 `targetId` | 说明与保护策略 |
+| :--- | :--- | :--- |
+| **本地优先引导** | `onboarding.root`、`onboarding.local_folder`、`onboarding.import_plugin`、`onboarding.add_plugin_instance`、`onboarding.restore_backup`、`onboarding.saved_source`、`onboarding.plugin_import.{file,url}` | 零插件冷启即可走本地文件夹或按需导入插件/恢复 Backup v6 |
+| **音源管理与迁移** | `servers.manage.list`、`servers.manage.{add_source,source_row,switch_source,shares}`、`servers.quick_switcher.{trigger,panel}`、`servers.legacy_migration.{banner,action}` | `servers.legacy_migration.action`、`servers.legacy.delete` 与确认框标记 `protectedFromMutation = true` |
+| **公开分享管理** | `servers.shares.{sheet,refresh,item,copy,send,delete}` | 支持刷新与复制/发送远端分享链接；`servers.shares.delete` 为受保护操作 |
+| **多实例插件详情与端点** | `servers.plugin.{section,add_instance,item}`、`servers.plugin.detail.{screen,activate,variables,rename_instance,enabled,share_logs,export_logs}`、`servers.plugin.variables.{pane,endpoints,toggle,field}` | 鉴权面板（`servers.plugin.auth.*`）、敏感密码项（`secret_field`）、保存/清空变量与删除实例/卸载均标记 `protectedFromMutation = true` |
 
 ---
 

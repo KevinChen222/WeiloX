@@ -6,7 +6,7 @@
 > - **入门、清单、核心 62 钩子与 ADB 热重载（本文）**：插件形态、`plugin.json`、安全沙箱与网络策略、6 大实体与全量 62 项运行时钩子、14 项错误码、本地校验打包与无线/USB ADB 热重载。
 > - **进阶契约与排障**：[PLUGIN_DEVELOPMENT_ADVANCED.md](./PLUGIN_DEVELOPMENT_ADVANCED.md) — `getMediaSource`（HLS/DASH/SABR v1/MediaDrm/分段 Range/预热）、`getLyric`、播客与灵活 UI 扩展、三态认证、LX 增强器、`requestPolicy`、内置垫片、运行日志脱敏导出、高频故障速查与交付自检。
 > - **插件自动化测试**：[PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)（日常命令） · [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md)（62 钩子测试矩阵与 Schema）。
-> - **官方独立工具包**：[`KevinChen222/WeiloX-Plugin-SDK`](https://github.com/KevinChen222/WeiloX-Plugin-SDK)（推荐，无需克隆宿主仓） · Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · 类型 [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · 全 62 钩子示例 [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · 单文件示例 [`demo-plugin.js`](./plugin-sdk/demo-plugin.js)。
+> - **官方独立工具包与参考插件**：[`KevinChen222/WeiloX-Plugin-SDK`](https://github.com/KevinChen222/WeiloX-Plugin-SDK)（推荐，无需克隆宿主仓） · Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · 类型 [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · 全 62 钩子示例 [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · 单文件示例 [`demo-plugin.js`](./plugin-sdk/demo-plugin.js) · **独立多实例自建服参考插件（Navidrome / OpenSubsonic）**：[`plugins/navidrome/`](../plugins/navidrome/plugin.json)。
 
 > [!IMPORTANT]
 > **净室声明**：WeiloX 仅提供开源播放器宿主与隔离脚本运行时，不内置、不托管任何第三方平台脚本或音源接口；所有插件均由开发者或用户自主编写导入。文档中 `*.example.com` 均为虚构占位域名。当前宿主版本以 [`app/build.gradle.kts`](../app/build.gradle.kts) / `DEFAULT_HOST_VERSION` 为准。
@@ -56,12 +56,12 @@ my-plugin-pkg/
 | `networkPolicy` | `object` | 否 | 公网（拦私网） | `{ allowedHosts?: string[], allowPrivateNetwork?: boolean, deriveHostsFromEndpointVariables?: boolean }`（见 §2.2） |
 | `requestPolicy` | `object` | 否 | 并发3/间隔0/429开/批25 | `{ maxConcurrentRequests?: 1..8, minRequestIntervalMs?: 0..5000, respectRetryAfter?: boolean, allowPreload?: bool\|null, allowDownload?: bool\|null, maxPlaylistBatchSize?: 1..100 }` |
 | `requestHeaders` | `array` | 否 | `[]` | `[{ hosts: string[], kinds: ("image"\|"audio")[], headers: Record<string,string> }]`（见 §2.3） |
-| `userVariables` | `array` | 否 | `[]` | `[{ key, name?, hint?, secret?, type?, options?, helpUrl? }]`（见 [进阶指南](./PLUGIN_DEVELOPMENT_ADVANCED.md#4-三态认证契约原生-mochi-登录-ui)） |
+| `userVariables` | `array` | 否 | `[]` | `[{ key, name?, hint?, secret?, type? ("text"\|"password"\|"boolean"\|"select"\|"endpoint_list"), options?, endpointListSpec?, helpUrl? }]`（见 [进阶指南](./PLUGIN_DEVELOPMENT_ADVANCED.md#4-三态认证契约原生-mochi-登录-ui)） |
 | `webAuth` / `qrAuth` | `object` | 否 | — | 网页登录与二维码静态配置（见 [进阶指南](./PLUGIN_DEVELOPMENT_ADVANCED.md#4-三态认证契约原生-mochi-登录-ui)） |
 | `librarySections` | `array` | 否 | `[]` | 最多 **12** 项自定义资料库栏目（见 [进阶指南](./PLUGIN_DEVELOPMENT_ADVANCED.md#3-一级播客护栏与灵活插件扩展v2036)） |
 | `hiddenLibraryCategories` | `string[]` | 否 | `[]` | 隐藏内置分类：`"playlists"` \| `"favorites"` \| `"songs"` \| `"albums"` \| `"artists"` \| `"podcasts"` |
 | `customSearchTypes` | `array` | 否 | `[]` | 最多 **6** 项自定义搜索标签（别名 `customSearchTabs`，禁与 17 个内置键冲突） |
-| `supportsMultiInstance` | `boolean` | 否 | `false` | 设为 `true` 时允许用户基于同一安装包创建多个隔离服务器/账号实例 |
+| `supportsMultiInstance` | `boolean` | 否 | `false` | 设为 `true` 时允许用户基于同一安装包创建多个隔离服务器/账号实例（`plugin:<pkg>@<inst>`），共享只读代码与字节码缓存，完全隔离凭据、端点、Cookie、存储与曲库作用域 |
 
 ### 1.3 确定性 `pluginId`、零重装双语 `locales/*.json` 与相对 `require`
 
@@ -71,7 +71,7 @@ my-plugin-pkg/
 
 ### 1.4 安全打包硬红线（违反任一条导入即拒）
 
-- **体积**：原始 ZIP `<= 4.5 MiB`（Backup v5 本地嵌入上限 `<= 2 MiB`，且绝不导出凭据）；解压总计 **`<= 4 MiB`**（流式计量防炸弹）；单文本/JS/JSON 文件 **`<= 1 MiB`**（合法 UTF-8）；单文件 `.js` `<= 2 MiB`。
+- **体积**：原始 ZIP `<= 4.5 MiB`（Backup v6 本地嵌入上限 `<= 2 MiB`，且绝不导出凭据）；解压总计 **`<= 4 MiB`**（流式计量防炸弹）；单文本/JS/JSON 文件 **`<= 1 MiB`**（合法 UTF-8）；单文件 `.js` `<= 2 MiB`。
 - **图标与文件数**：图标 **`<= 128 KiB`** 且严格校验魔数 **PNG**（`89 50 4E 47 0D 0A 1A 0A`）/ **WebP**（`RIFF....WEBP`）/ **JPEG**（`FF D8 FF`）；有效文件总数 **`<= 64`**。
 - **路径与二进制防护**：拦截 Zip Slip（`..`、前导 `/`、`\`、控制字符）与符号链接；严禁 `.so`/`.dex`/`.jar`/`.apk`/`.exe`/`.sh`/`.wasm`/`.svg`/`.xml`/`.html` 及文本内 ELF/DEX/嵌套 ZIP 魔数。
 
@@ -92,10 +92,12 @@ my-plugin-pkg/
 
 - **沙箱性能机制**：`:source_sandbox` 内置 **4 线程 QuickJS 工作池**（`MAX_WORKER_THREADS = 4`）并发执行；多文件模块按包级 `(codeSha256, modulePath)` 键复用 QuickJS 字节码缓存；插件曲目活跃播放时沙箱空闲保活自动延长至 **10 分钟**（暂停、停止或切回非插件源后重新计时 **45 秒**释放进程）；`env.storage` 采用异步合并刷盘以减少加密 I/O 抖动。
 
-### 2.2 `networkPolicy`（强制白名单与 SSRF 防护）
+### 2.2 `networkPolicy`、动态端点白名单、通用 TOFU TLS 与跨通道流量预算
 
 - `allowedHosts`：精确域名（`"api.example.com"`）或子域通配（`"*.cdn.example.com"`，不匹配根域本身，避免裸 `"*"`），仅放行 `http://`/`https://`。
+- **动态端点白名单（`deriveHostsFromEndpointVariables: true`）与通用 TOFU TLS**：自建/私有服务器插件（如 [`plugins/navidrome/`](../plugins/navidrome/plugin.json)）可在 `userVariables` 中声明 `type: "endpoint_list"`（配置 `endpointListSpec: { maxEndpoints, allowInsecureHttp, supportsTofuPinning, defaultRouteMode, defaultUrlPlaceholder }`）并在 `networkPolicy` 开启 `deriveHostsFromEndpointVariables: true`。宿主会自动从用户配置的端点列表派生精确白名单主机（未配置端点时 fail-closed 拒绝出站），原生提供内网/外网多地址故障转移、`TofuCertificateRegistry` 通用自签证书首次信任指纹钉扎，并通过只读 `env.endpoints`、`env.network` 与 `env.reportEndpointOutcome(endpointId, { ok, latencyMs?, statusCode?, errorCode? })` 向脚本同步实时端点健康与排序。
 - **首跳 + 逐跳重定向校验**：对 `301/302/303/307/308`（及 SABR 重定向）每跳重检白名单与 DNS 解析后 IP；默认 `allowPrivateNetwork: false` 拦截回环/私网/链路本地/CGNAT/保留网段及 DNS 重绑定（兼容公网域名经代理 TUN Fake-IP `198.18.0.0/15`）。跨主机、跨端口或 HTTPS→HTTP 降级时自动剥离**全部敏感认证头**（`Cookie`/`Authorization`/`Proxy-Authorization` 及所有 token/auth/session/secret/key 类自定义头）。URL 更新新增域名或放宽私网时弹窗要求用户确认。
+- **跨通道流量预算（`PerSourceTrafficBudget`）**：QuickJS HTTP 代理、Media3 音频流、Coil 封面拉取与离线下载按 `ServerId` 统一共享四级优先级流量预算（`PLAYBACK > INTERACTIVE > DOWNLOAD > BACKGROUND`，默认单源 4 并发并预留播放专属槽位），防止低配 NAS 或反代雪崩。
 
 ### 2.3 声明式 `requestHeaders` 与 `{size}` 封面模板
 
@@ -107,7 +109,10 @@ my-plugin-pkg/
 
 - **加密 CookieJar 与原生级请求身份**：每插件独立 Android Keystore AES-256-GCM 加密，保留 `SameSite` 并对 `__Secure-*`/`__Host-*` 强制 `Secure`/`hostOnly` 语义。常规请求默认携带与 WebView 登录一致的去 `; wv` 浏览器 `User-Agent` 与应用 `Accept-Language`（插件显式头始终优先，支持 `Accept-Encoding: identity` 透传），不额外注入宿主专属标识头；显式 `Cookie` 与 CookieJar 合并（显式优先）；传入 `headers["X-WeiloX-Replace-Cookie"] = "true"`（发出前自动剥离）则仅发显式 `Cookie`；传入 `withCredentials: false` / `credentials: "omit"` / `Cookie: ""` 则不带旧 Cookie 且默认不保存 `Set-Cookie`（可用 `saveResponseCookies: true` 覆盖）。响应 `headers['set-cookie']` 为 `string[]`。脚本可通过 `env.cookies.get(urlOrDomain)` / `env.cookies.getHeader(urlOrDomain)` 实时读取受 `networkPolicy` 与 RFC 6265 约束的最新 Cookie，并通过 `env.userAgent` / `env.acceptLanguage` 读取当前会话身份。
 - **加密 KV `env.storage`**：`get(k)`、`set(k, jsonVal)`、`remove(k)`、`keys()`；硬限额：**最多 `128` 键、键名 `<= 256` 字符、单值 `<= 64 KiB`、总计 `<= 256 KiB`**（超限抛 `STORAGE_QUOTA_EXCEEDED`）。
-- **隐私与快照**：主页、日推（04:00 跨日）、资料库、订阅播客与单集断点（最近 200 条）按 `(pluginId, accountScope)` 存轻量 SWR 快照，**绝不入 Room 曲库、绝不进 Backup v5**，登出/卸载即清。
+- **隐私、多实例与 `CatalogSyncFacet` Room 镜像门控**：
+  - 当 `supportsMultiInstance: true` 时，宿主按 `scopeKey`（`<packageId>@<instanceId>`，对应 `ServerId = plugin:<pkg>@<inst>`）完全隔离每个实例的 `userVariables`、CookieJar、`env.storage`、TOFU 证书与快照，并向脚本注入 `env.packageId` 与 `env.instanceId`。
+  - 默认流媒体插件（`supportsFullCatalogSync == false`）严禁写入 Room 曲库表（0 Room 写入），主页、日推（04:00 跨日）、资料库、订阅播客与单集断点（最近 200 条）按 `(scopeKey, accountScope)` 存轻量 SWR 快照，登出/卸载即清；**仅当插件显式导出 `syncCatalogPage`（及可选 `getMusicFolders`/`getGenres`）启用 `CatalogSyncFacet`（`supportsFullCatalogSync == true`）时**，宿主才允许将清洗后的曲库按 `serverId` 镜像至 Room v16 以支持离线全文检索与大曲库分页。
+  - Cookie、凭据、明文 `userVariables` 与 `env.storage` **绝不进 Backup v6**（Backup v6 仅可选保存非敏感的多实例配置拓扑）。
 
 ---
 
@@ -164,14 +169,17 @@ node -e 'JSON.parse(require("fs").readFileSync("my-plugin-pkg/plugin.json","utf8
 # 2. 纯命令行打包（plugin.json 位于 ZIP 根目录）
 (cd my-plugin-pkg && zip -r -X ../my-plugin.zip plugin.json icon.png locales src -x "*.DS_Store" "*__MACOSX*" "*Thumbs.db")
 
-# 3. WeiloX 真实 JVM QuickJS 沙箱离线校验（支持目录、.zip/.wlxplugin、.js）
+# 3. WeiloX 真实 JVM QuickJS 沙箱离线校验（支持目录、.zip/.wlxplugin、.js；也可直接验证独立参考插件 plugins/navidrome）
 ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -Plang=zh-CN --no-daemon
+./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=plugins/navidrome -Plang=zh-CN --no-daemon
 
 # 4. 离线 JVM 契约测试（与设备端共享 PluginTestRunReport JSON 契约）
 ./gradlew :core:plugin-runtime:testPluginContract -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -Plang=zh-CN --no-daemon
+./gradlew :core:plugin-runtime:testPluginContract -PpluginFile=plugins/navidrome -Plang=zh-CN --no-daemon
 
 # 5. 校验并确定性打包 .zip（有错误自动拒绝打包）
 ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
+./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=plugins/navidrome -PoutputZip=/tmp/navidrome-plugin.zip --no-daemon
 
 # 6. 可选 TypeScript / 第三方纯 JS 库 esbuild 打包（保持内置垫片 external）
 npx esbuild src/index.ts --bundle --platform=neutral --format=cjs --target=es2020 \

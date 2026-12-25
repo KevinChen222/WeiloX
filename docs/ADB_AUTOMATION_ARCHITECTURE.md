@@ -24,6 +24,8 @@
   - `DiagnosticsSource`（`@IntoSet`）与 `DiagnosticsCorrelationContext` — 可插拔诊断数据源，支持按源配置的脱敏策略与请求关联 ID。
 - **`:app` 宿主集成**：
   - 仅限 Debug 构建的 `ContentProvider`，Authority 为 `com.amplayer.navidrome.debug`（Release 构建中完全不存在）；以及插件开发 `ContentProvider`，Authority 为 `com.amplayer.navidrome.plugins`（`${applicationId}.plugins`）。
+  - `AppAutomationStateProvider` 向 `/v1/state` 注入纯宿主壳实时观测字段：`serverKind`（`none` / `local_folder` / `plugin` / `legacy_subsonic`）、`pluginPackageId`、`pluginInstanceId`、`installedPluginCount`、`hasPendingLegacyMigration`、`supportsFullCatalogSync`、播放连接与队列状态以及当前 UI/艺人页样式变体。
+  - 各业务域贡献者（`ServersAndOnboardingAutomationContributor`、`SettingsAutomation`、`PlayerAutomation`、`LibraryAutomation`、`PluginAutomation`）经 `@IntoSet` 注册全部引导、音源管理、公开分享与多实例插件目标及导航边，消除不可达/不可观测死角。
   - 设置入口位于 **设置 -> 系统 -> ADB 测试会话**（`SettingsSubPage.ADB_TEST_SESSION`），提供仅限人工操作的手动会话控制、可选的 ADB 自动启动预授权（时长 `15` / `30` / `60` / `120` 分钟；有效期 `1 天` / `7 天` / `30 天` / `永久`）、各项权限范围开关、开发白名单插件标签撤销，以及两项独立的撤销操作。
 
 ---
@@ -38,7 +40,7 @@
 - **纯内存活跃会话 vs. `noBackupFilesDir` 预授权**：
   - 活跃会话状态、实时授权记录与 MCP Bearer Token **严格仅驻留内存**，在手动撤销、TTL 到期或进程退出时立即销毁。
   - 可选的 ADB 自动启动预授权（`AdbPreAuthConfig`）以原子方式写入私有目录 `context.noBackupFilesDir/adb_automation_preauth.json`。其中**仅包含非敏感边界配置**（默认关闭；单次时长预设 `15`/`30`/`60`/`120` 分钟，默认 `30` 分钟；有效期预设 `1d`/`7d`/`30d`/`permanent`，默认 `7d`；`allowAutoRenew` 默认关闭；允许范围默认 `ui_read_nav` + `diagnostics` + `screenshots`；可选持久化开发白名单 `allowedPluginIds`；可选非破坏性插件测试白名单 `allowedPluginTestIds`；以及按范围约束的 `allowedPlaylistReadAccounts`）。
-  - 由于存放在 `noBackupFilesDir`，预授权文件会被 Android Auto Backup、WeiloX Backup v5、DataStore 与 SharedPreferences 自动排除，确保授权绝不随备份或换机迁移。
+  - 由于存放在 `noBackupFilesDir`，预授权文件会被 Android Auto Backup、WeiloX Backup v6、DataStore 与 SharedPreferences 自动排除，确保授权绝不随备份或换机迁移。
 - **硬性禁止预授权的范围（`PREAUTH_FORBIDDEN_SCOPES`）**：`playlist_write`、`playlist_nav`、`mcp_loopback` 与 `plugin_test_playback` **永远不能**被预授权；即便磁盘文件被篡改，`AdbPreAuthConfig.sanitized()` 也会将其剥离，`start_session` 亦会以 `self_elevation_forbidden` 拒绝。
 - **两项独立的撤销操作**：
   1. **结束当前会话**（界面按钮或 `stop_session`）：仅终止当前内存中的活跃会话，保留预授权配置。
@@ -85,7 +87,7 @@
 
 当任何自动化调用尝试执行以下操作时，`SelfElevationGuard` 均直接返回 `self_elevation_forbidden`（`403`）：
 
-- 定位或变更 `settings.adb_test_session*`、`adb_test_session*`、`automation_session*`、`plugin_privilege*`、`plugin_permission_confirm*`、`mcp_bridge*` 或任何预授权控件（`preauth`、`pre_auth`、`auto_start`、`autostart`、`auto_renew`、`autorenew`、`allowed_plugin`、`allowed_plugin_test`、`plugin_test_preauth`、`plugin_test_allowlist`、`revoke_preauth`、`preauth_expiry`、`allowed_playlist_read`）。
+- 定位或变更 `settings.adb_test_session*`、`adb_test_session*`、`automation_session*`、`plugin_privilege*`、`plugin_permission_confirm*`、`mcp_bridge*` 或任何预授权控件（`preauth`、`pre_auth`、`auto_start`、`autostart`、`auto_renew`、`autorenew`、`allowed_plugin`、`allowed_plugin_test`、`plugin_test_preauth`、`plugin_test_allowlist`、`revoke_preauth`、`preauth_expiry`、`allowed_playlist_read`），以及任何在目标目录中声明了 `protectedFromMutation = true` 的敏感控件（如引导/迁移破坏性操作、插件登录认证面板、密码/令牌变量保存与清空、插件导入确认、删除实例/卸载/重置本地目录、删除远端分享等）。
 - 发起任何修改预授权设置、授予/扩大权限范围（包括 `grant_plugin_test`、`enable_plugin_test`、`set_plugin_test`）、批准插件安装或权限升级，或开关/轮换 MCP 桥接配置的动作。
 - 读取、复制、展示或导出原始 MCP Bearer Token（包括通过 `/v1/state?target=...`）。
 
@@ -93,17 +95,17 @@
 
 ---
 
-## 6. 歌单工具授权、幂等账本与 `Retry-After` 解耦
+## 6. 歌单工具授权、Local-First 后端、幂等账本与 `Retry-After` 解耦
 
-全部六项歌单工具均通过 `AgentPluginToolDispatcher` 执行，无论经由 ADB `--method invoke` 还是可选的回环 MCP 桥接调用，均享有完全一致的参数校验、配额记账与脱敏逻辑。
+全部六项歌单工具均通过 `AgentPluginToolDispatcher` 委派至 Local-First 实现 `AppAgentPlaylistBackend` 执行，同时覆盖**本地文件夹曲库（`local_folder` + `LibraryRepository`）**与**已启用的一级插件实例（含多实例 `plugin:<pkg>@<inst>`）**，无论经由 ADB `--method invoke` 还是可选的回环 MCP 桥接调用，均享有完全一致的参数校验、配额记账与脱敏逻辑。
 
 ### 按 `(serverId, accountRef)` 维度的授权与隔离
-- **独立内存态授权**：用户在 **设置 -> 系统 -> ADB 测试会话 -> 逐账号歌单授权** 中，可为每个已登录的插件 `(serverId, accountRef)` 独立开关 **读取（`playlist_read`）**、**写入（`playlist_write`）** 与 **写入后打开（`playlist_nav`）**。
+- **独立内存态授权**：用户在 **设置 -> 系统 -> ADB 测试会话 -> 逐账号歌单授权** 中，可为每个音源实例 `(serverId, accountRef)` 独立开关 **读取（`playlist_read`）**、**写入（`playlist_write`）** 与 **写入后打开（`playlist_nav`）**。
 - **写入/跳转绝不预授权**：逐账号授权严格仅在当前活跃会话的内存中有效，与测试/插件安装权限彻底解耦，并在会话撤销、TTL 过期、退出登录或切换账号（`onServerAccountChanged`）时立即失效。
-- **静默后台写入**：歌单读写通过 `SourceRegistry` 直接作用于任意已授权的 `serverId`，不会切换当前活跃音源，也不会打断播放。写入后的 UI 跳转（`openAfterWrite`，默认 `true`）仅在已授予 `playlist_nav`、设备已解锁、WeiloX 位于前台且无阻塞弹窗时执行；若目标音源非当前活跃源且 `allowServerSwitch` 为 `false`（默认），则 `navigationStatus` 返回 `skipped_server_switch_disallowed`，而 `mutationStatus` 保持已提交状态（`created` / `completed`）。
+- **静默后台写入**：歌单读写通过 `LibraryRepository`（本地源）或 `SourceRegistry`（插件实例）直接作用于任意已授权的 `serverId`，不会切换当前活跃音源，也不会打断播放。写入后的 UI 跳转（`openAfterWrite`，默认 `true`）仅在已授予 `playlist_nav`、设备已解锁、WeiloX 位于前台且无阻塞弹窗时执行；若目标音源非当前活跃源且 `allowServerSwitch` 为 `false`（默认），则 `navigationStatus` 返回 `skipped_server_switch_disallowed`，而 `mutationStatus` 保持已提交状态（`created` / `completed`）。
 
 ### 脱敏幂等账本（`noBackupFilesDir/adb_mutation_ledger.json`）
-- 写入类工具（`create_playlist`、`modify_playlist_tracks`）要求调用方传入 `requestId`，并将脱敏后的事务摘要（哈希后的 `accountRef`、`argsFingerprint`、`createdPlaylistId`、`mutationStatus` 以及各曲目 ID 列表——绝不含 Cookie、Token 或插件不透明载荷）持久化到私有文件 `context.noBackupFilesDir/adb_mutation_ledger.json`（不参与 Android Auto Backup 与 WeiloX Backup v5）。
+- 写入类工具（`create_playlist`、`modify_playlist_tracks`）要求调用方传入 `requestId`，并将脱敏后的事务摘要（哈希后的 `accountRef`、`argsFingerprint`、`createdPlaylistId`、`mutationStatus` 以及各曲目 ID 列表——绝不含 Cookie、Token 或插件不透明载荷）持久化到私有文件 `context.noBackupFilesDir/adb_mutation_ledger.json`（不参与 Android Auto Backup 与 WeiloX Backup v6）。
 - 以相同参数重放同一 `requestId` 时，直接返回已保留的结果（`already_completed`、`partial` 或 `unverified`），避免重复创建歌单或重复写入；若以不同参数复用同一 `requestId`，则返回 `request_id_conflict`。
 - 发生瞬时断连后，`/v1/result/<requestId>` 也可从本地账本恢复已落定的变更摘要。
 

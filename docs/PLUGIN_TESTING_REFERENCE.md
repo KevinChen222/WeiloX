@@ -1,7 +1,7 @@
 # WeiloX 插件测试框架参考（矩阵、Schema 与扩展）
 
 > **插件测试文档导航（按用途查阅）**
-> - **深度参考与框架扩展（本文）**：架构与安全保证、三层/五类能力/九大套件/根因分类体系、完整 62 钩子 + 2 LX 增强器矩阵、不透明 `entityRef` 链式引用、播放上下文恢复、`PluginLyricsParseInspector`、JSON Schema，以及贡献者新增钩子 6 文件对齐清单。
+> - **深度参考与框架扩展（本文）**：架构与安全保证、三层/五类能力/九大套件/根因分类体系、完整 62 钩子 + 2 LX 增强器（共 64 项）矩阵、多实例与自建服集成检查、不透明 `entityRef` 链式引用、播放上下文恢复、`PluginLyricsParseInspector`、JSON Schema，以及贡献者新增钩子 6 文件对齐清单。
 > - **日常测试与工作流**：[PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)
 > - **相关指南**：[ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md) · [ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md) · [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](./PLUGIN_DEVELOPMENT_GUIDE.en.md) · [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)。
 
@@ -38,7 +38,7 @@
 
 | Scope 枚举 | 协议线名 | 用途与预授权策略 |
 | :--- | :--- | :--- |
-| `PLUGIN_TEST_READ` | `plugin_test_read` | 全部 `12` 个 `plugin.*` 工具与非破坏性契约/运行时读取的基础必需权限。支持按 **`pluginId` 可选预授权**，允许列表 `allowedPluginTestIds` 原子写入私有 `context.noBackupFilesDir/adb_automation_preauth.json`（排除出 Android Auto Backup 与 WeiloX Backup v5）。 |
+| `PLUGIN_TEST_READ` | `plugin_test_read` | 全部 `12` 个 `plugin.*` 工具与非破坏性契约/运行时读取的基础必需权限。支持按 **`pluginId` 可选预授权**，允许列表 `allowedPluginTestIds` 原子写入私有 `context.noBackupFilesDir/adb_automation_preauth.json`（排除出 Android Auto Backup 与 WeiloX Backup v6）。 |
 | `PLUGIN_TEST_PLAYBACK` | `plugin_test_playback` | 真实播放验证（`runtime.playback.e2e`）与 `integration.ui.playback_sync` 必需。**预授权硬禁止**（`PREAUTH_FORBIDDEN_SCOPES`）：由 `AdbPreAuthConfig.sanitized()` 剥离，且 `start_session` 会以 `self_elevation_forbidden` 拒绝。 |
 | `PLAYLIST_WRITE` | `playlist_write` | 14 个账号/歌单/分享/播放记录写操作钩子必需，须同时具备 `plugin_test_read` **以及**内存态按 `(serverId, accountRef)` 维度的歌单写入授权。**预授权硬禁止**（`PREAUTH_FORBIDDEN_SCOPES`）。 |
 
@@ -112,9 +112,9 @@
 
 ---
 
-## 3. 完整钩子覆盖矩阵（62 项一级钩子 + 2 项 LX 增强器动作）
+## 3. 完整钩子覆盖矩阵（62 项一级钩子 + 2 项 LX 增强器动作 = 共 64 项）
 
-唯一数据源为 `PluginTestHookCatalog`（`core/source/src/main/kotlin/com/amplayer/navidrome/core/source/plugin/testing/PluginTestHookCatalog.kt`），由 `PluginTestingFrameworkCoverageGuardTest` 持续与 `docs/plugin-sdk/weilox-plugin.d.ts`、`PluginHookRegistry.kt`、`AppPluginTestRuntimeSpi` 及 `docs/plugin-sdk/demo-plugin-pkg` 交叉守护对齐。
+唯一数据源为 `PluginTestHookCatalog`（`core/source/src/main/kotlin/com/amplayer/navidrome/core/source/plugin/testing/PluginTestHookCatalog.kt`），由 `PluginTestingFrameworkCoverageGuardTest` 持续与 `docs/plugin-sdk/weilox-plugin.d.ts`、`PluginHookRegistry.kt`、`AppPluginTestRuntimeSpi` 及 `docs/plugin-sdk/demo-plugin-pkg` 交叉守护对齐。多实例插件（`supportsMultiInstance: true`，如 [`plugins/navidrome/`](../plugins/navidrome/plugin.json)）的每个实例按 `scopeKey`（`<packageId>@<instanceId>`）在 `plugin.inspect`、`plugin.capabilities` 与 `PluginTestEntityRefCache` 中独立隔离校验，并覆盖自建服全库同步（`syncCatalogPage` / `getMusicFolders` / `getGenres`）、`getCoverArt`、`scrobble`、`savePlayQueue` 与 `listShares`/`deleteShare` 等完整自建能力链路。
 
 ### 3.1 62 项一级插件钩子（60 顶层 + 2 项 `qrAuth` 嵌套）
 
@@ -406,17 +406,22 @@ abstract fun bindMyFeaturePluginTestContributor(
 
 完成绑定后，新用例将自动被 `plugin.test.catalog` 发现、被 `plugin.test.schema` 描述、被 `plugin.test.run` 调用，并自动纳入 `plugin.test.suite` 对应的套件。
 
-### 6.2 新增插件钩子必检 6 文件对齐清单
+### 6.2 新增插件钩子必检 6 文件对齐清单（落实插件接口预留铁律）
 
-每当引入新的规范 WeiloX 插件钩子（或 LX 增强器动作）时，须同步更新以下 6 处，使 `PluginTestingFrameworkCoverageGuardTest` 保持 100% 对齐：
+WeiloX 要求**每次新增宿主功能都主动为插件预留接口**；每当引入新的规范 WeiloX 插件钩子（或 LX 增强器动作）时，须同步更新以下 6 处，使 `PluginTestingFrameworkCoverageGuardTest` 保持 100% 对齐：
 
 1. **SDK TypeScript 声明**：在 `docs/plugin-sdk/weilox-plugin.d.ts` 中向 `WeiloXPlugin`（或 `PluginQrAuthSpec` / `LxSourceConfig.actions`）添加可选钩子签名。
 2. **运行时钩子注册表**：在 `core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/adapter/PluginHookRegistry.kt` 添加钩子常量并登记到 `ALL_HOOKS`。
 3. **共享测试目录**：在 `core/source/src/main/kotlin/com/amplayer/navidrome/core/source/plugin/testing/PluginTestHookCatalog.kt` 的 `PRIMARY_HOOKS`（或 `LX_ENHANCER_ACTIONS`）添加 `PluginTestHookDescriptor` 条目（`BuiltInPluginContractTestContributor` 与 `BuiltInPluginRuntimeTestContributor` 会据此自动生成 `contract.hook.<name>` 与 `runtime.hook.<name>`）。
 4. **宿主运行时 SPI 分发器**：在 `app/src/main/kotlin/com/amplayer/navidrome/automation/plugintest/AppPluginTestCatalogHooks.kt` 或 `app/src/main/kotlin/com/amplayer/navidrome/automation/plugintest/AppPluginTestAccountAndMutationHooks.kt` 中添加真实钩子分发（禁止静默穿透；二者由 `AppPluginTestRuntimeSpi.kt` 调用，且两个 `SUPPORTED_HOOKS` 集合必须互不相交）。
-5. **净室参考插件**：在 `docs/plugin-sdk/demo-plugin-pkg/src/index.js` 导出净室参考实现（仅使用 `example.com`，严禁真实第三方域名与 `localhost` IP 字面量）。
-6. **验证对齐与离线契约**：
+5. **净室参考插件与双语文档**：在 `docs/plugin-sdk/demo-plugin-pkg/src/index.js` 导出净室参考实现（仅使用 `example.com`，严禁真实第三方域名与 `localhost` IP 字面量），并同步中英插件指南；若涉及自建服能力，同步维护独立参考插件 `plugins/navidrome/`。
+6. **验证对齐、离线契约与打包**：
    ```bash
    ./gradlew :app:testDebugUnitTest --tests "*PluginTestingFrameworkCoverageGuardTest" \
-     :core:plugin-runtime:testPluginContract -PpluginFile=docs/plugin-sdk/demo-plugin-pkg
+     :core:plugin-runtime:verifyPluginScript :core:plugin-runtime:testPluginContract \
+     -PpluginFile=docs/plugin-sdk/demo-plugin-pkg
+   ./gradlew :core:plugin-runtime:verifyPluginScript :core:plugin-runtime:testPluginContract \
+     -PpluginFile=plugins/navidrome
+   ./gradlew :core:plugin-runtime:packPluginZip \
+     -PpluginDir=plugins/navidrome -PoutputZip=/tmp/navidrome-plugin.zip
    ```
