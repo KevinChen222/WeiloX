@@ -107,6 +107,7 @@ internal data class SettingsStorageDisplayState(
     val activeSourceName: String?,
     val isActiveSourcePlugin: Boolean,
     val isActiveSourceSubsonic: Boolean,
+    val supportsCatalogIndexRebuild: Boolean = isActiveSourceSubsonic,
     val effectiveSourceCount: Int,
     val offlineMode: Boolean,
     val streamCacheQuotaMb: Int,
@@ -161,6 +162,7 @@ internal fun resolveSettingsStorageDisplayState(
     clearFeedback: SettingsStorageClearFeedbackSnapshot,
     otherCacheLimitMb: Int,
     cacheRefreshPreset: CacheRefreshPreset,
+    activeServerSupportsFullCatalogSync: Boolean = activeServer != null && activeServer.isSubsonic,
 ): SettingsStorageDisplayState {
     val effectiveSourceCount = maxOf(serverCount, perSourceStats.totalConfiguredSourceCount)
     val activeSourceId = activeServer?.id ?: perSourceStats.activeSourceId
@@ -227,6 +229,8 @@ internal fun resolveSettingsStorageDisplayState(
         activeSourceName = activeSourceName,
         isActiveSourcePlugin = activeServer?.isPlugin == true,
         isActiveSourceSubsonic = activeServer != null && activeServer.isSubsonic,
+        supportsCatalogIndexRebuild = activeServer != null && !activeServer.isLocalFolder &&
+            (activeServer.isSubsonic || activeServerSupportsFullCatalogSync),
         effectiveSourceCount = effectiveSourceCount,
         offlineMode = playbackSettings.offlineMode,
         streamCacheQuotaMb = playbackSettings.cacheSizeLimitMb,
@@ -298,6 +302,7 @@ internal fun rememberSettingsStorageDisplayState(
     clearFeedbackState: SettingsStorageClearFeedbackState,
     otherCacheLimitMb: Int,
     cacheRefreshPreset: CacheRefreshPreset,
+    activeServerSupportsFullCatalogSync: Boolean = activeServer != null && activeServer.isSubsonic,
 ): SettingsStorageDisplayState = resolveSettingsStorageDisplayState(
     activeServer = activeServer,
     activeServerDisplayName = activeServer?.displayName(),
@@ -308,6 +313,7 @@ internal fun rememberSettingsStorageDisplayState(
     clearFeedback = clearFeedbackState.snapshot(),
     otherCacheLimitMb = otherCacheLimitMb,
     cacheRefreshPreset = cacheRefreshPreset,
+    activeServerSupportsFullCatalogSync = activeServerSupportsFullCatalogSync,
 )
 
 @Composable

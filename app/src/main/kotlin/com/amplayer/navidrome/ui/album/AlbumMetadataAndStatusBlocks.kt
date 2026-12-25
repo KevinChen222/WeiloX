@@ -77,6 +77,7 @@ import com.amplayer.navidrome.ui.AlbumMetadataFormatter
 import com.amplayer.navidrome.ui.DetailCornerActionCapsule
 import com.amplayer.navidrome.ui.DetailCornerBackButton
 import com.amplayer.navidrome.ui.DetailCornerGlassSpec
+import com.amplayer.navidrome.ui.DetailCornerMoreButton
 import com.amplayer.navidrome.ui.DetailCornerTopBar
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
@@ -799,10 +800,10 @@ internal fun AlbumDetailTopBar(
 
         if (album != null) {
             val songActions = LocalSongActions.current
+            val isLocalAlbum = album.serverId.isLocalFolderId
             val allDownloaded = songs.isNotEmpty() && songs.all { it.id in downloadedSongIds }
             val openAlbumMoreMenu: (Rect) -> Unit = { bounds ->
-                val rootHeight = view.height.coerceAtLeast(1).toFloat()
-                val anchorY = (bounds.center.y / rootHeight).coerceIn(0.05f, 0.95f)
+                val anchorY = (bounds.center.y / view.height.coerceAtLeast(1).toFloat()).coerceIn(0.05f, 0.95f)
                 contextMenu?.showAlbumMenu(
                     album = album,
                     anchorYFraction = anchorY,
@@ -817,11 +818,7 @@ internal fun AlbumDetailTopBar(
                     accentColor = colors.brandPrimary,
                     onPlayNext = {
                         if (songs.isNotEmpty()) {
-                            if (onPlayAlbumNext != null) {
-                                onPlayAlbumNext(songs)
-                            } else {
-                                songs.firstOrNull()?.let(onPlayNext)
-                            }
+                            if (onPlayAlbumNext != null) onPlayAlbumNext(songs) else songs.firstOrNull()?.let(onPlayNext)
                             toastController.showSuccess(
                                 context.getString(R.string.bm_toast_added_play_next),
                                 album.title,
@@ -830,11 +827,7 @@ internal fun AlbumDetailTopBar(
                     },
                     onPlayLater = {
                         if (songs.isNotEmpty()) {
-                            if (onPlayAlbumLater != null) {
-                                onPlayAlbumLater(songs)
-                            } else {
-                                songs.firstOrNull()?.let(onPlayLater)
-                            }
+                            if (onPlayAlbumLater != null) onPlayAlbumLater(songs) else songs.firstOrNull()?.let(onPlayLater)
                             toastController.showSuccess(
                                 context.getString(R.string.bm_toast_added_play_later),
                                 album.title,
@@ -842,32 +835,27 @@ internal fun AlbumDetailTopBar(
                         }
                     },
                     onOpenDetail = {},
-                    onDownloadAlbum = { targetAlbum ->
+                    onDownloadAlbum = if (!isLocalAlbum && onDownloadAlbum != null) { targetAlbum ->
                         val outcome = resolveAlbumCacheConfirmOutcome(
-                            isLocalFolder = targetAlbum.serverId.isLocalFolderId,
+                            isLocalFolder = false,
                             allDownloaded = allDownloaded,
                             hasSongs = songs.isNotEmpty(),
-                            canDownload = onDownloadAlbum != null,
+                            canDownload = true,
                         )
                         if (outcome == AlbumCacheConfirmOutcome.START_DOWNLOAD) {
-                            onDownloadAlbum?.invoke(targetAlbum, songs)
+                            onDownloadAlbum(targetAlbum, songs)
                         }
                         outcome.showNotice(toastController, context)
-                    },
+                    } else {
+                        null },
                     onToggleFavorite = onToggleFavoriteAlbum?.let { handler ->
                         { targetAlbum ->
                             handler(targetAlbum)
-                            toastController.showSuccess(
-                                context.getString(
-                                    if (targetAlbum.isStarred) R.string.bm_album_unfavorited else R.string.bm_album_favorited,
-                                ),
-                                targetAlbum.title,
-                            )
+                            val msgRes = if (targetAlbum.isStarred) R.string.bm_album_unfavorited else R.string.bm_album_favorited
+                            toastController.showSuccess(context.getString(msgRes), targetAlbum.title)
                         }
                     },
-                    onShare = { targetAlbum ->
-                        songActions.shareAlbum(targetAlbum)
-                    },
+                    onShare = if (!isLocalAlbum) { targetAlbum -> songActions.shareAlbum(targetAlbum) } else null,
                     onAddToPlaylist = { targetAlbum ->
                         if (songs.isNotEmpty() && songs.size == targetAlbum.songCount) {
                             playlistActions.add(songs)
@@ -878,29 +866,41 @@ internal fun AlbumDetailTopBar(
                     onGoToArtists = onGoToArtists,
                 )
             }
-
-            DetailCornerActionCapsule(
-                spec = cornerGlassSpec,
-                backdrop = activeGlassBackdrop,
-                glassTier = glassTier,
-                canSampleBackdrop = { true },
-                primaryActionContentDescription = stringResource(R.string.bm_album_share_a11y),
-                primaryActionTestTag = "album_detail_share",
-                onPrimaryActionClick = { songActions.shareAlbum(album) },
-                moreAnchorId = ALBUM_DETAIL_MORE_ANCHOR_ID,
-                moreTestTag = "album_detail_more",
-                moreIconTint = animatedTopBarIconInk,
-                onOpenMoreMenu = openAlbumMoreMenu,
-                modifier = Modifier.align(Alignment.CenterEnd),
-            ) {
-                Image(
-                    painter = rememberVectorPainter(AmIcons.Share),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(animatedTopBarIconInk),
-                    modifier = Modifier
-                        .offset(x = (-1).dp, y = (-0.5).dp)
-                        .size(22.dp),
+            if (isLocalAlbum) {
+                DetailCornerMoreButton(
+                    spec = cornerGlassSpec,
+                    iconTint = animatedTopBarIconInk,
+                    backdrop = activeGlassBackdrop,
+                    anchorId = ALBUM_DETAIL_MORE_ANCHOR_ID,
+                    contentDescription = stringResource(R.string.bm_more_options),
+                    testTag = "album_detail_more",
+                    onOpenMenu = { _, bounds -> openAlbumMoreMenu(bounds) },
+                    glassTier = glassTier,
+                    canSampleBackdrop = { true },
+                    modifier = Modifier.align(Alignment.CenterEnd),
                 )
+            } else {
+                DetailCornerActionCapsule(
+                    spec = cornerGlassSpec,
+                    backdrop = activeGlassBackdrop,
+                    glassTier = glassTier,
+                    canSampleBackdrop = { true },
+                    primaryActionContentDescription = stringResource(R.string.bm_album_share_a11y),
+                    primaryActionTestTag = "album_detail_share",
+                    onPrimaryActionClick = { songActions.shareAlbum(album) },
+                    moreAnchorId = ALBUM_DETAIL_MORE_ANCHOR_ID,
+                    moreTestTag = "album_detail_more",
+                    moreIconTint = animatedTopBarIconInk,
+                    onOpenMoreMenu = openAlbumMoreMenu,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                ) {
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.Share),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(animatedTopBarIconInk),
+                        modifier = Modifier.offset(x = (-1).dp, y = (-0.5).dp).size(22.dp),
+                    )
+                }
             }
         }
     }

@@ -20,8 +20,8 @@ internal fun resolveLibraryCategoryCountLabelMatrix(
     activeServer: ServerConfig,
     pluginLibrary: PluginLibraryState? = null,
 ): String {
-    if (activeServer.isPlugin) {
-        val scoped = pluginLibrary?.takeIf { it.serverId == activeServer.id }
+    val scoped = if (activeServer.isPlugin) pluginLibrary?.takeIf { it.serverId == activeServer.id } else null
+    if (activeServer.isPlugin && scoped?.capabilities?.supportsFullCatalogSync != true) {
         return when (category) {
             LibraryCategoryKey.DOWNLOADS -> downloadedCount.takeIf { it > 0 }?.toString().orEmpty()
             LibraryCategoryKey.PLAYLISTS -> {
@@ -129,16 +129,18 @@ internal fun resolveLibraryDisplayedCategoriesMatrix(
     }
     val pluginExplicitlyHidden = pluginHiddenCategories.mapNotNull(::mapPluginHiddenCategoryTokenMatrix).toSet()
     return withoutUnavailablePodcasts.filterNot { key ->
-        if (key == LibraryCategoryKey.GENRES || key == LibraryCategoryKey.MUSIC_FOLDERS) return@filterNot true
         if (key in pluginExplicitlyHidden) return@filterNot true
-        val caps = pluginCapabilities ?: return@filterNot false
+        val caps = pluginCapabilities ?: return@filterNot (
+            key == LibraryCategoryKey.GENRES || key == LibraryCategoryKey.MUSIC_FOLDERS
+            )
+        val fullSync = caps.supportsFullCatalogSync
         when (key) {
             LibraryCategoryKey.PLAYLISTS -> false
-            LibraryCategoryKey.SONGS -> !caps.supportsUserLikedSongs
-            LibraryCategoryKey.ALBUMS -> !caps.supportsUserSavedAlbums
-            LibraryCategoryKey.ARTISTS -> !caps.supportsUserFollowedArtists
+            LibraryCategoryKey.SONGS -> !fullSync && !caps.supportsUserLikedSongs
+            LibraryCategoryKey.ALBUMS -> !fullSync && !caps.supportsUserSavedAlbums
+            LibraryCategoryKey.ARTISTS -> !fullSync && !caps.supportsUserFollowedArtists
             LibraryCategoryKey.PODCASTS -> !podcastAvailable
-            LibraryCategoryKey.STARRED -> !(
+            LibraryCategoryKey.STARRED -> !fullSync && !(
                 caps.supportsUserLikedSongs ||
                     caps.supportsUserSavedAlbums ||
                     caps.supportsUserFollowedArtists ||
@@ -146,9 +148,8 @@ internal fun resolveLibraryDisplayedCategoriesMatrix(
                     hasFavoriteCustomSections
                 )
             LibraryCategoryKey.DOWNLOADS -> false
-            LibraryCategoryKey.GENRES,
-            LibraryCategoryKey.MUSIC_FOLDERS,
-            -> true
+            LibraryCategoryKey.GENRES -> !(fullSync && caps.supportsGenres)
+            LibraryCategoryKey.MUSIC_FOLDERS -> !(fullSync && caps.supportsMusicFolders)
         }
     }
 }

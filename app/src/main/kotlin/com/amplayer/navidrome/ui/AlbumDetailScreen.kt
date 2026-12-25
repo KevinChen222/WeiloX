@@ -41,6 +41,7 @@ import coil3.compose.asPainter
 import coil3.memory.MemoryCache
 import coil3.request.SuccessResult
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -194,10 +195,9 @@ fun AlbumDetailScreen(
     )
     val collapseState = rememberLargeTitleCollapseState(
         listState = listState,
-        collapseStartDp = 240.dp,
-        collapseEndDp = 315.dp,
-        pinThresholdDp = 285.dp,
+        collapseStartDp = 240.dp, collapseEndDp = 315.dp, pinThresholdDp = 285.dp,
     )
+    RegisterAutomationScrollContainer("album.detail", listState = listState, collapseState = collapseState)
     // Single shared LiquidBackdrop on Layer A, kept live across nav transitions so glass controls
     // stay continuously transparent with zero white/opaque fallback flash, while recording ONLY the
     // top corner-chrome band instead of the full 1440x3120 scrolling track list.

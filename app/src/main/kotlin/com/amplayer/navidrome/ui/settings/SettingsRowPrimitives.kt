@@ -252,7 +252,7 @@ internal fun SettingsStorageAndCacheSection(
             testTag = "settings_open_downloads",
             onClick = actions.openDownloads,
         )
-        if (displayState.isActiveSourceSubsonic) {
+        if (displayState.supportsCatalogIndexRebuild) {
             SettingsNavigationRow(
                 title = stringResource(R.string.settings_storage_rebuild_index_title),
                 titleColor = colors.labelPrimary,
@@ -269,16 +269,17 @@ internal fun SettingsRebuildCatalogIndexDialog(
     activeServer: ServerConfig?,
     onDismiss: () -> Unit,
     onRebuildCatalogIndex: () -> Unit,
+    canRebuildCatalogIndex: Boolean = activeServer != null && activeServer.isSubsonic,
 ) {
     val context = LocalContext.current
     val colors = AmTheme.colors
     val toastController = LocalWeiloToastController.current
-    val rebuildDialogVisible = showRebuildIndexConfirm && activeServer != null && activeServer.isSubsonic
+    val rebuildDialogVisible = showRebuildIndexConfirm && activeServer != null && canRebuildCatalogIndex
     var lastRebuildServer by remember { mutableStateOf<ServerConfig?>(null) }
     if (rebuildDialogVisible) {
         lastRebuildServer = activeServer
     }
-    val rebuildTarget = activeServer?.takeIf { it.isSubsonic } ?: lastRebuildServer
+    val rebuildTarget = activeServer?.takeIf { canRebuildCatalogIndex } ?: lastRebuildServer
     if (rebuildTarget != null) {
         WeiloMochiDialog(
             visible = rebuildDialogVisible,

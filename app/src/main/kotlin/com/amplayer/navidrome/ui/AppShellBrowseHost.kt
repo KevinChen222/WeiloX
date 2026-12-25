@@ -353,9 +353,9 @@ private fun SignedInBrowseHost(
     val downloadsTabListState = rememberLazyListState()
     val searchListState = rememberLazyListState()
     val detailScrollStates = rememberBrowseDetailScrollStates()
+    val supportsRoomCatalog by libraryBrowseViewModel.activeSupportsFullCatalogSync.collectAsStateWithLifecycle()
     var hasVisitedAllAlbums by remember(signedInServer.id) { mutableStateOf(false) }
-    if (!hasVisitedAllAlbums &&
-        !signedInServer.isPlugin &&
+    if (!hasVisitedAllAlbums && supportsRoomCatalog &&
         (
             navState.selectedTab == AmTabDestination.ALBUMS ||
                 navState.backStack.any { (it.route as? BrowseRoute.LibrarySub)?.page == LibrarySubPage.ALL_ALBUMS }
@@ -363,12 +363,12 @@ private fun SignedInBrowseHost(
     ) {
         hasVisitedAllAlbums = true
     }
-    val pagedRecentlyAddedAlbums = if (signedInServer.isPlugin) {
+    val pagedRecentlyAddedAlbums = if (!supportsRoomCatalog) {
         null
     } else {
         libraryBrowseViewModel.pagedRecentlyAddedAlbums.collectAsLazyPagingItems()
     }
-    val pagedAlbums = if (signedInServer.isPlugin || !hasVisitedAllAlbums) {
+    val pagedAlbums = if (!supportsRoomCatalog || !hasVisitedAllAlbums) {
         null
     } else {
         libraryBrowseViewModel.pagedAlbums.collectAsLazyPagingItems()

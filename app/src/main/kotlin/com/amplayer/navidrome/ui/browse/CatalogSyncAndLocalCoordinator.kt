@@ -79,13 +79,17 @@ internal class CatalogSyncAndLocalCoordinator(
     private val quickPlayCoordinator: QuickPlayQueueCoordinator,
     private val fullCatalogSyncStartupDelayMs: Long,
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
+    private val supportsRemoteFullCatalogSync: (ServerConfig) -> Boolean = { it.supportsRemoteFullCatalogSync() },
+    private val onPluginRebuildHomeRefresh: (ServerConfig, Long) -> Unit = { _, _ -> },
 ) {
     private data class FullCatalogSyncToggleKey(
         val id: ServerId,
         val musicFolderId: String?,
-        val isSubsonic: Boolean,
+        val supportsRemoteSync: Boolean,
         val enabled: Boolean,
     )
+    private var directoryMetadataSyncJob: Job? = null
+    private var lastPluginSyncScopeKey: Triple<Long, ServerId, Long>? = null
 
     private var fullSongSyncJob: Job? = null
     private var fullAlbumSyncJob: Job? = null
@@ -264,7 +268,7 @@ internal class CatalogSyncAndLocalCoordinator(
                         FullCatalogSyncToggleKey(
                             id = it.id,
                             musicFolderId = it.musicFolderId,
-                            isSubsonic = it.isSubsonic,
+                            supportsRemoteSync = supportsRemoteFullCatalogSync(it),
                             enabled = it.backgroundCatalogSyncEnabled,
                         ) to it
                     }
@@ -274,12 +278,10 @@ internal class CatalogSyncAndLocalCoordinator(
                     val prev = previous
                     val next = pair?.first
                     previous = next
-                    if (prev != null &&
-                        next != null &&
+                    if (prev != null && next != null &&
                         prev.id == next.id &&
                         prev.musicFolderId == next.musicFolderId &&
-                        next.isSubsonic &&
-                        prev.enabled != next.enabled
+                        next.supportsRemoteSync && prev.enabled != next.enabled
                     ) {
                         if (next.enabled) {
                             launchFullCatalogSync(pair.second, sessionCoordinator.currentEpoch())
@@ -301,46 +303,31 @@ internal class CatalogSyncAndLocalCoordinator(
 
     fun ensureStarredFresh(force: Boolean = false) {
         val server = activeServer.value ?: return
-        if (!server.isSubsonic) return
+        if (!supportsRemoteFullCatalogSync(server)) return
         val epoch = sessionCoordinator.currentEpoch()
         scope.launch {
             if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
-            libraryRepository.reconcileStarred(
-                serverId = server.id,
-                musicFolderId = server.musicFolderId,
-                afterQueueDrain = force,
-            )
+            libraryRepository.reconcileStarred(server.id, server.musicFolderId, afterQueueDrain = force)
         }
     }
 
     fun refreshAllSongs(force: Boolean = false) {
         val server = activeServer.value ?: return
-        if (!server.isSubsonic) return
+        if (!supportsRemoteFullCatalogSync(server)) return
         if (!force && (libraryCounts.value.songCount > 0 || allSongs.value.isNotEmpty())) return
         if (_isRefreshingSongs.value) return
         val epoch = sessionCoordinator.currentEpoch()
-        if (force) {
-            fullSongSyncJob?.cancel()
-        }
+        if (force) fullSongSyncJob?.cancel()
         scope.launch {
             if (!force) {
                 val existingCount = libraryRepository.observeSongCount(server.id).firstOrNull() ?: 0
-                if (existingCount > 0 || !sessionCoordinator.isSessionCurrent(epoch, server.id)) {
-                    return@launch
-                }
+                if (existingCount > 0 || !sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
             }
             _isRefreshingSongs.value = true
             try {
-                libraryRepository.refreshAllSongs(
-                    serverId = server.id,
-                    musicFolderId = server.musicFolderId,
-                    maxSongs = Int.MAX_VALUE,
-                    resetProgress = force,
-                )
+                libraryRepository.refreshAllSongs(server.id, server.musicFolderId, maxSongs = Int.MAX_VALUE, resetProgress = force)
             } finally {
-                if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
-                    _isRefreshingSongs.value = false
-                }
+                if (sessionCoordinator.isSessionCurrent(epoch, server.id)) _isRefreshingSongs.value = false
             }
         }
     }
@@ -365,45 +352,55 @@ internal class CatalogSyncAndLocalCoordinator(
         next.start()
     }
 
+    fun launchPluginCatalogSync(
+        server: ServerConfig,
+        epoch: Long,
+        authRevision: Long = 0L,
+        includeFullCatalog: Boolean = server.backgroundCatalogSyncEnabled,
+        forceMetadata: Boolean = false,
+    ) {
+        if (!supportsRemoteFullCatalogSync(server) || !sessionCoordinator.isSessionCurrent(epoch, server.id)) return
+        val scopeKey = Triple(epoch, server.id, authRevision)
+        if (!forceMetadata && lastPluginSyncScopeKey == scopeKey) return
+        lastPluginSyncScopeKey = scopeKey
+        directoryMetadataSyncJob?.cancel()
+        directoryMetadataSyncJob = scope.launch {
+            syncRemoteCatalogDirectoryMetadata(libraryRepository, server.id, server.musicFolderId, forceMetadata) {
+                sessionCoordinator.isSessionCurrent(epoch, server.id)
+            }
+        }
+        if (includeFullCatalog) launchFullCatalogSync(server, epoch)
+    }
+
     fun launchFullCatalogSync(server: ServerConfig, epoch: Long) {
-        if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
+        if (!supportsRemoteFullCatalogSync(server) || !sessionCoordinator.isSessionCurrent(epoch, server.id)) return
         cancelFullCatalogSyncJobs()
         val albumJob = scope.launch {
-            if (fullCatalogSyncStartupDelayMs > 0L) {
-                delay(fullCatalogSyncStartupDelayMs)
-            }
+            if (fullCatalogSyncStartupDelayMs > 0L) delay(fullCatalogSyncStartupDelayMs)
             if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
-            libraryRepository.refreshAllAlbums(
-                serverId = server.id,
-                musicFolderId = server.musicFolderId,
-                maxAlbums = Int.MAX_VALUE,
-            )
+            libraryRepository.refreshAllAlbums(server.id, server.musicFolderId, maxAlbums = Int.MAX_VALUE)
         }
         fullAlbumSyncJob = albumJob
         fullSongSyncJob = scope.launch {
             albumJob.join()
             if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
-            libraryRepository.refreshAllSongs(
-                serverId = server.id,
-                musicFolderId = server.musicFolderId,
-                maxSongs = Int.MAX_VALUE,
-            )
+            libraryRepository.refreshAllSongs(server.id, server.musicFolderId, maxSongs = Int.MAX_VALUE)
         }
     }
 
     fun cancelFullCatalogSyncJobs() {
-        fullSongSyncJob?.cancel()
-        fullSongSyncJob = null
-        fullAlbumSyncJob?.cancel()
-        fullAlbumSyncJob = null
+        fullSongSyncJob?.cancel(); fullSongSyncJob = null
+        fullAlbumSyncJob?.cancel(); fullAlbumSyncJob = null
     }
 
     fun rebuildActiveServerCatalogIndex() {
         val server = activeServer.value ?: return
-        if (!server.isSubsonic) return
+        if (!supportsRemoteFullCatalogSync(server)) return
         val epoch = sessionCoordinator.currentEpoch()
         refreshSlot.cancelActive()
         cancelFullCatalogSyncJobs()
+        directoryMetadataSyncJob?.cancel(); directoryMetadataSyncJob = null
+        lastPluginSyncScopeKey = null
         detailCoordinator.clearCatalogCachesOnly()
         listenNowSections.value = ListenNowSectionsState()
         libraryRepository.invalidateSearch(server.id)
@@ -412,22 +409,24 @@ internal class CatalogSyncAndLocalCoordinator(
             try {
                 libraryRepository.rebuildServerCatalogIndex(server.id)
                 if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
-                refreshSlot.homeRefreshLock.withLock {
-                    refreshMetadataAndListenNow(server.id, server.musicFolderId, epoch, force = true)
+                if (server.isPlugin) {
+                    onPluginRebuildHomeRefresh(server, epoch)
+                    syncRemoteCatalogDirectoryMetadata(libraryRepository, server.id, server.musicFolderId, force = true) {
+                        sessionCoordinator.isSessionCurrent(epoch, server.id)
+                    }
+                } else {
+                    refreshSlot.homeRefreshLock.withLock {
+                        refreshMetadataAndListenNow(server.id, server.musicFolderId, epoch, force = true)
+                    }
                 }
                 val current = activeServer.value
-                if (current != null &&
-                    current.id == server.id &&
-                    current.isSubsonic &&
-                    current.backgroundCatalogSyncEnabled &&
-                    sessionCoordinator.isSessionCurrent(epoch, server.id)
+                if (current != null && current.id == server.id && supportsRemoteFullCatalogSync(current) &&
+                    current.backgroundCatalogSyncEnabled && sessionCoordinator.isSessionCurrent(epoch, server.id)
                 ) {
                     launchFullCatalogSync(current, epoch)
                 }
             } finally {
-                if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
-                    isRefreshing.value = false
-                }
+                if (sessionCoordinator.isSessionCurrent(epoch, server.id)) isRefreshing.value = false
             }
         }
     }
@@ -656,8 +655,9 @@ internal class CatalogSyncAndLocalCoordinator(
     }
 
     fun resetSessionState() {
-        homeSectionDemandJob?.cancel()
-        homeSectionDemandJob = null
+        homeSectionDemandJob?.cancel(); homeSectionDemandJob = null
+        directoryMetadataSyncJob?.cancel(); directoryMetadataSyncJob = null
+        lastPluginSyncScopeKey = null
         cancelFullCatalogSyncJobs()
         _localScanStatus.value = null
         _localFolderLocation.value = LocalFolderNavLocation()

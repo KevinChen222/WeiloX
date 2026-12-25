@@ -83,6 +83,8 @@ internal fun AlbumDetailRouteHost(
     }
     val canFavoriteAlbum = !serverId.isPluginId ||
         (scopedPluginLibrary?.isLoggedIn == true && scopedPluginLibrary.capabilities.supportsCollectionSaveMutation)
+    val canDownloadAlbum = !serverId.isLocalFolderId &&
+        (!serverId.isPluginId || scopedPluginLibrary?.capabilities?.supportsDownload == true)
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
     val downloadedSongIds by downloadsViewModel.downloadedSongIds.collectAsStateWithLifecycle()
@@ -116,19 +118,15 @@ internal fun AlbumDetailRouteHost(
         hasMoreSongs = serverId.isPluginId && albumPagination.hasMoreSongs,
         isLoadingMoreSongs = serverId.isPluginId && albumPagination.isLoadingMoreSongs,
         loadMoreSongsError = if (serverId.isPluginId) albumPagination.songsLoadMoreError else null,
-        onLoadMoreSongs = if (serverId.isPluginId) {
-            { libraryBrowseViewModel.loadMorePluginAlbumSongs(serverId, albumId) }
-        } else {
-            null
-        },
+        onLoadMoreSongs = if (serverId.isPluginId) { { libraryBrowseViewModel.loadMorePluginAlbumSongs(serverId, albumId) } } else null,
         currentPlayingSongId = trackIndicator.songId,
         isPlaying = trackIndicator.isPlaying,
         onBack = onBack,
         onPlayAlbum = libraryBrowseViewModel::playAlbum,
         onGoToArtists = onGoToArtists,
-        offlineMode = offlineMode,
-        downloadedSongIds = downloadedSongIds,
-        onDownloadAlbum = downloadsViewModel::downloadAlbum,
+        offlineMode = offlineMode, downloadedSongIds = downloadedSongIds,
+        onDownloadAlbum = if (canDownloadAlbum) downloadsViewModel::downloadAlbum else null,
+        onDownloadSong = if (canDownloadAlbum) downloadsViewModel::downloadSong else null,
         onToggleFavoriteAlbum = if (canFavoriteAlbum) libraryBrowseViewModel::toggleFavoriteAlbum else null,
         onPlayAlbumNext = libraryBrowseViewModel::playAlbumNext,
         onPlayAlbumLater = libraryBrowseViewModel::playAlbumLater,
