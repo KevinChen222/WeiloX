@@ -250,12 +250,14 @@ internal class AppUiAutomationStepExecutor(
         val params = step.params
         return when (step.targetId) {
             "library.playlist.detail" -> {
-                val playlists = collectAllPlaylists(bindings, sourceRegistry).ifEmpty {
-                    if (useRoomCatalog && activeServer != null) {
-                        AppUiAutomationChildrenProvider.loadRoomPlaylists(libraryRepository, activeServer)
-                    } else {
-                        emptyList()
-                    }
+                val playlists = if (useRoomCatalog && activeServer != null) {
+                    AppUiAutomationChildrenProvider.resolveRoomPlaylists(
+                        libraryRepository,
+                        activeServer,
+                        vm.libraryPlaylists.value,
+                    ).ifEmpty { collectAllPlaylists(bindings, sourceRegistry).filter { it.serverId == activeServer.id } }
+                } else {
+                    collectAllPlaylists(bindings, sourceRegistry)
                 }
                 val requestedId = params["playlistId"]?.trim()?.takeIf { it.isNotEmpty() }
                 val requestedTitle = params["title"]?.trim()?.takeIf { it.isNotEmpty() }
@@ -286,15 +288,16 @@ internal class AppUiAutomationStepExecutor(
             }
             "library.artist.detail" -> {
                 val artists = if (!useRoomCatalog) {
-                    vm.pluginLibraryState.value.sortedFollowedArtists
+                    vm.pluginLibraryState.value.takeIf { activeServer == null || it.serverId == activeServer.id }
+                        ?.sortedFollowedArtists.orEmpty()
+                } else if (activeServer != null) {
+                    AppUiAutomationChildrenProvider.resolveRoomArtists(
+                        libraryRepository,
+                        activeServer,
+                        vm.libraryArtists.value.sortedArtists,
+                    )
                 } else {
-                    vm.libraryArtists.value.sortedArtists.ifEmpty {
-                        if (activeServer != null) {
-                            AppUiAutomationChildrenProvider.loadRoomArtists(libraryRepository, activeServer)
-                        } else {
-                            emptyList()
-                        }
-                    }
+                    emptyList()
                 }
                 val artistId = params["artistId"]?.trim()?.takeIf { it.isNotEmpty() }
                 val title = params["title"]?.trim()?.takeIf { it.isNotEmpty() }
@@ -408,7 +411,8 @@ internal class AppUiAutomationStepExecutor(
             addAll(vm.listenNowSections.value.recentItems.filterIsInstance<HomeShelfItem.Album>().map { it.album })
             addAll(vm.listenNowSections.value.recentAlbums)
             addAll(vm.searchState.value.results.albums)
-        }.distinctBy { it.id }
+        }.let { raw -> if (activeServer != null) raw.filter { it.serverId == activeServer.id } else raw }
+            .distinctBy { it.id }
         return when {
             title != null -> albums.firstOrNull { it.title.equals(title, ignoreCase = true) }?.id
                 ?: albums.firstOrNull { it.title.contains(title, ignoreCase = true) }?.id

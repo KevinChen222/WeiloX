@@ -263,6 +263,80 @@ class AutomationIssue57AppTest {
     }
 
     @Test
+    fun `source switch never returns stale previous-server artists songs albums or playlists`() = runTest {
+        val localId = ServerId("local:device")
+        val navidromeId = ServerId.forPlugin("weilox.navidrome@home")
+        val emptyPluginId = ServerId.forPlugin("weilox.navidrome@empty")
+        val navidromeServer = ServerConfig(
+            id = navidromeId,
+            name = "Navidrome",
+            primaryUrl = "https://nd.local",
+            username = "u",
+            kind = ServerKind.PLUGIN,
+        )
+        val emptyServer = ServerConfig(
+            id = emptyPluginId,
+            name = "Empty Navidrome",
+            primaryUrl = "https://empty.local",
+            username = "u",
+            kind = ServerKind.PLUGIN,
+        )
+
+        val staleLocalArtists = listOf(
+            Artist(id = "ar-1", serverId = localId, name = "Local Artist 1"),
+            Artist(id = "ar-2", serverId = localId, name = "Local Artist 2"),
+        )
+        val staleLocalSongs = listOf(Song(id = "ls-1", serverId = localId, title = "Local Song", displayArtist = "Local Artist"))
+        val staleLocalAlbums = listOf(Album(id = "la-1", serverId = localId, title = "Local Album", displayArtist = "Local Artist"))
+        val staleLocalPlaylists = listOf(Playlist(id = "lp-1", serverId = localId, name = "Local Mix", songCount = 1))
+
+        val navArtists = listOf(Artist(id = "nd-ar-1", serverId = navidromeId, name = "Navidrome Artist"))
+        val navSongs = listOf(Song(id = "nd-s-1", serverId = navidromeId, title = "Navidrome Song", displayArtist = "Navidrome Artist"))
+        val navAlbums = listOf(Album(id = "nd-a-1", serverId = navidromeId, title = "Navidrome Album", displayArtist = "Navidrome Artist"))
+        val navPlaylists = listOf(Playlist(id = "nd-p-1", serverId = navidromeId, name = "Navidrome Mix", songCount = 1))
+
+        val repo = FakeCatalogRepository(
+            songs = staleLocalSongs + navSongs,
+            albums = staleLocalAlbums + navAlbums,
+            artists = staleLocalArtists + navArtists,
+            playlists = staleLocalPlaylists + navPlaylists,
+        )
+
+        // Switching from local_folder to Navidrome with stale VM flows must return ONLY Navidrome Room data.
+        assertEquals(
+            listOf("nd-ar-1"),
+            AppUiAutomationChildrenProvider.resolveRoomArtists(repo, navidromeServer, staleLocalArtists).map { it.id },
+        )
+        assertEquals(
+            listOf("nd-s-1"),
+            AppUiAutomationChildrenProvider.resolveRoomSongs(repo, navidromeServer, vmCachedSongs = staleLocalSongs).map { it.id },
+        )
+        assertEquals(
+            listOf("nd-a-1"),
+            AppUiAutomationChildrenProvider.resolveRoomAlbums(repo, navidromeServer, staleLocalAlbums).map { it.id },
+        )
+        assertEquals(
+            listOf("nd-p-1"),
+            AppUiAutomationChildrenProvider.resolveRoomPlaylists(repo, navidromeServer, staleLocalPlaylists).map { it.id },
+        )
+
+        // Switching to a server with 0 Room rows must return empty (and count 0), NEVER stale local_folder items.
+        assertTrue(AppUiAutomationChildrenProvider.resolveRoomArtists(repo, emptyServer, staleLocalArtists).isEmpty())
+        assertTrue(AppUiAutomationChildrenProvider.resolveRoomSongs(repo, emptyServer, vmCachedSongs = staleLocalSongs).isEmpty())
+        assertTrue(AppUiAutomationChildrenProvider.resolveRoomAlbums(repo, emptyServer, staleLocalAlbums).isEmpty())
+        assertTrue(AppUiAutomationChildrenProvider.resolveRoomPlaylists(repo, emptyServer, staleLocalPlaylists).isEmpty())
+        assertEquals(0, AppUiAutomationChildrenProvider.queryRoomArtistCount(repo, emptyServer))
+        assertEquals(0, AppUiAutomationChildrenProvider.queryRoomSongCount(repo, emptyServer))
+        assertEquals(0, AppUiAutomationChildrenProvider.queryRoomAlbumCount(repo, emptyServer))
+
+        // Even without a LibraryRepository, VM fallbacks filter strictly by activeServer.id.
+        assertTrue(AppUiAutomationChildrenProvider.resolveRoomArtists(null, navidromeServer, staleLocalArtists).isEmpty())
+        assertTrue(AppUiAutomationChildrenProvider.resolveRoomSongs(null, navidromeServer, vmCachedSongs = staleLocalSongs).isEmpty())
+        assertTrue(AppUiAutomationChildrenProvider.resolveRoomAlbums(null, navidromeServer, staleLocalAlbums).isEmpty())
+        assertTrue(AppUiAutomationChildrenProvider.resolveRoomPlaylists(null, navidromeServer, staleLocalPlaylists).isEmpty())
+    }
+
+    @Test
     fun `gridState scroll container resolution and progressive scroll scan locate offscreen grid targets`() = runTest {
         val gridState = LazyGridState()
         val container = RegisteredScrollContainer(containerId = "library.albums", gridState = gridState)
