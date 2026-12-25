@@ -9,6 +9,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import com.amplayer.navidrome.automation.streaming.AdbStreamingEntryPoint
 import com.amplayer.navidrome.core.automation.plugins.AdbPluginInstallCoordinator
 import com.amplayer.navidrome.core.automation.plugins.AdbPluginInstallErrorCodes
 import com.amplayer.navidrome.core.automation.plugins.PluginTransferRegistration
@@ -38,6 +39,15 @@ class WeiloPluginDevContentProvider : ContentProvider() {
 
     override fun getType(uri: Uri): String {
         requireAuthorizedCaller()
+        if (PluginDevUriRoute.parse(uri.path) is PluginDevUriRoute.PluginExport) {
+            val token = Binder.clearCallingIdentity()
+            return try {
+                resolveStreamingEntryPoint().adbStreamingTransferRouter()
+                    .getStreamingMimeType(uri) ?: MIME_TYPE_JSON
+            } finally {
+                Binder.restoreCallingIdentity(token)
+            }
+        }
         return MIME_TYPE_JSON
     }
 
@@ -81,6 +91,15 @@ class WeiloPluginDevContentProvider : ContentProvider() {
         requireAuthorizedCaller()
         val route = PluginDevUriRoute.parse(uri.path)
             ?: throw IllegalArgumentException("Unsupported plugin dev URI path: ${uri.path}")
+        if (route is PluginDevUriRoute.PluginExport) {
+            val token = Binder.clearCallingIdentity()
+            return try {
+                resolveStreamingEntryPoint().adbStreamingTransferRouter()
+                    .openPluginExportFile(uri = uri, mode = mode)
+            } finally {
+                Binder.restoreCallingIdentity(token)
+            }
+        }
         val idCheck = AdbCallerGuard.validateRequestId(route.requestId)
         if (idCheck is RequestIdValidationResult.Invalid) {
             throw IllegalArgumentException(idCheck.reason)
@@ -121,6 +140,7 @@ class WeiloPluginDevContentProvider : ContentProvider() {
                         coroutineScope = ioScope,
                     )
                 }
+                is PluginDevUriRoute.PluginExport -> error("Unreachable: handled above")
             }
         } finally {
             Binder.restoreCallingIdentity(token)
@@ -242,6 +262,12 @@ class WeiloPluginDevContentProvider : ContentProvider() {
             "WeiloPluginDevContentProvider context is unavailable"
         }
 
+    private fun resolveStreamingEntryPoint(): AdbStreamingEntryPoint =
+        EntryPointAccessors.fromApplication(
+            requireAppContext(),
+            AdbStreamingEntryPoint::class.java,
+        )
+
     private fun closeQuietly(pfd: ParcelFileDescriptor) {
         try {
             pfd.close()
@@ -276,6 +302,11 @@ internal sealed interface PluginDevUriRoute {
         override val previewOnly: Boolean,
     ) : PluginDevUriRoute
 
+    data object PluginExport : PluginDevUriRoute {
+        override val requestId: String = ""
+        override val previewOnly: Boolean = false
+    }
+
     companion object {
         fun parse(rawPath: String?): PluginDevUriRoute? {
             val segments = rawPath
@@ -284,6 +315,9 @@ internal sealed interface PluginDevUriRoute {
                 ?.split('/')
                 ?.filter { it.isNotEmpty() }
                 .orEmpty()
+            if (segments.size == 3 && segments[0] == "v1" && segments[1] == "plugins" && segments[2] == "export") {
+                return PluginExport
+            }
             if (segments.size !in 3..4 || segments[0] != "v1") return null
             val previewOnly = when (segments[1]) {
                 "install" -> false
