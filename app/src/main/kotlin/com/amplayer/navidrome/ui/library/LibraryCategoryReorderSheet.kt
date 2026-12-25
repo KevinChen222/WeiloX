@@ -252,7 +252,7 @@ internal fun LibraryCategoryReorderCard(
                     testTag = "library_cat_${category.name.lowercase()}",
                     dragHandleTestTag = "library_cat_drag_${category.name.lowercase()}",
                     modifier = rowDividerModifier
-                        .automationTarget(rowTargetId, AutomationTargetType.BUTTON, label = rowLabel, value = countLabel, onClick = rowClick)
+                        .automationTarget(rowTargetId, AutomationTargetType.BUTTON, label = rowLabel, checked = if (editMode) isVisible else null, value = countLabel, onClick = rowClick)
                         .mochiReorderable(state = reorderState, key = category, index = index, liftedColor = draggedRowContainerColor, enabled = editMode)
                         .mochiCardExpandSource(key = expandKey, sourceId = rowSourceId, cornerRadius = rowExpandCorner, containerColor = cardContainerColor),
                     onClick = rowClick,
@@ -349,6 +349,15 @@ internal fun PluginCustomLibrarySectionsCard(
                 } else {
                     16.dp
                 }
+                val sectionClick = {
+                    onHapticTick()
+                    mochiCardRegistry?.selectSourceForNextTransition(
+                        key = expandKey,
+                        parentRoute = parentRoute,
+                        sourceId = sectionSourceId,
+                    )
+                    onOpenCustomLibrarySection(section)
+                }
                 PluginCustomLibrarySectionRow(
                     icon = sectionIcon,
                     chevronIcon = hoistedChevronForward,
@@ -360,21 +369,12 @@ internal fun PluginCustomLibrarySectionsCard(
                     expandKey = expandKey,
                     expandSourceId = sectionSourceId,
                     testTag = "library_custom_section_${section.id}",
-                    modifier = rowDividerModifier.mochiCardExpandSource(
-                        key = expandKey,
-                        sourceId = sectionSourceId,
-                        cornerRadius = rowExpandCorner,
-                        containerColor = cardContainerColor,
-                    ),
-                    onClick = {
-                        onHapticTick()
-                        mochiCardRegistry?.selectSourceForNextTransition(
-                            key = expandKey,
-                            parentRoute = parentRoute,
-                            sourceId = sectionSourceId,
+                    modifier = rowDividerModifier
+                        .automationTarget(
+                            "plugin.library.section", AutomationTargetType.BUTTON, label = section.title, dataId = section.id, entryId = section.id, onClick = sectionClick,
                         )
-                        onOpenCustomLibrarySection(section)
-                    },
+                        .mochiCardExpandSource(key = expandKey, sourceId = sectionSourceId, cornerRadius = rowExpandCorner, containerColor = cardContainerColor),
+                    onClick = sectionClick,
                 )
             }
         }

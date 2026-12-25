@@ -28,6 +28,10 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
@@ -89,6 +93,7 @@ internal fun HifiDspSheet(
     interceptBack: Boolean = true,
     onMountedChanged: ((Boolean) -> Unit)? = null,
 ) {
+    if (visible) RegisterAutomationOverlay("player.hifi_dsp.sheet", "*", onDismiss, listOf("player.hifi_dsp."))
     NowPlayingAnchoredGlassOverlay(
         visible = visible,
         onDismiss = onDismiss,
@@ -96,11 +101,10 @@ internal fun HifiDspSheet(
         backdrop = backdrop,
         interceptBack = interceptBack,
         onMountedChanged = onMountedChanged,
+        modifier = Modifier.automationTarget("player.hifi_dsp.sheet", AutomationTargetType.DIALOG, interactive = false),
     ) {
         var selectedCategory by remember(activeDeviceCategory) {
-            mutableStateOf(
-                activeDeviceCategory?.takeIf { it in EditableDeviceCategories } ?: AudioDeviceCategory.WIRED,
-            )
+            mutableStateOf(activeDeviceCategory?.takeIf { it in EditableDeviceCategories } ?: AudioDeviceCategory.WIRED)
         }
         var showAutoEqImporter by remember { mutableStateOf(false) }
         var autoEqText by remember { mutableStateOf("") }
@@ -110,19 +114,14 @@ internal fun HifiDspSheet(
             title = stringResource(R.string.hifi_dsp_sheet_title),
             doneLabel = stringResource(R.string.signal_done),
             onDismiss = onDismiss,
-            titleTestTag = "hifi_dsp_sheet",
-            doneTestTag = "hifi_dsp_done",
+            titleTestTag = "hifi_dsp_sheet", doneTestTag = "hifi_dsp_done",
         )
-
         AmHairlineDivider(color = Color(0x22FFFFFF))
-
         val sheetScrollState = rememberScrollState()
         val sheetOverscroll = rememberMochiOverscrollEffect()
+        if (visible) RegisterAutomationScrollContainer(containerId = "player.hifi_dsp.sheet", scrollState = sheetScrollState)
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false)
-                .heightIn(max = 500.dp)
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 500.dp)
                 .mochiScrollFadeMask(sheetScrollState, extent = 16.dp)
                 .verticalScroll(sheetScrollState, overscrollEffect = sheetOverscroll)
                 .padding(top = 14.dp, bottom = 6.dp),
@@ -532,6 +531,7 @@ internal fun DspMochiSwitchRow(
             )
         },
         modifier = Modifier
+            .automationTarget("player.hifi_dsp.$testTag", AutomationTargetType.SWITCH, label = title, enabled = enabled, checked = checked, onClick = { onCheckedChange(!checked) })
             .testTag(testTag)
             .toggleable(
                 value = checked,

@@ -14,6 +14,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
@@ -137,6 +140,10 @@ internal fun MediaInfoDialog(
     val colors = AmTheme.colors
     val rows = buildMediaInfoRows(song = song, context = context)
 
+    if (visible) {
+        RegisterAutomationOverlay("dialog.media_info", "*", onDismiss, listOf("dialog.media_info."))
+    }
+
     WeiloMochiDialog(
         visible = visible,
         onDismissRequest = onDismiss,
@@ -148,7 +155,9 @@ internal fun MediaInfoDialog(
                 onClick = onDismiss,
             ),
         ),
-        modifier = Modifier.testTag("media_info_dialog_title"),
+        modifier = Modifier
+            .automationTarget("dialog.media_info", AutomationTargetType.DIALOG, interactive = false)
+            .testTag("media_info_dialog_title"),
     ) {
         WeiloMochiDialogScrollContent {
             rows.forEachIndexed { index, (label, value) ->
@@ -188,6 +197,9 @@ internal fun MultiArtistPickerDialog(
     visible: Boolean = true,
 ) {
     val colors = AmTheme.colors
+    if (visible) {
+        RegisterAutomationOverlay("dialog.artist_picker", "*", onDismiss, listOf("dialog.artist_picker."))
+    }
     WeiloMochiSheet(
         visible = visible,
         onDismissRequest = onDismiss,
@@ -200,6 +212,7 @@ internal fun MultiArtistPickerDialog(
                 style = MochiButtonStyle.Text,
                 minHeight = 36.dp,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.automationTarget("dialog.artist_picker.cancel", AutomationTargetType.BUTTON, onClick = onDismiss),
             ) {
                 Text(
                     text = stringResource(R.string.bm_cancel),
@@ -208,19 +221,24 @@ internal fun MultiArtistPickerDialog(
                 )
             }
         },
-        modifier = Modifier.testTag("artist_picker_dialog_title"),
+        modifier = Modifier
+            .automationTarget("dialog.artist_picker", AutomationTargetType.DIALOG, interactive = false)
+            .testTag("artist_picker_dialog_title"),
     ) {
         WeiloMochiSheetContent {
             WeiloMochiListCard {
                 artists.forEach { ref ->
+                    val selectAction = {
+                        onDismiss()
+                        onSelectArtist(ref)
+                    }
                     WeiloMochiListRow(
                         title = ref.name,
                         chevron = true,
-                        modifier = Modifier.testTag("artist_picker_item_${ref.id}"),
-                        onClick = {
-                            onDismiss()
-                            onSelectArtist(ref)
-                        },
+                        modifier = Modifier
+                            .automationTarget("dialog.artist_picker.item", AutomationTargetType.BUTTON, label = ref.name, entryId = ref.id, onClick = selectAction)
+                            .testTag("artist_picker_item_${ref.id}"),
+                        onClick = selectAction,
                     )
                 }
             }

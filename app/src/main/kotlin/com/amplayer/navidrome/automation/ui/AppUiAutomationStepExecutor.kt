@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.automation.ui
 
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import com.amplayer.navidrome.core.automation.navigation.UiNavErrorCodes
 import com.amplayer.navidrome.core.automation.navigation.UiNavStepSpec
@@ -7,10 +8,12 @@ import com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner
 import com.amplayer.navidrome.core.automation.navigation.UiNavigationPlannerOverlays
 import com.amplayer.navidrome.core.automation.registry.NavigationStepHandler
 import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
+import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
@@ -18,13 +21,17 @@ import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.player.NowPlayingSubView
 import java.util.Locale
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class AppUiAutomationStepExecutor(
     private val registry: UiAutomationRegistry,
     private val playbackController: PlaybackController,
     stepHandlers: Set<NavigationStepHandler> = emptySet(),
     private val uiDispatcher: CoroutineContext = AndroidUiDispatcher.Main,
+    private val sourceRegistry: SourceRegistry? = null,
+    private val libraryRepository: LibraryRepository? = null,
 ) {
     private val orderedStepHandlers: List<NavigationStepHandler> = stepHandlers.sortedBy { it.handlerId }
     private val scrollExecutor = AppUiAutomationScrollExecutor(registry, playbackController)
@@ -167,11 +174,17 @@ internal class AppUiAutomationStepExecutor(
         return ok(bindings)
     }
 
-    private fun executeOpenShares(bindings: AppShellAutomationBindings): UiStepExecutionOutcome {
+    private suspend fun executeOpenShares(bindings: AppShellAutomationBindings): UiStepExecutionOutcome {
         val sharesBtn = registry.findTargetsById("servers.manage.shares").firstOrNull()
         val onClick = sharesBtn?.onClick
             ?: return fail(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, "Share management action is unavailable")
         onClick.invoke()
+        withTimeoutOrNull(OVERLAY_MOUNT_TIMEOUT_MS) {
+            while (registry.topLocalOverlay()?.overlayId != "servers.shares") {
+                delay(OVERLAY_POLL_STEP_MS)
+            }
+        }
+        withFrameNanos { }
         return ok(bindings)
     }
 
@@ -225,17 +238,25 @@ internal class AppUiAutomationStepExecutor(
         return ok(bindings)
     }
 
-    private fun executeOpenItem(
+    private suspend fun executeOpenItem(
         bindings: AppShellAutomationBindings,
         step: UiNavStepSpec,
     ): UiStepExecutionOutcome {
         val vm = bindings.libraryBrowseViewModel
         val nav = bindings.browseNavigator
         val serverId = vm.activeServerId ?: return fail(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, "No active server")
+        val activeServer = bindings.serverSessionViewModel.activeServer.value
+        val useRoomCatalog = supportsFullCatalogSyncForActiveServer(bindings, sourceRegistry)
         val params = step.params
         return when (step.targetId) {
             "library.playlist.detail" -> {
-                val playlists = collectAllPlaylists(bindings)
+                val playlists = collectAllPlaylists(bindings, sourceRegistry).ifEmpty {
+                    if (useRoomCatalog && activeServer != null) {
+                        AppUiAutomationChildrenProvider.loadRoomPlaylists(libraryRepository, activeServer)
+                    } else {
+                        emptyList()
+                    }
+                }
                 val requestedId = params["playlistId"]?.trim()?.takeIf { it.isNotEmpty() }
                 val requestedTitle = params["title"]?.trim()?.takeIf { it.isNotEmpty() }
                 val requestedIdx = params["index"]?.trim()?.toIntOrNull()
@@ -264,10 +285,16 @@ internal class AppUiAutomationStepExecutor(
                 ok(bindings)
             }
             "library.artist.detail" -> {
-                val artists = if (bindings.serverSessionViewModel.activeServer.value?.isPlugin == true) {
+                val artists = if (!useRoomCatalog) {
                     vm.pluginLibraryState.value.sortedFollowedArtists
                 } else {
-                    vm.libraryArtists.value.sortedArtists
+                    vm.libraryArtists.value.sortedArtists.ifEmpty {
+                        if (activeServer != null) {
+                            AppUiAutomationChildrenProvider.loadRoomArtists(libraryRepository, activeServer)
+                        } else {
+                            emptyList()
+                        }
+                    }
                 }
                 val artistId = params["artistId"]?.trim()?.takeIf { it.isNotEmpty() }
                 val title = params["title"]?.trim()?.takeIf { it.isNotEmpty() }
@@ -363,11 +390,18 @@ internal class AppUiAutomationStepExecutor(
         return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Search tab '$tabId' not found")
     }
 
-    private fun resolveAlbumId(bindings: AppShellAutomationBindings, params: Map<String, String>): String? {
+    private suspend fun resolveAlbumId(bindings: AppShellAutomationBindings, params: Map<String, String>): String? {
         val vm = bindings.libraryBrowseViewModel
+        val activeServer = bindings.serverSessionViewModel.activeServer.value
         val title = params["title"]?.trim()?.takeIf { it.isNotEmpty() }
         val idx = params["index"]?.trim()?.toIntOrNull()
+        val roomAlbums = if (activeServer != null && supportsFullCatalogSyncForActiveServer(bindings, sourceRegistry)) {
+            AppUiAutomationChildrenProvider.loadRoomAlbums(libraryRepository, activeServer)
+        } else {
+            emptyList()
+        }
         val albums = buildList {
+            addAll(roomAlbums)
             addAll(vm.pluginLibraryState.value.savedAlbums)
             addAll(vm.pluginLibraryState.value.recentlyPlayedItems.filterIsInstance<HomeShelfItem.Album>().map { it.album })
             addAll(vm.listenNowSections.value.newestAlbums)
@@ -405,4 +439,9 @@ internal class AppUiAutomationStepExecutor(
 
     private fun fail(errorCode: String, message: String): UiStepExecutionOutcome =
         UiStepExecutionOutcome(ok = false, errorCode = errorCode, message = message)
+
+    private companion object {
+        const val OVERLAY_MOUNT_TIMEOUT_MS: Long = 800L
+        const val OVERLAY_POLL_STEP_MS: Long = 20L
+    }
 }

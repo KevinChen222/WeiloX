@@ -262,6 +262,8 @@ object SelfElevationGuard {
         "plugin_test_allowlist", "plugin.test.allowlist",
         "revoke_preauth", "revoke.preauth", "preauth_expiry", "preauth.expiry",
         "allowed_playlist_read", "allowed.playlist.read",
+        "settings.backup.export.section_servers",
+        "settings.backup.export.include_self_hosted_credentials",
     )
 
     fun checkReadTarget(target: String): SelfElevationCheckResult {

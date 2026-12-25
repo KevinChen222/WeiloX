@@ -24,8 +24,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.AdbAutomationEntryPoint
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.plugins.PendingPluginInstallConfirmation
 import com.amplayer.navidrome.core.automation.plugins.PluginInstallConfirmationDecision
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogScrollContent
@@ -175,6 +178,15 @@ private fun AdbPluginInstallConfirmDialog(
         )
     }
 
+    if (visible) {
+        RegisterAutomationOverlay(
+            overlayId = "adb.plugin_install.confirm",
+            occludedTargetPrefix = "*",
+            onBack = { if (!isSubmitting) onDecision(PluginInstallConfirmationDecision.REJECT) },
+            allowedTargetPrefixes = listOf("adb.plugin_install."),
+        )
+    }
+
     WeiloMochiDialog(
         visible = visible,
         onDismissRequest = {
@@ -193,7 +205,9 @@ private fun AdbPluginInstallConfirmDialog(
         },
         dismissOnOutsideTap = !isSubmitting,
         dismissOnBack = !isSubmitting,
-        modifier = Modifier.testTag("adb_plugin_install_confirm_dialog"),
+        modifier = Modifier
+            .automationTarget("adb.plugin_install.confirm", AutomationTargetType.DIALOG, label = title, interactive = false)
+            .testTag("adb_plugin_install_confirm_dialog"),
         actions = actions,
     ) {
         Column(

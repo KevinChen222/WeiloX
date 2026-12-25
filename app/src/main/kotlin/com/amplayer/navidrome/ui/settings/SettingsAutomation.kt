@@ -86,16 +86,24 @@ class SettingsAutomationContributor @Inject constructor() :
         backupTarget("settings.backup.export.toggle_all", "Select or deselect all backup export categories", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
         backupSwitchTarget("settings.backup.export.section_appearance", "Include appearance and UI preferences in backup export"),
         backupSwitchTarget("settings.backup.export.section_audio", "Include audio, quality, and Hi-Fi settings in backup export"),
-        backupSwitchTarget("settings.backup.export.section_servers", "Include legacy music server configurations in backup export"),
+        backupSwitchTarget("settings.backup.export.section_servers", "Include legacy music server configurations in backup export", protectedFromMutation = true),
         backupSwitchTarget("settings.backup.export.section_local_folders", "Include local library folder entries in backup export"),
         backupSwitchTarget("settings.backup.export.section_plugins", "Include installed plugins manifest in backup export"),
         backupSwitchTarget("settings.backup.export.include_local_scripts", "Embed locally imported .wlxplugin/.zip/.js packages inside backup JSON"),
-        backupSwitchTarget("settings.backup.export.include_self_hosted_credentials", "Include plaintext endpoints and credentials for self-hosted multi-instance plugins in backup export"),
+        backupSwitchTarget("settings.backup.export.include_self_hosted_credentials", "Include plaintext endpoints and credentials for self-hosted multi-instance plugins in backup export", protectedFromMutation = true),
         backupTarget("settings.backup.export.confirm", "Confirm backup export selection and launch system file picker", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
         backupTarget("settings.backup.export.close", "Dismiss backup export options sheet", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
         backupTarget("settings.backup.restore.sheet", "Backup restore category selection sheet", AutomationTargetType.DIALOG, listOf(UiNavActions.SCROLL)),
+        backupTarget("settings.backup.restore.toggle_all", "Select or deselect all backup restore categories", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
+        backupSwitchTarget("settings.backup.restore.section_appearance", "Include appearance and UI preferences in backup restore"),
+        backupSwitchTarget("settings.backup.restore.section_audio", "Include audio, quality, and Hi-Fi settings in backup restore"),
+        backupSwitchTarget("settings.backup.restore.section_servers", "Include music server configurations in backup restore"),
+        backupSwitchTarget("settings.backup.restore.section_local_folders", "Include local library folder entries in backup restore"),
+        backupSwitchTarget("settings.backup.restore.section_plugins", "Include plugins manifest in backup restore"),
+        backupTarget("settings.backup.restore.cancel", "Cancel backup restore options sheet", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
         backupTarget("settings.backup.restore.confirm", "Confirm backup restore selection", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK), protectedFromMutation = true),
         backupTarget("settings.backup.restore.close", "Dismiss backup restore options sheet", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
+        backupTarget("settings.backup.v2_downgrade.dialog", "Confirm legacy v2 backup downgrade export dialog", AutomationTargetType.DIALOG, listOf(UiNavActions.DISMISS)),
     )
 
     override fun edges(): List<NavigationNodeEdge> =
@@ -158,10 +166,15 @@ class SettingsAutomationContributor @Inject constructor() :
         type = type.wireName,
     )
 
-    private fun backupSwitchTarget(id: String, description: String) = backupTarget(
+    private fun backupSwitchTarget(
+        id: String,
+        description: String,
+        protectedFromMutation: Boolean = false,
+    ) = backupTarget(
         id = id,
         description = description,
         type = AutomationTargetType.SWITCH,
         actions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK),
+        protectedFromMutation = protectedFromMutation,
     )
 }

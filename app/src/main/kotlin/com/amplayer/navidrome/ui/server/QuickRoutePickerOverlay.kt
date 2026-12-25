@@ -34,6 +34,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
@@ -127,6 +130,10 @@ internal fun QuickRoutePickerOverlay(
         }
     }
 
+    if (visible) {
+        RegisterAutomationOverlay("servers.quick_route.panel", "*", onDismiss, listOf("servers.quick_route."))
+    }
+
     MochiAnchoredMenuOverlay(
         visible = visible,
         onDismissRequest = onDismiss,
@@ -148,6 +155,7 @@ internal fun QuickRoutePickerOverlay(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .automationTarget("servers.quick_route.panel", AutomationTargetType.DIALOG, label = title, interactive = false)
                 .semantics { paneTitle = title }
                 .padding(vertical = 8.dp),
         ) {
@@ -183,6 +191,7 @@ internal fun QuickRoutePickerOverlay(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp)
                     .heightIn(min = 48.dp)
+                    .automationTarget("servers.quick_route.auto", AutomationTargetType.BUTTON, label = autoRouteLabel, selected = currentMode == EndpointRouteMode.AUTO, onClick = { commitTarget(RouteTargetAuto) })
                     .testTag("quick_route_option_auto")
                     .mochiMenuTarget(
                         key = RouteTargetAuto,
@@ -245,6 +254,7 @@ internal fun QuickRoutePickerOverlay(
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp)
                         .heightIn(min = 54.dp)
+                        .automationTarget("servers.quick_route.endpoint", AutomationTargetType.BUTTON, label = endpoint.effectiveLabel, entryId = endpoint.id, selected = isSelectedPrefer, onClick = { commitTarget(endpointTarget) })
                         .testTag("quick_route_endpoint_${endpoint.id}")
                         .mochiMenuTarget(
                             key = endpointTarget,
@@ -308,22 +318,24 @@ internal fun QuickRoutePickerOverlay(
                         )
                     }
                     // Explicit Lock pill so user can strictly lock to this endpoint without silent fallback
+                    val lockClick = {
+                        onSelectRoute(EndpointRouteMode.LOCK_PINNED, endpoint.id)
+                        toastController.showServerSwitch(
+                            serverName = targetServer.name,
+                            routeLabel = "${endpoint.effectiveLabel} · $lockHintLabel",
+                        )
+                        dismiss()
+                    }
                     Box(
                         modifier = Modifier
+                            .automationTarget("servers.quick_route.lock", AutomationTargetType.BUTTON, label = lockHintLabel, entryId = endpoint.id, selected = isSelectedLock, onClick = lockClick)
                             .testTag("quick_route_lock_${endpoint.id}")
                             .clip(ContinuousCapsule)
                             .background(
                                 if (isSelectedLock) amColors.brandPrimary else amColors.surfaceElevated.copy(alpha = 0.85f),
                                 ContinuousCapsule,
                             )
-                            .clickable(role = Role.Button) {
-                                onSelectRoute(EndpointRouteMode.LOCK_PINNED, endpoint.id)
-                                toastController.showServerSwitch(
-                                    serverName = targetServer.name,
-                                    routeLabel = "${endpoint.effectiveLabel} · $lockHintLabel",
-                                )
-                                dismiss()
-                            }
+                            .clickable(role = Role.Button, onClick = lockClick)
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                     ) {
                         Text(
@@ -347,6 +359,7 @@ internal fun QuickRoutePickerOverlay(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp)
                     .heightIn(min = 38.dp)
+                    .automationTarget("servers.quick_route.probe_all", AutomationTargetType.BUTTON, enabled = !isProbing, onClick = onProbeAll)
                     .testTag("quick_route_probe_all")
                     .mochiMenuTarget(
                         key = RouteTargetProbeAll,
