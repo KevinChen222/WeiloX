@@ -77,6 +77,17 @@ class LocalFirstStateAndContributorTest {
         activeId = ServerId("legacy-srv-1")
         val legacySnap = provider.currentHostState()
         assertEquals("legacy_subsonic", legacySnap.extras[AppAutomationStateProvider.EXTRA_SERVER_KIND])
+
+        // Default supportsFullCatalogSyncProvider must report false for legacy_subsonic and true for local_folder.
+        val defaultProvider = AppAutomationStateProvider(
+            activeServerIdProvider = { activeId },
+            sessionEpochProvider = { 4L },
+            playbackStateProvider = { PlaybackUiState() },
+            currentRouteProvider = { "home" },
+        )
+        assertEquals("false", defaultProvider.currentHostState().extras[AppAutomationStateProvider.EXTRA_SUPPORTS_FULL_CATALOG_SYNC])
+        activeId = ServerId("local:music")
+        assertEquals("true", defaultProvider.currentHostState().extras[AppAutomationStateProvider.EXTRA_SUPPORTS_FULL_CATALOG_SYNC])
     }
 
     @Test

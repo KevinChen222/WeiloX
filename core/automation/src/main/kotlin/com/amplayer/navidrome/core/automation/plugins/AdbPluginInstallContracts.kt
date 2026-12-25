@@ -67,6 +67,8 @@ data class AdbPluginInstallResult(
     val ok: Boolean,
     val status: AdbPluginInstallStatus,
     val pluginId: String? = null,
+    val packageId: String? = null,
+    val supportsMultiInstance: Boolean? = null,
     val previousVersion: String? = null,
     val version: String? = null,
     val contentSha256: String? = null,

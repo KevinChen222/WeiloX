@@ -55,10 +55,28 @@ internal sealed interface BackupState {
 }
 
 @HiltViewModel
-internal class BackupViewModel @Inject constructor(
-    @param:ApplicationContext private val context: Context,
+internal class BackupViewModel internal constructor(
+    private val context: Context?,
     private val transfer: BackupTransfer,
+    private val writePayloadToUri: (Uri, AmPlayerBackupPayload) -> Result<Unit>,
+    private val readPayloadFromUri: (Uri) -> Result<AmPlayerBackupPayload>,
+    private val stringProvider: (Int, Array<out Any>) -> String,
 ) : ViewModel() {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        transfer: BackupTransfer,
+    ) : this(
+        context = context,
+        transfer = transfer,
+        writePayloadToUri = { uri, payload -> BackupManager.writeToUri(context, uri, payload) },
+        readPayloadFromUri = { uri -> BackupManager.readFromUri(context, uri) },
+        stringProvider = { resId, args ->
+            if (args.isEmpty()) context.getString(resId) else context.getString(resId, *args)
+        },
+    )
+
+    private fun getText(resId: Int, vararg args: Any): String = stringProvider(resId, args)
     private val mutableState = MutableStateFlow<BackupState>(BackupState.Idle)
     val state = mutableState.asStateFlow()
 
@@ -77,7 +95,7 @@ internal class BackupViewModel @Inject constructor(
             launch()
         } catch (_: Exception) {
             mutableState.value = BackupState.Notice(
-                context.getString(R.string.settings_backup_picker_open_failed),
+                getText(R.string.settings_backup_picker_open_failed),
                 isError = true,
             )
         }
@@ -87,7 +105,7 @@ internal class BackupViewModel @Inject constructor(
         if (!state.value.canChooseFile) return
         preparedExportPayload = null
         pendingExportSelection = BackupSectionSelection.All
-        mutableState.value = BackupState.Working(context.getString(R.string.settings_backup_inspecting_export))
+        mutableState.value = BackupState.Working(getText(R.string.settings_backup_inspecting_export))
         viewModelScope.launch {
             val counts = try {
                 withContext(Dispatchers.IO) { transfer.inspectExportCounts() }
@@ -105,11 +123,18 @@ internal class BackupViewModel @Inject constructor(
 
     fun updateExportSelection(next: BackupSectionSelection) {
         val current = state.value as? BackupState.SelectingExport ?: return
-        val normalized = if (!next.plugins || !current.counts.hasLocalOnlyPlugins) {
-            next.copy(includeLocalPluginScripts = false)
-        } else {
-            next
-        }
+        val normalized = next.copy(
+            includeLocalPluginScripts = if (next.plugins && current.counts.hasLocalOnlyPlugins) {
+                next.includeLocalPluginScripts
+            } else {
+                false
+            },
+            includeSelfHostedPluginCredentials = if (next.plugins && current.counts.hasSelfHostedPlugins) {
+                next.includeSelfHostedPluginCredentials
+            } else {
+                false
+            },
+        )
         mutableState.value = current.copy(selection = normalized)
     }
 
@@ -120,10 +145,10 @@ internal class BackupViewModel @Inject constructor(
         pendingExportSelection = current.selection
         mutableState.value = BackupState.PickingFile
         try {
-            launchCreateFile("WeiloX_backup_v5.json")
+            launchCreateFile(DEFAULT_EXPORT_FILE_NAME)
         } catch (_: Exception) {
             mutableState.value = BackupState.Notice(
-                context.getString(R.string.settings_backup_picker_open_failed),
+                getText(R.string.settings_backup_picker_open_failed),
                 isError = true,
             )
         }
@@ -133,7 +158,7 @@ internal class BackupViewModel @Inject constructor(
         if (!state.value.canChooseFile) return
         preparedExportPayload = null
         pendingExportSelection = BackupSectionSelection.All
-        mutableState.value = BackupState.Working(context.getString(R.string.settings_backup_checking_v2))
+        mutableState.value = BackupState.Working(getText(R.string.settings_backup_checking_v2))
         viewModelScope.launch {
             val assessment = try {
                 withContext(Dispatchers.IO) { transfer.prepareV2Export() }
@@ -141,7 +166,7 @@ internal class BackupViewModel @Inject constructor(
                 throw cancelled
             } catch (_: Exception) {
                 mutableState.value = BackupState.Notice(
-                    context.getString(R.string.settings_backup_export_failed_creds),
+                    getText(R.string.settings_backup_export_failed_creds),
                     isError = true,
                 )
                 return@launch
@@ -157,7 +182,7 @@ internal class BackupViewModel @Inject constructor(
                     } catch (_: Exception) {
                         preparedExportPayload = null
                         mutableState.value = BackupState.Notice(
-                            context.getString(R.string.settings_backup_picker_open_failed),
+                            getText(R.string.settings_backup_picker_open_failed),
                             isError = true,
                         )
                     }
@@ -180,21 +205,29 @@ internal class BackupViewModel @Inject constructor(
     ) {
         val pending = state.value as? BackupState.ConfirmV2Downgrade ?: return
         preparedExportPayload = if (exportAsFull) pending.fullPayload else pending.primaryOnlyV2Payload
-        val fileName = if (exportAsFull) "WeiloX_backup_v5.json" else "WeiloX_backup_v2_primary.json"
+        val fileName = if (exportAsFull) DEFAULT_EXPORT_FILE_NAME else "WeiloX_backup_v2_primary.json"
         mutableState.value = BackupState.PickingFile
         try {
             launchCreateFile(fileName)
         } catch (_: Exception) {
             preparedExportPayload = null
             mutableState.value = BackupState.Notice(
-                context.getString(R.string.settings_backup_picker_open_failed),
+                getText(R.string.settings_backup_picker_open_failed),
                 isError = true,
             )
         }
     }
 
     fun dismiss() {
-        if (state.value !is BackupState.Working) {
+        if (state.value !is BackupState.Working && state.value !is BackupState.PickingFile) {
+            preparedExportPayload = null
+            pendingExportSelection = BackupSectionSelection.All
+            mutableState.value = BackupState.Idle
+        }
+    }
+
+    fun cancelFilePicker() {
+        if (state.value is BackupState.PickingFile) {
             preparedExportPayload = null
             pendingExportSelection = BackupSectionSelection.All
             mutableState.value = BackupState.Idle
@@ -202,35 +235,40 @@ internal class BackupViewModel @Inject constructor(
     }
 
     fun exportTo(uri: Uri?) {
-        if (uri == null) return dismiss()
+        if (uri == null) return cancelFilePicker()
+        exportWithWriter { payload -> writePayloadToUri(uri, payload) }
+    }
+
+    internal fun exportWithWriter(writePayload: (AmPlayerBackupPayload) -> Result<Unit>) {
         val stagedPayload = preparedExportPayload
         val stagedSelection = pendingExportSelection
         preparedExportPayload = null
         pendingExportSelection = BackupSectionSelection.All
         runOperation(
-            progress = context.getString(R.string.settings_backup_exporting),
-            failure = context.getString(R.string.settings_backup_export_failed),
+            progress = getText(R.string.settings_backup_exporting),
+            failure = getText(R.string.settings_backup_export_failed),
         ) {
             val payload = stagedPayload ?: transfer.snapshot(stagedSelection)
-            BackupManager.writeToUri(context, uri, payload).getOrThrow()
+            writePayload(payload).getOrThrow()
             val versionTag = "v${payload.schemaVersion}"
-            val includesRemoteServers = payload.servers.any { it.kindName == ServerKind.SUBSONIC.name }
-            val noticeText = if (includesRemoteServers) {
-                context.getString(R.string.backup_export_notice_with_credentials, versionTag)
+            val includesCredentials = payload.servers.any { it.kindName == ServerKind.SUBSONIC.name } ||
+                payload.pluginInstanceConfigs.any { it.selfHostedCredentials.isNotEmpty() }
+            val noticeText = if (includesCredentials) {
+                getText(R.string.backup_export_notice_with_credentials, versionTag)
             } else {
-                context.getString(R.string.backup_export_notice_without_credentials, versionTag)
+                getText(R.string.backup_export_notice_without_credentials, versionTag)
             }
             BackupState.Notice(noticeText)
         }
     }
 
     fun readFrom(uri: Uri?) {
-        if (uri == null) return dismiss()
+        if (uri == null) return cancelFilePicker()
         runOperation(
-            progress = context.getString(R.string.settings_backup_reading),
-            failure = context.getString(R.string.settings_backup_read_failed),
+            progress = getText(R.string.settings_backup_reading),
+            failure = getText(R.string.settings_backup_read_failed),
         ) {
-            val payload = BackupManager.readFromUri(context, uri).getOrThrow()
+            val payload = readPayloadFromUri(uri).getOrThrow()
             val availability = payload.computeRestoreAvailability()
             BackupState.ConfirmImport(
                 payload = payload,
@@ -254,15 +292,15 @@ internal class BackupViewModel @Inject constructor(
         val pending = state.value as? BackupState.ConfirmImport ?: return
         if (!pending.selection.hasAnySelected) return
         runOperation(
-            progress = context.getString(R.string.settings_backup_restoring),
-            failure = context.getString(R.string.settings_backup_restore_incomplete),
+            progress = getText(R.string.settings_backup_restoring),
+            failure = getText(R.string.settings_backup_restore_incomplete),
         ) {
             try {
                 transfer.restore(pending.payload, pending.selection)
                 val noticeText = if (pending.payload.schemaVersion == 1) {
-                    context.getString(R.string.backup_restore_notice_v1_success)
+                    getText(R.string.backup_restore_notice_v1_success)
                 } else {
-                    context.getString(R.string.backup_restore_notice_success)
+                    getText(R.string.backup_restore_notice_success)
                 }
                 BackupState.Notice(noticeText)
             } catch (error: BackupRestoreException) {
@@ -284,6 +322,10 @@ internal class BackupViewModel @Inject constructor(
                 BackupState.Notice(failure, isError = true)
             }
         }
+    }
+
+    companion object {
+        const val DEFAULT_EXPORT_FILE_NAME: String = "WeiloX_backup_v6.json"
     }
 }
 

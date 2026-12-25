@@ -149,6 +149,37 @@ class LegacySubsonicMigrationCoordinator internal constructor(
     }
 
     /**
+     * Deletes all legacy native `ServerKind.SUBSONIC` server configs and their TOFU pins without
+     * running a Room database rewrite, giving upgrading users a fast clean slate to re-add
+     * servers via the Navidrome plugin.
+     */
+    suspend fun clearLegacyServers(): Result<Int> = migrationMutex.withLock {
+        runSuspendCatching {
+            val allServers = serverRepository.servers.first()
+            val legacyServers = allServers.filter { it.isSubsonic }
+            if (legacyServers.isEmpty()) return@runSuspendCatching 0
+
+            val activeWasLegacy = legacyServers.any { it.isActive }
+            val fallbackActive = if (activeWasLegacy) {
+                allServers.firstOrNull { !it.isSubsonic }?.id
+            } else {
+                null
+            }
+            var cleared = 0
+            for (legacy in legacyServers) {
+                serverRepository.deleteServer(legacy.id)
+                runSuspendCatching { tofuCertificateRegistry.removeEndpointPins(legacy.id) }
+                failureReasonsByServerId.update { it - legacy.id }
+                cleared++
+            }
+            if (fallbackActive != null) {
+                runSuspendCatching { serverRepository.setActiveServer(fallbackActive) }
+            }
+            cleared
+        }
+    }
+
+    /**
      * Resumes any crash-interrupted `DB_REMAPPED` offline file relocations at startup before
      * orphan cleanup executes. Safe and idempotent to invoke multiple times.
      */
@@ -335,6 +366,7 @@ class LegacySubsonicMigrationCoordinator internal constructor(
                 "Failed to finalize legacy server removal",
             )
         }
+        runSuspendCatching { manager.pruneUnconfiguredGhostInstances(NAVIDROME_PACKAGE_ID) }
 
         return LegacyMigrationOutcome.Migrated(
             oldServerId = oldServerId,

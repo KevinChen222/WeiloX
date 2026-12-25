@@ -38,8 +38,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.backup.BackupExportCounts
 import com.amplayer.navidrome.backup.BackupSectionSelection
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
@@ -342,6 +344,7 @@ internal fun BackupExportOptionsSheet(
                                 } else {
                                     BackupSectionSelection.All.copy(
                                         includeLocalPluginScripts = selection.includeLocalPluginScripts && counts.hasLocalOnlyPlugins,
+                                        includeSelfHostedPluginCredentials = selection.includeSelfHostedPluginCredentials && counts.hasSelfHostedPlugins,
                                     )
                                 }
                                 onSelectionChange(next)
@@ -416,19 +419,36 @@ internal fun BackupExportOptionsSheet(
                                 selection.copy(
                                     plugins = checked,
                                     includeLocalPluginScripts = if (checked) selection.includeLocalPluginScripts else false,
+                                    includeSelfHostedPluginCredentials = if (checked) selection.includeSelfHostedPluginCredentials else false,
                                 ),
                             )
                         },
                         testTag = "backup_export_section_plugins",
                     )
-                    BackupNestedLocalScriptsToggleRow(
+                    BackupNestedPluginToggleRow(
+                        title = stringResource(R.string.backup_section_plugins_include_local_scripts_title),
+                        subtitle = if (counts.hasLocalOnlyPlugins) {
+                            stringResource(R.string.backup_section_plugins_include_local_scripts_desc)
+                        } else {
+                            stringResource(R.string.backup_section_plugins_include_local_scripts_none)
+                        },
                         checked = selection.effectiveIncludeLocalPluginScripts && counts.hasLocalOnlyPlugins,
                         enabled = selection.plugins && counts.hasLocalOnlyPlugins,
-                        hasLocalPlugins = counts.hasLocalOnlyPlugins,
-                        onCheckedChange = { enabled ->
-                            onSelectionChange(selection.copy(includeLocalPluginScripts = enabled))
-                        },
+                        testTag = "backup_export_include_local_scripts",
+                        onCheckedChange = { onSelectionChange(selection.copy(includeLocalPluginScripts = it)) },
                     )
+                    if (counts.hasSelfHostedPlugins) {
+                        BackupNestedPluginToggleRow(
+                            title = stringResource(R.string.backup_section_servers_title),
+                            subtitle = stringResource(R.string.backup_section_servers_desc),
+                            checked = selection.effectiveIncludeSelfHostedPluginCredentials,
+                            enabled = selection.plugins,
+                            testTag = "backup_export_include_self_hosted_credentials",
+                            automationTargetId = "settings.backup.export.include_self_hosted_credentials",
+                            warningText = stringResource(R.string.backup_section_servers_credential_warning),
+                            onCheckedChange = { onSelectionChange(selection.copy(includeSelfHostedPluginCredentials = it)) },
+                        )
+                    }
                     BackupChecklistRow(
                         title = stringResource(R.string.backup_section_listening_title),
                         description = stringResource(R.string.backup_section_listening_desc),
@@ -683,51 +703,30 @@ internal fun BackupRestoreOptionsSheet(
 
             AmHairlineDivider()
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding()
                     .padding(horizontal = SettingsSubPageMetrics.HorizontalPadding, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!selection.hasAnySelected) {
                     Text(
                         text = stringResource(R.string.backup_restore_sheet_empty_hint),
-                        style = AmTheme.typography.caption1,
-                        color = colors.destructive,
+                        style = AmTheme.typography.caption1, color = colors.destructive,
                         modifier = Modifier.testTag("backup_restore_empty_hint"),
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     WeiloMochiButton(
-                        onClick = onDismiss,
-                        style = MochiButtonStyle.Tonal,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("backup_restore_cancel_button"),
+                        onClick = onDismiss, style = MochiButtonStyle.Tonal,
+                        modifier = Modifier.weight(1f).testTag("backup_restore_cancel_button"),
                     ) {
-                        Text(
-                            text = stringResource(R.string.backup_export_sheet_cancel),
-                            style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
-                            maxLines = 1,
-                        )
+                        Text(text = stringResource(R.string.backup_export_sheet_cancel), style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium), maxLines = 1)
                     }
                     WeiloMochiButton(
-                        onClick = onConfirm,
-                        enabled = selection.hasAnySelected,
-                        style = MochiButtonStyle.Filled,
-                        hapticOnClick = true,
-                        modifier = Modifier
-                            .weight(1.4f)
-                            .testTag("backup_restore_confirm_button"),
+                        onClick = onConfirm, enabled = selection.hasAnySelected,
+                        style = MochiButtonStyle.Filled, hapticOnClick = true,
+                        modifier = Modifier.weight(1.4f).testTag("backup_restore_confirm_button"),
                     ) {
-                        Text(
-                            text = stringResource(R.string.backup_restore_sheet_action),
-                            style = AmTheme.typography.body.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                        )
+                        Text(text = stringResource(R.string.backup_restore_sheet_action), style = AmTheme.typography.body.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
                     }
                 }
             }
@@ -847,57 +846,68 @@ private fun BackupChecklistRow(
 }
 
 @Composable
-private fun BackupNestedLocalScriptsToggleRow(
+private fun BackupNestedPluginToggleRow(
+    title: String,
+    subtitle: String,
     checked: Boolean,
     enabled: Boolean,
-    hasLocalPlugins: Boolean,
+    testTag: String,
     onCheckedChange: (Boolean) -> Unit,
+    automationTargetId: String? = null,
+    warningText: String? = null,
 ) {
     val colors = AmTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
-    val subtitle = if (hasLocalPlugins) {
-        stringResource(R.string.backup_section_plugins_include_local_scripts_desc)
+    val targetModifier = if (automationTargetId != null) {
+        Modifier.automationTarget(
+            id = automationTargetId,
+            type = AutomationTargetType.SWITCH,
+            label = title,
+            enabled = enabled,
+            checked = checked,
+            onClick = { onCheckedChange(!checked) },
+        )
     } else {
-        stringResource(R.string.backup_section_plugins_include_local_scripts_none)
+        Modifier
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("backup_export_include_local_scripts")
+            .then(targetModifier)
+            .testTag(testTag)
             .toggleable(
-                value = checked,
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Switch,
-                onValueChange = onCheckedChange,
+                value = checked, enabled = enabled, interactionSource = interactionSource,
+                indication = null, role = Role.Switch, onValueChange = onCheckedChange,
             )
             .padding(start = 52.dp, end = 16.dp, top = 10.dp, bottom = 12.dp)
             .then(if (enabled) Modifier else Modifier.alpha(MochiDefaults.DisabledAlpha)),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.backup_section_plugins_include_local_scripts_title),
-                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
-                color = colors.labelPrimary,
-            )
-            Text(
-                text = subtitle,
-                style = AmTheme.typography.caption1,
-                color = colors.labelSecondary,
-            )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(text = title, style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium), color = colors.labelPrimary)
+            Text(text = subtitle, style = AmTheme.typography.caption1, color = colors.labelSecondary)
+            if (!warningText.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp).testTag("${testTag}_warning"),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    WeiloMochiIcon(
+                        spec = WeiloMochiIcons.Warning, selected = true,
+                        tint = if (checked) colors.destructive else colors.labelSecondary,
+                        size = 14.dp, modifier = Modifier.padding(top = 1.dp),
+                    )
+                    Text(
+                        text = warningText,
+                        style = AmTheme.typography.caption1.copy(fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal),
+                        color = if (checked) colors.destructive else colors.labelSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
-        WeiloMochiSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
+        WeiloMochiSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -935,27 +945,23 @@ private fun BackupStatusBanner(
     onDismiss: () -> Unit,
 ) {
     when (state) {
-        is BackupState.Working -> {
-            WeiloMochiTipBanner(
-                title = state.message,
-                tone = WeiloTipBannerTone.Info,
-                icon = {
-                    WeiloMochiActivityIndicator(
-                        size = 18.dp,
-                        color = AmTheme.colors.brandPrimary,
-                    )
-                },
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            )
-        }
-        is BackupState.Notice -> {
-            WeiloMochiTipBanner(
-                title = state.message,
-                tone = if (state.isError) WeiloTipBannerTone.Error else WeiloTipBannerTone.Success,
-                onDismiss = onDismiss,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            )
-        }
+        is BackupState.Working -> WeiloMochiTipBanner(
+            title = state.message,
+            tone = WeiloTipBannerTone.Info,
+            icon = {
+                WeiloMochiActivityIndicator(
+                    size = 18.dp,
+                    color = AmTheme.colors.brandPrimary,
+                )
+            },
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        is BackupState.Notice -> WeiloMochiTipBanner(
+            title = state.message,
+            tone = if (state.isError) WeiloTipBannerTone.Error else WeiloTipBannerTone.Success,
+            onDismiss = onDismiss,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
         else -> Unit
     }
 }
@@ -969,21 +975,15 @@ private fun BackupStatus(state: BackupState) {
     }
     if (state is BackupState.Working) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            WeiloMochiActivityIndicator(
-                size = 16.dp,
-                color = AmTheme.colors.brandPrimary,
-            )
+            WeiloMochiActivityIndicator(size = 16.dp, color = AmTheme.colors.brandPrimary)
             Text(
                 text = status,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = AmTheme.typography.subhead,
-                color = AmTheme.colors.labelPrimary,
+                style = AmTheme.typography.subhead, color = AmTheme.colors.labelPrimary,
             )
         }
     } else {

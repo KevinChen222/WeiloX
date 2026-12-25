@@ -189,7 +189,7 @@ class DefaultPluginManager private constructor(
     init {
         snapshotDelegate.scopeResolver = ::resolveScope
         if (initialUninstallCleanupListeners.isNotEmpty()) snapshotDelegate.uninstallCleanupListeners.addAll(initialUninstallCleanupListeners)
-        registryStore.loadFromDisk()
+        registryStore.loadFromDisk(::cleanupInstanceLocked)
         networkRegistrar.observeRouteChanges(flightScope, streamCoordinator::invalidateCoverArtForServer)
     }
 
@@ -293,16 +293,14 @@ class DefaultPluginManager private constructor(
         preview: PluginPreviewInfo,
         options: PluginInstallOptions,
     ): Result<PluginImportResult> = runSuspendCatching {
-        registryStore.installConfirmed(preview, options, ::onInstancesCommittedLocked)
+        registryStore.installConfirmed(preview, options, options.autoCreateInstance, ::onInstancesCommittedLocked)
     }.onSuccess { result ->
         val p = result.plugin
         diagnosticLogger.log(
-            level = PluginLogLevel.INFO,
-            category = PluginLogCategory.LIFECYCLE,
-            pluginId = p.pluginId,
+            level = PluginLogLevel.INFO, category = PluginLogCategory.LIFECYCLE, pluginId = p.pluginId,
             event = if (result.replacedExisting) "plugin_upgraded" else "plugin_installed",
             message = "${if (result.replacedExisting) "Upgraded" else "Installed"} '${p.name}' v${p.version ?: "unknown"} (${p.packageFormat.name}, files=${p.packageFileCount})",
-            detail = "kind=${p.kind.name} minHost=${p.minHostVersion ?: "none"} domains=${p.declaredDomains.size}",
+            detail = "kind=${p.kind.name} minHost=${p.minHostVersion ?: "none"} domains=${p.declaredDomains.size} createdInstance=${result.createdInstance}",
         )
     }.onFailure { err ->
         logLifecycleError(preview.pluginId, "plugin_install_failed", "Failed to install '${preview.name}': ${err.message ?: err.javaClass.simpleName}")
@@ -325,12 +323,14 @@ class DefaultPluginManager private constructor(
         initialUserVariables: Map<String, String>,
     ): Result<InstalledPlugin> = runSuspendCatching {
         val created = registryStore.createInstance(packageId, instanceName, instanceId)
-        if (initialUserVariables.isNotEmpty()) {
+        val result = if (initialUserVariables.isNotEmpty()) {
             saveUserVariables(created.pluginId, initialUserVariables).getOrThrow()
             registryStore.recordsSnapshot[created.pluginId] ?: created
         } else {
             created
         }
+        pruneUnconfiguredGhostInstances(created.packageId)
+        result
     }.onSuccess { inst ->
         logLifecycleInfo(inst.pluginId, "instance_created", "Created instance '${inst.name}' for package '${inst.packageId}'")
     }.onFailure { err ->
@@ -347,22 +347,21 @@ class DefaultPluginManager private constructor(
     }
 
     override suspend fun deleteInstance(instanceScopeKey: String): Result<Unit> = runSuspendCatching {
-        val removedServerId = registryStore.removeInstance(instanceScopeKey, ::cleanupInstanceLocked)
-        if (removedServerId != null) {
-            notifyUninstallListeners(instanceScopeKey, removedServerId)
-        }
-    }.onSuccess {
-        logLifecycleInfo(instanceScopeKey, "instance_deleted", "Plugin instance deleted and isolated state cleared")
+        registryStore.removeInstance(instanceScopeKey, ::cleanupInstanceLocked)?.let { notifyUninstallListeners(instanceScopeKey, it) }; Unit
+    }.onSuccess { logLifecycleInfo(instanceScopeKey, "instance_deleted", "Plugin instance deleted and isolated state cleared") }
+
+    override suspend fun pruneUnconfiguredGhostInstances(packageId: String): Int {
+        val removed = registryStore.pruneUnconfiguredGhostInstances(packageId, ::cleanupInstanceLocked)
+        for ((scopeKey, serverId) in removed) notifyUninstallListeners(scopeKey, serverId)
+        if (removed.isNotEmpty()) logLifecycleInfo(packageId, "ghost_instances_pruned", "Pruned ${removed.size} unconfigured placeholder instance(s)")
+        return removed.size
     }
 
     override suspend fun uninstallPackage(packageId: String): Result<Unit> = runSuspendCatching {
-        val removedPairs = registryStore.removePackage(packageId, ::cleanupInstanceLocked)
-        for ((scopeKey, serverId) in removedPairs) {
+        for ((scopeKey, serverId) in registryStore.removePackage(packageId, ::cleanupInstanceLocked)) {
             notifyUninstallListeners(scopeKey, serverId)
         }
-    }.onSuccess {
-        logLifecycleInfo(packageId, "package_uninstalled", "Plugin package and all instances uninstalled")
-    }
+    }.onSuccess { logLifecycleInfo(packageId, "package_uninstalled", "Plugin package and all instances uninstalled") }
 
     override suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult> =
         remoteUpdater.updatePluginFromUrl(pluginId).onFailure { err ->
@@ -432,6 +431,7 @@ class DefaultPluginManager private constructor(
             streamCoordinator.invalidateStreamsForServer(plugin.serverId)
             streamCoordinator.cancelFlightsForServer(plugin.serverId)
             updateAuthState(pluginId, state, forceBumpRevision = true)
+            if (plugin.supportsMultiInstance) pruneUnconfiguredGhostInstances(plugin.packageId)
             state
         }
 

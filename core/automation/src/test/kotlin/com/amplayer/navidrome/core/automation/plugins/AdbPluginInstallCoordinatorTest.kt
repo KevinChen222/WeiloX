@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.automation.session.MonotonicClock
 import com.amplayer.navidrome.core.automation.session.PreAuthExpiryPreset
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import com.amplayer.navidrome.core.source.PluginAuthSpec
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginBackupEntry
@@ -58,6 +59,8 @@ class AdbPluginInstallCoordinatorTest {
     private inner class FakePluginManager : PluginManager {
         private val _installed = MutableStateFlow<ImmutableList<InstalledPlugin>>(persistentListOf())
         override val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> = _installed.asStateFlow()
+        private val _installedPackages = MutableStateFlow<ImmutableList<InstalledPluginPackage>>(persistentListOf())
+        override val installedPackages: StateFlow<ImmutableList<InstalledPluginPackage>> = _installedPackages.asStateFlow()
 
         var previewCalls: Int = 0
         var confirmCalls: Int = 0
@@ -99,11 +102,29 @@ class AdbPluginInstallCoordinatorTest {
             lastInstallOptions = options
             nextConfirmFailure?.let { return Result.failure(it) }
             val existing = _installed.value.firstOrNull { it.pluginId == preview.pluginId }
+            val existingPkg = _installedPackages.value.firstOrNull { it.packageId == preview.pluginId }
             val effectiveSrcUrl = if (options.preserveExistingSrcUrl && preview.srcUrl.isNullOrBlank()) {
-                existing?.srcUrl
+                existing?.srcUrl ?: existingPkg?.srcUrl
             } else {
                 preview.srcUrl
             }
+            val pkg = InstalledPluginPackage(
+                packageId = preview.pluginId,
+                name = preview.name,
+                author = preview.author,
+                version = preview.version,
+                srcUrl = effectiveSrcUrl,
+                kind = preview.kind,
+                supportsMultiInstance = preview.supportsMultiInstance,
+                packageFormat = preview.packageFormat,
+                packageFileCount = preview.packageFileCount,
+                contentSha256 = preview.sha256Digest,
+                capabilities = preview.capabilities,
+                authSpec = preview.authSpec,
+                networkPolicy = preview.networkPolicy,
+            )
+            _installedPackages.value = (_installedPackages.value.filterNot { it.packageId == pkg.packageId } + pkg).toImmutableList()
+            val shouldAutoCreate = options.autoCreateInstance ?: !preview.supportsMultiInstance
             val installed = InstalledPlugin(
                 pluginId = preview.pluginId,
                 serverId = ServerId("plugin:${preview.pluginId}"),
@@ -112,7 +133,7 @@ class AdbPluginInstallCoordinatorTest {
                 version = preview.version,
                 srcUrl = effectiveSrcUrl,
                 kind = preview.kind,
-                enabled = existing?.enabled ?: true,
+                enabled = if (preview.supportsMultiInstance && !shouldAutoCreate) false else (existing?.enabled ?: true),
                 capabilities = preview.capabilities,
                 declaredDomains = preview.declaredDomains,
                 authSpec = preview.authSpec,
@@ -121,13 +142,19 @@ class AdbPluginInstallCoordinatorTest {
                 packageFormat = preview.packageFormat,
                 packageFileCount = preview.packageFileCount,
                 contentSha256 = preview.sha256Digest,
+                supportsMultiInstance = preview.supportsMultiInstance,
             )
-            seedInstalled(installed)
+            val createdInstance = !preview.supportsMultiInstance || shouldAutoCreate || existing != null
+            if (createdInstance) {
+                seedInstalled(installed)
+            }
             return Result.success(
                 PluginImportResult(
                     plugin = installed,
-                    replacedExisting = existing != null,
+                    replacedExisting = existing != null || existingPkg != null,
                     warnings = preview.warnings,
+                    installedPackage = pkg,
+                    createdInstance = createdInstance,
                 ),
             )
         }
@@ -597,6 +624,50 @@ class AdbPluginInstallCoordinatorTest {
         assertFalse("exp-1" in fx.lifecycleGuard.state.value.awaitingUserConfirmationRequestIds)
     }
 
+    @Test
+    fun `multi-instance package installs without spawning blank ghost slot and reports packageId`() = runTest {
+        val fx = Fixture()
+        fx.setForegroundUnlocked()
+        fx.startPluginSession()
+        fx.pluginManager.nextPreviewFactory = {
+            Result.success(
+                defaultPreview(
+                    pluginId = "weilox.navidrome",
+                    name = "Navidrome",
+                    version = "1.0.0",
+                    sha256 = "sha-nav-1",
+                    supportsMultiInstance = true,
+                ),
+            )
+        }
+
+        val pending = fx.coordinator.ingestUploadedBytes("mi-1", "zip".toByteArray(), previewOnly = false)
+        assertEquals(AdbPluginInstallStatus.CONFIRMATION_REQUIRED, pending.status)
+        assertEquals("weilox.navidrome", pending.packageId)
+        assertEquals(true, pending.supportsMultiInstance)
+
+        val installed = fx.coordinator.submitConfirmationDecision("mi-1", PluginInstallConfirmationDecision.INSTALL_ONCE)
+        assertTrue(installed.ok)
+        assertEquals(AdbPluginInstallStatus.INSTALLED, installed.status)
+        assertEquals("weilox.navidrome", installed.packageId)
+        assertEquals(true, installed.supportsMultiInstance)
+        assertNull(installed.enabled)
+        assertEquals(
+            PluginInstallOptions(preserveExistingSrcUrl = true, autoCreateInstance = false),
+            fx.pluginManager.lastInstallOptions,
+        )
+        assertTrue(fx.pluginManager.installedPlugins.value.isEmpty())
+        assertEquals(1, fx.pluginManager.installedPackages.value.size)
+
+        // Re-uploading the identical multi-instance package short-circuits as UNCHANGED.
+        val unchanged = fx.coordinator.ingestUploadedBytes("mi-2", "zip".toByteArray(), previewOnly = false)
+        assertTrue(unchanged.ok)
+        assertEquals(AdbPluginInstallStatus.UNCHANGED, unchanged.status)
+        assertEquals("weilox.navidrome", unchanged.packageId)
+        assertEquals(true, unchanged.supportsMultiInstance)
+        assertEquals(1, fx.pluginManager.confirmCalls)
+    }
+
     private fun defaultPreview(
         pluginId: String = "demo.plugin",
         name: String = "Demo Plugin",
@@ -611,6 +682,7 @@ class AdbPluginInstallCoordinatorTest {
         requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
         authSpec: PluginAuthSpec = PluginAuthSpec(),
         warnings: ImmutableList<String> = persistentListOf(),
+        supportsMultiInstance: Boolean = false,
     ): PluginPreviewInfo = PluginPreviewInfo(
         pluginId = pluginId,
         name = name,
@@ -625,5 +697,6 @@ class AdbPluginInstallCoordinatorTest {
         warnings = warnings,
         networkPolicy = networkPolicy,
         requestHeaders = requestHeaders,
+        supportsMultiInstance = supportsMultiInstance,
     )
 }

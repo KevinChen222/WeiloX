@@ -465,6 +465,67 @@ class MultiInstancePluginArchitectureTest {
         assertEquals(1L, cache.hitCount())
     }
 
+    @Test
+    fun `confirmInstallPlugin defaults to package-only for multi-instance and prunes ghost placeholders`() = runBlocking {
+        val uninstalled = CopyOnWriteArrayList<Pair<String, ServerId>>()
+        val manager = newManager(
+            uninstallListeners = setOf(PluginUninstallCleanupListener { id, sid -> uninstalled.add(id to sid) }),
+        )
+        val zipBytes = buildMultiInstanceNavidromeZip(version = "1.0.0", tag = "v1")
+        val preview = manager.previewPluginFromBytes(zipBytes, "weilox-navidrome-v1.0.0.wlxplugin").getOrThrow()
+        assertTrue(preview.supportsMultiInstance)
+
+        // 1. Default confirmInstallPlugin (autoCreateInstance = null) installs package ONLY with 0 blank instances.
+        val imported = manager.confirmInstallPlugin(preview).getOrThrow()
+        assertFalse(imported.createdInstance)
+        assertNotNull(imported.installedPackage)
+        assertEquals("weilox.navidrome", imported.installedPackage!!.packageId)
+        assertTrue(imported.installedPackage!!.instanceScopeKeys.isEmpty())
+        assertTrue(manager.installedPlugins.value.isEmpty())
+        assertEquals(1, manager.installedPackages.value.size)
+
+        // 2. Explicit autoCreateInstance = true creates a single blank inst_* placeholder.
+        val withPlaceholder = manager.confirmInstallPlugin(preview, autoCreateInstance = true).getOrThrow()
+        assertTrue(withPlaceholder.createdInstance)
+        assertEquals(1, manager.installedPlugins.value.size)
+        val ghost = manager.installedPlugins.value.single()
+        assertTrue(ghost.instanceId!!.startsWith("inst_"))
+        assertEquals("Navidrome", ghost.name)
+
+        // 3. Pruning with NO sibling configured instances keeps the lone placeholder intact.
+        assertEquals(0, manager.pruneUnconfiguredGhostInstances("weilox.navidrome"))
+        assertEquals(1, manager.installedPlugins.value.size)
+
+        // 4. Creating a named configured sibling automatically prunes the blank inst_* ghost placeholder.
+        val configured = manager.createInstance(
+            packageId = "weilox.navidrome",
+            instanceName = "home",
+            instanceId = "mig_home",
+            initialUserVariables = mapOf("serverLabel" to "HOME"),
+        ).getOrThrow()
+        assertEquals(listOf(configured.pluginId), manager.installedPlugins.value.map { it.pluginId })
+        assertTrue(uninstalled.any { it.first == ghost.pluginId && it.second == ghost.serverId })
+
+        // 5. Boot reconciliation also prunes pre-existing blank inst_* ghosts persisted alongside configured siblings.
+        val rawRegistry = fileStore.readPlainText(PluginRegistryStore.REGISTRY_RELATIVE_PATH)!!
+        val rootObj = json.parseToJsonElement(rawRegistry).jsonObject
+        val existingPluginJson = rootObj["plugins"]!!.jsonArray.single().toString()
+        val ghostPluginJson = existingPluginJson
+            .replace("\"weilox.navidrome@mig_home\"", "\"weilox.navidrome@inst_c58d007b\"")
+            .replace("\"mig_home\"", "\"inst_c58d007b\"")
+            .replace("\"name\":\"home\"", "\"name\":\"Navidrome\"")
+            .replace("\"instanceName\":\"home\"", "\"instanceName\":\"Navidrome\"")
+        val injectedRegistry = rawRegistry.replace(
+            "\"plugins\":[$existingPluginJson]",
+            "\"plugins\":[$ghostPluginJson,$existingPluginJson]",
+        )
+        fileStore.writePlainText(PluginRegistryStore.REGISTRY_RELATIVE_PATH, injectedRegistry)
+
+        val rebooted = newManager()
+        assertEquals(listOf("weilox.navidrome@mig_home"), rebooted.installedPlugins.value.map { it.pluginId })
+        assertEquals(listOf("weilox.navidrome@mig_home"), rebooted.installedPackages.value.single().instanceScopeKeys)
+    }
+
     private fun buildMultiInstanceNavidromeZip(version: String, tag: String): ByteArray {
         val manifest = """
             {

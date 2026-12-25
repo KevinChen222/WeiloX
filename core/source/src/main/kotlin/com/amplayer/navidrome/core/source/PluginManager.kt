@@ -215,15 +215,26 @@ data class PluginInstallOptions(
      * installed plugin's `srcUrl` instead of clearing it to local-only.
      */
     val preserveExistingSrcUrl: Boolean = false,
+    /**
+     * Controls whether installing a multi-instance package with no existing instances creates a
+     * default placeholder instance. When `null`, defaults to `!preview.supportsMultiInstance`.
+     */
+    val autoCreateInstance: Boolean? = null,
 )
 
 /**
  * Outcome returned after committing a previewed plugin installation or remote URL update.
+ *
+ * When a multi-instance package is installed with `autoCreateInstance = false` and zero existing
+ * instances, [createdInstance] is `false`, [installedPackage] describes the registered shared
+ * package template, and [plugin] carries a non-enabled template summary (`instanceId = null`).
  */
 data class PluginImportResult(
     val plugin: InstalledPlugin,
     val replacedExisting: Boolean = false,
     val warnings: ImmutableList<String> = persistentListOf(),
+    val installedPackage: InstalledPluginPackage? = null,
+    val createdInstance: Boolean = true,
 )
 
 /**
@@ -300,6 +311,19 @@ interface PluginManager : PluginSessionIsolator, PluginSnapshotStorageController
         options: PluginInstallOptions,
     ): Result<PluginImportResult> = confirmInstallPlugin(preview)
 
+    /**
+     * Commits a previewed plugin installation or update with explicit [autoCreateInstance] override.
+     * When [autoCreateInstance] is `null`, defaults to `!preview.supportsMultiInstance`.
+     */
+    suspend fun confirmInstallPlugin(
+        preview: PluginPreviewInfo,
+        options: PluginInstallOptions = PluginInstallOptions(),
+        autoCreateInstance: Boolean?,
+    ): Result<PluginImportResult> = confirmInstallPlugin(
+        preview = preview,
+        options = options.copy(autoCreateInstance = autoCreateInstance ?: options.autoCreateInstance),
+    )
+
     suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult>
 
     /**
@@ -363,6 +387,13 @@ interface PluginManager : PluginSessionIsolator, PluginSnapshotStorageController
      */
     suspend fun deleteInstance(instanceScopeKey: String): Result<Unit> =
         Result.failure(UnsupportedOperationException("Multi-instance plugins unavailable"))
+
+    /**
+     * Removes unconfigured default `inst_*` placeholder instances (`!authState.loggedIn`, empty
+     * `userVariables`, and default package display name) for [packageId] whenever at least one
+     * sibling configured instance already exists for that package. Returns the count removed.
+     */
+    suspend fun pruneUnconfiguredGhostInstances(packageId: String): Int = 0
 
     /** Uninstalls the shared package AND deletes every instance bound to [packageId]. */
     suspend fun uninstallPackage(packageId: String): Result<Unit> = uninstallPlugin(packageId)

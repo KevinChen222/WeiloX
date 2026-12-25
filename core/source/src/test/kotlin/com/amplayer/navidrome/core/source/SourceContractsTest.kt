@@ -143,7 +143,7 @@ class SourceContractsTest {
             override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
         }
 
-        assertEquals(SourceCapabilities.SUBSONIC_DEFAULT, registry.capabilitiesFor(ServerId("nas-1")))
+        assertNull(registry.capabilitiesFor(ServerId("nas-1")))
         assertEquals(SourceCapabilities.LOCAL_FOLDER_DEFAULT, registry.capabilitiesFor(ServerId("local:main")))
         assertEquals(customCaps, registry.capabilitiesFor(pluginServerId))
         assertNull(registry.capabilitiesFor(ServerId.forPlugin("unregistered")))

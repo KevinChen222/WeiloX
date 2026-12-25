@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.automation.session.MonotonicClock
 import com.amplayer.navidrome.core.automation.transport.AdbCallerGuard
 import com.amplayer.navidrome.core.automation.transport.RequestIdValidationResult
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginInstallOptions
 import com.amplayer.navidrome.core.source.PluginInstallSecurityDelta
@@ -236,10 +237,11 @@ class AdbPluginInstallCoordinator private constructor(
                 store.completeTerminal(record, failed)
                 return@withLock failed
             }
-            val existing = manager.installedPlugins.value.firstOrNull { it.pluginId == preview.pluginId }
+            val existing = findExistingForPreview(manager, preview)
             val delta = PluginInstallSecurityDelta.evaluate(existing, preview)
             val deltaDto = delta.toAdbDto()
             val safeWarnings = Redactor.sanitizeWarnings(preview.warnings)
+            val packageId = preview.pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR)
 
             if (previewOnly) {
                 val validated = AdbPluginInstallResult(
@@ -247,6 +249,8 @@ class AdbPluginInstallCoordinator private constructor(
                     ok = true,
                     status = AdbPluginInstallStatus.VALIDATED,
                     pluginId = preview.pluginId,
+                    packageId = packageId,
+                    supportsMultiInstance = preview.supportsMultiInstance,
                     previousVersion = existing?.version,
                     version = preview.version,
                     contentSha256 = preview.sha256Digest,
@@ -265,6 +269,8 @@ class AdbPluginInstallCoordinator private constructor(
                     ok = true,
                     status = AdbPluginInstallStatus.UNCHANGED,
                     pluginId = preview.pluginId,
+                    packageId = packageId,
+                    supportsMultiInstance = preview.supportsMultiInstance,
                     previousVersion = existing?.version,
                     version = existing?.version ?: preview.version,
                     contentSha256 = preview.sha256Digest,
@@ -326,7 +332,11 @@ class AdbPluginInstallCoordinator private constructor(
             store.completeTerminal(record, missing)
             return missing
         }
-        val outcome = manager.confirmInstallPlugin(preview, PluginInstallOptions(preserveExistingSrcUrl = true))
+        val installOptions = PluginInstallOptions(
+            preserveExistingSrcUrl = true,
+            autoCreateInstance = if (preview.supportsMultiInstance) false else null,
+        )
+        val outcome = manager.confirmInstallPlugin(preview, installOptions)
         return outcome.fold(
             onSuccess = { imported ->
                 when (decision) {
@@ -342,6 +352,8 @@ class AdbPluginInstallCoordinator private constructor(
                     -> Unit
                 }
                 lifecycleGuard.recordCommittedMutation(requestId)
+                val resolvedPkgId = imported.installedPackage?.packageId ?: imported.plugin.packageId
+                val resolvedMulti = imported.installedPackage?.supportsMultiInstance ?: preview.supportsMultiInstance
                 val result = AdbPluginInstallResult(
                     requestId = requestId,
                     ok = true,
@@ -351,11 +363,13 @@ class AdbPluginInstallCoordinator private constructor(
                         AdbPluginInstallStatus.INSTALLED
                     },
                     pluginId = imported.plugin.pluginId,
+                    packageId = resolvedPkgId,
+                    supportsMultiInstance = resolvedMulti,
                     previousVersion = existing?.version,
                     version = imported.plugin.version ?: preview.version,
                     contentSha256 = imported.plugin.contentSha256 ?: preview.sha256Digest,
                     contentChanged = true,
-                    enabled = imported.plugin.enabled,
+                    enabled = if (imported.createdInstance) imported.plugin.enabled else null,
                     securityDelta = delta.toAdbDto(),
                     warnings = Redactor.sanitizeWarnings(imported.warnings.ifEmpty { preview.warnings }),
                 )
@@ -408,6 +422,8 @@ class AdbPluginInstallCoordinator private constructor(
             ok = false,
             status = AdbPluginInstallStatus.CONFIRMATION_REQUIRED,
             pluginId = pending.preview.pluginId,
+            packageId = pending.preview.pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR),
+            supportsMultiInstance = pending.preview.supportsMultiInstance,
             previousVersion = pending.existing?.version,
             version = pending.preview.version,
             contentSha256 = pending.preview.sha256Digest,
@@ -415,6 +431,21 @@ class AdbPluginInstallCoordinator private constructor(
             securityDelta = pending.securityDelta.toAdbDto(),
             warnings = Redactor.sanitizeWarnings(pending.preview.warnings),
             hint = hint,
+        )
+    }
+
+    private fun findExistingForPreview(manager: PluginManager, preview: PluginPreviewInfo): InstalledPlugin? {
+        val direct = manager.installedPlugins.value.firstOrNull { it.pluginId == preview.pluginId }
+        if (direct != null) return direct
+        val packageId = preview.pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR)
+        val pkg = manager.installedPackages.value.firstOrNull { it.packageId == packageId } ?: return null
+        return InstalledPlugin(
+            pluginId = pkg.packageId, serverId = ServerId.forPlugin(pkg.packageId), name = pkg.name,
+            author = pkg.author, version = pkg.version, srcUrl = pkg.srcUrl, kind = pkg.kind,
+            capabilities = pkg.capabilities, authSpec = pkg.authSpec, networkPolicy = pkg.networkPolicy,
+            requestPolicy = pkg.requestPolicy, packageFormat = pkg.packageFormat,
+            packageFileCount = pkg.packageFileCount, contentSha256 = pkg.contentSha256,
+            packageId = pkg.packageId, supportsMultiInstance = pkg.supportsMultiInstance,
         )
     }
 

@@ -25,7 +25,7 @@ class AppAutomationStateProvider internal constructor(
     private val installedPluginCountProvider: () -> Int = { 0 },
     private val hasPendingLegacyMigrationProvider: () -> Boolean = { false },
     private val supportsFullCatalogSyncProvider: (ServerId?) -> Boolean = { id ->
-        id != null && (id.isLocalFolderId || id.isSubsonicServerId)
+        id != null && id.isLocalFolderId
     },
 ) : AutomationHostStateProvider {
 
@@ -60,8 +60,8 @@ class AppAutomationStateProvider internal constructor(
             when {
                 serverId == null -> false
                 serverId.isLocalFolderId -> true
-                else -> optionalSourceRegistry.orElse(null)?.capabilitiesFor(serverId)?.supportsFullCatalogSync
-                    ?: serverId.isSubsonicServerId
+                serverId.isSubsonicServerId -> false
+                else -> optionalSourceRegistry.orElse(null)?.capabilitiesFor(serverId)?.supportsFullCatalogSync == true
             }
         },
     )

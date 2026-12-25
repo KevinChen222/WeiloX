@@ -175,6 +175,44 @@ class LegacySubsonicMigrationCoordinatorTest {
         // Verify legacy server removed and active server switched to new plugin server
         assertEquals(listOf(expectedNewId), serverRepo.currentServers().map { it.id })
         assertEquals(expectedNewId, serverRepo.activeServer.first()?.id)
+        assertEquals(listOf(NAVIDROME_PACKAGE_ID), pluginManager.prunedPackages)
+    }
+
+    @Test
+    fun clearLegacyServersDeletesOnlySubsonicServersAndSwitchesToFallback() = runTest {
+        val storageDirs = createStorageDirs()
+        val legacy1 = sampleMultiEndpointServer(id = "legacy-1", isActive = true)
+        val legacy2 = sampleMultiEndpointServer(id = "legacy-2", isActive = false)
+        val local = ServerConfig(
+            id = ServerId("local:music"),
+            name = "Local Music",
+            primaryUrl = "content://tree/Music",
+            username = "Local",
+            kind = ServerKind.LOCAL_FOLDER,
+            isActive = false,
+        )
+        val serverRepo = FakeServerRepository(listOf(legacy1 to "pw1", legacy2 to "pw2", local to null))
+        val pluginManager = FakePluginManager(navidromeInstalled = false)
+        val tofu = TofuCertificateRegistry().apply { updateEndpointPins(legacy1.id, legacy1.resolvedEndpoints()) }
+        val remapper = RecordingRemapper()
+
+        val coordinator = LegacySubsonicMigrationCoordinator(
+            serverRepository = serverRepo,
+            pluginManager = pluginManager,
+            tofuCertificateRegistry = tofu,
+            offlineStorageDirs = storageDirs,
+            databaseRemapper = remapper,
+        )
+
+        val cleared = coordinator.clearLegacyServers().getOrThrow()
+        assertEquals(2, cleared)
+        assertEquals(listOf(local.id), serverRepo.currentServers().map { it.id })
+        assertEquals(local.id, serverRepo.activeServer.first()?.id)
+        assertFalse(tofu.hasPinForAuthority("nas.example.com", 4533))
+        assertTrue(remapper.remapCalls.isEmpty())
+
+        // Calling again when no legacy servers remain returns 0 cleanly.
+        assertEquals(0, coordinator.clearLegacyServers().getOrThrow())
     }
 
     @Test
@@ -465,9 +503,15 @@ class LegacySubsonicMigrationCoordinatorTest {
         )
         private val _installedPlugins = MutableStateFlow<ImmutableList<InstalledPlugin>>(persistentListOf())
         val varsByScope = LinkedHashMap<String, Map<String, String>>()
+        val prunedPackages = mutableListOf<String>()
 
         override val installedPackages: StateFlow<ImmutableList<InstalledPluginPackage>> = _installedPackages
         override val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> = _installedPlugins
+
+        override suspend fun pruneUnconfiguredGhostInstances(packageId: String): Int {
+            prunedPackages += packageId
+            return 0
+        }
 
         override suspend fun createInstance(
             packageId: String,

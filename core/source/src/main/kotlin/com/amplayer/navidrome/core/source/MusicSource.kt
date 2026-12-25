@@ -76,11 +76,12 @@ interface SourceRegistry : PluginSessionIsolator {
 
     /**
      * Non-blocking capability lookup safe to call from synchronous playback planning and preload
-     * checks. Returns `null` when [serverId] is an unregistered or disabled plugin source.
+     * checks. Returns `null` when [serverId] is an unregistered/disabled plugin source or a
+     * legacy native Subsonic ID (native Subsonic runtime has been removed in favor of plugins).
      */
     fun capabilitiesFor(serverId: ServerId): SourceCapabilities? = when {
         serverId.isLocalFolderId -> SourceCapabilities.LOCAL_FOLDER_DEFAULT
-        serverId.isSubsonicServerId -> SourceCapabilities.SUBSONIC_DEFAULT
+        serverId.isSubsonicServerId -> null
         else -> getSource(serverId)?.capabilities
     }
 

@@ -42,6 +42,7 @@ private data class LegacyMigrationCandidate(
 
 internal data class PackageInstallOutcome(
     val installedPackage: InstalledPluginPackage,
+    val packageRecord: InstalledPackageRecord,
     val primaryInstance: InstalledPlugin?,
     val replacedExisting: Boolean,
 )
@@ -88,7 +89,7 @@ internal class PluginRegistryStore(
 
     suspend fun <T> withLock(block: suspend () -> T): T = mutationMutex.withLock { block() }
 
-    fun loadFromDisk() {
+    fun loadFromDisk(onBootGhostCleanup: (InstalledPlugin) -> Unit = {}) {
         val raw = fileStore.readPlainText(REGISTRY_RELATIVE_PATH)
         val fileDto = raw?.let { runCatching { json.decodeFromString(PluginRegistryFileDto.serializer(), it) }.getOrNull() }
         if (fileDto == null) {
@@ -155,6 +156,12 @@ internal class PluginRegistryStore(
             onInstanceNetworkSyncLocked(installed)
         }
 
+        var prunedGhostsOnBoot = false
+        for (pkgId in packagesById.keys.toList()) {
+            if (pruneUnconfiguredGhostInstancesLocked(pkgId, onBootGhostCleanup).isNotEmpty()) {
+                prunedGhostsOnBoot = true
+            }
+        }
         packageStorage.recoverAndSweepOnBoot(activeRevisions)
         rebuildPublishedStateLocked()
 
@@ -167,7 +174,7 @@ internal class PluginRegistryStore(
             registryMigrationJob = migrationScope.launch {
                 silentlyReinspectLegacyPlugins(candidates, fallbackVersion = previousVersion)
             }
-        } else if (hasEntries && (fileDto.version < CURRENT_REGISTRY_VERSION || fileDto.packages.isEmpty())) {
+        } else if (hasEntries && (prunedGhostsOnBoot || fileDto.version < CURRENT_REGISTRY_VERSION || fileDto.packages.isEmpty())) {
             persistRegistryLocked(version = CURRENT_REGISTRY_VERSION)
         }
     }
@@ -176,22 +183,21 @@ internal class PluginRegistryStore(
         val dto = PluginRegistryFileDto(
             version = version,
             packages = packagesById.values.map { pkg ->
+                val id = pkg.packageId
                 pkg.toDto(
-                    httpMeta = updateHttpMetaById[pkg.packageId],
-                    entryModulePath = packageStorage.entryModulePath(pkg.packageId),
-                    iconFileName = packageStorage.iconFileName(pkg.packageId),
-                    contentSha256 = packageStorage.contentSha256(pkg.packageId) ?: pkg.contentSha256,
-                    activeRevision = packageStorage.activeRevision(pkg.packageId),
+                    httpMeta = updateHttpMetaById[id], entryModulePath = packageStorage.entryModulePath(id),
+                    iconFileName = packageStorage.iconFileName(id),
+                    contentSha256 = packageStorage.contentSha256(id) ?: pkg.contentSha256,
+                    activeRevision = packageStorage.activeRevision(id),
                 )
             },
             plugins = recordsById.values.map { plugin ->
-                val pkgId = plugin.packageId
+                val id = plugin.packageId
                 plugin.toDto(
-                    httpMeta = updateHttpMetaById[pkgId],
-                    entryModulePath = packageStorage.entryModulePath(pkgId),
-                    iconFileName = packageStorage.iconFileName(pkgId),
-                    contentSha256 = packageStorage.contentSha256(pkgId) ?: plugin.contentSha256,
-                    activeRevision = packageStorage.activeRevision(pkgId),
+                    httpMeta = updateHttpMetaById[id], entryModulePath = packageStorage.entryModulePath(id),
+                    iconFileName = packageStorage.iconFileName(id),
+                    contentSha256 = packageStorage.contentSha256(id) ?: plugin.contentSha256,
+                    activeRevision = packageStorage.activeRevision(id),
                 )
             },
         )
@@ -220,28 +226,39 @@ internal class PluginRegistryStore(
     suspend fun installConfirmed(
         preview: PluginPreviewInfo,
         options: PluginInstallOptions = PluginInstallOptions(),
+        autoCreateInstance: Boolean? = options.autoCreateInstance,
         onInstancesCommitted: (List<InstalledPlugin>, Boolean) -> Unit,
     ): PluginImportResult {
         val outcome = installPackageConfirmed(
             preview = preview,
             options = options,
-            autoCreateInstance = true,
+            autoCreateInstance = autoCreateInstance,
             onInstancesCommitted = onInstancesCommitted,
         )
-        val installed = requireNotNull(outcome.primaryInstance) {
-            "Expected an installed plugin instance for '${preview.pluginId}'"
-        }
+        val primary = outcome.primaryInstance
+        val templatePlugin = primary ?: outcome.packageRecord.createInstanceRecord(
+            scopeKey = outcome.installedPackage.packageId,
+            serverId = ServerId.forPlugin(outcome.installedPackage.packageId),
+            instanceId = null,
+            displayName = outcome.installedPackage.name,
+            authState = PluginAuthState(),
+            enabled = false,
+            installedAt = outcome.installedPackage.installedAtEpochMs,
+            updatedAt = outcome.installedPackage.updatedAtEpochMs,
+        )
         return PluginImportResult(
-            plugin = installed,
+            plugin = templatePlugin,
             replacedExisting = outcome.replacedExisting,
             warnings = preview.warnings,
+            installedPackage = outcome.installedPackage,
+            createdInstance = primary != null,
         )
     }
 
     suspend fun installPackageConfirmed(
         preview: PluginPreviewInfo,
         options: PluginInstallOptions = PluginInstallOptions(),
-        autoCreateInstance: Boolean = true,
+        autoCreateInstance: Boolean? = null,
         onInstancesCommitted: (List<InstalledPlugin>, Boolean) -> Unit,
     ): PackageInstallOutcome = mutationMutex.withLock {
         val now = clockMs()
@@ -252,32 +269,23 @@ internal class PluginRegistryStore(
         val staged = packageStorage.stageRevision(preview)
         val resolvedSrcUrl = preview.srcUrl?.trim()?.takeIf { it.isNotEmpty() }
             ?: if (options.preserveExistingSrcUrl) existingPkg?.srcUrl ?: existingInstances.firstOrNull()?.srcUrl else null
-        val nextPkg = buildPackageRecordFromPreview(
-            preview = preview,
-            staged = staged,
-            existingPkg = existingPkg,
-            resolvedSrcUrl = resolvedSrcUrl,
-            nowMs = now,
-        )
+        val nextPkg = buildPackageRecordFromPreview(preview, staged, existingPkg, resolvedSrcUrl, now)
+        val effectiveAutoCreate = autoCreateInstance ?: options.autoCreateInstance ?: !nextPkg.supportsMultiInstance
 
         val nextInstances: List<InstalledPlugin> = when {
             existingInstances.isNotEmpty() -> existingInstances.map { existing ->
                 val persistedAuth = authCoordinator.loadPersistedAuthState(existing.pluginId)
                 nextPkg.applyUpgradeToInstance(existing, now).copy(authState = persistedAuth)
             }
-            nextPkg.supportsMultiInstance && !autoCreateInstance -> emptyList()
+            nextPkg.supportsMultiInstance && !effectiveAutoCreate -> emptyList()
             nextPkg.supportsMultiInstance -> {
                 val instId = generateInstanceIdLocked(packageId, nextPkg.name, now)
                 val scopeKey = "$packageId${ServerId.INSTANCE_SEPARATOR}$instId"
                 listOf(
                     nextPkg.createInstanceRecord(
-                        scopeKey = scopeKey,
-                        serverId = ServerId.forPluginInstance(packageId, instId),
-                        instanceId = instId,
-                        displayName = nextPkg.name,
-                        authState = PluginAuthState(),
-                        installedAt = now,
-                        updatedAt = now,
+                        scopeKey = scopeKey, serverId = ServerId.forPluginInstance(packageId, instId),
+                        instanceId = instId, displayName = nextPkg.name,
+                        authState = PluginAuthState(), installedAt = now, updatedAt = now,
                     ),
                 )
             }
@@ -285,34 +293,22 @@ internal class PluginRegistryStore(
                 val persistedAuth = if (existingPkg != null) authCoordinator.loadPersistedAuthState(packageId) else PluginAuthState()
                 listOf(
                     nextPkg.createInstanceRecord(
-                        scopeKey = packageId,
-                        serverId = ServerId.forPlugin(packageId),
-                        instanceId = null,
-                        displayName = nextPkg.name,
-                        authState = persistedAuth,
-                        installedAt = existingPkg?.installedAtEpochMs ?: now,
-                        updatedAt = now,
+                        scopeKey = packageId, serverId = ServerId.forPlugin(packageId),
+                        instanceId = null, displayName = nextPkg.name,
+                        authState = persistedAuth, installedAt = existingPkg?.installedAtEpochMs ?: now, updatedAt = now,
                     ),
                 )
             }
         }
 
         commitPackageStagedLocked(
-            packageRecord = nextPkg,
-            existingPkg = existingPkg,
-            nextInstances = nextInstances,
-            existingInstances = existingInstances,
-            staged = staged,
+            packageRecord = nextPkg, existingPkg = existingPkg, nextInstances = nextInstances,
+            existingInstances = existingInstances, staged = staged,
             pendingMeta = pendingUpdateMetaBySha.remove(preview.sha256Digest),
-            replacedExisting = replacedExisting,
-            onInstancesCommitted = onInstancesCommitted,
+            replacedExisting = replacedExisting, onInstancesCommitted = onInstancesCommitted,
         )
         val publicPkg = nextPkg.toPublicPackage(nextInstances.map { it.pluginId })
-        PackageInstallOutcome(
-            installedPackage = publicPkg,
-            primaryInstance = nextInstances.firstOrNull(),
-            replacedExisting = replacedExisting,
-        )
+        PackageInstallOutcome(publicPkg, nextPkg, nextInstances.firstOrNull(), replacedExisting)
     }
 
     private fun commitPackageStagedLocked(
@@ -478,6 +474,33 @@ internal class PluginRegistryStore(
         removedPairs
     }
 
+    suspend fun pruneUnconfiguredGhostInstances(
+        packageId: String,
+        onCleanupLocked: (InstalledPlugin) -> Unit,
+    ): List<Pair<String, ServerId>> = mutationMutex.withLock {
+        val removed = pruneUnconfiguredGhostInstancesLocked(packageId.trim(), onCleanupLocked)
+        if (removed.isNotEmpty()) persistAndPublishLocked()
+        removed
+    }
+
+    private fun pruneUnconfiguredGhostInstancesLocked(
+        packageId: String,
+        onCleanupLocked: (InstalledPlugin) -> Unit,
+    ): List<Pair<String, ServerId>> {
+        val pkg = packagesById[packageId] ?: return emptyList()
+        val matching = recordsById.values.filter { it.packageId == packageId }
+        val ghostKeys = PluginGhostInstancePruner.findPrunableGhostScopeKeys(pkg, matching, authCoordinator::getUserVariables)
+        if (ghostKeys.isEmpty()) return emptyList()
+        val removed = ArrayList<Pair<String, ServerId>>(ghostKeys.size)
+        for (scopeKey in ghostKeys) {
+            val inst = recordsById.remove(scopeKey) ?: continue
+            onCleanupLocked(inst)
+            detachEnhancerReferencesLocked(inst)
+            removed.add(inst.pluginId to inst.serverId)
+        }
+        return removed
+    }
+
     suspend fun attachEnhancer(
         primaryPluginId: String,
         enhancerPluginId: String?,
@@ -529,10 +552,7 @@ internal class PluginRegistryStore(
         }
         for ((scopeKey, rec) in recordsById.entries.toList()) {
             if (rec.packageId == packageId) {
-                recordsById[scopeKey] = rec.copy(
-                    availableUpdateVersion = availableUpdateVersion,
-                    lastUpdateCheckMs = lastUpdateCheckMs,
-                )
+                recordsById[scopeKey] = rec.copy(availableUpdateVersion = availableUpdateVersion, lastUpdateCheckMs = lastUpdateCheckMs)
                 changed = true
             }
         }
@@ -547,27 +567,12 @@ internal class PluginRegistryStore(
                 val includeLocal = includeLocalScripts && plugin.srcUrl.isNullOrBlank() && isFirstForPackage
                 val pkgId = plugin.packageId
                 PluginBackupEntry(
-                    pluginId = plugin.pluginId,
-                    name = plugin.name,
-                    srcUrl = plugin.srcUrl,
-                    version = plugin.version,
-                    enabled = plugin.enabled,
-                    attachedEnhancerId = plugin.attachedEnhancerId,
-                    kind = plugin.kind,
-                    localScriptSource = if (includeLocal && plugin.packageFormat == PluginPackageFormat.SINGLE_JS) {
-                        packageStorage.exportLocalScriptSource(pkgId)
-                    } else {
-                        null
-                    },
-                    localPackageBase64 = if (includeLocal && plugin.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
-                        packageStorage.exportLocalPackageBase64(pkgId)
-                    } else {
-                        null
-                    },
-                    packageId = pkgId.takeIf { plugin.isMultiInstance },
-                    instanceId = plugin.instanceId,
-                    instanceName = plugin.name.takeIf { plugin.instanceId != null },
-                    supportsMultiInstance = plugin.supportsMultiInstance,
+                    pluginId = plugin.pluginId, name = plugin.name, srcUrl = plugin.srcUrl, version = plugin.version,
+                    enabled = plugin.enabled, attachedEnhancerId = plugin.attachedEnhancerId, kind = plugin.kind,
+                    localScriptSource = if (includeLocal && plugin.packageFormat == PluginPackageFormat.SINGLE_JS) packageStorage.exportLocalScriptSource(pkgId) else null,
+                    localPackageBase64 = if (includeLocal && plugin.packageFormat == PluginPackageFormat.ZIP_PACKAGE) packageStorage.exportLocalPackageBase64(pkgId) else null,
+                    packageId = pkgId.takeIf { plugin.isMultiInstance }, instanceId = plugin.instanceId,
+                    instanceName = plugin.name.takeIf { plugin.instanceId != null }, supportsMultiInstance = plugin.supportsMultiInstance,
                 )
             }
         }
@@ -804,12 +809,7 @@ internal class PluginRegistryStore(
         val persistedMeta = authCoordinator.loadPersistedSessionMetadata(plugin.pluginId)
         val effectiveUa = persistedMeta?.userAgent
             ?: plugin.authSpec.webAuth?.userAgent?.trim()?.takeIf { it.isNotEmpty() }
-        val effectiveLang = persistedMeta?.acceptLanguage
-        httpProxy.updatePluginSessionIdentity(
-            pluginId = plugin.pluginId,
-            userAgent = effectiveUa,
-            acceptLanguage = effectiveLang,
-        )
+        httpProxy.updatePluginSessionIdentity(plugin.pluginId, effectiveUa, persistedMeta?.acceptLanguage)
     }
 
     companion object {
