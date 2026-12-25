@@ -414,4 +414,89 @@ class PluginLyricsProviderTest {
         assertEquals("hoshi ga furu", lines[0].romanization)
         assertEquals("yoake", lines[1].romanization)
     }
+
+    @Test
+    fun `parses navidrome plugin v2 cue payload without double-applying per-track offsetMs`() = runBlocking {
+        val resolver = object : PluginLyricsResolver {
+            override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics = PluginRawLyrics(
+                offsetMs = 0L,
+                lang = "zh",
+                structuredTracks = listOf(
+                    PluginStructuredLyricTrack(
+                        lang = "zh",
+                        kind = "lyrics",
+                        synced = true,
+                        offsetMs = -150L,
+                        lines = listOf(
+                            PluginStructuredLyricLine(
+                                startMs = 1_000L,
+                                endMs = 3_000L,
+                                text = "你好 world",
+                                voiceAgent = "main",
+                                words = listOf(
+                                    PluginStructuredLyricWord(1_000L, 1_800L, "你好 "),
+                                    PluginStructuredLyricWord(1_900L, 3_000L, "world"),
+                                ),
+                            ),
+                            PluginStructuredLyricLine(
+                                startMs = 3_500L,
+                                endMs = 6_000L,
+                                text = "Duet chorus",
+                                voiceAgent = "secondary",
+                                words = listOf(
+                                    PluginStructuredLyricWord(3_500L, 4_500L, "Duet "),
+                                    PluginStructuredLyricWord(4_500L, 6_000L, "chorus"),
+                                ),
+                            ),
+                            PluginStructuredLyricLine(
+                                startMs = 3_600L,
+                                endMs = 5_500L,
+                                text = "(ooh)",
+                                voiceAgent = "bg",
+                                words = listOf(PluginStructuredLyricWord(3_600L, 5_500L, "(ooh)")),
+                            ),
+                        ),
+                    ),
+                    PluginStructuredLyricTrack(
+                        lang = "en",
+                        kind = "translation",
+                        synced = true,
+                        offsetMs = 0L,
+                        lines = listOf(
+                            PluginStructuredLyricLine(startMs = 1_000L, endMs = 3_000L, text = "Hello world"),
+                            PluginStructuredLyricLine(startMs = 3_500L, endMs = 6_000L, text = "Duet chorus translation"),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val song = Song(
+            id = "s1",
+            serverId = ServerId.forPluginInstance("weilox.navidrome", "home"),
+            title = "Track 1",
+            displayArtist = "Artist 1",
+        )
+        val track = requireNotNull(PluginLyricsProvider(resolver).fetch(song, LyricsFetchOptions()))
+        assertTrue(track.isSynced)
+        assertTrue(track.isWordByWord)
+        assertTrue(track.hasDuet)
+        assertTrue(track.hasTranslation)
+
+        val lines = track.lines.filterNot { it.isInterlude }
+        assertEquals(2, lines.size)
+        // 1000 + (-150) = 850ms (single application, never -300ms)
+        assertEquals(850L, lines[0].startTimeMs)
+        assertEquals("你好 world", lines[0].text)
+        assertEquals("Hello world", lines[0].translation)
+        assertEquals(VoiceAgent.PRIMARY, lines[0].voiceAgent)
+        assertEquals(listOf("你好", "world"), lines[0].words.map { it.text })
+        assertTrue(lines[0].words[0].isTrailingSpace)
+
+        assertEquals(3_350L, lines[1].startTimeMs)
+        assertEquals(VoiceAgent.SECONDARY, lines[1].voiceAgent)
+        assertEquals(1, lines[1].backgroundLines.size)
+        assertEquals("(ooh)", lines[1].backgroundLines[0].text)
+        assertEquals(VoiceAgent.BACKGROUND, lines[1].backgroundLines[0].voiceAgent)
+        assertEquals("Duet chorus translation", lines[1].translation)
+    }
 }

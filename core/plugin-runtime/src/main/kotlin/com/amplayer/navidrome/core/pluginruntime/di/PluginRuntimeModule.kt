@@ -4,6 +4,9 @@ import android.app.LocaleManager
 import android.content.Context
 import android.os.Build
 import android.webkit.WebSettings
+import com.amplayer.navidrome.core.network.ServerEndpointResolver
+import com.amplayer.navidrome.core.network.budget.PerSourceTrafficBudget
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import com.amplayer.navidrome.core.pluginruntime.adapter.LxEnhancerAdapter
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
@@ -12,11 +15,14 @@ import com.amplayer.navidrome.core.pluginruntime.diagnostics.PluginDiagnosticLog
 import com.amplayer.navidrome.core.pluginruntime.http.OkHttpPluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRateLimitStateStore
+import com.amplayer.navidrome.core.pluginruntime.manager.DefaultPluginInstanceNetworkRegistrar
 import com.amplayer.navidrome.core.pluginruntime.manager.DefaultPluginManager
+import com.amplayer.navidrome.core.pluginruntime.manager.PluginInstanceNetworkRegistrar
 import com.amplayer.navidrome.core.pluginruntime.media.AndroidDeviceAudioCapabilitiesProvider
 import com.amplayer.navidrome.core.pluginruntime.media.DeviceAudioCapabilitiesProvider
 import com.amplayer.navidrome.core.pluginruntime.sandbox.IsolatedSandboxPluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
+import com.amplayer.navidrome.core.pluginruntime.sandbox.ServerEndpointSandboxBridge
 import com.amplayer.navidrome.core.pluginruntime.security.AndroidKeystorePluginSecretCipher
 import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistry
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileStore
@@ -25,6 +31,7 @@ import com.amplayer.navidrome.core.pluginruntime.security.PluginSecretCipher
 import com.amplayer.navidrome.core.pluginruntime.security.PluginUserVariablesStore
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginEffectiveNetworkPolicyRegistry
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
@@ -124,6 +131,9 @@ internal object PluginRuntimeModule {
         cookieJarRegistry: PluginCookieJarRegistry,
         diagnosticLogger: PluginDiagnosticLogger,
         rateLimitStateStore: PluginRateLimitStateStore,
+        certificateRegistry: TofuCertificateRegistry,
+        endpointResolver: ServerEndpointResolver,
+        perSourceTrafficBudget: PerSourceTrafficBudget,
     ): PluginHttpProxy {
         val defaultUserAgent = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
             runCatching { WebSettings.getDefaultUserAgent(context) }
@@ -140,8 +150,37 @@ internal object PluginRuntimeModule {
                 OkHttpPluginHttpProxy.formatAcceptLanguageHeader(resolveHostLocaleTag(context))
             },
             rateLimitStateStore = rateLimitStateStore,
+            certificateRegistry = certificateRegistry,
+            endpointResolver = endpointResolver,
+            perSourceTrafficBudget = perSourceTrafficBudget,
         )
     }
+
+    @Provides
+    @Singleton
+    fun provideServerEndpointSandboxBridge(
+        endpointResolver: ServerEndpointResolver,
+        certificateRegistry: TofuCertificateRegistry,
+    ): ServerEndpointSandboxBridge = ServerEndpointSandboxBridge(
+        endpointResolver = endpointResolver,
+        certificateRegistry = certificateRegistry,
+    )
+
+    @Provides
+    @Singleton
+    fun providePluginInstanceNetworkRegistrar(
+        certificateRegistry: TofuCertificateRegistry,
+        endpointResolver: ServerEndpointResolver,
+        httpProxy: PluginHttpProxy,
+        effectivePolicyRegistry: PluginEffectiveNetworkPolicyRegistry,
+        perSourceTrafficBudget: PerSourceTrafficBudget,
+    ): PluginInstanceNetworkRegistrar = DefaultPluginInstanceNetworkRegistrar(
+        certificateRegistry = certificateRegistry,
+        endpointResolver = endpointResolver,
+        httpProxy = httpProxy,
+        effectivePolicyRegistry = effectivePolicyRegistry,
+        perSourceTrafficBudget = perSourceTrafficBudget,
+    )
 
     @Provides
     @Singleton
@@ -149,10 +188,13 @@ internal object PluginRuntimeModule {
         @ApplicationContext context: Context,
         httpProxy: PluginHttpProxy,
         diagnosticLogger: PluginDiagnosticLogger,
+        endpointSandboxBridge: ServerEndpointSandboxBridge,
     ): PluginJsEngine = IsolatedSandboxPluginJsEngine(
         context = context,
         httpProxy = httpProxy,
         diagnosticLogger = diagnosticLogger,
+        endpointContextProvider = endpointSandboxBridge,
+        endpointOutcomeReporter = endpointSandboxBridge,
     )
 
     @Provides
@@ -237,6 +279,7 @@ internal object PluginRuntimeModule {
         uninstallCleanupListeners: Set<@JvmSuppressWildcards PluginUninstallCleanupListener>,
         deviceAudioCapabilitiesProvider: DeviceAudioCapabilitiesProvider,
         diagnosticLogger: PluginDiagnosticLogger,
+        networkRegistrar: PluginInstanceNetworkRegistrar,
     ): DefaultPluginManager = DefaultPluginManager(
         fileStore = fileStore,
         jsEngine = jsEngine,
@@ -249,6 +292,7 @@ internal object PluginRuntimeModule {
         initialUninstallCleanupListeners = uninstallCleanupListeners,
         deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider::invoke,
         diagnosticLogger = diagnosticLogger,
+        networkRegistrar = networkRegistrar,
     )
 
     private fun resolveHostLocale(context: Context): Locale =

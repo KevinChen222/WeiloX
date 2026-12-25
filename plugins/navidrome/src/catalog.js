@@ -515,7 +515,13 @@ async function getAuthStatus() {
       message: auth.safeTranslate("auth.connected", "Connected to server")
     };
   } catch (err) {
-    if (err && (err.code === "AUTH_EXPIRED" || err.code === "AUTH_REQUIRED" || err.code === "SETUP_REQUIRED")) {
+    if (
+      err &&
+      (err.code === "AUTH_EXPIRED" ||
+        err.code === "AUTH_REQUIRED" ||
+        err.code === "SETUP_REQUIRED" ||
+        http.isCertUntrustedError(err))
+    ) {
       return {
         loggedIn: false,
         message: err.message || auth.safeTranslate("auth.invalidCredentials", "Authentication failed")

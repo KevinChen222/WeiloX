@@ -455,7 +455,7 @@ internal class PluginTrafficController(
 
     companion object {
         private const val HTTP_TOO_MANY_REQUESTS: Int = 429
-        private val DEFAULT_BUDGET_SERVER_ID: ServerId = ServerId.forPlugin("_default")
+        private val DEFAULT_BUDGET_SERVER_ID: ServerId = ServerId.forPlugin("default")
         private val PLAYBACK_ENDPOINT_TAGS: Set<String> = setOf("getMediaSource", "acquireDrmLicense")
 
         internal fun mapToSourceTrafficPriority(

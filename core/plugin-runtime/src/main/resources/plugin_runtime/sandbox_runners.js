@@ -145,7 +145,8 @@
     if (p.networkPolicy && typeof p.networkPolicy === 'object') {
       networkPolicy = {
         allowedHosts: Array.isArray(p.networkPolicy.allowedHosts) ? p.networkPolicy.allowedHosts.map(String) : [],
-        allowPrivateNetwork: typeof p.networkPolicy.allowPrivateNetwork === 'boolean' ? p.networkPolicy.allowPrivateNetwork : false
+        allowPrivateNetwork: typeof p.networkPolicy.allowPrivateNetwork === 'boolean' ? p.networkPolicy.allowPrivateNetwork : false,
+        deriveHostsFromEndpointVariables: typeof p.networkPolicy.deriveHostsFromEndpointVariables === 'boolean' ? p.networkPolicy.deriveHostsFromEndpointVariables : false
       };
     }
 
@@ -223,6 +224,7 @@
       srcUrl: typeof p.srcUrl === 'string' ? p.srcUrl : null,
       cacheControl: typeof p.cacheControl === 'string' ? p.cacheControl : null,
       audioByteCachePolicy: typeof p.audioByteCachePolicy === 'string' ? p.audioByteCachePolicy : null,
+      supportsMultiInstance: typeof p.supportsMultiInstance === 'boolean' ? p.supportsMultiInstance : false,
       minHostVersion: minHostVersion,
       supportedSearchType: Array.isArray(p.supportedSearchType) ? p.supportedSearchType.map(String) : [],
       methods: methods,

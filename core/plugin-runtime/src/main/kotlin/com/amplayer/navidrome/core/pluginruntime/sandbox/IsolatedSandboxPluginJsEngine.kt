@@ -61,6 +61,15 @@ internal interface SandboxRpcTransport {
         json: Json,
     ): PluginJsEvalResult
 
+    suspend fun execute(
+        sandbox: IQuickJsSandbox,
+        request: PluginJsEvalRequest,
+        httpProxy: PluginHttpProxy,
+        activeHttpCount: AtomicInteger,
+        json: Json,
+        endpointOutcomeReporter: SandboxEndpointOutcomeReporter,
+    ): PluginJsEvalResult = execute(sandbox, request, httpProxy, activeHttpCount, json)
+
     fun cancelEval(sandbox: IQuickJsSandbox, evalId: String)
 }
 
@@ -69,9 +78,7 @@ internal object AidlPipeSandboxRpcTransport : SandboxRpcTransport {
         runCatching { sandbox.asBinder()?.isBinderAlive == true }.getOrDefault(false)
 
     override fun cancelEval(sandbox: IQuickJsSandbox, evalId: String) {
-        if (evalId.isNotBlank()) {
-            runCatching { sandbox.cancelEval(evalId) }
-        }
+        if (evalId.isNotBlank()) runCatching { sandbox.cancelEval(evalId) }
     }
 
     override suspend fun execute(
@@ -80,6 +87,15 @@ internal object AidlPipeSandboxRpcTransport : SandboxRpcTransport {
         httpProxy: PluginHttpProxy,
         activeHttpCount: AtomicInteger,
         json: Json,
+    ): PluginJsEvalResult = execute(sandbox, request, httpProxy, activeHttpCount, json, SandboxEndpointOutcomeReporter.NO_OP)
+
+    override suspend fun execute(
+        sandbox: IQuickJsSandbox,
+        request: PluginJsEvalRequest,
+        httpProxy: PluginHttpProxy,
+        activeHttpCount: AtomicInteger,
+        json: Json,
+        endpointOutcomeReporter: SandboxEndpointOutcomeReporter,
     ): PluginJsEvalResult = withContext(Dispatchers.IO) {
         val trafficCtx = coroutineContext.pluginTrafficContext()
         val reqBytes = json.encodeToString(PluginJsEvalRequest.serializer(), request).toByteArray(Charsets.UTF_8)
@@ -118,13 +134,21 @@ internal object AidlPipeSandboxRpcTransport : SandboxRpcTransport {
             override fun getCookiesForUrl(url: String?): String {
                 val target = url?.trim().orEmpty()
                 if (target.isEmpty()) return "{}"
-                val cookies = runCatching {
-                    httpProxy.getCookiesForUrl(request.pluginId, target)
-                }.getOrDefault(emptyMap())
-                return if (cookies.isEmpty()) {
-                    "{}"
-                } else {
-                    json.encodeToString(MapSerializer(String.serializer(), String.serializer()), cookies)
+                val cookies = runCatching { httpProxy.getCookiesForUrl(request.pluginId, target) }.getOrDefault(emptyMap())
+                return if (cookies.isEmpty()) "{}" else json.encodeToString(MapSerializer(String.serializer(), String.serializer()), cookies)
+            }
+
+            override fun reportEndpointOutcome(
+                pluginId: String?,
+                endpointId: String?,
+                ok: Boolean,
+                latencyMs: Long,
+                statusCode: Int,
+                errorCode: String?,
+            ) {
+                val epId = endpointId?.trim().orEmpty()
+                if (epId.isNotEmpty()) {
+                    endpointOutcomeReporter.reportOutcome(request.pluginId, epId, ok, latencyMs, statusCode, errorCode)
                 }
             }
         }
@@ -142,10 +166,7 @@ internal object AidlPipeSandboxRpcTransport : SandboxRpcTransport {
         try {
             sandbox.execute(reqReadFd, respWriteFd, hostBridge)
             val responseBytes = readerDeferred.await()
-            json.decodeFromString(
-                PluginJsEvalResult.serializer(),
-                responseBytes.toString(Charsets.UTF_8),
-            )
+            json.decodeFromString(PluginJsEvalResult.serializer(), responseBytes.toString(Charsets.UTF_8))
         } catch (t: Throwable) {
             readerDeferred.cancel()
             runSuspendCatching { respWriteFd.close() }
@@ -318,11 +339,8 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                         val result: PluginJsEvalResult = try {
                             withTimeout(totalLimitMs) {
                                 rpcTransport.execute(
-                                    sandbox = session.sandbox,
-                                    request = wireRequest,
-                                    httpProxy = httpProxy,
-                                    activeHttpCount = activeHttpCount,
-                                    json = json,
+                                    sandbox = session.sandbox, request = wireRequest, httpProxy = httpProxy,
+                                    activeHttpCount = activeHttpCount, json = json, endpointOutcomeReporter = endpointOutcomeReporter,
                                 )
                             }
                         } catch (timeout: TimeoutCancellationException) {
@@ -715,41 +733,19 @@ class IsolatedSandboxPluginJsEngine internal constructor(
         }
 
         val bindDurationMs = ((System.nanoTime() - bindStartNanos) / 1_000_000L).coerceAtLeast(0L)
-        diagnosticLogger.log(
-            level = PluginLogLevel.INFO,
-            category = PluginLogCategory.SANDBOX,
-            pluginId = requestingPluginId,
-            event = "sandbox_ready",
-            message = "Isolated sandbox bound (gen=$generation, ${bindDurationMs}ms)",
-        )
-
-        val newSession = SandboxSession(
-            sandbox = boundIface,
-            connection = connection,
-            generation = generation,
-        )
-        synchronized(stateLock) {
-            currentSession = newSession
-        }
+        diagnosticLogger.log(PluginLogLevel.INFO, PluginLogCategory.SANDBOX, requestingPluginId, "sandbox_ready", "Isolated sandbox bound (gen=$generation, ${bindDurationMs}ms)")
+        val newSession = SandboxSession(sandbox = boundIface, connection = connection, generation = generation)
+        synchronized(stateLock) { currentSession = newSession }
         return newSession
     }
 
     private fun unbindSandboxLocked(reason: String = "unbind") {
         val existing = synchronized(stateLock) {
-            idleUnbindJob?.cancel()
-            idleUnbindJob = null
-            val prev = currentSession
-            currentSession = null
-            prev
+            idleUnbindJob?.cancel(); idleUnbindJob = null
+            val prev = currentSession; currentSession = null; prev
         }
         if (existing != null) {
-            diagnosticLogger.log(
-                level = PluginLogLevel.DEBUG,
-                category = PluginLogCategory.SANDBOX,
-                pluginId = null,
-                event = "sandbox_unbind",
-                message = "Unbound isolated sandbox (gen=${existing.generation}, reason=$reason)",
-            )
+            diagnosticLogger.log(PluginLogLevel.DEBUG, PluginLogCategory.SANDBOX, null, "sandbox_unbind", "Unbound isolated sandbox (gen=${existing.generation}, reason=$reason)")
             unbindServiceAction(existing.connection)
         }
     }

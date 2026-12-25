@@ -188,10 +188,9 @@ class DefaultPluginManager private constructor(
 
     init {
         snapshotDelegate.scopeResolver = ::resolveScope
-        if (initialUninstallCleanupListeners.isNotEmpty()) {
-            snapshotDelegate.uninstallCleanupListeners.addAll(initialUninstallCleanupListeners)
-        }
+        if (initialUninstallCleanupListeners.isNotEmpty()) snapshotDelegate.uninstallCleanupListeners.addAll(initialUninstallCleanupListeners)
         registryStore.loadFromDisk()
+        networkRegistrar.observeRouteChanges(flightScope, streamCoordinator::invalidateCoverArtForServer)
     }
 
     internal suspend fun awaitRegistryMigration() = registryStore.awaitRegistryMigration()
@@ -228,9 +227,7 @@ class DefaultPluginManager private constructor(
                 registryStore.recordsSnapshot[enhId]?.packageId ?: enhId.substringBefore(ServerId.INSTANCE_SEPARATOR)
             }
             setOfNotNull(activePkg, enhancerPkg)
-        } else {
-            emptySet()
-        }
+        } else emptySet()
         packageStorage.trimMemory(keepPackageIds)
         snapshotCacheStore?.trimMemory(keepActivePluginId)
     }
@@ -496,8 +493,7 @@ class DefaultPluginManager private constructor(
         val previousAuthState = plugin.authState
         val state = authCoordinator.refreshAuthStatus(pluginId, bundle.entryCode, plugin.authSpec, bundle)
         if (previousAuthState.loggedIn != state.loggedIn || previousAuthState.account != state.account) {
-            streamCoordinator.invalidateStreamsForServer(plugin.serverId)
-            streamCoordinator.cancelFlightsForServer(plugin.serverId)
+            streamCoordinator.invalidateStreamsForServer(plugin.serverId); streamCoordinator.cancelFlightsForServer(plugin.serverId)
         }
         updateAuthState(pluginId, state, forceBumpRevision = false)
         state
@@ -557,12 +553,15 @@ class DefaultPluginManager private constructor(
     override suspend fun resolveArtwork(serverId: ServerId, coverArtId: String, sizePx: Int?): ResolvedArtworkMedia? =
         streamCoordinator.resolveArtwork(serverId, coverArtId, sizePx)
 
+    override suspend fun resolveArtworkCandidates(serverId: ServerId, coverArtId: String, sizePx: Int?): List<ResolvedArtworkMedia> =
+        streamCoordinator.resolveArtworkCandidates(serverId, coverArtId, sizePx)
+
+    fun invalidateCoverArtForServer(serverId: ServerId) = streamCoordinator.invalidateCoverArtForServer(serverId)
+
     override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics? = streamCoordinator.fetchRawLyrics(song)
 
-    override suspend fun acquireDrmLicense(
-        serverId: ServerId,
-        request: PluginDrmLicenseRequest,
-    ): Result<ByteArray> = streamCoordinator.acquireDrmLicense(serverId, request)
+    override suspend fun acquireDrmLicense(serverId: ServerId, request: PluginDrmLicenseRequest): Result<ByteArray> =
+        streamCoordinator.acquireDrmLicense(serverId, request)
 
     // ==================== Internal Wiring ====================
 

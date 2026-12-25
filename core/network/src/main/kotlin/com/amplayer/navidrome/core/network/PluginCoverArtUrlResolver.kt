@@ -19,22 +19,24 @@ object PluginCoverArtUrlResolver {
         sizePx: Int?,
         artworkUrlResolver: ArtworkUrlResolver?,
     ): List<ResolvedMediaUrl> {
-        val resolved = artworkUrlResolver
+        val resolvedCandidates = artworkUrlResolver
             ?.takeIf { it.supports(serverId) }
-            ?.resolveArtwork(serverId = serverId, coverArtId = coverArtId, sizePx = sizePx)
-        if (resolved != null) {
-            val url = PluginCoverKeyNormalizer.substituteSizeTemplate(resolved.url.trim(), sizePx)
-            if (isSupportedPluginArtworkUrl(url)) {
-                return listOf(
-                    ResolvedMediaUrl(
-                        endpointId = PLUGIN_ARTWORK_ENDPOINT_ID,
-                        baseUrl = url,
-                        url = url,
-                        headers = PluginOutboundUrlGuard.attachInternalServerIdHeader(resolved.headers, serverId),
-                    ),
+            ?.resolveArtworkCandidates(serverId = serverId, coverArtId = coverArtId, sizePx = sizePx)
+            .orEmpty()
+        if (resolvedCandidates.isNotEmpty()) {
+            val mapped = resolvedCandidates.mapIndexedNotNull { index, resolved ->
+                val url = PluginCoverKeyNormalizer.substituteSizeTemplate(resolved.url.trim(), sizePx)
+                if (!isSupportedPluginArtworkUrl(url)) return@mapIndexedNotNull null
+                val epId = resolved.endpointId?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: if (index == 0) PLUGIN_ARTWORK_ENDPOINT_ID else "$PLUGIN_ARTWORK_ENDPOINT_ID-$index"
+                ResolvedMediaUrl(
+                    endpointId = epId,
+                    baseUrl = url,
+                    url = url,
+                    headers = PluginOutboundUrlGuard.attachInternalServerIdHeader(resolved.headers, serverId),
                 )
             }
-            return emptyList()
+            return mapped
         }
         val directUrl = PluginCoverKeyNormalizer.substituteSizeTemplate(coverArtId.trim(), sizePx)
         if (isSupportedPluginArtworkUrl(directUrl)) {

@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAuthSpec
 import com.amplayer.navidrome.core.source.PluginCustomSearchTab
+import com.amplayer.navidrome.core.source.PluginEndpointListSpec
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginItemType
@@ -218,6 +219,7 @@ internal class PluginInspector(
                 librarySections = parsedExtensions.librarySections.toImmutableList(),
                 hiddenLibraryCategories = parsedExtensions.hiddenLibraryCategories.toImmutableList(),
                 customSearchTabs = parsedExtensions.customSearchTabs.toImmutableList(),
+                supportsMultiInstance = root.bool("supportsMultiInstance") ?: false,
             ),
             extensionSpecErrors = parsedExtensions.errors,
             consoleLogs = evalResult.consoleLogs,
@@ -437,6 +439,7 @@ internal class PluginInspector(
                 librarySections = parsedExtensions.librarySections.toImmutableList(),
                 hiddenLibraryCategories = parsedExtensions.hiddenLibraryCategories.toImmutableList(),
                 customSearchTabs = parsedExtensions.customSearchTabs.toImmutableList(),
+                supportsMultiInstance = manifest.supportsMultiInstance || (root.bool("supportsMultiInstance") == true),
             ),
             extensionSpecErrors = parsedExtensions.errors,
             consoleLogs = evalResult.consoleLogs,
@@ -634,18 +637,11 @@ internal class PluginInspector(
     }
 
     private fun encodeLxScriptMetaJson(
-        name: String,
-        description: String,
-        version: String,
-        author: String,
-        homepage: String,
+        name: String, description: String, version: String, author: String, homepage: String,
     ): String = json.encodeToString(
         buildJsonObject {
-            put("name", JsonPrimitive(name))
-            put("description", JsonPrimitive(description))
-            put("version", JsonPrimitive(version))
-            put("author", JsonPrimitive(author))
-            put("homepage", JsonPrimitive(homepage))
+            put("name", JsonPrimitive(name)); put("description", JsonPrimitive(description))
+            put("version", JsonPrimitive(version)); put("author", JsonPrimitive(author)); put("homepage", JsonPrimitive(homepage))
         },
     )
 
@@ -726,17 +722,19 @@ internal class PluginInspector(
                     ?: return@mapNotNull null
                 PluginVariableOption(value = optVal, label = optLabel)
             }.orEmpty()
-            val safeHelpUrl = o.str("helpUrl")?.trim()?.takeIf { url ->
-                url.startsWith("https://", ignoreCase = true) && url.length > "https://".length
+            val safeHelpUrl = o.str("helpUrl")?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) && it.length > 8 }
+            val endpointSpec = (o["endpointListSpec"] as? JsonObject)?.let { s ->
+                PluginEndpointListSpec(
+                    maxEndpoints = s.int("maxEndpoints") ?: PluginEndpointListSpec.DEFAULT_MAX_ENDPOINTS,
+                    allowInsecureHttp = s.bool("allowInsecureHttp") ?: true,
+                    supportsTofuPinning = s.bool("supportsTofuPinning") ?: true,
+                    defaultRouteMode = s.str("defaultRouteMode") ?: "AUTO",
+                    defaultUrlPlaceholder = s.str("defaultUrlPlaceholder"),
+                )
             }
             PluginUserVariableSpec(
-                key = key,
-                name = name,
-                hint = o.str("hint"),
-                secret = effectiveSecret,
-                type = resolvedType,
-                options = options,
-                helpUrl = safeHelpUrl,
+                key = key, name = name, hint = o.str("hint"), secret = effectiveSecret,
+                type = resolvedType, options = options, helpUrl = safeHelpUrl, endpointListSpec = endpointSpec,
             )
         }.orEmpty().toImmutableList()
 
@@ -796,22 +794,20 @@ internal class PluginInspector(
         return PluginNetworkPolicy(
             allowedHosts = obj.strList("allowedHosts"),
             allowPrivateNetwork = obj.bool("allowPrivateNetwork") ?: false,
+            deriveHostsFromEndpointVariables = obj.bool("deriveHostsFromEndpointVariables") ?: false,
         ).normalized()
     }
 
     private fun parseRawRequestHeaders(array: JsonArray?): List<PluginRequestHeaderRule> {
         if (array == null || array.isEmpty()) return emptyList()
-        val out = ArrayList<PluginRequestHeaderRule>(array.size)
-        for (elem in array) {
-            val obj = elem as? JsonObject ?: continue
-            val hosts = obj.strList("hosts")
-            val kinds = obj.strList("kinds")
-                .mapNotNull { PluginRequestHeaderKind.fromWireKey(it) }
-                .toSet()
-            val headers = PluginPayloadCodec.parseStringMap(obj["headers"] as? JsonObject)
-            out.add(PluginRequestHeaderRule(hosts = hosts, kinds = kinds, headers = headers))
+        return array.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            PluginRequestHeaderRule(
+                hosts = obj.strList("hosts"),
+                kinds = obj.strList("kinds").mapNotNull { PluginRequestHeaderKind.fromWireKey(it) }.toSet(),
+                headers = PluginPayloadCodec.parseStringMap(obj["headers"] as? JsonObject),
+            )
         }
-        return out
     }
 
     private fun extractDeclaredDomains(sourceCode: String, inspectRoot: JsonObject): List<String> {

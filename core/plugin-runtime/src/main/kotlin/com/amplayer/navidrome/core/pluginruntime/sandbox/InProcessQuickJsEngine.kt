@@ -27,6 +27,8 @@ class InProcessQuickJsEngine(
     cryptoBridge: PluginCryptoBridge = PluginCryptoBridge(),
     bundleCacheCapacity: Int = SandboxBundleCache.DEFAULT_MAX_ENTRIES,
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val endpointContextProvider: SandboxEndpointContextProvider = SandboxEndpointContextProvider.NO_OP,
+    private val endpointOutcomeReporter: SandboxEndpointOutcomeReporter = SandboxEndpointOutcomeReporter.NO_OP,
 ) : PluginJsEngine {
 
     private val executor = QuickJsScriptExecutor(
@@ -51,6 +53,17 @@ class InProcessQuickJsEngine(
 
         override fun getCookiesForUrl(pluginId: String, url: String): Map<String, String> =
             httpProxy.getCookiesForUrl(pluginId, url)
+
+        override fun reportEndpointOutcome(
+            pluginId: String,
+            endpointId: String,
+            ok: Boolean,
+            latencyMs: Long,
+            statusCode: Int,
+            errorCode: String?,
+        ) {
+            endpointOutcomeReporter.reportOutcome(pluginId, endpointId, ok, latencyMs, statusCode, errorCode)
+        }
     }
 
     override suspend fun evaluate(request: PluginJsEvalRequest): PluginJsEvalResult = coroutineScope {
@@ -70,10 +83,16 @@ class InProcessQuickJsEngine(
             ?: httpProxy.resolveClientUserAgent(hydrated.pluginId)
         val effectiveAcceptLang = hydrated.clientAcceptLanguage?.takeIf { it.isNotBlank() }
             ?: httpProxy.resolveClientAcceptLanguage(hydrated.pluginId)
+        val effectiveEndpoints = hydrated.endpointsJson?.takeIf { it.isNotBlank() }
+            ?: endpointContextProvider.endpointsJsonFor(hydrated.pluginId)
+        val effectiveNetwork = hydrated.networkStateJson?.takeIf { it.isNotBlank() }
+            ?: endpointContextProvider.networkStateJson()
         val evalRequest = hydrated.copy(
             evalId = evalId,
             clientUserAgent = effectiveUa,
             clientAcceptLanguage = effectiveAcceptLang,
+            endpointsJson = effectiveEndpoints,
+            networkStateJson = effectiveNetwork,
             accountScopeKey = hydrated.accountScopeKey ?: trafficCtx?.accountScopeKey,
             endpointTag = hydrated.endpointTag ?: trafficCtx?.endpointTag,
             isAgentRequest = hydrated.isAgentRequest || (trafficCtx?.isAgentRequest == true),

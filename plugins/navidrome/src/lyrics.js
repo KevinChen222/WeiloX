@@ -540,9 +540,10 @@ async function getLyric(musicItem) {
 
   if (tracks.length > 0) {
     const primary = pickPrimaryTrack(tracks);
+    // Each structured track carries its own offsetMs; top-level offsetMs stays 0 so host normalization never double-applies it.
     const out = {
       structuredTracks: tracks,
-      offsetMs: primary ? primary.offsetMs : 0
+      offsetMs: 0
     };
     if (primary && primary.lang) out.lang = primary.lang;
     if (primary && primary.synced && primary.lines.length > 0) {

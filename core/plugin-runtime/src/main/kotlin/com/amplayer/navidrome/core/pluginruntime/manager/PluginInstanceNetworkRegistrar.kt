@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.pluginruntime.manager
 
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.InstalledPlugin
+import kotlinx.coroutines.CoroutineScope
 
 /**
  * Host lifecycle callback keeping per-instance network state (TOFU certificate pins, endpoint
@@ -25,6 +26,15 @@ interface PluginInstanceNetworkRegistrar {
         pluginScopeKey: String,
         serverId: ServerId,
     )
+
+    /**
+     * Optional observer notifying [onRouteChanged] whenever a registered plugin instance switches
+     * active/selected endpoints so per-server derived URL caches (e.g. cover art) invalidate.
+     */
+    fun observeRouteChanges(
+        scope: CoroutineScope,
+        onRouteChanged: (ServerId) -> Unit,
+    ) = Unit
 }
 
 object NoOpPluginInstanceNetworkRegistrar : PluginInstanceNetworkRegistrar {

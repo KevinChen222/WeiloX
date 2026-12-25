@@ -253,6 +253,26 @@ class QuickJsSandboxService : Service() {
                             json.decodeFromString(MapSerializer(String.serializer(), String.serializer()), raw)
                         }.getOrDefault(emptyMap())
                     }
+
+                    override fun reportEndpointOutcome(
+                        pluginId: String,
+                        endpointId: String,
+                        ok: Boolean,
+                        latencyMs: Long,
+                        statusCode: Int,
+                        errorCode: String?,
+                    ) {
+                        runCatching {
+                            hostBridge.reportEndpointOutcome(
+                                pluginId,
+                                endpointId,
+                                ok,
+                                latencyMs,
+                                statusCode,
+                                errorCode,
+                            )
+                        }
+                    }
                 }
 
                 runBlocking(Dispatchers.IO) {

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.pkg
 
+import com.amplayer.navidrome.core.source.PluginEndpointListSpec
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginQrAuthSpec
@@ -24,10 +25,12 @@ import kotlinx.serialization.json.jsonPrimitive
 data class ManifestNetworkPolicy(
     val allowedHosts: List<String> = emptyList(),
     val allowPrivateNetwork: Boolean = false,
+    val deriveHostsFromEndpointVariables: Boolean = false,
 ) {
     fun toDomain(): PluginNetworkPolicy = PluginNetworkPolicy(
         allowedHosts = allowedHosts,
         allowPrivateNetwork = allowPrivateNetwork,
+        deriveHostsFromEndpointVariables = deriveHostsFromEndpointVariables,
     ).normalized()
 }
 
@@ -73,6 +76,7 @@ data class ManifestUserVariable(
     val options: List<JsonElement> = emptyList(),
     val helpUrl: String? = null,
     val link: String? = null,
+    val endpointListSpec: PluginEndpointListSpec? = null,
 ) {
     fun toDomain(translate: (String?) -> String?): PluginUserVariableSpec? {
         val cleanKey = key.trim()
@@ -117,6 +121,7 @@ data class ManifestUserVariable(
             type = resolvedType,
             options = parsedOptions,
             helpUrl = safeHelpUrl,
+            endpointListSpec = endpointListSpec,
         )
     }
 }
@@ -195,6 +200,7 @@ data class PluginPackageManifest(
     val author: String? = null,
     val description: String? = null,
     val kind: String = KIND_PRIMARY,
+    val supportsMultiInstance: Boolean = false,
     val main: String = DEFAULT_MAIN_PATH,
     val icon: String? = null,
     val minHostVersion: String? = null,

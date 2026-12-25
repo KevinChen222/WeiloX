@@ -303,7 +303,16 @@ internal fun buildPackageRecordFromPreview(
 
 private fun PluginAuthSpec.toPersistedDto(): PersistedAuthSpecDto = PersistedAuthSpecDto(
     userVariables = userVariables.map {
-        PersistedUserVarDto(it.key, it.name, it.hint, it.secret, it.type.wireKey, it.options, it.safeHelpUrl)
+        PersistedUserVarDto(
+            key = it.key,
+            name = it.name,
+            hint = it.hint,
+            secret = it.secret,
+            type = it.type.wireKey,
+            options = it.options,
+            helpUrl = it.safeHelpUrl,
+            endpointListSpec = it.endpointListSpec,
+        )
     },
     webAuth = webAuth?.let {
         PersistedWebAuthDto(
@@ -333,6 +342,7 @@ private fun PersistedAuthSpecDto.toDomain(): PluginAuthSpec = PluginAuthSpec(
             helpUrl = it.helpUrl?.trim()?.takeIf { url ->
                 url.startsWith("https://", ignoreCase = true) && url.length > "https://".length
             },
+            endpointListSpec = it.endpointListSpec,
         )
     }.toImmutableList(),
     webAuth = webAuth?.let {

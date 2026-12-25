@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.pluginruntime.manager
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.PlaybackBackendMode
 import com.amplayer.navidrome.core.source.PluginCustomSearchTab
+import com.amplayer.navidrome.core.source.PluginEndpointListSpec
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
@@ -34,6 +35,7 @@ internal data class PersistedUserVarDto(
     val type: String? = null,
     val options: List<PluginVariableOption> = emptyList(),
     val helpUrl: String? = null,
+    val endpointListSpec: PluginEndpointListSpec? = null,
 )
 
 @Serializable

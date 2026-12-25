@@ -151,7 +151,7 @@ internal object PluginContractReportBuilder {
             PluginTestContractCheck("extension_specs_valid", extensionErrors.isEmpty(), "0 extension spec errors", "${extensionErrors.size} errors"),
             PluginTestContractCheck("request_policy_bounds", policy.maxConcurrentRequests in 1..8 && batchSizeOk, "valid requestPolicy bounds", "maxConcurrent=${policy.maxConcurrentRequests}, maxPlaylistBatchSize=${policy.maxPlaylistBatchSize ?: "default(25)"}"),
             PluginTestContractCheck("cache_policies_resolved", true, "resolved url/byte cache policies", "url=${preview.defaultUrlCachePolicy.name}, audioByte=${preview.defaultAudioByteCachePolicy.name}"),
-            PluginTestContractCheck("network_policy_scope", true, "declared networkPolicy inspected", "allowedHosts=${netHosts.size}, uncovered=${uncoveredDomains.size}, offlineHttpBlocked=${attemptedUrls.size}"),
+            PluginTestContractCheck("network_policy_scope", true, "declared networkPolicy inspected", "allowedHosts=${netHosts.size}, deriveFromEndpoints=${preview.networkPolicy.deriveHostsFromEndpointVariables}, multiInstance=${preview.supportsMultiInstance}, uncovered=${uncoveredDomains.size}, offlineHttpBlocked=${attemptedUrls.size}"),
         )
         val passed = checks.all { it.passed }
         return PluginTestStepReport(

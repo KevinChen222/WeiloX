@@ -202,7 +202,7 @@ async function createPlaylist(options) {
   }
   const description = mappers.nonBlankString(opts.description || opts.comment);
   const isPrivate = opts.isPrivate !== false;
-  const initialSongIds = extractSongIdsFromItems(opts.musicItems, opts.songIds);
+  const initialSongIds = extractSongIdsFromItems(opts.initialSongs || opts.musicItems, opts.songIds);
   const pinnedEndpoint = endpoints.getCandidateEndpoints()[0];
 
   if (isPrivate) {

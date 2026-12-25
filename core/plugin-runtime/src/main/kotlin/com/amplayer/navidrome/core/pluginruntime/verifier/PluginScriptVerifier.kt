@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginScriptException
 import com.amplayer.navidrome.core.source.HostAllowlistMatcher
 import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
+import com.amplayer.navidrome.core.source.PluginVariableType
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import java.io.File
 import java.util.Locale
@@ -296,7 +297,17 @@ object PluginScriptVerifier {
         if (netPolicy.allowPrivateNetwork) {
             warnings.add("networkPolicy.allowPrivateNetwork is true (grants LAN/loopback access; user confirmation required on update)")
         }
-        if (netPolicy.allowedHosts.isEmpty()) {
+        if (netPolicy.deriveHostsFromEndpointVariables) {
+            val hasEndpointListVar = preview.authSpec.userVariables.any {
+                it.effectiveType == PluginVariableType.ENDPOINT_LIST
+            }
+            if (!hasEndpointListVar) {
+                warnings.add("networkPolicy.deriveHostsFromEndpointVariables is true, but no userVariables entry declares type 'endpoint_list'")
+            }
+            if (netPolicy.allowedHosts.any { it == "*" }) {
+                warnings.add("networkPolicy.allowedHosts contains bare '*'; prefer explicit hostnames or '*.domain' patterns")
+            }
+        } else if (netPolicy.allowedHosts.isEmpty()) {
             warnings.add("networkPolicy.allowedHosts is not declared (runs in legacy public-internet compatibility mode; declaring explicit allowedHosts is recommended)")
         } else if (netPolicy.allowedHosts.any { it == "*" }) {
             warnings.add("networkPolicy.allowedHosts contains bare '*'; prefer explicit hostnames or '*.domain' patterns")
