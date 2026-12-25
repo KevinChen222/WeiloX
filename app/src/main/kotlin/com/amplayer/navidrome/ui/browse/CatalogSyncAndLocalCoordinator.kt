@@ -632,7 +632,7 @@ internal class CatalogSyncAndLocalCoordinator(
         listenNowLoader.loadLocalSections(
             serverId = serverId, epoch = epoch,
             enabledSections = enabledHomeSectionsState.value, force = force,
-            updateSections = listenNowSections::update,
+            currentSections = listenNowSections::value, updateSections = listenNowSections::update,
         )
     }
 

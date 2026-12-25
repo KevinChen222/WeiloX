@@ -144,14 +144,13 @@ internal class ListenNowLoader(
         epoch: Long,
         enabledSections: Set<HomeSectionKey> = HomeSectionKey.DefaultEnabled,
         force: Boolean = false,
+        currentSections: () -> ListenNowSectionsState = { ListenNowSectionsState() },
         updateSections: ((ListenNowSectionsState) -> ListenNowSectionsState) -> Unit,
     ) {
         val newest = if (HomeSectionKey.NEWEST in enabledSections || HomeSectionKey.STARRED_ALBUMS in enabledSections) {
             libraryRepository.loadLocalAlbums(serverId, AlbumListType.NEWEST, limit = HOME_SECTION_PAGE_SIZE)
         } else persistentListOf()
-        val recent = if (HomeSectionKey.RECENT in enabledSections) {
-            libraryRepository.loadLocalAlbums(serverId, AlbumListType.RECENT, limit = HOME_SECTION_PAGE_SIZE)
-        } else persistentListOf()
+        val recent = persistentListOf<Album>()
         val frequent = if (HomeSectionKey.FREQUENT in enabledSections) {
             libraryRepository.loadLocalAlbums(serverId, AlbumListType.FREQUENT, limit = HOME_SECTION_PAGE_SIZE)
         } else persistentListOf()
@@ -162,9 +161,10 @@ internal class ListenNowLoader(
         val randomSongs = if (HomeSectionKey.RANDOM_SONGS in enabledSections) loadLocalRandomSongs(serverId) else null
         val randomArtists = if (HomeSectionKey.RANDOM_ARTISTS in enabledSections) loadRoomRandomArtists(serverId) else null
         val artistRadioSeeds = if (HomeSectionKey.ARTIST_RADIO in enabledSections) loadRoomArtistRadioSeeds(serverId) else null
+        val recordedRecentAlbums = currentSections().recentItems.filterIsInstance<HomeShelfItem.Album>().map { it.album }
         val topPicks = HomeTopPicksSelector.loadFromRepository(
             libraryRepository = libraryRepository, serverId = serverId, musicFolderId = null,
-            recentAlbums = recent, nowMs = clockMs(),
+            recentAlbums = recordedRecentAlbums, nowMs = clockMs(),
             refreshSeed = resolveTopPicksSeed(serverId, bump = force),
         )
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
@@ -438,7 +438,7 @@ internal class ListenNowLoader(
         val snapshot = currentSections()
         val missingAlbumTypes = buildList {
             if (HomeSectionKey.NEWEST in enabledSections && snapshot.newestAlbums.isEmpty()) add(AlbumListType.NEWEST)
-            if (HomeSectionKey.RECENT in enabledSections && snapshot.recentAlbums.isEmpty()) add(AlbumListType.RECENT)
+            if (!isLocalFolder && HomeSectionKey.RECENT in enabledSections && snapshot.recentAlbums.isEmpty()) add(AlbumListType.RECENT)
             if (HomeSectionKey.FREQUENT in enabledSections && snapshot.frequentAlbums.isEmpty()) add(AlbumListType.FREQUENT)
             if (HomeSectionKey.STARRED_ALBUMS in enabledSections && snapshot.starredAlbums.isEmpty()) add(AlbumListType.STARRED)
             if (HomeSectionKey.RANDOM_ALBUMS in enabledSections && snapshot.randomAlbums.isEmpty()) add(AlbumListType.RANDOM)

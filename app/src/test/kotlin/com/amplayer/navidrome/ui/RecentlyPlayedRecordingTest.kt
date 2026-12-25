@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -36,6 +37,7 @@ import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginImportResult
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
+import com.amplayer.navidrome.core.source.PluginPodcastDetail
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
@@ -43,9 +45,12 @@ import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.core.source.PluginSnapshotEntry
 import com.amplayer.navidrome.core.source.PluginUpdateAvailability
 import com.amplayer.navidrome.core.source.PluginUpdateResult
+import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.data.RecentlyPlayedContainerStorage
+import com.amplayer.navidrome.data.RecentlyPlayedContainerStore
 import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.model.AlbumWithSongs
@@ -54,6 +59,8 @@ import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.StarredItems
 import com.amplayer.navidrome.local.LocalFolderScanSummary
 import com.amplayer.navidrome.local.LocalFolderStats
+import java.io.File
+import java.nio.file.Files
 import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.collections.immutable.ImmutableList
@@ -689,6 +696,323 @@ class RecentlyPlayedRecordingTest {
     }
 
     // -------------------------------------------------------------------------
+    // 6. Issue #54: Strict Parent-Container Semantics, Liked Songs, & Persistence Across Restarts
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun playingPlaylistWithTracksFromFiveAlbumsShowsOnlyThatSinglePlaylistCard() = runTest(testDispatcher) {
+        val playlist = samplePlaylist(pluginServerId, "pl-5-albums", "Five Album Mix", songCount = 5)
+        val unplayedAccountPlaylists = persistentListOf(
+            samplePlaylist(pluginServerId, "pl-unplayed-1", "Unplayed Created", songCount = 10),
+            samplePlaylist(pluginServerId, "pl-unplayed-2", "Unplayed Subscribed", songCount = 20),
+        )
+        val fiveAlbumTracks = (1..5).map { idx ->
+            Song(
+                id = "mix-song-$idx",
+                serverId = pluginServerId,
+                title = "Mix Track $idx",
+                albumId = "al-distinct-$idx",
+                albumTitle = "Distinct Album $idx",
+                displayArtist = "Artist $idx",
+                coverArtId = "cov-distinct-$idx",
+                durationMs = 200_000L,
+            )
+        }.toImmutableList()
+
+        val source = FakePluginMusicSource(
+            serverId = pluginServerId,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsUserAuth = true,
+                supportsUserPlaylists = true,
+                supportsUserRecentSongs = true,
+            ),
+            onPlaylistDetail = { pl, page ->
+                Result.success(
+                    PluginPlaylistDetail(
+                        playlist = pl,
+                        page = PluginCatalogPage(items = fiveAlbumTracks, page = page, isEnd = true),
+                        songsIsEnd = true,
+                    ),
+                )
+            },
+            onAlbumDetail = { al, page ->
+                Result.success(PluginAlbumDetail(album = al, page = PluginCatalogPage(page = page, isEnd = true), songsIsEnd = true))
+            },
+            onUserRecentSongs = { Result.success(fiveAlbumTracks) },
+            onUserPlaylists = { page ->
+                Result.success(
+                    PluginUserPlaylistsPage(
+                        created = unplayedAccountPlaylists,
+                        page = page,
+                        isEnd = true,
+                    ),
+                )
+            },
+        )
+        val pluginManager = RecordingPluginManager(pluginServerId = pluginServerId, loggedIn = true)
+        val playback = RecordingPlaybackController()
+        val vmScope = CoroutineScope(SupervisorJob() + testDispatcher)
+        try {
+            val vm = createViewModel(
+                initialServer = pluginServer,
+                allServers = persistentListOf(pluginServer),
+                playback = playback,
+                scope = vmScope,
+                pluginSource = source,
+                pluginManager = pluginManager,
+                roomRecentHistory = fiveAlbumTracks,
+            )
+            advanceUntilIdle()
+
+            // Before playing anything: even with 5 songs in listening_history & plugin recentSongs
+            // and 2 unplayed accountPlaylists, Home Recently Played MUST be completely empty.
+            val beforePlay = resolveEffectiveRecentShelfItems(
+                recentRecordedItems = vm.pluginLibraryState.value.recentlyPlayedItems,
+                listenNowRecentItems = vm.listenNowSections.value.recentItems,
+                listenNowRecentAlbums = vm.listenNowSections.value.recentAlbums,
+            )
+            assertTrue("Expected 0 items before any container playback", beforePlay.isEmpty())
+
+            // Play the playlist containing 5 songs from 5 distinct albums.
+            vm.playPlaylist(playlist, fiveAlbumTracks, startIndex = 0, shuffle = false)
+            advanceUntilIdle()
+
+            val afterPlay = resolveEffectiveRecentShelfItems(
+                recentRecordedItems = vm.pluginLibraryState.value.recentlyPlayedItems,
+                listenNowRecentItems = vm.listenNowSections.value.recentItems,
+                listenNowRecentAlbums = vm.listenNowSections.value.recentAlbums,
+            )
+            assertEquals(listOf("playlist:pl-5-albums"), afterPlay.map { it.stableKey })
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
+    @Test
+    fun playlistAlbumPodcastOrderSurvivesRestartAndIsolatesByServerIdForLocalAndPlugin() = runTest(testDispatcher) {
+        val tempDir: File = Files.createTempDirectory("recent-restart-test").toFile()
+        try {
+            val localStore = RecentlyPlayedContainerStore(rootDir = tempDir, ioDispatcher = testDispatcher)
+            val secondLocalId = ServerId("${ServerId.LOCAL_PREFIX}other")
+            val secondLocalServer = localServer.copy(id = secondLocalId, name = "Other Local")
+
+            val playlistA = samplePlaylist(localServerId, "pl-A", "Playlist A", songCount = 2)
+            val albumB = sampleAlbum(localServerId, "al-B", "Album B")
+            val podcastC = Podcast(
+                id = "pod-C",
+                title = "Podcast C",
+                host = "Host C",
+                coverArt = "cov-pod-C",
+                serverId = localServerId,
+            )
+            val songs = sampleSongs(localServerId, "loc-seq", 1..2)
+            val otherAlbum = sampleAlbum(secondLocalId, "al-other", "Other Local Album")
+            val otherSongs = sampleSongs(secondLocalId, "other-seq", 1..2)
+
+            // Process 1 (Local Folder): Play Playlist A -> Album B -> Podcast C on localServerId,
+            // plus an album on secondLocalId to verify serverId isolation.
+            val activeFlow1 = MutableStateFlow<ServerConfig?>(localServer)
+            val session1 = newSessionCoordinator(localServerId)
+            val scope1 = CoroutineScope(SupervisorJob() + testDispatcher)
+            try {
+                val vm1 = createViewModel(
+                    initialServer = localServer,
+                    allServers = persistentListOf(localServer, secondLocalServer),
+                    playback = RecordingPlaybackController(),
+                    scope = scope1,
+                    activeServerFlow = activeFlow1,
+                    sessionCoordinator = session1,
+                    containerStore = localStore,
+                    localRecentAlbumsReturnedByRepo = persistentListOf(sampleAlbum(localServerId, "al-unplayed", "Unplayed Newest")),
+                )
+                advanceUntilIdle()
+
+                // Local Folder must NEVER populate recentAlbums from unplayed AlbumListType.RECENT
+                assertTrue(vm1.listenNowSections.value.recentAlbums.isEmpty())
+
+                vm1.playPlaylist(playlistA, songs, startIndex = 0, shuffle = false)
+                vm1.playAlbum(albumB, songs, startIndex = 0, shuffle = false)
+                vm1.playPodcastEpisodes(podcastC, songs, startIndex = 0)
+                advanceUntilIdle()
+
+                assertEquals(
+                    listOf("podcast:pod-C", "album:al-B", "playlist:pl-A"),
+                    vm1.listenNowSections.value.recentItems.map { it.stableKey },
+                )
+
+                session1.prepareSwitch(secondLocalId)
+                activeFlow1.value = secondLocalServer
+                advanceUntilIdle()
+                vm1.playAlbum(otherAlbum, otherSongs, startIndex = 0, shuffle = false)
+                advanceUntilIdle()
+            } finally {
+                scope1.cancel()
+            }
+
+            // Process 2 (fresh ViewModel + fresh store instance reading same directory)
+            val restartedStore = RecentlyPlayedContainerStore(rootDir = tempDir, ioDispatcher = testDispatcher)
+            val activeFlow2 = MutableStateFlow<ServerConfig?>(localServer)
+            val session2 = newSessionCoordinator(localServerId)
+            val scope2 = CoroutineScope(SupervisorJob() + testDispatcher)
+            try {
+                val vm2 = createViewModel(
+                    initialServer = localServer,
+                    allServers = persistentListOf(localServer, secondLocalServer),
+                    playback = RecordingPlaybackController(),
+                    scope = scope2,
+                    activeServerFlow = activeFlow2,
+                    sessionCoordinator = session2,
+                    containerStore = restartedStore,
+                    localRecentAlbumsReturnedByRepo = persistentListOf(sampleAlbum(localServerId, "al-unplayed", "Unplayed Newest")),
+                )
+                advanceUntilIdle()
+
+                assertEquals(
+                    listOf("podcast:pod-C", "album:al-B", "playlist:pl-A"),
+                    resolveEffectiveRecentShelfItems(
+                        recentRecordedItems = emptyList(),
+                        listenNowRecentItems = vm2.listenNowSections.value.recentItems,
+                        listenNowRecentAlbums = vm2.listenNowSections.value.recentAlbums,
+                    ).map { it.stableKey },
+                )
+
+                session2.prepareSwitch(secondLocalId)
+                activeFlow2.value = secondLocalServer
+                advanceUntilIdle()
+
+                assertEquals(
+                    listOf("album:al-other"),
+                    vm2.listenNowSections.value.recentItems.map { it.stableKey },
+                )
+            } finally {
+                scope2.cancel()
+            }
+
+            // Plugin source restart: Playlist A -> Album B -> Podcast C persists via PluginManager
+            val pluginPlaylistA = samplePlaylist(pluginServerId, "pl-pA", "Plugin Playlist A", songCount = 2)
+            val pluginAlbumB = sampleAlbum(pluginServerId, "al-pB", "Plugin Album B")
+            val pluginPodcastC = Podcast(
+                id = "pod-pC",
+                title = "Plugin Podcast C",
+                host = "Host",
+                coverArt = "cov-pod-pC",
+                serverId = pluginServerId,
+            )
+            val pluginSongs = sampleSongs(pluginServerId, "plg-seq", 1..2)
+            val pluginManager = RecordingPluginManager(pluginServerId = pluginServerId, loggedIn = true)
+            val pluginSource = FakePluginMusicSource(
+                serverId = pluginServerId,
+                onPlaylistDetail = { pl, page ->
+                    Result.success(PluginPlaylistDetail(pl, PluginCatalogPage(pluginSongs, page, true), songsIsEnd = true))
+                },
+                onAlbumDetail = { al, page ->
+                    Result.success(PluginAlbumDetail(al, PluginCatalogPage(pluginSongs, page, true), songsIsEnd = true))
+                },
+            )
+            val pScope1 = CoroutineScope(SupervisorJob() + testDispatcher)
+            try {
+                val pVm1 = createViewModel(
+                    initialServer = pluginServer,
+                    allServers = persistentListOf(pluginServer),
+                    playback = RecordingPlaybackController(),
+                    scope = pScope1,
+                    pluginSource = pluginSource,
+                    pluginManager = pluginManager,
+                )
+                advanceUntilIdle()
+
+                pVm1.playPlaylist(pluginPlaylistA, pluginSongs, startIndex = 0, shuffle = false)
+                pVm1.playAlbum(pluginAlbumB, pluginSongs, startIndex = 0, shuffle = false)
+                pVm1.playPodcastEpisodes(pluginPodcastC, pluginSongs, startIndex = 0)
+                advanceUntilIdle()
+
+                assertEquals(
+                    listOf("podcast:pod-pC", "album:al-pB", "playlist:pl-pA"),
+                    pVm1.pluginLibraryState.value.recentlyPlayedItems.map { it.stableKey },
+                )
+            } finally {
+                pScope1.cancel()
+            }
+
+            // Re-create ViewModel against same persisted PluginManager -> hydrates [C, B, A]
+            val pScope2 = CoroutineScope(SupervisorJob() + testDispatcher)
+            try {
+                val pVm2 = createViewModel(
+                    initialServer = pluginServer,
+                    allServers = persistentListOf(pluginServer),
+                    playback = RecordingPlaybackController(),
+                    scope = pScope2,
+                    pluginSource = pluginSource,
+                    pluginManager = pluginManager,
+                )
+                advanceUntilIdle()
+
+                assertEquals(
+                    listOf("podcast:pod-pC", "album:al-pB", "playlist:pl-pA"),
+                    pVm2.pluginLibraryState.value.recentlyPlayedItems.map { it.stableKey },
+                )
+            } finally {
+                pScope2.cancel()
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pluginLikedSongsPlaybackRecordsLikedPlaylistParentContainer() = runTest(testDispatcher) {
+        val likedPlaylist = samplePlaylist(pluginServerId, "pl-liked", "Liked Songs", songCount = 2)
+        val likedSongs = sampleSongs(pluginServerId, "liked-s", 1..2)
+        val source = FakePluginMusicSource(
+            serverId = pluginServerId,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsUserAuth = true,
+                supportsUserPlaylists = true,
+                supportsUserLikedSongs = true,
+            ),
+            onPlaylistDetail = { pl, page ->
+                Result.success(PluginPlaylistDetail(pl, PluginCatalogPage(likedSongs, page, true), songsIsEnd = true))
+            },
+            onAlbumDetail = { al, page ->
+                Result.success(PluginAlbumDetail(al, PluginCatalogPage(page = page, isEnd = true), songsIsEnd = true))
+            },
+            onUserPlaylists = { page ->
+                Result.success(PluginUserPlaylistsPage(likedPlaylist = likedPlaylist, page = page, isEnd = true))
+            },
+            onUserLikedSongs = { page ->
+                Result.success(PluginCatalogPage(items = likedSongs, page = page, isEnd = true))
+            },
+        )
+        val pluginManager = RecordingPluginManager(pluginServerId = pluginServerId, loggedIn = true)
+        val playback = RecordingPlaybackController()
+        val vmScope = CoroutineScope(SupervisorJob() + testDispatcher)
+        try {
+            val vm = createViewModel(
+                initialServer = pluginServer,
+                allServers = persistentListOf(pluginServer),
+                playback = playback,
+                scope = vmScope,
+                pluginSource = source,
+                pluginManager = pluginManager,
+            )
+            advanceUntilIdle()
+
+            vm.playPluginLikedSongs(songs = likedSongs, startIndex = 1, shuffle = false)
+            advanceUntilIdle()
+            assertEquals(listOf("playlist:pl-liked"), vm.pluginLibraryState.value.recentlyPlayedItems.map { it.stableKey })
+            assertEquals("pl-liked", playback.playSongsCalls.last().sourceContext?.sourceId)
+
+            val shuffled = vm.shuffleFavoriteSongs(pluginServerId)
+            advanceUntilIdle()
+            assertTrue(shuffled)
+            assertEquals(listOf("playlist:pl-liked"), vm.pluginLibraryState.value.recentlyPlayedItems.map { it.stableKey })
+            assertTrue(playback.playSongsCalls.last().shuffle)
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Fixtures & Test Doubles
     // -------------------------------------------------------------------------
 
@@ -745,6 +1069,9 @@ class RecentlyPlayedRecordingTest {
         pluginSource: MusicSource? = null,
         pluginManager: PluginManager? = null,
         subsonicRecentAlbums: ImmutableList<Album> = persistentListOf(),
+        localRecentAlbumsReturnedByRepo: ImmutableList<Album> = persistentListOf(),
+        roomRecentHistory: ImmutableList<Song> = persistentListOf(),
+        containerStore: RecentlyPlayedContainerStorage? = null,
         albumDetailsById: Map<String, AlbumWithSongs> = emptyMap(),
         playlistDetailsById: Map<String, PlaylistWithSongs> = emptyMap(),
     ): LibraryBrowseViewModel {
@@ -827,7 +1154,8 @@ class RecentlyPlayedRecordingTest {
                 serverId: ServerId,
                 listType: AlbumListType,
                 limit: Int,
-            ): ImmutableList<Album> = persistentListOf()
+            ): ImmutableList<Album> =
+                if (listType == AlbumListType.RECENT) localRecentAlbumsReturnedByRepo else persistentListOf()
             override suspend fun loadCachedHomeAlbums(
                 serverId: ServerId,
                 type: AlbumListType,
@@ -851,7 +1179,7 @@ class RecentlyPlayedRecordingTest {
             override suspend fun loadQueueSnapshot(serverId: ServerId): PlaybackQueueSnapshot? = null
             override suspend fun recordPlayHistory(song: Song, playedAtEpochMs: Long, durationPlayedMs: Long) = Unit
             override fun observeRecentHistory(serverId: ServerId, limit: Int): Flow<ImmutableList<Song>> =
-                flowOf(persistentListOf())
+                flowOf(roomRecentHistory)
             override suspend fun setSongStarredLocal(
                 serverId: ServerId,
                 songId: String,
@@ -891,12 +1219,14 @@ class RecentlyPlayedRecordingTest {
             scopeOverride = scope,
             sourceRegistry = registry,
             pluginManager = pluginManager,
+            recentlyPlayedContainerStore = containerStore,
             fullCatalogSyncStartupDelayMs = 0L,
         )
     }
 
     private class FakePluginMusicSource(
         override val serverId: ServerId,
+        override val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT,
         private val onPlaylistDetail: suspend (Playlist, Int) -> Result<PluginPlaylistDetail>,
         private val onPlaylistSongs: suspend (Playlist, Int) -> Result<PluginCatalogPage<Song>> = { _, page ->
             Result.success(PluginCatalogPage(page = page, isEnd = true))
@@ -905,9 +1235,15 @@ class RecentlyPlayedRecordingTest {
         private val onAlbumSongs: suspend (Album, Int) -> Result<PluginCatalogPage<Song>> = { _, page ->
             Result.success(PluginCatalogPage(page = page, isEnd = true))
         },
+        private val onUserRecentSongs: suspend (Int) -> Result<ImmutableList<Song>> = { Result.success(persistentListOf()) },
+        private val onUserPlaylists: suspend (Int) -> Result<PluginUserPlaylistsPage> = { page ->
+            Result.success(PluginUserPlaylistsPage(page = page, isEnd = true))
+        },
+        private val onUserLikedSongs: suspend (Int) -> Result<PluginCatalogPage<Song>> = { page ->
+            Result.success(PluginCatalogPage(page = page, isEnd = true))
+        },
     ) : MusicSource {
         override val displayName: String = "Recent Guard Plugin"
-        override val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT
 
         override suspend fun getPlaylistDetail(playlist: Playlist, page: Int): Result<PluginPlaylistDetail> =
             onPlaylistDetail(playlist, page)
@@ -921,6 +1257,15 @@ class RecentlyPlayedRecordingTest {
         override suspend fun getAlbumSongs(album: Album, page: Int): Result<PluginCatalogPage<Song>> =
             onAlbumSongs(album, page)
 
+        override suspend fun getUserRecentSongs(limit: Int): Result<ImmutableList<Song>> =
+            onUserRecentSongs(limit)
+
+        override suspend fun getUserPlaylists(page: Int): Result<PluginUserPlaylistsPage> =
+            onUserPlaylists(page)
+
+        override suspend fun getUserLikedSongs(page: Int): Result<PluginCatalogPage<Song>> =
+            onUserLikedSongs(page)
+
         override suspend fun resolveStream(
             song: Song,
             qualityTier: AudioQualityTier,
@@ -931,13 +1276,20 @@ class RecentlyPlayedRecordingTest {
     private class RecordingPluginManager(
         pluginServerId: ServerId,
         initialPersistedRecent: ImmutableList<PluginShelfItem> = persistentListOf(),
+        loggedIn: Boolean = false,
     ) : PluginManager {
         private val installed = InstalledPlugin(
             pluginId = pluginServerId.pluginIdOrNull ?: "recent-guard",
             serverId = pluginServerId,
             name = "Recent Guard Plugin",
             version = "1.0.0",
-            capabilities = SourceCapabilities.PLUGIN_DEFAULT,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsUserAuth = loggedIn,
+                supportsUserPlaylists = loggedIn,
+                supportsUserLikedSongs = loggedIn,
+                supportsUserRecentSongs = loggedIn,
+            ),
+            authState = PluginAuthState(loggedIn = loggedIn),
         )
         override val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> =
             MutableStateFlow(persistentListOf(installed))

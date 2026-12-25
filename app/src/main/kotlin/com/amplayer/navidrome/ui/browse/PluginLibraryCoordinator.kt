@@ -646,11 +646,11 @@ internal class PluginLibraryCoordinator(
                     next
                 }
             } else if (storage != null && force) {
+                val recentSnap = runSuspendCatching { storage.loadRecentlyPlayedItems(serverId) }.getOrNull()
                 val resumeMap = runSuspendCatching { storage.loadEpisodeResumeMap(serverId) }.getOrNull().orEmpty()
-                if (resumeMap.isNotEmpty() && sessionCoordinator.isSessionCurrent(epoch, serverId) && isHydrationAuthCurrent()) {
-                    _pluginLibraryState.update { state ->
-                        if (isHydrationAuthCurrent(state)) state.withEpisodeResumeMapMerged(resumeMap) else state
-                    }
+                val mappedRecent = recentSnap?.data?.map { it.toHomeShelfItem(fallbackServerId = serverId) }.orEmpty()
+                if ((mappedRecent.isNotEmpty() || resumeMap.isNotEmpty()) && sessionCoordinator.isSessionCurrent(epoch, serverId) && isHydrationAuthCurrent()) {
+                    _pluginLibraryState.update { s -> if (isHydrationAuthCurrent(s)) s.withRecentlyPlayedItems(mappedRecent).withEpisodeResumeMapMerged(resumeMap) else s }
                 }
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId) || !isHydrationAuthCurrent()) return@launch

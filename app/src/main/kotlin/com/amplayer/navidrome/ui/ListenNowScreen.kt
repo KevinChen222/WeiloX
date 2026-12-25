@@ -308,15 +308,11 @@ fun ListenNowScreen(
         content.recentRecordedItems,
         listenNow.recentItems,
         listenNow.recentAlbums,
-        content.recentHistory,
-        content.recentAccountPlaylists,
     ) {
         resolveEffectiveRecentShelfItems(
             recentRecordedItems = content.recentRecordedItems,
             listenNowRecentItems = listenNow.recentItems,
             listenNowRecentAlbums = listenNow.recentAlbums,
-            recentHistory = content.recentHistory,
-            recentAccountPlaylists = content.recentAccountPlaylists,
         )
     }
     val recentHeadKey = effectiveRecentShelfItems.firstOrNull()?.stableKey

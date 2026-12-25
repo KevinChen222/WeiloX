@@ -53,6 +53,8 @@ import com.amplayer.navidrome.core.model.ArtistWithAlbums
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.StarredItems
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
+import com.amplayer.navidrome.data.RecentlyPlayedContainerStorage
+import com.amplayer.navidrome.data.RecentlyPlayedContainerStore
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.ui.browse.ArtistExtrasState
 import com.amplayer.navidrome.ui.browse.BrowseRefreshSlot
@@ -294,22 +296,19 @@ class LibraryBrowseViewModel internal constructor(
     },
     private val shareMediaCoordinator: ShareMediaCoordinator? = null,
     private val rateLimitInspector: PluginRateLimitInspector? = null,
+    private val recentlyPlayedContainerStore: RecentlyPlayedContainerStorage? = null,
 ) : ViewModel() {
 
     @Inject
     constructor(
-        serverRepository: ServerRepository,
-        libraryRepository: LibraryRepository,
-        playbackPersistenceRepository: PlaybackPersistenceRepository,
-        playbackController: PlaybackController,
-        localFolderLibraryManager: LocalFolderLibraryManager,
-        sessionCoordinator: ServerSessionCoordinator,
-        otherCacheRepository: OtherCacheRepository,
-        uiPreferencesRepository: AppUiPreferencesRepository,
-        optionalSourceRegistry: Optional<SourceRegistry>,
-        optionalPluginManager: Optional<PluginManager>,
+        serverRepository: ServerRepository, libraryRepository: LibraryRepository,
+        playbackPersistenceRepository: PlaybackPersistenceRepository, playbackController: PlaybackController,
+        localFolderLibraryManager: LocalFolderLibraryManager, sessionCoordinator: ServerSessionCoordinator,
+        otherCacheRepository: OtherCacheRepository, uiPreferencesRepository: AppUiPreferencesRepository,
+        optionalSourceRegistry: Optional<SourceRegistry>, optionalPluginManager: Optional<PluginManager>,
         optionalPluginRateLimitInspector: Optional<PluginRateLimitInspector>,
         shareMediaCoordinator: ShareMediaCoordinator,
+        recentlyPlayedContainerStore: RecentlyPlayedContainerStore,
         @ApplicationContext context: Context,
     ) : this(
         serverRepository = serverRepository,
@@ -323,6 +322,7 @@ class LibraryBrowseViewModel internal constructor(
         pluginRatingCapabilityProvider = { srvId -> optionalSourceRegistry.orElse(null)?.getSource(srvId)?.capabilities?.supportsSongRating == true },
         pluginRatingHandler = { song, rating -> optionalSourceRegistry.orElse(null)?.setSongRating(song.serverId, song, rating) ?: Result.failure(UnsupportedOperationException("SourceRegistry unavailable")) },
         shareMediaCoordinator = shareMediaCoordinator, rateLimitInspector = optionalPluginRateLimitInspector.orElse(null),
+        recentlyPlayedContainerStore = recentlyPlayedContainerStore,
     )
 
     private data class ServerSessionKey(
@@ -490,20 +490,14 @@ class LibraryBrowseViewModel internal constructor(
     val pluginMutationNotices: Flow<PluginMutationNotice> = mutationCoordinator.pluginMutationNotices
 
     private val quickPlayCoordinator = QuickPlayQueueCoordinator(
-        scope = scope,
-        activeServer = activeServer,
-        libraryRepository = libraryRepository,
-        playbackController = playbackController,
-        sessionCoordinator = sessionCoordinator,
-        listenNowSections = _listenNowSections,
-        detailCoordinator = detailCoordinator,
-        pluginCoordinator = pluginCoordinator,
-        sourceRegistry = sourceRegistry,
-        snapshotStorage = effectiveSnapshotStorage,
-        clockMs = clockMs,
-        emitMutationNotice = mutationCoordinator::emitNotice,
-        getString = getString,
+        scope = scope, activeServer = activeServer, libraryRepository = libraryRepository,
+        playbackController = playbackController, sessionCoordinator = sessionCoordinator,
+        listenNowSections = _listenNowSections, detailCoordinator = detailCoordinator,
+        pluginCoordinator = pluginCoordinator, sourceRegistry = sourceRegistry,
+        snapshotStorage = effectiveSnapshotStorage, clockMs = clockMs,
+        emitMutationNotice = mutationCoordinator::emitNotice, getString = getString,
         isOfflineMode = { playbackState.value.offlineMode },
+        containerStore = recentlyPlayedContainerStore,
     )
     val albumPlaybackNotices: Flow<AlbumPlaybackNotice> = quickPlayCoordinator.albumPlaybackNotices
 
@@ -677,7 +671,7 @@ class LibraryBrowseViewModel internal constructor(
         pluginCoordinator.resetSessionState()
         syncAndLocalCoordinator.resetSessionState()
         detailCoordinator.resetSessionState()
-        quickPlayCoordinator.cancelAll()
+        quickPlayCoordinator.cancelForSessionSwitch()
 
         _isRefreshing.value = false
         _listenNowSections.value = ListenNowSectionsState()

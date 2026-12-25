@@ -8,12 +8,14 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
+import com.amplayer.navidrome.data.RecentlyPlayedContainerStorage
 import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.ListenNowLoader
 import com.amplayer.navidrome.ui.ListenNowSectionsState
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -21,11 +23,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
- * Records recently played albums, playlists, and podcasts into in-memory shelf state and
- * session/auth-revision-guarded plugin snapshot persistence, with per-server isolation for
- * non-plugin sources.
+ * Records recently played parent containers (albums, playlists, podcasts) into in-memory shelf
+ * state and durable per-server persistence:
+ * - Plugin sources (`plugin:*`) use session/auth-revision-guarded [PluginSnapshotStorageController].
+ * - Non-plugin sources (Local Folder, Subsonic) use per-[ServerId] [RecentlyPlayedContainerStorage].
  */
 internal class RecentlyPlayedHistoryRecorder(
     private val scope: CoroutineScope,
@@ -34,16 +39,58 @@ internal class RecentlyPlayedHistoryRecorder(
     private val listenNowSections: MutableStateFlow<ListenNowSectionsState>,
     private val pluginCoordinator: PluginLibraryCoordinator,
     private val snapshotStorage: PluginSnapshotStorageController?,
+    private val containerStore: RecentlyPlayedContainerStorage? = null,
 ) {
     private val recentPlayedItemsByServer = ConcurrentHashMap<ServerId, ImmutableList<HomeShelfItem>>()
+    private val hydratedServers: MutableSet<ServerId> = ConcurrentHashMap.newKeySet()
+    private val persistMutexByServer = ConcurrentHashMap<ServerId, Mutex>()
+    private val activeHydrationJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
     private val activePersistJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
 
     fun restoreForServer(serverId: ServerId) {
-        val recorded = recentPlayedItemsByServer[serverId] ?: return
-        if (recorded.isEmpty()) return
-        listenNowSections.update { current ->
-            if (current.recentItems == recorded) current else current.copy(recentItems = recorded)
+        val inMemory = recentPlayedItemsByServer[serverId]
+        if (!inMemory.isNullOrEmpty() && activeServer.value?.id == serverId) {
+            listenNowSections.update { current ->
+                if (current.recentItems == inMemory) current else current.copy(recentItems = inMemory)
+            }
         }
+        val store = containerStore ?: return
+        if (serverId.isPluginId || hydratedServers.contains(serverId)) return
+        val epoch = sessionCoordinator.currentEpoch()
+        val job = scope.launch {
+            runSuspendCatching {
+                persistMutexFor(serverId).withLock {
+                    if (!hydratedServers.contains(serverId)) {
+                        val persisted = runSuspendCatching { store.load(serverId) }
+                            .getOrDefault(persistentListOf())
+                        var hadLiveBeforeHydrate = false
+                        val merged = recentPlayedItemsByServer.compute(serverId) { _, existing ->
+                            val live = existing.orEmpty()
+                            hadLiveBeforeHydrate = live.isNotEmpty()
+                            (live + persisted)
+                                .distinctBy { it.stableKey }
+                                .take(ListenNowLoader.HOME_SECTION_PAGE_SIZE)
+                                .toImmutableList()
+                        } ?: persistentListOf()
+                        hydratedServers.add(serverId)
+                        if (hadLiveBeforeHydrate && merged.isNotEmpty()) {
+                            runSuspendCatching { store.save(serverId, merged) }
+                        }
+                    }
+                }
+                val resolved = recentPlayedItemsByServer[serverId].orEmpty().toImmutableList()
+                if (resolved.isNotEmpty() &&
+                    sessionCoordinator.isSessionCurrent(epoch, serverId) &&
+                    activeServer.value?.id == serverId
+                ) {
+                    listenNowSections.update { current ->
+                        if (current.recentItems == resolved) current else current.copy(recentItems = resolved)
+                    }
+                }
+            }
+        }
+        activeHydrationJobs.add(job)
+        job.invokeOnCompletion { activeHydrationJobs.remove(job) }
     }
 
     fun recordAlbum(album: Album) {
@@ -93,11 +140,21 @@ internal class RecentlyPlayedHistoryRecorder(
         }
     }
 
+    fun cancelHydration() {
+        val snapshot = activeHydrationJobs.toList()
+        activeHydrationJobs.clear()
+        snapshot.forEach { it.cancel() }
+    }
+
     fun cancelAll() {
+        cancelHydration()
         val snapshot = activePersistJobs.toList()
         activePersistJobs.clear()
         snapshot.forEach { it.cancel() }
     }
+
+    private fun persistMutexFor(serverId: ServerId): Mutex =
+        persistMutexByServer.computeIfAbsent(serverId) { Mutex() }
 
     private fun launchPluginPersist(
         serverId: ServerId,
@@ -142,5 +199,32 @@ internal class RecentlyPlayedHistoryRecorder(
                 if (current.recentItems == updated) current else current.copy(recentItems = updated)
             }
         }
+        val store = containerStore ?: return
+        val job = scope.launch {
+            runSuspendCatching {
+                persistMutexFor(serverId).withLock {
+                    if (!hydratedServers.contains(serverId)) {
+                        val persisted = runSuspendCatching { store.load(serverId) }
+                            .getOrDefault(persistentListOf())
+                        val merged = recentPlayedItemsByServer.compute(serverId) { _, existing ->
+                            (existing.orEmpty() + persisted)
+                                .distinctBy { it.stableKey }
+                                .take(ListenNowLoader.HOME_SECTION_PAGE_SIZE)
+                                .toImmutableList()
+                        } ?: persistentListOf()
+                        hydratedServers.add(serverId)
+                        if (activeServer.value?.id == serverId) {
+                            listenNowSections.update { current ->
+                                if (current.recentItems == merged) current else current.copy(recentItems = merged)
+                            }
+                        }
+                    }
+                    val snapshot = recentPlayedItemsByServer[serverId] ?: return@withLock
+                    store.save(serverId, snapshot)
+                }
+            }
+        }
+        activePersistJobs.add(job)
+        job.invokeOnCompletion { activePersistJobs.remove(job) }
     }
 }

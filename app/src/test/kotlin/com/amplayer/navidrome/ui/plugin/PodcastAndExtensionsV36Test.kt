@@ -58,7 +58,7 @@ import com.amplayer.navidrome.ui.player.resolveShowNotesControlsFadeBand
 import com.amplayer.navidrome.ui.player.shouldShowPodcastShowNotes
 import com.amplayer.navidrome.ui.resolveLibraryCategoryCountLabel
 import com.amplayer.navidrome.ui.resolveLibraryDisplayedCategories
-import com.amplayer.navidrome.ui.synthesizeRecentAlbumsFromSongs
+import com.amplayer.navidrome.ui.buildHomeRecentlyPlayedShelfItems
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import org.junit.Assert.assertEquals
@@ -386,7 +386,8 @@ class PodcastAndExtensionsV36Test {
         assertTrue(section.items[1] is HomeShelfItem.SongItem)
         assertTrue(section.items[2] is HomeShelfItem.ArtistItem)
 
-        // Podcast episodes must never synthesize fake recent music albums even if albumId & coverArtId are set
+        // Home Recently Played strictly accepts parent containers (Podcast/Album/Playlist) and
+        // never emits bare episode or music song items as album cards.
         val episodeWithAlbumAndCover = episode.copy(albumId = "pod_home", coverArtId = "cov_pod")
         val musicSong = Song(
             id = "song_1",
@@ -397,8 +398,14 @@ class PodcastAndExtensionsV36Test {
             albumTitle = "Real Album",
             coverArtId = "cov_real",
         )
-        val synthesized = synthesizeRecentAlbumsFromSongs(listOf(episodeWithAlbumAndCover, musicSong))
-        assertEquals(listOf("al_real"), synthesized.map { it.id })
+        val filtered = buildHomeRecentlyPlayedShelfItems(
+            recordedRecentItems = listOf(
+                HomeShelfItem.Podcast(podcast = podcast, serverId = pluginServerId),
+                HomeShelfItem.SongItem(song = episodeWithAlbumAndCover),
+                HomeShelfItem.SongItem(song = musicSong),
+            ),
+        )
+        assertEquals(listOf("podcast:pod_home"), filtered.map { it.stableKey })
     }
 
     @Test

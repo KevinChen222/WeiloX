@@ -2,7 +2,10 @@ package com.amplayer.navidrome.ui
 
 import androidx.compose.foundation.lazy.LazyListState
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import kotlinx.collections.immutable.persistentListOf
@@ -277,72 +280,82 @@ class HomeShelfModelsTest {
     }
 
     @Test
-    fun `home recently played shelf strictly emits deduplicated album and playlist items with zero bare songs`() {
-        fun sampleSong(
-            id: String,
-            albumId: String?,
-            albumTitle: String?,
-            coverArtId: String?,
-        ) = Song(
-            id = id,
-            serverId = serverId,
-            title = "Track $id",
-            albumId = albumId,
-            albumTitle = albumTitle,
-            displayArtist = "Artist $id",
-            coverArtId = coverArtId,
-        )
-
+    fun `home recently played shelf strictly emits parent containers without synthesizing albums or padding unplayed playlists`() {
         val recordedPlaylist = HomeShelfItem.Playlist(
             playlist = samplePlaylist("pl-rec", name = "Evening Mix", songCount = 20, coverArtId = "cov-pl-rec"),
             eyebrow = "",
         )
         val recordedAlbum = HomeShelfItem.Album(sampleAlbum("al-rec", title = "Recorded Album"))
+        val recordedPodcast = HomeShelfItem.Podcast(
+            podcast = Podcast(id = "pod-rec", title = "Tech Talk", host = "Host", coverArt = "cov-pod", serverId = serverId),
+            serverId = serverId,
+            eyebrow = "",
+        )
+        val looseSong = HomeShelfItem.SongItem(
+            song = Song(
+                id = "s-loose",
+                serverId = serverId,
+                title = "Loose Track",
+                albumId = "al-from-song",
+                albumTitle = "Should Not Synthesize",
+                displayArtist = "Artist",
+                coverArtId = "cov-song",
+            ),
+        )
+        val looseArtist = HomeShelfItem.ArtistItem(Artist(id = "ar-1", serverId = serverId, name = "Artist"))
+        val looseGenre = HomeShelfItem.GenreItem(Genre(name = "Rock", serverId = serverId), serverId = serverId)
         val serverRecentAlbum = sampleAlbum("al-srv", title = "Server Recent Album")
 
-        val synthesized = synthesizeRecentAlbumsFromSongs(
-            songs = listOf(
-                sampleSong("s1", albumId = "al-song-1", albumTitle = "Synthesized One", coverArtId = "cov-1"),
-                // Duplicate albumId should be deduplicated
-                sampleSong("s2", albumId = "al-song-1", albumTitle = "Synthesized One", coverArtId = "cov-1"),
-                // Missing albumId -> must be skipped (never emit loose song)
-                sampleSong("s3", albumId = null, albumTitle = "Loose Single", coverArtId = "cov-3"),
-                // Missing artwork -> must be skipped
-                sampleSong("s4", albumId = "al-no-art", albumTitle = "No Artwork", coverArtId = "   "),
-                // Missing album title -> must be skipped
-                sampleSong("s5", albumId = "al-no-title", albumTitle = "", coverArtId = "cov-5"),
-                sampleSong("s6", albumId = "al-song-2", albumTitle = "Synthesized Two", coverArtId = "cov-6"),
-            ),
+        // 1. Playing 1 playlist yields ONLY that 1 playlist card (never padded to 12)
+        val singlePlaylistOnly = resolveEffectiveRecentShelfItems(
+            recentRecordedItems = listOf(recordedPlaylist),
+            listenNowRecentItems = emptyList(),
+            listenNowRecentAlbums = emptyList(),
         )
-        assertEquals(listOf("album:al-song-1", "album:al-song-2"), synthesized.map { it.stableKey })
+        assertEquals(listOf("playlist:pl-rec"), singlePlaylistOnly.map { it.stableKey })
 
-        val accountPlaylistNoArt = samplePlaylist("pl-acct-1", name = "No Cover", coverArtId = null)
-        val accountPlaylistWithArt = samplePlaylist("pl-acct-2", name = "Subscribed Mix", coverArtId = "cov-acct-2")
-        val duplicateRecordedPlaylist = samplePlaylist("pl-rec", name = "Evening Mix", coverArtId = "cov-pl-rec")
-
+        // 2. Reverse-chronological [Podcast, Album, Playlist] + server recent album, filtering non-containers & duplicates
         val combined = buildHomeRecentlyPlayedShelfItems(
-            recordedRecentItems = listOf(recordedPlaylist, recordedAlbum),
-            recentAlbums = listOf(sampleAlbum("al-rec"), serverRecentAlbum),
-            recentSongs = listOf(
-                sampleSong("s1", albumId = "al-srv", albumTitle = "Server Recent Album", coverArtId = "cov-srv"),
-                sampleSong("s2", albumId = "al-song-1", albumTitle = "Synthesized One", coverArtId = "cov-1"),
-                sampleSong("s3", albumId = null, albumTitle = "Loose Song", coverArtId = "cov-loose"),
+            recordedRecentItems = listOf(
+                recordedPodcast,
+                looseSong,
+                recordedAlbum,
+                looseArtist,
+                recordedPlaylist,
+                looseGenre,
+                recordedAlbum,
             ),
-            accountPlaylists = listOf(duplicateRecordedPlaylist, accountPlaylistNoArt, accountPlaylistWithArt),
+            recentAlbums = listOf(sampleAlbum("al-rec"), serverRecentAlbum),
         )
-
         assertEquals(
             listOf(
-                "playlist:pl-rec",
+                "podcast:pod-rec",
                 "album:al-rec",
+                "playlist:pl-rec",
                 "album:al-srv",
-                "album:al-song-1",
-                "playlist:pl-acct-2",
-                "playlist:pl-acct-1",
             ),
             combined.map { it.stableKey },
         )
-        assertTrue(combined.all { it is HomeShelfItem.Album || it is HomeShelfItem.Playlist })
+        assertTrue(
+            combined.all {
+                it is HomeShelfItem.Album || it is HomeShelfItem.Playlist || it is HomeShelfItem.Podcast
+            },
+        )
+
+        // 3. Zero played containers -> empty list -> Recently Played section omitted gracefully
+        val emptyRecent = resolveEffectiveRecentShelfItems(
+            recentRecordedItems = emptyList(),
+            listenNowRecentItems = emptyList(),
+            listenNowRecentAlbums = emptyList(),
+        )
+        assertTrue(emptyRecent.isEmpty())
+        val sectionsWhenEmpty = resolveListenNowDisplaySections(
+            listenNow = ListenNowSectionsState(newestAlbums = persistentListOf(sampleAlbum("n1"))),
+            effectiveNewest = persistentListOf(sampleAlbum("n1")),
+            favoritesTitle = "Favorites",
+            recentShelfItemsOverride = emptyRecent,
+        )
+        assertFalse(sectionsWhenEmpty.any { it.key == "section_recent" })
     }
 
     @Test

@@ -50,8 +50,6 @@ import ui.feice.mochi.effect.elastic.MochiPressDefaults
 @Immutable
 data class ListenNowContentState(
     val sections: ListenNowSectionsState = ListenNowSectionsState(),
-    val recentHistory: ImmutableList<Song> = persistentListOf(),
-    val recentAccountPlaylists: ImmutableList<Playlist> = persistentListOf(),
     val recentRecordedItems: ImmutableList<HomeShelfItem> = persistentListOf(),
     val offlineMode: Boolean = false,
     val homeSectionOrder: ImmutableList<HomeSectionKey> = HomeSectionKey.DefaultOrder,

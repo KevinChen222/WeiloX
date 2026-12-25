@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
@@ -368,7 +369,9 @@ internal class AppUiAutomationStepExecutor(
         val idx = params["index"]?.trim()?.toIntOrNull()
         val albums = buildList {
             addAll(vm.pluginLibraryState.value.savedAlbums)
+            addAll(vm.pluginLibraryState.value.recentlyPlayedItems.filterIsInstance<HomeShelfItem.Album>().map { it.album })
             addAll(vm.listenNowSections.value.newestAlbums)
+            addAll(vm.listenNowSections.value.recentItems.filterIsInstance<HomeShelfItem.Album>().map { it.album })
             addAll(vm.listenNowSections.value.recentAlbums)
             addAll(vm.searchState.value.results.albums)
         }.distinctBy { it.id }
@@ -381,7 +384,12 @@ internal class AppUiAutomationStepExecutor(
     }
 
     private fun resolvePodcastId(bindings: AppShellAutomationBindings, params: Map<String, String>): String? {
-        val podcasts = bindings.libraryBrowseViewModel.pluginLibraryState.value.subscribedPodcasts
+        val vm = bindings.libraryBrowseViewModel
+        val podcasts = buildList {
+            addAll(vm.pluginLibraryState.value.subscribedPodcasts)
+            addAll(vm.pluginLibraryState.value.recentlyPlayedItems.filterIsInstance<HomeShelfItem.Podcast>().map { it.podcast })
+            addAll(vm.listenNowSections.value.recentItems.filterIsInstance<HomeShelfItem.Podcast>().map { it.podcast })
+        }.distinctBy { it.id }
         val title = params["title"]?.trim()?.takeIf { it.isNotEmpty() }
         val idx = params["index"]?.trim()?.toIntOrNull()
         return when {

@@ -109,7 +109,6 @@ internal fun ListenNowTabHost(
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
 ) {
     val listenNowSections by libraryBrowseViewModel.listenNowSections.collectAsStateWithLifecycle()
-    val recentHistory by libraryBrowseViewModel.recentHistory.collectAsStateWithLifecycle()
     val pluginLibrary by libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle()
     val pluginHomeError by libraryBrowseViewModel.pluginHomeError.collectAsStateWithLifecycle()
     val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
@@ -176,35 +175,6 @@ internal fun ListenNowTabHost(
             listenNowSections
         }
     }
-    val effectiveRecentHistory = remember(
-        activeServer.isPlugin,
-        scopedPluginLibrary?.recentSongs,
-        scopedPluginLibrary?.likedSongIds,
-        recentHistory,
-    ) {
-        if (activeServer.isPlugin && scopedPluginLibrary != null) {
-            val base = if (scopedPluginLibrary.recentSongs.isNotEmpty()) {
-                scopedPluginLibrary.recentSongs
-            } else {
-                recentHistory
-            }
-            base.withPluginLikedOverlay(scopedPluginLibrary.likedSongIds)
-        } else {
-            recentHistory
-        }
-    }
-    val recentAccountPlaylists = remember(
-        activeServer.isPlugin,
-        scopedPluginLibrary?.createdPlaylists,
-        scopedPluginLibrary?.subscribedPlaylists,
-        scopedPluginLibrary?.likedPlaylist,
-    ) {
-        if (activeServer.isPlugin && scopedPluginLibrary != null) {
-            scopedPluginLibrary.recentAccountPlaylists
-        } else {
-            persistentListOf()
-        }
-    }
     val recentRecordedItems = remember(
         activeServer.isPlugin,
         scopedPluginLibrary?.recentlyPlayedItems,
@@ -247,8 +217,6 @@ internal fun ListenNowTabHost(
     }
     val listenNowContent = ListenNowContentState(
         sections = effectiveListenNow,
-        recentHistory = effectiveRecentHistory,
-        recentAccountPlaylists = recentAccountPlaylists,
         recentRecordedItems = recentRecordedItems,
         offlineMode = offlineMode,
         homeSectionOrder = homeSectionOrder,
@@ -306,8 +274,6 @@ internal fun ListenNowTabHost(
         val pluginDefaultSections = remember(
             effectiveListenNow,
             recentRecordedItems,
-            effectiveRecentHistory,
-            recentAccountPlaylists,
             recentTitle,
             newestTitle,
             frequentTitle,
@@ -318,8 +284,6 @@ internal fun ListenNowTabHost(
                 recentRecordedItems = recentRecordedItems,
                 listenNowRecentItems = effectiveListenNow.recentItems,
                 listenNowRecentAlbums = effectiveListenNow.recentAlbums,
-                recentHistory = effectiveRecentHistory,
-                recentAccountPlaylists = recentAccountPlaylists,
             )
             resolveListenNowDisplaySections(
                 listenNow = effectiveListenNow,

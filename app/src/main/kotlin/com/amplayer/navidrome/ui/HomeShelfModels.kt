@@ -10,7 +10,6 @@ import com.amplayer.navidrome.core.model.Playlist as DomainPlaylist
 import com.amplayer.navidrome.core.model.Podcast as DomainPodcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song as DomainSong
-import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.ui.common.formatPodcastCompactMeta
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
@@ -309,57 +308,22 @@ internal fun List<DomainPlaylist>.toHomePlaylistShelfItems(
 ): ImmutableList<HomeShelfItem> =
     if (isEmpty()) persistentListOf() else map { HomeShelfItem.Playlist(it, eyebrow = eyebrow) }.toImmutableList()
 
-/**
- * Synthesizes deduplicated [HomeShelfItem.Album] cards from recently played [songs] when explicit
- * recent album/playlist records are sparse. Requires a non-blank `albumId`, a displayable album
- * title, and non-blank `coverArtId` so Home Recently Played never displays broken or loose-song stubs.
- */
-internal fun synthesizeRecentAlbumsFromSongs(
-    songs: List<DomainSong>,
-    limit: Int = ListenNowLoader.HOME_SECTION_PAGE_SIZE,
-): ImmutableList<HomeShelfItem.Album> {
-    if (songs.isEmpty() || limit <= 0) return persistentListOf()
-    val seenAlbumIds = HashSet<String>(limit)
-    val result = ArrayList<HomeShelfItem.Album>(minOf(songs.size, limit))
-    for (song in songs) {
-        if (result.size >= limit) break
-        if (song.isPodcastEpisode) continue
-        val albumId = song.albumId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-        val coverArtId = song.coverArtId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-        val albumTitle = song.albumTitle?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-        if (!seenAlbumIds.add(albumId)) continue
-        result.add(
-            HomeShelfItem.Album(
-                album = DomainAlbum(
-                    id = albumId,
-                    serverId = song.serverId,
-                    title = albumTitle,
-                    displayArtist = song.displayAlbumArtist?.takeIf { it.isNotBlank() } ?: song.displayArtist,
-                    artistId = song.artistId,
-                    artists = if (song.albumArtists.isNotEmpty()) song.albumArtists else song.artists,
-                    coverArtId = coverArtId,
-                    year = song.year,
-                    genres = song.genres,
-                    sourcePayloadJson = song.sourcePayloadJson,
-                ),
-            ),
-        )
-    }
-    return result.toImmutableList()
-}
+private fun HomeShelfItem.isRecentParentContainer(): Boolean =
+    this is HomeShelfItem.Album ||
+        this is HomeShelfItem.Playlist ||
+        this is HomeShelfItem.Podcast
 
 /**
- * Builds the strictly Album/Playlist Recently Played shelf list for Home:
- * 1. Explicitly recorded recently played playlists & albums (most recent first).
- * 2. Server/Local recent albums ([recentAlbums]).
- * 3. Unique albums synthesized from [recentSongs] (deduplicated by `albumId` with valid artwork).
- * 4. Active created/subscribed [accountPlaylists] when still sparse.
+ * Builds the strictly parent-container Recently Played shelf list for Home:
+ * 1. Explicitly recorded recently played albums, playlists, and podcasts (most recent first).
+ * 2. Server-provided recent albums ([recentAlbums]) when present (e.g. Subsonic `type=recent`).
+ *
+ * Never synthesizes album cards from individual track history or pads remaining slots with
+ * unplayed playlists.
  */
 internal fun buildHomeRecentlyPlayedShelfItems(
     recordedRecentItems: List<HomeShelfItem> = emptyList(),
     recentAlbums: List<DomainAlbum> = emptyList(),
-    recentSongs: List<DomainSong> = emptyList(),
-    accountPlaylists: List<DomainPlaylist> = emptyList(),
     limit: Int = ListenNowLoader.HOME_SECTION_PAGE_SIZE,
 ): ImmutableList<HomeShelfItem> {
     if (limit <= 0) return persistentListOf()
@@ -367,6 +331,7 @@ internal fun buildHomeRecentlyPlayedShelfItems(
     val items = ArrayList<HomeShelfItem>(limit)
 
     fun appendUnique(item: HomeShelfItem) {
+        if (!item.isRecentParentContainer()) return
         if (items.size < limit && seenKeys.add(item.stableKey)) {
             items.add(item)
         }
@@ -380,19 +345,6 @@ internal fun buildHomeRecentlyPlayedShelfItems(
         appendUnique(HomeShelfItem.Album(album))
         if (items.size >= limit) return items.toImmutableList()
     }
-    if (recentSongs.isNotEmpty()) {
-        for (albumItem in synthesizeRecentAlbumsFromSongs(recentSongs, limit = limit)) {
-            appendUnique(albumItem)
-            if (items.size >= limit) return items.toImmutableList()
-        }
-    }
-    if (accountPlaylists.isNotEmpty() && items.size < limit) {
-        val prioritized = accountPlaylists.sortedByDescending { !it.coverArtId.isNullOrBlank() }
-        for (playlist in prioritized) {
-            appendUnique(HomeShelfItem.Playlist(playlist = playlist, eyebrow = ""))
-            if (items.size >= limit) break
-        }
-    }
     return items.toImmutableList()
 }
 
@@ -400,8 +352,6 @@ internal fun resolveEffectiveRecentShelfItems(
     recentRecordedItems: List<HomeShelfItem>,
     listenNowRecentItems: List<HomeShelfItem>,
     listenNowRecentAlbums: List<DomainAlbum>,
-    recentHistory: List<DomainSong>,
-    recentAccountPlaylists: List<DomainPlaylist>,
 ): ImmutableList<HomeShelfItem> {
     val combinedRecorded = when {
         recentRecordedItems.isNotEmpty() && listenNowRecentItems.isNotEmpty() ->
@@ -412,8 +362,6 @@ internal fun resolveEffectiveRecentShelfItems(
     return buildHomeRecentlyPlayedShelfItems(
         recordedRecentItems = combinedRecorded,
         recentAlbums = listenNowRecentAlbums,
-        recentSongs = recentHistory,
-        accountPlaylists = recentAccountPlaylists,
     )
 }
 

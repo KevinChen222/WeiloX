@@ -18,6 +18,7 @@ import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
+import com.amplayer.navidrome.data.RecentlyPlayedContainerStorage
 import com.amplayer.navidrome.ui.AlbumPlaybackNotice
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
 import com.amplayer.navidrome.ui.AlbumQuickPlayResolution
@@ -70,34 +71,25 @@ internal class QuickPlayQueueCoordinator(
     private val emitMutationNotice: (PluginMutationNotice) -> Unit,
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
     private val isOfflineMode: () -> Boolean = { false },
+    private val containerStore: RecentlyPlayedContainerStorage? = null,
 ) {
     val playIntentCoordinator = LibraryPlayIntentCoordinator(scope)
     private val pluginPlaylistPlaybackExpander = PluginPlaylistPlaybackExpander(
-        sessionCoordinator = sessionCoordinator,
-        detailCoordinator = detailCoordinator,
-        pluginCoordinator = pluginCoordinator,
-        sourceRegistry = sourceRegistry,
+        sessionCoordinator = sessionCoordinator, detailCoordinator = detailCoordinator,
+        pluginCoordinator = pluginCoordinator, sourceRegistry = sourceRegistry,
     )
     private val pluginAlbumPlaybackExpander = PluginAlbumPlaybackExpander(
-        sessionCoordinator = sessionCoordinator,
-        detailCoordinator = detailCoordinator,
-        pluginCoordinator = pluginCoordinator,
-        sourceRegistry = sourceRegistry,
+        sessionCoordinator = sessionCoordinator, detailCoordinator = detailCoordinator,
+        pluginCoordinator = pluginCoordinator, sourceRegistry = sourceRegistry,
     )
     private val pluginLikedSongsPlaybackExpander = PluginLikedSongsPlaybackExpander(
-        sessionCoordinator = sessionCoordinator,
-        pluginCoordinator = pluginCoordinator,
-        sourceRegistry = sourceRegistry,
-        snapshotStorage = snapshotStorage,
-        clockMs = clockMs,
+        sessionCoordinator = sessionCoordinator, pluginCoordinator = pluginCoordinator,
+        sourceRegistry = sourceRegistry, snapshotStorage = snapshotStorage, clockMs = clockMs,
     )
     private val recentlyPlayedRecorder = RecentlyPlayedHistoryRecorder(
-        scope = scope,
-        activeServer = activeServer,
-        sessionCoordinator = sessionCoordinator,
-        listenNowSections = listenNowSections,
-        pluginCoordinator = pluginCoordinator,
-        snapshotStorage = snapshotStorage,
+        scope = scope, activeServer = activeServer, sessionCoordinator = sessionCoordinator,
+        listenNowSections = listenNowSections, pluginCoordinator = pluginCoordinator,
+        snapshotStorage = snapshotStorage, containerStore = containerStore,
     )
     private val podcastPlaybackCoordinator = PodcastPlaybackCoordinator(
         activeServer = activeServer,
@@ -114,6 +106,11 @@ internal class QuickPlayQueueCoordinator(
 
     private val _albumPlaybackNotices = Channel<AlbumPlaybackNotice>(Channel.BUFFERED)
     val albumPlaybackNotices: Flow<AlbumPlaybackNotice> = _albumPlaybackNotices.receiveAsFlow()
+
+    fun cancelForSessionSwitch() {
+        playIntentCoordinator.cancelAll()
+        recentlyPlayedRecorder.cancelHydration()
+    }
 
     fun cancelAll() {
         playIntentCoordinator.cancelAll()
@@ -416,54 +413,56 @@ internal class QuickPlayQueueCoordinator(
                 if (starredSongs.isEmpty()) {
                     false
                 } else {
-                    commitPlaySongs(starredSongs, shuffle = true)
+                    val likedPlaylist = if (serverId.isPluginId) {
+                        pluginCoordinator.pluginLibraryState.value.takeIf { it.serverId == serverId }?.likedPlaylist
+                    } else null
+                    if (likedPlaylist != null) {
+                        commitPlayPlaylist(likedPlaylist, starredSongs, startIndex = 0, shuffle = true)
+                    } else {
+                        commitPlaySongs(starredSongs, shuffle = true)
+                    }
                     true
                 }
             },
         )
     }
 
-    fun playPluginLikedSongs(
-        songs: List<Song>,
-        startIndex: Int = 0,
-        shuffle: Boolean = false,
-    ) {
+    fun playPluginLikedSongs(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (songs.isEmpty()) return
         val serverId = songs.first().serverId
         val state = pluginCoordinator.pluginLibraryState.value
-        val hasMore = serverId.isPluginId &&
-            sourceRegistry != null &&
-            state.serverId == serverId &&
-            !state.likedSongsEnd &&
-            state.likedSongsPage > 0 &&
-            songs.size < PLUGIN_PLAYBACK_MAX_TRACKS
+        val hasMore = serverId.isPluginId && sourceRegistry != null &&
+            state.serverId == serverId && !state.likedSongsEnd &&
+            state.likedSongsPage > 0 && songs.size < PLUGIN_PLAYBACK_MAX_TRACKS
+        val commitLiked: (List<Song>, Int) -> Unit = { resolved, idx ->
+            val likedPlaylist = pluginCoordinator.pluginLibraryState.value
+                .takeIf { it.serverId == serverId }?.likedPlaylist ?: state.takeIf { it.serverId == serverId }?.likedPlaylist
+            if (likedPlaylist != null) {
+                commitPlayPlaylist(likedPlaylist, resolved, startIndex = idx, shuffle = shuffle)
+            } else {
+                commitPlaySongs(songs = resolved, startIndex = idx, shuffle = shuffle)
+            }
+        }
         if (!hasMore) {
-            playSongs(songs = songs, startIndex = startIndex, shuffle = shuffle)
+            playIntentCoordinator.commitDirectReplace { commitLiked(songs, startIndex) }
             return
         }
         val epoch = sessionCoordinator.currentEpoch()
         val expectedAuthRevision = state.authRevision
         val isSessionCurrent = {
-            sessionCoordinator.isSessionCurrent(epoch, serverId) &&
-                isPluginAuthCurrent(serverId, expectedAuthRevision)
+            sessionCoordinator.isSessionCurrent(epoch, serverId) && isPluginAuthCurrent(serverId, expectedAuthRevision)
         }
         playIntentCoordinator.launchReplaceFetch(
             isSessionCurrent = isSessionCurrent,
             fetch = {
                 pluginLikedSongsPlaybackExpander.expandForPlayback(
-                    serverId = serverId,
-                    epoch = epoch,
-                    isSessionCurrent = isSessionCurrent,
-                    expectedAuthRevision = expectedAuthRevision,
+                    serverId = serverId, epoch = epoch,
+                    isSessionCurrent = isSessionCurrent, expectedAuthRevision = expectedAuthRevision,
                 )
             },
             onCommit = { expandedSongs ->
                 val resolved = expandedSongs.ifEmpty { songs }
-                commitPlaySongs(
-                    songs = resolved,
-                    startIndex = startIndex.coerceIn(0, resolved.lastIndex),
-                    shuffle = shuffle,
-                )
+                commitLiked(resolved, startIndex.coerceIn(0, resolved.lastIndex))
             },
         )
     }
