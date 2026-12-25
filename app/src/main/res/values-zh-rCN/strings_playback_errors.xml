@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_banner_error_io_file_not_found">找不到音频文件。</string>
+    <string name="playback_banner_error_io_no_permission">没有权限读取此音频文件。</string>
+    <string name="playback_banner_error_io_read_range">音频文件不完整或已损坏。</string>
+    <string name="playback_banner_error_network_failed">网络连接失败，请检查网络后重试。</string>
+    <string name="playback_banner_error_timeout">连接超时，请稍后重试。</string>
+    <string name="playback_banner_error_http_error">媒体服务器返回异常，请稍后重试。</string>
+    <string name="playback_banner_error_io_generic">无法读取音频文件或媒体流，请稍后重试。</string>
+    <string name="playback_banner_error_format_unsupported">不支持此音频格式。</string>
+    <string name="playback_banner_error_format_malformed">音频文件已损坏或无法解析。</string>
+    <string name="playback_banner_error_decoder_failed">当前设备无法解码此音轨。</string>
+    <string name="playback_banner_error_audio_output_failed">音频输出初始化失败，请检查输出设备后重试。</string>
+    <string name="playback_banner_error_drm_failed">无法播放受版权保护的音频。</string>
+    <string name="playback_banner_error_generic">播放失败，请稍后重试。</string>
+</resources>

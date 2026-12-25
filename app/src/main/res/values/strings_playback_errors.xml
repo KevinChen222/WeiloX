@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_banner_error_io_file_not_found">Audio file could not be found.</string>
+    <string name="playback_banner_error_io_no_permission">Permission denied while reading this audio file.</string>
+    <string name="playback_banner_error_io_read_range">Audio file appears incomplete or damaged.</string>
+    <string name="playback_banner_error_network_failed">Network connection failed. Check your connection and retry.</string>
+    <string name="playback_banner_error_timeout">Connection timed out. Please try again.</string>
+    <string name="playback_banner_error_http_error">The media server returned an error. Please try again.</string>
+    <string name="playback_banner_error_io_generic">Unable to read the audio file or stream. Please try again.</string>
+    <string name="playback_banner_error_format_unsupported">This audio format is not supported.</string>
+    <string name="playback_banner_error_format_malformed">Audio file is corrupted or cannot be parsed.</string>
+    <string name="playback_banner_error_decoder_failed">Unable to decode this audio track on this device.</string>
+    <string name="playback_banner_error_audio_output_failed">Audio output failed to initialize. Check your output device and retry.</string>
+    <string name="playback_banner_error_drm_failed">Unable to play DRM-protected audio.</string>
+    <string name="playback_banner_error_generic">Playback failed. Please try again.</string>
+</resources>

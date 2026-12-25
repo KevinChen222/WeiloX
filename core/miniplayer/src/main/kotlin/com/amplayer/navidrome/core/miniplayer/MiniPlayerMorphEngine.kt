@@ -104,6 +104,9 @@ object MiniPlayerMorphEngine {
      */
     const val COLLAPSE_TOUCH_PASSTHROUGH_PROGRESS: Float = 0.14f
 
+    /** Maximum downward cushion dip (dp) below resting MiniPlayer bottom, strictly inside the 7dp dock gap. */
+    const val MAX_COLLAPSE_CUSHION_BOTTOM_DIP_DP: Float = 5.5f
+
     /**
      * Graceful nonlinear jelly Expand spring (`~310–340ms` main expansion, subtle upper boundary
      * jelly breath with zero secondary dip below [SETTLED_HANDOFF_PROGRESS]).
@@ -302,25 +305,22 @@ object MiniPlayerMorphEngine {
             }
             morphSurfaceAlpha = 1f
         } else {
-            // --- COLLAPSE (C1-continuous 4-edge jelly return flowing straight into landing cushion) ---
-            // Keep non-zero approach slope (`c2 = 0.84..0.86`) at u -> 1 (p -> 0) so the falling
-            // capsule carries real downward momentum directly into the cushion instead of stopping
-            // at rest and then popping downward into a detached post-landing bounce.
             val u = (1f - p).coerceIn(0f, 1f)
             val topCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.24f, 0.86f)
             val sideCollapseT = AmJellyPhysics.smootherstep((u / 0.90f).coerceIn(0f, 1f))
-            val bottomCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.38f, 0.84f)
-
-            // Continuous zero-dead-zone breach curve so downward descent flows straight into the
-            // landing cushion and rebounds back smoothly without pausing at rest before bouncing.
+            // Clear the bottom dock zone before the dock emerges into its resting position.
+            val bottomCollapseT = AmJellyPhysics.smootherstep((u / 0.65f).coerceIn(0f, 1f))
             val smoothLowerBreach = lowerBreach
-
-            // Force-proportional landing cushion keeping containerRect center and cover center
-            // locked identically (`(76 + 84) / 2 == 80dp * breach`) so glass pill, cover, and text
-            // never separate even on hard downward flicks (~1.65dp on gentle tap -> ~10.5dp on fast swipe).
-            val topDipPx = smoothLowerBreach * 76f * dp
-            val bottomJellyCradlePx = smoothLowerBreach * 84f * dp
-            val sideJellySpreadPx = smoothLowerBreach * 5.0f * dp
+            val rawBottomDipPx = smoothLowerBreach * 84f * dp
+            val maxBottomDipPx = MAX_COLLAPSE_CUSHION_BOTTOM_DIP_DP * dp
+            val cushionScale = if (rawBottomDipPx > maxBottomDipPx && rawBottomDipPx > 0f) {
+                maxBottomDipPx / rawBottomDipPx
+            } else {
+                1f
+            }
+            val topDipPx = smoothLowerBreach * 76f * dp * cushionScale
+            val bottomJellyCradlePx = rawBottomDipPx * cushionScale
+            val sideJellySpreadPx = smoothLowerBreach * 5.0f * dp * cushionScale
 
             val baseLeft = lerp(fullContainerRect.left, miniContainerRect.left, sideCollapseT)
             val baseRight = lerp(fullContainerRect.right, miniContainerRect.right, sideCollapseT)
@@ -355,7 +355,7 @@ object MiniPlayerMorphEngine {
             val coverYCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.10f, 0.84f)
             sizeT = AmJellyPhysics.smootherstep(p)
 
-            val coverDipYPx = smoothLowerBreach * 80f * dp
+            val coverDipYPx = smoothLowerBreach * 80f * dp * cushionScale
 
             val cx = lerp(effTargetRect.center.x, miniArtworkRect.center.x, coverXCollapseT)
             val cy = lerp(effTargetRect.center.y, miniArtworkRect.center.y, coverYCollapseT) + coverDipYPx

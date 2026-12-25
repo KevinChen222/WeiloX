@@ -216,13 +216,14 @@ class AlbumZoomController(
     /** Live 120Hz progress provider wired by [IosParallaxNavHost] for parallax push handoff. */
     internal var navPushProgressProvider: (() -> Float)? by mutableStateOf(null)
 
-    /** Host layout metrics updated in-place by [AlbumZoomTransitionHost] (0 recompositions). */
     internal var hostViewportSize: Size = Size.Zero
     internal var hostOriginInRoot: Offset = Offset.Zero
     internal var screenCornerRadiusPx: Float = 0f
     internal var heroVisibleTopBoundaryPx: Float = 0f
+    internal var bottomChromeExclusionPx: Float = 0f
     internal var densityPxPerDp: Float = 1f
     internal var defaultHeroBoundsInHost: Rect = Rect.Zero
+    private var fallbackCloseAnchorInRoot: Rect? by mutableStateOf(null)
 
     /**
      * Latest non-snapshot (0-recomposition) depth scale applied to the Layer-0 browse stage and the
@@ -258,29 +259,17 @@ class AlbumZoomController(
 
     private val sourceRegistry = AlbumZoomSourceRegistry()
 
-    internal fun registerSourceCoverPainter(sourceKey: String, painter: Painter?) {
-        sourceRegistry.registerSourceCoverPainter(sourceKey, painter)
-    }
+    internal fun registerSourceLiveBoundsResolver(sourceKey: String, resolver: () -> AlbumZoomLiveAnchorSnapshot?) =
+        sourceRegistry.registerSourceLiveBoundsResolver(sourceKey, resolver)
 
-    internal fun resolveSourceCoverPainter(sourceKey: String): Painter? =
-        sourceRegistry.resolveSourceCoverPainter(sourceKey)
+    internal fun unregisterSourceLiveBoundsResolver(sourceKey: String, resolver: () -> AlbumZoomLiveAnchorSnapshot?) =
+        sourceRegistry.unregisterSourceLiveBoundsResolver(sourceKey, resolver)
 
-    internal fun registerSourceTopChrome(
-        key: AlbumZoomTopChromeKey,
-        state: AlbumZoomSourceTopChromeState,
-    ) {
-        sourceRegistry.registerSourceTopChrome(key, state)
-    }
-
-    internal fun unregisterSourceTopChrome(
-        key: AlbumZoomTopChromeKey,
-        state: AlbumZoomSourceTopChromeState,
-    ) {
-        sourceRegistry.unregisterSourceTopChrome(key, state)
-    }
-
-    internal fun resolveSourceTopChrome(key: AlbumZoomTopChromeKey): AlbumZoomSourceTopChromeState? =
-        sourceRegistry.resolveSourceTopChrome(key)
+    internal fun registerSourceCoverPainter(sourceKey: String, painter: Painter?) { sourceRegistry.registerSourceCoverPainter(sourceKey, painter) }
+    internal fun resolveSourceCoverPainter(sourceKey: String): Painter? = sourceRegistry.resolveSourceCoverPainter(sourceKey)
+    internal fun registerSourceTopChrome(key: AlbumZoomTopChromeKey, state: AlbumZoomSourceTopChromeState) { sourceRegistry.registerSourceTopChrome(key, state) }
+    internal fun unregisterSourceTopChrome(key: AlbumZoomTopChromeKey, state: AlbumZoomSourceTopChromeState) { sourceRegistry.unregisterSourceTopChrome(key, state) }
+    internal fun resolveSourceTopChrome(key: AlbumZoomTopChromeKey): AlbumZoomSourceTopChromeState? = sourceRegistry.resolveSourceTopChrome(key)
 
     /**
      * True during the initial `OPENING` flight launched directly from a lifted long-press
@@ -768,14 +757,48 @@ class AlbumZoomController(
             0f
         }
 
-    /** Returns the latest live unclipped root-space bounds for [anchor], falling back to its open-time snapshot. */
     fun resolvedAnchorBoundsInRoot(anchor: AlbumZoomAnchor): Rect =
-        liveActiveAnchorBoundsInRoot?.takeIf { !it.isEmpty } ?: anchor.boundsInRoot
+        fallbackCloseAnchorInRoot?.takeIf { !it.isEmpty }
+            ?: liveActiveAnchorBoundsInRoot?.takeIf { !it.isEmpty }
+            ?: anchor.boundsInRoot
 
-    /** Returns the latest live ancestor-clipped visible bounds for [anchor], if any. */
     fun resolvedAnchorVisibleBoundsInRoot(anchor: AlbumZoomAnchor): Rect? =
-        liveActiveAnchorVisibleBoundsInRoot?.takeIf { !it.isEmpty }
+        if (fallbackCloseAnchorInRoot != null) {
+            null
+        } else {
+            liveActiveAnchorVisibleBoundsInRoot?.takeIf { !it.isEmpty }
+                ?: anchor.visibleBoundsInRoot?.takeIf { !it.isEmpty }
+        }
+
+    private fun resolveAndValidateCloseAnchor(anchor: AlbumZoomAnchor): Boolean {
+        sourceRegistry.resolveSourceLiveBounds(anchor.sourceKey)?.let { fresh ->
+            liveActiveAnchorBoundsInRoot = fresh.boundsInRoot
+            liveActiveAnchorVisibleBoundsInRoot = fresh.visibleBoundsInRoot
+        }
+        val liveBounds = liveActiveAnchorBoundsInRoot?.takeIf { !it.isEmpty } ?: anchor.boundsInRoot
+        val liveVisible = liveActiveAnchorVisibleBoundsInRoot?.takeIf { !it.isEmpty }
             ?: anchor.visibleBoundsInRoot?.takeIf { !it.isEmpty }
+        val inSafeViewport = isSourceArtworkComposed && isAlbumZoomAnchorInSafeViewport(
+            boundsInRoot = liveBounds,
+            visibleBoundsInRoot = liveVisible,
+            hostOriginInRoot = hostOriginInRoot,
+            hostViewportSize = hostViewportSize,
+            bottomChromeExclusionPx = bottomChromeExclusionPx,
+            densityPxPerDp = densityPxPerDp,
+        )
+        if (!inSafeViewport) {
+            fallbackCloseAnchorInRoot = computeCenteredFallbackCloseAnchorRect(
+                hostOriginInRoot = hostOriginInRoot,
+                hostViewportSize = hostViewportSize,
+                heroRectInHost = heroArtworkBoundsInRoot?.takeIf { !it.isEmpty } ?: defaultHeroBoundsInHost,
+                bottomChromeExclusionPx = bottomChromeExclusionPx,
+                fallbackSourceBoundsInRoot = liveBounds,
+            )
+            return false
+        }
+        fallbackCloseAnchorInRoot = null
+        return true
+    }
 
     /**
      * Tracks live unclipped & visible root-space bounds reported by `Modifier.albumZoomSourceArtwork`
@@ -806,15 +829,14 @@ class AlbumZoomController(
         val sanitizedVisible = visibleBoundsInRoot?.takeIf {
             !it.isEmpty && it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite()
         }
-        val vw = hostViewportSize.width
-        val vh = hostViewportSize.height
-        val hasViewport = vw > 1f && vh > 1f
-        val intersectsViewport = !hasViewport || (
-            boundsInRoot.right > hostOriginInRoot.x + 1f &&
-                boundsInRoot.left < hostOriginInRoot.x + vw - 1f &&
-                boundsInRoot.bottom > hostOriginInRoot.y + 1f &&
-                boundsInRoot.top < hostOriginInRoot.y + vh - 1f
-            )
+        val intersectsViewport = isAlbumZoomAnchorInSafeViewport(
+            boundsInRoot = boundsInRoot,
+            visibleBoundsInRoot = sanitizedVisible,
+            hostOriginInRoot = hostOriginInRoot,
+            hostViewportSize = hostViewportSize,
+            bottomChromeExclusionPx = bottomChromeExclusionPx,
+            densityPxPerDp = densityPxPerDp,
+        )
 
         if (phase == JellyZoomPhase.CLOSING) {
             val prev = liveActiveAnchorBoundsInRoot ?: current.boundsInRoot
@@ -825,12 +847,20 @@ class AlbumZoomController(
                 liveActiveAnchorVisibleBoundsInRoot = effectiveVisible
             }
             if (!intersectsViewport) {
+                val safeBottom = hostOriginInRoot.y + hostViewportSize.height - bottomChromeExclusionPx.coerceAtLeast(0f)
+                if (bottomChromeExclusionPx > 1f && boundsInRoot.center.y > safeBottom && fallbackCloseAnchorInRoot == null) {
+                    fallbackCloseAnchorInRoot = computeCenteredFallbackCloseAnchorRect(
+                        hostOriginInRoot = hostOriginInRoot,
+                        hostViewportSize = hostViewportSize,
+                        heroRectInHost = heroArtworkBoundsInRoot?.takeIf { !it.isEmpty } ?: defaultHeroBoundsInHost,
+                        bottomChromeExclusionPx = bottomChromeExclusionPx,
+                        fallbackSourceBoundsInRoot = boundsInRoot,
+                    )
+                }
                 beginOffscreenDissolve()
                 return
             }
             if (isOffscreenDissolving) {
-                // Source card scrolled back into viewport while dissolving -> hand off immediately
-                // to the live visible card so duplicate covers never coexist.
                 dismissImmediately()
             }
             return
@@ -841,10 +871,8 @@ class AlbumZoomController(
         if (maxOf(rectMaxDelta(boundsInRoot, prev), optionalRectMaxDelta(sanitizedVisible, prevVisible)) < 0.75f) {
             return
         }
-        if (intersectsViewport) {
-            liveActiveAnchorBoundsInRoot = boundsInRoot
-            liveActiveAnchorVisibleBoundsInRoot = sanitizedVisible
-        }
+        liveActiveAnchorBoundsInRoot = boundsInRoot
+        liveActiveAnchorVisibleBoundsInRoot = if (intersectsViewport) sanitizedVisible else null
     }
 
     private fun updateRetiringLiveSourceBounds(
@@ -962,14 +990,12 @@ class AlbumZoomController(
                 isHeroArtworkComposed = false
             }
             reversingFromTightClose = !closingFromMidOpen
-            closingFromMidOpen = false
-            closingFromScrolledHero = false
-            closingOriginRect = null
-            closingOriginCornerPx = null
-            isOffscreenDissolving = false
-            isSourceArtworkComposed = true
+            closingFromMidOpen = false; closingFromScrolledHero = false
+            closingOriginRect = null; closingOriginCornerPx = null
+            fallbackCloseAnchorInRoot = null
+            isOffscreenDissolving = false; isSourceArtworkComposed = true
             liveActiveAnchorBoundsInRoot = null
-            liveActiveAnchorVisibleBoundsInRoot = null
+        liveActiveAnchorVisibleBoundsInRoot = null
             activeTarget = target
             activeAnchor = anchor
             pendingInitialProgress = currentP
@@ -1002,10 +1028,9 @@ class AlbumZoomController(
             activeCoverPainter = pickedRetiring.coverPainter
             activeCardBackingColor = pickedRetiring.cardBackingColor
             activeCardIsLightBackdrop = pickedRetiring.isLightBackdrop
-            isHeroArtworkComposed = false
-            isSourceArtworkComposed = true
-            closingFromScrolledHero = false
-            closingFromMidOpen = false
+            isHeroArtworkComposed = false; isSourceArtworkComposed = true
+            closingFromScrolledHero = false; closingFromMidOpen = false
+            fallbackCloseAnchorInRoot = null
             reversingFromTightClose = !pickedRetiring.closingFromMidOpen &&
                 pickedRetiring.closingOriginRect == null &&
                 abs(pickedRetiring.offsetPx.x) < 1f &&
@@ -1040,20 +1065,12 @@ class AlbumZoomController(
             return
         }
 
-        openSessionId += 1L
-        activeCoverPainter = null
-        isHeroArtworkComposed = false
-        isSourceArtworkComposed = true
-        closingFromScrolledHero = false
-        closingFromMidOpen = false
-        reversingFromTightClose = false
-        isOffscreenDissolving = false
-        navPushHandoffTargetEntryId = null
-        heroArtworkBoundsInRoot = null
-        liveActiveAnchorBoundsInRoot = null
-        liveActiveAnchorVisibleBoundsInRoot = null
-        closingOriginRect = null
-        closingOriginCornerPx = null
+        openSessionId += 1L; activeCoverPainter = null
+        isHeroArtworkComposed = false; isSourceArtworkComposed = true
+        closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false
+        isOffscreenDissolving = false; navPushHandoffTargetEntryId = null
+        heroArtworkBoundsInRoot = null; liveActiveAnchorBoundsInRoot = null; liveActiveAnchorVisibleBoundsInRoot = null
+        fallbackCloseAnchorInRoot = null; closingOriginRect = null; closingOriginCornerPx = null
         pendingInitialProgress = 0f
         pendingInitialOffset = Offset.Zero
         activeTarget = target
@@ -1257,6 +1274,7 @@ class AlbumZoomController(
                 visibleTopBoundaryPx = heroVisibleTopBoundaryPx,
             )
         }
+        val anchorVisibleInSafeViewport = anchor?.let { resolveAndValidateCloseAnchor(it) } ?: false
         val startProgress: Float
         val startOffset: Offset
         if (previewMidOpenPair != null) {
@@ -1317,7 +1335,7 @@ class AlbumZoomController(
             dissolveAlphaAnim.snapTo(1f)
             if (myEpoch != transitionEpoch) return@launch
             activeAnimationEpoch = myEpoch
-            if (!isSourceArtworkComposed) {
+            if (!anchorVisibleInSafeViewport) {
                 beginOffscreenDissolve()
             }
             runClosingSpringsWithEarlySettle(
@@ -1344,12 +1362,9 @@ class AlbumZoomController(
         activeJob = null
         dissolveJob?.cancel()
         dissolveJob = null
-        closingFromScrolledHero = false
-        closingFromMidOpen = false
-        reversingFromTightClose = false
-        isOffscreenDissolving = false
-        closingOriginRect = null
-        closingOriginCornerPx = null
+        closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false
+        isOffscreenDissolving = false; fallbackCloseAnchorInRoot = null
+        closingOriginRect = null; closingOriginCornerPx = null
         pendingInitialProgress = currentP
         pendingInitialOffset = currentOff
         settledHandoffLatched = false
@@ -1393,6 +1408,7 @@ class AlbumZoomController(
         )
         if (shouldDismiss) {
             val anchor = activeAnchor
+            val anchorVisibleInSafeViewport = anchor?.let { resolveAndValidateCloseAnchor(it) } ?: false
             val fullW = hostViewportSize.width.coerceAtLeast(1f)
             val fullH = hostViewportSize.height.coerceAtLeast(1f)
             val dp = densityPxPerDp.coerceAtLeast(1f)
@@ -1463,7 +1479,7 @@ class AlbumZoomController(
                 dissolveAlphaAnim.snapTo(1f)
                 if (myEpoch != transitionEpoch) return@launch
                 activeAnimationEpoch = myEpoch
-                if (!isSourceArtworkComposed) {
+                if (!anchorVisibleInSafeViewport) {
                     beginOffscreenDissolve()
                 }
                 runClosingSpringsWithEarlySettle(
@@ -1522,12 +1538,9 @@ class AlbumZoomController(
         activeJob = null
         dissolveJob?.cancel()
         dissolveJob = null
-        closingFromScrolledHero = false
-        closingFromMidOpen = false
-        reversingFromTightClose = false
-        isOffscreenDissolving = false
-        closingOriginRect = null
-        closingOriginCornerPx = null
+        closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false
+        isOffscreenDissolving = false; fallbackCloseAnchorInRoot = null
+        closingOriginRect = null; closingOriginCornerPx = null
         pendingInitialProgress = 1f
         pendingInitialOffset = Offset.Zero
         settledHandoffLatched = true
@@ -1712,40 +1725,27 @@ class AlbumZoomController(
         }
 
         if (myEpoch == transitionEpoch) {
-            dissolveJob?.cancel()
-            dissolveJob = null
-            if (!settledEarly) {
-                clearState()
-            }
-            pendingInitialProgress = 0f
-            pendingInitialOffset = Offset.Zero
-            progressAnim.snapTo(0f)
-            offsetXAnim.snapTo(0f)
-            offsetYAnim.snapTo(0f)
-            dissolveAlphaAnim.snapTo(1f)
+            dissolveJob?.cancel(); dissolveJob = null
+            if (!settledEarly) clearState()
+            pendingInitialProgress = 0f; pendingInitialOffset = Offset.Zero
+            progressAnim.snapTo(0f); offsetXAnim.snapTo(0f); offsetYAnim.snapTo(0f); dissolveAlphaAnim.snapTo(1f)
             activeAnimationEpoch = myEpoch
         }
     }
 
     private fun clearState() {
-        activeTarget = null
-        activeAnchor = null
+        activeTarget = null; activeAnchor = null
         activeCoverPainter = null
         activeCardBackingColor = Color.Transparent
         activeCardIsLightBackdrop = false
         liveActiveAnchorBoundsInRoot = null
         liveActiveAnchorVisibleBoundsInRoot = null
-        heroArtworkBoundsInRoot = null
-        isHeroArtworkComposed = false
-        isSourceArtworkComposed = true
-        closingFromScrolledHero = false
-        closingFromMidOpen = false
-        reversingFromTightClose = false
+        fallbackCloseAnchorInRoot = null; heroArtworkBoundsInRoot = null
+        isHeroArtworkComposed = false; isSourceArtworkComposed = true
+        closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false
         isOffscreenDissolving = false
-        closingOriginRect = null
-        closingOriginCornerPx = null
-        navPushHandoffTargetEntryId = null
-        settledHandoffLatched = false
+        closingOriginRect = null; closingOriginCornerPx = null
+        navPushHandoffTargetEntryId = null; settledHandoffLatched = false
         frameMemo.clear()
         phase = JellyZoomPhase.SETTLED
     }

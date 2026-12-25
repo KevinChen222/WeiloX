@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.designsystem.components
 
+import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -604,13 +605,24 @@ fun AmSplitGlassBottomDock(
     val edgeScrimBrushCache = remember { BottomEdgeScrimBrushCache() }
     val dockBlurRadius = LocalLiquidGlassTuning.current.optics.dockCapsule.blurRadius
     val sharedDockBlurredBackdrop = rememberSharedBlurredBackdrop()
-    val dockBackdropVisible: () -> Boolean = remember(currentSheetExpandProgress) {
-        { currentSheetExpandProgress() < 0.58f }
-    }
+    val dockBackdropVisible: () -> Boolean = remember(currentSheetExpandProgress) { { currentSheetExpandProgress() < 0.58f } }
+    val currentSearchConfig by rememberUpdatedState(searchConfig)
+    val imeLiftStabilizer = remember { DockImeLiftStabilizer() }
 
     CompositionLocalProvider(LocalSharedBlurredBackdrop provides sharedDockBlurredBackdrop) {
     BoxWithConstraints(
         modifier = modifier
+            .offset {
+                val cfg = currentSearchConfig ?: return@offset IntOffset.Zero
+                val rawLift = cfg.imeLiftPxProvider()
+                val stabilized = imeLiftStabilizer.stabilize(
+                    rawLiftPx = rawLift,
+                    isSearchActive = cfg.isSearchMode && cfg.isSearchActive,
+                    focusRequestToken = cfg.focusRequestToken,
+                    nowUptimeMs = SystemClock.uptimeMillis(),
+                )
+                IntOffset(0, rawLift - stabilized)
+            }
             .fillMaxWidth()
             .height(maxTotalHeight)
             .dockBackdropOuterExclusionBounds(probeBounds)
@@ -852,31 +864,31 @@ fun AmSplitGlassBottomDock(
                 )
             }
         } else {
-            // 4-state Search morph path (only active when user opens/closes the Search dock).
-            val hClamped = collapseAnim.value.coerceIn(0f, 1f)
-            val rowHeightExpandFraction = (1f - hClamped).coerceIn(0f, 1f)
             val searchExpandClamped = searchBarExpandState.value.coerceIn(0f, 1f)
-            val searchCloseExpand = searchCloseExpandState.value.coerceIn(0f, 1f)
-            val searchLeftHide = searchLeftHideState.value.coerceIn(0f, 1f)
+            val rowHeightExpandFraction = (1f - collapseAnim.value.coerceIn(0f, 1f)).coerceIn(0f, 1f)
             val leftCapsuleExpandFraction = (rowHeightExpandFraction * (1f - searchExpandClamped)).coerceIn(0f, 1f)
             val barRowHeight = lerp(compactRowHeight.value, regularTabHeight.value, rowHeightExpandFraction).dp
-            val extraHorizontalInset = lerp(
-                DOCK_STACKED_EXTRA_HORIZONTAL_INSET_DP,
-                DOCK_COMPACT_EXTRA_HORIZONTAL_INSET_DP,
-                hClamped,
-            ).dp
-            val contentWidth = (containerWidth - extraHorizontalInset * 2).coerceAtLeast(160.dp)
-            val rowGeometry = computeSplitDockSearchRowGeometry(
-                contentWidthDp = contentWidth.value,
+            val barRowHeightPx = with(density) { barRowHeight.toPx() }
+            val extraHorizontalInset = lerp(DOCK_STACKED_EXTRA_HORIZONTAL_INSET_DP, DOCK_COMPACT_EXTRA_HORIZONTAL_INSET_DP, collapseAnim.value.coerceIn(0f, 1f)).dp
+            val extraHorizontalInsetPx = with(density) { extraHorizontalInset.toPx() }
+            val contentWidthDp = (containerWidth - extraHorizontalInset * 2).coerceAtLeast(160.dp).value
+            fun readSearchRowGeometry(): AmSplitDockSearchRowGeometry = computeSplitDockSearchRowGeometry(
+                contentWidthDp = contentWidthDp,
                 circleSizeDp = barRowHeight.value,
                 gapDp = regularGapBetweenTabAndSearch.value,
                 compactBlend = 1f - rowHeightExpandFraction,
-                searchBarExpand = searchExpandClamped,
-                searchCloseExpand = searchCloseExpand,
-                searchLeftHide = searchLeftHide,
+                searchBarExpand = searchBarExpandState.value.coerceIn(0f, 1f),
+                searchCloseExpand = searchCloseExpandState.value.coerceIn(0f, 1f),
+                searchLeftHide = searchLeftHideState.value.coerceIn(0f, 1f),
             )
+            val showLeftCapsule by remember(searchBarExpandState, searchLeftHideState) {
+                derivedStateOf { (1f - searchLeftHideState.value.coerceIn(0f, 1f) * searchBarExpandState.value.coerceIn(0f, 1f) * 1.45f) > 0.005f }
+            }
+            val showCloseButton by remember(searchBarExpandState, searchCloseExpandState) {
+                derivedStateOf { (searchCloseExpandState.value.coerceIn(0f, 1f) * searchBarExpandState.value.coerceIn(0f, 1f)) > 0.125f }
+            }
 
-            if (rowGeometry.leftCapsuleAlpha > 0.005f) {
+            if (showLeftCapsule) {
                 AmLiquidGlassPrimaryTabCapsule(
                     selectedTab = selectedTab,
                     onSelectTab = onSelectTab,
@@ -891,22 +903,21 @@ fun AmSplitGlassBottomDock(
                     backdropDarkness = discreteBackdropDarkness,
                     backdropDarknessProvider = readBackdropDarkness,
                     useFastRoundRectProvider = { searchExpandClamped > 0.005f && searchExpandClamped < 0.995f },
-                    collapsedTabOverride = if (isSearchDockMode || searchExpandClamped > 0.01f) {
-                        searchConfig?.previousPrimaryTab
-                    } else {
-                        null
-                    },
+                    collapsedTabOverride = if (isSearchDockMode || searchExpandClamped > 0.01f) searchConfig?.previousPrimaryTab else null,
                     isSearchCollapsedMode = isSearchDockMode,
                     canSampleBackdrop = dockBackdropVisible,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .offset(x = extraHorizontalInset)
-                        .width(rowGeometry.leftCapsuleWidthDp.dp)
-                        .height(barRowHeight)
+                        .placeSplitDockCapsulePx(
+                            readStartPx = { extraHorizontalInsetPx },
+                            readWidthPx = { readSearchRowGeometry().leftCapsuleWidthDp * density.density },
+                            readHeightPx = { barRowHeightPx },
+                        )
                         .graphicsLayer {
-                            alpha = rowGeometry.leftCapsuleAlpha
-                            scaleX = rowGeometry.leftCapsuleScale
-                            scaleY = rowGeometry.leftCapsuleScale
+                            val g = readSearchRowGeometry()
+                            alpha = g.leftCapsuleAlpha
+                            scaleX = g.leftCapsuleScale
+                            scaleY = g.leftCapsuleScale
                             transformOrigin = TransformOrigin(0f, 0.5f)
                         }
                         .then(leftDockMorphModifier),
@@ -921,13 +932,9 @@ fun AmSplitGlassBottomDock(
                     isSearchMode = searchConfig.isSearchMode,
                     isSearchActive = searchConfig.isSearchActive,
                     expandFraction = searchExpandClamped,
-                    contentAlpha = rowGeometry.searchContentAlpha,
+                    contentAlpha = AmJellyPhysics.smoothstep(((searchExpandClamped - 0.28f) / 0.52f).coerceIn(0f, 1f)),
                     barHeightDp = barRowHeight,
-                    collapsedIconSize = lerp(
-                        DOCK_SEARCH_ICON_COLLAPSED_SIZE_DP,
-                        DOCK_SEARCH_ICON_EXPANDED_SIZE_DP,
-                        rowHeightExpandFraction,
-                    ).dp,
+                    collapsedIconSize = lerp(DOCK_SEARCH_ICON_COLLAPSED_SIZE_DP, DOCK_SEARCH_ICON_EXPANDED_SIZE_DP, rowHeightExpandFraction).dp,
                     focusRequester = searchFocusRequester,
                     focusRequestToken = searchConfig.focusRequestToken,
                     onEnterSearchTab = { onSelectTab(AmTabDestination.SEARCH) },
@@ -940,34 +947,32 @@ fun AmSplitGlassBottomDock(
                     backdropDarknessProvider = readBackdropDarkness,
                     useFastRoundRectProvider = { searchExpandClamped > 0.005f && searchExpandClamped < 0.995f },
                     canSampleBackdrop = dockBackdropVisible,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .offset(x = extraHorizontalInset + rowGeometry.searchCapsuleStartDp.dp)
-                        .width(rowGeometry.searchCapsuleWidthDp.dp)
-                        .height(barRowHeight)
+                    modifier = Modifier.align(Alignment.BottomStart)
+                        .placeSplitDockCapsulePx(
+                            readStartPx = { extraHorizontalInsetPx + readSearchRowGeometry().searchCapsuleStartDp * density.density },
+                            readWidthPx = { readSearchRowGeometry().searchCapsuleWidthDp * density.density },
+                            readHeightPx = { barRowHeightPx },
+                        )
                         .then(rightSearchMorphModifier),
                 )
 
-                if (rowGeometry.closeButtonAlpha > 0.005f) {
+                if (showCloseButton) {
                     AmCircularGlassCloseButton(
-                        blurEnabled = blurEnabled,
-                        glassTier = glassTier,
-                        backdrop = backdrop,
-                        backdropDarkness = discreteBackdropDarkness,
-                        backdropDarknessProvider = readBackdropDarkness,
+                        blurEnabled = blurEnabled, glassTier = glassTier, backdrop = backdrop,
+                        backdropDarkness = discreteBackdropDarkness, backdropDarknessProvider = readBackdropDarkness,
                         canSampleBackdrop = dockBackdropVisible,
-                        onClick = {
-                            haptics.tick()
-                            searchConfig.onCloseSearchInput()
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .offset(x = extraHorizontalInset + rowGeometry.closeButtonStartDp.dp)
-                            .size(rowGeometry.closeButtonWidthDp.dp)
+                        onClick = { haptics.tick(); searchConfig.onCloseSearchInput() },
+                        modifier = Modifier.align(Alignment.BottomStart)
+                            .placeSplitDockCapsulePx(
+                                readStartPx = { extraHorizontalInsetPx + readSearchRowGeometry().closeButtonStartDp * density.density },
+                                readWidthPx = { readSearchRowGeometry().closeButtonWidthDp * density.density },
+                                readHeightPx = { readSearchRowGeometry().closeButtonWidthDp * density.density },
+                            )
                             .graphicsLayer {
-                                alpha = rowGeometry.closeButtonAlpha
-                                scaleX = rowGeometry.closeButtonScale
-                                scaleY = rowGeometry.closeButtonScale
+                                val g = readSearchRowGeometry()
+                                alpha = g.closeButtonAlpha
+                                scaleX = g.closeButtonScale
+                                scaleY = g.closeButtonScale
                                 transformOrigin = TransformOrigin(1f, 0.5f)
                             }
                             .then(rightSearchMorphModifier),
@@ -976,17 +981,12 @@ fun AmSplitGlassBottomDock(
             }
         }
 
-        // Single persistent floating capsule MiniPlayer morphing seamlessly between regular & inline
-        // using Mochi's `placedAt` layout-phase pattern (`offset { } + layout { Constraints.fixed }`):
-        // zero Compose recomposition, strictly 1:1 `scaleX == scaleY == 1f` on every frame (zero
-        // text/artwork horizontal stretch or squash, and full `SharedBlurredBackdrop` compatibility).
         if (miniPlayerSlot != null) {
-            val imeLiftProvider = searchConfig?.imeLiftPxProvider
             val slotModifier = Modifier
                 .align(Alignment.BottomStart)
                 .offset {
                     val frame = readCollapseFrame()
-                    val counterLiftPx = if (imeLiftProvider != null) imeLiftProvider() else 0
+                    val counterLiftPx = if (currentSearchConfig != null) imeLiftStabilizer.currentLiftPx else 0
                     IntOffset(
                         x = frame.miniPlayerLeftPx.roundToInt(),
                         y = -frame.miniPlayerBottomOffsetPx.roundToInt() + counterLiftPx,

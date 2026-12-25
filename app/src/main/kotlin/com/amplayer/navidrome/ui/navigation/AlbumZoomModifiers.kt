@@ -65,6 +65,14 @@ private class AlbumZoomSourceArtworkNode(
 
     private var registeredKey: String? = null
     private var registeredController: AlbumZoomController? = null
+    private val liveBoundsResolver: () -> AlbumZoomLiveAnchorSnapshot? = {
+        val controller = registeredController
+        if (controller != null) {
+            computeLiveRestingSnapshot(controller, boundsRef.coordinates)
+        } else {
+            null
+        }
+    }
 
     override fun onAttach() {
         syncBinding()
@@ -74,6 +82,7 @@ private class AlbumZoomSourceArtworkNode(
         boundsRef.coordinates = null
         boundsRef.topChromeKey = null
         registeredKey?.let { key ->
+            registeredController?.unregisterSourceLiveBoundsResolver(key, liveBoundsResolver)
             registeredController?.onSourceArtworkDisposed(key)
         }
         registeredKey = null
@@ -99,13 +108,43 @@ private class AlbumZoomSourceArtworkNode(
         boundsRef.topChromeKey = currentValueOf(LocalAlbumZoomTopChromeKey)
         if (registeredKey != sourceKey || registeredController !== controller) {
             registeredKey?.let { oldKey ->
+                registeredController?.unregisterSourceLiveBoundsResolver(oldKey, liveBoundsResolver)
                 registeredController?.onSourceArtworkDisposed(oldKey)
             }
             registeredKey = sourceKey
             registeredController = controller
+            controller?.registerSourceLiveBoundsResolver(sourceKey, liveBoundsResolver)
             controller?.onSourceArtworkComposed(sourceKey)
         }
         return controller
+    }
+
+    private fun computeLiveRestingSnapshot(
+        controller: AlbumZoomController,
+        coordinates: LayoutCoordinates?,
+    ): AlbumZoomLiveAnchorSnapshot? {
+        val coords = coordinates?.takeIf { it.isAttached } ?: return null
+        val unclipped = coords.unclippedBoundsInRoot()
+        if (unclipped.isEmpty) return null
+        val rawVisible = coords.boundsInRoot().takeIf { !it.isEmpty }
+        // Layer 0 is depth-scaled during the zoom, so live coordinates arrive scaled around the
+        // stage pivot: undo it exactly before storing/forwarding the resting source geometry.
+        val scale = controller.currentUnderlayScale
+        val pivot = controller.underlayPivotInRoot
+        val restingUnclipped = unscaleRectAroundPivot(unclipped, pivot, scale)
+        val restingRawVisible = rawVisible?.let { unscaleRectAroundPivot(it, pivot, scale) }
+        val effectiveVisible = applyTopOcclusionToVisibleRect(
+            unclippedBoundsInRoot = restingUnclipped,
+            visibleBoundsInRoot = restingRawVisible,
+            topOcclusionBottomPx = boundsRef.topOcclusionPxProvider?.invoke() ?: 0f,
+        )
+        boundsRef.boundsInRoot = restingUnclipped
+        boundsRef.rawVisibleBoundsInRoot = restingRawVisible
+        boundsRef.visibleBoundsInRoot = effectiveVisible
+        return AlbumZoomLiveAnchorSnapshot(
+            boundsInRoot = restingUnclipped,
+            visibleBoundsInRoot = effectiveVisible,
+        )
     }
 
     private fun updateLiveZoomBoundsIfActive(
@@ -113,30 +152,12 @@ private class AlbumZoomSourceArtworkNode(
         coordinates: LayoutCoordinates?,
     ) {
         if (controller == null || !controller.isTrackingSourceBounds(sourceKey)) return
-        val coords = coordinates?.takeIf { it.isAttached } ?: return
-        val unclipped = coords.unclippedBoundsInRoot()
-        val rawVisible = coords.boundsInRoot().takeIf { !it.isEmpty }
-        if (!unclipped.isEmpty) {
-            // Layer 0 is depth-scaled during the zoom, so live coordinates arrive scaled around the
-            // stage pivot: undo it exactly before storing/forwarding the resting source geometry.
-            val scale = controller.currentUnderlayScale
-            val pivot = controller.underlayPivotInRoot
-            val restingUnclipped = unscaleRectAroundPivot(unclipped, pivot, scale)
-            val restingRawVisible = rawVisible?.let { unscaleRectAroundPivot(it, pivot, scale) }
-            val effectiveVisible = applyTopOcclusionToVisibleRect(
-                unclippedBoundsInRoot = restingUnclipped,
-                visibleBoundsInRoot = restingRawVisible,
-                topOcclusionBottomPx = boundsRef.topOcclusionPxProvider?.invoke() ?: 0f,
-            )
-            boundsRef.boundsInRoot = restingUnclipped
-            boundsRef.rawVisibleBoundsInRoot = restingRawVisible
-            boundsRef.visibleBoundsInRoot = effectiveVisible
-            controller.updateLiveSourceBounds(
-                sourceKey = sourceKey,
-                boundsInRoot = restingUnclipped,
-                visibleBoundsInRoot = effectiveVisible,
-            )
-        }
+        val snapshot = computeLiveRestingSnapshot(controller, coordinates) ?: return
+        controller.updateLiveSourceBounds(
+            sourceKey = sourceKey,
+            boundsInRoot = snapshot.boundsInRoot,
+            visibleBoundsInRoot = snapshot.visibleBoundsInRoot,
+        )
     }
 
     override fun onPlaced(coordinates: LayoutCoordinates) {
