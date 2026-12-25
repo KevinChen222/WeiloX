@@ -19,6 +19,8 @@ data class ResolvedPluginStreamTelemetry(
     val bitDepth: Int? = null,
     val isPreview: Boolean = false,
     val supportsTranscodeOffsetSeek: Boolean = false,
+    val isServerTranscoded: Boolean? = null,
+    val sourceFormat: String? = null,
 )
 
 /**
@@ -208,6 +210,8 @@ internal class PluginStreamResolutionCache(
             bitDepth = media.bitDepth?.takeIf { it > 0 },
             isPreview = media.isPreview,
             supportsTranscodeOffsetSeek = media.supportsTranscodeOffsetSeek,
+            isServerTranscoded = media.isServerTranscoded,
+            sourceFormat = media.sourceFormat?.trim()?.takeIf { it.isNotEmpty() },
         )
         synchronized(streamCacheLock) {
             lastResolvedTelemetry[key] = telemetry

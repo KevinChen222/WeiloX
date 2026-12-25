@@ -1,7 +1,7 @@
 package com.amplayer.navidrome.local
 
+import com.amplayer.navidrome.core.mediacontainer.EmbeddedImageSignatureValidator
 import java.io.InputStream
-import java.nio.ByteBuffer
 import java.nio.channels.SeekableByteChannel
 
 internal interface Id3v2ByteSource {
@@ -10,121 +10,6 @@ internal interface Id3v2ByteSource {
     fun readExact(dst: ByteArray, offset: Int = 0, length: Int = dst.size): Boolean
     fun skipBytes(count: Long): Boolean
     fun seekTo(pos: Long): Boolean
-}
-
-internal class Id3v2ChannelByteSource(
-    private val channel: SeekableByteChannel,
-    private val totalSize: Long = channel.size(),
-) : Id3v2ByteSource {
-    override var position: Long = channel.position()
-        private set
-    override val canSeek: Boolean = true
-
-    override fun readExact(dst: ByteArray, offset: Int, length: Int): Boolean {
-        if (length == 0) return true
-        if (length < 0 || length.toLong() > totalSize - position) return false
-        val buf = ByteBuffer.wrap(dst, offset, length)
-        while (buf.hasRemaining()) {
-            val read = channel.read(buf)
-            if (read <= 0) return false
-        }
-        position += length.toLong()
-        return true
-    }
-
-    override fun skipBytes(count: Long): Boolean {
-        if (count == 0L) return true
-        if (count < 0L || count > totalSize - position) return false
-        val target = position + count
-        channel.position(target)
-        position = target
-        return true
-    }
-
-    override fun seekTo(pos: Long): Boolean {
-        if (pos < 0L || pos > totalSize) return false
-        channel.position(pos)
-        position = pos
-        return true
-    }
-}
-
-internal class Id3v2StreamByteSource(
-    private val input: InputStream,
-    private val maxStreamBytes: Long = Id3v2TagDecoder.MAX_STREAM_BYTES,
-) : Id3v2ByteSource {
-    private val scratch = ByteArray(8_192)
-    override var position: Long = 0L
-        private set
-    override val canSeek: Boolean = false
-
-    override fun readExact(dst: ByteArray, offset: Int, length: Int): Boolean {
-        if (length == 0) return true
-        if (length < 0 || length > maxStreamBytes - position) return false
-        var remaining = length
-        var curOffset = offset
-        while (remaining > 0) {
-            val read = input.read(dst, curOffset, remaining)
-            if (read <= 0) return false
-            curOffset += read
-            remaining -= read
-            position += read.toLong()
-        }
-        return true
-    }
-
-    override fun skipBytes(count: Long): Boolean {
-        if (count == 0L) return true
-        if (count < 0L || count > maxStreamBytes - position) return false
-        var remaining = count
-        while (remaining > 0L) {
-            // Pipes have no native seek. Discard in bounded blocks without relying on skip().
-            val toRead = minOf(remaining, scratch.size.toLong()).toInt()
-            val read = input.read(scratch, 0, toRead)
-            if (read <= 0) return false
-            remaining -= read.toLong()
-            position += read.toLong()
-        }
-        return true
-    }
-
-    override fun seekTo(pos: Long): Boolean = false
-}
-
-internal class Id3v2ByteArraySeekableChannel(
-    private val data: ByteArray,
-) : SeekableByteChannel {
-    private var open = true
-    private var pos = 0
-
-    override fun isOpen(): Boolean = open
-
-    override fun close() {
-        open = false
-    }
-
-    override fun read(dst: ByteBuffer): Int {
-        if (pos >= data.size) return -1
-        val toRead = minOf(dst.remaining(), data.size - pos)
-        dst.put(data, pos, toRead)
-        pos += toRead
-        return toRead
-    }
-
-    override fun write(src: ByteBuffer): Int = throw UnsupportedOperationException("Read-only channel")
-
-    override fun position(): Long = pos.toLong()
-
-    override fun position(newPosition: Long): SeekableByteChannel {
-        require(newPosition in 0L..data.size.toLong()) { "Position out of bounds: $newPosition" }
-        pos = newPosition.toInt()
-        return this
-    }
-
-    override fun size(): Long = data.size.toLong()
-
-    override fun truncate(size: Long): SeekableByteChannel =
-        throw UnsupportedOperationException("Read-only channel")
 }
 
 internal class Id3v2TagAccumulator {
@@ -140,6 +25,7 @@ internal class Id3v2TagAccumulator {
     var discNumber: Int? = null
     var hasEmbeddedArtwork: Boolean = false
     var embeddedLyrics: String? = null
+    var hasSyncedLyrics: Boolean = false
     var copyright: String? = null
     var userCopyright: String? = null
     var replayGainTrackGainDb: Double? = null
@@ -200,7 +86,6 @@ internal object Id3v2TagDecoder {
     private const val MAX_ID3_FRAMES = 512
     private const val MAX_LYRICS_FRAME_BYTES = 256 * 1024
     private const val MAX_ARTWORK_FRAME_BYTES = 16 * 1024 * 1024
-    private const val MAX_UNSYNC_TAG_BYTES = 2 * 1024 * 1024
     private val GENRE_PREFIX_REGEX = Regex("^\\(\\d+\\)(.+)$")
     private val EMPTY_TAGS = LocalLegacyTags()
 
@@ -245,7 +130,16 @@ internal object Id3v2TagDecoder {
         val decoding = LocalTextDecoder.decoding(tagEncoding)
         try {
             channel.position(startOffset)
-            readLeadingId3(channel, end, decoding).takeUnless { it == EMPTY_TAGS }
+            val tags = Id3v2TagAccumulator()
+            parseChunk(
+                source = Id3v2ChannelByteSource(channel, end),
+                chunkSize = end - startOffset,
+                out = tags,
+                decoding = decoding,
+                rawId3 = true,
+                allowTruncated = true,
+            )
+            tags.toLocalLegacyTags().takeUnless { it == EMPTY_TAGS }
         } finally {
             channel.position(originalPosition)
         }
@@ -322,21 +216,17 @@ internal object Id3v2TagDecoder {
 
         // ID3v2.2 / v2.3 global unsynchronisation spans frame headers and bodies alike.
         if (unsyncGlobal && majorVersion <= 3) {
-            if (declaredTagSize > MAX_UNSYNC_TAG_BYTES || (rawId3 && declaredTagSize > bodyLimit)) return
-            val rawBody = ByteArray(bodyLimit.toInt())
-            if (!source.readExact(rawBody)) return
-            val deUnsynced = deUnsync(rawBody)
-            Id3v2ByteArraySeekableChannel(deUnsynced).use { memChannel ->
-                parseFrames(
-                    source = Id3v2ChannelByteSource(memChannel),
-                    majorVersion = majorVersion,
-                    bodyLimit = deUnsynced.size.toLong(),
-                    hasExtendedHeader = hasExtendedHeader,
-                    unsyncGlobal = false,
-                    out = out,
-                    decoding = decoding,
-                )
-            }
+            if (rawId3 && !allowTruncated && declaredTagSize > bodyLimit) return
+            if (bodyLimit > Id3v2TagDecoderSupport.MAX_STREAMING_UNSYNC_TAG_BYTES) return
+            parseFrames(
+                source = DeUnsyncId3v2ByteSource(source, bodyLimit),
+                majorVersion = majorVersion,
+                bodyLimit = bodyLimit,
+                hasExtendedHeader = hasExtendedHeader,
+                unsyncGlobal = false,
+                out = out,
+                decoding = decoding,
+            )
             return
         }
 
@@ -421,23 +311,27 @@ internal object Id3v2TagDecoder {
 
             val isPictureFrame = (majorVersion == 2 && frameId == "PIC") || (majorVersion >= 3 && frameId == "APIC")
             if (isPictureFrame) {
-                if (!out.hasEmbeddedArtwork && !isCompressed && !isEncrypted && frameSize > 4L) {
-                    val peekLen = minOf(frameSize, 64L).toInt()
-                    val peek = ByteArray(peekLen)
-                    if (!source.readExact(peek)) break
-                    val prefixOffset = (if (grouped) 1 else 0) + (if (hasDataLengthIndicator) 4 else 0)
-                    if (isEmbeddedPictureHeader(peek, prefixOffset, isV22 = majorVersion == 2)) {
-                        out.hasEmbeddedArtwork = true
-                    }
-                    val rest = frameSize - peekLen.toLong()
-                    if (rest > 0L && !source.skipBytes(rest)) break
+                val ok = if (!isCompressed && !isEncrypted) {
+                    Id3v2TagDecoderSupport.inspectAndSkipPictureFrame(
+                        source = source,
+                        frameSize = frameSize,
+                        grouped = grouped,
+                        hasDataLengthIndicator = hasDataLengthIndicator,
+                        isV22 = majorVersion == 2,
+                        frameUnsync = frameUnsync,
+                        out = out,
+                        deUnsync = ::deUnsync,
+                    )
                 } else {
-                    if (!source.skipBytes(frameSize)) break
+                    source.skipBytes(frameSize)
                 }
+                if (!ok) break
                 continue
             }
 
-            val isLyricsFrame = (majorVersion == 2 && frameId == "ULT") || (majorVersion >= 3 && frameId == "USLT")
+            val isUsltFrame = (majorVersion == 2 && frameId == "ULT") || (majorVersion >= 3 && frameId == "USLT")
+            val isSyltFrame = (majorVersion == 2 && frameId == "SLT") || (majorVersion >= 3 && frameId == "SYLT")
+            val isLyricsFrame = isUsltFrame || isSyltFrame
             val isUfidFrame = (majorVersion == 2 && frameId == "UFI") || (majorVersion >= 3 && frameId == "UFID")
             val isWantedTextFrame = isSupportedId3TextFrame(majorVersion, frameId)
             val maxAllowedBytes = if (isLyricsFrame) MAX_LYRICS_FRAME_BYTES else MAX_TEXT_FRAME_BYTES
@@ -459,7 +353,13 @@ internal object Id3v2TagDecoder {
             if (textOffset >= payload.size) continue
             val textPayload = if (textOffset == 0) payload else payload.copyOfRange(textOffset, payload.size)
             when {
-                isLyricsFrame -> if (out.embeddedLyrics == null) {
+                isSyltFrame -> if (!out.hasSyncedLyrics) {
+                    Id3v2TagDecoderSupport.decodeId3SyltFrame(textPayload, decoding, ::decodeUtf16WithBomSegments)?.let {
+                        out.embeddedLyrics = it
+                        out.hasSyncedLyrics = true
+                    }
+                }
+                isUsltFrame -> if (out.embeddedLyrics == null) {
                     out.embeddedLyrics = decodeId3UsltFrame(textPayload, decoding)
                 }
                 isUfidFrame -> applyId3UfidFrame(textPayload, out)
@@ -605,25 +505,6 @@ internal object Id3v2TagDecoder {
         return fallback
     }
 
-    private fun isEmbeddedPictureHeader(bytes: ByteArray, offset: Int, isV22: Boolean): Boolean {
-        if (offset >= bytes.size) return false
-        val encoding = bytes[offset].toInt() and 0xFF
-        if (encoding !in 0..3) return false
-        return if (isV22) {
-            if (offset + 5 > bytes.size) return false
-            val fmt = ascii(bytes, offset + 1, 3)
-            fmt != "-->"
-        } else {
-            var mimeEnd = offset + 1
-            while (mimeEnd < bytes.size && bytes[mimeEnd] != 0.toByte()) {
-                mimeEnd++
-            }
-            if (mimeEnd >= bytes.size) return true
-            val mime = ascii(bytes, offset + 1, mimeEnd - (offset + 1)).trim()
-            mime != "-->"
-        }
-    }
-
     private fun extractPictureFromPayload(
         payload: ByteArray,
         offset: Int,
@@ -631,6 +512,7 @@ internal object Id3v2TagDecoder {
     ): Id3v2ExtractedArtwork? {
         if (offset + 5 > payload.size) return null
         val encoding = payload[offset].toInt() and 0xFF
+        if (encoding !in 0..3) return null
         val picTypeIndex: Int
         if (isV22) {
             val fmt = ascii(payload, offset + 1, 3)
@@ -651,7 +533,9 @@ internal object Id3v2TagDecoder {
         val descStart = picTypeIndex + 1
         val imageStart = findTerminatedStringEnd(payload, descStart, encoding) ?: return null
         val imageSize = payload.size - imageStart
-        if (imageSize < 8) return null
+        if (imageSize < 8 || !EmbeddedImageSignatureValidator.isValidImagePayload(payload, imageStart, imageSize)) {
+            return null
+        }
         return Id3v2ExtractedArtwork(
             bytes = payload.copyOfRange(imageStart, payload.size),
             isFrontCover = picType == 3,
@@ -795,6 +679,13 @@ internal object Id3v2TagDecoder {
                     if (out.dynamicRangeDr == null) out.dynamicRangeDr = LocalAudioTagParser.parseDynamicRangeDr(value)
                 "BPM", "TBPM", "TMPO", "TEMPO" ->
                     if (out.bpm == null) out.bpm = LocalAudioTagParser.parseBpm(value)
+                "SYNCEDLYRICS", "SYLT" -> if (!out.hasSyncedLyrics) {
+                    out.embeddedLyrics = value
+                    out.hasSyncedLyrics = true
+                }
+                "LYRICS", "UNSYNCEDLYRICS", "USLT" -> if (out.embeddedLyrics == null) {
+                    out.embeddedLyrics = value
+                }
             }
             return
         }
@@ -803,13 +694,13 @@ internal object Id3v2TagDecoder {
         when (frameId) {
             "TIT2", "TT2" -> if (out.title == null) out.title = text
             "TALB", "TAL" -> if (out.album == null) out.album = text
-            "TPE1", "TP1" -> if (out.artist == null) out.artist = text
-            "TPE2", "TP2" -> if (out.albumArtist == null) out.albumArtist = text
-            "TCOM", "TCM" -> out.composer = text
+            "TPE1", "TP1" -> out.artist = Id3v2TagDecoderSupport.mergeMultiTagValue(out.artist, text)
+            "TPE2", "TP2" -> out.albumArtist = Id3v2TagDecoderSupport.mergeMultiTagValue(out.albumArtist, text)
+            "TCOM", "TCM" -> out.composer = Id3v2TagDecoderSupport.mergeMultiTagValue(out.composer, text)
             "TCOP", "TCR" -> if (out.copyright == null) out.copyright = text
             "TPUB", "TPB" -> if (out.recordLabel == null) out.recordLabel = text
             "TDOR", "TORY", "TOR" -> if (out.originalReleaseDate == null) out.originalReleaseDate = text
-            "TCON", "TCO" -> if (out.genre == null) out.genre = normalizeGenre(text)
+            "TCON", "TCO" -> out.genre = Id3v2TagDecoderSupport.mergeMultiTagValue(out.genre, normalizeGenre(text))
             "TYER", "TDRC", "TDAT", "TYE", "TDA" -> {
                 if (out.year == null) {
                     out.year = LocalAudioTagParser.parseYear(text)

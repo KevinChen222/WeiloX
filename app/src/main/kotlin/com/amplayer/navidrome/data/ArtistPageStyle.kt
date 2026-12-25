@@ -12,7 +12,7 @@ enum class ArtistPageStyle(
     ;
 
     companion object {
-        val Default: ArtistPageStyle = IOS_26
+        val Default: ArtistPageStyle = IOS_27
 
         fun fromWireKey(raw: String?, default: ArtistPageStyle = Default): ArtistPageStyle =
             fromWireKeyOrNull(raw) ?: default

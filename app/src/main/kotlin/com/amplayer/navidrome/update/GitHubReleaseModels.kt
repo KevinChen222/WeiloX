@@ -92,15 +92,26 @@ data class UpdateError(
     val detail: String? = null,
 )
 
+data class CurrentReleaseSummary(
+    val tagName: String,
+    val versionName: String,
+    val isPrerelease: Boolean,
+    val releaseNotes: String,
+    val channelIsPrerelease: Boolean,
+)
+
 sealed interface ReleaseSelectionResult {
     data class UpdateAvailable(val release: AppUpdateRelease) : ReleaseSelectionResult
-    data object UpToDate : ReleaseSelectionResult
+    data class UpToDate(val currentRelease: CurrentReleaseSummary? = null) : ReleaseSelectionResult
     data class NoCompatibleApk(val latestTagName: String) : ReleaseSelectionResult
 }
 
 sealed interface UpdateCheckResult {
     data class UpdateAvailable(val release: AppUpdateRelease) : UpdateCheckResult
-    data class UpToDate(val currentVersion: String) : UpdateCheckResult
+    data class UpToDate(
+        val currentVersion: String,
+        val currentRelease: CurrentReleaseSummary? = null,
+    ) : UpdateCheckResult
     data class Failed(val error: UpdateError) : UpdateCheckResult
 }
 

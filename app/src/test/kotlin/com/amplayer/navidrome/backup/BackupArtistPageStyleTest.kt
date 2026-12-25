@@ -67,7 +67,7 @@ class BackupArtistPageStyleTest {
         assertNull(BackupManager.prepareRestorePlan(decoded).artistPageStyle)
 
         withTempUiPrefs("legacy_target") { targetUiPrefs ->
-            targetUiPrefs.setArtistPageStyle(ArtistPageStyle.IOS_27)
+            targetUiPrefs.setArtistPageStyle(ArtistPageStyle.IOS_26)
             val transfer = BackupTransfer(
                 uiPreferences = targetUiPrefs,
                 playback = InMemoryPlaybackSettingsRepository(),
@@ -75,7 +75,7 @@ class BackupArtistPageStyleTest {
                 servers = EmptyServerRepository(),
             )
             transfer.restore(decoded)
-            assertEquals(ArtistPageStyle.IOS_27, targetUiPrefs.preferences.first().artistPageStyle)
+            assertEquals(ArtistPageStyle.IOS_26, targetUiPrefs.preferences.first().artistPageStyle)
         }
     }
 
@@ -119,7 +119,7 @@ class BackupArtistPageStyleTest {
     @Test
     fun `BackupTransfer snapshots and restores artistPageStyle under APPEARANCE`() = runBlocking {
         withTempUiPrefs("source") { sourceUiPrefs ->
-            sourceUiPrefs.setArtistPageStyle(ArtistPageStyle.IOS_27)
+            sourceUiPrefs.setArtistPageStyle(ArtistPageStyle.IOS_26)
             val sourceTransfer = BackupTransfer(
                 uiPreferences = sourceUiPrefs,
                 playback = InMemoryPlaybackSettingsRepository(),
@@ -127,7 +127,7 @@ class BackupArtistPageStyleTest {
                 servers = EmptyServerRepository(),
             )
             val exported = sourceTransfer.snapshot(BackupSectionSelection.All)
-            assertEquals("ios27", exported.artistPageStyle)
+            assertEquals("ios26", exported.artistPageStyle)
 
             val audioOnly = sourceTransfer.snapshot(
                 BackupSectionSelection(
@@ -142,7 +142,7 @@ class BackupArtistPageStyleTest {
 
             val decoded = BackupManager.decode(BackupManager.encode(exported)).getOrThrow()
             withTempUiPrefs("target") { targetUiPrefs ->
-                assertEquals(ArtistPageStyle.IOS_26, targetUiPrefs.preferences.first().artistPageStyle)
+                assertEquals(ArtistPageStyle.IOS_27, targetUiPrefs.preferences.first().artistPageStyle)
                 val targetTransfer = BackupTransfer(
                     uiPreferences = targetUiPrefs,
                     playback = InMemoryPlaybackSettingsRepository(),
@@ -150,7 +150,7 @@ class BackupArtistPageStyleTest {
                     servers = EmptyServerRepository(),
                 )
                 targetTransfer.restore(decoded)
-                assertEquals(ArtistPageStyle.IOS_27, targetUiPrefs.preferences.first().artistPageStyle)
+                assertEquals(ArtistPageStyle.IOS_26, targetUiPrefs.preferences.first().artistPageStyle)
             }
         }
     }

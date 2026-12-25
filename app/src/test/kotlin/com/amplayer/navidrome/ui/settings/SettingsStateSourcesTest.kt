@@ -153,7 +153,7 @@ class SettingsStateSourcesTest {
         assertEquals(AppUiPrefsSnapshot.DEFAULT_PREDICTIVE_BACK_ENABLED, noHost.predictiveBackEnabled)
         assertEquals(persistentListOf<AmTabDestination>(), noHost.pinnedBottomBarTabs)
         assertEquals(AppUiPrefsSnapshot.DEFAULT_INCLUDE_PRERELEASE_UPDATES, noHost.includePrereleaseUpdates)
-        assertEquals(ArtistPageStyle.IOS_26, noHost.artistPageStyle)
+        assertEquals(ArtistPageStyle.IOS_27, noHost.artistPageStyle)
     }
 
     @Test
@@ -217,7 +217,7 @@ class SettingsStateSourcesTest {
                 actions.onSetCloudQueueAutoResumeEnabled(false)
                 actions.onSetPredictiveBackEnabled(false)
                 actions.onSetIncludePrereleaseUpdates(true)
-                actions.onSetArtistPageStyle(ArtistPageStyle.IOS_27)
+                actions.onSetArtistPageStyle(ArtistPageStyle.IOS_26)
 
                 val persisted = uiPrefsRepo.preferences.first { snap ->
                     snap.appLanguage == AppLanguagePreference.EN &&
@@ -227,7 +227,7 @@ class SettingsStateSourcesTest {
                         !snap.cloudQueueAutoResumeEnabled &&
                         !snap.predictiveBackEnabled &&
                         snap.includePrereleaseUpdates &&
-                        snap.artistPageStyle == ArtistPageStyle.IOS_27
+                        snap.artistPageStyle == ArtistPageStyle.IOS_26
                 }
 
                 // Simulates re-entering Settings and binding fresh state from persisted prefs.
@@ -239,8 +239,8 @@ class SettingsStateSourcesTest {
                 assertFalse(restored.cloudQueueAutoResumeEnabled)
                 assertFalse(restored.predictiveBackEnabled)
                 assertTrue(restored.includePrereleaseUpdates)
-                assertEquals(ArtistPageStyle.IOS_27, restored.artistPageStyle)
-                assertEquals(ArtistPageStyle.IOS_27, vm.artistPageStyle.first { it == ArtistPageStyle.IOS_27 })
+                assertEquals(ArtistPageStyle.IOS_26, restored.artistPageStyle)
+                assertEquals(ArtistPageStyle.IOS_26, vm.artistPageStyle.first { it == ArtistPageStyle.IOS_26 })
             } finally {
                 scope.cancel()
             }

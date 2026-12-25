@@ -356,6 +356,7 @@ internal class ArtistExtrasCoordinator(
             localTopSongs.distinctBy { it.id }.toImmutableList()
         }
         val resolvedBio = ArtistBiographySanitizer.sanitize(resolvedInfo?.biography)
+        val resolvedAvatarUrl = resolvedInfo?.avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
         val resolvedExternalUrl = resolvedInfo?.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
         val resolvedSimilar = resolvedInfo?.similarArtists
             .orEmpty()
@@ -371,12 +372,25 @@ internal class ArtistExtrasCoordinator(
                 isLoadingTopSongs = false,
                 biography = resolvedBio ?: existing.biography,
                 similarArtists = if (resolvedSimilar.isNotEmpty()) resolvedSimilar else existing.similarArtists,
+                artistAvatarUrl = resolvedAvatarUrl ?: existing.artistAvatarUrl,
+                heroImages = if (!resolvedInfo?.heroImages.isNullOrEmpty()) resolvedInfo!!.heroImages else existing.heroImages,
+                aliases = if (!resolvedInfo?.aliases.isNullOrEmpty()) resolvedInfo!!.aliases else existing.aliases,
+                region = resolvedInfo?.region?.trim()?.takeIf { it.isNotEmpty() } ?: existing.region,
+                genres = if (!resolvedInfo?.genres.isNullOrEmpty()) resolvedInfo!!.genres else existing.genres,
+                origin = resolvedInfo?.origin?.trim()?.takeIf { it.isNotEmpty() } ?: existing.origin,
+                birthDate = resolvedInfo?.birthDate?.trim()?.takeIf { it.isNotEmpty() } ?: existing.birthDate,
                 externalUrl = resolvedExternalUrl ?: existing.externalUrl,
+                latestRelease = resolvedInfo?.latestRelease ?: existing.latestRelease,
+                featuredRelease = resolvedInfo?.featuredRelease ?: existing.featuredRelease,
+                actionCapabilities = resolvedInfo?.actions ?: existing.actionCapabilities,
                 isLoadingInfo = false,
                 hasLoaded = true,
                 loadedArtistName = artistName.ifEmpty { null },
                 loadedOffline = offlineNow,
             )
+        }
+        if (serverId.isPluginId && resolvedAvatarUrl != null) {
+            onPluginArtistAvatarResolved(serverId, artistId, resolvedAvatarUrl)
         }
     }
 

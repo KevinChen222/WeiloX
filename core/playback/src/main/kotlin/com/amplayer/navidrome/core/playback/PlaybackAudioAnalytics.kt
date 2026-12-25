@@ -107,6 +107,9 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             }
 
             override fun onEvents(player: Player, events: AnalyticsListener.Events) {
+                if (events.contains(AnalyticsListener.EVENT_MEDIA_ITEM_TRANSITION)) {
+                    PlaybackOutputRoutes.clearStaleDsdRouteMetadata()
+                }
                 if (events.containsAny(
                         AnalyticsListener.EVENT_AUDIO_INPUT_FORMAT_CHANGED,
                         AnalyticsListener.EVENT_AUDIO_DECODER_INITIALIZED,
@@ -148,6 +151,12 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             else -> null
         }
         val routeSnapshot = PlaybackOutputRoutes.currentTelemetrySnapshot()
+        val isSourceOriginal = when {
+            isLocal -> true
+            pluginTelemetry?.isServerTranscoded == true -> false
+            pluginTelemetry?.isServerTranscoded == false -> true
+            else -> tag?.isSourceOriginal
+        }
 
         // The selected format is useful before the renderer begins reading this period.
         val selected = player.currentTracks.groups.firstNotNullOfOrNull { group ->
@@ -160,7 +169,7 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             return PlaybackAudioTelemetry(
                 queueItemId = key.queueItemId,
                 input = fallbackInput,
-                isSourceOriginal = if (isLocal) true else tag?.isSourceOriginal,
+                isSourceOriginal = isSourceOriginal,
                 sourceKind = sourceKind,
                 backendKind = routeSnapshot?.backendKind,
                 hardwareSampleRateHz = routeSnapshot?.hardwareSampleRateHz,
@@ -168,7 +177,7 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
                 negotiatedSampleRateHz = routeSnapshot?.negotiatedSampleRateHz,
                 negotiatedPcmEncoding = routeSnapshot?.negotiatedPcmEncoding,
                 supportsBitPerfectMixer = routeSnapshot?.supportsBitPerfectMixer,
-                dopFallbackReason = routeSnapshot?.dopFallbackReason,
+                dopFallbackReason = null,
                 mixerStatus = routeSnapshot?.mixerStatus,
                 mixerDetail = routeSnapshot?.mixerDetail,
                 bufferCapacityFrames = routeSnapshot?.bufferCapacityFrames,
@@ -176,6 +185,7 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
                 bluetoothCodecLabel = routeSnapshot?.bluetoothCodecLabel,
                 resolvedQualityTier = pluginTelemetry?.actualQuality,
                 isPreview = pluginTelemetry?.isPreview == true,
+                pluginSourceFormat = pluginTelemetry?.sourceFormat,
             )
         }
         val telemetry = tracker.snapshot(
@@ -186,11 +196,16 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
         )
             ?: return null
         val (mode, decoderName) = resolveObservedDecoder(telemetry)
+        val dsdFallbackReason = if (telemetry.dsdDeliveryMode == DsdDeliveryMode.DSD_TO_PCM) {
+            telemetry.dsdConversionReason ?: routeSnapshot?.dopFallbackReason
+        } else {
+            null
+        }
         return telemetry.copy(
             input = mergePluginStreamTelemetry(observed = telemetry.input, pluginTelemetry = pluginTelemetry),
             decoderName = decoderName,
             decoderMode = mode,
-            isSourceOriginal = if (isLocal) true else tag?.isSourceOriginal,
+            isSourceOriginal = isSourceOriginal,
             sourceKind = sourceKind,
             backendKind = routeSnapshot?.backendKind,
             hardwareSampleRateHz = routeSnapshot?.hardwareSampleRateHz,
@@ -198,7 +213,7 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             negotiatedSampleRateHz = routeSnapshot?.negotiatedSampleRateHz,
             negotiatedPcmEncoding = routeSnapshot?.negotiatedPcmEncoding,
             supportsBitPerfectMixer = routeSnapshot?.supportsBitPerfectMixer,
-            dopFallbackReason = routeSnapshot?.dopFallbackReason,
+            dopFallbackReason = dsdFallbackReason,
             mixerStatus = routeSnapshot?.mixerStatus,
             mixerDetail = routeSnapshot?.mixerDetail,
             bufferCapacityFrames = routeSnapshot?.bufferCapacityFrames,
@@ -206,6 +221,7 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             bluetoothCodecLabel = routeSnapshot?.bluetoothCodecLabel,
             resolvedQualityTier = pluginTelemetry?.actualQuality,
             isPreview = pluginTelemetry?.isPreview == true,
+            pluginSourceFormat = pluginTelemetry?.sourceFormat,
         )
     }
 
@@ -271,7 +287,7 @@ internal fun Format.toAudioInput(): PlaybackAudioInput {
         codecs = codecs?.takeIf(String::isNotBlank),
         bitrateBps = averageBitrate.takeIf { it > 0 },
         sampleRateHz = if (dsd != null) dsd.sourceSampleRateHz else sampleRate.takeIf { it > 0 },
-        channelCount = channelCount.takeIf { it > 0 },
+        channelCount = if (dsd != null) (dsd.sourceChannelCount ?: channelCount.takeIf { it > 0 }) else channelCount.takeIf { it > 0 },
         formatId = id?.takeIf(String::isNotBlank),
         containerMimeType = containerMimeType?.takeIf(String::isNotBlank),
         pcmEncoding = encoding,

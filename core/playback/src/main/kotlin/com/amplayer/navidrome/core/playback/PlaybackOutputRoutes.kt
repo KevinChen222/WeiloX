@@ -312,23 +312,23 @@ object PlaybackOutputRoutes {
                     ?: activeMixer.selectedCandidate?.encoding,
             ),
         )
-        val fallbackReason = if (!decision.allowed && settings.dsdOutputMode == DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT) {
-            decision.reason
-        } else {
-            null
-        }
+        val fallbackReason = if (!decision.allowed && settings.dsdOutputMode == DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT) decision.reason else null
         lastDopFallbackReason = fallbackReason
-        if (routeState.value.dopFallbackReason != fallbackReason) {
-            routeState.value = routeState.value.copy(dopFallbackReason = fallbackReason)
-        }
+        if (routeState.value.dopFallbackReason != fallbackReason) routeState.value = routeState.value.copy(dopFallbackReason = fallbackReason)
         return decision
     }
 
-    internal fun resetDopProbeCache() {
+    fun currentOutputBackendKind(): OutputBackendKind? = routeState.value.backendKind
+
+    internal fun currentDopFallbackReason(): String? = lastDopFallbackReason ?: routeState.value.dopFallbackReason
+
+    internal fun clearStaleDsdRouteMetadata() {
         lastDopFallbackReason = null
-        if (routeState.value.dopFallbackReason != null) {
-            routeState.value = routeState.value.copy(dopFallbackReason = null)
-        }
+        if (routeState.value.dopFallbackReason != null) routeState.value = routeState.value.copy(dopFallbackReason = null)
+    }
+
+    internal fun resetDopProbeCache() {
+        clearStaleDsdRouteMetadata()
         targetDevice?.let { device ->
             val probed = probeDeviceCapabilities(device, audioManager)
             targetCapabilities = probed
@@ -427,14 +427,9 @@ object PlaybackOutputRoutes {
         if (activeOutput !== output) return
         detachTrack()
         activeOutput = null
+        lastDopFallbackReason = null
         val device = systemDevice
-        publishRoute(
-            RouteState(
-                device = device,
-                capabilities = probeDeviceCapabilities(device, audioManager),
-                dopFallbackReason = lastDopFallbackReason,
-            ),
-        )
+        publishRoute(RouteState(device = device, capabilities = probeDeviceCapabilities(device, audioManager)))
     }
 
     internal fun onAaudioInfoUpdated(info: AaudioStreamInfo) {
@@ -472,7 +467,10 @@ object PlaybackOutputRoutes {
         val current = routeState.value
         val negotiationLost = current.mixer.deviceId?.let { it in disconnectedIds || changed && it != targetDevice?.id } == true
         val info = current.aaudioInfo?.takeUnless { it.deviceId in disconnectedIds }
-        if (changed || disconnectedIds.isNotEmpty()) routeChanged?.invoke(targetDevice?.id, disconnectedIds)
+        if (changed || disconnectedIds.isNotEmpty()) {
+            lastDopFallbackReason = null
+            routeChanged?.invoke(targetDevice?.id, disconnectedIds)
+        }
         updateOutputRoute(
             current.copy(aaudioInfo = info, mixer = if (negotiationLost) noMixerResult() else current.mixer),
             updateTarget = false,
@@ -487,6 +485,7 @@ object PlaybackOutputRoutes {
         val mixer = state.mixer
         val mixerMismatch = actual != null && mixer.deviceId != null && mixer.deviceId != actual.id
         val switched = actual != null && routeState.value.actualDeviceId?.let { it != actual.id } == true
+        if (switched || mixerMismatch) lastDopFallbackReason = null
         if (updateTarget && actual != null && (mixerMismatch || switched)) {
             targetDevice = actual
             targetCapabilities = probeDeviceCapabilities(actual, audioManager)

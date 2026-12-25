@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +34,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
@@ -42,9 +47,19 @@ import ui.feice.mochi.basic.Text
 
 private val DEFAULT_SIMILAR_ARTIST_AVATAR_SIZE = 88.dp
 
+@Immutable
+internal data class ArtistSimilarArtistsStyle(
+    val horizontalPadding: Dp = ARTIST_CONTENT_HORIZONTAL_PADDING,
+    val avatarSize: Dp = DEFAULT_SIMILAR_ARTIST_AVATAR_SIZE,
+    val tileWidth: Dp = avatarSize + 8.dp,
+    val itemSpacing: Dp = 12.dp,
+    val headerTopPadding: Dp = 38.dp,
+    val secondaryInk: Color = Color.Unspecified,
+)
+
 /**
  * Horizontal Apple Music-style Similar Artists rail supporting both iOS 26 (`88dp` avatar) and
- * iOS 27 (`100dp` avatar with header chevron) metrics without idle animations.
+ * iOS 27 (`100dp` avatar with 3-full + 4th-peek alignment and header chevron) without idle animations.
  */
 @Composable
 internal fun ArtistSimilarArtistsSection(
@@ -55,31 +70,48 @@ internal fun ArtistSimilarArtistsSection(
     secondaryCircleFill: Color,
     onOpenSimilarArtist: (Artist) -> Unit,
     modifier: Modifier = Modifier,
-    horizontalPadding: Dp = ARTIST_CONTENT_HORIZONTAL_PADDING,
-    avatarSize: Dp = DEFAULT_SIMILAR_ARTIST_AVATAR_SIZE,
-    itemSpacing: Dp = 12.dp,
+    style: ArtistSimilarArtistsStyle = ArtistSimilarArtistsStyle(),
+    listState: LazyListState = rememberLazyListState(),
     showChevron: Boolean = false,
     onHeaderClick: (() -> Unit)? = null,
-    headerTopPadding: Dp = 38.dp,
     titleOverride: String? = null,
+    sectionId: String = "similar_artists",
 ) {
     if (similarArtists.isEmpty()) return
     val canClickHeader = showChevron && onHeaderClick != null
-    val chevronTint = AmTheme.colors.labelSecondary
+    val chevronTint = if (style.secondaryInk != Color.Unspecified) {
+        style.secondaryInk
+    } else {
+        AmTheme.colors.labelSecondary
+    }
     val sectionTitle = titleOverride?.takeIf { it.isNotBlank() }
         ?: stringResource(R.string.artist_similar_artists_section)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = headerTopPadding, bottom = 6.dp)
+            .padding(top = style.headerTopPadding, bottom = 6.dp)
             .testTag("artist_similar_artists_section"),
         verticalArrangement = Arrangement.spacedBy(15.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = horizontalPadding)
+                .then(
+                    if (canClickHeader) {
+                        Modifier.automationTarget(
+                            id = "library.artist.detail.section_header",
+                            type = AutomationTargetType.SECTION,
+                            label = sectionTitle,
+                            dataId = sectionId,
+                            entryId = sectionId,
+                            onClick = onHeaderClick,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = style.horizontalPadding)
                 .then(
                     if (canClickHeader) {
                         Modifier.clickable(role = Role.Button, onClick = onHeaderClick)
@@ -111,8 +143,9 @@ internal fun ArtistSimilarArtistsSection(
             }
         }
         LazyRow(
-            contentPadding = PaddingValues(horizontal = horizontalPadding),
-            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
+            state = listState,
+            contentPadding = PaddingValues(horizontal = style.horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(style.itemSpacing),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("artist_similar_artists_row"),
@@ -124,12 +157,13 @@ internal fun ArtistSimilarArtistsSection(
             ) { similar ->
                 SimilarArtistAvatarTile(
                     artist = similar,
-                    avatarSize = avatarSize,
+                    avatarSize = style.avatarSize,
                     isNavTransitioning = isNavTransitioning,
                     primaryInk = primaryInk,
                     artworkBorder = artworkBorder,
                     secondaryCircleFill = secondaryCircleFill,
                     onClick = { onOpenSimilarArtist(similar) },
+                    tileWidth = style.tileWidth,
                 )
             }
         }
@@ -146,11 +180,12 @@ internal fun SimilarArtistAvatarTile(
     secondaryCircleFill: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    tileWidth: Dp = avatarSize + 8.dp,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
-            .width(avatarSize + 8.dp)
+            .width(tileWidth)
             .testTag("artist_similar_item_${artist.id}")
             .clickable(
                 interactionSource = interactionSource,

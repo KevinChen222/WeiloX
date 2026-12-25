@@ -23,18 +23,24 @@ object WavEmbeddedArtworkReader {
     const val MAX_ID3_FRAMES: Int = 512
     const val MAX_ARTWORK_FRAME_BYTES: Int = 16 * 1024 * 1024
 
-    fun extract(bytes: ByteArray): ByteArray? =
-        ByteArraySeekableChannel(bytes).use { channel -> extract(channel) }
+    fun extract(
+        bytes: ByteArray,
+        maxArtworkBytes: Int = MAX_ARTWORK_FRAME_BYTES,
+    ): ByteArray? =
+        ByteArraySeekableChannel(bytes).use { channel -> extract(channel, maxArtworkBytes) }
 
     /**
      * Resolves a local `file:` URI or absolute filesystem path and extracts embedded cover art via
      * read-only seekable file access. Returns `null` for non-file URIs (such as `content:` or
      * `https:`), missing files, directories, or unsupported containers.
      */
-    fun extractFromFileUriOrPath(uriOrPath: String): ByteArray? = runCatching {
+    fun extractFromFileUriOrPath(
+        uriOrPath: String,
+        maxArtworkBytes: Int = MAX_ARTWORK_FRAME_BYTES,
+    ): ByteArray? = runCatching {
         val file = resolveLocalFile(uriOrPath) ?: return@runCatching null
         if (!file.exists() || !file.isFile) return@runCatching null
-        RandomAccessFile(file, "r").use { raf -> extract(raf.channel) }
+        RandomAccessFile(file, "r").use { raf -> extract(raf.channel, maxArtworkBytes) }
     }.getOrNull()
 
     private fun resolveLocalFile(uriOrPath: String): File? = when {
@@ -48,7 +54,11 @@ object WavEmbeddedArtworkReader {
         else -> null
     }
 
-    fun extract(channel: SeekableByteChannel): ByteArray? = runCatching {
+    fun extract(
+        channel: SeekableByteChannel,
+        maxArtworkBytes: Int = MAX_ARTWORK_FRAME_BYTES,
+    ): ByteArray? = runCatching {
+        val effectiveMaxBytes = maxArtworkBytes.coerceIn(1, MAX_ARTWORK_FRAME_BYTES)
         val startPos = channel.position()
         val source = ChannelReader(channel)
         val header12 = ByteArray(12)
@@ -56,12 +66,12 @@ object WavEmbeddedArtworkReader {
         val containerId = ascii(header12, 0, 4)
 
         if (containerId == "DSD ") {
-            return@runCatching extractDsdArtwork(channel, startPos)
+            return@runCatching extractDsdArtwork(channel, startPos, effectiveMaxBytes)
         }
         if (containerId == "FRM8") {
             val formType = ByteArray(4)
             if (source.readExact(formType) && ascii(formType, 0, 4) == "DSD ") {
-                return@runCatching extractDsdArtwork(channel, startPos)
+                return@runCatching extractDsdArtwork(channel, startPos, effectiveMaxBytes)
             }
             return@runCatching null
         }
@@ -102,7 +112,7 @@ object WavEmbeddedArtworkReader {
                 }
 
                 chunkId.equals("id3 ", ignoreCase = true) -> {
-                    val art = parseId3ChunkArtwork(source, effectiveSize)
+                    val art = parseId3ChunkArtwork(source, effectiveSize, effectiveMaxBytes)
                     if (art != null) {
                         if (art.isFrontCover) return@runCatching art.bytes
                         if (fallbackArt == null) fallbackArt = art.bytes
@@ -121,6 +131,7 @@ object WavEmbeddedArtworkReader {
     private fun extractDsdArtwork(
         channel: SeekableByteChannel,
         startPos: Long,
+        maxArtworkBytes: Int,
     ): ByteArray? {
         val length = channel.size() - startPos
         if (length < 16L) return null
@@ -130,22 +141,20 @@ object WavEmbeddedArtworkReader {
         if (id3Offset < 0L || id3Size < 10L || id3Offset > length - 10L) return null
         channel.position(startPos + id3Offset)
         val boundedId3Size = minOf(id3Size, length - id3Offset)
-        return parseId3ChunkArtwork(ChannelReader(channel), boundedId3Size)?.bytes
+        return parseId3ChunkArtwork(ChannelReader(channel), boundedId3Size, maxArtworkBytes)?.bytes
     }
 
-    private data class PictureCandidate(
-        val bytes: ByteArray,
-        val isFrontCover: Boolean,
-    )
+    private data class PictureCandidate(val bytes: ByteArray, val isFrontCover: Boolean)
 
-    private fun parseId3ChunkArtwork(source: ChannelReader, chunkSize: Long): PictureCandidate? {
+    private fun parseId3ChunkArtwork(
+        source: ChannelReader,
+        chunkSize: Long,
+        maxArtworkBytes: Int,
+    ): PictureCandidate? {
         if (chunkSize < 10L) return null
         val header = ByteArray(10)
         if (!source.readExact(header)) return null
-        if (header[0] != 'I'.code.toByte() ||
-            header[1] != 'D'.code.toByte() ||
-            header[2] != '3'.code.toByte()
-        ) {
+        if (header[0] != 'I'.code.toByte() || header[1] != 'D'.code.toByte() || header[2] != '3'.code.toByte()) {
             return null
         }
         val majorVersion = header[3].toInt() and 0xFF
@@ -169,23 +178,11 @@ object WavEmbeddedArtworkReader {
             if (!source.readExact(rawBody)) return null
             val deUnsynced = deUnsync(rawBody)
             return ByteArraySeekableChannel(deUnsynced).use { memChannel ->
-                parseId3FramesArtwork(
-                    source = ChannelReader(memChannel),
-                    majorVersion = majorVersion,
-                    bodyLimit = deUnsynced.size.toLong(),
-                    hasExtendedHeader = hasExtendedHeader,
-                    unsyncGlobal = false,
-                )
+                parseId3FramesArtwork(ChannelReader(memChannel), majorVersion, deUnsynced.size.toLong(), hasExtendedHeader, false, maxArtworkBytes)
             }
         }
 
-        return parseId3FramesArtwork(
-            source = source,
-            majorVersion = majorVersion,
-            bodyLimit = bodyLimit,
-            hasExtendedHeader = hasExtendedHeader,
-            unsyncGlobal = unsyncGlobal,
-        )
+        return parseId3FramesArtwork(source, majorVersion, bodyLimit, hasExtendedHeader, unsyncGlobal, maxArtworkBytes)
     }
 
     private fun parseId3FramesArtwork(
@@ -194,6 +191,7 @@ object WavEmbeddedArtworkReader {
         bodyLimit: Long,
         hasExtendedHeader: Boolean,
         unsyncGlobal: Boolean,
+        maxArtworkBytes: Int,
     ): PictureCandidate? {
         val bodyStart = source.position
         val bodyEnd = bodyStart + bodyLimit
@@ -246,7 +244,8 @@ object WavEmbeddedArtworkReader {
             val isPictureFrame = (majorVersion == 2 && frameId == "PIC") || (majorVersion >= 3 && frameId == "APIC")
             val isCompressed = if (majorVersion == 4) (frameFlags and 0x0008) != 0 else (frameFlags and 0x0080) != 0
             val isEncrypted = if (majorVersion == 4) (frameFlags and 0x0004) != 0 else (frameFlags and 0x0040) != 0
-            if (!isPictureFrame || isCompressed || isEncrypted || frameSize < 5L || frameSize > MAX_ARTWORK_FRAME_BYTES) {
+            val frameCap = minOf(MAX_ARTWORK_FRAME_BYTES.toLong(), maxArtworkBytes.toLong() * 2L + 1_024L)
+            if (!isPictureFrame || isCompressed || isEncrypted || frameSize < 5L || frameSize > frameCap) {
                 if (!source.skipBytes(frameSize)) break
                 continue
             }
@@ -262,7 +261,7 @@ object WavEmbeddedArtworkReader {
             }
             val payload = if (frameUnsync) deUnsync(rawFrame) else rawFrame
             val payloadOffset = (if (grouped) 1 else 0) + (if (hasDataLengthIndicator) 4 else 0)
-            val parsed = parsePicturePayload(payload, payloadOffset, isV22 = majorVersion == 2)
+            val parsed = parsePicturePayload(payload, payloadOffset, isV22 = majorVersion == 2, maxArtworkBytes = maxArtworkBytes)
             if (parsed != null) {
                 if (parsed.isFrontCover) return parsed
                 if (fallback == null) fallback = parsed
@@ -275,9 +274,11 @@ object WavEmbeddedArtworkReader {
         payload: ByteArray,
         offset: Int,
         isV22: Boolean,
+        maxArtworkBytes: Int,
     ): PictureCandidate? {
         if (offset + 5 > payload.size) return null
         val encoding = payload[offset].toInt() and 0xFF
+        if (encoding !in 0..3) return null
         val picTypeIndex: Int
         if (isV22) {
             if (ascii(payload, offset + 1, 3) == "-->") return null
@@ -295,7 +296,9 @@ object WavEmbeddedArtworkReader {
         val picType = payload[picTypeIndex].toInt() and 0xFF
         val descStart = picTypeIndex + 1
         val imageStart = findTerminatedStringEnd(payload, descStart, encoding) ?: return null
-        if (payload.size - imageStart < 8) return null
+        val imageLen = payload.size - imageStart
+        if (imageLen < 8 || imageLen > maxArtworkBytes) return null
+        if (!EmbeddedImageSignatureValidator.isValidImagePayload(payload, imageStart, imageLen)) return null
         return PictureCandidate(
             bytes = payload.copyOfRange(imageStart, payload.size),
             isFrontCover = picType == 3,

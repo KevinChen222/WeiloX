@@ -14,10 +14,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +47,7 @@ import com.amplayer.navidrome.ui.artist.ArtistRootChromeBridge
 import com.amplayer.navidrome.ui.artist.ArtistSharedShellActions
 import com.amplayer.navidrome.ui.artist.ArtistSharedShellState
 import com.amplayer.navidrome.ui.artist.ArtistSimilarArtistsSection
+import com.amplayer.navidrome.ui.artist.ArtistSimilarArtistsStyle
 import com.amplayer.navidrome.ui.artist.ArtistSongRowActions
 import com.amplayer.navidrome.ui.artist.ArtistTopSongsUiState
 import com.amplayer.navidrome.ui.artist.ArtistUiSectionKind
@@ -74,11 +76,7 @@ internal fun ArtistIos27Content(
     val paletteTheme = rememberArtistIos27PaletteTheme(contentState, resolvedPage, shellState)
     val overscroll = rememberArtistIos27OverscrollController(shellState.artistKey, listState)
     var heroBitmap by remember(shellState.artistKey) { mutableStateOf<Bitmap?>(null) }
-    val sectionRailStates = remember(shellState.artistKey) {
-        mutableStateMapOf<ArtistUiSectionKind, LazyListState>().apply {
-            ArtistUiSectionKind.entries.forEach { kind -> put(kind, LazyListState()) }
-        }
-    }
+    val lastMeasuredHeroItemHeightPx = remember(shellState.artistKey) { mutableFloatStateOf(0f) }
     RegisterAutomationScrollContainer(containerId = "library.artist.detail", listState = listState)
 
     val effectiveCanPlay = shellState.canPlay
@@ -155,12 +153,22 @@ internal fun ArtistIos27Content(
             !shellState.artist?.coverArtId.isNullOrBlank() ||
             !shellState.heroPlayableAlbums.firstOrNull()?.coverArtId.isNullOrBlank()
 
-        val scrollOffsetProvider: () -> Float = remember(listState, heroHeightPx, avgSectionHeightPx) {
+        val scrollOffsetProvider: () -> Float = remember(listState, heroHeightPx, avgSectionHeightPx, lastMeasuredHeroItemHeightPx) {
             {
+                val measuredHeroItem = listState.layoutInfo.visibleItemsInfo
+                    .firstOrNull { it.index == 0 }
+                    ?.size
+                    ?.takeIf { it > 0 }
+                    ?.toFloat()
+                if (measuredHeroItem != null) {
+                    lastMeasuredHeroItemHeightPx.floatValue = measuredHeroItem
+                }
+                val effectiveHeroForegroundPx = lastMeasuredHeroItemHeightPx.floatValue
+                    .takeIf { it > 0f } ?: heroHeightPx
                 computeIos27ScrollOffsetPx(
                     firstVisibleItemIndex = listState.firstVisibleItemIndex,
                     firstVisibleItemScrollOffsetPx = listState.firstVisibleItemScrollOffset,
-                    heroForegroundHeightPx = heroHeightPx,
+                    heroForegroundHeightPx = effectiveHeroForegroundPx,
                     averageSectionHeightPx = avgSectionHeightPx,
                 )
             }
@@ -302,7 +310,11 @@ internal fun ArtistIos27Content(
                             section = rail.section,
                             state = ios27DiscographyState,
                             metrics = sharedMetrics,
-                            listState = sectionRailStates.getValue(rail.section.kind),
+                            listState = rememberSaveable(
+                                shellState.artistKey,
+                                "ios27_disc_${rail.section.kind.name}",
+                                saver = LazyListState.Saver,
+                            ) { LazyListState() },
                             actions = albumCardActions,
                             sourceKeyPrefix = "ios27_rail_${rail.section.kind.name}",
                             cardWidth = metrics.squareCardSize,
@@ -371,15 +383,24 @@ internal fun ArtistIos27Content(
                             artworkBorder = paletteTheme.artworkBorder,
                             secondaryCircleFill = paletteTheme.sideButtonFill,
                             onOpenSimilarArtist = shellActions.onOpenSimilarArtist,
-                            horizontalPadding = metrics.horizontalPadding,
-                            avatarSize = metrics.similarAvatarSize,
-                            itemSpacing = metrics.cardSpacing,
+                            style = ArtistSimilarArtistsStyle(
+                                horizontalPadding = metrics.horizontalPadding,
+                                avatarSize = metrics.similarAvatarSize,
+                                tileWidth = metrics.similarAvatarSize,
+                                itemSpacing = metrics.cardSpacing,
+                                headerTopPadding = metrics.sectionInterGroupGap,
+                                secondaryInk = paletteTheme.secondaryInk,
+                            ),
+                            listState = rememberSaveable(
+                                shellState.artistKey,
+                                "ios27_similar_artists",
+                                saver = LazyListState.Saver,
+                            ) { LazyListState() },
                             showChevron = resolvedPage.similarArtists.size > 3 ||
                                 resolvedPage.similarArtistsPluginSection?.hasMore == true,
                             onHeaderClick = {
                                 shellActions.onOpenFullList(ArtistFullListDestination.SimilarArtists)
                             },
-                            headerTopPadding = metrics.sectionInterGroupGap,
                             titleOverride = resolvedPage.similarArtistsPluginSection?.title,
                         )
                     }

@@ -92,6 +92,7 @@ data class SubsonicCoverRequest(
     val coverArtId: String,
     val tier: CoverArtTier,
     val album: CoverArtworkAlbum? = null,
+    val localRevisionMs: Long? = null,
 ) {
     internal val artworkKey: CoverArtworkKey
         get() = if (tier == CoverArtTier.ORIGINAL) {
@@ -100,7 +101,17 @@ data class SubsonicCoverRequest(
             CoverArtworkKey(serverId, coverArtId, tier.sizePx)
         }
 
-    val stableCacheKey: String get() = artworkKey.stableCacheKey
+    val stableCacheKey: String
+        get() {
+            val base = artworkKey.stableCacheKey
+            val rev = localRevisionMs?.takeIf { it > 0L && serverId.isLocalFolderId } ?: return base
+            val lastColon = base.lastIndexOf(':')
+            return if (lastColon > 0) {
+                "${base.substring(0, lastColon)}@m$rev${base.substring(lastColon)}"
+            } else {
+                "$base@m$rev"
+            }
+        }
 
     /**
      * Tier-independent canonical artwork identity (`cover:<serverId>:<canonicalCoverArtId>`),
@@ -112,12 +123,24 @@ data class SubsonicCoverRequest(
     companion object {
         fun from(song: Song, tier: CoverArtTier): SubsonicCoverRequest? =
             song.coverArtId?.takeUnless(String::isBlank)?.let {
-                SubsonicCoverRequest(song.serverId, it, tier, CoverArtworkAlbum.from(song))
+                SubsonicCoverRequest(
+                    serverId = song.serverId,
+                    coverArtId = it,
+                    tier = tier,
+                    album = CoverArtworkAlbum.from(song),
+                    localRevisionMs = song.createdAtEpochMs?.takeIf { ts -> ts > 0L && song.serverId.isLocalFolderId },
+                )
             }
 
         fun from(album: Album, tier: CoverArtTier): SubsonicCoverRequest? =
             album.coverArtId?.takeUnless(String::isBlank)?.let {
-                SubsonicCoverRequest(album.serverId, it, tier, CoverArtworkAlbum.from(album))
+                SubsonicCoverRequest(
+                    serverId = album.serverId,
+                    coverArtId = it,
+                    tier = tier,
+                    album = CoverArtworkAlbum.from(album),
+                    localRevisionMs = album.createdAtEpochMs?.takeIf { ts -> ts > 0L && album.serverId.isLocalFolderId },
+                )
             }
 
         fun from(

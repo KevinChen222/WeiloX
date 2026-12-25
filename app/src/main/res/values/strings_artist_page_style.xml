@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="settings_personalization_artist_page_header">Artist Page</string>
-    <string name="settings_personalization_artist_page_footer">Defaults to iOS 26 style. Switch between iOS 26 and iOS 27 artist layouts without interrupting playback or changing your library.</string>
+    <string name="settings_personalization_artist_page_footer">Defaults to iOS 27 style. Switch between iOS 27 and iOS 26 artist layouts without interrupting playback or changing your library.</string>
     <string name="settings_artist_page_style_title">Artist Page Style</string>
     <string name="settings_artist_page_style_ios26">iOS 26</string>
     <string name="settings_artist_page_style_ios27">iOS 27</string>

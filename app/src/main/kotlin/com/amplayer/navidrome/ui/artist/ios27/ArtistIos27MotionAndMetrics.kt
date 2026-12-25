@@ -85,7 +85,7 @@ internal fun resolveArtistIos27LayoutMetrics(screenWidthDp: Float): ArtistIos27L
     val similarAvatarSize = ((thirdItemStart - horizontalPadding - 3f * cardSpacing) / 3f)
         .coerceIn(84f, 124f)
     val heroHeight = (safeWidth * 1.16f).coerceIn(380f, 520f)
-    val heroTitleTopOffset = (heroHeight - 108f).coerceAtLeast(220f)
+    val heroTitleTopOffset = (heroHeight - 105.5f).coerceAtLeast(220f)
     return ArtistIos27LayoutMetrics(
         screenWidth = safeWidth.dp,
         horizontalPadding = horizontalPadding.dp,
@@ -283,8 +283,12 @@ internal fun computeIos27ScrollOffsetPx(
 
 internal fun resolveIos27HeroAlignment(heroImage: PluginArtistHeroImage?): Alignment {
     if (heroImage == null) return Alignment.Center
-    heroImage.focalPoint?.let { return resolveHeroImageAlignment(it) }
-    heroImage.safeBox?.let { box ->
+    heroImage.focalPoint?.takeIf { it.x.isFinite() && it.y.isFinite() }?.let {
+        return resolveHeroImageAlignment(it)
+    }
+    heroImage.safeBox?.takeIf {
+        it.left.isFinite() && it.right.isFinite() && it.top.isFinite() && it.bottom.isFinite()
+    }?.let { box ->
         val centerX = ((box.left + box.right) * 0.5f).coerceIn(0f, 1f)
         val centerY = ((box.top + box.bottom) * 0.5f).coerceIn(0f, 1f)
         return resolveHeroImageAlignment(PluginNormalizedPoint(centerX, centerY))
