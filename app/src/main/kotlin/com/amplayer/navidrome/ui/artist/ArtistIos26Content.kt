@@ -13,8 +13,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +32,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.ui.DetailCornerChromeMetrics
 import com.amplayer.navidrome.ui.DetailCornerGlassSpec
+import com.amplayer.navidrome.ui.LocalAlbumBackdropPolarityRegistry
 import com.amplayer.navidrome.ui.computeAlbumTopScrimAlpha
 import com.amplayer.navidrome.ui.lerpDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
@@ -189,7 +192,31 @@ internal fun ArtistIos26Content(
             }
         }
         val scrimBaseColorProvider = remember(amColors.bgCanvas) { { amColors.bgCanvas } }
+        val statusBarBottomPx = with(density) { statusBarTopDp.toPx().coerceAtLeast(24.dp.toPx()) }
+        val statusBarIsLight by remember(
+            hasHeroImage, amColors.isDark, heroHeightPx, scrimHeightPx, topBarTopPx, statusBarBottomPx, scrollDistanceProvider, heroGridReadyAnim,
+        ) {
+            derivedStateOf {
+                val scrollPx = scrollDistanceProvider()
+                val exitProgress = computeArtistIos26HeroExitProgress(scrollPx, heroHeightPx, scrimHeightPx, topBarTopPx)
+                val heroWeight = computeArtistIos26HeroLightWeight(
+                    grid = heroLuminanceGrid, hasHeroImage = hasHeroImage, heroGridReadyFraction = heroGridReadyAnim.value,
+                    isDarkTheme = amColors.isDark, scrollDistancePx = scrollPx, heroHeightPx = heroHeightPx,
+                    topBarTopPx = 0f, topBarBottomPx = statusBarBottomPx, leftFraction = 0.05f, rightFraction = 0.95f,
+                )
+                resolveArtistStatusBarIsLight(heroWeight, exitProgress, amColors.isDark)
+            }
+        }
+        val polarityRegistry = LocalAlbumBackdropPolarityRegistry.current
+        val polarityToken = remember { Any() }
         SideEffect {
+            polarityRegistry?.update(
+                token = polarityToken,
+                isLight = statusBarIsLight,
+                backgroundColor = amColors.bgCanvas,
+                hasExtractedBackdrop = true,
+                isArtist = true,
+            )
             chromeBridge.updateRoot(
                 leftSpecProvider = leftSpecProvider,
                 rightSpecProvider = rightSpecProvider,
@@ -198,6 +225,7 @@ internal fun ArtistIos26Content(
                 scrimBaseColorProvider = scrimBaseColorProvider,
             )
         }
+        DisposableEffect(polarityRegistry, polarityToken) { onDispose { polarityRegistry?.clear(polarityToken) } }
 
         val heroState = ArtistHeroUiState(
             artist = shellState.artist,

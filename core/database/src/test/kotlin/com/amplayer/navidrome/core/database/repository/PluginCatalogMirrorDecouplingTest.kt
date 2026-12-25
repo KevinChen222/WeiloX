@@ -32,6 +32,7 @@ import com.amplayer.navidrome.core.database.entity.AlbumEntity
 import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
 import com.amplayer.navidrome.core.database.entity.ArtistEntity
 import com.amplayer.navidrome.core.database.entity.PlaylistEntity
+import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
 import com.amplayer.navidrome.core.database.entity.SongEntity
 import com.amplayer.navidrome.core.database.mapper.toEntity
 import com.amplayer.navidrome.core.database.paging.AlbumReleaseYearRemoteMediator
@@ -335,6 +336,91 @@ class PluginCatalogMirrorDecouplingTest {
     }
 
     @Test
+    fun `isFullSongSyncComplete stays false after starred backfill and turns true only after syncCatalogPage songs finishes`() = runTest {
+        val db = RecordingMirrorDatabase()
+        val starredSong = Song(
+            id = "s-star-1",
+            serverId = fullSyncPluginId,
+            title = "Starred Track",
+            albumId = "al-1",
+            albumTitle = "Album 1",
+            displayArtist = "Artist 1",
+            isStarred = true,
+        )
+        val catalogSongs = (1..5).map { idx ->
+            Song(
+                id = "s-cat-$idx",
+                serverId = fullSyncPluginId,
+                title = "Catalog Track $idx",
+                albumId = "al-1",
+                albumTitle = "Album 1",
+                displayArtist = "Artist 1",
+            )
+        }
+        val requestedScopes = mutableListOf<Pair<CatalogSyncScope, String?>>()
+        val source = FakeCatalogMusicSource(
+            serverId = fullSyncPluginId,
+            capabilities = FULL_SYNC_PLUGIN_CAPABILITIES,
+            onSyncCatalogPage = { req ->
+                requestedScopes += req.scope to req.cursor
+                when (req.scope) {
+                    CatalogSyncScope.STARRED -> CatalogSyncPageResult(
+                        scope = req.scope,
+                        starred = StarredItems(songs = persistentListOf(starredSong)),
+                        isEnd = true,
+                    )
+                    CatalogSyncScope.SONGS -> {
+                        val offset = req.cursor?.toIntOrNull() ?: 0
+                        if (offset == 0) {
+                            CatalogSyncPageResult(
+                                scope = req.scope,
+                                songs = kotlinx.collections.immutable.persistentListOf(*catalogSongs.toTypedArray()),
+                                nextCursor = catalogSongs.size.toString(),
+                                isEnd = false,
+                            )
+                        } else {
+                            CatalogSyncPageResult(scope = req.scope, songs = persistentListOf(), isEnd = true)
+                        }
+                    }
+                    else -> CatalogSyncPageResult(scope = req.scope, isEnd = true)
+                }
+            },
+        )
+        val repo = OfflineFirstLibraryRepository(
+            database = db,
+            sourceRegistry = FakeCatalogSourceRegistry(source),
+            servers = flowOf(persistentListOf()),
+            otherCacheRepository = NoOpOtherCacheRepository(),
+            runInTransaction = { it() },
+        )
+
+        // 1. Even after starred backfill populates songs in Room, full song sync cursor is NOT complete yet.
+        db.upsertedSongs += starredSong.toEntity()
+        assertFalse(
+            "Starred backfill alone must not mark full song catalog sync complete",
+            repo.isFullSongSyncComplete(fullSyncPluginId),
+        )
+
+        // 2. Running refreshAllSongs invokes syncCatalogPage(scope=SONGS), persists all catalog tracks, and marks done.
+        val count = repo.refreshAllSongs(fullSyncPluginId, maxSongs = Int.MAX_VALUE).getOrThrow()
+        assertTrue(count >= catalogSongs.size)
+        assertTrue(
+            "Expected syncCatalogPage(SONGS) to be invoked from cursor 0",
+            requestedScopes.any { it.first == CatalogSyncScope.SONGS && it.second == "0" },
+        )
+        assertTrue(catalogSongs.all { cat -> db.upsertedSongs.any { it.id == cat.id } })
+        assertTrue(
+            "Full song sync completion marker must turn true after empty terminal page",
+            repo.isFullSongSyncComplete(fullSyncPluginId),
+        )
+
+        // 3. Subsequent non-reset refreshAllSongs sees endOfPaginationReached=true and makes 0 extra source calls.
+        val callsAfterFirstSync = requestedScopes.size
+        repo.refreshAllSongs(fullSyncPluginId, maxSongs = Int.MAX_VALUE).getOrThrow()
+        assertEquals(callsAfterFirstSync, requestedScopes.size)
+    }
+
+    @Test
     fun `clearServerData never touches source_migration_ledger`() = runTest {
         val db = RecordingMirrorDatabase()
         val repo = OfflineFirstLibraryRepository(
@@ -471,13 +557,48 @@ class PluginCatalogMirrorDecouplingTest {
             }
         } as SearchDao
 
+        private val remoteKeys = LinkedHashMap<Triple<String, String, String>, RemoteKeyEntity>()
+        private val remoteKeyProxy: RemoteKeyDao = Proxy.newProxyInstance(
+            RemoteKeyDao::class.java.classLoader,
+            arrayOf(RemoteKeyDao::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "upsert" -> {
+                    catalogWriteCount++
+                    val entity = args?.getOrNull(0) as? RemoteKeyEntity
+                    if (entity != null) {
+                        remoteKeys[Triple(entity.serverId, entity.listType, entity.filterKey)] = entity
+                    }
+                    Unit
+                }
+                "getKey" -> {
+                    val key = Triple(
+                        args?.getOrNull(0) as? String ?: "",
+                        args?.getOrNull(1) as? String ?: "",
+                        args?.getOrNull(2) as? String ?: "",
+                    )
+                    remoteKeys[key]
+                }
+                "deleteKey" -> {
+                    val key = Triple(
+                        args?.getOrNull(0) as? String ?: "",
+                        args?.getOrNull(1) as? String ?: "",
+                        args?.getOrNull(2) as? String ?: "",
+                    )
+                    remoteKeys.remove(key)
+                    Unit
+                }
+                else -> defaultReturn(method.returnType)
+            }
+        } as RemoteKeyDao
+
         override fun albumDao(): AlbumDao = albumProxy
         override fun songDao(): SongDao = songProxy
         override fun artistDao(): ArtistDao = artistProxy
         override fun playlistDao(): PlaylistDao = playlistProxy
         override fun genreDao(): GenreDao = trackingNoOpDao(countWrites = true)
         override fun musicFolderDao(): MusicFolderDao = trackingNoOpDao(countWrites = true)
-        override fun remoteKeyDao(): RemoteKeyDao = trackingNoOpDao(countWrites = true)
+        override fun remoteKeyDao(): RemoteKeyDao = remoteKeyProxy
         override fun lyricsCacheDao(): LyricsCacheDao = trackingNoOpDao()
         override fun searchDao(): SearchDao = searchProxy
         override fun playbackPersistenceDao(): PlaybackPersistenceDao = trackingNoOpDao()

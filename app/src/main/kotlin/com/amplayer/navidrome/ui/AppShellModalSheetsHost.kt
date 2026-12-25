@@ -667,12 +667,12 @@ private fun SettingsModalHost(
         downloadsViewModel.clearStorageFeedback()
         downloadsViewModel.refreshStorageStats()
     }
+    val activeSupportsFullSync by libraryBrowseViewModel.activeSupportsFullCatalogSync.collectAsStateWithLifecycle()
     SettingsCenterScreen(
         sourceState = SettingsSourceState(
-            activeServer = activeServer,
-            serverCount = servers.size,
-            activeRouteRuntime = activeServer?.let { routeRuntimeStates[it.id] },
-            isLocalScanning = isRefreshing,
+            activeServer = activeServer, serverCount = servers.size,
+            activeRouteRuntime = activeServer?.let { routeRuntimeStates[it.id] }, isLocalScanning = isRefreshing,
+            activeServerSupportsFullCatalogSync = activeServer?.let { !it.isLocalFolder } == true && activeSupportsFullSync,
         ),
         appearanceState = SettingsAppearanceState(
             themeMode = themeMode,

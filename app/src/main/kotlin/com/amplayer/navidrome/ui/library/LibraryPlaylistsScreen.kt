@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -43,7 +44,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicato
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiConfirmationDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
@@ -75,7 +75,6 @@ import com.amplayer.navidrome.ui.showPlaylistMenu
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.distinctUntilChanged
 import ui.feice.mochi.basic.MochiDialogActionRole
-import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.Text
 
 @Composable
@@ -144,8 +143,7 @@ internal fun LibraryPlaylistsScreen(
     val likedHeartIcon = WeiloMochiIcons.heart(selected = true)
 
     BindDockScrollMinimization(
-        listState = listState,
-        onScrollMinimizedChanged = onScrollMinimizedChanged,
+        listState = listState, onScrollMinimizedChanged = onScrollMinimizedChanged,
         allowUpwardExpand = true,
     )
     val collapseState = rememberLargeTitleCollapseState(listState)
@@ -260,17 +258,11 @@ internal fun LibraryPlaylistsScreen(
 
                     !hasAccountPlaylists && deviceOnlyPlaylists.isEmpty() -> {
                         item(key = "plugin_playlists_empty") {
-                            MochiEmptyState(
+                            LibraryEmptyStatePlaceholder(
                                 title = stringResource(R.string.plugin_library_empty_title),
                                 message = stringResource(R.string.plugin_library_empty_body),
-                                icon = {
-                                    WeiloMochiIcon(
-                                        spec = WeiloMochiIcons.Heart,
-                                        selected = false,
-                                        size = 40.dp,
-                                    )
-                                },
-                                modifier = Modifier.padding(top = 24.dp),
+                                iconSpec = WeiloMochiIcons.Heart,
+                                testTag = "plugin_playlists_empty",
                             )
                         }
                     }
@@ -283,7 +275,7 @@ internal fun LibraryPlaylistsScreen(
                                 val likedSubtitle = buildString {
                                     append(stringResource(R.string.plugin_playlists_liked_badge))
                                     if (likedPlaylist.songCount > 0) {
-                                        append(stringResource(R.string.bm_playlist_liked_tracks_suffix, likedPlaylist.songCount))
+                                        append(pluralStringResource(R.plurals.bm_playlist_liked_tracks_suffix_plural, likedPlaylist.songCount, likedPlaylist.songCount))
                                     }
                                 }
                                 LibraryPlaylistRow(
@@ -344,9 +336,8 @@ internal fun LibraryPlaylistsScreen(
                                 contentType = { _, _ -> "library_playlist_row" },
                             ) { index, playlist ->
                                 val sourceKey = "library_plugin_created_${playlist.id}"
-                                val subtitle = stringResource(R.string.bm_tracks_count, playlist.songCount)
-                                val canRename = scopedPluginLibrary.capabilities.supportsPlaylistRename &&
-                                    onRenamePluginPlaylist != null
+                                val subtitle = pluralStringResource(R.plurals.bm_tracks_count_plural, playlist.songCount, playlist.songCount)
+                                val canRename = scopedPluginLibrary.capabilities.supportsPlaylistRename && onRenamePluginPlaylist != null
                                 val canDelete = scopedPluginLibrary.capabilities.supportsPlaylistDelete &&
                                     onDeletePluginPlaylist != null
                                 LibraryPlaylistRow(
@@ -420,7 +411,7 @@ internal fun LibraryPlaylistsScreen(
                                 contentType = { _, _ -> "library_playlist_row" },
                             ) { index, playlist ->
                                 val sourceKey = "library_plugin_subscribed_${playlist.id}"
-                                val subtitle = stringResource(R.string.bm_tracks_count, playlist.songCount)
+                                val subtitle = pluralStringResource(R.plurals.bm_tracks_count_plural, playlist.songCount, playlist.songCount)
                                 val canUnsubscribe = scopedPluginLibrary.capabilities.supportsCollectionSaveMutation &&
                                     onUnsubscribePluginPlaylist != null
                                 LibraryPlaylistRow(
@@ -514,7 +505,7 @@ internal fun LibraryPlaylistsScreen(
                                 else -> R.string.bm_playlist_storage_server
                             },
                         )
-                        val subtitle = stringResource(R.string.bm_playlist_storage_tracks, storageLabel, playlist.songCount)
+                        val subtitle = pluralStringResource(R.plurals.bm_playlist_storage_tracks_plural, playlist.songCount, storageLabel, playlist.songCount)
                         val canCustomizeCover = customArtworkController != null &&
                             PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds, activeServer)
                         val hasCustomCover = customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
@@ -573,6 +564,15 @@ internal fun LibraryPlaylistsScreen(
                         }
                     }
                 }
+            } else if (playlists.isEmpty()) {
+                item(key = "library_playlists_empty") {
+                    LibraryEmptyStatePlaceholder(
+                        title = stringResource(R.string.bm_library_playlists_empty_title),
+                        message = stringResource(R.string.bm_library_playlists_empty_message),
+                        iconSpec = WeiloMochiIcons.ListView,
+                        testTag = "library_playlists_empty",
+                    )
+                }
             } else {
                 itemsIndexed(
                     items = playlists,
@@ -589,7 +589,7 @@ internal fun LibraryPlaylistsScreen(
                             else -> R.string.bm_playlist_storage_server
                         },
                     )
-                    val subtitle = stringResource(R.string.bm_playlist_storage_tracks, storageLabel, playlist.songCount)
+                    val subtitle = pluralStringResource(R.plurals.bm_playlist_storage_tracks_plural, playlist.songCount, storageLabel, playlist.songCount)
                     val canCustomizeCover = customArtworkController != null &&
                         PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds, activeServer)
                     val hasCustomCover = customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)

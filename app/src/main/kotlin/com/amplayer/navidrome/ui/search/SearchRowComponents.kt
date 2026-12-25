@@ -88,6 +88,7 @@ import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
 import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.automationTarget
@@ -672,9 +673,8 @@ internal fun LazyListScope.pluginSearchArtistItems(
             Column(modifier = Modifier.weight(1f)) {
                 Text(text = artist.name, style = AmTheme.typography.body, color = colors.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    text = if (artist.albumCount > 0) stringResource(R.string.bm_search_artist_albums_subtitle, artist.albumCount) else stringResource(R.string.bm_artist),
-                    style = AmTheme.typography.caption1, color = colors.labelSecondary,
-                )
+                    text = if (artist.albumCount > 0) pluralStringResource(R.plurals.bm_search_artist_albums_subtitle_plural, artist.albumCount, artist.albumCount) else stringResource(R.string.bm_artist),
+                    style = AmTheme.typography.caption1, color = colors.labelSecondary)
             }
         }
         if (index < artists.lastIndex) { AmHairlineDivider(startIndent = 76.dp) }

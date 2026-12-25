@@ -386,11 +386,16 @@ internal object AlbumMetadataFormatter {
         if (songCount <= 0) return ""
         val safeDurationMs = totalDurationMs.coerceAtLeast(0L)
         if (safeDurationMs == 0L) {
-            return context?.getString(R.string.bm_songs_count, songCount) ?: "$songCount Songs"
+            return context?.resources?.getQuantityString(R.plurals.bm_songs_count_plural, songCount, songCount)
+                ?: if (songCount == 1) "1 Song" else "$songCount Songs"
         }
         val totalMinutes = (safeDurationMs / 60_000L).coerceAtLeast(1L)
-        return context?.getString(R.string.bm_songs_count_with_minutes, songCount, totalMinutes)
-            ?: "$songCount Songs · About $totalMinutes min"
+        return context?.resources?.getQuantityString(
+            R.plurals.bm_songs_count_with_minutes_plural,
+            songCount,
+            songCount,
+            totalMinutes,
+        ) ?: if (songCount == 1) "1 Song · About $totalMinutes min" else "$songCount Songs · About $totalMinutes min"
     }
 
     /**

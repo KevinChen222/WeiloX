@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,6 +49,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.amTabDestinationIcon
@@ -192,6 +197,11 @@ internal fun BottomBarTabEditorSheet(
     val hoistedReorderIcon = WeiloMochiIcons.reorderThree()
     val hoistedRemoveIcon = WeiloMochiIcons.remove()
     val overscroll = rememberMochiOverscrollEffect()
+    val listState = rememberLazyListState()
+    if (visible) {
+        RegisterAutomationOverlay("settings.bottom_bar_editor.sheet", "*", onDismiss, listOf("settings.bottom_bar_editor."))
+        RegisterAutomationScrollContainer(containerId = "settings.bottom_bar_editor.sheet", listState = listState)
+    }
 
     WeiloMochiSheet(
         visible = visible,
@@ -199,16 +209,18 @@ internal fun BottomBarTabEditorSheet(
         detents = listOf(MochiSheetDetent.Large),
         initialDetent = MochiSheetDetent.Large,
         title = stringResource(R.string.bottom_bar_editor_title),
-        modifier = modifier.testTag("bottom_bar_editor_sheet"),
+        modifier = modifier
+            .automationTarget("settings.bottom_bar_editor.sheet", AutomationTargetType.DIALOG, interactive = false)
+            .testTag("bottom_bar_editor_sheet"),
     ) {
         LazyColumn(
+            state = listState,
             userScrollEnabled = !reorderState.isDragging,
             overscrollEffect = if (reorderState.isDragging) null else overscroll,
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
+                .fillMaxWidth().navigationBarsPadding()
                 .testTag("bottom_bar_editor_list"),
         ) {
             item(key = "bottom_bar_editor_subtitle") {
@@ -360,17 +372,16 @@ internal fun BottomBarTabEditorSheet(
             }
 
             item(key = "bottom_bar_editor_reset_action") {
+                val resetAction = {
+                    haptics.tick()
+                    workingPinned = emptyList()
+                    pendingCommitted = emptyList()
+                    onResetToDefault()
+                }
                 WeiloMochiButton(
-                    onClick = {
-                        haptics.tick()
-                        workingPinned = emptyList()
-                        pendingCommitted = emptyList()
-                        onResetToDefault()
-                    },
-                    enabled = !isDefault,
-                    style = MochiButtonStyle.Tonal,
-                    modifier = Modifier
-                        .fillMaxWidth()
+                    onClick = resetAction, enabled = !isDefault, style = MochiButtonStyle.Tonal,
+                    modifier = Modifier.fillMaxWidth()
+                        .automationTarget("settings.bottom_bar_editor.reset", AutomationTargetType.BUTTON, enabled = !isDefault, onClick = resetAction)
                         .testTag("bottom_bar_editor_reset"),
                 ) {
                     Text(
@@ -605,25 +616,14 @@ private fun AvailableBottomBarTabRow(
     val colors = AmTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
 
+    val tabLabel = stringResource(tab.labelRes)
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(BottomBarEditorRowHeight)
-            .clip(rowShape)
-            .weiloTrackRowPressFeedback(
-                shape = rowShape,
-                interactionSource = interactionSource,
-                enabled = !blockedByLimit,
-            )
-            .graphicsLayer {
-                alpha = if (blockedByLimit) 0.45f else 1f
-            }
+        modifier = modifier.fillMaxWidth().height(BottomBarEditorRowHeight).clip(rowShape)
+            .weiloTrackRowPressFeedback(shape = rowShape, interactionSource = interactionSource, enabled = !blockedByLimit)
+            .graphicsLayer { alpha = if (blockedByLimit) 0.45f else 1f }
+            .automationTarget("settings.bottom_bar_editor.tab", AutomationTargetType.SWITCH, label = tabLabel, entryId = tab.wireKey, enabled = !blockedByLimit, checked = isPinned, onClick = onClick)
             .testTag("bottom_bar_candidate_row_${tab.wireKey}")
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

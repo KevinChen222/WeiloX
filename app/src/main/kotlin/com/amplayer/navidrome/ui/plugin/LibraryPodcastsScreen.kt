@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
@@ -307,11 +308,10 @@ internal fun LibraryPodcastsScreen(
     }
 
     BindDockScrollMinimization(
-        gridState = gridState,
-        onScrollMinimizedChanged = onScrollMinimizedChanged,
-        allowUpwardExpand = true,
+        gridState = gridState, onScrollMinimizedChanged = onScrollMinimizedChanged, allowUpwardExpand = true,
     )
     val collapseState = rememberLargeTitleCollapseState(gridState)
+    RegisterAutomationScrollContainer("library.podcasts", gridState = gridState, collapseState = collapseState)
     val pageTitle = stringResource(R.string.podcast_title)
 
     LibrarySubPageScaffold(

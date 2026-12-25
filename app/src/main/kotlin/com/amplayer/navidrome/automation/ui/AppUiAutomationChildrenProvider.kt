@@ -2,14 +2,27 @@ package com.amplayer.navidrome.automation.ui
 
 import com.amplayer.navidrome.core.automation.navigation.UiChildItem
 import com.amplayer.navidrome.core.automation.spi.UiChildrenPage
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.AlbumListType
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.LibrarySongSortOrder
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.source.PluginItemType
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
+import kotlinx.coroutines.flow.first
 
 internal class AppUiAutomationChildrenProvider(
     private val playbackController: PlaybackController,
     private val registry: UiAutomationRegistry? = null,
+    private val libraryRepository: LibraryRepository? = null,
+    private val sourceRegistry: SourceRegistry? = null,
 ) {
     private data class ChildrenSourceResult(
         val loading: Boolean,
@@ -18,7 +31,7 @@ internal class AppUiAutomationChildrenProvider(
         val isPartial: Boolean = false,
     )
 
-    fun listChildren(
+    suspend fun listChildren(
         bindings: AppShellAutomationBindings?,
         parentId: String,
         params: Map<String, String>,
@@ -33,15 +46,15 @@ internal class AppUiAutomationChildrenProvider(
                 ?: ChildrenSourceResult(loading = false, items = emptyList())
             "plugin.library.section.item" -> bindings?.let { buildPluginSectionItemChildren(it, params) }
                 ?: ChildrenSourceResult(loading = false, items = emptyList())
-            "library.playlists" -> bindings?.let(::buildPlaylistChildren)
+            "library.playlists" -> bindings?.let { buildPlaylistChildren(it) }
                 ?: ChildrenSourceResult(loading = false, items = emptyList())
             "library.playlist.track" -> bindings?.let { buildPlaylistTrackChildren(it, params) }
                 ?: ChildrenSourceResult(loading = false, items = emptyList())
-            "library.albums" -> bindings?.let(::buildAlbumChildren)
+            "library.albums" -> bindings?.let { buildAlbumChildren(it) }
                 ?: ChildrenSourceResult(loading = false, items = emptyList())
-            "library.artists" -> bindings?.let(::buildArtistChildren)
+            "library.artists" -> bindings?.let { buildArtistChildren(it) }
                 ?: ChildrenSourceResult(loading = false, items = emptyList())
-            "library.songs" -> bindings?.let(::buildSongChildren)
+            "library.songs" -> bindings?.let { buildSongChildren(it) }
                 ?: ChildrenSourceResult(loading = false, items = emptyList())
             else -> ChildrenSourceResult(loading = false, items = emptyList())
         }
@@ -66,7 +79,11 @@ internal class AppUiAutomationChildrenProvider(
     }
 
     private fun buildPluginSectionChildren(bindings: AppShellAutomationBindings): ChildrenSourceResult {
+        val activeServerId = bindings.serverSessionViewModel.activeServer.value?.id
         val state = bindings.libraryBrowseViewModel.pluginLibraryState.value
+        if (activeServerId != null && state.serverId != activeServerId) {
+            return ChildrenSourceResult(loading = false, items = emptyList())
+        }
         val items = state.librarySections.mapIndexed { idx, spec ->
             UiChildItem(
                 id = spec.id,
@@ -85,7 +102,11 @@ internal class AppUiAutomationChildrenProvider(
         bindings: AppShellAutomationBindings,
         params: Map<String, String>,
     ): ChildrenSourceResult {
+        val activeServerId = bindings.serverSessionViewModel.activeServer.value?.id
         val state = bindings.libraryBrowseViewModel.pluginLibraryState.value
+        if (activeServerId != null && state.serverId != activeServerId) {
+            return ChildrenSourceResult(loading = false, items = emptyList())
+        }
         val activeSectionId = ((bindings.navState.currentRoute as? BrowseRoute.LibrarySub)?.page
             as? LibrarySubPage.CUSTOM_SECTION)?.sectionId
         val sectionId = params["sectionId"]?.trim()?.takeIf { it.isNotEmpty() }
@@ -130,9 +151,25 @@ internal class AppUiAutomationChildrenProvider(
         )
     }
 
-    private fun buildPlaylistChildren(bindings: AppShellAutomationBindings): ChildrenSourceResult {
-        val playlists = collectAllPlaylists(bindings)
-        val loading = bindings.serverSessionViewModel.activeServer.value?.isPlugin == true &&
+    private suspend fun buildPlaylistChildren(bindings: AppShellAutomationBindings): ChildrenSourceResult {
+        val activeServer = bindings.serverSessionViewModel.activeServer.value
+        val useRoom = supportsFullCatalogSyncForActiveServer(bindings, sourceRegistry)
+        val playlists: List<Playlist> = if (useRoom && activeServer != null) {
+            val fromRoom = resolveRoomPlaylists(
+                libraryRepository,
+                activeServer,
+                bindings.libraryBrowseViewModel.libraryPlaylists.value,
+            )
+            if (fromRoom.isNotEmpty() || !activeServer.isPlugin) {
+                fromRoom
+            } else {
+                collectAllPlaylists(bindings, sourceRegistry).filter { it.serverId == activeServer.id }
+            }
+        } else {
+            collectAllPlaylists(bindings, sourceRegistry)
+        }
+        val loading = !useRoom &&
+            activeServer?.isPlugin == true &&
             bindings.libraryBrowseViewModel.pluginLibraryState.value.isLoadingPlaylists
         val items = playlists.mapIndexed { idx, playlist ->
             UiChildItem(
@@ -161,7 +198,7 @@ internal class AppUiAutomationChildrenProvider(
         }
         val loading = routeState?.isLoading == true
         val knownTotal = routeState?.detail?.playlist?.songCount?.takeIf { it > 0 }
-            ?: collectAllPlaylists(bindings).firstOrNull { it.id == playlistId }?.songCount?.takeIf { it > 0 }
+            ?: collectAllPlaylists(bindings, sourceRegistry).firstOrNull { it.id == playlistId }?.songCount?.takeIf { it > 0 }
         val counts = HashMap<String, Int>()
         val items = songs.mapIndexed { idx, song ->
             val occ = (counts[song.id] ?: 0) + 1
@@ -190,12 +227,24 @@ internal class AppUiAutomationChildrenProvider(
         )
     }
 
-    private fun buildAlbumChildren(bindings: AppShellAutomationBindings): ChildrenSourceResult {
+    private suspend fun buildAlbumChildren(bindings: AppShellAutomationBindings): ChildrenSourceResult {
         val vm = bindings.libraryBrowseViewModel
-        val albums = if (bindings.serverSessionViewModel.activeServer.value?.isPlugin == true) {
-            vm.pluginLibraryState.value.savedAlbums
+        val activeServer = bindings.serverSessionViewModel.activeServer.value
+        val useRoom = supportsFullCatalogSyncForActiveServer(bindings, sourceRegistry)
+        val (albums, knownTotal) = if (!useRoom) {
+            val scoped = vm.pluginLibraryState.value.takeIf { activeServer == null || it.serverId == activeServer.id }
+            scoped?.savedAlbums.orEmpty() to null
+        } else if (activeServer != null) {
+            val effectiveAlbums = resolveRoomAlbums(libraryRepository, activeServer, vm.listenNowSections.value.newestAlbums)
+            val count = if (libraryRepository != null) {
+                queryRoomAlbumCount(libraryRepository, activeServer)
+            } else {
+                vm.realAlbumCount.value.takeIf { it > 0 && vm.activeServerId == activeServer.id }
+                    ?: vm.libraryCounts.value.albumCount.takeIf { it > 0 && vm.activeServerId == activeServer.id }
+            }
+            effectiveAlbums to count
         } else {
-            vm.listenNowSections.value.newestAlbums
+            emptyList<Album>() to null
         }
         val items = albums.mapIndexed { idx, album ->
             UiChildItem(
@@ -208,15 +257,31 @@ internal class AppUiAutomationChildrenProvider(
                 params = mapOf("albumId" to album.id, "index" to idx.toString()),
             )
         }
-        return ChildrenSourceResult(loading = false, items = items)
+        return ChildrenSourceResult(
+            loading = false,
+            items = items,
+            knownTotalCount = knownTotal,
+            isPartial = knownTotal != null && knownTotal > items.size,
+        )
     }
 
-    private fun buildArtistChildren(bindings: AppShellAutomationBindings): ChildrenSourceResult {
+    private suspend fun buildArtistChildren(bindings: AppShellAutomationBindings): ChildrenSourceResult {
         val vm = bindings.libraryBrowseViewModel
-        val artists = if (bindings.serverSessionViewModel.activeServer.value?.isPlugin == true) {
-            vm.pluginLibraryState.value.sortedFollowedArtists
+        val activeServer = bindings.serverSessionViewModel.activeServer.value
+        val useRoom = supportsFullCatalogSyncForActiveServer(bindings, sourceRegistry)
+        val (artists, knownTotal) = if (!useRoom) {
+            val scoped = vm.pluginLibraryState.value.takeIf { activeServer == null || it.serverId == activeServer.id }
+            scoped?.sortedFollowedArtists.orEmpty() to null
+        } else if (activeServer != null) {
+            val effective = resolveRoomArtists(libraryRepository, activeServer, vm.libraryArtists.value.sortedArtists)
+            val count = if (libraryRepository != null) {
+                queryRoomArtistCount(libraryRepository, activeServer)
+            } else {
+                vm.libraryCounts.value.artistCount.takeIf { it > 0 && vm.activeServerId == activeServer.id }
+            }
+            effective to count
         } else {
-            vm.libraryArtists.value.sortedArtists
+            emptyList<Artist>() to null
         }
         val items = artists.mapIndexed { idx, artist ->
             UiChildItem(
@@ -228,14 +293,39 @@ internal class AppUiAutomationChildrenProvider(
                 params = mapOf("artistId" to artist.id, "index" to idx.toString()),
             )
         }
-        return ChildrenSourceResult(loading = false, items = items)
+        return ChildrenSourceResult(
+            loading = false,
+            items = items,
+            knownTotalCount = knownTotal,
+            isPartial = knownTotal != null && knownTotal > items.size,
+        )
     }
 
-    private fun buildSongChildren(bindings: AppShellAutomationBindings): ChildrenSourceResult {
+    private suspend fun buildSongChildren(bindings: AppShellAutomationBindings): ChildrenSourceResult {
         val vm = bindings.libraryBrowseViewModel
-        val isPlugin = bindings.serverSessionViewModel.activeServer.value?.isPlugin == true
-        val songs = if (isPlugin) vm.pluginLibraryState.value.likedSongs else vm.allSongs.value
-        val knownTotal = if (isPlugin) vm.pluginLibraryState.value.likedPlaylist?.songCount?.takeIf { it > 0 } else null
+        val activeServer = bindings.serverSessionViewModel.activeServer.value
+        val useRoom = supportsFullCatalogSyncForActiveServer(bindings, sourceRegistry)
+        val (songs, knownTotal) = if (!useRoom) {
+            val scoped = vm.pluginLibraryState.value.takeIf { activeServer == null || it.serverId == activeServer.id }
+            val liked = scoped?.likedSongs.orEmpty()
+            val total = scoped?.likedPlaylist?.songCount?.takeIf { it > 0 }
+            liked to total
+        } else if (activeServer != null) {
+            val effective = resolveRoomSongs(
+                libraryRepository,
+                activeServer,
+                vm.selectedSongSortOrder.value,
+                vm.allSongs.value,
+            )
+            val count = if (libraryRepository != null) {
+                queryRoomSongCount(libraryRepository, activeServer)
+            } else {
+                vm.libraryCounts.value.songCount.takeIf { it > 0 && vm.activeServerId == activeServer.id }
+            }
+            effective to count
+        } else {
+            emptyList<Song>() to null
+        }
         val counts = HashMap<String, Int>()
         val items = songs.mapIndexed { idx, song ->
             val occ = (counts[song.id] ?: 0) + 1
@@ -304,8 +394,80 @@ internal class AppUiAutomationChildrenProvider(
         return ChildrenSourceResult(loading = false, items = items)
     }
 
-    private companion object {
+    internal companion object {
         const val DEFAULT_PAGE_SIZE: Int = 50
         const val MAX_PAGE_SIZE: Int = 100
+        const val MAX_ROOM_ALBUM_QUERY: Int = 5_000
+
+        suspend fun loadRoomAlbums(repo: LibraryRepository?, server: ServerConfig): List<Album> {
+            if (repo == null) return emptyList()
+            return runSuspendCatching {
+                if (server.isLocalFolder) {
+                    repo.loadLocalAlbums(server.id, AlbumListType.ALPHABETICAL_BY_NAME, MAX_ROOM_ALBUM_QUERY)
+                        .ifEmpty { repo.loadLocalAlbums(server.id, AlbumListType.NEWEST, MAX_ROOM_ALBUM_QUERY) }
+                } else {
+                    val alphabetical = repo.loadCachedHomeAlbums(
+                        server.id, AlbumListType.ALPHABETICAL_BY_NAME, server.musicFolderId, MAX_ROOM_ALBUM_QUERY,
+                    )
+                    val newest = repo.loadCachedHomeAlbums(
+                        server.id, AlbumListType.NEWEST, server.musicFolderId, MAX_ROOM_ALBUM_QUERY,
+                    )
+                    (alphabetical + newest).distinctBy { it.id }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        suspend fun loadRoomArtists(repo: LibraryRepository?, server: ServerConfig): List<Artist> =
+            repo?.let { runSuspendCatching { it.observeArtists(server.id).first().sortedBy { a -> a.name.lowercase() } }.getOrDefault(emptyList()) }
+                .orEmpty()
+
+        suspend fun loadRoomSongs(
+            repo: LibraryRepository?,
+            server: ServerConfig,
+            sortOrder: LibrarySongSortOrder = LibrarySongSortOrder.Default,
+        ): List<Song> = repo?.let { runSuspendCatching { it.observeAllSongs(server.id, sortOrder).first() }.getOrDefault(emptyList()) }
+            .orEmpty()
+
+        suspend fun loadRoomPlaylists(repo: LibraryRepository?, server: ServerConfig): List<Playlist> =
+            repo?.let { runSuspendCatching { it.observePlaylists(server.id).first() }.getOrDefault(emptyList()) }
+                .orEmpty()
+
+        suspend fun resolveRoomAlbums(
+            repo: LibraryRepository?,
+            server: ServerConfig,
+            vmFallbackAlbums: List<Album> = emptyList(),
+        ): List<Album> = if (repo != null) {
+            loadRoomAlbums(repo, server).ifEmpty { vmFallbackAlbums.filter { it.serverId == server.id } }
+        } else {
+            vmFallbackAlbums.filter { it.serverId == server.id }
+        }
+
+        suspend fun resolveRoomArtists(
+            repo: LibraryRepository?,
+            server: ServerConfig,
+            vmCachedArtists: List<Artist> = emptyList(),
+        ): List<Artist> = if (repo != null) loadRoomArtists(repo, server) else vmCachedArtists.filter { it.serverId == server.id }
+
+        suspend fun resolveRoomSongs(
+            repo: LibraryRepository?,
+            server: ServerConfig,
+            sortOrder: LibrarySongSortOrder = LibrarySongSortOrder.Default,
+            vmCachedSongs: List<Song> = emptyList(),
+        ): List<Song> = if (repo != null) loadRoomSongs(repo, server, sortOrder) else vmCachedSongs.filter { it.serverId == server.id }
+
+        suspend fun resolveRoomPlaylists(
+            repo: LibraryRepository?,
+            server: ServerConfig,
+            vmCachedPlaylists: List<Playlist> = emptyList(),
+        ): List<Playlist> = if (repo != null) loadRoomPlaylists(repo, server) else vmCachedPlaylists.filter { it.serverId == server.id }
+
+        suspend fun queryRoomAlbumCount(repo: LibraryRepository?, server: ServerConfig): Int? =
+            repo?.let { runSuspendCatching { it.observeAlbumCount(server.id, server.musicFolderId).first() }.getOrNull() }
+
+        suspend fun queryRoomArtistCount(repo: LibraryRepository?, server: ServerConfig): Int? =
+            repo?.let { runSuspendCatching { it.observeArtistCount(server.id).first() }.getOrNull() }
+
+        suspend fun queryRoomSongCount(repo: LibraryRepository?, server: ServerConfig): Int? =
+            repo?.let { runSuspendCatching { it.observeSongCount(server.id).first() }.getOrNull() }
     }
 }

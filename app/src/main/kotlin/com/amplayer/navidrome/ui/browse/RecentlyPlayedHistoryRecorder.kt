@@ -140,6 +140,17 @@ internal class RecentlyPlayedHistoryRecorder(
         }
     }
 
+    fun evictServer(serverId: ServerId) {
+        recentPlayedItemsByServer.remove(serverId)
+        hydratedServers.remove(serverId)
+        persistMutexByServer.remove(serverId)
+        if (activeServer.value?.id == serverId) {
+            listenNowSections.update { current ->
+                if (current.recentItems.isEmpty()) current else current.copy(recentItems = persistentListOf())
+            }
+        }
+    }
+
     fun cancelHydration() {
         val snapshot = activeHydrationJobs.toList()
         activeHydrationJobs.clear()

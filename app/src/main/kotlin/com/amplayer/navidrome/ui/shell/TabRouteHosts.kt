@@ -331,11 +331,11 @@ internal fun LibraryTabHost(
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
 ) {
     val libraryCounts by libraryBrowseViewModel.libraryCounts.collectAsStateWithLifecycle()
-    val realAlbumCount = if (activeServer.isPlugin) {
+    val supportsRoomCatalog by libraryBrowseViewModel.activeSupportsFullCatalogSync.collectAsStateWithLifecycle()
+    val realAlbumCount = if (!supportsRoomCatalog) {
         0
     } else {
-        libraryBrowseViewModel.realAlbumCount.collectAsStateWithLifecycle().value
-    }
+        libraryBrowseViewModel.realAlbumCount.collectAsStateWithLifecycle().value }
     val hiddenCategories by uiSettingsViewModel.hiddenLibraryCategories.collectAsStateWithLifecycle()
     val categoryOrder by uiSettingsViewModel.libraryCategoryOrder.collectAsStateWithLifecycle()
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()

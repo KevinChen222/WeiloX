@@ -262,6 +262,32 @@
     <string name="bm_search_album_subtitle">专辑 · %1$s</string>
     <string name="bm_search_song_subtitle">歌曲 · %1$s</string>
     <string name="bm_search_artist_albums_subtitle">艺人 · %1$d 张专辑</string>
+    <plurals name="bm_albums_count_plural">
+        <item quantity="other">%1$d 张专辑</item>
+    </plurals>
+    <plurals name="bm_songs_count_plural">
+        <item quantity="other">%1$d 首歌曲</item>
+    </plurals>
+    <plurals name="bm_songs_count_with_minutes_plural">
+        <item quantity="other">%1$d 首歌曲 · 约 %2$d 分钟</item>
+    </plurals>
+    <plurals name="bm_search_artist_albums_subtitle_plural">
+        <item quantity="other">艺人 · %1$d 张专辑</item>
+    </plurals>
+    <plurals name="bm_tracks_count_plural">
+        <item quantity="other">%1$d 首曲目</item>
+    </plurals>
+    <plurals name="bm_playlist_storage_tracks_plural">
+        <item quantity="other">%1$s · %2$d 首曲目</item>
+    </plurals>
+    <plurals name="bm_playlist_liked_tracks_suffix_plural">
+        <item quantity="other">" · %1$d 首曲目"</item>
+    </plurals>
+    <string name="bm_library_playlists_empty_title">暂无歌单</string>
+    <string name="bm_library_playlists_empty_message">点击右上角「+」新建歌单，或在专辑与歌曲菜单中添加曲目。</string>
+    <string name="bm_library_genres_empty_title">暂无流派</string>
+    <string name="bm_library_genres_empty_message">当曲库中的音频包含流派标签后，将自动在此处分类展示。</string>
+    <string name="bm_offline_track_unavailable_toast">离线模式：该曲目未缓存</string>
     <string name="bm_search_genre_electronic">电子</string>
     <string name="bm_search_genre_pop">流行</string>
     <string name="bm_search_genre_jazz">爵士</string>

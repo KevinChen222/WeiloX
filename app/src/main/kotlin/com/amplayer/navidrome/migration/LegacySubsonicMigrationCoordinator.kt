@@ -8,6 +8,8 @@ import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import com.amplayer.navidrome.core.playback.download.OfflineStorageDirs
 import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.data.RecentlyPlayedContainerStorage
+import com.amplayer.navidrome.data.RecentlyPlayedContainerStore
 import java.util.Optional
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -47,6 +49,7 @@ class LegacySubsonicMigrationCoordinator internal constructor(
     private val databaseRemapper: LegacyDatabaseRemapper = LegacyDatabaseRemapper.NoOp,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val recentlyPlayedContainerStore: RecentlyPlayedContainerStorage? = null,
 ) {
     @Inject
     constructor(
@@ -55,12 +58,14 @@ class LegacySubsonicMigrationCoordinator internal constructor(
         tofuCertificateRegistry: TofuCertificateRegistry,
         offlineStorageDirs: OfflineStorageDirs,
         optionalDatabaseRemapper: Optional<LegacyDatabaseRemapper>,
+        recentlyPlayedContainerStore: RecentlyPlayedContainerStore,
     ) : this(
         serverRepository = serverRepository,
         pluginManager = optionalPluginManager.orElse(null),
         tofuCertificateRegistry = tofuCertificateRegistry,
         offlineStorageDirs = offlineStorageDirs,
         databaseRemapper = optionalDatabaseRemapper.orElse(LegacyDatabaseRemapper.NoOp),
+        recentlyPlayedContainerStore = recentlyPlayedContainerStore,
     )
 
     private val migrationMutex = Mutex()
@@ -169,6 +174,7 @@ class LegacySubsonicMigrationCoordinator internal constructor(
             for (legacy in legacyServers) {
                 serverRepository.deleteServer(legacy.id)
                 runSuspendCatching { tofuCertificateRegistry.removeEndpointPins(legacy.id) }
+                runSuspendCatching { recentlyPlayedContainerStore?.clear(legacy.id) }
                 failureReasonsByServerId.update { it - legacy.id }
                 cleared++
             }
@@ -225,6 +231,7 @@ class LegacySubsonicMigrationCoordinator internal constructor(
                     )
                     serverRepository.deleteServer(item.oldServerId)
                     tofuCertificateRegistry.removeEndpointPins(item.oldServerId)
+                    runSuspendCatching { recentlyPlayedContainerStore?.clear(item.oldServerId) }
                     if (lingeringLegacy.isActive) {
                         serverRepository.setActiveServer(item.newServerId)
                     }
@@ -355,6 +362,7 @@ class LegacySubsonicMigrationCoordinator internal constructor(
             ).getOrThrow()
             serverRepository.deleteServer(oldServerId)
             tofuCertificateRegistry.removeEndpointPins(oldServerId)
+            runSuspendCatching { recentlyPlayedContainerStore?.clear(oldServerId) }
             if (config.isActive) {
                 serverRepository.setActiveServer(newServerId)
             }

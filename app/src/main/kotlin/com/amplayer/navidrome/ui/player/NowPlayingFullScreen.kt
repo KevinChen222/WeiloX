@@ -633,7 +633,7 @@ fun NowPlayingFullScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = error,
+                                        text = formatPlaybackErrorMessage(error),
                                         style = AmTheme.typography.caption1,
                                         color = Color.White,
                                         modifier = Modifier.weight(1f),

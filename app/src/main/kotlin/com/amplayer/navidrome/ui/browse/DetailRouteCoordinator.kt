@@ -159,16 +159,16 @@ internal class DetailRouteCoordinator(
         albumSongsLoadMoreJobs.remove(key)?.cancel()
     }
 
-    fun observeAlbumRouteState(
-        serverId: ServerId,
-        albumId: String,
-    ): StateFlow<RouteScopedDetailState<Album, AlbumWithSongs>> {
+    private fun usesRoomDetailMirror(serverId: ServerId): Boolean =
+        serverId.usesRoomCatalogMirror(sourceRegistry, currentPluginLibraryState().takeIf { it.serverId == serverId }?.capabilities)
+
+    fun observeAlbumRouteState(serverId: ServerId, albumId: String): StateFlow<RouteScopedDetailState<Album, AlbumWithSongs>> {
         val key = DetailRouteKey(serverId = serverId, entityId = albumId)
         return albumDetailCache.observe(
             key = key,
             scope = scope,
             upstreamDetail = {
-                if (serverId.isPluginId) flowOf(null) else libraryRepository.observeAlbumDetail(serverId, albumId)
+                if (!usesRoomDetailMirror(serverId)) flowOf(null) else libraryRepository.observeAlbumDetail(serverId, albumId)
             },
             extractSummary = { it.album },
             commitUpstreamDetail = { observed ->
@@ -197,7 +197,7 @@ internal class DetailRouteCoordinator(
             key = key,
             scope = scope,
             upstreamDetail = {
-                if (serverId.isPluginId) flowOf(null) else libraryRepository.observeArtistDetail(serverId, artistId)
+                if (!usesRoomDetailMirror(serverId)) flowOf(null) else libraryRepository.observeArtistDetail(serverId, artistId)
             },
             extractSummary = { it.artist },
             commitUpstreamDetail = { observed ->
@@ -881,10 +881,10 @@ internal class DetailRouteCoordinator(
         force = force,
         cache = albumDetailCache,
         readCached = { serverId, albumId ->
-            if (serverId.isPluginId) null else libraryRepository.getAlbumDetail(serverId, albumId)
+            if (!usesRoomDetailMirror(serverId)) null else libraryRepository.getAlbumDetail(serverId, albumId)
         },
         refresh = { serverId, albumId ->
-            if (serverId.isPluginId) {
+            if (serverId.isPluginId && !usesRoomDetailMirror(serverId)) {
                 val seed = albumDetailCache.snapshot(key, AlbumWithSongs::album).summary
                     ?: Album(id = albumId, serverId = serverId, title = albumId, displayArtist = "")
                 sourceRegistry?.getAlbumDetail(serverId, seed)?.map { raw ->
@@ -927,10 +927,10 @@ internal class DetailRouteCoordinator(
             }
         },
         isFreshInLedger = { serverId, albumId ->
-            if (serverId.isPluginId) false else libraryRepository.isAlbumDetailFresh(serverId, albumId)
+            if (!usesRoomDetailMirror(serverId)) false else libraryRepository.isAlbumDetailFresh(serverId, albumId)
         },
         isDetailComplete = { detail ->
-            if (detail.album.serverId.isPluginId) {
+            if (detail.album.serverId.isPluginId && !usesRoomDetailMirror(detail.album.serverId)) {
                 detail.songs.isNotEmpty()
             } else if (!detail.album.serverId.isLocalFolderId && detail.songs.isEmpty()) {
                 false
@@ -953,7 +953,7 @@ internal class DetailRouteCoordinator(
         extractStarred = { it.album.isStarred },
         withStarred = { detail, starred -> detail.copy(album = detail.album.copy(isStarred = starred)) },
         inMemoryFreshTtlMs = {
-            if (key.serverId.isPluginId) CacheRuntimePolicy.ttlMs(CacheResourceKind.ALBUM_TRACKS) else 0L
+            if (!usesRoomDetailMirror(key.serverId)) CacheRuntimePolicy.ttlMs(CacheResourceKind.ALBUM_TRACKS) else 0L
         },
     )
 
@@ -963,10 +963,10 @@ internal class DetailRouteCoordinator(
         force = force,
         cache = artistDetailCache,
         readCached = { serverId, artistId ->
-            if (serverId.isPluginId) null else libraryRepository.getArtistDetail(serverId, artistId)
+            if (!usesRoomDetailMirror(serverId)) null else libraryRepository.getArtistDetail(serverId, artistId)
         },
         refresh = { serverId, artistId ->
-            if (serverId.isPluginId) {
+            if (serverId.isPluginId && !usesRoomDetailMirror(serverId)) {
                 val cachedArtist = artistDetailCache.snapshot(key, ArtistWithAlbums::artist)
                     .let { it.detail?.artist ?: it.summary }
                     ?: Artist(id = artistId, serverId = serverId, name = artistId)
@@ -1019,7 +1019,7 @@ internal class DetailRouteCoordinator(
             }
         },
         isFreshInLedger = { serverId, artistId ->
-            if (serverId.isPluginId) false else libraryRepository.isArtistDetailFresh(serverId, artistId)
+            if (!usesRoomDetailMirror(serverId)) false else libraryRepository.isArtistDetailFresh(serverId, artistId)
         },
         isDetailComplete = { detail ->
             detail.artist.serverId.isLocalFolderId ||
@@ -1058,7 +1058,7 @@ internal class DetailRouteCoordinator(
             }
         },
         inMemoryFreshTtlMs = {
-            if (key.serverId.isPluginId) CacheRuntimePolicy.ttlMs(CacheResourceKind.ARTIST_ALBUMS) else 0L
+            if (!usesRoomDetailMirror(key.serverId)) CacheRuntimePolicy.ttlMs(CacheResourceKind.ARTIST_ALBUMS) else 0L
         },
     )
 

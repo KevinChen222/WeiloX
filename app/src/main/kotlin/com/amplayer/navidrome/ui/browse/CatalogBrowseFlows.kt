@@ -14,6 +14,8 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.network.CoverArtworkAlbum
 import com.amplayer.navidrome.core.model.AlbumListType
@@ -45,8 +47,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 /**
- * Cohesive builder for Room catalog/Paging 3 streams (strictly short-circuited on `plugin:*`
- * servers except lightweight `observeDevicePlaylists`) and non-ticking derived playback UI slices.
+ * Cohesive builder for Room catalog/Paging 3 streams (strictly short-circuited on plugins with
+ * `supportsFullCatalogSync == false` except lightweight `observeDevicePlaylists`) and non-ticking
+ * derived playback UI slices.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class CatalogBrowseFlows(
@@ -59,7 +62,38 @@ internal class CatalogBrowseFlows(
     selectedGenre: StateFlow<String?>,
     private val libraryRepository: LibraryRepository,
     playbackPersistenceRepository: PlaybackPersistenceRepository,
+    private val sourceRegistry: SourceRegistry? = null,
 ) {
+    private val roomCatalogServer: StateFlow<ServerConfig?> = combine(
+        activeServer,
+        pluginLibraryState.map { it.serverId to it.capabilities.supportsFullCatalogSync }.distinctUntilChanged(),
+        sourceRegistry?.sources
+            ?.map { list -> list.associate { it.serverId to it.capabilities.supportsFullCatalogSync } }
+            ?.distinctUntilChanged()
+            ?: flowOf(emptyMap()),
+    ) { server, (pluginSid, pluginSync), registrySyncMap ->
+        val syncedPluginCaps = if (server != null && server.isPlugin) {
+            val regSync = registrySyncMap[server.id] ?: sourceRegistry?.capabilitiesFor(server.id)?.supportsFullCatalogSync
+            val effectiveSync = regSync ?: (pluginSid == server.id && pluginSync)
+            SourceCapabilities(supportsFullCatalogSync = effectiveSync)
+        } else {
+            null
+        }
+        server?.takeIf { it.usesRoomCatalogMirror(sourceRegistry, syncedPluginCaps) }
+    }.distinctUntilChanged().stateIn(
+        scope = scope,
+        started = SharingStarted.Eagerly,
+        initialValue = activeServer.value?.takeIf { it.usesRoomCatalogMirror(sourceRegistry) },
+    )
+
+    val activeSupportsFullCatalogSync: StateFlow<Boolean> = roomCatalogServer
+        .map { it != null }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = roomCatalogServer.value != null,
+        )
     val nowPlayingPlaybackState: StateFlow<PlaybackUiState> = combine(
         playbackState.map { it.withoutTickingPosition() }.distinctUntilChanged(),
         pluginLibraryState
@@ -162,8 +196,8 @@ internal class CatalogBrowseFlows(
         }
         .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = persistentListOf())
 
-    val libraryArtists: StateFlow<LibraryArtistsState> = activeServer
-        .map { server -> server?.takeUnless { it.isPlugin }?.id }
+    val libraryArtists: StateFlow<LibraryArtistsState> = roomCatalogServer
+        .map { it?.id }
         .distinctUntilChanged()
         .flatMapLatest { serverId ->
             if (serverId == null) {
@@ -178,8 +212,8 @@ internal class CatalogBrowseFlows(
         }
         .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = LibraryArtistsState())
 
-    val libraryMusicFolders: StateFlow<ImmutableList<MusicFolder>> = activeServer
-        .map { server -> server?.takeUnless { it.isPlugin }?.id }
+    val libraryMusicFolders: StateFlow<ImmutableList<MusicFolder>> = roomCatalogServer
+        .map { it?.id }
         .distinctUntilChanged()
         .flatMapLatest { serverId ->
             if (serverId == null) {
@@ -190,8 +224,8 @@ internal class CatalogBrowseFlows(
         }
         .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = persistentListOf())
 
-    val libraryOverview: StateFlow<LibraryOverviewState> = activeServer
-        .map { server -> server?.takeUnless { it.isPlugin }?.id }
+    val libraryOverview: StateFlow<LibraryOverviewState> = roomCatalogServer
+        .map { it?.id }
         .distinctUntilChanged()
         .flatMapLatest { serverId ->
             if (serverId == null) {
@@ -225,8 +259,8 @@ internal class CatalogBrowseFlows(
         }
         .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = LibraryOverviewState())
 
-    val realAlbumCount: StateFlow<Int> = activeServer
-        .map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }
+    val realAlbumCount: StateFlow<Int> = roomCatalogServer
+        .map { server -> server?.let { it.id to it.musicFolderId } }
         .distinctUntilChanged()
         .flatMapLatest { serverPair ->
             if (serverPair == null) flowOf(0)
@@ -234,15 +268,16 @@ internal class CatalogBrowseFlows(
         }
         .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = 0)
 
-    val libraryCounts: StateFlow<LibraryCountsState> = activeServer
-        .map { server -> server?.let { Triple(it.id, it.musicFolderId, it.isPlugin) } }
+    val libraryCounts: StateFlow<LibraryCountsState> = combine(activeServer, roomCatalogServer) { server, roomServer ->
+        server?.let { Triple(it.id, it.musicFolderId, roomServer?.id == it.id) }
+    }
         .distinctUntilChanged()
         .flatMapLatest { serverSpec ->
             if (serverSpec == null) {
                 flowOf(LibraryCountsState())
             } else {
-                val (serverId, musicFolderId, isPlugin) = serverSpec
-                if (isPlugin) {
+                val (serverId, musicFolderId, usesRoomCatalog) = serverSpec
+                if (!usesRoomCatalog) {
                     observeDevicePlaylists(serverId)
                         .map { deviceList -> LibraryCountsState(playlistCount = deviceList.size) }
                         .distinctUntilChanged()
@@ -274,16 +309,16 @@ internal class CatalogBrowseFlows(
         }
         .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = LibraryCountsState())
 
-    val libraryGenres: StateFlow<ImmutableList<Genre>> = activeServer
-        .map { server -> server?.takeUnless { it.isPlugin }?.id }
+    val libraryGenres: StateFlow<ImmutableList<Genre>> = roomCatalogServer
+        .map { it?.id }
         .distinctUntilChanged()
         .flatMapLatest { serverId ->
             if (serverId == null) flowOf(persistentListOf()) else libraryRepository.observeGenres(serverId)
         }
         .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = persistentListOf())
 
-    val libraryPlaylists: StateFlow<ImmutableList<Playlist>> = activeServer
-        .map { server -> server?.takeUnless { it.isPlugin }?.id }
+    val libraryPlaylists: StateFlow<ImmutableList<Playlist>> = roomCatalogServer
+        .map { it?.id }
         .distinctUntilChanged()
         .flatMapLatest { serverId ->
             if (serverId == null) {
@@ -295,8 +330,8 @@ internal class CatalogBrowseFlows(
         }
         .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = persistentListOf())
 
-    val starredItems: StateFlow<StarredItems> = activeServer
-        .map { server -> server?.takeUnless { it.isPlugin }?.id }
+    val starredItems: StateFlow<StarredItems> = roomCatalogServer
+        .map { it?.id }
         .distinctUntilChanged()
         .flatMapLatest { serverId ->
             if (serverId == null) flowOf(StarredItems()) else libraryRepository.observeStarred(serverId)
@@ -304,15 +339,15 @@ internal class CatalogBrowseFlows(
         .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = StarredItems())
 
     val pagedAllSongs: Flow<PagingData<Song>> = combine(
-        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.id }.distinctUntilChanged(),
+        roomCatalogServer.map { it?.id }.distinctUntilChanged(),
         selectedSongSortOrder,
     ) { serverId, sortOrder -> serverId to sortOrder }.flatMapLatest { (serverId, sortOrder) ->
         if (serverId == null) flowOf(PagingData.empty())
         else libraryRepository.pagedAllSongs(serverId = serverId, sortOrder = sortOrder)
     }.cachedIn(scope)
 
-    val pagedRecentlyAddedAlbums: Flow<PagingData<Album>> = activeServer
-        .map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }
+    val pagedRecentlyAddedAlbums: Flow<PagingData<Album>> = roomCatalogServer
+        .map { server -> server?.let { it.id to it.musicFolderId } }
         .distinctUntilChanged()
         .flatMapLatest { serverPair ->
             if (serverPair == null) {
@@ -328,7 +363,7 @@ internal class CatalogBrowseFlows(
         .cachedIn(scope)
 
     val pagedAlbums: Flow<PagingData<Album>> = combine(
-        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
+        roomCatalogServer.map { server -> server?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
         selectedAlbumSortOrder,
     ) { serverPair, sortOrder -> serverPair to sortOrder }.flatMapLatest { (serverPair, sortOrder) ->
         if (serverPair == null) {
@@ -343,7 +378,7 @@ internal class CatalogBrowseFlows(
     }.cachedIn(scope)
 
     val allSongs: StateFlow<ImmutableList<Song>> = combine(
-        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.id }.distinctUntilChanged(),
+        roomCatalogServer.map { it?.id }.distinctUntilChanged(),
         selectedSongSortOrder,
     ) { serverId, sortOrder -> serverId to sortOrder }.flatMapLatest { (serverId, sortOrder) ->
         if (serverId == null) flowOf(persistentListOf())
@@ -355,7 +390,7 @@ internal class CatalogBrowseFlows(
     )
 
     val pagedGenreAlbums: Flow<PagingData<Album>> = combine(
-        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
+        roomCatalogServer.map { server -> server?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
         selectedGenre,
     ) { serverPair, genre -> serverPair to genre }.flatMapLatest { (serverPair, genre) ->
         if (serverPair == null || genre.isNullOrBlank()) {

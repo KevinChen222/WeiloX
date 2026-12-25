@@ -160,8 +160,8 @@ internal fun formatArtistAlbumCardSubtitle(
                 context?.getString(R.string.bm_artist_album_year_tracks, validYear, album.songCount)
                     ?: "$validYear · ${album.songCount} tracks"
             album.songCount > 0 ->
-                context?.getString(R.string.bm_tracks_count, album.songCount)
-                    ?: "${album.songCount} Tracks"
+                context?.resources?.getQuantityString(R.plurals.bm_tracks_count_plural, album.songCount, album.songCount)
+                    ?: if (album.songCount == 1) "1 Track" else "${album.songCount} Tracks"
             else -> validYear?.toString()
         }
         else -> validYear?.toString()
@@ -180,8 +180,8 @@ internal fun formatArtistAlbumCardDisplaySubtitle(
                 context?.getString(R.string.bm_artist_album_display_year_tracks, validYear, album.songCount)
                     ?: "$validYear · ${album.songCount} tracks"
             album.songCount > 0 ->
-                context?.getString(R.string.bm_tracks_count, album.songCount)
-                    ?: "${album.songCount} Tracks"
+                context?.resources?.getQuantityString(R.plurals.bm_tracks_count_plural, album.songCount, album.songCount)
+                    ?: if (album.songCount == 1) "1 Track" else "${album.songCount} Tracks"
             else -> validYear?.let { context?.getString(R.string.bm_year_label, it) ?: it.toString() }
         }
         else -> validYear?.let { context?.getString(R.string.bm_year_label, it) ?: it.toString() }

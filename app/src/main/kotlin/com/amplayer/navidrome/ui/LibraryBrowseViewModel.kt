@@ -68,6 +68,7 @@ import com.amplayer.navidrome.ui.browse.PluginLibraryCoordinator
 import com.amplayer.navidrome.ui.browse.QuickPlayQueueCoordinator
 import com.amplayer.navidrome.ui.browse.SearchBrowseCoordinator
 import com.amplayer.navidrome.ui.browse.mapBrowseState
+import com.amplayer.navidrome.ui.browse.supportsRemoteFullCatalogSync
 import com.amplayer.navidrome.ui.common.ShareMediaCoordinator
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
@@ -398,11 +399,8 @@ class LibraryBrowseViewModel internal constructor(
     val artistPickerTargets: StateFlow<ImmutableList<ArtistRef>> = _artistPickerTargets.asStateFlow()
 
     private val listenNowLoader = ListenNowLoader(
-        libraryRepository = libraryRepository,
-        sessionCoordinator = sessionCoordinator,
-        sourceRegistry = sourceRegistry,
-        snapshotStorage = effectiveSnapshotStorage,
-        clockMs = clockMs,
+        libraryRepository = libraryRepository, sessionCoordinator = sessionCoordinator,
+        sourceRegistry = sourceRegistry, snapshotStorage = effectiveSnapshotStorage, clockMs = clockMs,
     )
 
     private val searchCoordinator = SearchBrowseCoordinator(
@@ -415,22 +413,10 @@ class LibraryBrowseViewModel internal constructor(
     )
 
     private val pluginCoordinator = PluginLibraryCoordinator(
-        scope = scope,
-        activeServer = activeServer,
-        playbackState = playbackState,
-        sessionCoordinator = sessionCoordinator,
-        listenNowLoader = listenNowLoader,
-        refreshSlot = refreshSlot,
-        listenNowSections = _listenNowSections,
-        isRefreshing = _isRefreshing,
-        selectedFavoritesCategory = _selectedFavoritesCategory,
-        sourceRegistry = sourceRegistry,
-        pluginManager = pluginManager,
-        snapshotStorage = effectiveSnapshotStorage,
-        getString = getString,
-        clockMs = clockMs,
-        onSearchMetadataChanged = searchCoordinator::bumpSearchRefresh,
-        podcastResumeCheckpoints = playbackController.podcastResumeCheckpoints,
+        scope, activeServer, playbackState, sessionCoordinator, listenNowLoader, refreshSlot,
+        _listenNowSections, _isRefreshing, _selectedFavoritesCategory, sourceRegistry, pluginManager,
+        effectiveSnapshotStorage, getString, clockMs, searchCoordinator::bumpSearchRefresh,
+        playbackController.podcastResumeCheckpoints,
     )
 
     val pluginLibraryState: StateFlow<PluginLibraryState> = pluginCoordinator.pluginLibraryState
@@ -441,16 +427,13 @@ class LibraryBrowseViewModel internal constructor(
     val genreCoverArtIds: StateFlow<ImmutableMap<String, String>> = searchCoordinator.genreCoverArtIds
 
     private val catalogFlows = CatalogBrowseFlows(
-        scope = scope,
-        activeServer = activeServer,
-        playbackState = playbackState,
-        pluginLibraryState = pluginLibraryState,
-        selectedAlbumSortOrder = selectedAlbumSortOrder,
-        selectedSongSortOrder = _selectedSongSortOrder,
-        selectedGenre = _selectedGenre,
-        libraryRepository = libraryRepository,
-        playbackPersistenceRepository = playbackPersistenceRepository,
+        scope = scope, activeServer = activeServer, playbackState = playbackState,
+        pluginLibraryState = pluginLibraryState, selectedAlbumSortOrder = selectedAlbumSortOrder,
+        selectedSongSortOrder = _selectedSongSortOrder, selectedGenre = _selectedGenre,
+        libraryRepository = libraryRepository, playbackPersistenceRepository = playbackPersistenceRepository,
+        sourceRegistry = sourceRegistry,
     )
+    val activeSupportsFullCatalogSync: StateFlow<Boolean> = catalogFlows.activeSupportsFullCatalogSync
 
     val nowPlayingPlaybackState: StateFlow<PlaybackUiState> = catalogFlows.nowPlayingPlaybackState
     val playbackPositionMs: StateFlow<Long> = catalogFlows.playbackPositionMs
@@ -520,24 +503,18 @@ class LibraryBrowseViewModel internal constructor(
     val pagedGenreAlbums: Flow<PagingData<Album>> = catalogFlows.pagedGenreAlbums
 
     private val syncAndLocalCoordinator = CatalogSyncAndLocalCoordinator(
-        scope = scope,
-        serverRepository = serverRepository,
-        activeServer = activeServer,
-        playbackState = playbackState,
-        libraryRepository = libraryRepository,
-        localFolderLibraryManager = localFolderLibraryManager,
-        sessionCoordinator = sessionCoordinator,
-        uiPreferencesRepository = uiPreferencesRepository,
-        listenNowLoader = listenNowLoader,
-        refreshSlot = refreshSlot,
-        listenNowSections = _listenNowSections,
-        isRefreshing = _isRefreshing,
-        libraryCounts = libraryCounts,
-        allSongs = allSongs,
-        detailCoordinator = detailCoordinator,
-        quickPlayCoordinator = quickPlayCoordinator,
-        fullCatalogSyncStartupDelayMs = fullCatalogSyncStartupDelayMs,
+        scope = scope, serverRepository = serverRepository, activeServer = activeServer,
+        playbackState = playbackState, libraryRepository = libraryRepository,
+        localFolderLibraryManager = localFolderLibraryManager, sessionCoordinator = sessionCoordinator,
+        uiPreferencesRepository = uiPreferencesRepository, listenNowLoader = listenNowLoader,
+        refreshSlot = refreshSlot, listenNowSections = _listenNowSections, isRefreshing = _isRefreshing,
+        libraryCounts = libraryCounts, allSongs = allSongs, detailCoordinator = detailCoordinator,
+        quickPlayCoordinator = quickPlayCoordinator, fullCatalogSyncStartupDelayMs = fullCatalogSyncStartupDelayMs,
         getString = getString,
+        supportsRemoteFullCatalogSync = { srv ->
+            srv.supportsRemoteFullCatalogSync(sourceRegistry, pluginLibraryState.value.takeIf { it.serverId == srv.id }?.capabilities)
+        },
+        onPluginRebuildHomeRefresh = { srv, epoch -> pluginCoordinator.launchPluginHomeRefresh(srv, epoch, force = true) },
     )
 
     val isRefreshingSongs: StateFlow<Boolean> = syncAndLocalCoordinator.isRefreshingSongs
@@ -615,6 +592,10 @@ class LibraryBrowseViewModel internal constructor(
                         }
                         server.isPlugin -> {
                             pluginCoordinator.launchPluginHomeRefresh(server, epoch)
+                            val plState = pluginLibraryState.value.takeIf { it.serverId == server.id }
+                            val authReady = (sourceRegistry?.capabilitiesFor(server.id) ?: plState?.capabilities)?.supportsUserAuth != true || plState?.isLoggedIn == true
+                            if (authReady && server.supportsRemoteFullCatalogSync(sourceRegistry, plState?.capabilities))
+                                syncAndLocalCoordinator.launchPluginCatalogSync(server, epoch, plState?.authRevision ?: 0L)
                         }
                         else -> {
                             quickPlayCoordinator.restoreRecentPlayedItemsForServer(server.id)
@@ -628,10 +609,26 @@ class LibraryBrowseViewModel internal constructor(
         }
 
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            pluginLibraryState.map { Triple(it.serverId, it.authRevision, it.isLoggedIn) }
-                .distinctUntilChanged().drop(1).collect { (sid, _, _) ->
-                    if (sid != null && sid.isPluginId) detailCoordinator.onPluginAuthStateChanged(sid)
+            pluginLibraryState.map {
+                Triple(it.serverId, it.authRevision, it.isLoggedIn to it.capabilities.supportsFullCatalogSync)
+            }.distinctUntilChanged().drop(1).collect { (sid, authRev, flags) ->
+                val (isLoggedIn, supportsSync) = flags
+                if (sid != null && sid.isPluginId) {
+                    detailCoordinator.onPluginAuthStateChanged(sid)
+                    val active = activeServer.value
+                    val caps = pluginLibraryState.value.capabilities
+                    if (active != null && active.id == sid && supportsSync && (!caps.supportsUserAuth || isLoggedIn)) {
+                        syncAndLocalCoordinator.launchPluginCatalogSync(active, sessionCoordinator.currentEpoch(), authRev)
+                    }
                 }
+            }
+        }
+        scope.launch {
+            var knownServerIds: Set<ServerId>? = null
+            serverRepository.servers.map { list -> list.mapTo(HashSet()) { it.id } }.distinctUntilChanged().collect { nextIds ->
+                knownServerIds?.forEach { oldId -> if (oldId !in nextIds) quickPlayCoordinator.evictRecentlyPlayedServer(oldId) }
+                knownServerIds = nextIds
+            }
         }
         pluginCoordinator.startObservers()
         searchCoordinator.startObservers()
@@ -977,6 +974,9 @@ class LibraryBrowseViewModel internal constructor(
                 pluginCoordinator.launchPluginHomeRefresh(server, epoch, force = true)
                 if (pluginLibraryState.value.isLoggedIn) {
                     pluginCoordinator.launchPluginHomeAccountData(server.id, epoch, force = true)
+                }
+                if (activeSupportsFullCatalogSync.value) {
+                    syncAndLocalCoordinator.launchPluginCatalogSync(server, epoch, pluginLibraryState.value.authRevision, forceMetadata = true)
                 }
             }
             else -> syncAndLocalCoordinator.launchOnlineHomeRefresh(server, epoch, force = true)

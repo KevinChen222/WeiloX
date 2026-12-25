@@ -28,6 +28,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogScrollContent
@@ -182,22 +185,19 @@ internal fun AppUpdateDialog(
         AppUpdateDialogState.Hidden -> emptyList()
     }
 
+    if (visible) {
+        RegisterAutomationOverlay("app.update.dialog", "*", { if (!isDownloading) onDismissLater() }, listOf("app.update."))
+    }
+
     WeiloMochiDialog(
         visible = visible,
         onDismissRequest = { if (!isDownloading) onDismissLater() },
         title = title,
-        icon = {
-            WeiloMochiIcon(
-                spec = iconSpec,
-                selected = true,
-                tint = iconTint,
-                size = 28.dp,
-            )
-        },
-        dismissOnOutsideTap = !isDownloading,
-        dismissOnBack = !isDownloading,
-        actions = actions,
-        modifier = Modifier.testTag("app_update_dialog"),
+        icon = { WeiloMochiIcon(spec = iconSpec, selected = true, tint = iconTint, size = 28.dp) },
+        dismissOnOutsideTap = !isDownloading, dismissOnBack = !isDownloading, actions = actions,
+        modifier = Modifier
+            .automationTarget("app.update.dialog", AutomationTargetType.DIALOG, label = title, interactive = false)
+            .testTag("app_update_dialog"),
     ) {
         when (shown) {
             is AppUpdateDialogState.UpdateAvailable -> {

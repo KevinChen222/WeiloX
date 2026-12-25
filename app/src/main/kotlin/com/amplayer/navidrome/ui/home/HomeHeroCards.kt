@@ -31,6 +31,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import coil3.compose.asPainter
 import coil3.compose.rememberAsyncImagePainter
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.NetworkOnlyCrossfadeTransitionFactory
@@ -110,6 +112,14 @@ internal fun HomeHeroAlbumCard(
         modifier = Modifier
             .width(HOME_HERO_CARD_WIDTH_DP.dp)
             .height(HOME_HERO_CARD_HEIGHT_DP.dp)
+            .automationTarget(
+                id = "home.hero.card",
+                type = AutomationTargetType.ALBUM_CARD,
+                label = album.title,
+                dataId = album.id,
+                entryId = sourceKey,
+                onClick = onClick,
+            )
             .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
             .amContextMenuAnchorTrigger(
                 onTap = onClick,

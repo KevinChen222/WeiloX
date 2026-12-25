@@ -25,10 +25,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -107,6 +109,7 @@ internal fun LibraryArtistsScreen(
         allowUpwardExpand = true,
     )
     val collapseState = rememberLargeTitleCollapseState(listState)
+    RegisterAutomationScrollContainer("library.artists", listState = listState, collapseState = collapseState)
 
     LaunchedEffect(listState, isPluginSource, hasMorePluginArtists, isLoadingPluginArtists, artists.size) {
         if (!isPluginSource || !hasMorePluginArtists || isLoadingPluginArtists) return@LaunchedEffect
@@ -313,7 +316,7 @@ internal fun LibraryArtistsScreen(
                                 )
                                 if (!isPluginSource || artist.albumCount > 0) {
                                     BasicText(
-                                        text = stringResource(R.string.bm_albums_count, artist.albumCount),
+                                        text = pluralStringResource(R.plurals.bm_albums_count_plural, artist.albumCount, artist.albumCount),
                                         style = artistCountStyle,
                                         maxLines = 1,
                                     )

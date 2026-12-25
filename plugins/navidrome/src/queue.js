@@ -25,7 +25,10 @@ function isIndexBasedQueueUnsupported(err) {
 }
 
 async function getPlayQueue() {
-  const caps = capabilities.getCachedCapabilities();
+  let caps = capabilities.getCachedCapabilities();
+  if (Number(caps.indexBasedQueue) < 1 && !capabilities.isCacheFresh(caps)) {
+    caps = await capabilities.ensureCapabilities();
+  }
   const tryIndexQueue = Number(caps.indexBasedQueue) >= 1;
 
   if (tryIndexQueue) {
@@ -81,7 +84,10 @@ async function savePlayQueue(payload) {
     mappers.idString(data.currentSongId) ||
     (currentIndex !== null ? songIds[currentIndex] : null);
 
-  const caps = capabilities.getCachedCapabilities();
+  let caps = capabilities.getCachedCapabilities();
+  if (Number(caps.indexBasedQueue) < 1 && !capabilities.isCacheFresh(caps)) {
+    caps = await capabilities.ensureCapabilities();
+  }
   const tryIndexQueue = Number(caps.indexBasedQueue) >= 1;
 
   if (tryIndexQueue) {

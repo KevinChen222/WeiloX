@@ -257,6 +257,7 @@ internal fun HomeCustomizeFooterButton(
     } else {
         colors.bgGroupedPrimary
     }
+    val customizeLabel = stringResource(R.string.home_customize_button)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -266,6 +267,12 @@ internal fun HomeCustomizeFooterButton(
         Row(
             modifier = Modifier
                 .testTag("home_customize_footer_button")
+                .automationTarget(
+                    id = "home.customize",
+                    type = AutomationTargetType.BUTTON,
+                    label = customizeLabel,
+                    onClick = onClick,
+                )
                 .clip(AmHardwareShapes.Capsule)
                 .background(pillColor, AmHardwareShapes.Capsule)
                 .weiloTrackRowPressFeedback(
@@ -288,7 +295,7 @@ internal fun HomeCustomizeFooterButton(
                 tint = colors.brandText,
             )
             Text(
-                text = stringResource(R.string.home_customize_button),
+                text = customizeLabel,
                 style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.brandText,
             )

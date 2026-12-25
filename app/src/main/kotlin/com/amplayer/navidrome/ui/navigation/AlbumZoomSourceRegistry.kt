@@ -15,9 +15,31 @@ internal class AlbumZoomSourceRegistry {
     /** Live already-decoded painters registered by mounted source cards (cleared on dispose). */
     private val sourceCoverPainters = HashMap<String, Painter>()
 
+    /** Live root-space bounds resolvers registered by mounted source cards for on-demand close checks. */
+    private val sourceLiveBoundsResolvers = HashMap<String, () -> AlbumZoomLiveAnchorSnapshot?>()
+
     /** Live top-chrome proxy layers registered by mounted source browse screens (cleared on dispose). */
     private val sourceTopChromes = HashMap<AlbumZoomTopChromeKey, AlbumZoomSourceTopChromeState>()
     private var sourceTopChromeVersion: Int by mutableIntStateOf(0)
+
+    fun registerSourceLiveBoundsResolver(
+        sourceKey: String,
+        resolver: () -> AlbumZoomLiveAnchorSnapshot?,
+    ) {
+        sourceLiveBoundsResolvers[sourceKey] = resolver
+    }
+
+    fun unregisterSourceLiveBoundsResolver(
+        sourceKey: String,
+        resolver: () -> AlbumZoomLiveAnchorSnapshot?,
+    ) {
+        if (sourceLiveBoundsResolvers[sourceKey] === resolver) {
+            sourceLiveBoundsResolvers.remove(sourceKey)
+        }
+    }
+
+    fun resolveSourceLiveBounds(sourceKey: String): AlbumZoomLiveAnchorSnapshot? =
+        sourceLiveBoundsResolvers[sourceKey]?.invoke()
 
     fun registerSourceCoverPainter(sourceKey: String, painter: Painter?) {
         if (painter == null) {

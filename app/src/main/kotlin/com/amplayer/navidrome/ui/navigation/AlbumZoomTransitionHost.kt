@@ -81,6 +81,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPaint
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmImmersiveColorBackdrop
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.ResolvedCoverMemoryCacheHit
@@ -347,10 +348,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
     val defaultHeroSizePx = if (isActivePodcast) {
         with(density) { 220.dp.toPx() }
     } else {
-        (fullW * 0.677f).coerceIn(
-            with(density) { 240.dp.toPx() },
-            with(density) { 304.dp.toPx() },
-        )
+        (fullW * 0.677f).coerceIn(with(density) { 240.dp.toPx() }, with(density) { 304.dp.toPx() })
     }
     val defaultHeroTopPx = if (isActivePodcast) {
         statusBarTopPx + with(density) {
@@ -366,11 +364,13 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         bottom = defaultHeroTopPx + defaultHeroSizePx,
     )
 
+    val bottomChromeExclusionPx = with(density) { (LocalAmBottomChromePadding.current - 12.dp).coerceAtLeast(0.dp).toPx() }
     SideEffect {
         controller.hostViewportSize = Size(fullW, fullH)
         controller.hostOriginInRoot = hostOriginInRoot
         controller.screenCornerRadiusPx = screenCornerRadiusPx
         controller.heroVisibleTopBoundaryPx = heroVisibleTopBoundaryPx
+        controller.bottomChromeExclusionPx = bottomChromeExclusionPx
         controller.densityPxPerDp = density.density
         controller.defaultHeroBoundsInHost = defaultHeroRect
     }

@@ -407,10 +407,10 @@ object UiNavigationPlanner {
 
     private fun ensureLibrarySubpage(b: StepBuilder, s: UiHostSnapshot, subpage: String) {
         val cleanShell = !s.isPlayerExpanded && !s.isSettingsOpen && !s.isServersOpen && !s.isLicensesOpen
-        if (cleanShell && s.currentPage == subpage) return
+        if (cleanShell && (s.currentPage == subpage || (subpage == "library.downloads" && s.isDownloadsOpen))) return
         if (s.currentTab != "library") {
             b.add(STEP_SELECT_TAB, "library", "library", mapOf("tab" to "library"))
-        } else if (cleanShell && s.currentPage.startsWith("library.") && s.currentPage != subpage) {
+        } else if (cleanShell && !s.isDownloadsOpen && s.currentPage.startsWith("library.") && s.currentPage != subpage) {
             b.add(STEP_NAVIGATE_BACK, "library", "navigation.back")
         }
         b.add(STEP_OPEN_SUBPAGE, subpage, subpage, mapOf("subPage" to subpage))

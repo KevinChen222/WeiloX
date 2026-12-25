@@ -205,6 +205,7 @@ internal fun AdbPlaylistGrantsSubPage(
             AdbPlaylistGrantsCard(
                 sessionManager = sessionManager,
                 pluginManager = entryPoint?.optionalPluginManager()?.orElse(null),
+                serverRepository = entryPoint?.serverRepository(),
                 sessionCoordinator = entryPoint?.serverSessionCoordinator(),
                 snapshot = snapshot,
             )

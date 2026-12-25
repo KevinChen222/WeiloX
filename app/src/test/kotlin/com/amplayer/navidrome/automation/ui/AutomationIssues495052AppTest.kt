@@ -329,7 +329,7 @@ class AutomationIssues495052AppTest {
     }
 
     @Test
-    fun `state provider populates all 16 playback overlay and lyrics fields and children provider exposes queue and licenses`() {
+    fun `state provider populates all 16 playback overlay and lyrics fields and children provider exposes queue and licenses`() = runTest {
         val s1 = sampleSong("s1", "First Song")
         val s2 = sampleSong("s2", "Second Song").copy(isStarred = true)
         val playbackState = PlaybackUiState(

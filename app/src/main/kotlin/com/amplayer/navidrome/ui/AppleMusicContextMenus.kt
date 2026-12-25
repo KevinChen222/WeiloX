@@ -164,7 +164,8 @@ internal fun buildSongMoreMenuSpec(
     saveOfflineLabel: String? = null,
     showLyricsControls: Boolean = false,
     lyricsControlsSubtitle: String? = null,
-    includeAddToLibrary: Boolean = true,
+    includeAddToLibrary: Boolean = !song.serverId.isLocalFolderId,
+    includeShare: Boolean = !song.serverId.isLocalFolderId,
     includePlaySingleSongOnly: Boolean = false,
     showRating: Boolean = false,
     context: Context? = null,
@@ -173,7 +174,7 @@ internal fun buildSongMoreMenuSpec(
     val resolvedMediaInfoLabel = mediaInfoLabel?.takeIf { it.isNotBlank() }
         ?: ctx.menuStr(R.string.bm_menu_view_credits, "View Credits")
     val quickActions = buildList {
-        if (includeAddToLibrary) {
+        if (includeAddToLibrary && !song.serverId.isLocalFolderId) {
             add(
                 AmContextMenuAction(
                     id = "add_to_library",
@@ -202,13 +203,9 @@ internal fun buildSongMoreMenuSpec(
                 activeTint = accentColor,
             ),
         )
-        add(
-            AmContextMenuAction(
-                id = "share",
-                label = ctx.menuStr(R.string.bm_share, "Share"),
-                icon = AmIcons.ShareSquareFilled,
-            ),
-        )
+        if (includeShare) {
+            add(AmContextMenuAction(id = "share", label = ctx.menuStr(R.string.bm_share, "Share"), icon = AmIcons.ShareSquareFilled))
+        }
     }.toImmutableList()
 
     val albumSubtitle = song.albumTitle?.takeIf { it.isNotBlank() }
@@ -330,38 +327,40 @@ internal fun buildAlbumMoreMenuSpec(
     accentColor: Color? = null,
     includePlayNext: Boolean = true,
     includePlayLater: Boolean = true,
+    includeAddToLibrary: Boolean = !album.serverId.isLocalFolderId,
+    includeShare: Boolean = !album.serverId.isLocalFolderId,
     context: Context? = null,
 ): BuiltContextMenuSpec {
     val ctx = resolveMenuContext(context)
-    val quickActions = listOf(
-        AmContextMenuAction(
-            id = "add_to_library",
-            label = if (isDownloaded) {
-                ctx.menuStr(R.string.bm_saved_offline, "Saved")
-            } else {
-                ctx.menuStr(R.string.bm_save_offline, "Save Offline")
-            },
-            icon = AmIcons.AddCircleFilled,
-            isActive = isDownloaded,
-            activeTint = accentColor,
-        ),
-        AmContextMenuAction(
-            id = "favorite",
-            label = if (album.isStarred) {
-                ctx.menuStr(R.string.bm_favorited, "Favorited")
-            } else {
-                ctx.menuStr(R.string.bm_favorite, "Favorite")
-            },
-            icon = if (album.isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
-            isActive = album.isStarred,
-            activeTint = accentColor,
-        ),
-        AmContextMenuAction(
-            id = "share",
-            label = ctx.menuStr(R.string.bm_share, "Share"),
-            icon = AmIcons.ShareSquareFilled,
-        ),
-    ).toImmutableList()
+    val quickActions = buildList {
+        if (includeAddToLibrary) {
+            add(
+                AmContextMenuAction(
+                    id = "add_to_library",
+                    label = if (isDownloaded) {
+                        ctx.menuStr(R.string.bm_saved_offline, "Saved")
+                    } else {
+                        ctx.menuStr(R.string.bm_save_offline, "Save Offline")
+                    },
+                    icon = AmIcons.AddCircleFilled,
+                    isActive = isDownloaded,
+                    activeTint = accentColor,
+                ),
+            )
+        }
+        add(
+            AmContextMenuAction(
+                id = "favorite",
+                label = if (album.isStarred) ctx.menuStr(R.string.bm_favorited, "Favorited") else ctx.menuStr(R.string.bm_favorite, "Favorite"),
+                icon = if (album.isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
+                isActive = album.isStarred,
+                activeTint = accentColor,
+            ),
+        )
+        if (includeShare) {
+            add(AmContextMenuAction(id = "share", label = ctx.menuStr(R.string.bm_share, "Share"), icon = AmIcons.ShareSquareFilled))
+        }
+    }.toImmutableList()
 
     val actions = buildList {
         // Group 1
@@ -454,7 +453,8 @@ internal fun AmContextMenuState.showSongMenu(
         saveOfflineLabel = saveOfflineLabel,
         showLyricsControls = showLyricsControls,
         lyricsControlsSubtitle = lyricsControlsSubtitle,
-        includeAddToLibrary = onDownload != null,
+        includeAddToLibrary = onDownload != null && !song.serverId.isLocalFolderId,
+        includeShare = !song.serverId.isLocalFolderId,
         includePlaySingleSongOnly = onPlaySingleSongOnly != null,
         showRating = showRating || onRateSong != null,
         context = ctx,

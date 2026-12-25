@@ -17,8 +17,8 @@
     <string name="downloads_wifi_only_title">Download on Wi-Fi Only</string>
     <string name="downloads_wifi_only_subtitle">Automatically pause offline downloads when switching to cellular</string>
     <string name="downloads_stream_cache_header">Stream Cache</string>
-    <string name="downloads_stream_cache_label">Stream Cache: </string>
-    <string name="downloads_permanent_offline_label">Permanent Offline: </string>
+    <string name="downloads_stream_cache_label">"Stream Cache: "</string>
+    <string name="downloads_permanent_offline_label">"Permanent Offline: "</string>
     <string name="downloads_cache_off">Off</string>
     <string name="downloads_stream_cache_cleared_toast">Stream cache cleared</string>
     <string name="downloads_clear_stream_cache_button">Clear Stream Cache (keeps offline downloads)</string>
@@ -51,7 +51,15 @@
 
     <!-- Local Folder Browser, Manager & Scanner Settings -->
     <string name="local_browser_subfolder_count">%1$d subfolders</string>
+    <plurals name="local_browser_subfolder_count_plural">
+        <item quantity="one">%1$d subfolder</item>
+        <item quantity="other">%1$d subfolders</item>
+    </plurals>
     <string name="local_browser_song_count">%1$d tracks</string>
+    <plurals name="local_browser_song_count_plural">
+        <item quantity="one">%1$d track</item>
+        <item quantity="other">%1$d tracks</item>
+    </plurals>
     <string name="local_folder_notice_state_changed">Folder state changed. Please select again.</string>
     <string name="local_folder_notice_pick_grantable">Please choose a local music folder that can be granted access.</string>
     <string name="local_folder_notice_persist_permission_failed">Unable to save read permission for this folder. Please grant access again.</string>
@@ -142,6 +150,10 @@
     <string name="playlist_dialog_create">Create</string>
     <string name="playlist_dialog_save_device_fallback">Save as Device-Only Playlist</string>
     <string name="playlist_track_count">%1$d tracks</string>
+    <plurals name="playlist_track_count_plural">
+        <item quantity="one">%1$d track</item>
+        <item quantity="other">%1$d tracks</item>
+    </plurals>
     <string name="playlist_track_count_device">%1$s · Device Only</string>
     <string name="playlist_editor_no_songs">No tracks available to add</string>
     <string name="playlist_editor_same_library_required">Please select tracks from the same music library</string>

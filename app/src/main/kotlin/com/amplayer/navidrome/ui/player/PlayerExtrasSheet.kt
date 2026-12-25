@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +38,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import androidx.compose.ui.text.font.FontWeight
@@ -204,6 +207,7 @@ internal fun PlayerExtrasSheet(
         AmHairlineDivider(color = Color(0x22FFFFFF))
 
         val sheetScrollState = rememberScrollState()
+        if (visible) RegisterAutomationScrollContainer("player.toolbox.sheet", scrollState = sheetScrollState)
         val sheetOverscroll = rememberMochiOverscrollEffect()
         Column(
             modifier = Modifier
@@ -259,9 +263,10 @@ internal fun PlayerExtrasSheet(
                             }
                         }
 
-                        WeiloMochiChipGroup(
-                            contentPadding = PaddingValues(0.dp),
-                            spacing = 6.dp,
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             SleepPresetsMin.forEach { mins ->
                                 WeiloMochiChip(
@@ -342,26 +347,21 @@ internal fun PlayerExtrasSheet(
                         val wheelTextStyle = remember(baseWheelTextStyle) {
                             baseWheelTextStyle.tabularNumbers.copy(fontSize = 20.sp, lineHeight = 24.sp)
                         }
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                        val wheelUnit = stringResource(R.string.player_extras_sleep_wheel_unit)
+                        val wheelMinuteLabels = remember(wheelUnit) { SleepTimerMinuteItems.map { "$it $wheelUnit" }.toImmutableList() }
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             MochiWheelPicker(
-                                items = SleepTimerMinuteItems,
-                                selectedIndex = (customMinutes - SLEEP_TIMER_MIN_MINUTES)
-                                    .coerceIn(0, SleepTimerMinuteItems.lastIndex),
+                                items = wheelMinuteLabels,
+                                selectedIndex = (customMinutes - SLEEP_TIMER_MIN_MINUTES).coerceIn(0, wheelMinuteLabels.lastIndex),
                                 onSelectedIndexChange = { index ->
                                     customMinutes = (index + SLEEP_TIMER_MIN_MINUTES)
                                         .coerceIn(SLEEP_TIMER_MIN_MINUTES, SLEEP_TIMER_MAX_MINUTES)
                                 },
-                                cyclic = false,
-                                visibleCount = 3,
-                                itemHeight = 32.dp,
-                                label = stringResource(R.string.player_extras_sleep_wheel_unit),
-                                colors = wheelColors,
-                                textStyle = wheelTextStyle,
+                                cyclic = false, visibleCount = 3, itemHeight = 32.dp,
+                                alignment = Alignment.CenterHorizontally, label = null,
+                                colors = wheelColors, textStyle = wheelTextStyle,
                                 modifier = Modifier
-                                    .width(168.dp)
+                                    .width(156.dp)
                                     .testTag("sleep_timer_custom_wheel"),
                             )
                         }

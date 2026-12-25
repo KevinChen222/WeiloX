@@ -49,11 +49,9 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -65,7 +63,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -96,7 +93,6 @@ import com.amplayer.navidrome.ui.resolveAlbumCacheConfirmOutcome
 import com.amplayer.navidrome.ui.showNotice
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
-import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.basic.Text as MochiText
@@ -107,10 +103,6 @@ internal val ALBUM_HERO_TOP_OFFSET =
     DetailCornerChromeMetrics.TopOffset + DetailCornerChromeMetrics.ControlHeight + 24.dp
 internal val ALBUM_ACTION_BUTTON_HEIGHT = 48.dp
 internal val ALBUM_PLAY_BUTTON_WIDTH = 160.dp
-
-private const val ALBUM_DETAIL_CACHE_ANCHOR_ID: String = "album_detail_cache_confirm"
-private const val ALBUM_CACHE_ACTION_YES: String = "album_cache_yes"
-private const val ALBUM_CACHE_ACTION_NO: String = "album_cache_no"
 
 @Composable
 internal fun AlbumHeroSection(
@@ -152,7 +144,6 @@ internal fun AlbumHeroSection(
 ) {
     val colors = AmTheme.colors
     val context = LocalContext.current
-    val view = LocalView.current
 
     DisposableEffect(
         zoomController,
@@ -525,48 +516,39 @@ internal fun AlbumHeroSection(
         val playLabel = stringResource(R.string.bm_play)
         val shuffleLabel = stringResource(R.string.bm_shuffle)
         val allDownloaded = songs.isNotEmpty() && songs.all { it.id in downloadedSongIds }
-        val alreadyCachedToast = stringResource(R.string.bm_album_already_cached)
+        val showDownloadButton = !album.serverId.isLocalFolderId && onDownloadAlbum != null
         val downloadedDesc = stringResource(R.string.bm_album_downloaded_a11y)
         val downloadAlbumDesc = stringResource(R.string.bm_album_download_a11y)
-        var downloadButtonBounds by remember { mutableStateOf<Rect?>(null) }
-        val openCacheConfirmMenu: (Rect) -> Unit = { bounds ->
-            val rootHeight = view.height.coerceAtLeast(1).toFloat()
-            val anchorY = if (bounds.isEmpty || !bounds.center.y.isFinite()) {
-                0.5f
-            } else {
-                (bounds.center.y / rootHeight).coerceIn(0.05f, 0.95f)
-            }
-            contextMenu?.show(
-                header = null,
-                promptTitle = context.getString(R.string.bm_album_download_prompt_title),
-                actions = persistentListOf(),
-                quickActions = persistentListOf(
-                    AmContextMenuAction(
-                        id = ALBUM_CACHE_ACTION_YES,
-                        label = context.getString(R.string.bm_yes),
-                        isActive = true,
-                        activeTint = colors.brandPrimary,
-                        testTag = "album_cache_confirm_yes",
-                    ),
-                    AmContextMenuAction(
-                        id = ALBUM_CACHE_ACTION_NO,
-                        label = context.getString(R.string.bm_no),
-                        testTag = "album_cache_confirm_no",
-                    ),
-                ),
-                anchorYFraction = anchorY,
-                anchorBoundsInRoot = bounds,
-                anchorId = ALBUM_DETAIL_CACHE_ANCHOR_ID,
-                isDarkSurface = !isLightBackdrop,
-                ambientPalette = ambientPalette,
-                backdrop = appMenuBackdrop,
-                preferredWidthDp = 196f,
-                cornerRadiusDp = 28f,
-                anchorGapDp = 8f,
-                hideTriggerSource = false,
-                panelTestTag = "album_cache_confirm_menu",
-                onAction = { selected ->
-                    if (selected.id == ALBUM_CACHE_ACTION_YES) {
+        WeiloMochiButtonGroup(spacing = 14.dp) {
+            AlbumHeroShuffleButton(
+                contentDescription = shuffleLabel,
+                enabled = playEnabled,
+                colors = secondaryActionColors,
+                iconInk = secondaryIconInk,
+                onClick = { onPlayAlbum(album, songs, 0, true) },
+            )
+
+            AlbumHeroPlayButton(
+                label = playLabel,
+                enabled = playEnabled,
+                isLightBackdrop = isLightBackdrop,
+                colors = playColors,
+                iconInk = playInk,
+                onClick = { onPlayAlbum(album, songs, 0, false) },
+            )
+
+            if (showDownloadButton) {
+                AlbumHeroDownloadButton(
+                    allDownloaded = allDownloaded,
+                    contentDescription = if (allDownloaded) {
+                        downloadedDesc
+                    } else {
+                        downloadAlbumDesc
+                    },
+                    enabled = playEnabled,
+                    colors = secondaryActionColors,
+                    iconInk = secondaryIconInk,
+                    onClick = {
                         val outcome = resolveAlbumCacheConfirmOutcome(
                             isLocalFolder = album.serverId.isLocalFolderId,
                             allDownloaded = allDownloaded,
@@ -576,89 +558,10 @@ internal fun AlbumHeroSection(
                         if (outcome == AlbumCacheConfirmOutcome.START_DOWNLOAD) {
                             onDownloadAlbum?.invoke(album, songs)
                         }
-                        outcome.showNotice(toastController, context)
-                    }
-                },
-            )
-        }
-        WeiloMochiButtonGroup(spacing = 14.dp) {
-            WeiloMochiIconButton(
-                onClick = { onPlayAlbum(album, songs, 0, true) },
-                contentDescription = shuffleLabel,
-                enabled = playEnabled,
-                size = ALBUM_ACTION_BUTTON_HEIGHT,
-                style = MochiButtonStyle.Tonal,
-                yieldToScroll = true,
-                colors = secondaryActionColors,
-                modifier = Modifier.testTag("album_shuffle_button"),
-            ) {
-                Image(
-                    painter = rememberVectorPainter(AlbumDetailIcons.Shuffle),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(secondaryIconInk),
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-
-            WeiloMochiButton(
-                onClick = { onPlayAlbum(album, songs, 0, false) },
-                enabled = playEnabled,
-                style = if (isLightBackdrop) MochiButtonStyle.Tonal else MochiButtonStyle.Filled,
-                yieldToScroll = true,
-                minHeight = ALBUM_ACTION_BUTTON_HEIGHT,
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                colors = playColors,
-                modifier = Modifier
-                    .width(ALBUM_PLAY_BUTTON_WIDTH)
-                    .height(ALBUM_ACTION_BUTTON_HEIGHT)
-                    .testTag("album_play_button")
-                    .semantics { contentDescription = playLabel },
-            ) {
-                Image(
-                    painter = rememberVectorPainter(AlbumDetailIcons.Play),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(playInk),
-                    modifier = Modifier.size(19.dp),
-                )
-                Text(
-                    text = playLabel,
-                    style = AmTheme.typography.headline.copy(
-                        fontSize = 16.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = playInk,
-                )
-            }
-
-            WeiloMochiIconButton(
-                onClick = {
-                    if (allDownloaded) {
-                        toastController.showInfo(alreadyCachedToast)
-                    } else {
-                        openCacheConfirmMenu(downloadButtonBounds ?: Rect.Zero)
-                    }
-                },
-                contentDescription = if (allDownloaded) downloadedDesc else downloadAlbumDesc,
-                enabled = playEnabled,
-                size = ALBUM_ACTION_BUTTON_HEIGHT,
-                style = MochiButtonStyle.Tonal,
-                yieldToScroll = true,
-                colors = secondaryActionColors,
-                modifier = Modifier
-                    .onGloballyPositioned { coords ->
-                        if (coords.isAttached) {
-                            downloadButtonBounds = coords.boundsInRoot()
-                        }
-                    }
-                    .testTag("album_download_button"),
-            ) {
-                Image(
-                    painter = rememberVectorPainter(
-                        if (allDownloaded) AlbumDetailIcons.Checkmark else AlbumDetailIcons.Add,
-                    ),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(secondaryIconInk),
-                    modifier = Modifier.size(24.dp),
+                        outcome.showNotice(
+                            toastController = toastController, context = context,
+                        )
+                    },
                 )
             }
         }
@@ -672,6 +575,103 @@ internal fun AlbumHeroSection(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+}
+
+@Composable
+private fun AlbumHeroShuffleButton(
+    contentDescription: String,
+    enabled: Boolean,
+    colors: ui.feice.mochi.basic.MochiButtonColors,
+    iconInk: Color,
+    onClick: () -> Unit,
+) {
+    WeiloMochiIconButton(
+        onClick = onClick,
+        contentDescription = contentDescription,
+        enabled = enabled,
+        size = ALBUM_ACTION_BUTTON_HEIGHT,
+        style = MochiButtonStyle.Tonal,
+        yieldToScroll = true,
+        colors = colors,
+        modifier = Modifier.testTag("album_shuffle_button"),
+    ) {
+        Image(
+            painter = rememberVectorPainter(AlbumDetailIcons.Shuffle),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(iconInk),
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
+@Composable
+private fun AlbumHeroPlayButton(
+    label: String,
+    enabled: Boolean,
+    isLightBackdrop: Boolean,
+    colors: ui.feice.mochi.basic.MochiButtonColors,
+    iconInk: Color,
+    onClick: () -> Unit,
+) {
+    WeiloMochiButton(
+        onClick = onClick,
+        enabled = enabled,
+        style = if (isLightBackdrop) MochiButtonStyle.Tonal else MochiButtonStyle.Filled,
+        yieldToScroll = true,
+        minHeight = ALBUM_ACTION_BUTTON_HEIGHT,
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        colors = colors,
+        modifier = Modifier
+            .width(ALBUM_PLAY_BUTTON_WIDTH)
+            .height(ALBUM_ACTION_BUTTON_HEIGHT)
+            .testTag("album_play_button")
+            .semantics { contentDescription = label },
+    ) {
+        Image(
+            painter = rememberVectorPainter(AlbumDetailIcons.Play),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(iconInk),
+            modifier = Modifier.size(19.dp),
+        )
+        Text(
+            text = label,
+            style = AmTheme.typography.headline.copy(
+                fontSize = 16.5.sp,
+                fontWeight = FontWeight.Bold,
+            ),
+            color = iconInk,
+        )
+    }
+}
+
+@Composable
+private fun AlbumHeroDownloadButton(
+    allDownloaded: Boolean,
+    contentDescription: String,
+    enabled: Boolean,
+    colors: ui.feice.mochi.basic.MochiButtonColors,
+    iconInk: Color,
+    onClick: () -> Unit,
+) {
+    WeiloMochiIconButton(
+        onClick = onClick,
+        contentDescription = contentDescription,
+        enabled = enabled,
+        size = ALBUM_ACTION_BUTTON_HEIGHT,
+        style = MochiButtonStyle.Tonal,
+        yieldToScroll = true,
+        colors = colors,
+        modifier = Modifier.testTag("album_download_button"),
+    ) {
+        Image(
+            painter = rememberVectorPainter(
+                if (allDownloaded) AlbumDetailIcons.Checkmark else AlbumDetailIcons.Add,
+            ),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(iconInk),
+            modifier = Modifier.size(24.dp),
+        )
     }
 }
 

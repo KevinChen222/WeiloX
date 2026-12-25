@@ -15,6 +15,8 @@ import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import java.io.IOException
 import java.lang.reflect.Proxy
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -463,6 +465,7 @@ class AlbumCacheCompletenessTest {
     }
 
     private class StubServerRepository : ServerRepository by unusedProxy() {
+        override val servers: Flow<ImmutableList<ServerConfig>> = MutableStateFlow(persistentListOf())
         override val activeServer: StateFlow<ServerConfig?> = MutableStateFlow(null)
         override fun disconnectAllConnections() = Unit
     }

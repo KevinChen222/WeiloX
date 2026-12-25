@@ -24,6 +24,7 @@ import com.amplayer.navidrome.ui.LibrarySubPageScrollStates
 import com.amplayer.navidrome.ui.LocalLibrarySubPageIsRootTab
 import com.amplayer.navidrome.ui.ServerSessionViewModel
 import com.amplayer.navidrome.ui.UiSettingsViewModel
+import com.amplayer.navidrome.ui.browse.LocalActiveSourceSupportsDownload
 import com.amplayer.navidrome.ui.library.LibraryAlbumsScreen
 import com.amplayer.navidrome.ui.library.LibraryArtistsScreen
 import com.amplayer.navidrome.ui.library.LibraryGenreAlbumsScreen
@@ -76,12 +77,13 @@ internal fun LibrarySubRouteHost(
         null
     }
     val scopedPluginLibrary = pluginLibraryState?.takeIf { it.serverId == activeServer.id }
+    val supportsRoomCatalog by libraryBrowseViewModel.activeSupportsFullCatalogSync.collectAsStateWithLifecycle()
+    val isPluginOnlyCatalog = activeServer.isPlugin && !supportsRoomCatalog
+    val canDownloadActiveSource = !activeServer.isLocalFolder && (!activeServer.isPlugin || scopedPluginLibrary?.capabilities?.supportsDownload == true)
     val pluginAuthLauncher = LocalPluginAuthLauncher.current
     val openPluginAuth: (() -> Unit)? = if (activeServer.isPlugin) {
         { pluginAuthLauncher?.open(serverId = activeServer.id) }
-    } else {
-        null
-    }
+    } else null
 
     val isRootTab = LocalLibrarySubPageIsRootTab.current
     val currentRoute = if (isRootTab) BrowseRoute.TabRoot else BrowseRoute.LibrarySub(subPage)
@@ -92,15 +94,16 @@ internal fun LibrarySubRouteHost(
     CompositionLocalProvider(
         LocalMochiCardExpandActiveDestinationKey provides activeDestinationExpandKey,
         LocalMochiCardExpandParentRoute provides currentRoute,
+        LocalActiveSourceSupportsDownload provides canDownloadActiveSource,
     ) {
     when (subPage) {
         LibrarySubPage.ALL_SONGS -> {
-            val pagedSongs = if (activeServer.isPlugin) {
+            val pagedSongs = if (isPluginOnlyCatalog) {
                 null
             } else {
                 libraryBrowseViewModel.pagedAllSongs.collectAsLazyPagingItems()
             }
-            val libraryCounts = if (activeServer.isPlugin) {
+            val libraryCounts = if (isPluginOnlyCatalog) {
                 LibraryCountsState()
             } else {
                 libraryBrowseViewModel.libraryCounts.collectAsStateWithLifecycle().value
@@ -111,14 +114,15 @@ internal fun LibrarySubRouteHost(
 
             LaunchedEffect(
                 activeServer.id,
+                isPluginOnlyCatalog,
                 scopedPluginLibrary?.isLoggedIn,
                 scopedPluginLibrary?.authRevision,
             ) {
                 when {
-                    activeServer.isPlugin && scopedPluginLibrary?.isLoggedIn == true -> {
+                    isPluginOnlyCatalog && scopedPluginLibrary?.isLoggedIn == true -> {
                         libraryBrowseViewModel.ensurePluginLikedSongsLoaded()
                     }
-                    activeServer.isSubsonic -> {
+                    !isPluginOnlyCatalog && !activeServer.isLocalFolder -> {
                         libraryBrowseViewModel.refreshAllSongs(force = false)
                     }
                 }
@@ -127,13 +131,13 @@ internal fun LibrarySubRouteHost(
             LibrarySongsScreen(
                 activeServer = activeServer,
                 pagedSongs = pagedSongs,
-                totalSongCount = if (activeServer.isPlugin) {
+                totalSongCount = if (isPluginOnlyCatalog) {
                     scopedPluginLibrary?.effectiveLikedSongCount ?: 0
                 } else {
                     libraryCounts.songCount
                 },
                 selectedSortOrder = selectedSongSortOrder,
-                isRefreshing = if (activeServer.isPlugin) {
+                isRefreshing = if (isPluginOnlyCatalog) {
                     scopedPluginLibrary?.isLoadingLikedSongs == true
                 } else {
                     isRefreshingSongs
@@ -143,14 +147,14 @@ internal fun LibrarySubRouteHost(
                 onBack = navigator::popRoute,
                 onSelectSortOrder = libraryBrowseViewModel::selectSongSortOrder,
                 onRefreshSongs = {
-                    if (activeServer.isPlugin) {
+                    if (isPluginOnlyCatalog) {
                         libraryBrowseViewModel.ensurePluginLikedSongsLoaded(force = true)
                     } else {
                         libraryBrowseViewModel.refreshAllSongs(force = true)
                     }
                 },
                 onPlaySongsAtIndex = { songs, startIndex, shuffle ->
-                    if (activeServer.isPlugin) {
+                    if (isPluginOnlyCatalog) {
                         libraryBrowseViewModel.playPluginLikedSongs(
                             songs = songs,
                             startIndex = startIndex,
@@ -168,18 +172,18 @@ internal fun LibrarySubRouteHost(
                 onScrollMinimizedChanged = navState::updateDockMinimized,
                 handleSystemBack = false,
                 listState = entryId?.let(scrollStates::listStateForEntry) ?: scrollStates.songsListState,
-                pluginSongs = if (activeServer.isPlugin) {
+                pluginSongs = if (isPluginOnlyCatalog) {
                     scopedPluginLibrary?.likedSongs ?: persistentListOf()
                 } else {
                     null
                 },
-                pluginShowSignInPrompt = scopedPluginLibrary?.showSignInPrompt == true,
-                pluginHasMore = scopedPluginLibrary?.let { it.isLoggedIn && !it.likedSongsEnd } == true,
-                pluginErrorMessage = scopedPluginLibrary?.likedSongsError,
-                pluginErrorRemediation = scopedPluginLibrary?.likedSongsRemediation,
+                pluginShowSignInPrompt = isPluginOnlyCatalog && scopedPluginLibrary?.showSignInPrompt == true,
+                pluginHasMore = isPluginOnlyCatalog && scopedPluginLibrary?.let { it.isLoggedIn && !it.likedSongsEnd } == true,
+                pluginErrorMessage = if (isPluginOnlyCatalog) scopedPluginLibrary?.likedSongsError else null,
+                pluginErrorRemediation = if (isPluginOnlyCatalog) scopedPluginLibrary?.likedSongsRemediation else null,
                 onRetryPluginSongs = { libraryBrowseViewModel.ensurePluginLikedSongsLoaded(force = true) },
                 onOpenPluginAuth = openPluginAuth,
-                onOpenPluginAuthWithTab = if (activeServer.isPlugin) {
+                onOpenPluginAuthWithTab = if (isPluginOnlyCatalog) {
                     { tab ->
                         pluginAuthLauncher?.open(
                             initialTab = tab,
@@ -218,12 +222,8 @@ internal fun LibrarySubRouteHost(
                 persistentListOf()
             }
 
-            LaunchedEffect(
-                activeServer.id,
-                scopedPluginLibrary?.isLoggedIn,
-                scopedPluginLibrary?.authRevision,
-            ) {
-                if (activeServer.isPlugin && scopedPluginLibrary?.isLoggedIn == true) {
+            LaunchedEffect(activeServer.id, isPluginOnlyCatalog, scopedPluginLibrary?.isLoggedIn, scopedPluginLibrary?.authRevision) {
+                if (isPluginOnlyCatalog && scopedPluginLibrary?.isLoggedIn == true) {
                     libraryBrowseViewModel.ensurePluginSavedAlbumsLoaded()
                 }
             }
@@ -310,7 +310,7 @@ internal fun LibrarySubRouteHost(
         }
 
         LibrarySubPage.ALL_ARTISTS -> {
-            if (activeServer.isPlugin) {
+            if (isPluginOnlyCatalog) {
                 LaunchedEffect(
                     activeServer.id,
                     scopedPluginLibrary?.isLoggedIn,

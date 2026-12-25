@@ -1059,6 +1059,14 @@ class PlaybackEngineTest {
             private set
         var volume = 1f
             private set
+        var expectedVolumeThread: Thread? = null
+        var volumeReadCount = 0
+            private set
+
+        fun dispatchVolumeChanged(newVolume: Float) {
+            volume = newVolume
+            listener?.onVolumeChanged(newVolume)
+        }
         private val items = mutableListOf<MediaItem>()
         private var listener: Player.Listener? = null
         val mediaItems: List<MediaItem> get() = items.toList()
@@ -1350,7 +1358,16 @@ class PlaybackEngineTest {
                 "play" -> changePlayback(wantsPlayback = true)
                 "isPlaying" -> playing
                 "getCurrentPosition" -> lastStartPositionMs.also { positionReads++ }
-                "getVolume" -> volume
+                "getVolume" -> {
+                    val expected = expectedVolumeThread
+                    if (expected != null && Thread.currentThread() !== expected) {
+                        throw IllegalStateException(
+                            "Player is accessed on the wrong thread. Current thread: '${Thread.currentThread().name}'",
+                        )
+                    }
+                    volumeReadCount++
+                    volume
+                }
                 "setVolume" -> Unit.also { volume = args[0] as Float }
                 "release" -> Unit.also { releaseCount++ }
                 "getBufferedPosition" -> 0L
@@ -3652,6 +3669,76 @@ class PlaybackEngineTest {
             assertTrue(secWrap.seekHistory.isEmpty())
             assertEquals(3_800L, secWrap.proxy.currentPosition)
         } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun currentPlayerVolume_readsCachedValueOffMainThreadWithoutTouchingExoPlayer() = runTest {
+        val h = createHarness(testScheduler, serverA)
+        try {
+            val mainThread = Thread.currentThread()
+            h.player.expectedVolumeThread = mainThread
+            h.player.dispatchVolumeChanged(0.85f)
+            h.attachPlayer()
+            testScheduler.runCurrent()
+
+            val readsAfterAttach = h.player.volumeReadCount
+            assertEquals(0.85f, h.engine.currentPlayerVolume, 1e-5f)
+            assertEquals(readsAfterAttach, h.player.volumeReadCount)
+
+            PlaybackOutputRoutes.bindDopRuntime(
+                settingsProvider = { h.engine.currentPlaybackSettings },
+                volumeProvider = { h.engine.currentPlayerVolume },
+                onInvalidatedMidStream = {},
+            )
+
+            var loaderVolume = Float.NaN
+            var loaderError: Throwable? = null
+            val loaderThread = Thread(
+                {
+                    try {
+                        loaderVolume = h.engine.currentPlayerVolume
+                        PlaybackOutputRoutes.evaluateDopGate(2_822_400)
+                        PlaybackOutputRoutes.isDopAllowedNow(2_822_400)
+                    } catch (t: Throwable) {
+                        loaderError = t
+                    }
+                },
+                "ExoPlayer:Loader:ProgressiveMediaPeriod",
+            )
+            loaderThread.start()
+            loaderThread.join(5_000L)
+
+            assertNull("Off-main volume/DoP reads must never touch ExoPlayer", loaderError)
+            assertEquals(0.85f, loaderVolume, 1e-5f)
+            assertEquals(readsAfterAttach, h.player.volumeReadCount)
+
+            // Main-thread onVolumeChanged updates cached value immediately for background readers
+            h.player.dispatchVolumeChanged(0.42f)
+            var updatedLoaderVolume = Float.NaN
+            val loaderThread2 = Thread(
+                {
+                    try {
+                        updatedLoaderVolume = h.engine.currentPlayerVolume
+                    } catch (t: Throwable) {
+                        loaderError = t
+                    }
+                },
+                "ExoPlayer:Loader:ProgressiveMediaPeriod",
+            )
+            loaderThread2.start()
+            loaderThread2.join(5_000L)
+
+            assertNull(loaderError)
+            assertEquals(0.42f, updatedLoaderVolume, 1e-5f)
+            assertEquals(readsAfterAttach, h.player.volumeReadCount)
+
+            // Detaching resets cached volume cleanly to 1f
+            h.engine.detachServicePlayer()
+            assertEquals(1f, h.engine.currentPlayerVolume, 1e-5f)
+        } finally {
+            PlaybackOutputRoutes.stop()
             h.close()
         }
     }

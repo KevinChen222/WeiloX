@@ -360,7 +360,6 @@ private fun AdbPreAuthScopesCard(
 
     WeiloMochiListSection(
         header = stringResource(R.string.settings_adb_preauth_scopes_header),
-        footer = stringResource(R.string.settings_adb_preauth_scopes_footer),
     ) {
         for (spec in PREAUTH_STANDARD_SCOPE_SPECS) {
             SettingsToggleRow(

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.automation.agent
 
+import android.content.Context
 import com.amplayer.navidrome.core.automation.agent.AgentBackendFailureKind
 import com.amplayer.navidrome.core.automation.agent.AgentCreatePlaylistOutcome
 import com.amplayer.navidrome.core.automation.agent.AgentModifyTracksOutcome
@@ -22,6 +23,7 @@ import com.amplayer.navidrome.core.automation.spi.UiAutomationHostBridge
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.NoOpPluginRateLimitInspector
@@ -35,6 +37,8 @@ import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.playlists.PluginPlaylistMutationService
+import com.amplayer.navidrome.ui.server.displayName
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Optional
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -55,6 +59,7 @@ class AppAgentPlaylistBackend internal constructor(
     private val hostBridge: UiAutomationHostBridge?,
     private val uiAutomationEngine: UiAutomationEngine,
     private val libraryRepository: LibraryRepository? = null,
+    private val displayNameResolver: (ServerConfig) -> String = { it.name },
 ) : AgentPlaylistBackend {
 
     @Inject
@@ -69,6 +74,7 @@ class AppAgentPlaylistBackend internal constructor(
         optionalHostBridge: Optional<UiAutomationHostBridge>,
         uiAutomationEngine: UiAutomationEngine,
         libraryRepository: LibraryRepository,
+        @ApplicationContext context: Context,
     ) : this(
         sourceRegistry = optionalSourceRegistry.orElse(null),
         pluginManager = optionalPluginManager.orElse(null),
@@ -80,6 +86,7 @@ class AppAgentPlaylistBackend internal constructor(
         hostBridge = optionalHostBridge.orElse(null),
         uiAutomationEngine = uiAutomationEngine,
         libraryRepository = libraryRepository,
+        displayNameResolver = { server -> server.displayName(context.resources) },
     )
 
     private data class ScopedEntityKey(val serverId: ServerId, val accountRef: String, val entityId: String)
@@ -95,7 +102,7 @@ class AppAgentPlaylistBackend internal constructor(
                 val canUseLocal = libraryRepository != null
                 AgentSourceSummary(
                     serverId = server.id.value,
-                    name = server.name,
+                    name = displayNameResolver(server),
                     sourceKind = LOCAL_SOURCE_KIND,
                     pluginId = null,
                     accountRef = LOCAL_ACCOUNT_REF,

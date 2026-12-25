@@ -56,7 +56,7 @@ object LocalCueExpander {
                 ?: "CUE · ${first.displayName.substringBeforeLast('.')}"
             val performer = LocalAudioTagParser.sanitizeTagText(cue.sheet.performer)
             val albumArtist = performer ?: LocalAudioTagParser.sanitizeTagText(first.albumArtist)
-                ?: LocalAudioTagParser.sanitizeTagText(first.artist) ?: "未知艺人"
+                ?: LocalAudioTagParser.sanitizeTagText(first.artist) ?: LocalAudioTagParser.defaultArtistName()
             val virtualDir = "\u0000cue/${cue.relativeKey}"
 
             for ((source, tracks) in sources) {

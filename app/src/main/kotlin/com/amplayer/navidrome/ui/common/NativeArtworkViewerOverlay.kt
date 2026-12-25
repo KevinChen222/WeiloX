@@ -68,6 +68,9 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -165,12 +168,10 @@ fun NativeArtworkViewerOverlay(
         isLoading = false
     }
 
+    RegisterAutomationOverlay("overlay.artwork_viewer", "*", onDismiss, listOf("overlay.artwork_viewer."))
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         BackHandler(onBack = onDismiss)
 
@@ -185,6 +186,7 @@ fun NativeArtworkViewerOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.95f))
+                .automationTarget("overlay.artwork_viewer", AutomationTargetType.DIALOG, label = target.title, interactive = false)
                 .testTag("native_artwork_viewer_overlay")
                 .onSizeChanged { viewportSize = it }
                 .pointerInput(target) {
@@ -301,12 +303,10 @@ fun NativeArtworkViewerOverlay(
                     .padding(top = 12.dp, end = 16.dp),
             ) {
                 WeiloMochiIconButton(
-                    onClick = onDismiss,
-                    contentDescription = closeLabel,
-                    size = 44.dp,
-                    onDarkGlass = true,
-                    yieldToScroll = false,
-                    modifier = Modifier.testTag("native_artwork_viewer_close"),
+                    onClick = onDismiss, contentDescription = closeLabel, size = 44.dp, onDarkGlass = true, yieldToScroll = false,
+                    modifier = Modifier
+                        .automationTarget("overlay.artwork_viewer.close", AutomationTargetType.BUTTON, label = closeLabel, onClick = onDismiss)
+                        .testTag("native_artwork_viewer_close"),
                 ) {
                     Image(
                         painter = rememberVectorPainter(AmIcons.Close),

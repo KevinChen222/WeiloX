@@ -167,23 +167,21 @@ internal class PlaybackEngine(
     val sleepTimerState: StateFlow<SleepTimerState> get() = sleepTimerController.state
     val eqState: StateFlow<EqualizerState> get() = audioEffectsManager.state
 
-    @Volatile
-    private var currentSettings: PlaybackSettings = PlaybackSettings()
-
-    val currentPlaybackSettings: PlaybackSettings
-        get() = currentSettings
-
+    @Volatile private var currentSettings: PlaybackSettings = PlaybackSettings()
+    val currentPlaybackSettings: PlaybackSettings get() = currentSettings
     val currentEffectivePlaybackSpeed: Float
         get() = currentSettings.effectiveSpeedConfigFor(queueManager.currentSnapshot.currentItem?.song).sanitizedSpeed
 
-    val currentPlayerVolume: Float
-        get() = player?.volume ?: 1f
+    // Lock-free cache updated on main so background loader threads never call ExoPlayer.getVolume().
+    @Volatile private var cachedPlayerVolume: Float = 1f
+    val currentPlayerVolume: Float get() = cachedPlayerVolume
 
-    @Volatile
-    private var serversById: Map<ServerId, ServerConfig> = emptyMap()
+    private fun updateCachedPlayerVolume(volume: Float) {
+        cachedPlayerVolume = if (volume.isFinite()) volume.coerceIn(0f, 1f) else 1f
+    }
 
-    @Volatile
-    private var activeServerId: ServerId? = null
+    @Volatile private var serversById: Map<ServerId, ServerConfig> = emptyMap()
+    @Volatile private var activeServerId: ServerId? = null
 
     private var player: ExoPlayer? = null
     private var primaryChain: PlayerAudioChain? = null
@@ -417,6 +415,7 @@ internal class PlaybackEngine(
         bindPromotedPrimary = { normalizedPromoted ->
             primaryChain = normalizedPromoted
             player = normalizedPromoted.player
+            updateCachedPlayerVolume(normalizedPromoted.player.volume)
             audioAnalytics = normalizedPromoted.audioAnalytics
             audioAnalytics?.onTelemetryChanged = { refreshUiState() }
             decoderRetry = normalizedPromoted.decoderRetry
@@ -617,6 +616,8 @@ internal class PlaybackEngine(
             }
         }
 
+        override fun onVolumeChanged(volume: Float) = updateCachedPlayerVolume(volume)
+
         override fun onTracksChanged(tracks: Tracks) = audioOutputFallbackCoordinator.onTracksChanged(tracks)
 
         override fun onPlayerError(error: PlaybackException) = audioOutputFallbackCoordinator.handlePlayerError(error)
@@ -682,7 +683,6 @@ internal class PlaybackEngine(
                 _uiState.update { it.copy(sleepTimerState = timerState) }
             }
         }
-
         mainScope.launch {
             audioEffectsManager.state.collectLatest { eq ->
                 effects.onEqualizerStateChanged(eq)
@@ -690,9 +690,7 @@ internal class PlaybackEngine(
                 _uiState.update { it.copy(eqState = eq) }
             }
         }
-
         mainScope.launch { networkStreamPolicy.isMetered.collectLatest { refreshUiState() } }
-
         mainScope.launch {
             networkStreamPolicy.hasNetwork.collectLatest { available ->
                 val changed = hasNetwork != available
@@ -705,18 +703,15 @@ internal class PlaybackEngine(
                 }
             }
         }
-
         mainScope.launch {
             networkStreamPolicy.networkEpoch.drop(1).collectLatest {
                 onNetworkSwitched?.invoke()
                 audioOutputFallbackCoordinator.onNetworkSwitched()
             }
         }
-
         mainScope.launch {
             serverRepository.servers.collectLatest { servers -> serversById = servers.associateBy { it.id } }
         }
-
         mainScope.launch {
             serverRepository.activeServer.collectLatest { server ->
                 queueRestoreCoordinator.onActiveServerChanged(server?.id)
@@ -757,6 +752,7 @@ internal class PlaybackEngine(
             val exoPlayer = normalizedPrimary.player
             primaryChain = normalizedPrimary
             player = exoPlayer
+            updateCachedPlayerVolume(exoPlayer.volume)
             onPrimaryPlayerPromotedCallback = onPrimaryPlayerPromoted
             this@PlaybackEngine.audioAnalytics = resolvedAnalytics
             resolvedAnalytics?.onTelemetryChanged = { refreshUiState() }
@@ -778,7 +774,10 @@ internal class PlaybackEngine(
             sleepTimerController.bindPlayerCallbacks(
                 setPlayerVolume = { volume ->
                     mainScope.launch {
-                        if (attachGeneration == generation && player != null) effects.setSleepTimerVolume(volume)
+                        if (attachGeneration == generation && player != null) {
+                            effects.setSleepTimerVolume(volume)
+                            updateCachedPlayerVolume(player?.volume ?: volume)
+                        }
                     }
                 },
                 pausePlayback = {
@@ -826,6 +825,7 @@ internal class PlaybackEngine(
         audioOutputFallbackCoordinator.onServicePlayerDetached()
         primaryChain = null
         player = null
+        cachedPlayerVolume = 1f
         onPrimaryPlayerPromotedCallback = null
         crossfadeAndTicker.resetScreenInteractiveProvider()
         sessionLayoutUpdater = null

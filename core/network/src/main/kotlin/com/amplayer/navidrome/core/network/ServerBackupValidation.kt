@@ -57,7 +57,6 @@ fun normalizeAndValidateServerBackup(entries: List<ServerBackupEntry>): List<Ser
                     config = config.copy(
                         primaryUrl = config.primaryUrl.trim(),
                         username = config.username.trim(),
-                        backgroundCatalogSyncEnabled = false,
                     ),
                 )
             }

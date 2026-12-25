@@ -40,6 +40,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
@@ -93,13 +96,19 @@ internal fun SongRatingDialog(
         )
     }
 
+    if (visible) {
+        RegisterAutomationOverlay("dialog.song_rating", "*", onDismiss, listOf("dialog.song_rating."))
+    }
+
     WeiloMochiDialog(
         visible = visible,
         onDismissRequest = onDismiss,
         title = stringResource(R.string.song_rating_dialog_title),
         message = "${song.title} · ${song.displayArtist}",
         actions = actions,
-        modifier = Modifier.testTag("song_rating_dialog"),
+        modifier = Modifier
+            .automationTarget("dialog.song_rating", AutomationTargetType.DIALOG, interactive = false)
+            .testTag("song_rating_dialog"),
     ) {
         Column(
             modifier = Modifier
@@ -149,8 +158,12 @@ internal fun NowPlayingRatingPopover(
     modifier: Modifier = Modifier,
 ) {
     val latestVisible by rememberUpdatedState(visible)
+    val isPopoverVisible = visible && song != null
+    if (isPopoverVisible) {
+        RegisterAutomationOverlay("player.rating.popover", "*", onDismiss, listOf("player.rating."))
+    }
     NowPlayingAnchoredGlassOverlay(
-        visible = visible && song != null,
+        visible = isPopoverVisible,
         onDismiss = onDismiss,
         anchorBoundsInRoot = anchorBoundsInRoot,
         backdrop = backdrop,
@@ -158,7 +171,7 @@ internal fun NowPlayingRatingPopover(
         cardMaxWidth = 336.dp,
         interceptBack = interceptBack,
         onMountedChanged = onMountedChanged,
-        modifier = modifier,
+        modifier = modifier.automationTarget("player.rating.popover", AutomationTargetType.DIALOG, interactive = false),
     ) {
         val activeSong = song ?: return@NowPlayingAnchoredGlassOverlay
         val currentRating = activeSong.userRating?.takeIf { it in 1..MAX_SONG_RATING_STARS }
@@ -194,6 +207,7 @@ internal fun NowPlayingRatingPopover(
             SongRatingStarBar(
                 currentRating = currentRating,
                 onDarkGlass = true,
+                targetPrefix = "player.rating",
                 onSelectStar = { star ->
                     if (!latestVisible) return@SongRatingStarBar
                     val next = resolveNextSongRating(currentRating, star)
@@ -218,16 +232,20 @@ internal fun NowPlayingRatingPopover(
 
             if (currentRating != null) {
                 Spacer(modifier = Modifier.height(10.dp))
-                WeiloMochiButton(
-                    onClick = {
-                        if (!latestVisible) return@WeiloMochiButton
+                val clearAction = {
+                    if (latestVisible) {
                         onSelectRating(activeSong, 0)
                         onDismiss()
-                    },
+                    }
+                }
+                WeiloMochiButton(
+                    onClick = clearAction,
                     style = MochiButtonStyle.Text,
                     minHeight = 32.dp,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("now_playing_rating_clear"),
+                    modifier = Modifier
+                        .automationTarget("player.rating.clear", AutomationTargetType.BUTTON, onClick = clearAction)
+                        .testTag("now_playing_rating_clear"),
                 ) {
                     Text(
                         text = stringResource(R.string.song_rating_dialog_clear),
@@ -246,6 +264,7 @@ internal fun SongRatingStarBar(
     onDarkGlass: Boolean,
     onSelectStar: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    targetPrefix: String = "dialog.song_rating",
 ) {
     val colors = AmTheme.colors
     val haptics = rememberAmHaptics()
@@ -281,11 +300,17 @@ internal fun SongRatingStarBar(
                 stringResource(R.string.song_rating_a11y_star, star)
             }
 
+            val starClick = {
+                haptics.tick()
+                bounceTick += 1
+                onSelectStar(star)
+            }
             Box(
                 modifier = Modifier
                     .size(44.dp)
                     .mochiBounce(trigger = bounceTick, depth = 0.22f)
                     .clip(CircleShape)
+                    .automationTarget("$targetPrefix.star", AutomationTargetType.BUTTON, label = starDescription, entryId = star.toString(), selected = isActive, onClick = starClick)
                     .testTag("song_rating_star_$star")
                     .semantics {
                         role = Role.Button
@@ -295,11 +320,7 @@ internal fun SongRatingStarBar(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = {
-                            haptics.tick()
-                            bounceTick += 1
-                            onSelectStar(star)
-                        },
+                        onClick = starClick,
                     ),
                 contentAlignment = Alignment.Center,
             ) {

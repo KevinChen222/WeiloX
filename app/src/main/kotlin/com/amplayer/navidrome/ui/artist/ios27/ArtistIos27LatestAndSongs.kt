@@ -22,6 +22,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -237,7 +238,7 @@ internal fun ArtistIos27LatestReleaseCard(
             )
             if (album.songCount > 0) {
                 Text(
-                    text = stringResource(R.string.bm_tracks_count, album.songCount),
+                    text = pluralStringResource(R.plurals.bm_tracks_count_plural, album.songCount, album.songCount),
                     style = AmTheme.typography.caption1.copy(
                         fontSize = 13.sp,
                         lineHeight = 16.sp,

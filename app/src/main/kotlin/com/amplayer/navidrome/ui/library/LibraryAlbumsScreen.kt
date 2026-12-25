@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
@@ -132,20 +133,17 @@ internal fun LibraryAlbumsScreen(
     } else {
         null
     }
+    val usePluginSavedAlbums = isPluginSource && scopedPluginLibrary?.capabilities?.supportsFullCatalogSync != true
 
     val gridState = gridStateOverride ?: scrollStates.albumsGridState
     val scrollAnchor = scrollAnchorOverride ?: scrollStates.albumsScrollAnchor
     BindDockScrollMinimization(
-        gridState = gridState,
-        onScrollMinimizedChanged = onScrollMinimizedChanged,
-        allowUpwardExpand = true,
+        gridState = gridState, onScrollMinimizedChanged = onScrollMinimizedChanged, allowUpwardExpand = true,
     )
     RequestDockBackdropResampleOnChange(selectedAlbumSortOrder, albumViewMode, localTechFilter)
-    val albumItemCountHint = if (isPluginSource) {
+    val albumItemCountHint = if (usePluginSavedAlbums) {
         scopedPluginLibrary?.savedAlbums?.size ?: 0
-    } else {
-        pagedAlbums?.itemCount ?: 0
-    }
+    } else pagedAlbums?.itemCount ?: 0
     BindBrowseScrollAnchor(
         gridState = gridState,
         anchor = scrollAnchor,
@@ -176,16 +174,18 @@ internal fun LibraryAlbumsScreen(
         }
     }
     val collapseState = rememberLargeTitleCollapseState(gridState)
+    RegisterAutomationScrollContainer(
+        "library.albums", gridState = gridState, scrollAnchor = scrollAnchor, collapseState = collapseState)
 
     LaunchedEffect(
         gridState,
-        isPluginSource,
+        usePluginSavedAlbums,
         scopedPluginLibrary?.isLoggedIn,
         scopedPluginLibrary?.savedAlbums?.size,
         scopedPluginLibrary?.albumsEnd,
         scopedPluginLibrary?.isLoadingAlbums,
     ) {
-        if (!isPluginSource || scopedPluginLibrary == null) return@LaunchedEffect
+        if (!usePluginSavedAlbums || scopedPluginLibrary == null) return@LaunchedEffect
         if (!scopedPluginLibrary.isLoggedIn || scopedPluginLibrary.albumsEnd || scopedPluginLibrary.isLoadingAlbums) {
             return@LaunchedEffect
         }
@@ -224,7 +224,7 @@ internal fun LibraryAlbumsScreen(
             )
         }
     }
-    val showAzBar = !isPluginSource && selectedAlbumSortOrder == LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME
+    val showAzBar = !usePluginSavedAlbums && selectedAlbumSortOrder == LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME
     val menuCheckmarkIcon = WeiloMochiIcons.checkmark()
     val openAlbumSortMenu: (Float, Rect) -> Unit = { anchorY, bounds ->
         haptics.tick()
@@ -277,7 +277,7 @@ internal fun LibraryAlbumsScreen(
                 scope.launch { gridState.scrollToItem(targetIdx) }
             }
         },
-        trailingTopBarAction = if (isPluginSource) {
+        trailingTopBarAction = if (usePluginSavedAlbums) {
             null
         } else {
             { topBarBackdrop, canSampleBackdrop ->
@@ -324,7 +324,7 @@ internal fun LibraryAlbumsScreen(
                     collapseState = collapseState,
                 )
             }
-            if (isPluginSource) {
+            if (usePluginSavedAlbums) {
                 val savedAlbums = scopedPluginLibrary?.savedAlbums ?: persistentListOf()
                 when {
                     scopedPluginLibrary?.showSignInPrompt == true && onOpenPluginAuth != null -> {

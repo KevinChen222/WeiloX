@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +40,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
@@ -191,24 +196,24 @@ internal fun HomeSectionEditorSheet(
     }
     val hoistedReorderIcon = WeiloMochiIcons.reorderThree()
     val overscroll = rememberMochiOverscrollEffect()
+    val listState = rememberLazyListState()
+    if (visible) {
+        RegisterAutomationOverlay("home.section_editor.sheet", "*", onDismiss, listOf("home.section_editor."))
+        RegisterAutomationScrollContainer(containerId = "home.section_editor.sheet", listState = listState)
+    }
 
     WeiloMochiSheet(
-        visible = visible,
-        onDismissRequest = onDismiss,
-        detents = listOf(MochiSheetDetent.Large),
-        initialDetent = MochiSheetDetent.Large,
+        visible = visible, onDismissRequest = onDismiss,
+        detents = listOf(MochiSheetDetent.Large), initialDetent = MochiSheetDetent.Large,
         title = stringResource(R.string.home_editor_title),
-        modifier = modifier.testTag("home_section_editor_sheet"),
+        modifier = modifier.automationTarget("home.section_editor.sheet", AutomationTargetType.DIALOG, interactive = false).testTag("home_section_editor_sheet"),
     ) {
         LazyColumn(
-            userScrollEnabled = !reorderState.isDragging,
+            state = listState, userScrollEnabled = !reorderState.isDragging,
             overscrollEffect = if (reorderState.isDragging) null else overscroll,
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .testTag("home_section_editor_list"),
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().testTag("home_section_editor_list"),
         ) {
             item(key = "home_editor_subtitle") {
                 Text(
@@ -331,24 +336,24 @@ internal fun PluginHomeSectionEditorSheet(
     val draggedRowContainerColor = if (colors.isDark) colors.surfaceElevated else colors.bgGroupedPrimary
     val hoistedReorderIcon = WeiloMochiIcons.reorderThree()
     val overscroll = rememberMochiOverscrollEffect()
+    val listState = rememberLazyListState()
+    if (visible) {
+        RegisterAutomationOverlay("home.section_editor.sheet", "*", onDismiss, listOf("home.section_editor."))
+        RegisterAutomationScrollContainer(containerId = "home.section_editor.sheet", listState = listState)
+    }
 
     WeiloMochiSheet(
-        visible = visible,
-        onDismissRequest = onDismiss,
-        detents = listOf(MochiSheetDetent.Large),
-        initialDetent = MochiSheetDetent.Large,
+        visible = visible, onDismissRequest = onDismiss,
+        detents = listOf(MochiSheetDetent.Large), initialDetent = MochiSheetDetent.Large,
         title = stringResource(R.string.home_editor_title),
-        modifier = modifier.testTag("home_section_editor_sheet"),
+        modifier = modifier.automationTarget("home.section_editor.sheet", AutomationTargetType.DIALOG, interactive = false).testTag("home_section_editor_sheet"),
     ) {
         LazyColumn(
-            userScrollEnabled = !reorderState.isDragging,
+            state = listState, userScrollEnabled = !reorderState.isDragging,
             overscrollEffect = if (reorderState.isDragging) null else overscroll,
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .testTag("home_section_editor_list"),
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().testTag("home_section_editor_list"),
         ) {
             item(key = "home_editor_subtitle") {
                 Text(
@@ -470,12 +475,8 @@ private fun HomeEditorResetButton(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         WeiloMochiButton(
-            onClick = onReset,
-            enabled = !isDefault,
-            style = MochiButtonStyle.Tonal,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("home_section_editor_reset"),
+            onClick = onReset, enabled = !isDefault, style = MochiButtonStyle.Tonal,
+            modifier = Modifier.fillMaxWidth().automationTarget("home.section_editor.reset", AutomationTargetType.BUTTON, enabled = !isDefault, onClick = onReset).testTag("home_section_editor_reset"),
         ) {
             Text(
                 text = stringResource(R.string.home_editor_reset),
@@ -522,13 +523,12 @@ private fun HomeSectionEditorRow(
     }
 
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(HomeEditorRowHeight)
-            .clip(activeShape)
-            .then(clickModifier)
-            .testTag(rowTag)
-            .padding(horizontal = 16.dp),
+        modifier = modifier.fillMaxWidth().height(HomeEditorRowHeight).clip(activeShape).then(clickModifier)
+            .automationTarget(
+                id = "home.section_editor.row", type = if (showCheckbox) AutomationTargetType.SWITCH else AutomationTargetType.BUTTON,
+                label = label, entryId = rowTag.removePrefix("home_editor_row_"), checked = if (showCheckbox) isEnabled else null, onClick = onToggle,
+            )
+            .testTag(rowTag).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showCheckbox && checkboxColors != null) {

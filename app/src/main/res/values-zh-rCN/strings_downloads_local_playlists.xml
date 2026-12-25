@@ -51,7 +51,13 @@
 
     <!-- Local Folder Browser, Manager & Scanner Settings -->
     <string name="local_browser_subfolder_count">%1$d 个子文件夹</string>
+    <plurals name="local_browser_subfolder_count_plural">
+        <item quantity="other">%1$d 个子文件夹</item>
+    </plurals>
     <string name="local_browser_song_count">%1$d 首</string>
+    <plurals name="local_browser_song_count_plural">
+        <item quantity="other">%1$d 首</item>
+    </plurals>
     <string name="local_folder_notice_state_changed">目录状态已变化，请重新选择。</string>
     <string name="local_folder_notice_pick_grantable">请选择可授权的本地音乐文件夹。</string>
     <string name="local_folder_notice_persist_permission_failed">无法保存此目录的读取权限，请重新授权。</string>
@@ -142,6 +148,9 @@
     <string name="playlist_dialog_create">创建</string>
     <string name="playlist_dialog_save_device_fallback">改存为仅本设备歌单</string>
     <string name="playlist_track_count">%1$d 首曲目</string>
+    <plurals name="playlist_track_count_plural">
+        <item quantity="other">%1$d 首曲目</item>
+    </plurals>
     <string name="playlist_track_count_device">%1$s · 仅本设备</string>
     <string name="playlist_editor_no_songs">没有可添加的歌曲</string>
     <string name="playlist_editor_same_library_required">请选择同一音乐库的歌曲</string>

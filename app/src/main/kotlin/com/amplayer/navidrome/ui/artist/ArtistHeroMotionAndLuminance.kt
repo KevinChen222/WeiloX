@@ -281,6 +281,17 @@ internal fun computeArtistCornerLightWeight(
     return lerp(heroWeight, canvasWeight, exitProgress).coerceIn(0f, 1f)
 }
 
+internal fun resolveArtistStatusBarIsLight(
+    heroLightWeight: Float,
+    exitProgress: Float,
+    isDarkSurface: Boolean,
+): Boolean {
+    val canvasWeight = if (isDarkSurface) 0f else 1f
+    val clampedExit = if (exitProgress.isFinite()) exitProgress.coerceIn(0f, 1f) else 1f
+    val clampedHero = if (heroLightWeight.isFinite()) heroLightWeight.coerceIn(0f, 1f) else canvasWeight
+    return lerp(clampedHero, canvasWeight, clampedExit) >= 0.5f
+}
+
 internal fun resolveCornerIsLightSurface(
     isOverHero: Boolean,
     isDarkTheme: Boolean,

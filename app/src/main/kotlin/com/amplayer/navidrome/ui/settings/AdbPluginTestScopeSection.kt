@@ -203,7 +203,6 @@ private fun AdbPluginTestPreAuthCard(
 
     WeiloMochiListSection(
         header = stringResource(R.string.settings_adb_plugin_test_preauth_header),
-        footer = stringResource(R.string.settings_adb_plugin_test_preauth_footer),
     ) {
         SettingsToggleRow(
             title = stringResource(R.string.settings_adb_preauth_scope_plugin_test_read_title),

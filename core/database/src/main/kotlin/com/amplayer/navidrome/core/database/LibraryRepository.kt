@@ -507,7 +507,7 @@ interface LibraryRepository {
     fun observeMusicFolderCount(serverId: ServerId): Flow<Int> =
         observeMusicFolders(serverId).map { it.size }.distinctUntilChanged()
 
-
+    suspend fun isFullSongSyncComplete(serverId: ServerId, musicFolderId: String? = null): Boolean = true
     /**
      * On-demand catalog backfill for online servers to populate Room's `songs` table.
      * Local folder servers are already indexed directly and return their current Room count.
