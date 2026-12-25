@@ -68,6 +68,14 @@ class PlayerAutomationContributor @Inject constructor() :
             supportedVia = listOf("player", "player.lyrics"),
             type = AutomationTargetType.DIALOG.wireName,
         ),
+        UiTargetDescriptor(
+            id = "player.signal_path.dsd_fallback_reason",
+            category = "player",
+            description = "DSD conversion or fallback reason banner inside signal path sheet",
+            supportedActions = listOf("read"),
+            supportedVia = listOf("player.signal_path.sheet"),
+            type = AutomationTargetType.CUSTOM.wireName,
+        ),
     )
 
     override fun edges(): List<NavigationNodeEdge> = listOf(

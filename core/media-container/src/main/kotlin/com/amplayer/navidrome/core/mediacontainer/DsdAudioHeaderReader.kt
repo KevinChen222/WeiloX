@@ -116,24 +116,63 @@ object DsdAudioHeaderReader {
         if (channelCount !in 1..32 || samplingRateHz <= 0) return null
 
         val sampleCountPerChannel = rawSampleCount.coerceAtLeast(0L)
-        val durationMs = if (sampleCountPerChannel > 0L) {
-            (sampleCountPerChannel * 1_000L) / samplingRateHz.toLong()
-        } else {
-            0L
-        }
+        val durationMs = computeDurationMs(sampleCountPerChannel, samplingRateHz)
         val bitRateKbps = ((samplingRateHz.toLong() * channelCount.toLong()) / 1_000L)
             .toInt()
             .takeIf { it > 0 }
-        val containerLen = source.totalLength ?: totalFileSize.takeIf { it > 0L }
-        val validId3Offset = id3Pointer.takeIf {
-            it > 80L && (containerLen == null || it < containerLen)
+        val dataChunkOffset = dsdChunkSize + fmtChunkSize
+        val dataEnd: Long? = run {
+            if (fmtChunkSize > 52L && !source.skipBytes(fmtChunkSize - 52L)) {
+                null
+            } else {
+                val dataHdr = ByteArray(12)
+                if (source.readExact(dataHdr) && ascii(dataHdr, 0, 4) == "data") {
+                    val dataChunkSize = readInt64LE(dataHdr, 4)
+                    if (dataChunkSize >= 12L && dataChunkSize <= Long.MAX_VALUE - dataChunkOffset) {
+                        dataChunkOffset + dataChunkSize
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            }
         }
-        val id3Size = if (validId3Offset != null && containerLen != null) {
-            (containerLen - validId3Offset).takeIf { it >= 10L }
-        } else if (validId3Offset != null && totalFileSize > validId3Offset) {
-            totalFileSize - validId3Offset
+
+        val actualLength = source.totalLength
+        val clampedDeclaredSize = when {
+            actualLength != null && totalFileSize > 0L -> minOf(totalFileSize, actualLength)
+            actualLength != null -> actualLength
+            totalFileSize > 0L -> totalFileSize
+            else -> null
+        }
+        val containerBound = actualLength ?: clampedDeclaredSize
+        var validId3Offset: Long? = id3Pointer.takeIf {
+            it > 80L && (containerBound == null || it <= containerBound - 10L)
+        }
+        if (validId3Offset != null && actualLength != null && source.canSeek &&
+            !DsdHeaderTailProbe.hasId3v2At(source, validId3Offset, actualLength)
+        ) {
+            validId3Offset = null
+        }
+        var id3Size: Long? = if (validId3Offset != null && containerBound != null) {
+            (containerBound - validId3Offset).takeIf { it >= 10L }
+        } else if (validId3Offset != null && clampedDeclaredSize != null && clampedDeclaredSize > validId3Offset) {
+            (clampedDeclaredSize - validId3Offset).takeIf { it >= 10L }
         } else {
             null
+        }
+        if (validId3Offset == null && actualLength != null && source.canSeek) {
+            val probed = DsdHeaderTailProbe.probeDsfTrailingId3(
+                source = source,
+                actualLength = actualLength,
+                dataEnd = dataEnd,
+                declaredTotalFileSize = totalFileSize,
+            )
+            if (probed != null) {
+                validId3Offset = probed.first
+                id3Size = probed.second
+            }
         }
 
         return DsdAudioHeader(
@@ -223,9 +262,13 @@ object DsdAudioHeaderReader {
                     }
                     soundDataBytes = dataSize
                 }
-                "ID3 " -> if (dataSize >= 10L) {
-                    id3Offset = payloadStart
-                    id3Size = dataSize
+                else -> if (chunkId.equals("ID3 ", ignoreCase = true) && dataSize >= 10L) {
+                    val maxRemaining = (source.totalLength ?: formEnd) - payloadStart
+                    val clampedSize = minOf(dataSize, maxRemaining)
+                    if (clampedSize >= 10L) {
+                        id3Offset = payloadStart
+                        id3Size = clampedSize
+                    }
                 }
             }
 
@@ -238,6 +281,15 @@ object DsdAudioHeaderReader {
             if (!source.seekTo(nextPos)) break
         }
 
+        val actualLength = source.totalLength
+        if (id3Offset == null && source.canSeek && actualLength != null && actualLength > formEnd) {
+            val postForm = DsdHeaderTailProbe.probeDffPostFormId3(source, formEnd, actualLength)
+            if (postForm != null) {
+                id3Offset = postForm.first
+                id3Size = postForm.second
+            }
+        }
+
         val rate = samplingRateHz ?: return null
         val channels = channelCount ?: return null
         val isCompressed = compressionType.equals("DST", ignoreCase = true)
@@ -248,9 +300,9 @@ object DsdAudioHeaderReader {
         }
         val durationMs = when {
             !isCompressed && sampleCountPerChannel > 0L ->
-                (sampleCountPerChannel * 1_000L) / rate.toLong()
+                computeDurationMs(sampleCountPerChannel, rate)
             isCompressed && dstNumFrames != null && dstFrameRate != null ->
-                (dstNumFrames * 1_000L) / dstFrameRate.toLong()
+                computeDurationMs(dstNumFrames, dstFrameRate)
             else -> 0L
         }
         val bitRateKbps = if (!isCompressed) {
@@ -307,7 +359,13 @@ object DsdAudioHeaderReader {
     private fun readInt64BE(b: ByteArray, o: Int): Long =
         (readUInt32BE(b, o) shl 32) or readUInt32BE(b, o + 4)
 
-    private interface ByteSource {
+    private fun computeDurationMs(count: Long, rateHz: Int): Long {
+        if (count <= 0L || rateHz <= 0) return 0L
+        val rate = rateHz.toLong()
+        return (count / rate) * 1_000L + ((count % rate) * 1_000L) / rate
+    }
+
+    internal interface ByteSource {
         val position: Long
         val totalLength: Long?
         val canSeek: Boolean

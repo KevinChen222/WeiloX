@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_banner_error_dsd_dst_unsupported">暂不支持 DST 压缩格式的 DSDIFF (.dff) 文件，请使用未压缩的 DSF 或 DFF 音频文件。</string>
+    <string name="playback_banner_error_dsd_malformed">DSD 音频文件已损坏或不完整，无法播放。</string>
+
+    <string name="signal_dsd_card_title">DSD 信号路径</string>
+    <string name="signal_dsd_stage_source">源文件格式</string>
+    <string name="signal_dsd_stage_processing">处理与转换</string>
+    <string name="signal_dsd_stage_backend">输出后端</string>
+    <string name="signal_dsd_stage_reason">转换 / 回退原因</string>
+    <string name="signal_dsd_downmix_row">多声道混缩</string>
+    <string name="signal_dsd_downmix_value">%1$s -&gt; 立体声</string>
+    <string name="signal_dsd_downstream_row">下游系统混音</string>
+    <string name="signal_dsd_downstream_unknown">经由系统混音（下游重采样状态未知）</string>
+    <string name="signal_dsd_downstream_bit_perfect">Android 14+ 位精确直通</string>
+    <string name="signal_dsd_downstream_dop_unknown_lock">DoP 封装输出中（Android 无法回读 DAC 端 DSD 锁定状态）</string>
+
+    <string name="signal_dsd_processing_pcm">DSD -&gt; PCM · %1$s</string>
+    <string name="signal_dsd_processing_pcm_downmix">DSD -&gt; PCM · %1$s · %2$s -&gt; 立体声</string>
+    <string name="signal_dsd_processing_dop">DoP · %1$s</string>
+    <string name="signal_dsd_processing_server_transcoded">服务端转码 -&gt; %1$s</string>
+    <string name="signal_dsd_processing_pending">DSD -&gt; PCM（等待起播）</string>
+    <string name="signal_dsd_source_transcoded_note">%1$s（服务端已转码）</string>
+
+    <string name="signal_dsd_backend_system_bit_perfect">系统位精确直通</string>
+    <string name="signal_dsd_backend_system_aaudio_exclusive">系统输出 · AAudio MMAP 独占</string>
+    <string name="signal_dsd_backend_system_aaudio">系统输出 · AAudio</string>
+    <string name="signal_dsd_backend_system_audiotrack">系统输出 · AudioTrack</string>
+    <string name="signal_dsd_backend_system_default">系统输出</string>
+
+    <string name="signal_dsd_reason_multichannel_downmix">多声道 DSD（%1$s）已混缩为立体声 PCM 以适配标准输出</string>
+    <string name="signal_dsd_reason_bluetooth">蓝牙输出不支持 DoP，已转换为 PCM 播放</string>
+    <string name="signal_dsd_reason_speaker">内置扬声器经由系统音频链路，已转换为 PCM 播放</string>
+    <string name="signal_dsd_reason_wired">有线音频输出经由系统混音，已转换为 PCM 播放</string>
+    <string name="signal_dsd_reason_eq_dsp">均衡器或 DSP 已开启，已转换为 PCM 播放</string>
+    <string name="signal_dsd_reason_direct_bypass_off">音频直通未开启，已转换为 PCM 播放</string>
+    <string name="signal_dsd_reason_speed">播放速度非 1.0x，已转换为 PCM 播放</string>
+    <string name="signal_dsd_reason_volume">软件音量低于 100%%，已转换为 PCM 播放</string>
+    <string name="signal_dsd_reason_system_mixer">系统混音生效（无法启用位精确直通），已转换为 PCM 播放</string>
+    <string name="signal_dsd_reason_pcm_mode">DSD 输出已设为 PCM 转换模式</string>
+    <string name="signal_dsd_reason_dac_rate_unsupported">USB DAC 未声明所需的 DoP 承载采样率，已转换为 PCM 播放</string>
+    <string name="signal_dsd_reason_dac_depth_unsupported">USB DAC 未开放 24/32-bit PCM 规格，已转换为 PCM 播放</string>
+    <string name="signal_dsd_reason_server_transcoded">服务端在传输前已转码此 DSD 音轨，当前按接收格式播放</string>
+    <string name="signal_dsd_reason_dop_unverified_lock">DoP 封装输出中，但 Android 无法确认外接 DAC 是否已锁定 DSD 模式</string>
+</resources>

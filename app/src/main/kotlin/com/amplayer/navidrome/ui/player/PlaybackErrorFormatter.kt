@@ -29,6 +29,8 @@ internal fun resolvePlaybackErrorStringRes(rawMessage: String): Int? {
         "ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED",
         -> R.string.playback_banner_error_http_error
         "ERROR_CODE_IO_UNSPECIFIED" -> R.string.playback_banner_error_io_generic
+        "ERROR_CODE_DSD_DST_UNSUPPORTED" -> R.string.playback_banner_error_dsd_dst_unsupported
+        "ERROR_CODE_DSD_MALFORMED" -> R.string.playback_banner_error_dsd_malformed
         "ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED",
         "ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED",
         -> R.string.playback_banner_error_format_unsupported

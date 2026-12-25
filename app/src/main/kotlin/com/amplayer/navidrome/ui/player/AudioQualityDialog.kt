@@ -298,26 +298,11 @@ internal fun NowPlayingMediaInfoDialog(
         val changes = PlaybackPcmChanges.between(telemetry?.decodedPcm, output)
         val appliedGain = playbackState.activeStreamSpec?.appliedReplayGainDb.takeIf { output?.pcmEncoding != null }
         val previewBadgeLabel = stringResource(R.string.player_preview_badge)
-        val overallStatus = remember(
-            mediaInfo,
-            playbackState,
-            appliedGain,
-            output,
-            changes,
-            device,
-            telemetry,
-            previewBadgeLabel,
-        ) {
-            resolveSignalPathOverallStatus(
-                mediaInfo = mediaInfo,
-                playbackState = playbackState,
-                appliedGainDb = appliedGain,
-                output = output,
-                changes = changes,
-                device = device,
-                telemetry = telemetry,
-                previewLabel = previewBadgeLabel,
-            )
+        val overallStatus = remember(mediaInfo, playbackState, appliedGain, output, changes, device, telemetry, previewBadgeLabel) {
+            resolveSignalPathOverallStatus(mediaInfo, playbackState, appliedGain, output, changes, device, telemetry, previewBadgeLabel)
+        }
+        val dsdSummary = remember(playbackState.queueSnapshot.currentItem?.queueItemId, playbackState.currentSong, playbackState.directBypass, playbackState.dspSettings, playbackState.eqState, playbackState.playbackSpeed, device, telemetry, output) {
+            resolveDsdSignalPathSummary(playbackState.currentSong, playbackState, device, telemetry, output)
         }
         val badgeLabel = remember(mediaInfo.isAtmos, mediaInfo.badgeLabel) {
             buildQualityBadgeLabel(mediaInfo)
@@ -446,6 +431,7 @@ internal fun NowPlayingMediaInfoDialog(
             }
 
             SignalFlowOverviewBar(stageTones = overallStatus.stageTones)
+            dsdSummary?.let { SignalPathDsdCard(summary = it) }
 
             SignalPathBadgeModeCard(
                 badgeMode = badgeMode,

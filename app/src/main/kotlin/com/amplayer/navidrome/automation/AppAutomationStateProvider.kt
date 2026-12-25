@@ -5,8 +5,11 @@ import com.amplayer.navidrome.automation.ui.UiAutomationRegistry
 import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
 import com.amplayer.navidrome.core.automation.spi.AutomationHostStateSnapshot
 import com.amplayer.navidrome.core.automation.spi.AutomationPlaybackStateDetails
+import com.amplayer.navidrome.core.model.DsdDeliveryMode
+import com.amplayer.navidrome.core.model.OutputBackendKind
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
@@ -32,6 +35,7 @@ class AppAutomationStateProvider internal constructor(
     },
     private val activeOverlayProvider: () -> String? = { null },
     private val lyricsTelemetryProvider: () -> AutomationLyricsTelemetry = { AutomationLyricsTelemetry() },
+    private val outputBackendKindProvider: () -> OutputBackendKind? = { null },
 ) : AutomationHostStateProvider {
 
     @Inject
@@ -71,6 +75,7 @@ class AppAutomationStateProvider internal constructor(
         },
         activeOverlayProvider = uiAutomationRegistry::activeOverlayOrNull,
         lyricsTelemetryProvider = { uiAutomationRegistry.lyricsTelemetry },
+        outputBackendKindProvider = PlaybackOutputRoutes::currentOutputBackendKind,
     )
 
     override fun currentHostState(): AutomationHostStateSnapshot {
@@ -99,6 +104,22 @@ class AppAutomationStateProvider internal constructor(
             uiRevisionProvider()?.let { put(EXTRA_UI_REVISION, it) }
             artistPageStyleProvider()?.let { put(EXTRA_ARTIST_PAGE_STYLE, it) }
             activeOverlay?.let { put(EXTRA_ACTIVE_OVERLAY, it) }
+            val currentItemId = playback.queueSnapshot.currentItem?.queueItemId
+            val currentTelemetry = playback.audioTelemetry?.takeIf {
+                currentItemId != null && it.queueItemId == currentItemId
+            }
+            val dsdDeliveryModeWire = when (currentTelemetry?.dsdDeliveryMode) {
+                DsdDeliveryMode.DSD_TO_PCM -> DSD_DELIVERY_MODE_DSD_TO_PCM
+                DsdDeliveryMode.DOP -> DSD_DELIVERY_MODE_DOP
+                DsdDeliveryMode.NONE, null -> DSD_DELIVERY_MODE_NONE
+            }
+            put(EXTRA_DSD_DELIVERY_MODE, dsdDeliveryModeWire)
+            val dsdSampleRateHz = currentTelemetry?.takeIf { it.dsdDeliveryMode != DsdDeliveryMode.NONE }
+                ?.input?.sampleRateHz?.takeIf { it > 0 }
+                ?: currentSong?.takeIf { it.isDsdAudio }?.samplingRateHz?.takeIf { it > 0 }
+            dsdSampleRateHz?.let { put(EXTRA_DSD_SAMPLE_RATE_HZ, it.toString()) }
+            val outputBackend = currentTelemetry?.backendKind ?: outputBackendKindProvider()
+            outputBackend?.let { put(EXTRA_OUTPUT_BACKEND_KIND, it.name.lowercase(Locale.ROOT)) }
         }
         val details = AutomationPlaybackStateDetails(
             positionMs = playback.positionMs,
@@ -172,5 +193,13 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_UI_REVISION: String = "uiRevision"
         const val EXTRA_ARTIST_PAGE_STYLE: String = "artistPageStyle"
         const val EXTRA_ACTIVE_OVERLAY: String = "activeOverlay"
+        const val EXTRA_DSD_DELIVERY_MODE: String = "dsdDeliveryMode"
+        const val EXTRA_DSD_SAMPLE_RATE_HZ: String = "dsdSampleRateHz"
+        const val EXTRA_OUTPUT_BACKEND_KIND: String = "outputBackendKind"
+
+        const val DSD_DELIVERY_MODE_NONE: String = "none"
+        const val DSD_DELIVERY_MODE_DSD_TO_PCM: String = "dsd_to_pcm"
+        const val DSD_DELIVERY_MODE_DOP: String = "dop"
+        const val DSD_DELIVERY_MODE_NATIVE_DSD: String = "native_dsd"
     }
 }

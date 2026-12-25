@@ -186,6 +186,8 @@ internal object UiTargetCatalogExtendedTargets {
         t("player.signal_path.badge_mode", "player", "Quality badge display mode selector inside signal path sheet",
             params = listOf(UiTargetParamSpec("option", "string", false, "Badge mode key")),
             actions = ACT_OPTION, via = listOf("player.signal_path.sheet")),
+        t("player.signal_path.dsd_fallback_reason", "player", "DSD conversion or fallback reason banner inside signal path sheet",
+            actions = listOf("read"), via = listOf("player.signal_path.sheet"), type = "custom"),
         t("player.signal_path.done", "player", "Done button closing signal path sheet", actions = ACT_CLICK, via = listOf("player.signal_path.sheet")),
         t("player.toolbox.sheet", "player", "Now Playing toolbox sheet overlay",
             params = DISMISS_PARAMS, actions = ACT_OVERLAY, via = listOf("player"), type = "dialog"),
