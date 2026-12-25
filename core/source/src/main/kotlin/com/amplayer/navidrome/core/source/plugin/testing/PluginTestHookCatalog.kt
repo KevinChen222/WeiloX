@@ -5,7 +5,7 @@ import com.amplayer.navidrome.core.source.PluginKind
 import java.util.Locale
 
 /**
- * Pure-JVM canonical catalog covering all 51 primary plugin hooks (49 top-level hooks plus
+ * Pure-JVM canonical catalog covering all 62 primary plugin hooks (60 top-level hooks plus
  * `qrAuth.createQr` and `qrAuth.pollQr`) and both LX Music v2.0+ enhancer actions (`lx.musicUrl`
  * and `lx.lyric`), together with export-based capability availability and root-cause classifiers.
  */
@@ -78,6 +78,18 @@ object PluginTestHookCatalog {
         hook("getLibrarySections", "extension", suites = listOf(PluginTestSuiteId.LIBRARY, PluginTestSuiteId.COMPATIBILITY, PluginTestSuiteId.FULL), desc = "Fetch dynamic custom Library section specs"),
         hook("getLibrarySectionItems", "extension", requiresSeedData = true, suites = listOf(PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "Paginate items inside a custom Library section"),
         hook("getHomeSections", "extension", suites = listOf(PluginTestSuiteId.SMOKE, PluginTestSuiteId.LIBRARY, PluginTestSuiteId.COMPATIBILITY, PluginTestSuiteId.FULL), desc = "Fetch declarative Home shelf composition"),
+        // Cover art, scrobble, radio discovery, extended playlist writes, share management & catalog sync (11)
+        hook("getCoverArt", "playback", requiresSeedData = true, suites = listOf(PluginTestSuiteId.SMOKE, PluginTestSuiteId.PLAYBACK, PluginTestSuiteId.FULL), desc = "Resolve cover artwork URL and failover candidates for an opaque artwork ID"),
+        hook("scrobble", "mutation", isMutation = true, requiresAuth = true, requiresSeedData = true, scope = SCOPE_PLAYLIST_WRITE, suites = listOf(PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "Submit now-playing or completed play scrobble events"),
+        hook("getSimilarSongs", "discovery", requiresSeedData = true, suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.FULL), desc = "Fetch similar songs for radio/autoplay continuation"),
+        hook("getRandomSongs", "discovery", suites = listOf(PluginTestSuiteId.SMOKE, PluginTestSuiteId.SEARCH, PluginTestSuiteId.FULL), desc = "Fetch randomized tracks filtered by genre or music folder"),
+        hook("updatePlaylistMetadata", "mutation", isMutation = true, requiresAuth = true, requiresSeedData = true, scope = SCOPE_PLAYLIST_WRITE, suites = listOf(PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "Update remote playlist title, description, or visibility"),
+        hook("replacePlaylistTracks", "mutation", isMutation = true, requiresAuth = true, requiresSeedData = true, scope = SCOPE_PLAYLIST_WRITE, suites = listOf(PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "Atomically replace remote playlist track order"),
+        hook("listShares", "share", requiresAuth = true, suites = listOf(PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "List active external shares for the signed-in account"),
+        hook("deleteShare", "mutation", isMutation = true, requiresAuth = true, requiresSeedData = true, scope = SCOPE_PLAYLIST_WRITE, suites = listOf(PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "Revoke an existing external share by identifier"),
+        hook("getMusicFolders", "catalog", suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "List source music folders / libraries for catalog scoping"),
+        hook("getGenres", "catalog", suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "List catalog genres with song and album counts"),
+        hook("syncCatalogPage", "catalog", suites = listOf(PluginTestSuiteId.SMOKE, PluginTestSuiteId.SEARCH, PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "Fetch a cursor-paginated catalog slice for full-catalog mirror sync"),
     )
 
     val LX_ENHANCER_ACTIONS: List<PluginTestHookDescriptor> = listOf(

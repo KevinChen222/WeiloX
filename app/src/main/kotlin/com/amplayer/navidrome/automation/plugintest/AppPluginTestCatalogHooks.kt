@@ -15,6 +15,8 @@ import com.amplayer.navidrome.core.automation.plugintest.PluginTestHookExecution
 import com.amplayer.navidrome.core.automation.plugintest.PluginTestProducedEntity
 import com.amplayer.navidrome.core.model.PodcastEpisodeSortOrder
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
+import com.amplayer.navidrome.core.source.CatalogSyncScope
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginDiagnosticRedactor
 import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
@@ -23,6 +25,7 @@ import com.amplayer.navidrome.core.source.PluginDrmScheme
 import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
+import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
 import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.PluginShareTargetType
@@ -35,8 +38,9 @@ import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityKind
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRootCauseCategory
 
 /**
- * Executes the 27 catalog, discovery, playback-read, lyrics, podcast, and declarative extension
- * primary plugin hooks against real host [MusicSource] and media resolvers.
+ * Executes the 32 canonical (33 including `getShareUrl` alias) catalog, discovery, playback-read,
+ * cover-art, lyrics, podcast, radio, catalog-sync, and declarative extension primary plugin hooks
+ * against real host [MusicSource] and media resolvers.
  */
 internal object AppPluginTestCatalogHooks {
 
@@ -61,6 +65,12 @@ internal object AppPluginTestCatalogHooks {
         "acquireDrmLicense",
         "getLyric",
         "getAvailableQualities",
+        "getCoverArt",
+        "getSimilarSongs",
+        "getRandomSongs",
+        "getMusicFolders",
+        "getGenres",
+        "syncCatalogPage",
         "getPodcastInfo",
         "getPodcastEpisodes",
         "getUserSubscribedPodcasts",
@@ -275,6 +285,62 @@ internal object AppPluginTestCatalogHooks {
                 val emitted = feed.heroItems.map(::shelfItemToProduced) +
                     feed.sections.flatMap { sec -> sec.items.map(::shelfItemToProduced) }
                 okOutcome(budgetTracker, elapsed(), "hero=${feed.heroItems.size}, sections=${feed.sections.size}", emitted.size, emitted)
+            }
+            "getCoverArt" -> {
+                val coverArtId = request.params["coverArtId"]?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: request.resolvedEntity?.entityId
+                    ?: return missingSeedOutcome("getCoverArt", "coverArtId")
+                val sizePx = request.params["sizePx"]?.toIntOrNull()?.takeIf { it > 0 }
+                val candidates = source.resolveCoverArtCandidates(coverArtId, sizePx).getOrThrow()
+                val allHttp = candidates.all { it.url.startsWith("http://", true) || it.url.startsWith("https://", true) }
+                val firstSafe = candidates.firstOrNull()?.url?.let(PluginDiagnosticRedactor::redactUrl) ?: "none"
+                PluginTestHookExecutionOutcome(
+                    ok = allHttp,
+                    actual = "candidates=${candidates.size}, firstUrl=$firstSafe",
+                    durationMs = elapsed(),
+                    httpRequestCount = budgetTracker.httpRequestsUsed(),
+                    entityCount = candidates.size,
+                    contractChecks = listOf(PluginTestContractCheck("cover_art_http_scheme", allHttp, "http(s):// candidates", firstSafe)),
+                    failedStage = if (allHttp) null else "cover_art_contract",
+                    rootCauseCategory = if (allHttp) null else PluginTestRootCauseCategory.CONTRACT_MISMATCH,
+                )
+            }
+            "getSimilarSongs" -> {
+                val song = reconstructSong(serverId, request.resolvedEntity, request.params)
+                    ?: return missingSeedOutcome("getSimilarSongs", "songId")
+                val count = request.params["count"]?.toIntOrNull()?.coerceIn(1, 200) ?: 20
+                val songs = source.getSimilarSongs(song, count).getOrThrow()
+                val emitted = songs.map { it.toProducedEntity() }
+                okOutcome(budgetTracker, elapsed(), "similarSongs=${emitted.size}", emitted.size, emitted)
+            }
+            "getRandomSongs" -> {
+                val req = PluginRandomSongsRequest(
+                    size = request.params["size"]?.toIntOrNull() ?: 20,
+                    genre = request.params["genre"]?.trim()?.takeIf { it.isNotEmpty() },
+                    musicFolderId = request.params["musicFolderId"]?.trim()?.takeIf { it.isNotEmpty() },
+                )
+                val songs = source.getRandomSongs(req).getOrThrow()
+                val emitted = songs.map { it.toProducedEntity() }
+                okOutcome(budgetTracker, elapsed(), "randomSongs=${emitted.size}", emitted.size, emitted)
+            }
+            "getMusicFolders" -> {
+                val folders = source.getMusicFolders().getOrThrow()
+                okOutcome(budgetTracker, elapsed(), "musicFolders=${folders.size}", folders.size)
+            }
+            "getGenres" -> {
+                val genres = source.getGenres().getOrThrow()
+                okOutcome(budgetTracker, elapsed(), "genres=${genres.size}", genres.size)
+            }
+            "syncCatalogPage" -> {
+                val scope = CatalogSyncScope.fromWireKey(request.params["scope"]) ?: CatalogSyncScope.SONGS
+                val limit = request.params["limit"]?.toIntOrNull() ?: 5
+                val cursor = request.params["cursor"]?.trim()?.takeIf { it.isNotEmpty() }
+                val res = source.syncCatalogPage(CatalogSyncPageRequest(scope = scope, cursor = cursor, limit = limit)).getOrThrow()
+                val emitted = res.songs.map { it.toProducedEntity() } +
+                    res.albums.map { it.toProducedEntity() } +
+                    res.artists.map { it.toProducedEntity() } +
+                    res.playlists.map { it.toProducedEntity() }
+                okOutcome(budgetTracker, elapsed(), "scope=${res.scope.wireKey}, items=${res.itemCount}, isEnd=${res.isEnd}", res.itemCount, emitted)
             }
             else -> null
         }

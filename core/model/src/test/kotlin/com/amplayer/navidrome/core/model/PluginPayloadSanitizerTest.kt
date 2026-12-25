@@ -33,11 +33,14 @@ class PluginPayloadSanitizerTest {
               "sessionCookie": "SID=secret_cookie",
               "refresh_token": "tok_secret_1",
               "clientSecretKey": "sec_999",
+              "apiKey": "plain_api_key_secret",
+              "subsonic_api_key": "prefixed_api_key_secret",
               "Authorization": "Bearer super_secret",
               "headers": {"Cookie": "A=B", "Referer": "https://ref.example.invalid"},
               "nested": {
                 "keepField": "safe_value",
                 "authToken": "nested_secret_token",
+                "api_key": "nested_api_key_secret",
                 "cdnPlayUrl": "https://cdn.example.invalid/nested.mp3"
               }
             }
@@ -66,6 +69,9 @@ class PluginPayloadSanitizerTest {
             "secret_cookie",
             "tok_secret_1",
             "sec_999",
+            "plain_api_key_secret",
+            "prefixed_api_key_secret",
+            "nested_api_key_secret",
             "super_secret",
             "nested_secret_token",
             "nested.mp3",

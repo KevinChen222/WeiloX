@@ -364,6 +364,16 @@ object PluginScriptVerifier {
         if (caps.supportsArtistInfo) add("artistInfo")
         if (caps.supportsArtistSections) add("artistSections")
         if (caps.supportsArtistSectionItems) add("artistSectionItems")
+        if (caps.supportsFullCatalogSync) add("fullCatalogSync")
+        if (caps.supportsCoverArtResolution) add("coverArtResolution")
+        if (caps.supportsScrobble) add("scrobble")
+        if (caps.supportsSimilarSongs) add("similarSongs")
+        if (caps.supportsRandomSongs) add("randomSongs")
+        if (caps.supportsPlaylistMetadataUpdate) add("playlistMetadataUpdate")
+        if (caps.supportsPlaylistTrackReplacement) add("playlistTrackReplacement")
+        if (caps.supportsShareManagement) add("shareManagement")
+        if (caps.supportsMusicFolders) add("musicFolders")
+        if (caps.supportsGenres) add("genres")
     }
 
     private class OfflineInspectHttpProxy : PluginHttpProxy {

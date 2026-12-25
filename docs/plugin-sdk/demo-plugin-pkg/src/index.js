@@ -4,7 +4,7 @@
  * Static metadata (`name`, `version`, `minHostVersion`, `icon`, `networkPolicy`,
  * `requestPolicy`, `requestHeaders`, `userVariables`, `webAuth`, `qrAuth` config,
  * `librarySections`, `customSearchTypes`) lives declaratively in `../plugin.json`, and
- * localized strings live in `../locales/*.json`. This entry wires all 51 runtime hooks across
+ * localized strings live in `../locales/*.json`. This entry wires all 62 runtime hooks across
  * focused CommonJS modules via relative `require()`.
  *
  * Verify locally inside WeiloX's real JVM QuickJS sandbox:
@@ -51,11 +51,21 @@ module.exports = {
   importMusicItem: catalog.importMusicItem,
   getShareLink: catalog.getShareLink,
 
-  // Playback stream resolution, DRM license hook & structured word-timed lyrics
+  // Playback stream resolution, cover art, DRM license hook & structured word-timed lyrics
   getMediaSource: playback.getMediaSource,
+  getCoverArt: playback.getCoverArt,
   acquireDrmLicense: playback.acquireDrmLicense,
   getAvailableQualities: playback.getAvailableQualities,
   getLyric: lyrics.getLyric,
+
+  // Radio discovery, share management & full catalog sync
+  getSimilarSongs: catalog.getSimilarSongs,
+  getRandomSongs: catalog.getRandomSongs,
+  getMusicFolders: catalog.getMusicFolders,
+  getGenres: catalog.getGenres,
+  syncCatalogPage: catalog.syncCatalogPage,
+  listShares: catalog.listShares,
+  deleteShare: catalog.deleteShare,
 
   // Account library, official daily recommendations, cloud play queue & bidirectional mutations
   getUserPlaylists: library.getUserPlaylists,
@@ -78,7 +88,10 @@ module.exports = {
   addSongsToPlaylist: library.addSongsToPlaylist,
   removeSongsFromPlaylist: library.removeSongsFromPlaylist,
   renamePlaylist: library.renamePlaylist,
+  updatePlaylistMetadata: library.updatePlaylistMetadata,
+  replacePlaylistTracks: library.replacePlaylistTracks,
   reorderPlaylistTracks: library.reorderPlaylistTracks,
+  scrobble: library.scrobble,
 
   // First-class Podcasts (v2.0.36+)
   getPodcastInfo: podcast.getPodcastInfo,

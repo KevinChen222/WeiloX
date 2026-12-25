@@ -89,7 +89,47 @@ data class PluginJsEvalRequest(
     val isAgentRequest: Boolean = false,
     /** Optional per-task maximum wait duration in milliseconds before failing fast. */
     val maxTotalWaitMs: Long? = null,
+    /** Base package ID without any `@<instanceId>` suffix, exposed read-only via `env.packageId`. */
+    val packageId: String = pluginId.substringBefore('@'),
+    /** Optional instance ID suffix for multi-instance plugins, exposed read-only via `env.instanceId`. */
+    val instanceId: String? = pluginId.substringAfter('@', "").takeIf { it.isNotEmpty() },
+    /** Host-ordered JSON array of [SandboxEndpointInfo] (secret-free), exposed read-only via `env.endpoints`. */
+    val endpointsJson: String? = null,
+    /** Host-observed JSON [SandboxNetworkInfo], exposed read-only via `env.network`. */
+    val networkStateJson: String? = null,
 )
+
+/**
+ * Callback invoked when sandboxed plugin JS reports a non-TLS endpoint reachability outcome via
+ * `env.reportEndpointOutcome(endpointId, result)`.
+ */
+fun interface SandboxEndpointOutcomeReporter {
+    fun reportOutcome(
+        pluginId: String,
+        endpointId: String,
+        ok: Boolean,
+        latencyMs: Long,
+        statusCode: Int,
+        errorCode: String?,
+    )
+
+    companion object {
+        val NO_OP: SandboxEndpointOutcomeReporter = SandboxEndpointOutcomeReporter { _, _, _, _, _, _ -> }
+    }
+}
+
+/**
+ * Optional provider supplying per-plugin `endpointsJson` and `networkStateJson` snapshots when a
+ * [PluginJsEvalRequest] leaves them unset.
+ */
+interface SandboxEndpointContextProvider {
+    fun endpointsJsonFor(pluginId: String): String? = null
+    fun networkStateJson(): String? = null
+
+    companion object {
+        val NO_OP: SandboxEndpointContextProvider = object : SandboxEndpointContextProvider {}
+    }
+}
 
 @Serializable
 data class PluginJsEvalResult(

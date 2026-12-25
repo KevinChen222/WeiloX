@@ -16,52 +16,16 @@ enum class AudioQualityTier(
     val displayName: String,
     val displaySubtitle: String,
 ) {
-    LOW(
-        wireKey = "low",
-        musicFreeKey = "low",
-        lxMusicKey = "128k",
-        displayName = "Low",
-        displaySubtitle = "Low · Data Saver",
-    ),
-    STANDARD(
-        wireKey = "standard",
-        musicFreeKey = "standard",
-        lxMusicKey = "128k",
-        displayName = "Standard",
-        displaySubtitle = "Standard · 128k",
-    ),
-    HIGH(
-        wireKey = "high",
-        musicFreeKey = "high",
-        lxMusicKey = "320k",
-        displayName = "Very High",
-        displaySubtitle = "Very High · 320k",
-    ),
-    LOSSLESS(
-        wireKey = "lossless",
-        musicFreeKey = "super",
-        lxMusicKey = "flac",
-        displayName = "Lossless",
-        displaySubtitle = "Lossless · FLAC",
-    ),
-    HI_RES(
-        wireKey = "hires",
-        musicFreeKey = "super",
-        lxMusicKey = "flac24bit",
-        displayName = "Hi-Res",
-        displaySubtitle = "Hi-Res Lossless · Hi-Res",
-    ),
+    LOW("low", "low", "128k", "Low", "Low · Data Saver"),
+    STANDARD("standard", "standard", "128k", "Standard", "Standard · 128k"),
+    HIGH("high", "high", "320k", "Very High", "Very High · 320k"),
+    LOSSLESS("lossless", "super", "flac", "Lossless", "Lossless · FLAC"),
+    HI_RES("hires", "super", "flac24bit", "Hi-Res", "Hi-Res Lossless · Hi-Res"),
     ;
 
     companion object {
         /** Ceiling selector display order from highest quality down to lowest. */
-        val CEILING_ORDER: List<AudioQualityTier> = listOf(
-            HI_RES,
-            LOSSLESS,
-            HIGH,
-            STANDARD,
-            LOW,
-        )
+        val CEILING_ORDER: List<AudioQualityTier> = listOf(HI_RES, LOSSLESS, HIGH, STANDARD, LOW)
 
         fun fromWireKey(raw: String?): AudioQualityTier? {
             val cleaned = raw?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
@@ -483,6 +447,9 @@ data class ResolvedStreamMedia(
     val preferChunkedRange: Boolean? = null,
     val chunkSizeBytes: Long? = null,
     val sabr: PluginSabrConfig? = null,
+    val endpointId: String? = null,
+    val supportsTranscodeOffsetSeek: Boolean = false,
+    val fallbackCandidates: List<ResolvedStreamCandidate> = emptyList(),
 ) {
     init {
         require(uri.isNotBlank()) { "ResolvedStreamMedia uri must not be blank" }
@@ -563,6 +530,9 @@ data class ResolvedStreamMedia(
 data class ResolvedArtworkMedia(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
+    val endpointId: String? = null,
+    val expiresAtMs: Long? = null,
+    val cachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
 ) {
     init {
         require(url.isNotBlank()) { "ResolvedArtworkMedia url must not be blank" }
@@ -594,6 +564,11 @@ data class StreamResolutionHints(
     val excludeCodecs: List<String> = emptyList(),
     val preferCompatibleAudio: Boolean = false,
     val sabr: SabrResolutionHints? = null,
+    val purpose: StreamPurpose = StreamPurpose.PLAY,
+    val networkType: StreamNetworkType = StreamNetworkType.UNKNOWN,
+    val transcodeProfile: StreamTranscodeHint? = null,
+    val timeOffsetSec: Int? = null,
+    val estimateContentLength: Boolean = false,
 ) {
     /** Canonicalized lowercase MIME list used for deduplication keys and plugin wire payloads. */
     fun normalizedExcludeCodecs(): List<String> = excludeCodecs
@@ -651,6 +626,12 @@ interface ArtworkUrlResolver {
         coverArtId: String,
         sizePx: Int? = null,
     ): ResolvedArtworkMedia?
+
+    suspend fun resolveArtworkCandidates(
+        serverId: ServerId,
+        coverArtId: String,
+        sizePx: Int? = null,
+    ): List<ResolvedArtworkMedia> = listOfNotNull(resolveArtwork(serverId, coverArtId, sizePx))
 }
 
 /**

@@ -24,6 +24,27 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
 @Serializable
+data class SandboxEndpointInfo(
+    val id: String,
+    val label: String = "",
+    val url: String,
+    val networkScope: String = "ANY",
+    val allowInsecureHttp: Boolean = false,
+    val hasPinnedCert: Boolean = false,
+    val isPreferred: Boolean = false,
+    val isActive: Boolean = false,
+    val status: String = "UNTESTED",
+    val latencyMs: Long? = null,
+)
+
+@Serializable
+data class SandboxNetworkInfo(
+    val type: String = "unknown",
+    val isMetered: Boolean = false,
+    val label: String = "",
+)
+
+@Serializable
 internal data class SandboxEnvInitPayload(
     val language: String? = null,
     val packageLocalesJson: String? = null,
@@ -35,6 +56,10 @@ internal data class SandboxEnvInitPayload(
     val registerQueuePaths: List<String> = emptyList(),
     val clientUserAgent: String? = null,
     val clientAcceptLanguage: String? = null,
+    val packageId: String = "",
+    val instanceId: String? = null,
+    val endpoints: List<SandboxEndpointInfo> = emptyList(),
+    val network: SandboxNetworkInfo = SandboxNetworkInfo(),
 )
 
 @Serializable
@@ -163,6 +188,29 @@ internal class QuickJsHostBindings(
                 }.getOrDefault(emptyMap())
                 if (cookies.isEmpty()) "{}" else json.encodeToString(stringMapSerializer, cookies)
             }
+        }
+
+        // Security invariant: JS may only report non-TLS reachability outcomes; CERT_UNTRUSTED is host-only.
+        qjs.function("__hostReportEndpointOutcome") { args ->
+            val endpointId = args.getOrNull(0)?.toString()?.trim().orEmpty()
+            if (endpointId.isNotEmpty()) {
+                val ok = (args.getOrNull(1) as? Boolean) ?: false
+                val latencyMs = (args.getOrNull(2) as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                val statusCode = (args.getOrNull(3) as? Number)?.toInt()?.coerceAtLeast(0) ?: 0
+                val rawErrCode = args.getOrNull(4)?.toString()?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+                val safeErrCode = rawErrCode?.takeUnless { it.equals("CERT_UNTRUSTED", ignoreCase = true) }
+                runCatching {
+                    httpBridge.reportEndpointOutcome(
+                        pluginId = pluginId,
+                        endpointId = endpointId,
+                        ok = ok,
+                        latencyMs = latencyMs,
+                        statusCode = statusCode,
+                        errorCode = safeErrCode,
+                    )
+                }
+            }
+            Unit
         }
 
         qjs.asyncFunction("__hostDelay") { args ->

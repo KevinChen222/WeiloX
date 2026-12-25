@@ -2,6 +2,8 @@ package com.amplayer.navidrome.core.pluginruntime.adapter
 
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.Podcast
@@ -16,6 +18,8 @@ import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogLimits
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
+import com.amplayer.navidrome.core.source.CatalogSyncPageResult
 import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
@@ -36,17 +40,23 @@ import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
+import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
+import com.amplayer.navidrome.core.source.PluginPlaylistReplaceRequest
 import com.amplayer.navidrome.core.source.PluginPodcastDetail
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
+import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
 import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
 import com.amplayer.navidrome.core.source.PluginRemotePlayQueue
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginSavePlayQueueRequest
+import com.amplayer.navidrome.core.source.PluginScrobbleRequest
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.core.source.PluginShareCreateOptions
 import com.amplayer.navidrome.core.source.PluginShareLinkResult
+import com.amplayer.navidrome.core.source.PluginShareRecord
 import com.amplayer.navidrome.core.source.PluginShareTargetType
 import com.amplayer.navidrome.core.source.PluginStructuredLyricLine
 import com.amplayer.navidrome.core.source.PluginTopListGroup
@@ -86,58 +96,29 @@ class MusicFreePluginAdapter(
     private val methodInvoker = PluginMethodInvoker(jsEngine, limits, encryptedStorage, languageProvider, json, diagnosticLogger, httpProxy, clockMs)
     private val inspector = PluginInspector(jsEngine, limits, hostVersionProvider, languageProvider, json)
     private val catalogDelegate = PluginCatalogDelegate(methodInvoker, entityMapper, payloadCodec)
+    private val catalogSyncDelegate = PluginCatalogSyncDelegate(methodInvoker, entityMapper, payloadCodec)
     private val artistExtensionDelegate = PluginArtistExtensionDelegate(methodInvoker, entityMapper, payloadCodec)
     private val accountDelegate = PluginAccountLibraryDelegate(methodInvoker, entityMapper, payloadCodec, clockMs)
-    private val podcastAndExtDelegate = PluginPodcastAndExtensionsDelegate(
-        invoker = methodInvoker,
-        mapper = entityMapper,
-        payloadCodec = payloadCodec,
-        catalogDelegate = catalogDelegate,
-        accountLibraryDelegate = accountDelegate,
-    )
-    private val mediaDelegate = PluginMediaDelegate(
-        invoker = methodInvoker,
-        payloadCodec = payloadCodec,
-        clockMs = clockMs,
-        deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider,
-    )
+    private val parityMutationDelegate = PluginParityMutationDelegate(methodInvoker, entityMapper, payloadCodec)
+    private val podcastAndExtDelegate = PluginPodcastAndExtensionsDelegate(methodInvoker, entityMapper, payloadCodec, catalogDelegate, accountDelegate)
+    private val mediaDelegate = PluginMediaDelegate(methodInvoker, payloadCodec, clockMs, deviceAudioCapabilitiesProvider)
 
-    suspend fun inspectScript(
-        sourceCode: String,
-        srcUrl: String? = null,
-        existingPluginIds: Set<String> = emptySet(),
-        enforceMinHostVersion: Boolean = true,
-    ): PluginPreviewInfo = inspectScriptWithAudit(sourceCode, srcUrl, existingPluginIds, enforceMinHostVersion).preview
+    fun setOpaqueCoverArtEnabled(serverId: ServerId, enabled: Boolean) = entityMapper.setOpaqueCoverArtEnabled(serverId, enabled)
 
-    internal suspend fun inspectScriptWithAudit(
-        sourceCode: String,
-        srcUrl: String? = null,
-        existingPluginIds: Set<String> = emptySet(),
-        enforceMinHostVersion: Boolean = true,
-    ): PluginInspectionAudit = inspector.inspectScriptWithAudit(sourceCode, srcUrl, existingPluginIds, enforceMinHostVersion)
-
-    suspend fun inspectPackage(
-        pkg: ExtractedPluginPackage,
-        srcUrl: String? = null,
-        existingPluginIds: Set<String> = emptySet(),
-        enforceMinHostVersion: Boolean = true,
-    ): PluginPreviewInfo = inspectPackageWithAudit(pkg, srcUrl, existingPluginIds, enforceMinHostVersion).preview
-
-    internal suspend fun inspectPackageWithAudit(
-        pkg: ExtractedPluginPackage,
-        srcUrl: String? = null,
-        existingPluginIds: Set<String> = emptySet(),
-        enforceMinHostVersion: Boolean = true,
-    ): PluginInspectionAudit = inspector.inspectPackageWithAudit(pkg, srcUrl, existingPluginIds, enforceMinHostVersion)
-
+    suspend fun inspectScript(sourceCode: String, srcUrl: String? = null, existingPluginIds: Set<String> = emptySet(), enforceMinHostVersion: Boolean = true): PluginPreviewInfo =
+        inspectScriptWithAudit(sourceCode, srcUrl, existingPluginIds, enforceMinHostVersion).preview
+    internal suspend fun inspectScriptWithAudit(sourceCode: String, srcUrl: String? = null, existingPluginIds: Set<String> = emptySet(), enforceMinHostVersion: Boolean = true): PluginInspectionAudit =
+        inspector.inspectScriptWithAudit(sourceCode, srcUrl, existingPluginIds, enforceMinHostVersion)
+    suspend fun inspectPackage(pkg: ExtractedPluginPackage, srcUrl: String? = null, existingPluginIds: Set<String> = emptySet(), enforceMinHostVersion: Boolean = true): PluginPreviewInfo =
+        inspectPackageWithAudit(pkg, srcUrl, existingPluginIds, enforceMinHostVersion).preview
+    internal suspend fun inspectPackageWithAudit(pkg: ExtractedPluginPackage, srcUrl: String? = null, existingPluginIds: Set<String> = emptySet(), enforceMinHostVersion: Boolean = true): PluginInspectionAudit =
+        inspector.inspectPackageWithAudit(pkg, srcUrl, existingPluginIds, enforceMinHostVersion)
     internal fun currentLanguage(): String = methodInvoker.currentLanguage()
-
     internal fun relocalizePackageMetadata(
         current: com.amplayer.navidrome.core.source.InstalledPlugin,
         manifest: com.amplayer.navidrome.core.pluginruntime.pkg.PluginPackageManifest,
         locales: Map<String, Map<String, String>>,
-    ): com.amplayer.navidrome.core.source.InstalledPlugin? =
-        inspector.relocalizePackageMetadata(current, manifest, locales)
+    ): com.amplayer.navidrome.core.source.InstalledPlugin? = inspector.relocalizePackageMetadata(current, manifest, locales)
 
     suspend fun search(
         pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>,
@@ -242,16 +223,12 @@ class MusicFreePluginAdapter(
     suspend fun getShareLink(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>,
         targetType: PluginShareTargetType, targetId: String, targetPayloadJson: String? = null,
-        codeBundle: PluginCodeBundle? = null,
-    ): PluginShareLinkResult? = catalogDelegate.getShareLink(
-        pluginId = pluginId,
-        scriptCode = scriptCode,
-        userVariables = userVariables,
-        targetType = targetType,
-        targetId = targetId,
-        targetPayloadJson = targetPayloadJson,
-        codeBundle = codeBundle,
-    )
+        codeBundle: PluginCodeBundle? = null, options: PluginShareCreateOptions? = null,
+    ): PluginShareLinkResult? = if (options != null) {
+        catalogSyncDelegate.getShareLinkWithOptions(pluginId, scriptCode, userVariables, targetType, targetId, targetPayloadJson, options, codeBundle)
+    } else {
+        catalogDelegate.getShareLink(pluginId, scriptCode, userVariables, targetType, targetId, targetPayloadJson, codeBundle)
+    }
 
     suspend fun getUserPlaylists(
         pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>,
@@ -340,8 +317,12 @@ class MusicFreePluginAdapter(
 
     suspend fun removeSongsFromPlaylist(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>,
-        playlist: Playlist, songs: List<Song>, codeBundle: PluginCodeBundle? = null,
-    ) = accountDelegate.removeSongsFromPlaylist(pluginId, scriptCode, userVariables, playlist, songs, codeBundle)
+        playlist: Playlist, songs: List<Song>, codeBundle: PluginCodeBundle? = null, songIndexes: List<Int> = emptyList(),
+    ) = if (songIndexes.isNotEmpty()) {
+        parityMutationDelegate.removeSongsFromPlaylistWithIndexes(pluginId, scriptCode, userVariables, playlist, songs, songIndexes, codeBundle)
+    } else {
+        accountDelegate.removeSongsFromPlaylist(pluginId, scriptCode, userVariables, playlist, songs, codeBundle)
+    }
 
     suspend fun renamePlaylist(
         pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>,
@@ -390,94 +371,81 @@ class MusicFreePluginAdapter(
 
     suspend fun getMediaSource(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>, song: Song, qualityTier: AudioQualityTier,
-        cachePolicyDefault: StreamCachePolicy = StreamCachePolicy.NO_STORE,
-        audioByteCachePolicyDefault: StreamCachePolicy = StreamCachePolicy.ALLOW, codeBundle: PluginCodeBundle? = null,
-        networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
-        forceRefresh: Boolean = false,
-        hasAcquireDrmLicenseHook: Boolean? = null,
-        hints: StreamResolutionHints? = null,
+        cachePolicyDefault: StreamCachePolicy = StreamCachePolicy.NO_STORE, audioByteCachePolicyDefault: StreamCachePolicy = StreamCachePolicy.ALLOW,
+        codeBundle: PluginCodeBundle? = null, networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
+        forceRefresh: Boolean = false, hasAcquireDrmLicenseHook: Boolean? = null, hints: StreamResolutionHints? = null,
     ): ResolvedStreamMedia? = mediaDelegate.getMediaSource(
-        pluginId = pluginId,
-        scriptCode = scriptCode,
-        userVariables = userVariables,
-        song = song,
-        qualityTier = qualityTier,
-        cachePolicyDefault = cachePolicyDefault,
-        audioByteCachePolicyDefault = audioByteCachePolicyDefault,
-        codeBundle = codeBundle,
-        networkPolicy = networkPolicy,
-        forceRefresh = forceRefresh,
-        hasAcquireDrmLicenseHook = hasAcquireDrmLicenseHook,
-        hints = hints,
+        pluginId, scriptCode, userVariables, song, qualityTier, cachePolicyDefault, audioByteCachePolicyDefault,
+        codeBundle, networkPolicy, forceRefresh, hasAcquireDrmLicenseHook, hints,
     )
-
     suspend fun acquireDrmLicense(
-        pluginId: String,
-        scriptCode: String,
-        userVariables: Map<String, String>,
-        request: PluginDrmLicenseRequest,
-        codeBundle: PluginCodeBundle? = null,
-    ): ByteArray = mediaDelegate.acquireDrmLicense(
-        pluginId = pluginId,
-        scriptCode = scriptCode,
-        userVariables = userVariables,
-        request = request,
-        codeBundle = codeBundle,
-    )
-
+        pluginId: String, scriptCode: String, userVariables: Map<String, String>, request: PluginDrmLicenseRequest, codeBundle: PluginCodeBundle? = null,
+    ): ByteArray = mediaDelegate.acquireDrmLicense(pluginId, scriptCode, userVariables, request, codeBundle)
     suspend fun getLyric(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>,
         song: Song, sourceLabel: String? = null, codeBundle: PluginCodeBundle? = null,
     ): PluginRawLyrics? = mediaDelegate.getLyric(pluginId, scriptCode, userVariables, song, sourceLabel, codeBundle)
-
     suspend fun getAvailableQualities(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>,
         song: Song, supportsQualityCatalog: Boolean, codeBundle: PluginCodeBundle? = null,
-    ): ImmutableList<AudioQualityTier> = mediaDelegate.getAvailableQualities(
-        pluginId, scriptCode, userVariables, song, supportsQualityCatalog, codeBundle,
-    )
-
+    ): ImmutableList<AudioQualityTier> = mediaDelegate.getAvailableQualities(pluginId, scriptCode, userVariables, song, supportsQualityCatalog, codeBundle)
     fun resolveArtwork(
         coverArtId: String, sizePx: Int? = null, requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
         userVariables: Map<String, String> = emptyMap(), storageLookup: (String) -> String? = { null },
     ): ResolvedArtworkMedia? = mediaDelegate.resolveArtwork(coverArtId, sizePx, requestHeaders, userVariables, storageLookup)
-
+    suspend fun getCoverArt(
+        pluginId: String, scriptCode: String, userVariables: Map<String, String>, coverArtId: String, sizePx: Int? = null,
+        requestHeaders: List<PluginRequestHeaderRule> = emptyList(), storageLookup: (String) -> String? = { null }, codeBundle: PluginCodeBundle? = null,
+    ): List<ResolvedArtworkMedia> = mediaDelegate.getCoverArt(pluginId, scriptCode, userVariables, coverArtId, sizePx, requestHeaders, storageLookup, codeBundle)
+    suspend fun scrobble(
+        pluginId: String, scriptCode: String, userVariables: Map<String, String>, request: PluginScrobbleRequest, codeBundle: PluginCodeBundle? = null,
+    ): Boolean = parityMutationDelegate.scrobble(pluginId, scriptCode, userVariables, request, codeBundle)
+    suspend fun getSimilarSongs(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>, song: Song, count: Int = 20, codeBundle: PluginCodeBundle? = null,
+    ): ImmutableList<Song> = catalogSyncDelegate.getSimilarSongs(pluginId, serverId, scriptCode, userVariables, song, count, codeBundle)
+    suspend fun getRandomSongs(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>, request: PluginRandomSongsRequest = PluginRandomSongsRequest(), codeBundle: PluginCodeBundle? = null,
+    ): ImmutableList<Song> = catalogSyncDelegate.getRandomSongs(pluginId, serverId, scriptCode, userVariables, request, codeBundle)
+    suspend fun updatePlaylistMetadata(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>, playlist: Playlist, patch: PluginPlaylistMetadataPatch, codeBundle: PluginCodeBundle? = null,
+    ): Playlist = parityMutationDelegate.updatePlaylistMetadata(pluginId, serverId, scriptCode, userVariables, playlist, patch, codeBundle)
+    suspend fun replacePlaylistTracks(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>, playlist: Playlist, songs: List<Song>, request: PluginPlaylistReplaceRequest = PluginPlaylistReplaceRequest(), codeBundle: PluginCodeBundle? = null,
+    ): PlaylistWithSongs = parityMutationDelegate.replacePlaylistTracks(pluginId, serverId, scriptCode, userVariables, playlist, songs, request, codeBundle)
+    suspend fun listShares(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>, codeBundle: PluginCodeBundle? = null,
+    ): ImmutableList<PluginShareRecord> = catalogSyncDelegate.listShares(pluginId, serverId, scriptCode, userVariables, codeBundle)
+    suspend fun deleteShare(
+        pluginId: String, scriptCode: String, userVariables: Map<String, String>, shareId: String, codeBundle: PluginCodeBundle? = null,
+    ): Boolean = catalogSyncDelegate.deleteShare(pluginId, scriptCode, userVariables, shareId, codeBundle)
+    suspend fun getMusicFolders(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>, codeBundle: PluginCodeBundle? = null,
+    ): ImmutableList<MusicFolder> = catalogSyncDelegate.getMusicFolders(pluginId, serverId, scriptCode, userVariables, codeBundle)
+    suspend fun getGenres(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>, codeBundle: PluginCodeBundle? = null,
+    ): ImmutableList<Genre> = catalogSyncDelegate.getGenres(pluginId, serverId, scriptCode, userVariables, codeBundle)
+    suspend fun syncCatalogPage(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>, request: CatalogSyncPageRequest, codeBundle: PluginCodeBundle? = null,
+    ): CatalogSyncPageResult = catalogSyncDelegate.syncCatalogPage(pluginId, serverId, scriptCode, userVariables, request, codeBundle)
     suspend fun callMethod(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>,
         methodPath: String, args: JsonArray, codeBundle: PluginCodeBundle? = null,
     ): JsonElement = methodInvoker.callMethod(pluginId, scriptCode, userVariables, methodPath, args, codeBundle)
-
     internal fun mapPodcastEpisode(
         serverId: ServerId, raw: JsonObject, defaultPodcast: Podcast? = null, defaultTrackNumber: Int? = null,
     ): Song? = entityMapper.mapPodcastEpisode(serverId, raw, defaultPodcast, defaultTrackNumber)
-
     internal fun encodePayloadSafely(raw: JsonObject): String = payloadCodec.encodePayloadSafely(raw)
 
     companion object {
         const val DEFAULT_HOST_VERSION: String = GeneratedPluginHostBuildInfo.HOST_VERSION_NAME
-
-        fun currentHostLanguageTag(locale: Locale = Locale.getDefault()): String =
-            PluginPayloadCodec.currentHostLanguageTag(locale)
-
-        internal fun parseStructuredLyricLines(element: JsonElement?): List<PluginStructuredLyricLine> =
-            PluginMediaDelegate.parseStructuredLyricLines(element)
-
-        internal fun buildDeterministicPluginId(prefix: String, rawName: String): String =
-            PluginPayloadCodec.buildDeterministicPluginId(prefix, rawName)
-
+        fun currentHostLanguageTag(locale: Locale = Locale.getDefault()): String = PluginPayloadCodec.currentHostLanguageTag(locale)
+        internal fun parseStructuredLyricLines(element: JsonElement?): List<PluginStructuredLyricLine> = PluginMediaDelegate.parseStructuredLyricLines(element)
+        internal fun buildDeterministicPluginId(prefix: String, rawName: String): String = PluginPayloadCodec.buildDeterministicPluginId(prefix, rawName)
         internal fun sha256Hex(text: String): String = PluginPayloadCodec.sha256Hex(text)
-
         internal fun sha256BytesHex(bytes: ByteArray): String = PluginPayloadCodec.sha256BytesHex(bytes)
-
-        internal fun encodeLocalesJson(locales: Map<String, Map<String, String>>): String? =
-            PluginPayloadCodec.encodeLocalesJson(locales)
-
-        internal fun translateWithLocales(
-            raw: String?, locales: Map<String, Map<String, String>>, language: String,
-        ): String? = PluginPayloadCodec.translateWithLocales(raw, locales, language)
-
+        internal fun encodeLocalesJson(locales: Map<String, Map<String, String>>): String? = PluginPayloadCodec.encodeLocalesJson(locales)
+        internal fun translateWithLocales(raw: String?, locales: Map<String, Map<String, String>>, language: String): String? = PluginPayloadCodec.translateWithLocales(raw, locales, language)
         internal fun normalizeHttpUrl(raw: String?): String? = PluginPayloadCodec.normalizeHttpUrl(raw)
-
         internal fun parseStringMap(obj: JsonObject?): Map<String, String> = PluginPayloadCodec.parseStringMap(obj)
     }
 }

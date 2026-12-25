@@ -182,46 +182,45 @@ class IsolatedSandboxPluginJsEngine internal constructor(
     private val activePlaybackIdleUnbindTimeoutMs: Long = ACTIVE_PLAYBACK_IDLE_UNBIND_TIMEOUT_MS,
     private val rpcTransport: SandboxRpcTransport = AidlPipeSandboxRpcTransport,
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val endpointContextProvider: SandboxEndpointContextProvider = SandboxEndpointContextProvider.NO_OP,
+    private val endpointOutcomeReporter: SandboxEndpointOutcomeReporter = SandboxEndpointOutcomeReporter.NO_OP,
 ) : PluginJsEngine, PluginSandboxKeepAlive {
 
     constructor(
         context: Context,
         httpProxy: PluginHttpProxy,
         diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+        endpointContextProvider: SandboxEndpointContextProvider = SandboxEndpointContextProvider.NO_OP,
+        endpointOutcomeReporter: SandboxEndpointOutcomeReporter = SandboxEndpointOutcomeReporter.NO_OP,
     ) : this(
         httpProxy = httpProxy,
-        bindServiceAction = { connection ->
-            val intent = Intent(context, QuickJsSandboxService::class.java)
-            context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-        },
-        unbindServiceAction = { connection ->
-            try {
-                context.unbindService(connection)
-            } catch (_: Throwable) {
-                // Service may already be unbound after process death.
-            }
-        },
+        bindServiceAction = { conn -> context.bindService(Intent(context, QuickJsSandboxService::class.java), conn, Context.BIND_AUTO_CREATE) },
+        unbindServiceAction = { conn -> try { context.unbindService(conn) } catch (_: IllegalArgumentException) {} },
         bindTimeoutMs = BIND_TIMEOUT_MS,
         idleUnbindTimeoutMs = DEFAULT_IDLE_UNBIND_TIMEOUT_MS,
         activePlaybackIdleUnbindTimeoutMs = ACTIVE_PLAYBACK_IDLE_UNBIND_TIMEOUT_MS,
         rpcTransport = AidlPipeSandboxRpcTransport,
         diagnosticLogger = diagnosticLogger,
+        endpointContextProvider = endpointContextProvider,
+        endpointOutcomeReporter = endpointOutcomeReporter,
     )
 
-    private class SandboxSession(
-        val sandbox: IQuickJsSandbox,
-        val connection: ServiceConnection,
-        val generation: Long,
-    ) {
+    internal fun reportEndpointOutcome(
+        pluginId: String,
+        endpointId: String,
+        ok: Boolean,
+        latencyMs: Long,
+        statusCode: Int,
+        errorCode: String?,
+    ) = endpointOutcomeReporter.reportOutcome(pluginId, endpointId, ok, latencyMs, statusCode, errorCode)
+
+    private class SandboxSession(val sandbox: IQuickJsSandbox, val connection: ServiceConnection, val generation: Long) {
         val knownCachedBundles: MutableSet<String> = ConcurrentHashMap.newKeySet()
         val timedOutEvalIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
         val peerResetTriggered = AtomicBoolean(false)
     }
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val bindMutex = Mutex()
@@ -296,25 +295,23 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                             ?: httpProxy.resolveClientUserAgent(request.pluginId)
                         val effectiveAcceptLang = request.clientAcceptLanguage?.takeIf { it.isNotBlank() }
                             ?: httpProxy.resolveClientAcceptLanguage(request.pluginId)
+                        val effectiveEndpoints = request.endpointsJson?.takeIf { it.isNotBlank() }
+                            ?: endpointContextProvider.endpointsJsonFor(request.pluginId)
+                        val effectiveNetwork = request.networkStateJson?.takeIf { it.isNotBlank() }
+                            ?: endpointContextProvider.networkStateJson()
                         val wireRequest = if (canOmitCode) {
                             request.copy(
-                                evalId = evalId,
-                                codeSha256 = codeSha,
-                                omitCodePayload = true,
-                                scriptCode = "",
-                                packageModules = emptyMap(),
-                                packageLocalesJson = null,
-                                clientUserAgent = effectiveUa,
-                                clientAcceptLanguage = effectiveAcceptLang,
+                                evalId = evalId, codeSha256 = codeSha, omitCodePayload = true,
+                                scriptCode = "", packageModules = emptyMap(), packageLocalesJson = null,
+                                clientUserAgent = effectiveUa, clientAcceptLanguage = effectiveAcceptLang,
+                                endpointsJson = effectiveEndpoints, networkStateJson = effectiveNetwork,
                             )
                         } else {
                             request.copy(
-                                evalId = evalId,
-                                codeSha256 = codeSha,
-                                omitCodePayload = false,
+                                evalId = evalId, codeSha256 = codeSha, omitCodePayload = false,
                                 packageLocalesJson = if (hasInlinePackageLocales) null else request.packageLocalesJson,
-                                clientUserAgent = effectiveUa,
-                                clientAcceptLanguage = effectiveAcceptLang,
+                                clientUserAgent = effectiveUa, clientAcceptLanguage = effectiveAcceptLang,
+                                endpointsJson = effectiveEndpoints, networkStateJson = effectiveNetwork,
                             )
                         }
 

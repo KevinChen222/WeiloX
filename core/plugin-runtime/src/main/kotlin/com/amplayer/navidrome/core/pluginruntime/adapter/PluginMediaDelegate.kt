@@ -19,7 +19,6 @@ import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginSabrConfig
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.PluginStructuredLyricLine
-import com.amplayer.navidrome.core.source.PluginStructuredLyricWord
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.StreamCachePolicy
@@ -75,60 +74,14 @@ internal class PluginMediaDelegate(
                 add(itemJson)
                 add(JsonPrimitive(qualityTier.musicFreeKey))
                 add(
-                    buildJsonObject {
-                        put("qualityTier", JsonPrimitive(qualityTier.wireKey))
-                        put("maxTier", JsonPrimitive(qualityTier.wireKey))
-                        put("forceRefresh", JsonPrimitive(effectiveForceRefresh))
-                        put(
-                            "deviceAudioCapabilities",
-                            buildJsonObject {
-                                put("supportedMimeTypes", buildJsonArray {
-                                    effectiveCapabilities.supportedMimeTypes.forEach { add(JsonPrimitive(it)) }
-                                })
-                                put("supportsDolbyAtmos", JsonPrimitive(effectiveCapabilities.supportsDolbyAtmos))
-                                put("supportsAc3", JsonPrimitive(effectiveCapabilities.supportsAc3))
-                                put("supportsEac3", JsonPrimitive(effectiveCapabilities.supportsEac3))
-                                put("supportsAlac", JsonPrimitive(effectiveCapabilities.supportsAlac))
-                                put("drmSchemes", buildJsonArray {
-                                    effectiveCapabilities.drmSchemes.forEach { add(JsonPrimitive(it)) }
-                                })
-                                effectiveCapabilities.supportedSabrVersion?.let {
-                                    put("supportedSabrVersion", JsonPrimitive(it))
-                                }
-                                put("sabrAudioContainers", buildJsonArray {
-                                    effectiveCapabilities.sabrAudioContainers.forEach { add(JsonPrimitive(it)) }
-                                })
-                            },
-                        )
-                        put(
-                            "excludeCodecs",
-                            buildJsonArray {
-                                normalizedExcludeCodecs.forEach { add(JsonPrimitive(it)) }
-                            },
-                        )
-                        put("preferCompatibleAudio", JsonPrimitive(effectivePreferCompatibleAudio))
-                        hints?.sabr?.let { sabrHints ->
-                            put(
-                                "sabr",
-                                buildJsonObject {
-                                    put("version", JsonPrimitive(sabrHints.version))
-                                    put(
-                                        "audioContainers",
-                                        buildJsonArray {
-                                            sabrHints.normalizedAudioContainers().forEach { add(JsonPrimitive(it)) }
-                                        },
-                                    )
-                                    sabrHints.positionMs?.let { put("positionMs", JsonPrimitive(it)) }
-                                    sabrHints.reloadContextBase64?.takeIf { it.isNotBlank() }?.let {
-                                        put("reloadContextBase64", JsonPrimitive(it))
-                                    }
-                                    sabrHints.reloadToken?.takeIf { it.isNotBlank() }?.let {
-                                        put("reloadToken", JsonPrimitive(it))
-                                    }
-                                },
-                            )
-                        }
-                    },
+                    PluginMediaParitySupport.buildMediaSourceOptionsJson(
+                        qualityTier = qualityTier,
+                        forceRefresh = effectiveForceRefresh,
+                        capabilities = effectiveCapabilities,
+                        excludeCodecs = normalizedExcludeCodecs,
+                        preferCompatibleAudio = effectivePreferCompatibleAudio,
+                        hints = hints,
+                    ),
                 )
             },
             codeBundle = codeBundle,
@@ -245,6 +198,9 @@ internal class PluginMediaDelegate(
             preferChunkedRange = preferChunkedRange,
             chunkSizeBytes = chunkSizeBytes,
             sabr = sabrConfig,
+            endpointId = obj.str("endpointId")?.trim()?.takeIf { it.isNotEmpty() },
+            supportsTranscodeOffsetSeek = obj.bool("supportsTranscodeOffsetSeek") ?: false,
+            fallbackCandidates = PluginMediaParitySupport.parseFallbackStreamCandidates(obj["fallbackCandidates"]),
         )
     }
 
@@ -388,11 +344,46 @@ internal class PluginMediaDelegate(
         val result = PluginRawLyrics(
             rawLrc = obj.str("rawLrc") ?: obj.str("lrc"),
             translation = obj.str("translation") ?: obj.str("tlyric"),
+            romanization = obj.str("romanization") ?: obj.str("romaji") ?: obj.str("roma"),
             rawYrc = obj.str("rawYrc") ?: obj.str("yrc"),
             sourceLabel = sourceLabel,
+            offsetMs = obj.long("offsetMs") ?: obj.long("offset") ?: 0L,
+            lang = obj.str("lang")?.trim()?.takeIf { it.isNotEmpty() },
             lines = parseStructuredLyricLines(obj["lines"]),
+            structuredTracks = PluginMediaParitySupport.parseStructuredLyricTracks(obj["structuredTracks"]),
         )
         return result.takeUnless { it.isEmpty }
+    }
+
+    suspend fun getCoverArt(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        coverArtId: String,
+        sizePx: Int? = null,
+        requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
+        storageLookup: (String) -> String? = { null },
+        codeBundle: PluginCodeBundle? = null,
+    ): List<ResolvedArtworkMedia> {
+        val raw = invoker.callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = PluginHookRegistry.GET_COVER_ART,
+            args = buildJsonArray {
+                add(JsonPrimitive(coverArtId))
+                if (sizePx != null && sizePx > 0) add(JsonPrimitive(sizePx))
+            },
+            codeBundle = codeBundle,
+        )
+        return PluginMediaParitySupport.parseCoverArtCandidates(
+            raw = raw,
+            sizePx = sizePx,
+            requestHeaders = requestHeaders,
+            userVariables = userVariables,
+            storageLookup = storageLookup,
+            clockMs = clockMs,
+        )
     }
 
     suspend fun getAvailableQualities(
@@ -468,51 +459,7 @@ internal class PluginMediaDelegate(
         private const val DEFAULT_STREAM_TTL_MS: Long = 10 * 60 * 1000L
         private val CONTEXT_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
 
-        fun parseStructuredLyricLines(element: JsonElement?): List<PluginStructuredLyricLine> {
-            val array = element as? JsonArray ?: return emptyList()
-            val out = ArrayList<PluginStructuredLyricLine>(array.size)
-            for (elem in array) {
-                val obj = elem as? JsonObject ?: continue
-                val startMs = (obj.long("startMs") ?: obj.long("start") ?: obj.long("time") ?: continue)
-                    .coerceAtLeast(0L)
-                val rawWords = obj["words"] as? JsonArray
-                val parsedWords = ArrayList<PluginStructuredLyricWord>()
-                if (rawWords != null) {
-                    for (wElem in rawWords) {
-                        val wObj = wElem as? JsonObject ?: continue
-                        val wText = wObj.str("text") ?: wObj.str("word") ?: continue
-                        val wStart = (wObj.long("startMs") ?: wObj.long("start") ?: startMs).coerceAtLeast(0L)
-                        val wEnd = (
-                            wObj.long("endMs")
-                                ?: wObj.long("end")
-                                ?: wObj.long("duration")?.let { wStart + it }
-                                ?: wStart
-                            ).coerceAtLeast(wStart)
-                        parsedWords.add(PluginStructuredLyricWord(startMs = wStart, endMs = wEnd, text = wText))
-                    }
-                }
-                val explicitText = obj.str("text").orEmpty()
-                val effectiveText = explicitText.ifEmpty { parsedWords.joinToString("") { it.text } }
-                if (effectiveText.isBlank() && parsedWords.isEmpty()) continue
-                val endMs = (
-                    obj.long("endMs")
-                        ?: obj.long("end")
-                        ?: obj.long("duration")?.let { startMs + it }
-                        ?: parsedWords.lastOrNull()?.endMs
-                        ?: startMs
-                    ).coerceAtLeast(startMs)
-                val translation = (obj.str("translation") ?: obj.str("tlyric"))?.takeIf { it.isNotBlank() }
-                out.add(
-                    PluginStructuredLyricLine(
-                        startMs = startMs,
-                        endMs = endMs,
-                        text = effectiveText,
-                        translation = translation,
-                        words = parsedWords,
-                    ),
-                )
-            }
-            return out
-        }
+        fun parseStructuredLyricLines(element: JsonElement?): List<PluginStructuredLyricLine> =
+            PluginMediaParitySupport.parseStructuredLyricLines(element)
     }
 }

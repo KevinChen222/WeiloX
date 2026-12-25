@@ -20,6 +20,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -31,6 +32,14 @@ interface SandboxHttpBridge {
     suspend fun executeHttp(request: PluginHttpRequest): PluginHttpResponse
     fun cancelHttp(requestId: String)
     fun getCookiesForUrl(pluginId: String, url: String): Map<String, String> = emptyMap()
+    fun reportEndpointOutcome(
+        pluginId: String,
+        endpointId: String,
+        ok: Boolean,
+        latencyMs: Long,
+        statusCode: Int,
+        errorCode: String?,
+    ) {}
 }
 
 /**
@@ -149,6 +158,10 @@ class QuickJsScriptExecutor(
                 registerQueuePaths = jsModules.map { it.first },
                 clientUserAgent = request.clientUserAgent?.takeIf { it.isNotBlank() },
                 clientAcceptLanguage = request.clientAcceptLanguage?.takeIf { it.isNotBlank() },
+                packageId = request.packageId,
+                instanceId = request.instanceId?.takeIf { it.isNotBlank() },
+                endpoints = parseEndpointsJson(request.endpointsJson),
+                network = parseNetworkStateJson(request.networkStateJson),
             ),
         )
         val runnerConfigJson = json.encodeToString(
@@ -340,6 +353,20 @@ class QuickJsScriptExecutor(
             }
         }
         return logs
+    }
+
+    private fun parseEndpointsJson(raw: String?): List<SandboxEndpointInfo> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            json.decodeFromString(ListSerializer(SandboxEndpointInfo.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun parseNetworkStateJson(raw: String?): SandboxNetworkInfo {
+        if (raw.isNullOrBlank()) return SandboxNetworkInfo()
+        return runCatching {
+            json.decodeFromString(SandboxNetworkInfo.serializer(), raw)
+        }.getOrDefault(SandboxNetworkInfo())
     }
 
     private fun classifyThrowableCode(t: Throwable): String = when {

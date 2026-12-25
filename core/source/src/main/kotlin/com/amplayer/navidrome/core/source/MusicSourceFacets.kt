@@ -149,6 +149,17 @@ interface MusicCatalogSource : MusicSourceIdentity {
         targetId: String,
         targetPayloadJson: String? = null,
     ): Result<PluginShareLinkResult?> = Result.success(null)
+
+    suspend fun getShareLink(
+        targetType: PluginShareTargetType,
+        targetId: String,
+        targetPayloadJson: String? = null,
+        options: PluginShareCreateOptions?,
+    ): Result<PluginShareLinkResult?> = getShareLink(
+        targetType = targetType,
+        targetId = targetId,
+        targetPayloadJson = targetPayloadJson,
+    )
 }
 
 /**
@@ -267,8 +278,27 @@ interface MusicPlaylistWriteSource : MusicSourceIdentity {
     suspend fun removeSongsFromPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> =
         Result.failure(UnsupportedOperationException("Playlist track removal unsupported by ${serverId.value}"))
 
+    suspend fun removeSongsFromPlaylist(
+        playlist: Playlist,
+        songs: List<Song>,
+        songIndexes: List<Int>,
+    ): Result<Unit> = removeSongsFromPlaylist(playlist = playlist, songs = songs)
+
     suspend fun renamePlaylist(playlist: Playlist, newTitle: String): Result<Playlist> =
         Result.failure(UnsupportedOperationException("Playlist rename unsupported by ${serverId.value}"))
+
+    suspend fun updatePlaylistMetadata(
+        playlist: Playlist,
+        patch: PluginPlaylistMetadataPatch,
+    ): Result<Playlist> =
+        Result.failure(UnsupportedOperationException("Playlist metadata update unsupported by ${serverId.value}"))
+
+    suspend fun replacePlaylistTracks(
+        playlist: Playlist,
+        songs: List<Song>,
+        request: PluginPlaylistReplaceRequest = PluginPlaylistReplaceRequest(),
+    ): Result<PlaylistWithSongs> =
+        Result.failure(UnsupportedOperationException("Playlist track replacement unsupported by ${serverId.value}"))
 
     suspend fun reorderPlaylistTracks(
         playlist: Playlist,
@@ -341,4 +371,47 @@ interface MusicCustomExtensionSource : MusicSourceIdentity {
         page: Int = 1,
     ): Result<PluginSearchResult> =
         Result.failure(UnsupportedOperationException("Custom search tab '${tab.id}' unsupported by ${serverId.value}"))
+}
+
+/**
+ * Dynamic cover art URL/candidate resolution facet backed by a plugin's `getCoverArt` hook.
+ */
+interface MusicCoverArtSource : MusicSourceIdentity {
+    suspend fun resolveCoverArtCandidates(
+        coverArtId: String,
+        sizePx: Int? = null,
+    ): Result<List<ResolvedArtworkMedia>> =
+        Result.failure(UnsupportedOperationException("getCoverArt is not supported by ${serverId.value}"))
+}
+
+/**
+ * Play submission / now-playing scrobble facet backed by a plugin's `scrobble` hook.
+ */
+interface MusicScrobbleSource : MusicSourceIdentity {
+    suspend fun scrobble(request: PluginScrobbleRequest): Result<Boolean> =
+        Result.failure(UnsupportedOperationException("scrobble is not supported by ${serverId.value}"))
+}
+
+/**
+ * Similar-track and random-song radio discovery facet.
+ */
+interface MusicRadioDiscoverySource : MusicSourceIdentity {
+    suspend fun getSimilarSongs(song: Song, count: Int = 20): Result<ImmutableList<Song>> =
+        Result.failure(UnsupportedOperationException("getSimilarSongs is not supported by ${serverId.value}"))
+
+    suspend fun getRandomSongs(
+        request: PluginRandomSongsRequest = PluginRandomSongsRequest(),
+    ): Result<ImmutableList<Song>> =
+        Result.failure(UnsupportedOperationException("getRandomSongs is not supported by ${serverId.value}"))
+}
+
+/**
+ * Remote share listing and revocation facet.
+ */
+interface MusicShareManagementSource : MusicSourceIdentity {
+    suspend fun listShares(): Result<ImmutableList<PluginShareRecord>> =
+        Result.failure(UnsupportedOperationException("listShares is not supported by ${serverId.value}"))
+
+    suspend fun deleteShare(shareId: String): Result<Boolean> =
+        Result.failure(UnsupportedOperationException("deleteShare is not supported by ${serverId.value}"))
 }

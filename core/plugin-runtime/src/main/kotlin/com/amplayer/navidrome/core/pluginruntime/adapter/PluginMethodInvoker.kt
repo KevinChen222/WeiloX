@@ -78,6 +78,7 @@ internal class PluginMethodInvoker(
             else -> defaultPriority
         }
         val effectiveEndpointTag = trafficCtx?.endpointTag ?: methodPath
+        val effectiveLimits = resolveWatchdogLimits(methodPath)
         val startNanos = System.nanoTime()
         val eval = try {
             jsEngine.evaluate(
@@ -93,7 +94,7 @@ internal class PluginMethodInvoker(
                     entryModulePath = codeBundle?.entryModulePath,
                     packageModules = codeBundle?.packageModules.orEmpty(),
                     packageLocalesJson = codeBundle?.packageLocalesJson,
-                    limits = limits,
+                    limits = effectiveLimits,
                     codeSha256 = codeSha256,
                     priority = priority,
                     accountScopeKey = trafficCtx?.accountScopeKey,
@@ -282,8 +283,21 @@ internal class PluginMethodInvoker(
         }
     }
 
+    internal fun resolveWatchdogLimits(methodPath: String): PluginWatchdogLimits {
+        if (methodPath != PluginHookRegistry.SYNC_CATALOG_PAGE) return limits
+        val expandedTotalMs = maxOf(limits.totalTimeoutMs, SYNC_CATALOG_TOTAL_TIMEOUT_MS)
+        val expandedSingleMs = maxOf(limits.singleCallTimeoutMs, SYNC_CATALOG_SINGLE_CALL_TIMEOUT_MS)
+            .coerceAtMost(expandedTotalMs)
+        return limits.copy(
+            singleCallTimeoutMs = expandedSingleMs,
+            totalTimeoutMs = expandedTotalMs,
+        )
+    }
+
     private companion object {
         const val SLOW_METHOD_THRESHOLD_MS: Long = 500L
+        const val SYNC_CATALOG_SINGLE_CALL_TIMEOUT_MS: Long = 15_000L
+        const val SYNC_CATALOG_TOTAL_TIMEOUT_MS: Long = 20_000L
         val HIGH_PRIORITY_METHODS: Set<String> = setOf(
             PluginHookRegistry.GET_MEDIA_SOURCE,
             PluginHookRegistry.ACQUIRE_DRM_LICENSE,

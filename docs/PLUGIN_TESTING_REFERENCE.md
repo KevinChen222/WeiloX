@@ -1,7 +1,7 @@
 # WeiloX 插件测试框架参考（矩阵、Schema 与扩展）
 
 > **插件测试文档导航（按用途查阅）**
-> - **深度参考与框架扩展（本文）**：架构与安全保证、三层/五类能力/九大套件/根因分类体系、完整 51 钩子 + 2 LX 增强器矩阵、不透明 `entityRef` 链式引用、播放上下文恢复、`PluginLyricsParseInspector`、JSON Schema，以及贡献者新增钩子 6 文件对齐清单。
+> - **深度参考与框架扩展（本文）**：架构与安全保证、三层/五类能力/九大套件/根因分类体系、完整 62 钩子 + 2 LX 增强器矩阵、不透明 `entityRef` 链式引用、播放上下文恢复、`PluginLyricsParseInspector`、JSON Schema，以及贡献者新增钩子 6 文件对齐清单。
 > - **日常测试与工作流**：[PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)
 > - **相关指南**：[ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md) · [ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md) · [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](./PLUGIN_DEVELOPMENT_GUIDE.en.md) · [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)。
 
@@ -15,7 +15,7 @@
 
 | 模块 | 在插件测试中的职责 |
 | :--- | :--- |
-| `:core:source` | 纯 JVM 共享契约（`PluginTestCoreContracts.kt`、`PluginTestReportContracts.kt`）、规范 51 项一级钩子 + 2 项 LX 增强器动作目录（`PluginTestHookCatalog`）与隐私脱敏器（`PluginTestSanitizer`）。 |
+| `:core:source` | 纯 JVM 共享契约（`PluginTestCoreContracts.kt`、`PluginTestReportContracts.kt`）、规范 62 项一级钩子 + 2 项 LX 增强器动作目录（`PluginTestHookCatalog`）与隐私脱敏器（`PluginTestSanitizer`）。 |
 | `:core:plugin-runtime` | 离线 JVM QuickJS 契约测试 CLI（`PluginContractTestCli` / `PluginContractTestRunner`，Gradle 任务 `:core:plugin-runtime:testPluginContract`）与 `PluginRuntimeTestBridge`。 |
 | `:core:lyrics` | 真实宿主歌词解析检查器（`PluginLyricsParseInspector`），对比原始 `PluginRawLyrics` 与解析后的 `LyricsTrack` 并检测时间戳异常。 |
 | `:core:automation` | 0-Compose 引擎，承载 `PluginTestCaseRegistry`（`@IntoSet PluginTestCaseContributor`）、`PluginTestPlanValidator`、`PluginTestEntityRefCache`、串行 `PluginTestRunner`、`PluginTestToolDispatcher`，以及全部 `12` 个多重绑定的 `plugin.*` `AutomationToolContributor` 工具。 |
@@ -40,7 +40,7 @@
 | :--- | :--- | :--- |
 | `PLUGIN_TEST_READ` | `plugin_test_read` | 全部 `12` 个 `plugin.*` 工具与非破坏性契约/运行时读取的基础必需权限。支持按 **`pluginId` 可选预授权**，允许列表 `allowedPluginTestIds` 原子写入私有 `context.noBackupFilesDir/adb_automation_preauth.json`（排除出 Android Auto Backup 与 WeiloX Backup v5）。 |
 | `PLUGIN_TEST_PLAYBACK` | `plugin_test_playback` | 真实播放验证（`runtime.playback.e2e`）与 `integration.ui.playback_sync` 必需。**预授权硬禁止**（`PREAUTH_FORBIDDEN_SCOPES`）：由 `AdbPreAuthConfig.sanitized()` 剥离，且 `start_session` 会以 `self_elevation_forbidden` 拒绝。 |
-| `PLAYLIST_WRITE` | `playlist_write` | 10 个账号/歌单写操作钩子必需，须同时具备 `plugin_test_read` **以及**内存态按 `(serverId, accountRef)` 维度的歌单写入授权。**预授权硬禁止**（`PREAUTH_FORBIDDEN_SCOPES`）。 |
+| `PLAYLIST_WRITE` | `playlist_write` | 14 个账号/歌单/分享/播放记录写操作钩子必需，须同时具备 `plugin_test_read` **以及**内存态按 `(serverId, accountRef)` 维度的歌单写入授权。**预授权硬禁止**（`PREAUTH_FORBIDDEN_SCOPES`）。 |
 
 - **预授权上限强制约束**：当 ADB 会话通过预授权自动启动并携带 `plugin_test_read` 时，`AdbPreAuthSessionController.activePreAuthPluginTestCeiling()` 将全部 `plugin.*` 操作严格限制在 `allowedPluginTestIds` 范围内（其他 `pluginId` 一律返回 `scope_denied`）。在设置界面手动开启的 `plugin_test_read` 会话不受预授权插件白名单上限限制。
 - **防自我提权保护**：任何自动化调用或计划参数若企图触碰 `allowed_plugin_test`、`plugin_test_preauth`、`plugin_test_allowlist`、`grant_plugin_test`、`enable_plugin_test`、`set_plugin_test` 或任意会话/预授权/MCP 控制项，`SelfElevationGuard` 一律返回 `self_elevation_forbidden`（`403`）。在设置界面撤销自动启动授权会立即终止当前活跃会话并清空 `allowedPluginTestIds`。
@@ -112,11 +112,11 @@
 
 ---
 
-## 3. 完整钩子覆盖矩阵（51 项一级钩子 + 2 项 LX 增强器动作）
+## 3. 完整钩子覆盖矩阵（62 项一级钩子 + 2 项 LX 增强器动作）
 
 唯一数据源为 `PluginTestHookCatalog`（`core/source/src/main/kotlin/com/amplayer/navidrome/core/source/plugin/testing/PluginTestHookCatalog.kt`），由 `PluginTestingFrameworkCoverageGuardTest` 持续与 `docs/plugin-sdk/weilox-plugin.d.ts`、`PluginHookRegistry.kt`、`AppPluginTestRuntimeSpi` 及 `docs/plugin-sdk/demo-plugin-pkg` 交叉守护对齐。
 
-### 3.1 51 项一级插件钩子（49 顶层 + 2 项 `qrAuth` 嵌套）
+### 3.1 62 项一级插件钩子（60 顶层 + 2 项 `qrAuth` 嵌套）
 
 | # | 钩子名（别名） | 领域 | 种子 | 登录 | 人工 | 写操作 | 必需 Scope | 默认套件 |
 | :-: | :--- | :--- | :-: | :-: | :-: | :-: | :--- | :--- |
@@ -171,6 +171,17 @@
 | 49 | `getLibrarySections` | `extension` | 否 | 否 | 否 | 否 | `plugin_test_read` | `library`, `compatibility`, `full` |
 | 50 | `getLibrarySectionItems` | `extension` | 是 | 否 | 否 | 否 | `plugin_test_read` | `library`, `full` |
 | 51 | `getHomeSections` | `extension` | 否 | 否 | 否 | 否 | `plugin_test_read` | `smoke`, `library`, `compatibility`, `full` |
+| 52 | `getCoverArt` | `playback` | 是 | 否 | 否 | 否 | `plugin_test_read` | `smoke`, `playback`, `full` |
+| 53 | `scrobble` | `mutation` | 是 | 是 | 否 | 是 | `playlist_write` | `library`, `full` |
+| 54 | `getSimilarSongs` | `discovery` | 是 | 否 | 否 | 否 | `plugin_test_read` | `search`, `full` |
+| 55 | `getRandomSongs` | `discovery` | 否 | 否 | 否 | 否 | `plugin_test_read` | `smoke`, `search`, `full` |
+| 56 | `updatePlaylistMetadata` | `mutation` | 是 | 是 | 否 | 是 | `playlist_write` | `library`, `full` |
+| 57 | `replacePlaylistTracks` | `mutation` | 是 | 是 | 否 | 是 | `playlist_write` | `library`, `full` |
+| 58 | `listShares` | `share` | 否 | 是 | 否 | 否 | `plugin_test_read` | `library`, `full` |
+| 59 | `deleteShare` | `mutation` | 是 | 是 | 否 | 是 | `playlist_write` | `library`, `full` |
+| 60 | `getMusicFolders` | `catalog` | 否 | 否 | 否 | 否 | `plugin_test_read` | `search`, `library`, `full` |
+| 61 | `getGenres` | `catalog` | 否 | 否 | 否 | 否 | `plugin_test_read` | `search`, `library`, `full` |
+| 62 | `syncCatalogPage` | `catalog` | 否 | 否 | 否 | 否 | `plugin_test_read` | `smoke`, `search`, `library`, `full` |
 
 ### 3.2 2 项 LX Music v2.0+ 增强器动作
 
@@ -201,7 +212,7 @@
 
 ### 4.3 宿主歌词解析对比（`PluginLyricsParseInspector`）
 
-`runtime.lyrics.parse` 调用插件 `getLyric` 并将原始结果交给 `PluginLyricsParseInspector`（`:core:lyrics`），对比 `PluginLyricsRawSummary`（`hasStructuredLines`、`structuredLineCount`、`hasRawYrc`、`hasRawLrc`、`hasTranslation`、`isEmpty`）与真实宿主解析的 `LyricsTrack`（`PluginLyricsParseComparison`）：
+`runtime.lyrics.parse` 调用插件 `getLyric` 并将原始结果交给 `PluginLyricsParseInspector`（`:core:lyrics`），对比 `PluginLyricsRawSummary`（`hasStructuredLines`、`structuredLineCount`、`hasRawYrc`、`hasRawLrc`、`hasTranslation`、`hasRomanization`、`structuredTrackCount`、`isEmpty`）与真实宿主解析的 `LyricsTrack`（`PluginLyricsParseComparison`）：
 - **识别的 `parserFormat` 取值**：`structured_word`、`structured_line`、`yrc`、`lrc`、`elrc`、`ttml`、`srt`、`plain`、`empty`、`unparsed`。
 - **解析指标**：`totalLineCount`、`contentLineCount`、`interludeLineCount`、`isSynced`、`isWordByWord`、`wordTimedLineCount`、`translatedLineCount`、`romanizedLineCount`、`hasTranslation`、`hasRomanization`。
 - **时间戳异常检测**：检测行 `startTimeMs` 非单调递增、`endTimeMs < startTimeMs`、逐字时间戳早于行起始（超出 1s 容差）或倒退、时间戳超过 24 小时，以及仅含间奏行的结果。解析为空或出现时间戳异常均在 `host_lyrics_parse` 阶段失败，归类为 `rootCauseCategory = "host_parse_failure"`。

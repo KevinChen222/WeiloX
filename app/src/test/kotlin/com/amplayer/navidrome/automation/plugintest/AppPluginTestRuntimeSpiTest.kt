@@ -5,6 +5,8 @@ import com.amplayer.navidrome.core.automation.plugintest.PluginTestHookExecution
 import com.amplayer.navidrome.core.automation.session.MonotonicClock
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.Podcast
@@ -15,6 +17,8 @@ import com.amplayer.navidrome.core.pluginruntime.testing.PluginLxActionProbeResu
 import com.amplayer.navidrome.core.pluginruntime.testing.PluginRuntimeExportSnapshot
 import com.amplayer.navidrome.core.pluginruntime.testing.PluginRuntimeTestBridge
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
+import com.amplayer.navidrome.core.source.CatalogSyncPageResult
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginAccountInfo
@@ -44,11 +48,14 @@ import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginPageResult
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
+import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
+import com.amplayer.navidrome.core.source.PluginPlaylistReplaceRequest
 import com.amplayer.navidrome.core.source.PluginPodcastDetail
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginQrStatus
+import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
 import com.amplayer.navidrome.core.source.PluginRateLimitInspector
 import com.amplayer.navidrome.core.source.PluginRateLimitSnapshot
 import com.amplayer.navidrome.core.source.PluginRawLyrics
@@ -56,9 +63,11 @@ import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
 import com.amplayer.navidrome.core.source.PluginRemotePlayQueue
 import com.amplayer.navidrome.core.source.PluginSavePlayQueueRequest
+import com.amplayer.navidrome.core.source.PluginScrobbleRequest
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.PluginShareLinkResult
+import com.amplayer.navidrome.core.source.PluginShareRecord
 import com.amplayer.navidrome.core.source.PluginShareTargetType
 import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.core.source.PluginSourceException
@@ -66,6 +75,7 @@ import com.amplayer.navidrome.core.source.PluginTopListGroup
 import com.amplayer.navidrome.core.source.PluginTrafficPriority
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
+import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
@@ -210,6 +220,20 @@ class AppPluginTestRuntimeSpiTest {
         override suspend fun removeSongsFromPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> { recordContext(); return Result.success(Unit) }
         override suspend fun renamePlaylist(playlist: Playlist, newTitle: String): Result<Playlist> { recordContext(); return Result.success(samplePlaylist.copy(name = newTitle)) }
         override suspend fun reorderPlaylistTracks(playlist: Playlist, fromIndex: Int, toIndex: Int): Result<Unit> { recordContext(); return Result.success(Unit) }
+        override suspend fun resolveCoverArtCandidates(coverArtId: String, sizePx: Int?): Result<List<ResolvedArtworkMedia>> {
+            recordContext()
+            return Result.success(listOf(ResolvedArtworkMedia("https://cdn.example.com/art/$coverArtId.jpg")))
+        }
+        override suspend fun scrobble(request: PluginScrobbleRequest): Result<Boolean> { recordContext(); return Result.success(true) }
+        override suspend fun getSimilarSongs(song: Song, count: Int): Result<ImmutableList<Song>> { recordContext(); return Result.success(persistentListOf(sampleSong)) }
+        override suspend fun getRandomSongs(request: PluginRandomSongsRequest): Result<ImmutableList<Song>> { recordContext(); return Result.success(persistentListOf(sampleSong)) }
+        override suspend fun updatePlaylistMetadata(playlist: Playlist, patch: PluginPlaylistMetadataPatch): Result<Playlist> { recordContext(); return Result.success(playlist.copy(name = patch.title ?: playlist.name)) }
+        override suspend fun replacePlaylistTracks(playlist: Playlist, songs: List<Song>, request: PluginPlaylistReplaceRequest): Result<PlaylistWithSongs> { recordContext(); return Result.success(PlaylistWithSongs(playlist, persistentListOf(sampleSong))) }
+        override suspend fun listShares(): Result<ImmutableList<PluginShareRecord>> { recordContext(); return Result.success(persistentListOf(PluginShareRecord("sh_1", "https://share.example.com/sh_1"))) }
+        override suspend fun deleteShare(shareId: String): Result<Boolean> { recordContext(); return Result.success(true) }
+        override suspend fun getMusicFolders(): Result<ImmutableList<MusicFolder>> { recordContext(); return Result.success(persistentListOf(MusicFolder("f_1", serverId, "Main"))) }
+        override suspend fun getGenres(): Result<ImmutableList<Genre>> { recordContext(); return Result.success(persistentListOf(Genre("Jazz", serverId, 10, 2))) }
+        override suspend fun syncCatalogPage(request: CatalogSyncPageRequest): Result<CatalogSyncPageResult> { recordContext(); return Result.success(CatalogSyncPageResult(scope = request.scope, songs = persistentListOf(sampleSong))) }
     }
 
     private fun buildSpi(
@@ -313,7 +337,7 @@ class AppPluginTestRuntimeSpiTest {
     }
 
     @Test
-    fun `executes all 49 primary hooks and both LX enhancer actions under LOW traffic priority with zero secret leakage`() = runTest {
+    fun `executes all 62 primary hooks and both LX enhancer actions under LOW traffic priority with zero secret leakage`() = runTest {
         val source = FakeMusicSource(primaryServerId)
         val spi = buildSpi(source)
 
@@ -344,11 +368,15 @@ class AppPluginTestRuntimeSpiTest {
             "newTitle" to "Renamed Sheet",
             "fromIndex" to "0",
             "toIndex" to "1",
+            "coverArtId" to "al-100",
+            "shareId" to "sh_1",
         )
 
-        assertEquals(51, PluginTestHookCatalog.PRIMARY_HOOKS.size)
+        assertEquals(62, PluginTestHookCatalog.PRIMARY_HOOKS.size)
         for (descriptor in PluginTestHookCatalog.PRIMARY_HOOKS) {
-            val isPlaylistTrackEdit = descriptor.hookName == "addSongsToPlaylist" || descriptor.hookName == "removeSongsFromPlaylist"
+            val isPlaylistTrackEdit = descriptor.hookName == "addSongsToPlaylist" ||
+                descriptor.hookName == "removeSongsFromPlaylist" ||
+                descriptor.hookName == "replacePlaylistTracks"
             val outcome = spi.executeHook(
                 PluginTestHookExecutionRequest(
                     requestId = "req_${descriptor.hookName}",

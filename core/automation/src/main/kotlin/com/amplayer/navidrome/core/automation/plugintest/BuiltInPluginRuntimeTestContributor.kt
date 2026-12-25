@@ -15,7 +15,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Built-in `@IntoSet` contributor providing [PluginTestLayer.RUNTIME] cases for all 49 primary
+ * Built-in `@IntoSet` contributor providing [PluginTestLayer.RUNTIME] cases for all 62 primary
  * hooks and both LX enhancer actions, plus decoupled real playback verification, host lyrics
  * parsing verification, cache-bypass regression, and chained opaque entity flow tests.
  */
@@ -374,6 +374,31 @@ class BuiltInPluginRuntimeTestContributor @Inject constructor() : PluginTestCase
             add(UiTargetParamSpec("query", "string", required = false, description = "Search keyword"))
             add(UiTargetParamSpec("page", "int", required = false, description = "1-based page index"))
             add(UiTargetParamSpec("type", "string", required = false, description = "Search type"))
+        }
+        when (hook.hookName) {
+            "getCoverArt" -> {
+                add(UiTargetParamSpec("coverArtId", "string", required = false, description = "Opaque cover artwork identifier"))
+                add(UiTargetParamSpec("sizePx", "int", required = false, description = "Optional requested pixel dimension"))
+            }
+            "getSimilarSongs" -> add(UiTargetParamSpec("count", "int", required = false, description = "Maximum similar songs to return"))
+            "getRandomSongs" -> {
+                add(UiTargetParamSpec("size", "int", required = false, description = "Number of random songs (1..500)"))
+                add(UiTargetParamSpec("genre", "string", required = false, description = "Optional genre filter"))
+                add(UiTargetParamSpec("musicFolderId", "string", required = false, description = "Optional music folder ID filter"))
+            }
+            "syncCatalogPage" -> {
+                add(UiTargetParamSpec("scope", "string", required = false, description = "Catalog scope (artists|albums|songs|playlists|starred|albumList)"))
+                add(UiTargetParamSpec("cursor", "string", required = false, description = "Optional pagination cursor"))
+                add(UiTargetParamSpec("limit", "int", required = false, description = "Page size limit (1..500)"))
+            }
+            "scrobble" -> add(UiTargetParamSpec("submission", "bool", required = false, description = "True for completed play submission, false for now-playing"))
+            "updatePlaylistMetadata" -> {
+                add(UiTargetParamSpec("title", "string", required = false, description = "Updated playlist title"))
+                add(UiTargetParamSpec("description", "string", required = false, description = "Updated playlist description"))
+                add(UiTargetParamSpec("isPrivate", "bool", required = false, description = "Updated playlist visibility"))
+            }
+            "replacePlaylistTracks" -> add(UiTargetParamSpec("enforcePrivateLock", "bool", required = false, description = "Require playlist to stay private during replacement"))
+            "deleteShare" -> add(UiTargetParamSpec("shareId", "string", required = false, description = "Identifier of remote share to delete"))
         }
         add(UiTargetParamSpec("bypassCache", "bool", required = false, description = "Bypass transient cache if supported"))
     }

@@ -2,6 +2,8 @@ package com.amplayer.navidrome.core.source
 
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.Podcast
@@ -30,7 +32,12 @@ interface MusicSource :
     MusicAccountLibrarySource,
     MusicPlaylistWriteSource,
     MusicPodcastSource,
-    MusicCustomExtensionSource {
+    MusicCustomExtensionSource,
+    MusicCoverArtSource,
+    MusicScrobbleSource,
+    MusicRadioDiscoverySource,
+    MusicShareManagementSource,
+    CatalogSyncFacet {
 
     override suspend fun checkPodcastSubscribed(podcast: Podcast): Result<Boolean> =
         checkCollectionSaved(
@@ -183,6 +190,22 @@ interface SourceRegistry : PluginSessionIsolator {
             )
         }
 
+    suspend fun getShareLink(
+        serverId: ServerId,
+        targetType: PluginShareTargetType,
+        targetId: String,
+        targetPayloadJson: String? = null,
+        options: PluginShareCreateOptions?,
+    ): Result<PluginShareLinkResult?> =
+        withSource(serverId) {
+            it.getShareLink(
+                targetType = targetType,
+                targetId = targetId,
+                targetPayloadJson = targetPayloadJson,
+                options = options,
+            )
+        }
+
     suspend fun getUserPlaylists(serverId: ServerId, page: Int = 1): Result<PluginUserPlaylistsPage> =
         withSource(serverId) { it.getUserPlaylists(page = page) }
 
@@ -319,8 +342,31 @@ interface SourceRegistry : PluginSessionIsolator {
     suspend fun removeSongsFromPlaylist(serverId: ServerId, playlist: Playlist, songs: List<Song>): Result<Unit> =
         withSource(serverId) { it.removeSongsFromPlaylist(playlist = playlist, songs = songs) }
 
+    suspend fun removeSongsFromPlaylist(
+        serverId: ServerId,
+        playlist: Playlist,
+        songs: List<Song>,
+        songIndexes: List<Int>,
+    ): Result<Unit> =
+        withSource(serverId) { it.removeSongsFromPlaylist(playlist = playlist, songs = songs, songIndexes = songIndexes) }
+
     suspend fun renamePlaylist(serverId: ServerId, playlist: Playlist, newTitle: String): Result<Playlist> =
         withSource(serverId) { it.renamePlaylist(playlist = playlist, newTitle = newTitle) }
+
+    suspend fun updatePlaylistMetadata(
+        serverId: ServerId,
+        playlist: Playlist,
+        patch: PluginPlaylistMetadataPatch,
+    ): Result<Playlist> =
+        withSource(serverId) { it.updatePlaylistMetadata(playlist = playlist, patch = patch) }
+
+    suspend fun replacePlaylistTracks(
+        serverId: ServerId,
+        playlist: Playlist,
+        songs: List<Song>,
+        request: PluginPlaylistReplaceRequest = PluginPlaylistReplaceRequest(),
+    ): Result<PlaylistWithSongs> =
+        withSource(serverId) { it.replacePlaylistTracks(playlist = playlist, songs = songs, request = request) }
 
     suspend fun reorderPlaylistTracks(
         serverId: ServerId,
@@ -332,6 +378,40 @@ interface SourceRegistry : PluginSessionIsolator {
 
     suspend fun getAvailableQualities(serverId: ServerId, song: Song): Result<ImmutableList<AudioQualityTier>> =
         withSource(serverId) { it.getAvailableQualities(song = song) }
+
+    suspend fun getCoverArtCandidates(
+        serverId: ServerId,
+        coverArtId: String,
+        sizePx: Int? = null,
+    ): Result<List<ResolvedArtworkMedia>> =
+        withSource(serverId) { it.resolveCoverArtCandidates(coverArtId = coverArtId, sizePx = sizePx) }
+
+    suspend fun scrobble(serverId: ServerId, request: PluginScrobbleRequest): Result<Boolean> =
+        withSource(serverId) { it.scrobble(request = request) }
+
+    suspend fun getSimilarSongs(serverId: ServerId, song: Song, count: Int = 20): Result<ImmutableList<Song>> =
+        withSource(serverId) { it.getSimilarSongs(song = song, count = count) }
+
+    suspend fun getRandomSongs(
+        serverId: ServerId,
+        request: PluginRandomSongsRequest = PluginRandomSongsRequest(),
+    ): Result<ImmutableList<Song>> =
+        withSource(serverId) { it.getRandomSongs(request = request) }
+
+    suspend fun listShares(serverId: ServerId): Result<ImmutableList<PluginShareRecord>> =
+        withSource(serverId) { it.listShares() }
+
+    suspend fun deleteShare(serverId: ServerId, shareId: String): Result<Boolean> =
+        withSource(serverId) { it.deleteShare(shareId = shareId) }
+
+    suspend fun getMusicFolders(serverId: ServerId): Result<ImmutableList<MusicFolder>> =
+        withSource(serverId) { it.getMusicFolders() }
+
+    suspend fun getGenres(serverId: ServerId): Result<ImmutableList<Genre>> =
+        withSource(serverId) { it.getGenres() }
+
+    suspend fun syncCatalogPage(serverId: ServerId, request: CatalogSyncPageRequest): Result<CatalogSyncPageResult> =
+        withSource(serverId) { it.syncCatalogPage(request = request) }
 }
 
 inline fun <reified T : Any> SourceRegistry.facet(serverId: ServerId): T? =

@@ -13,8 +13,8 @@ import kotlinx.serialization.json.JsonPrimitive
  *
  * Guarantees:
  * 1. Strips ephemeral playback URLs (`url`, `playUrl`, `streamUrl`, `audioUrl`, `mediaUrl`, `rawUrl`)
- *    and credential/header fields (`*cookie*`, `*token*`, `*secret*`, `*password*`, `authorization`,
- *    `headers`, `userVariables`) across both top-level and nested JSON objects.
+ *    and credential/header fields (`*cookie*`, `*token*`, `*secret*`, `*password*`, `*apikey*`,
+ *    `*api_key*`, `authorization`, `headers`, `userVariables`) across both top-level and nested JSON objects.
  * 2. Always preserves essential identity, podcast, and routing keys (`__weiloxMediaType`,
  *    `mediaType`, `episodeId`, `podcastId`, `podcastTitle`, `id`, `mediaKey`, `lxSource`, `source`,
  *    `platform`, and common provider track identifiers).
@@ -53,6 +53,8 @@ object PluginPayloadSanitizer {
         "refreshtoken",
         "password",
         "secret",
+        "apikey",
+        "api_key",
         "uservariables",
     )
 
@@ -62,6 +64,8 @@ object PluginPayloadSanitizer {
         "secret",
         "password",
         "authorization",
+        "apikey",
+        "api_key",
     )
 
     private val FORBIDDEN_SUFFIXES: List<String> = listOf(

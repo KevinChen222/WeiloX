@@ -58,6 +58,46 @@ class BuiltInPluginIntegrationTestContributor @Inject constructor() : PluginTest
                 AdbAutomationScope.DIAGNOSTICS,
             ),
         ),
+        integrationCase(
+            caseId = CASE_INTEGRATION_MULTI_INSTANCE_ISOLATION,
+            title = "Multi-instance storage, cookie & endpoint isolation",
+            description = "Verify env.storage, cookies, and endpoint routes remain isolated across distinct instances of the same package",
+            checkKind = "multi_instance_isolation",
+            suites = setOf(PluginTestSuiteId.COMPATIBILITY, PluginTestSuiteId.REGRESSION, PluginTestSuiteId.FULL),
+            requiredScopes = setOf(AdbAutomationScope.PLUGIN_TEST_READ),
+        ),
+        integrationCase(
+            caseId = CASE_INTEGRATION_TOFU_PIN_ENFORCEMENT,
+            title = "Host TOFU pin enforcement for endpoint_list",
+            description = "Verify host-managed TLS certificate pin mismatches fail closed across plugin HTTP and media clients",
+            checkKind = "network_tofu_pin_enforcement",
+            suites = setOf(PluginTestSuiteId.COMPATIBILITY, PluginTestSuiteId.REGRESSION, PluginTestSuiteId.FULL),
+            requiredScopes = setOf(AdbAutomationScope.PLUGIN_TEST_READ),
+        ),
+        integrationCase(
+            caseId = CASE_INTEGRATION_COVER_ART_RESOLUTION,
+            title = "Dynamic cover art resolution & failover",
+            description = "Verify opaque coverArtId resolution via getCoverArt produces valid HTTP(S) artwork candidates",
+            checkKind = "media_cover_art_resolution",
+            suites = setOf(PluginTestSuiteId.PLAYBACK, PluginTestSuiteId.REGRESSION, PluginTestSuiteId.FULL),
+            requiredScopes = setOf(AdbAutomationScope.PLUGIN_TEST_READ),
+        ),
+        integrationCase(
+            caseId = CASE_INTEGRATION_CATALOG_SYNC_SANITIZED,
+            title = "Sanitized catalog mirror sync hygiene",
+            description = "Verify syncCatalogPage output strips ephemeral URLs and credentials including apiKey before persistence",
+            checkKind = "catalog_sync_page_sanitized",
+            suites = setOf(PluginTestSuiteId.LIBRARY, PluginTestSuiteId.REGRESSION, PluginTestSuiteId.FULL),
+            requiredScopes = setOf(AdbAutomationScope.PLUGIN_TEST_READ),
+        ),
+        integrationCase(
+            caseId = CASE_INTEGRATION_PLAYLIST_PRIVACY_LOCK,
+            title = "Playlist track replacement privacy lock",
+            description = "Verify replacePlaylistTracks with enforcePrivateLock=true enforces private playlist guardrails",
+            checkKind = "playlist_privacy_lock",
+            suites = setOf(PluginTestSuiteId.LIBRARY, PluginTestSuiteId.REGRESSION, PluginTestSuiteId.FULL),
+            requiredScopes = setOf(AdbAutomationScope.PLUGIN_TEST_READ, AdbAutomationScope.PLAYLIST_WRITE),
+        ),
     )
 
     private fun integrationCase(
@@ -138,5 +178,10 @@ class BuiltInPluginIntegrationTestContributor @Inject constructor() : PluginTest
         const val CASE_INTEGRATION_UI_BROWSE: String = "integration.ui.plugin_browse"
         const val CASE_INTEGRATION_SEARCH_CONSISTENCY: String = "integration.ui.search_consistency"
         const val CASE_INTEGRATION_PLAYBACK_SYNC: String = "integration.ui.playback_sync"
+        const val CASE_INTEGRATION_MULTI_INSTANCE_ISOLATION: String = "integration.multi_instance.isolation"
+        const val CASE_INTEGRATION_TOFU_PIN_ENFORCEMENT: String = "integration.network.tofu_pin_enforcement"
+        const val CASE_INTEGRATION_COVER_ART_RESOLUTION: String = "integration.media.cover_art_resolution"
+        const val CASE_INTEGRATION_CATALOG_SYNC_SANITIZED: String = "integration.catalog.sync_page_sanitized"
+        const val CASE_INTEGRATION_PLAYLIST_PRIVACY_LOCK: String = "integration.playlist.privacy_lock"
     }
 }

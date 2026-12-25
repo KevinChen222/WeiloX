@@ -3,9 +3,11 @@ package com.amplayer.navidrome.core.lyrics.provider
 import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.VoiceAgent
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginStructuredLyricLine
+import com.amplayer.navidrome.core.source.PluginStructuredLyricTrack
 import com.amplayer.navidrome.core.source.PluginStructuredLyricWord
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -247,5 +249,169 @@ class PluginLyricsProviderTest {
         val lrcTrack = PluginLyricsProvider(fallbackLrcResolver).fetch(song, LyricsFetchOptions())
         assertNotNull(lrcTrack)
         assertEquals("Plain LRC fallback", lrcTrack!!.lines.first { !it.isInterlude }.text)
+    }
+
+    @Test
+    fun `parses multi-track structuredTracks with duet voiceAgent background attachment romanization and offsetMs`() = runBlocking {
+        val resolver = object : PluginLyricsResolver {
+            override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics = PluginRawLyrics(
+                offsetMs = 200L,
+                structuredTracks = listOf(
+                    PluginStructuredLyricTrack(
+                        lang = "ja",
+                        kind = "lyrics",
+                        synced = true,
+                        offsetMs = 300L,
+                        lines = listOf(
+                            PluginStructuredLyricLine(
+                                startMs = 1_000L,
+                                endMs = 3_000L,
+                                text = "空へ",
+                                voiceAgent = "v1",
+                                words = listOf(
+                                    PluginStructuredLyricWord(1_000L, 2_000L, "空"),
+                                    PluginStructuredLyricWord(2_000L, 3_000L, "へ"),
+                                ),
+                            ),
+                            PluginStructuredLyricLine(
+                                startMs = 2_500L,
+                                endMs = 3_200L,
+                                text = "(ooh)",
+                                voiceAgent = "x-bg",
+                            ),
+                            PluginStructuredLyricLine(
+                                startMs = 4_000L,
+                                endMs = 6_000L,
+                                text = "飛んで",
+                                voiceAgent = "v2",
+                            ),
+                        ),
+                    ),
+                    PluginStructuredLyricTrack(
+                        lang = "zh",
+                        kind = "translation",
+                        synced = true,
+                        offsetMs = 300L,
+                        lines = listOf(
+                            PluginStructuredLyricLine(startMs = 1_100L, text = "向天空"),
+                            PluginStructuredLyricLine(startMs = 4_100L, text = "飞翔"),
+                        ),
+                    ),
+                    PluginStructuredLyricTrack(
+                        lang = "ja-Latn",
+                        kind = "romanization",
+                        synced = true,
+                        offsetMs = 300L,
+                        lines = listOf(
+                            PluginStructuredLyricLine(startMs = 1_050L, text = "sora e"),
+                            PluginStructuredLyricLine(startMs = 4_050L, text = "tonde"),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val song = Song(id = "p6", serverId = ServerId.forPlugin("navidrome"), title = "Sky", displayArtist = "Duo")
+        val track = PluginLyricsProvider(resolver).fetch(song, LyricsFetchOptions())
+        assertNotNull(track)
+        assertTrue(track!!.isSynced)
+        assertTrue(track.isWordByWord)
+        assertTrue(track.hasDuet)
+        assertTrue(track.hasTranslation)
+        assertTrue(track.hasRomanization)
+        assertEquals("ja", track.language)
+
+        val lines = track.lines.filterNot { it.isInterlude }
+        assertEquals(2, lines.size)
+        assertEquals(1_500L, lines[0].startTimeMs)
+        assertEquals(3_500L, lines[0].endTimeMs)
+        assertEquals(VoiceAgent.PRIMARY, lines[0].voiceAgent)
+        assertEquals("向天空", lines[0].translation)
+        assertEquals("sora e", lines[0].romanization)
+        assertEquals(1, lines[0].backgroundLines.size)
+        assertEquals("(ooh)", lines[0].backgroundLines[0].text)
+        assertEquals(VoiceAgent.BACKGROUND, lines[0].backgroundLines[0].voiceAgent)
+        assertEquals(3_000L, lines[0].backgroundLines[0].startTimeMs)
+
+        assertEquals(4_500L, lines[1].startTimeMs)
+        assertEquals(VoiceAgent.SECONDARY, lines[1].voiceAgent)
+        assertEquals("飞翔", lines[1].translation)
+        assertEquals("tonde", lines[1].romanization)
+    }
+
+    @Test
+    fun `parses inline ELRC word tags and embedded raw TTML inside structuredTracks`() = runBlocking {
+        val song = Song(id = "p7", serverId = ServerId.forPlugin("navidrome"), title = "Rich", displayArtist = "Artist")
+
+        val elrcResolver = object : PluginLyricsResolver {
+            override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics = PluginRawLyrics(
+                structuredTracks = listOf(
+                    PluginStructuredLyricTrack(
+                        lang = "en",
+                        synced = true,
+                        lines = listOf(
+                            PluginStructuredLyricLine(startMs = 1_000L, text = "<00:01.00>Hello <00:01.50>world"),
+                            PluginStructuredLyricLine(startMs = 3_000L, text = "<00:03.00>Again"),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val elrcTrack = PluginLyricsProvider(elrcResolver).fetch(song, LyricsFetchOptions())
+        assertNotNull(elrcTrack)
+        assertTrue(elrcTrack!!.isWordByWord)
+        val elrcLines = elrcTrack.lines.filterNot { it.isInterlude }
+        assertEquals("Hello world", elrcLines[0].text)
+        assertEquals(listOf("Hello", "world"), elrcLines[0].words.map { it.text })
+
+        val ttmlResolver = object : PluginLyricsResolver {
+            override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics = PluginRawLyrics(
+                structuredTracks = listOf(
+                    PluginStructuredLyricTrack(
+                        lang = "en",
+                        synced = false,
+                        lines = listOf(
+                            PluginStructuredLyricLine(
+                                startMs = 0L,
+                                text = """
+                                    <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+                                      <body><div>
+                                        <p begin="00:00:02.000" end="00:00:04.000">
+                                          <span begin="00:00:02.000" end="00:00:03.000">Night </span>
+                                          <span begin="00:00:03.000" end="00:00:04.000">sky</span>
+                                          <span ttm:role="x-roman">naito sukai</span>
+                                        </p>
+                                      </div></body>
+                                    </tt>
+                                """.trimIndent(),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val ttmlTrack = PluginLyricsProvider(ttmlResolver).fetch(song, LyricsFetchOptions())
+        assertNotNull(ttmlTrack)
+        assertTrue(ttmlTrack!!.isSynced)
+        assertTrue(ttmlTrack.isWordByWord)
+        assertTrue(ttmlTrack.hasRomanization)
+        assertEquals("Night sky", ttmlTrack.lines.first { !it.isInterlude }.text)
+    }
+
+    @Test
+    fun `merges external lrc romanization onto raw lrc and single-track structured lines`() = runBlocking {
+        val song = Song(id = "p8", serverId = ServerId.forPlugin("navidrome"), title = "Roma", displayArtist = "Artist")
+        val resolver = object : PluginLyricsResolver {
+            override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics = PluginRawLyrics(
+                rawLrc = "[00:02.00]星が降る\n[00:06.00]夜明け",
+                translation = "[00:02.10]Stars fall\n[00:06.10]Dawn",
+                romanization = "[00:02.20]hoshi ga furu\n[00:06.20]yoake",
+            )
+        }
+        val track = PluginLyricsProvider(resolver).fetch(song, LyricsFetchOptions())
+        assertNotNull(track)
+        val lines = track!!.lines.filterNot { it.isInterlude }
+        assertEquals("Stars fall", lines[0].translation)
+        assertEquals("hoshi ga furu", lines[0].romanization)
+        assertEquals("yoake", lines[1].romanization)
     }
 }

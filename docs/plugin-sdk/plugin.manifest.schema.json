@@ -170,6 +170,11 @@
       "items": {
         "$ref": "#/definitions/customSearchTab"
       }
+    },
+    "supportsMultiInstance": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true, users can create multiple isolated server/account instances sharing one installed package."
     }
   },
   "definitions": {
@@ -193,6 +198,11 @@
           "type": "boolean",
           "default": false,
           "description": "Keep `false` for public services so loopback/LAN/link-local/CGNAT/DNS-rebinding targets are blocked. Set `true` only for self-hosted LAN services (triggers explicit user confirmation)."
+        },
+        "deriveHostsFromEndpointVariables": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, host derives exact allowed hosts from user-configured endpoint_list variables (fail-closed when empty)."
         }
       }
     },
@@ -326,15 +336,44 @@
         },
         "type": {
           "type": "string",
-          "enum": ["text", "password", "boolean", "select"],
+          "enum": ["text", "password", "boolean", "select", "endpoint_list"],
           "default": "text",
-          "description": "Native Mochi input control type (`text`, `password`, `boolean` switch, or `select` menu)."
+          "description": "Native Mochi input control type (`text`, `password`, `boolean` switch, `select` menu, or `endpoint_list` multi-endpoint editor)."
         },
         "options": {
           "type": "array",
           "description": "Selectable choices when `type` is `\"select\"`. Empty options gracefully fall back to `text`.",
           "items": {
             "$ref": "#/definitions/variableOption"
+          }
+        },
+        "endpointListSpec": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional configuration for `endpoint_list` variables (endpoint limits, HTTP/TOFU policy, default routing mode).",
+          "properties": {
+            "maxEndpoints": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16,
+              "default": 8
+            },
+            "allowInsecureHttp": {
+              "type": "boolean",
+              "default": false
+            },
+            "supportsTofuPinning": {
+              "type": "boolean",
+              "default": true
+            },
+            "defaultRouteMode": {
+              "type": "string",
+              "enum": ["AUTO", "PREFER_PINNED", "LOCK_PINNED"],
+              "default": "AUTO"
+            },
+            "defaultUrlPlaceholder": {
+              "type": "string"
+            }
           }
         },
         "helpUrl": {

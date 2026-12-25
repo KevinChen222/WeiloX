@@ -275,6 +275,77 @@ async function getShareLink(targetType, item) {
   };
 }
 
+async function getSimilarSongs(musicItem, count) {
+  const max = Math.max(1, Math.min(50, Number(count) || 10));
+  const excludeId = musicItem && musicItem.id ? String(musicItem.id) : "";
+  const list = data.tracks.filter(function (t) { return t.id !== excludeId; });
+  return { songs: list.slice(0, max) };
+}
+
+async function getRandomSongs(options) {
+  const size = Math.max(1, Math.min(50, Number((options && options.size) || 10)));
+  return { songs: data.tracks.slice(0, size) };
+}
+
+async function getMusicFolders() {
+  return [
+    { id: "folder_main", name: "Main Demo Library" }
+  ];
+}
+
+async function getGenres() {
+  return [
+    { name: "Electronic", songCount: 4, albumCount: 3 },
+    { name: "Ambient", songCount: 3, albumCount: 2 }
+  ];
+}
+
+async function syncCatalogPage(request) {
+  const scope = (request && request.scope) || "songs";
+  const limit = Math.max(1, Math.min(500, Number((request && request.limit) || 50)));
+  if (scope === "artists") {
+    return { scope: "artists", artists: data.artists.slice(0, limit), isEnd: true, totalCount: data.artists.length };
+  }
+  if (scope === "albums" || scope === "albumList") {
+    return { scope: scope, albums: data.albums.slice(0, limit), isEnd: true, totalCount: data.albums.length };
+  }
+  if (scope === "playlists") {
+    const sheets = data.sheets.map(library.toPublicSheet);
+    return { scope: "playlists", playlists: sheets.slice(0, limit), isEnd: true, totalCount: sheets.length };
+  }
+  if (scope === "starred") {
+    return {
+      scope: "starred",
+      starred: {
+        songs: data.tracks.slice(0, 2),
+        albums: data.albums.slice(0, 1),
+        artists: data.artists.slice(0, 1)
+      },
+      isEnd: true
+    };
+  }
+  return { scope: "songs", songs: data.tracks.slice(0, limit), isEnd: true, totalCount: data.tracks.length };
+}
+
+async function listShares() {
+  return {
+    shares: [
+      {
+        id: "share_demo_1",
+        url: data.hosts.apiBase + "/share/demo/1",
+        description: "Demo SDK Share",
+        username: "demo-user",
+        visitCount: 3,
+        entries: [data.tracks[0]]
+      }
+    ]
+  };
+}
+
+async function deleteShare(shareId) {
+  return { ok: Boolean(String(shareId || "").trim()) };
+}
+
 module.exports = {
   search: search,
   getSearchSuggestions: getSearchSuggestions,
@@ -290,5 +361,12 @@ module.exports = {
   getArtistSectionItems: getArtistSectionItems,
   importMusicSheet: importMusicSheet,
   importMusicItem: importMusicItem,
-  getShareLink: getShareLink
+  getShareLink: getShareLink,
+  getSimilarSongs: getSimilarSongs,
+  getRandomSongs: getRandomSongs,
+  getMusicFolders: getMusicFolders,
+  getGenres: getGenres,
+  syncCatalogPage: syncCatalogPage,
+  listShares: listShares,
+  deleteShare: deleteShare
 };

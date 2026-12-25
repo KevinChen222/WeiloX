@@ -215,7 +215,7 @@ class PluginTestToolsAndMcpTest {
         val capRes = h.invokeHandler.handleInvoke(session, PluginTestToolNames.PLUGIN_CAPABILITIES, mapOf("requestId" to "t-cap", "pluginId" to "mf_demo"))
         assertTrue(capRes.ok)
         val caps = AutomationJson.decodeFromString<PluginCapabilitiesToolResponse>(capRes.json)
-        assertEquals(51, caps.capabilities.size)
+        assertEquals(62, caps.capabilities.size)
         assertEquals(PluginHookAvailability.AUTO_SUPPORTED, caps.capabilities.first { it.hookName == "search" }.availability)
         assertEquals(PluginHookAvailability.UNSUPPORTED_WITH_REASON, caps.capabilities.first { it.hookName == "getLyric" }.availability)
 

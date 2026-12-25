@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginStructuredLyricLine
+import com.amplayer.navidrome.core.source.PluginStructuredLyricTrack
 import com.amplayer.navidrome.core.source.PluginStructuredLyricWord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -154,5 +155,39 @@ class PluginLyricsParseInspectorTest {
         assertTrue(yrcProbe.ok)
         assertEquals(PluginLyricsParseInspector.FORMAT_YRC, yrcProbe.parserFormat)
         assertEquals(1, yrcProbe.wordTimedLineCount)
+    }
+
+    @Test
+    fun `classifies multi-track structuredTracks and summarizes romanization and track count`() {
+        val raw = PluginRawLyrics(
+            structuredTracks = listOf(
+                PluginStructuredLyricTrack(
+                    lang = "ja",
+                    kind = "lyrics",
+                    synced = true,
+                    lines = listOf(
+                        PluginStructuredLyricLine(
+                            startMs = 1_000L,
+                            endMs = 2_500L,
+                            text = "光",
+                            words = listOf(PluginStructuredLyricWord(1_000L, 2_500L, "光")),
+                        ),
+                    ),
+                ),
+                PluginStructuredLyricTrack(
+                    lang = "ja-Latn",
+                    kind = "romanization",
+                    synced = true,
+                    lines = listOf(PluginStructuredLyricLine(startMs = 1_000L, text = "hikari")),
+                ),
+            ),
+        )
+        val result = PluginLyricsParseInspector.parseRawLyrics(testSong, raw)
+        assertTrue(result.ok)
+        assertEquals(PluginLyricsParseInspector.FORMAT_STRUCTURED_WORD, result.parserFormat)
+        assertEquals(2, result.rawSummary.structuredTrackCount)
+        assertTrue(result.rawSummary.hasRomanization)
+        assertTrue(result.hasRomanization)
+        assertEquals(1, result.romanizedLineCount)
     }
 }

@@ -77,7 +77,123 @@ export type AudioByteCachePolicy = "allow" | "no-store" | "no_store";
 
 export type PluginRequestHeaderKind = "image" | "audio";
 
-export type PluginVariableType = "text" | "password" | "boolean" | "select";
+export type PluginVariableType = "text" | "password" | "boolean" | "select" | "endpoint_list";
+
+export interface PluginEndpointListSpec {
+  maxEndpoints?: number;
+  allowInsecureHttp?: boolean;
+  supportsTofuPinning?: boolean;
+  defaultRouteMode?: "AUTO" | "PREFER_PINNED" | "LOCK_PINNED";
+  defaultUrlPlaceholder?: string;
+}
+
+export type StreamPurpose = "play" | "download";
+
+export type StreamNetworkType = "wifi" | "cellular" | "vpn" | "ethernet" | "unknown";
+
+export interface StreamTranscodeHint {
+  format: string;
+  maxBitRateKbps: number;
+  isOriginalStream: boolean;
+}
+
+export interface CoverArtResultObject {
+  url: string;
+  headers?: Record<string, string>;
+  endpointId?: string;
+  expiresInSec?: number;
+  cacheControl?: UrlCachePolicy;
+  candidates?: Array<{ url: string; endpointId?: string; headers?: Record<string, string> }>;
+}
+
+export type CoverArtResult = string | CoverArtResultObject | null | undefined;
+
+export interface ScrobbleItem {
+  song: MusicItem;
+  playedAtEpochMs?: number;
+}
+
+export interface ScrobbleRequest {
+  items: ScrobbleItem[];
+  submission: boolean;
+}
+
+export interface RandomSongsOptions {
+  size?: number;
+  genre?: string;
+  musicFolderId?: string;
+}
+
+export interface PlaylistMetadataPatch {
+  title?: string;
+  name?: string;
+  description?: string;
+  comment?: string;
+  isPrivate?: boolean;
+}
+
+export interface PlaylistReplaceOptions {
+  name?: string;
+  isPrivate?: boolean;
+  enforcePrivateLock?: boolean;
+}
+
+export interface ShareCreateOptions {
+  ids?: string[];
+  description?: string;
+  expiresEpochMs?: number;
+}
+
+export interface PluginShareItem {
+  id: string;
+  url: string;
+  description?: string;
+  username?: string;
+  createdAtEpochMs?: number;
+  expiresAtEpochMs?: number;
+  lastVisitedAtEpochMs?: number;
+  visitCount?: number;
+  entries?: MusicItem[];
+}
+
+export interface PluginMusicFolder {
+  id: string;
+  name: string;
+}
+
+export interface PluginGenre {
+  name: string;
+  songCount?: number;
+  albumCount?: number;
+}
+
+export type CatalogSyncScope = "artists" | "albums" | "songs" | "playlists" | "starred" | "albumList";
+
+export interface CatalogSyncPageRequest {
+  scope: CatalogSyncScope;
+  cursor?: string | null;
+  limit?: number;
+  musicFolderId?: string | null;
+  albumListType?: string | null;
+  genre?: string | null;
+  fromYear?: number | null;
+  toYear?: number | null;
+  background?: boolean;
+}
+
+export interface CatalogSyncPageResult {
+  scope?: CatalogSyncScope;
+  songs?: MusicItem[];
+  albums?: AlbumItem[];
+  artists?: ArtistItem[];
+  playlists?: SheetItem[];
+  starred?: { songs?: MusicItem[]; albums?: AlbumItem[]; artists?: ArtistItem[] };
+  data?: Array<MusicItem | AlbumItem | ArtistItem | SheetItem>;
+  nextCursor?: string | null;
+  isEnd?: boolean;
+  totalCount?: number;
+  serverModifiedEpochMs?: number;
+}
 
 export type PluginCollectionType = "sheet" | "album" | "artist" | "podcast";
 
@@ -164,6 +280,8 @@ export interface PluginError extends Error {
 export interface PluginNetworkPolicy {
   allowedHosts?: string[];
   allowPrivateNetwork?: boolean;
+  /** When `true`, host derives exact allowed hosts from user-configured `endpoint_list` variables (fail-closed when empty). */
+  deriveHostsFromEndpointVariables?: boolean;
 }
 
 /**
@@ -229,10 +347,12 @@ export interface PluginUserVariableSpec {
   hint?: string;
   /** Forces masked password input (`effectiveType = "password"`). */
   secret?: boolean;
-  /** Control kind: `"text"` (default), `"password"`, `"boolean"`, or `"select"`. */
+  /** Control kind: `"text"` (default), `"password"`, `"boolean"`, `"select"`, or `"endpoint_list"`. */
   type?: PluginVariableType;
   /** Allowed choices when `type === "select"`. Strings are normalized to `{ value, label }`. */
   options?: Array<PluginVariableOption | string>;
+  /** Configuration options when `type === "endpoint_list"`. */
+  endpointListSpec?: PluginEndpointListSpec;
   /** Optional HTTPS-only helper link (`https://...`); non-HTTPS URLs are ignored. */
   helpUrl?: string;
   /** Alias for `helpUrl`. */
@@ -839,6 +959,9 @@ export interface PlaylistCreateOptions {
   title: string;
   description?: string;
   isPrivate: boolean;
+  initialSongs?: MusicItem[];
+  songIds?: string[];
+  musicItems?: MusicItem[];
 }
 
 export interface PlaylistCreateResult {
@@ -929,6 +1052,16 @@ export interface MediaSourceOptions {
   preferCompatibleAudio?: boolean;
   /** Present when the playback pipeline supports SABR v1 VoD audio; also carries `positionMs` / `reloadContextBase64` / `reloadToken` during session reloads. */
   sabr?: SabrResolutionHints;
+  /** Whether this request is for live playback (`"play"`) or offline file download (`"download"`). */
+  purpose?: StreamPurpose;
+  /** Host-observed active network transport class. */
+  networkType?: StreamNetworkType;
+  /** Requested server-side transcoding preference. */
+  transcodeProfile?: StreamTranscodeHint;
+  /** Optional seek start offset in seconds for server-side transcode offset seeking. */
+  timeOffsetSec?: number;
+  /** When `true`, requests an estimated `Content-Length` header for transcoded streams. */
+  estimateContentLength?: boolean;
 }
 
 export type StreamMediaFormat = "progressive" | "hls" | "dash" | "sabr";
@@ -1141,6 +1274,12 @@ export interface MediaSourceResult {
   sr?: number;
   bitDepth?: number;
   bitsPerSample?: number;
+  /** Endpoint identifier from `env.endpoints` that served this stream URL. */
+  endpointId?: string;
+  /** `true` when the returned transcoded stream honors `options.timeOffsetSec` seeking. */
+  supportsTranscodeOffsetSeek?: boolean;
+  /** Ordered failover stream candidates for multi-endpoint retry. */
+  fallbackCandidates?: Array<{ url: string; endpointId?: string; headers?: Record<string, string> }>;
 }
 
 /**
@@ -1170,11 +1309,27 @@ export interface StructuredLyricLine {
   text?: string;
   translation?: string;
   tlyric?: string;
+  romanization?: string;
+  romaji?: string;
+  voiceAgent?: "main" | "v1" | "secondary" | "v2" | "duet" | "bg" | "x-bg" | "chorus" | "group" | string;
   words?: StructuredLyricWord[];
+  backgroundLines?: StructuredLyricLine[];
+}
+
+export interface StructuredLyricTrack {
+  lang?: string;
+  kind?: "lyrics" | "translation" | "romanization" | string;
+  synced?: boolean;
+  offsetMs?: number;
+  displayTitle?: string;
+  displayArtist?: string;
+  lines: StructuredLyricLine[];
 }
 
 export interface LyricResult {
-  /** Highest-priority structured word-timed JSON lines (millisecond timestamps). */
+  /** Highest-priority multi-track structured lyrics (OpenSubsonic v1/v2 parity). */
+  structuredTracks?: StructuredLyricTrack[];
+  /** Single-track structured word-timed JSON lines (millisecond timestamps). */
   lines?: StructuredLyricLine[];
   /** Word-timed YRC string (`[lineStartMs,dur](wordStartMs,dur,0)word`). */
   rawYrc?: string;
@@ -1185,6 +1340,12 @@ export interface LyricResult {
   /** Standard LRC translation merged within `±600 ms` tolerance. */
   translation?: string;
   tlyric?: string;
+  /** Standard LRC romanization merged within `±600 ms` tolerance. */
+  romanization?: string;
+  /** Global timing offset in milliseconds applied to timestamps. */
+  offsetMs?: number;
+  /** BCP-47 language code for primary lyrics. */
+  lang?: string;
 }
 
 // ============================================================================
@@ -1230,6 +1391,8 @@ export interface WeiloXPluginManifest {
   customSearchTypes?: PluginCustomSearchTab[];
   /** Alias for `customSearchTypes`. */
   customSearchTabs?: PluginCustomSearchTab[];
+  /** When `true`, users can create multiple isolated server/account instances sharing this installed package. */
+  supportsMultiInstance?: boolean;
 }
 
 export interface WeiloXPlugin {
@@ -1267,6 +1430,8 @@ export interface WeiloXPlugin {
   customSearchTabs?: PluginCustomSearchTab[];
   /** Inline multi-locale dictionary (`zh-CN`, `zh-TW`, `en`, ...). */
   i18n?: PluginI18nCatalog;
+  /** When `true`, users can create multiple isolated server/account instances sharing this package. */
+  supportsMultiInstance?: boolean;
 
   // --- Three-State Authentication ---
   userVariables?: PluginUserVariableSpec[];
@@ -1354,12 +1519,14 @@ export interface WeiloXPlugin {
    */
   getShareLink?(
     itemType: PluginShareTargetType,
-    item: { id: string; [extra: string]: unknown }
+    item: { id: string; [extra: string]: unknown },
+    options?: ShareCreateOptions
   ): Promise<PluginShareLinkResult> | PluginShareLinkResult;
   /** Alias for `getShareLink`. */
   getShareUrl?(
     itemType: PluginShareTargetType,
-    item: { id: string; [extra: string]: unknown }
+    item: { id: string; [extra: string]: unknown },
+    options?: ShareCreateOptions
   ): Promise<PluginShareLinkResult> | PluginShareLinkResult;
 
   // --- Playback Stream, Adaptive/DRM & Lyrics ---
@@ -1455,7 +1622,8 @@ export interface WeiloXPlugin {
   ): Promise<boolean | MutationResult> | boolean | MutationResult;
   removeSongsFromPlaylist?(
     sheetItem: SheetItem,
-    musicItems: MusicItem[]
+    musicItems: MusicItem[],
+    options?: { songIndexes?: number[] }
   ): Promise<boolean | MutationResult> | boolean | MutationResult;
   renamePlaylist?(
     sheetItem: SheetItem,
@@ -1531,6 +1699,19 @@ export interface WeiloXPlugin {
   getHomeSections?(): Promise<PluginHomeSectionsResult | PluginHomeSectionSpec[]>
     | PluginHomeSectionsResult
     | PluginHomeSectionSpec[];
+
+  // --- Cover Art, Scrobble, Radio, Playlist Metadata/Replace, Shares & Catalog Sync ---
+  getCoverArt?(coverArtId: string, sizePx?: number | null): Promise<CoverArtResult> | CoverArtResult;
+  scrobble?(request: ScrobbleRequest): Promise<boolean | MutationResult> | boolean | MutationResult;
+  getSimilarSongs?(musicItem: MusicItem, count?: number): Promise<MusicItem[] | { data?: MusicItem[]; songs?: MusicItem[] }> | MusicItem[] | { data?: MusicItem[]; songs?: MusicItem[] };
+  getRandomSongs?(options?: RandomSongsOptions): Promise<MusicItem[] | { data?: MusicItem[]; songs?: MusicItem[] }> | MusicItem[] | { data?: MusicItem[]; songs?: MusicItem[] };
+  updatePlaylistMetadata?(sheetItem: SheetItem, patch: PlaylistMetadataPatch): Promise<boolean | SheetItem | PlaylistRenameResult> | boolean | SheetItem | PlaylistRenameResult;
+  replacePlaylistTracks?(sheetItem: SheetItem, musicItems: MusicItem[], options?: PlaylistReplaceOptions): Promise<boolean | MusicSheetInfoResult | MutationResult> | boolean | MusicSheetInfoResult | MutationResult;
+  listShares?(): Promise<PluginShareItem[] | { data?: PluginShareItem[]; shares?: PluginShareItem[] }> | PluginShareItem[] | { data?: PluginShareItem[]; shares?: PluginShareItem[] };
+  deleteShare?(shareId: string): Promise<boolean | MutationResult> | boolean | MutationResult;
+  getMusicFolders?(): Promise<PluginMusicFolder[] | { data?: PluginMusicFolder[]; folders?: PluginMusicFolder[] }> | PluginMusicFolder[] | { data?: PluginMusicFolder[]; folders?: PluginMusicFolder[] };
+  getGenres?(): Promise<PluginGenre[] | { data?: PluginGenre[]; genres?: PluginGenre[] }> | PluginGenre[] | { data?: PluginGenre[]; genres?: PluginGenre[] };
+  syncCatalogPage?(request: CatalogSyncPageRequest): Promise<CatalogSyncPageResult> | CatalogSyncPageResult;
 }
 
 /** Alias matching MusicFree ecosystem naming. */
@@ -1731,6 +1912,25 @@ export interface WeiloXCookies {
   getHeader(urlOrDomain: string): string;
 }
 
+export interface WeiloXEndpointInfo {
+  readonly id: string;
+  readonly label: string;
+  readonly url: string;
+  readonly networkScope: "ANY" | "WIFI_OR_LAN" | "CELLULAR" | "VPN" | string;
+  readonly allowInsecureHttp: boolean;
+  readonly hasPinnedCert: boolean;
+  readonly isPreferred: boolean;
+  readonly isActive: boolean;
+  readonly status: string;
+  readonly latencyMs: number | null;
+}
+
+export interface WeiloXNetworkInfo {
+  readonly type: "wifi" | "cellular" | "vpn" | "ethernet" | "offline" | "unknown" | string;
+  readonly isMetered: boolean;
+  readonly label: string;
+}
+
 export interface WeiloXEnv {
   readonly os: "android";
   /**
@@ -1742,6 +1942,19 @@ export interface WeiloXEnv {
   readonly userAgent: string;
   /** Effective RFC 9110 `Accept-Language` header matching the active session/app locale. */
   readonly acceptLanguage: string;
+  /** Base plugin package identifier without any `@<instanceId>` suffix. */
+  readonly packageId: string;
+  /** Optional instance identifier suffix when running as a multi-instance server/account. */
+  readonly instanceId: string | null;
+  /** Deep-frozen list of host-ordered user-configured endpoints (best/active endpoint at index 0). */
+  readonly endpoints: readonly WeiloXEndpointInfo[];
+  /** Frozen host-observed network state. */
+  readonly network: WeiloXNetworkInfo;
+  /** Reports a non-TLS endpoint reachability/latency outcome back to the host endpoint resolver. */
+  reportEndpointOutcome(
+    endpointId: string,
+    result: { ok: boolean; latencyMs?: number; statusCode?: number; errorCode?: string }
+  ): void;
   /** Returns a shallow copy of the plugin's encrypted `userVariables`. */
   getUserVariables(): Record<string, string>;
   /** Encrypted persistent KV store piggybacked on IPC with zero extra round-trips. */

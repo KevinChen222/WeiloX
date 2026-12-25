@@ -28,7 +28,7 @@ class Stage2SourceContractsSplitTest {
     }
 
     @Test
-    fun `SourceCapabilities serializes flat 45 fields and exposes cohesive grouped views without extra json keys`() {
+    fun `SourceCapabilities serializes flat 54 fields and exposes cohesive grouped views without extra json keys`() {
         val caps = SourceCapabilities(
             playbackBackendMode = PlaybackBackendMode.MEDIA3_URL,
             supportsDownload = true,
@@ -60,7 +60,7 @@ class Stage2SourceContractsSplitTest {
 
         val rawJson = json.encodeToString(caps)
         val parsedObj = json.parseToJsonElement(rawJson).jsonObject
-        assertEquals(45, parsedObj.size)
+        assertEquals(54, parsedObj.size)
         assertFalse("playback" in parsedObj)
         assertFalse("discovery" in parsedObj)
         assertFalse("accountLibrary" in parsedObj)

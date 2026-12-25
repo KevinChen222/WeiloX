@@ -19,7 +19,11 @@
     'getLibrarySections', 'getLibrarySectionItems', 'getHomeSections',
     'acquireDrmLicense',
     'getShareLink', 'getShareUrl', 'setSongRating',
-    'getPlayQueue', 'savePlayQueue'
+    'getPlayQueue', 'savePlayQueue',
+    'getCoverArt', 'scrobble', 'getSimilarSongs', 'getRandomSongs',
+    'updatePlaylistMetadata', 'replacePlaylistTracks',
+    'listShares', 'deleteShare',
+    'getMusicFolders', 'getGenres', 'syncCatalogPage'
   ];
 
   function loadExportedPlugin(cfg) {
@@ -248,6 +252,15 @@
     }
     if (typeof global.__setClientIdentity === 'function') {
       global.__setClientIdentity(init.clientUserAgent || '', init.clientAcceptLanguage || '');
+    }
+    if (typeof global.__setPackageIdentity === 'function') {
+      global.__setPackageIdentity(init.packageId || '', init.instanceId || null);
+    }
+    if (typeof global.__setEndpoints === 'function') {
+      global.__setEndpoints(init.endpoints || []);
+    }
+    if (typeof global.__setNetwork === 'function') {
+      global.__setNetwork(init.network || null);
     }
   };
 

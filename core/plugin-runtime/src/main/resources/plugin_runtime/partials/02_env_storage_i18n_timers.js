@@ -323,6 +323,61 @@
     if (typeof acceptLang === 'string') _clientAcceptLanguage = acceptLang;
   };
 
+  var _packageId = '';
+  var _instanceId = null;
+  var _endpoints = Object.freeze([]);
+  var _network = Object.freeze({ type: 'unknown', isMetered: false, label: '' });
+
+  function deepFreezeValue(value) {
+    if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) {
+      for (var i = 0; i < value.length; i++) deepFreezeValue(value[i]);
+      return Object.freeze(value);
+    }
+    var keys = Object.keys(value);
+    for (var j = 0; j < keys.length; j++) deepFreezeValue(value[keys[j]]);
+    return Object.freeze(value);
+  }
+
+  global.__setPackageIdentity = function (packageId, instanceId) {
+    _packageId = typeof packageId === 'string' ? packageId : '';
+    _instanceId = (typeof instanceId === 'string' && instanceId.length > 0) ? instanceId : null;
+  };
+
+  global.__setEndpoints = function (endpoints) {
+    if (!Array.isArray(endpoints)) {
+      _endpoints = Object.freeze([]);
+      return;
+    }
+    var normalized = [];
+    for (var i = 0; i < endpoints.length; i++) {
+      var ep = endpoints[i];
+      if (!ep || typeof ep !== 'object') continue;
+      normalized.push({
+        id: String(ep.id || ''),
+        label: String(ep.label || ''),
+        url: String(ep.url || ''),
+        networkScope: String(ep.networkScope || 'ANY'),
+        allowInsecureHttp: !!ep.allowInsecureHttp,
+        hasPinnedCert: !!ep.hasPinnedCert,
+        isPreferred: !!ep.isPreferred,
+        isActive: !!ep.isActive,
+        status: String(ep.status || 'UNTESTED'),
+        latencyMs: typeof ep.latencyMs === 'number' && isFinite(ep.latencyMs) ? ep.latencyMs : null
+      });
+    }
+    _endpoints = deepFreezeValue(normalized);
+  };
+
+  global.__setNetwork = function (network) {
+    var net = network && typeof network === 'object' ? network : {};
+    _network = Object.freeze({
+      type: typeof net.type === 'string' && net.type ? net.type : 'unknown',
+      isMetered: !!net.isMetered,
+      label: typeof net.label === 'string' ? net.label : ''
+    });
+  };
+
   var _cookiesApi = {
     get: function (urlOrDomain) {
       if (typeof __hostGetCookies !== 'function') return {};
@@ -358,6 +413,35 @@
     },
     get acceptLanguage() {
       return _clientAcceptLanguage;
+    },
+    get packageId() {
+      return _packageId;
+    },
+    get instanceId() {
+      return _instanceId;
+    },
+    get endpoints() {
+      return _endpoints;
+    },
+    get network() {
+      return _network;
+    },
+    reportEndpointOutcome: function (endpointId, result) {
+      if (typeof __hostReportEndpointOutcome !== 'function') return;
+      var id = String(endpointId == null ? '' : endpointId).trim();
+      if (!id) return;
+      try {
+        var r = result && typeof result === 'object' ? result : {};
+        var latency = Number(r.latencyMs);
+        var status = Number(r.statusCode);
+        __hostReportEndpointOutcome(
+          id,
+          Boolean(r.ok),
+          isFinite(latency) && latency > 0 ? Math.floor(latency) : 0,
+          isFinite(status) && status > 0 ? Math.floor(status) : 0,
+          r.errorCode ? String(r.errorCode) : null
+        );
+      } catch (_) {}
     },
     getUserVariables: function () {
       return Object.assign({}, _userVariables);

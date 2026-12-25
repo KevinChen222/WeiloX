@@ -12,14 +12,18 @@ import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
+import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
+import com.amplayer.navidrome.core.source.PluginPlaylistReplaceRequest
 import com.amplayer.navidrome.core.source.PluginSavePlayQueueRequest
+import com.amplayer.navidrome.core.source.PluginScrobbleItem
+import com.amplayer.navidrome.core.source.PluginScrobbleRequest
 import com.amplayer.navidrome.core.source.PluginTrafficBudgetTracker
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityKind
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRootCauseCategory
 
 /**
- * Executes the 25 authentication, account library read, and authorized account/playlist mutation
- * primary plugin hooks against real host [MusicSource] and [PluginManager].
+ * Executes the 30 authentication, account library read, share management, scrobble, and authorized
+ * account/playlist mutation primary plugin hooks against real host [MusicSource] and [PluginManager].
  */
 internal object AppPluginTestAccountAndMutationHooks {
 
@@ -29,7 +33,7 @@ internal object AppPluginTestAccountAndMutationHooks {
         "logout",
         "qrAuth.createQr",
         "qrAuth.pollQr",
-        // Account library reads (11)
+        // Account library reads & share listing (12)
         "getUserPlaylists",
         "getUserLikedSongs",
         "getUserLikedSongIds",
@@ -41,7 +45,8 @@ internal object AppPluginTestAccountAndMutationHooks {
         "getPersonalFm",
         "getPlayQueue",
         "checkCollectionSaved",
-        // Account & playlist mutations (10)
+        "listShares",
+        // Account, scrobble, share & playlist mutations (14)
         "setSongLiked",
         "setSongRating",
         "savePlayQueue",
@@ -52,6 +57,10 @@ internal object AppPluginTestAccountAndMutationHooks {
         "removeSongsFromPlaylist",
         "renamePlaylist",
         "reorderPlaylistTracks",
+        "scrobble",
+        "updatePlaylistMetadata",
+        "replacePlaylistTracks",
+        "deleteShare",
     )
 
     suspend fun execute(
@@ -249,6 +258,53 @@ internal object AppPluginTestAccountAndMutationHooks {
                     ?: return missingSeedOutcome("reorderPlaylistTracks", "toIndex")
                 activeSource.reorderPlaylistTracks(playlist, fromIndex, toIndex).getOrThrow()
                 okOutcome(budgetTracker, elapsed(), "playlist=${playlist.id}, reordered=$fromIndex->$toIndex", 1)
+            }
+            "scrobble" -> {
+                val song = reconstructSong(serverId, request.resolvedEntity, request.params)
+                    ?: return missingSeedOutcome("scrobble", "songId")
+                val submission = !request.params["submission"].equals("false", ignoreCase = true)
+                val ok = activeSource.scrobble(
+                    PluginScrobbleRequest(items = listOf(PluginScrobbleItem(song)), submission = submission),
+                ).getOrThrow()
+                okOutcome(budgetTracker, elapsed(), "songId=${song.id}, submission=$submission, ok=$ok", if (ok) 1 else 0)
+            }
+            "updatePlaylistMetadata" -> {
+                val playlist = reconstructPlaylist(serverId, request.resolvedEntity, request.params)
+                    ?: return missingSeedOutcome("updatePlaylistMetadata", "playlistId")
+                val title = request.params["title"]?.trim()?.takeIf { it.isNotEmpty() }
+                val description = request.params["description"]?.trim()
+                val isPrivate = request.params["isPrivate"]?.let { !it.equals("false", ignoreCase = true) }
+                val patch = PluginPlaylistMetadataPatch(
+                    title = title ?: if (description == null && isPrivate == null) playlist.name else null,
+                    description = description,
+                    isPrivate = isPrivate,
+                )
+                val updated = activeSource.updatePlaylistMetadata(playlist, patch).getOrThrow()
+                okOutcome(budgetTracker, elapsed(), "updatedPlaylist=${updated.id}", 1, listOf(updated.toProducedEntity()))
+            }
+            "replacePlaylistTracks" -> {
+                val playlist = reconstructPlaylist(serverId, request.resolvedEntity, request.params)
+                    ?: return missingSeedOutcome("replacePlaylistTracks", "playlistId")
+                val song = reconstructSong(serverId, request.secondaryEntity, request.params)
+                    ?: return missingSeedOutcome("replacePlaylistTracks", "secondaryEntityRef/songId")
+                val enforceLock = request.params["enforcePrivateLock"].equals("true", ignoreCase = true)
+                val replaced = activeSource.replacePlaylistTracks(
+                    playlist = playlist,
+                    songs = listOf(song),
+                    request = PluginPlaylistReplaceRequest(enforcePrivateLock = enforceLock),
+                ).getOrThrow()
+                okOutcome(budgetTracker, elapsed(), "playlist=${replaced.playlist.id}, tracks=${replaced.songs.size}", replaced.songs.size)
+            }
+            "listShares" -> {
+                val shares = activeSource.listShares().getOrThrow()
+                okOutcome(budgetTracker, elapsed(), "shares=${shares.size}", shares.size)
+            }
+            "deleteShare" -> {
+                val shareId = request.params["shareId"]?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: request.resolvedEntity?.entityId
+                    ?: return missingSeedOutcome("deleteShare", "shareId")
+                val ok = activeSource.deleteShare(shareId).getOrThrow()
+                okOutcome(budgetTracker, elapsed(), "deletedShare=$shareId, ok=$ok", if (ok) 1 else 0)
             }
             else -> null
         }

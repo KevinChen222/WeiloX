@@ -94,6 +94,7 @@ data class PluginPlaylistCreateRequest(
     val title: String,
     val description: String? = null,
     val isPrivate: Boolean = false,
+    val initialSongs: List<Song> = emptyList(),
 ) {
     init {
         require(title.isNotBlank()) { "PluginPlaylistCreateRequest title must not be blank" }

@@ -15,7 +15,7 @@ data class PluginStructuredLyricWord(
 
 /**
  * Single structured lyric line returned directly as JSON by a plugin's `getLyric` hook
- * (`{ lines: [{ start, end, text, translation, words: [{ start, end, text }] }] }`).
+ * (`{ lines: [{ start, end, text, translation, romanization, voiceAgent, words, backgroundLines }] }`).
  */
 @Serializable
 data class PluginStructuredLyricLine(
@@ -23,7 +23,27 @@ data class PluginStructuredLyricLine(
     val endMs: Long = startMs,
     val text: String = "",
     val translation: String? = null,
+    val romanization: String? = null,
+    /** Voice/role tag: "main" | "v1" | "secondary" | "v2" | "duet" | "bg" | "x-bg" | "chorus" | "group". */
+    val voiceAgent: String? = null,
     val words: List<PluginStructuredLyricWord> = emptyList(),
+    val backgroundLines: List<PluginStructuredLyricLine> = emptyList(),
+)
+
+/**
+ * Multi-track structured lyric payload matching OpenSubsonic `getLyricsBySongId` (v1/v2) semantics,
+ * allowing plugins to return separate primary, translation, and romanization tracks in one call.
+ */
+@Serializable
+data class PluginStructuredLyricTrack(
+    val lang: String? = null,
+    /** Track kind: "lyrics" (default), "translation", or "romanization". */
+    val kind: String? = null,
+    val synced: Boolean = true,
+    val offsetMs: Long = 0L,
+    val displayTitle: String? = null,
+    val displayArtist: String? = null,
+    val lines: List<PluginStructuredLyricLine> = emptyList(),
 )
 
 /**
@@ -34,15 +54,21 @@ data class PluginStructuredLyricLine(
 data class PluginRawLyrics(
     val rawLrc: String? = null,
     val translation: String? = null,
+    val romanization: String? = null,
     val rawYrc: String? = null,
     val sourceLabel: String? = null,
+    val offsetMs: Long = 0L,
+    val lang: String? = null,
     val lines: List<PluginStructuredLyricLine> = emptyList(),
+    val structuredTracks: List<PluginStructuredLyricTrack> = emptyList(),
 ) {
     val isEmpty: Boolean
         get() = rawLrc.isNullOrBlank() &&
             translation.isNullOrBlank() &&
+            romanization.isNullOrBlank() &&
             rawYrc.isNullOrBlank() &&
-            lines.isEmpty()
+            lines.isEmpty() &&
+            structuredTracks.none { it.lines.isNotEmpty() }
 }
 
 /**

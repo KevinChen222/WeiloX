@@ -21,6 +21,8 @@ data class PluginLyricsRawSummary(
     val hasRawLrc: Boolean,
     val hasTranslation: Boolean,
     val isEmpty: Boolean,
+    val hasRomanization: Boolean = false,
+    val structuredTrackCount: Int = 0,
 )
 
 /**
@@ -69,14 +71,27 @@ object PluginLyricsParseInspector {
         raw: PluginRawLyrics,
         parserRegistry: LyricsParserRegistry = defaultRegistry,
     ): PluginLyricsParseComparison {
+        val hasTracks = raw.structuredTracks.any { it.lines.isNotEmpty() }
         val rawSummary = PluginLyricsRawSummary(
-            hasStructuredLines = raw.lines.isNotEmpty(),
-            structuredLineCount = raw.lines.size,
+            hasStructuredLines = raw.lines.isNotEmpty() || hasTracks,
+            structuredLineCount = if (hasTracks) raw.structuredTracks.sumOf { it.lines.size } else raw.lines.size,
             hasRawYrc = !raw.rawYrc.isNullOrBlank(),
             hasRawLrc = !raw.rawLrc.isNullOrBlank(),
             hasTranslation = !raw.translation.isNullOrBlank() ||
-                raw.lines.any { !it.translation.isNullOrBlank() },
+                raw.lines.any { !it.translation.isNullOrBlank() } ||
+                raw.structuredTracks.any {
+                    it.kind.equals("translation", ignoreCase = true) ||
+                        it.lines.any { l -> !l.translation.isNullOrBlank() }
+                },
             isEmpty = raw.isEmpty,
+            hasRomanization = !raw.romanization.isNullOrBlank() ||
+                raw.lines.any { !it.romanization.isNullOrBlank() } ||
+                raw.structuredTracks.any {
+                    it.kind.equals("romanization", ignoreCase = true) ||
+                        it.kind.equals("pronunciation", ignoreCase = true) ||
+                        it.lines.any { l -> !l.romanization.isNullOrBlank() }
+                },
+            structuredTrackCount = raw.structuredTracks.size,
         )
         if (raw.isEmpty) {
             return PluginLyricsParseComparison(
@@ -220,6 +235,9 @@ object PluginLyricsParseInspector {
     }
 
     private fun classifyParserFormat(raw: PluginRawLyrics, track: LyricsTrack): String {
+        if (raw.structuredTracks.any { it.lines.isNotEmpty() }) {
+            return if (track.isWordByWord) FORMAT_STRUCTURED_WORD else FORMAT_STRUCTURED_LINE
+        }
         val hasStructuredWords = raw.lines.any { it.words.isNotEmpty() }
         if (raw.lines.isNotEmpty() && hasStructuredWords && track.isWordByWord) {
             return FORMAT_STRUCTURED_WORD
@@ -228,7 +246,7 @@ object PluginLyricsParseInspector {
             return FORMAT_YRC
         }
         if (raw.lines.isNotEmpty()) {
-            return FORMAT_STRUCTURED_LINE
+            return if (track.isWordByWord) FORMAT_STRUCTURED_WORD else FORMAT_STRUCTURED_LINE
         }
         val rawLrc = raw.rawLrc?.trimStart('\uFEFF')?.trim().orEmpty()
         if (rawLrc.isNotEmpty()) {

@@ -512,6 +512,9 @@ internal class PluginAccountLibraryDelegate(
                         put("title", JsonPrimitive(request.title))
                         request.description?.let { put("description", JsonPrimitive(it)) }
                         put("isPrivate", JsonPrimitive(request.isPrivate))
+                        if (request.initialSongs.isNotEmpty()) {
+                            put("initialSongs", buildJsonArray { request.initialSongs.forEach { add(payloadCodec.restoreSongPayload(it)) } })
+                        }
                     },
                 )
             },
@@ -524,20 +527,11 @@ internal class PluginAccountLibraryDelegate(
         }
         val sheetObj = (obj["playlist"] as? JsonObject) ?: (obj["sheetItem"] as? JsonObject) ?: obj
         val fallback = Playlist(
-            id = sheetObj.str("id")?.takeIf { it.isNotBlank() } ?: "pl_${clockMs()}",
-            serverId = serverId,
-            name = request.title,
-            comment = request.description,
-            isPublic = !request.isPrivate,
-            songCount = 0,
-            isReadOnly = !capabilities.supportsPlaylistEditTracks,
+            id = sheetObj.str("id")?.takeIf { it.isNotBlank() } ?: "pl_${clockMs()}", serverId = serverId,
+            name = request.title, comment = request.description, isPublic = !request.isPrivate,
+            songCount = request.initialSongs.size, isReadOnly = !capabilities.supportsPlaylistEditTracks,
         )
-        return mapper.mapPlaylist(
-            serverId = serverId,
-            raw = sheetObj,
-            isReadOnly = !capabilities.supportsPlaylistEditTracks,
-            fallback = fallback,
-        ) ?: fallback
+        return mapper.mapPlaylist(serverId, sheetObj, isReadOnly = !capabilities.supportsPlaylistEditTracks, fallback = fallback) ?: fallback
     }
 
     suspend fun deletePlaylist(

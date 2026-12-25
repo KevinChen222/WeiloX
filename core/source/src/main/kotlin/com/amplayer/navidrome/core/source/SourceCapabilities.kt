@@ -23,6 +23,7 @@ data class PlaybackCapabilities(
     val supportsBitPerfectOutput: Boolean,
     val supportsCrossfade: Boolean,
     val supportsQualityCatalog: Boolean,
+    val supportsCoverArtResolution: Boolean = false,
 )
 
 data class DiscoveryCapabilities(
@@ -42,6 +43,11 @@ data class DiscoveryCapabilities(
     val supportsArtistAppearsOn: Boolean = false,
     val supportsArtistSections: Boolean = false,
     val supportsArtistSectionItems: Boolean = false,
+    val supportsSimilarSongs: Boolean = false,
+    val supportsRandomSongs: Boolean = false,
+    val supportsShareManagement: Boolean = false,
+    val supportsMusicFolders: Boolean = false,
+    val supportsGenres: Boolean = false,
 )
 
 data class AccountLibraryCapabilities(
@@ -55,6 +61,7 @@ data class AccountLibraryCapabilities(
     val supportsCollectionSaveMutation: Boolean,
     val supportsSongRating: Boolean = false,
     val supportsRemotePlayQueue: Boolean = false,
+    val supportsScrobble: Boolean = false,
 )
 
 data class PlaylistWriteCapabilities(
@@ -63,6 +70,8 @@ data class PlaylistWriteCapabilities(
     val supportsPlaylistDelete: Boolean,
     val supportsPlaylistRename: Boolean,
     val supportsPlaylistReorder: Boolean,
+    val supportsPlaylistMetadataUpdate: Boolean = false,
+    val supportsPlaylistTrackReplacement: Boolean = false,
 )
 
 data class PodcastCapabilities(
@@ -140,6 +149,16 @@ data class SourceCapabilities(
     val supportsArtistAppearsOn: Boolean = false,
     val supportsArtistSections: Boolean = false,
     val supportsArtistSectionItems: Boolean = false,
+    // Cover art resolution, scrobble, radio discovery, extended playlist writes, share management & catalog taxonomy
+    val supportsCoverArtResolution: Boolean = false,
+    val supportsScrobble: Boolean = false,
+    val supportsSimilarSongs: Boolean = false,
+    val supportsRandomSongs: Boolean = false,
+    val supportsPlaylistMetadataUpdate: Boolean = false,
+    val supportsPlaylistTrackReplacement: Boolean = false,
+    val supportsShareManagement: Boolean = false,
+    val supportsMusicFolders: Boolean = false,
+    val supportsGenres: Boolean = false,
 ) {
     val isDelegatedDrm: Boolean
         get() = playbackBackendMode == PlaybackBackendMode.DELEGATED_DRM
@@ -166,6 +185,7 @@ data class SourceCapabilities(
             supportsBitPerfectOutput = supportsBitPerfectOutput,
             supportsCrossfade = supportsCrossfade,
             supportsQualityCatalog = supportsQualityCatalog,
+            supportsCoverArtResolution = supportsCoverArtResolution,
         )
 
     val discovery: DiscoveryCapabilities
@@ -186,6 +206,11 @@ data class SourceCapabilities(
             supportsArtistAppearsOn = supportsArtistAppearsOn,
             supportsArtistSections = supportsArtistSections,
             supportsArtistSectionItems = supportsArtistSectionItems,
+            supportsSimilarSongs = supportsSimilarSongs,
+            supportsRandomSongs = supportsRandomSongs,
+            supportsShareManagement = supportsShareManagement,
+            supportsMusicFolders = supportsMusicFolders,
+            supportsGenres = supportsGenres,
         )
 
     val accountLibrary: AccountLibraryCapabilities
@@ -200,6 +225,7 @@ data class SourceCapabilities(
             supportsCollectionSaveMutation = supportsCollectionSaveMutation,
             supportsSongRating = supportsSongRating,
             supportsRemotePlayQueue = supportsRemotePlayQueue,
+            supportsScrobble = supportsScrobble,
         )
 
     val playlistWrite: PlaylistWriteCapabilities
@@ -209,6 +235,8 @@ data class SourceCapabilities(
             supportsPlaylistDelete = supportsPlaylistDelete,
             supportsPlaylistRename = supportsPlaylistRename,
             supportsPlaylistReorder = supportsPlaylistReorder,
+            supportsPlaylistMetadataUpdate = supportsPlaylistMetadataUpdate,
+            supportsPlaylistTrackReplacement = supportsPlaylistTrackReplacement,
         )
 
     val podcast: PodcastCapabilities
@@ -246,6 +274,15 @@ data class SourceCapabilities(
             supportsRemotePlayQueue = true,
             supportsArtistInfo = true,
             supportsArtistAppearsOn = true,
+            supportsCoverArtResolution = true,
+            supportsScrobble = true,
+            supportsSimilarSongs = true,
+            supportsRandomSongs = true,
+            supportsPlaylistMetadataUpdate = true,
+            supportsPlaylistTrackReplacement = true,
+            supportsShareManagement = true,
+            supportsMusicFolders = true,
+            supportsGenres = true,
         )
 
         val LOCAL_FOLDER_DEFAULT = SourceCapabilities(

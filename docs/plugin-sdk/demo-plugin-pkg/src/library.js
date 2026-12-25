@@ -347,6 +347,50 @@ async function getLibrarySections() {
   ];
 }
 
+async function scrobble(request) {
+  const items = request && Array.isArray(request.items) ? request.items : [];
+  return { ok: items.length > 0 };
+}
+
+async function updatePlaylistMetadata(sheetItem, patch) {
+  const id = String((sheetItem && sheetItem.id) || "");
+  const state = loadState();
+  const target = state.createdPlaylists.find(function (p) { return p.id === id; });
+  if (!target) {
+    return {
+      ok: true,
+      playlist: Object.assign({}, sheetItem || { id: id || "pl_demo", title: "Demo Playlist" }, {
+        title: (patch && (patch.title || patch.name)) || (sheetItem && sheetItem.title) || "Demo Playlist",
+        description: patch && patch.description !== undefined ? String(patch.description) : "",
+        isPrivate: patch && typeof patch.isPrivate === "boolean" ? patch.isPrivate : false
+      })
+    };
+  }
+  if (patch && (patch.title || patch.name)) target.title = String(patch.title || patch.name).trim();
+  if (patch && patch.description !== undefined) target.description = String(patch.description);
+  if (patch && typeof patch.isPrivate === "boolean") target.isPrivate = patch.isPrivate;
+  saveStateKey("createdPlaylists", state.createdPlaylists);
+  return { ok: true, playlist: toPublicSheet(target) };
+}
+
+async function replacePlaylistTracks(sheetItem, musicItems, options) {
+  const id = String((sheetItem && sheetItem.id) || "");
+  const state = loadState();
+  const target = state.createdPlaylists.find(function (p) { return p.id === id; });
+  if (options && options.enforcePrivateLock === true && target && !target.isPrivate) {
+    return { ok: false, message: "Public playlists cannot be overwritten when enforcePrivateLock is enabled" };
+  }
+  const incoming = Array.isArray(musicItems) ? musicItems : [];
+  if (target) {
+    target.trackIds = incoming.map(function (m) { return String(m.id); });
+    if (options && options.name) target.title = String(options.name).trim();
+    if (options && typeof options.isPrivate === "boolean") target.isPrivate = options.isPrivate;
+    saveStateKey("createdPlaylists", state.createdPlaylists);
+    return { ok: true, playlist: toPublicSheet(target), songs: incoming };
+  }
+  return { ok: true, playlist: sheetItem || { id: id || "pl_demo", title: "Demo Playlist" }, songs: incoming };
+}
+
 module.exports = {
   loadState: loadState,
   findTrackById: findTrackById,
@@ -370,7 +414,10 @@ module.exports = {
   addSongsToPlaylist: addSongsToPlaylist,
   removeSongsFromPlaylist: removeSongsFromPlaylist,
   renamePlaylist: renamePlaylist,
+  updatePlaylistMetadata: updatePlaylistMetadata,
+  replacePlaylistTracks: replacePlaylistTracks,
   reorderPlaylistTracks: reorderPlaylistTracks,
+  scrobble: scrobble,
   getPlayQueue: getPlayQueue,
   savePlayQueue: savePlayQueue,
   getLibrarySections: getLibrarySections,

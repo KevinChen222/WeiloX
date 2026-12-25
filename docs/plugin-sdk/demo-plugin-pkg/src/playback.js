@@ -110,8 +110,24 @@ async function acquireDrmLicense(request) {
   };
 }
 
+async function getCoverArt(coverArtId, sizePx) {
+  const id = String(coverArtId || "default").trim() || "default";
+  const size = Math.max(64, Math.min(4096, Number(sizePx) || 640));
+  const url = data.hosts.imgBase + "/covers/" + encodeURIComponent(id) + ".jpg?w=" + size + "&h=" + size;
+  return {
+    url: url,
+    endpointId: "primary",
+    expiresInSec: 3600,
+    cacheControl: "allow",
+    candidates: [
+      { url: url, endpointId: "primary" }
+    ]
+  };
+}
+
 module.exports = {
   getMediaSource: getMediaSource,
+  getCoverArt: getCoverArt,
   getAvailableQualities: getAvailableQualities,
   acquireDrmLicense: acquireDrmLicense
 };

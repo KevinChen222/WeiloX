@@ -11,7 +11,7 @@ import com.amplayer.navidrome.core.model.ReleaseDateUtils
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
-import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToLong
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -20,7 +20,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 /**
  * Maps raw MusicFree / WeiloX JSON entities into immutable domain models ([Song], [Album],
@@ -30,15 +29,28 @@ import kotlinx.serialization.json.contentOrNull
 internal class PluginEntityMapper(
     private val payloadCodec: PluginPayloadCodec,
 ) {
+    private val opaqueCoverArtServers = ConcurrentHashMap.newKeySet<ServerId>()
+
+    fun setOpaqueCoverArtEnabled(serverId: ServerId, enabled: Boolean) {
+        if (enabled) opaqueCoverArtServers.add(serverId) else opaqueCoverArtServers.remove(serverId)
+    }
+
+    fun isOpaqueCoverArtEnabled(serverId: ServerId): Boolean = serverId in opaqueCoverArtServers
+
+    fun resolveCoverArtId(raw: JsonObject, allowOpaqueCoverArtId: Boolean): String? =
+        PluginEntityRichMetadataMapper.resolveMediaCoverArtId(raw, allowOpaqueCoverArtId)
+
     fun mapSong(
         serverId: ServerId,
         raw: JsonObject,
         defaultAlbum: Album? = null,
         defaultTrackNumber: Int? = null,
+        allowOpaqueCoverArtId: Boolean = isOpaqueCoverArtEnabled(serverId),
     ): Song? {
         val id = raw.str("id")?.takeIf { it.isNotBlank() } ?: return null
         val title = (raw.str("title") ?: raw.str("name"))?.takeIf { it.isNotBlank() } ?: return null
-        val parsedArtists = parseArtistRefs(raw["artists"] as? JsonArray)
+        val parsedArtists = PluginEntityRichMetadataMapper.parseArtistRefs(raw["artists"] as? JsonArray)
+        val parsedAlbumArtists = PluginEntityRichMetadataMapper.parseArtistRefs(raw["albumArtists"] as? JsonArray)
         val artistName = (raw.str("artist") ?: raw.str("singer"))?.takeIf { it.isNotBlank() }
             ?: parsedArtists.takeIf { it.isNotEmpty() }?.joinToString(" / ") { it.name }
             ?: defaultAlbum?.displayArtist
@@ -46,22 +58,27 @@ internal class PluginEntityMapper(
         val artistId = raw.str("artistId") ?: parsedArtists.firstOrNull()?.id ?: defaultAlbum?.artistId
         val albumTitle = raw.str("album") ?: defaultAlbum?.title
         val albumId = raw.str("albumId") ?: defaultAlbum?.id
-        val artwork = PluginPayloadCodec.normalizeHttpUrl(raw.str("artwork") ?: raw.str("coverImg") ?: raw.str("picUrl"))
+        val artwork = PluginEntityRichMetadataMapper.resolveMediaCoverArtId(raw, allowOpaqueCoverArtId)
             ?: defaultAlbum?.coverArtId
-        val rawDuration = raw.double("duration")
-        val durationMs = when {
-            rawDuration == null || rawDuration <= 0.0 -> 0L
-            rawDuration > 36_000.0 -> rawDuration.roundToLong()
-            else -> (rawDuration * 1_000.0).roundToLong()
-        }
+        val durationMs = PluginEntityRichMetadataMapper.parseSongDurationMs(raw)
         val artists = when {
             parsedArtists.isNotEmpty() -> parsedArtists.toImmutableList()
             !artistId.isNullOrBlank() -> persistentListOf(ArtistRef(id = artistId, name = artistName))
             else -> persistentListOf()
         }
+        val albumArtists = if (parsedAlbumArtists.isNotEmpty()) {
+            parsedAlbumArtists.toImmutableList()
+        } else {
+            defaultAlbum?.albumArtists ?: persistentListOf()
+        }
+        val displayAlbumArtist = raw.str("displayAlbumArtist") ?: raw.str("albumArtist")
+            ?: parsedAlbumArtists.takeIf { it.isNotEmpty() }?.joinToString(" / ") { it.name }
         val parsedDate = parseRawReleaseDate(raw)
         val year = raw.int("year")?.takeIf { it > 0 } ?: parsedDate?.year ?: defaultAlbum?.year
         val originalReleaseDate = parsedDate?.toIsoString() ?: defaultAlbum?.originalReleaseDate
+        val genres = PluginEntityRichMetadataMapper.parseGenres(raw)
+            .ifEmpty { defaultAlbum?.genres ?: persistentListOf() }
+        val starredAt = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "starredAtEpochMs", "starredAt", "starred")
 
         return Song(
             id = id,
@@ -72,12 +89,39 @@ internal class PluginEntityMapper(
             displayArtist = artistName,
             artistId = artistId,
             artists = artists,
+            albumArtists = albumArtists,
+            displayAlbumArtist = displayAlbumArtist,
+            genres = genres,
             coverArtId = artwork,
-            trackNumber = raw.int("trackNumber") ?: defaultTrackNumber,
-            durationMs = durationMs.coerceAtLeast(0L),
+            trackNumber = (raw.int("trackNumber") ?: raw.int("track")) ?: defaultTrackNumber,
+            discNumber = (raw.int("discNumber") ?: raw.int("disc") ?: 1).coerceAtLeast(1),
             year = year,
+            durationMs = durationMs,
+            sizeBytes = (raw.long("sizeBytes") ?: raw.long("size") ?: 0L).coerceAtLeast(0L),
+            suffix = raw.str("suffix")?.trim()?.takeIf { it.isNotEmpty() },
+            contentType = (raw.str("contentType") ?: raw.str("mimeType"))?.trim()?.takeIf { it.isNotEmpty() },
+            bitRateKbps = (raw.int("bitRateKbps") ?: raw.int("bitRate") ?: raw.int("bitrateKbps"))?.takeIf { it > 0 },
+            bitDepth = raw.int("bitDepth")?.takeIf { it > 0 },
+            samplingRateHz = (raw.int("samplingRateHz") ?: raw.int("samplingRate"))?.takeIf { it > 0 },
+            channelCount = (raw.int("channelCount") ?: raw.int("channels"))?.takeIf { it > 0 },
+            replayGain = PluginEntityRichMetadataMapper.parseReplayGain(raw["replayGain"]),
+            playCount = (raw.long("playCount") ?: 0L).coerceAtLeast(0L),
+            isStarred = PluginEntityRichMetadataMapper.parseStarredFlag(raw),
+            starredAtEpochMs = starredAt,
             userRating = raw.int("userRating")?.takeIf { it in 1..5 },
+            path = raw.str("path")?.takeIf { it.isNotBlank() },
+            musicFolderId = raw.str("musicFolderId") ?: defaultAlbum?.musicFolderId,
+            isExplicit = raw.bool("isExplicit") ?: raw.bool("explicit") ?: false,
+            composers = PluginEntityRichMetadataMapper.parseStringList(raw["composers"]),
+            createdAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "createdAtEpochMs", "createdAt", "created"),
+            isHiRes = raw.bool("isHiRes") ?: false,
+            recordLabel = (raw.str("recordLabel") ?: raw.str("label")) ?: defaultAlbum?.recordLabel,
+            catalogNumber = raw.str("catalogNumber") ?: defaultAlbum?.catalogNumber,
+            releaseVersion = raw.str("releaseVersion") ?: defaultAlbum?.releaseVersion,
             originalReleaseDate = originalReleaseDate,
+            musicBrainzId = raw.str("musicBrainzId"),
+            bpm = raw.int("bpm")?.takeIf { it > 0 },
+            playedAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "playedAtEpochMs", "playedAt", "played"),
             sourcePayloadJson = payloadCodec.encodePayloadSafely(raw),
         )
     }
@@ -86,10 +130,12 @@ internal class PluginEntityMapper(
         serverId: ServerId,
         raw: JsonObject,
         fallback: Album? = null,
+        allowOpaqueCoverArtId: Boolean = isOpaqueCoverArtEnabled(serverId),
     ): Album? {
         val id = raw.str("id")?.takeIf { it.isNotBlank() } ?: fallback?.id ?: return null
         val title = (raw.str("title") ?: raw.str("name"))?.takeIf { it.isNotBlank() } ?: fallback?.title ?: return null
-        val parsedArtists = parseArtistRefs(raw["artists"] as? JsonArray)
+        val parsedArtists = PluginEntityRichMetadataMapper.parseArtistRefs(raw["artists"] as? JsonArray)
+        val parsedAlbumArtists = PluginEntityRichMetadataMapper.parseArtistRefs(raw["albumArtists"] as? JsonArray)
         val artist = (raw.str("artist") ?: raw.str("singer"))?.takeIf { it.isNotBlank() }
             ?: parsedArtists.takeIf { it.isNotEmpty() }?.joinToString(" / ") { it.name }
             ?: fallback?.displayArtist
@@ -102,27 +148,54 @@ internal class PluginEntityMapper(
                 persistentListOf(ArtistRef(id = artistId, name = artist))
             else -> persistentListOf()
         }
-        val artwork = PluginPayloadCodec.normalizeHttpUrl(raw.str("artwork") ?: raw.str("coverImg") ?: raw.str("picUrl"))
+        val albumArtists = if (parsedAlbumArtists.isNotEmpty()) {
+            parsedAlbumArtists.toImmutableList()
+        } else {
+            fallback?.albumArtists ?: persistentListOf()
+        }
+        val artwork = PluginEntityRichMetadataMapper.resolveMediaCoverArtId(raw, allowOpaqueCoverArtId)
             ?: fallback?.coverArtId
         val parsedDate = parseRawReleaseDate(raw)
         val year = parsedDate?.year ?: raw.int("year")?.takeIf { it > 0 } ?: fallback?.year
         val originalReleaseDate = parsedDate?.toIsoString() ?: fallback?.originalReleaseDate
         val songCount = (raw.int("worksNum") ?: raw.int("songCount") ?: raw.int("trackCount") ?: fallback?.songCount ?: 0)
             .coerceAtLeast(0)
-        val parsedReleaseTypes = parseReleaseTypes(raw["releaseTypes"])
-        val releaseTypes = parsedReleaseTypes.ifEmpty { fallback?.releaseTypes ?: persistentListOf() }
+        val releaseTypes = PluginEntityRichMetadataMapper.parseReleaseTypes(raw["releaseTypes"])
+            .ifEmpty { fallback?.releaseTypes ?: persistentListOf() }
+        val genres = PluginEntityRichMetadataMapper.parseGenres(raw)
+            .ifEmpty { fallback?.genres ?: persistentListOf() }
+        val discTitles = PluginEntityRichMetadataMapper.parseDiscTitles(raw["discTitles"])
+            .ifEmpty { fallback?.discTitles ?: kotlinx.collections.immutable.persistentMapOf() }
 
         return Album(
             id = id,
             serverId = serverId,
             title = title,
+            sortName = raw.str("sortName") ?: fallback?.sortName,
             displayArtist = artist,
             artistId = artistId,
             artists = artists,
+            albumArtists = albumArtists,
             coverArtId = artwork,
             year = year,
+            genres = genres,
             songCount = songCount,
+            durationSec = PluginEntityRichMetadataMapper.parseDurationSec(raw, fallback?.durationSec ?: 0),
+            playCount = (raw.long("playCount") ?: fallback?.playCount ?: 0L).coerceAtLeast(0L),
+            isStarred = PluginEntityRichMetadataMapper.parseStarredFlag(raw, fallback?.isStarred ?: false),
+            starredAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "starredAtEpochMs", "starredAt", "starred")
+                ?: fallback?.starredAtEpochMs,
+            createdAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "createdAtEpochMs", "createdAt", "created")
+                ?: fallback?.createdAtEpochMs,
+            isCompilation = raw.bool("isCompilation") ?: fallback?.isCompilation ?: false,
+            discTitles = discTitles,
+            musicFolderId = raw.str("musicFolderId") ?: fallback?.musicFolderId,
+            copyright = raw.str("copyright") ?: fallback?.copyright,
+            recordLabel = (raw.str("recordLabel") ?: raw.str("label")) ?: fallback?.recordLabel,
+            catalogNumber = raw.str("catalogNumber") ?: fallback?.catalogNumber,
+            releaseVersion = raw.str("releaseVersion") ?: fallback?.releaseVersion,
             originalReleaseDate = originalReleaseDate,
+            musicBrainzId = raw.str("musicBrainzId") ?: fallback?.musicBrainzId,
             sourcePayloadJson = payloadCodec.mergePayloadJson(raw, fallback?.sourcePayloadJson),
             releaseTypes = releaseTypes,
         )
@@ -133,38 +206,43 @@ internal class PluginEntityMapper(
             ?: ReleaseDateUtils.parse(raw.str("releaseDate"))
             ?: ReleaseDateUtils.parse(raw.str("date"))
 
-    fun extractArtistArtwork(raw: JsonObject): String? =
-        PluginPayloadCodec.normalizeHttpUrl(raw.str("avatar"))
-            ?: PluginPayloadCodec.normalizeHttpUrl(raw.str("artwork"))
-            ?: PluginPayloadCodec.normalizeHttpUrl(raw.str("picUrl"))
+    fun extractArtistArtwork(raw: JsonObject, allowOpaqueCoverArtId: Boolean = false): String? =
+        PluginEntityRichMetadataMapper.resolveArtistCoverArtId(raw, allowOpaqueCoverArtId)
 
     fun mapArtist(
         serverId: ServerId,
         raw: JsonObject,
         fallback: Artist? = null,
+        allowOpaqueCoverArtId: Boolean = isOpaqueCoverArtEnabled(serverId),
     ): Artist? {
         val id = raw.str("id")?.takeIf { it.isNotBlank() } ?: fallback?.id ?: return null
         val name = (raw.str("name") ?: raw.str("title"))?.takeIf { it.isNotBlank() } ?: fallback?.name ?: return null
-        val artwork = extractArtistArtwork(raw)
+        val artwork = extractArtistArtwork(raw, allowOpaqueCoverArtId)
             ?: fallback?.coverArtId?.takeUnless(String::isBlank)
             ?: fallback?.artistImageUrl?.takeUnless(String::isBlank)
+        val imageUrl = PluginPayloadCodec.normalizeHttpUrl(raw.str("artistImageUrl"))
+            ?: PluginPayloadCodec.normalizeHttpUrl(artwork)
+            ?: fallback?.artistImageUrl
         val parsedAlbumCount = (raw.int("albumNum") ?: raw.int("albumCount") ?: raw.int("worksNum"))?.coerceAtLeast(0)
         val albumCount = when {
             parsedAlbumCount != null && parsedAlbumCount > 0 -> parsedAlbumCount
             fallback != null && fallback.albumCount > 0 -> fallback.albumCount
             else -> parsedAlbumCount ?: 0
         }
+        val roles = PluginEntityRichMetadataMapper.parseStringList(raw["roles"])
+            .ifEmpty { fallback?.roles ?: persistentListOf() }
         return Artist(
             id = id,
             serverId = serverId,
             name = name,
-            sortName = fallback?.sortName,
+            sortName = raw.str("sortName") ?: fallback?.sortName,
             albumCount = albumCount,
             coverArtId = artwork,
-            artistImageUrl = artwork,
-            isStarred = fallback?.isStarred ?: false,
-            starredAtEpochMs = fallback?.starredAtEpochMs,
-            roles = fallback?.roles ?: persistentListOf(),
+            artistImageUrl = imageUrl,
+            isStarred = PluginEntityRichMetadataMapper.parseStarredFlag(raw, fallback?.isStarred ?: false),
+            starredAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "starredAtEpochMs", "starredAt", "starred")
+                ?: fallback?.starredAtEpochMs,
+            roles = roles,
             sourcePayloadJson = payloadCodec.mergePayloadJson(raw, fallback?.sourcePayloadJson),
         )
     }
@@ -175,15 +253,21 @@ internal class PluginEntityMapper(
         isTopList: Boolean = false,
         isReadOnly: Boolean = true,
         fallback: Playlist? = null,
+        allowOpaqueCoverArtId: Boolean = isOpaqueCoverArtEnabled(serverId),
     ): Playlist? {
         val id = raw.str("id")?.takeIf { it.isNotBlank() } ?: fallback?.id ?: return null
         val name = (raw.str("title") ?: raw.str("name"))?.takeIf { it.isNotBlank() } ?: fallback?.name ?: return null
-        val artwork = PluginPayloadCodec.normalizeHttpUrl(raw.str("coverImg") ?: raw.str("artwork") ?: raw.str("picUrl"))
+        val artwork = PluginEntityRichMetadataMapper.resolvePlaylistCoverArtId(raw, allowOpaqueCoverArtId)
             ?: fallback?.coverArtId
-        val comment = raw.str("description") ?: raw.str("copywriter") ?: fallback?.comment
-        val owner = raw.str("artist") ?: raw.str("createUserName") ?: fallback?.owner
+        val comment = raw.str("description") ?: raw.str("comment") ?: raw.str("copywriter") ?: fallback?.comment
+        val owner = raw.str("owner") ?: raw.str("artist") ?: raw.str("createUserName") ?: fallback?.owner
         val songCount = (raw.int("worksNum") ?: raw.int("songCount") ?: raw.int("trackCount") ?: fallback?.songCount ?: 0)
             .coerceAtLeast(0)
+        val isPublic = raw.bool("isPublic")
+            ?: raw.bool("public")
+            ?: raw.bool("isPrivate")?.let { !it }
+            ?: fallback?.isPublic
+            ?: true
 
         return Playlist(
             id = id,
@@ -191,11 +275,16 @@ internal class PluginEntityMapper(
             name = name,
             comment = comment,
             owner = owner,
-            isPublic = raw.bool("isPrivate")?.let { !it } ?: fallback?.isPublic ?: true,
+            isPublic = isPublic,
             songCount = songCount,
+            durationSec = PluginEntityRichMetadataMapper.parseDurationSec(raw, fallback?.durationSec ?: 0),
             coverArtId = artwork,
-            isSmart = isTopList,
-            isReadOnly = isReadOnly,
+            createdAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "createdAtEpochMs", "createdAt", "created")
+                ?: fallback?.createdAtEpochMs,
+            changedAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "changedAtEpochMs", "changedAt", "changed", "updatedAt")
+                ?: fallback?.changedAtEpochMs,
+            isSmart = raw.bool("isSmart") ?: isTopList,
+            isReadOnly = raw.bool("isReadOnly") ?: isReadOnly,
             sourcePayloadJson = payloadCodec.mergePayloadJson(raw, fallback?.sourcePayloadJson),
         )
     }
@@ -386,39 +475,6 @@ internal class PluginEntityMapper(
             createdAtEpochMs = publishedAtEpochMs,
             sourcePayloadJson = payloadCodec.encodePayloadSafely(JsonObject(mergedPayload)),
         )
-    }
-
-    private fun parseReleaseTypes(element: JsonElement?): ImmutableList<String> {
-        val rawValues = when (element) {
-            is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull }
-            is JsonPrimitive -> if (element.isString) listOfNotNull(element.contentOrNull) else emptyList()
-            else -> emptyList()
-        }
-        if (rawValues.isEmpty()) return persistentListOf()
-        val seen = LinkedHashSet<String>(rawValues.size)
-        for (raw in rawValues) {
-            val normalized = raw.trim().lowercase(Locale.ROOT)
-            if (normalized.isNotEmpty()) {
-                seen.add(normalized)
-            }
-        }
-        return seen.toImmutableList()
-    }
-
-    private fun parseArtistRefs(array: JsonArray?): List<ArtistRef> {
-        if (array == null || array.isEmpty()) return emptyList()
-        val seenIds = HashSet<String>()
-        val out = ArrayList<ArtistRef>(array.size)
-        for (elem in array) {
-            val obj = elem as? JsonObject ?: continue
-            val id = (obj.str("id") ?: obj.str("artistId"))?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            val name = (obj.str("name") ?: obj.str("title") ?: obj.str("artist"))?.trim()?.takeIf { it.isNotEmpty() }
-                ?: continue
-            if (seenIds.add(id)) {
-                out.add(ArtistRef(id = id, name = name))
-            }
-        }
-        return out
     }
 
     private fun normalizeCoverUrl(raw: String?): String? =

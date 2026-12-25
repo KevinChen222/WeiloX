@@ -106,6 +106,7 @@ internal class PluginStreamAndLyricsCoordinator(
             eldest: MutableMap.MutableEntry<StreamCacheKey, ResolvedStreamMedia>?,
         ): Boolean = size > MAX_STREAM_URL_CACHE_ENTRIES
     }
+    private val coverArtCache = PluginCoverArtCache(clockMs = clockMs)
     private val streamFlights = ConcurrentHashMap<StreamFlightKey, RefCountedFlight<ResolvedStreamMedia?>>()
     private val lyricsFlights = ConcurrentHashMap<LyricsFlightKey, RefCountedFlight<PluginRawLyrics?>>()
 
@@ -139,52 +140,25 @@ internal class PluginStreamAndLyricsCoordinator(
         request: PluginDrmLicenseRequest,
     ): Result<ByteArray> {
         val pluginId = serverId.pluginIdOrNull
-        val managedSource = sourceLookup(serverId) as? ManagedPluginMusicSource
-            ?: run {
-                diagnosticLogger.log(
-                    level = PluginLogLevel.ERROR,
-                    category = PluginLogCategory.DRM,
-                    pluginId = pluginId,
-                    event = "drm_license_hook_unavailable",
-                    message = "Plugin source '${serverId.value}' is unavailable for DRM license acquisition",
-                )
-                return Result.failure(
-                    PluginSourceException(
-                        code = PluginErrorCode.UNAVAILABLE,
-                        message = "Plugin source '${serverId.value}' is unavailable for DRM license acquisition",
-                    ),
-                )
-            }
+        val managedSource = sourceLookup(serverId) as? ManagedPluginMusicSource ?: run {
+            val msg = "Plugin source '${serverId.value}' is unavailable for DRM license acquisition"
+            diagnosticLogger.log(PluginLogLevel.ERROR, PluginLogCategory.DRM, pluginId, "drm_license_hook_unavailable", msg)
+            return Result.failure(PluginSourceException(code = PluginErrorCode.UNAVAILABLE, message = msg))
+        }
         val licenseHost = (request.licenseUrl ?: request.defaultUrl ?: request.keyServerUrl)
-            ?.let { com.amplayer.navidrome.core.source.HostAllowlistMatcher.extractHost(it) }
-            ?: "none"
+            ?.let { HostAllowlistMatcher.extractHost(it) } ?: "none"
         diagnosticLogger.log(
-            level = PluginLogLevel.INFO,
-            category = PluginLogCategory.DRM,
-            pluginId = pluginId,
-            event = "drm_license_hook_start",
-            message = "acquireDrmLicense scheme=${request.scheme.wireKey} type=${request.requestType}",
-            detail = "licenseHost=$licenseHost keyIds=${request.keyIds.size}",
+            PluginLogLevel.INFO, PluginLogCategory.DRM, pluginId, "drm_license_hook_start",
+            "acquireDrmLicense scheme=${request.scheme.wireKey} type=${request.requestType}",
+            "licenseHost=$licenseHost keyIds=${request.keyIds.size}",
         )
         val startNanos = System.nanoTime()
         val result = managedSource.acquireDrmLicense(request)
         val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
         result.onSuccess { bytes ->
-            diagnosticLogger.log(
-                level = PluginLogLevel.INFO,
-                category = PluginLogCategory.DRM,
-                pluginId = pluginId,
-                event = "drm_license_hook_ok",
-                message = "acquireDrmLicense succeeded (${durationMs}ms, bytes=${bytes.size})",
-            )
+            diagnosticLogger.log(PluginLogLevel.INFO, PluginLogCategory.DRM, pluginId, "drm_license_hook_ok", "acquireDrmLicense succeeded (${durationMs}ms, bytes=${bytes.size})")
         }.onFailure { err ->
-            diagnosticLogger.log(
-                level = PluginLogLevel.ERROR,
-                category = PluginLogCategory.DRM,
-                pluginId = pluginId,
-                event = "drm_license_hook_failed",
-                message = "acquireDrmLicense failed (${durationMs}ms): ${err.javaClass.simpleName}: ${err.message.orEmpty()}",
-            )
+            diagnosticLogger.log(PluginLogLevel.ERROR, PluginLogCategory.DRM, pluginId, "drm_license_hook_failed", "acquireDrmLicense failed (${durationMs}ms): ${err.javaClass.simpleName}: ${err.message.orEmpty()}")
         }
         return result
     }
@@ -360,12 +334,27 @@ internal class PluginStreamAndLyricsCoordinator(
         serverId: ServerId,
         coverArtId: String,
         sizePx: Int?,
-    ): ResolvedArtworkMedia? {
+    ): ResolvedArtworkMedia? = resolveArtworkCandidates(serverId, coverArtId, sizePx).firstOrNull()
+
+    override suspend fun resolveArtworkCandidates(
+        serverId: ServerId,
+        coverArtId: String,
+        sizePx: Int?,
+    ): List<ResolvedArtworkMedia> {
+        coverArtCache.get(serverId, coverArtId, sizePx)?.let { return it }
         val source = sourceLookup(serverId)
-        if (source != null) {
-            return source.resolveArtwork(coverArtId, sizePx)
+        val candidates = when {
+            source != null && source.capabilities.supportsCoverArtResolution -> {
+                source.resolveCoverArtCandidates(coverArtId, sizePx).getOrNull().orEmpty()
+                    .ifEmpty { listOfNotNull(source.resolveArtwork(coverArtId, sizePx)) }
+            }
+            source != null -> listOfNotNull(source.resolveArtwork(coverArtId, sizePx))
+            else -> listOfNotNull(musicFreeAdapter.resolveArtwork(coverArtId, sizePx = sizePx))
         }
-        return musicFreeAdapter.resolveArtwork(coverArtId, sizePx = sizePx)
+        if (candidates.isNotEmpty()) {
+            coverArtCache.put(serverId, coverArtId, sizePx, candidates)
+        }
+        return candidates
     }
 
     override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics? {
@@ -430,10 +419,15 @@ internal class PluginStreamAndLyricsCoordinator(
         }
     }
 
+    fun invalidateCoverArtForServer(serverId: ServerId) {
+        coverArtCache.invalidateForServer(serverId)
+    }
+
     fun invalidateStreamsForServer(serverId: ServerId) {
         synchronized(streamCacheLock) {
             streamCache.keys.removeIf { it.serverId == serverId }
         }
+        coverArtCache.invalidateForServer(serverId)
     }
 
     fun cancelFlightsForServer(serverId: ServerId) {

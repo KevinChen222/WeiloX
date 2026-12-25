@@ -16,7 +16,7 @@ import javax.inject.Singleton
 
 /**
  * Built-in `@IntoSet` contributor providing [PluginTestLayer.CONTRACT] cases covering manifest,
- * host compatibility, actual hook export inspection, and contract validation across all 49 primary
+ * host compatibility, actual hook export inspection, and contract validation across all 62 primary
  * hooks and both LX enhancer actions.
  */
 @Singleton

@@ -3,6 +3,8 @@ package com.amplayer.navidrome.core.pluginruntime.manager
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.Podcast
@@ -21,6 +23,8 @@ import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginScriptException
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogTimeoutException
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
+import com.amplayer.navidrome.core.source.CatalogSyncPageResult
 import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
@@ -41,7 +45,10 @@ import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
+import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
+import com.amplayer.navidrome.core.source.PluginPlaylistReplaceRequest
 import com.amplayer.navidrome.core.source.PluginPodcastDetail
+import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
 import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
@@ -49,9 +56,12 @@ import com.amplayer.navidrome.core.source.PluginRemotePlayQueue
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginSavePlayQueueRequest
+import com.amplayer.navidrome.core.source.PluginScrobbleRequest
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.core.source.PluginShareCreateOptions
 import com.amplayer.navidrome.core.source.PluginShareLinkResult
+import com.amplayer.navidrome.core.source.PluginShareRecord
 import com.amplayer.navidrome.core.source.PluginShareTargetType
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.PluginTopListGroup
@@ -102,6 +112,16 @@ internal class ManagedPluginMusicSource(
     override val librarySections: ImmutableList<PluginLibrarySectionSpec> = pluginSnapshot.librarySections
     override val hiddenLibraryCategories: ImmutableList<String> = pluginSnapshot.hiddenLibraryCategories
     override val customSearchTabs: ImmutableList<PluginCustomSearchTab> = pluginSnapshot.customSearchTabs
+
+    private val paritySupport = ManagedPluginParitySupport(
+        pluginSnapshot = pluginSnapshot, serverId = serverId, bundleProvider = bundleProvider,
+        musicFreeAdapter = musicFreeAdapter, snapshotCacheStore = snapshotCacheStore, encryptedStorage = encryptedStorage,
+        vars = ::vars, accountScope = ::accountScope, isScopeStillActive = ::isScopeStillActive,
+    )
+
+    init {
+        musicFreeAdapter.setOpaqueCoverArtEnabled(serverId, capabilities.supportsCoverArtResolution)
+    }
 
     private fun vars(): Map<String, String> = authCoordinator.getUserVariables(pluginSnapshot.pluginId)
 
@@ -442,25 +462,19 @@ internal class ManagedPluginMusicSource(
         targetType: PluginShareTargetType,
         targetId: String,
         targetPayloadJson: String?,
+        options: PluginShareCreateOptions?,
     ): Result<PluginShareLinkResult?> {
         if (capabilities.supportsShareLink) {
-            return runSuspendCatching {
-                val bundle = bundleProvider()
-                musicFreeAdapter.getShareLink(
-                    pluginId = pluginSnapshot.pluginId,
-                    scriptCode = bundle.entryCode,
-                    userVariables = vars(),
-                    targetType = targetType,
-                    targetId = targetId,
-                    targetPayloadJson = targetPayloadJson,
-                    codeBundle = bundle,
-                ) ?: PluginShareUrlExtractor.extractShareUrl(targetPayloadJson)
-                    ?.let { PluginShareLinkResult(url = it) }
-            }
+            return paritySupport.getShareLink(targetType, targetId, targetPayloadJson, options)
         }
-        val payloadUrl = PluginShareUrlExtractor.extractShareUrl(targetPayloadJson)
-        return Result.success(payloadUrl?.let { PluginShareLinkResult(url = it) })
+        return Result.success(PluginShareUrlExtractor.extractShareUrl(targetPayloadJson)?.let { PluginShareLinkResult(url = it) })
     }
+
+    override suspend fun getShareLink(
+        targetType: PluginShareTargetType,
+        targetId: String,
+        targetPayloadJson: String?,
+    ): Result<PluginShareLinkResult?> = getShareLink(targetType, targetId, targetPayloadJson, options = null)
 
     override suspend fun resolveStream(
         song: Song,
@@ -586,13 +600,19 @@ internal class ManagedPluginMusicSource(
     override suspend fun resolveArtwork(
         coverArtId: String,
         sizePx: Int?,
-    ): ResolvedArtworkMedia? = musicFreeAdapter.resolveArtwork(
-        coverArtId = coverArtId,
-        sizePx = sizePx,
-        requestHeaders = pluginSnapshot.requestHeaders,
-        userVariables = vars(),
-        storageLookup = { key -> encryptedStorage?.getString(pluginSnapshot.pluginId, key) },
-    )
+    ): ResolvedArtworkMedia? {
+        if (capabilities.supportsCoverArtResolution) {
+            resolveCoverArtCandidates(coverArtId, sizePx).getOrNull()?.firstOrNull()?.let { return it }
+        }
+        return musicFreeAdapter.resolveArtwork(
+            coverArtId = coverArtId, sizePx = sizePx, requestHeaders = pluginSnapshot.requestHeaders,
+            userVariables = vars(), storageLookup = { key -> encryptedStorage?.getString(pluginSnapshot.pluginId, key) },
+        )
+    }
+
+    override suspend fun resolveCoverArtCandidates(coverArtId: String, sizePx: Int?): Result<List<ResolvedArtworkMedia>> =
+        if (!capabilities.supportsCoverArtResolution) super.resolveCoverArtCandidates(coverArtId, sizePx)
+        else paritySupport.resolveCoverArtCandidates(coverArtId, sizePx)
 
     override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics? {
         if (capabilities.supportsLyrics) {
@@ -919,270 +939,98 @@ internal class ManagedPluginMusicSource(
         }
     }
 
-    override suspend fun getPodcastDetail(
-        podcast: Podcast,
-        page: Int,
-        sortOrder: PodcastEpisodeSortOrder,
-    ): Result<PluginPodcastDetail> {
+    override suspend fun getPodcastDetail(podcast: Podcast, page: Int, sortOrder: PodcastEpisodeSortOrder): Result<PluginPodcastDetail> {
         if (!capabilities.supportsPodcasts) return super.getPodcastDetail(podcast, page, sortOrder)
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.getPodcastInfo(
-                pluginId = pluginSnapshot.pluginId,
-                serverId = serverId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                podcast = podcast,
-                page = page,
-                sortOrder = sortOrder,
-                codeBundle = bundle,
-            )
-        }
+        return runSuspendCatching { val b = bundleProvider(); musicFreeAdapter.getPodcastInfo(pluginSnapshot.pluginId, serverId, b.entryCode, vars(), podcast, page, sortOrder, b) }
     }
-
-    override suspend fun getPodcastEpisodes(
-        podcast: Podcast,
-        page: Int,
-        sortOrder: PodcastEpisodeSortOrder,
-    ): Result<PluginCatalogPage<Song>> {
+    override suspend fun getPodcastEpisodes(podcast: Podcast, page: Int, sortOrder: PodcastEpisodeSortOrder): Result<PluginCatalogPage<Song>> {
         if (!capabilities.supportsPodcasts) return super.getPodcastEpisodes(podcast, page, sortOrder)
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.getPodcastEpisodes(
-                pluginId = pluginSnapshot.pluginId,
-                serverId = serverId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                podcast = podcast,
-                page = page,
-                sortOrder = sortOrder,
-                codeBundle = bundle,
-            )
-        }
+        return runSuspendCatching { val b = bundleProvider(); musicFreeAdapter.getPodcastEpisodes(pluginSnapshot.pluginId, serverId, b.entryCode, vars(), podcast, page, sortOrder, b) }
     }
-
     override suspend fun getUserSubscribedPodcasts(page: Int): Result<PluginCatalogPage<Podcast>> {
         if (!capabilities.supportsUserSubscribedPodcasts) return super.getUserSubscribedPodcasts(page)
         val scopeBefore = accountScope()
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.getUserSubscribedPodcasts(
-                pluginId = pluginSnapshot.pluginId,
-                serverId = serverId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                page = page,
-                codeBundle = bundle,
-            )
-        }.onSuccess { resultPage ->
-            if (page == 1 && isScopeStillActive(scopeBefore)) {
-                snapshotCacheStore?.saveSubscribedPodcasts(pluginSnapshot.pluginId, scopeBefore, resultPage)
-            }
-        }
+        return runSuspendCatching { val b = bundleProvider(); musicFreeAdapter.getUserSubscribedPodcasts(pluginSnapshot.pluginId, serverId, b.entryCode, vars(), page, b) }
+            .onSuccess { if (page == 1 && isScopeStillActive(scopeBefore)) snapshotCacheStore?.saveSubscribedPodcasts(pluginSnapshot.pluginId, scopeBefore, it) }
     }
-
     override suspend fun getRecommendPodcasts(page: Int): Result<PluginCatalogPage<Podcast>> {
         if (!capabilities.supportsRecommendPodcasts) return super.getRecommendPodcasts(page)
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.getRecommendPodcasts(
-                pluginId = pluginSnapshot.pluginId,
-                serverId = serverId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                page = page,
-                codeBundle = bundle,
-            )
-        }
+        return runSuspendCatching { val b = bundleProvider(); musicFreeAdapter.getRecommendPodcasts(pluginSnapshot.pluginId, serverId, b.entryCode, vars(), page, b) }
     }
-
     override suspend fun getLibrarySections(): Result<ImmutableList<PluginLibrarySectionSpec>> {
         if (!capabilities.supportsCustomLibrarySections) return Result.success(librarySections)
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.getLibrarySections(
-                pluginId = pluginSnapshot.pluginId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                fallbackSections = librarySections,
-                codeBundle = bundle,
-            )
-        }
+        return runSuspendCatching { val b = bundleProvider(); musicFreeAdapter.getLibrarySections(pluginSnapshot.pluginId, b.entryCode, vars(), librarySections, b) }
     }
-
-    override suspend fun getLibrarySectionItems(
-        section: PluginLibrarySectionSpec,
-        page: Int,
-    ): Result<PluginCustomSectionPage> {
+    override suspend fun getLibrarySectionItems(section: PluginLibrarySectionSpec, page: Int): Result<PluginCustomSectionPage> {
         if (!capabilities.supportsCustomLibrarySections) return super.getLibrarySectionItems(section, page)
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.getLibrarySectionItems(
-                pluginId = pluginSnapshot.pluginId,
-                serverId = serverId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                section = section,
-                page = page,
-                codeBundle = bundle,
-            )
-        }
+        return runSuspendCatching { val b = bundleProvider(); musicFreeAdapter.getLibrarySectionItems(pluginSnapshot.pluginId, serverId, b.entryCode, vars(), section, page, b) }
     }
-
-    override suspend fun searchCustomTab(
-        tab: PluginCustomSearchTab,
-        query: String,
-        page: Int,
-    ): Result<PluginSearchResult> {
+    override suspend fun searchCustomTab(tab: PluginCustomSearchTab, query: String, page: Int): Result<PluginSearchResult> {
         if (!capabilities.supportsSearch) return super.searchCustomTab(tab, query, page)
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.searchCustomTab(
-                pluginId = pluginSnapshot.pluginId,
-                serverId = serverId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                tab = tab,
-                query = query,
-                page = page,
-                codeBundle = bundle,
-            )
-        }
+        return runSuspendCatching { val b = bundleProvider(); musicFreeAdapter.searchCustomTab(pluginSnapshot.pluginId, serverId, b.entryCode, vars(), tab, query, page, b) }
     }
-
     override suspend fun createPlaylist(request: PluginPlaylistCreateRequest): Result<Playlist> {
         if (!capabilities.supportsPlaylistCreate) return super.createPlaylist(request)
         val scopeBefore = accountScope()
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.createPlaylist(
-                pluginId = pluginSnapshot.pluginId,
-                serverId = serverId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                request = request,
-                capabilities = capabilities,
-                codeBundle = bundle,
-            )
-        }.onSuccess {
-            if (isScopeStillActive(scopeBefore)) {
-                snapshotCacheStore?.invalidateUserPlaylists(pluginSnapshot.pluginId, scopeBefore)
-            }
-        }
+        return runSuspendCatching { val b = bundleProvider(); musicFreeAdapter.createPlaylist(pluginSnapshot.pluginId, serverId, b.entryCode, vars(), request, capabilities, b) }
+            .onSuccess { if (isScopeStillActive(scopeBefore)) snapshotCacheStore?.invalidateUserPlaylists(pluginSnapshot.pluginId, scopeBefore) }
     }
-
     override suspend fun deletePlaylist(playlist: Playlist): Result<Unit> {
         if (!capabilities.supportsPlaylistDelete) return super.deletePlaylist(playlist)
         val scopeBefore = accountScope()
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.deletePlaylist(
-                pluginId = pluginSnapshot.pluginId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                playlist = playlist,
-                codeBundle = bundle,
-            )
-        }.onSuccess {
-            if (isScopeStillActive(scopeBefore)) {
-                snapshotCacheStore?.invalidateUserPlaylists(pluginSnapshot.pluginId, scopeBefore)
-                snapshotCacheStore?.removeRecentCollection(
-                    pluginId = pluginSnapshot.pluginId,
-                    accountScopeKey = scopeBefore,
-                    isPlaylist = true,
-                    id = playlist.id,
-                )
+        return runSuspendCatching { val b = bundleProvider(); musicFreeAdapter.deletePlaylist(pluginSnapshot.pluginId, b.entryCode, vars(), playlist, b) }
+            .onSuccess {
+                if (isScopeStillActive(scopeBefore)) {
+                    snapshotCacheStore?.invalidateUserPlaylists(pluginSnapshot.pluginId, scopeBefore)
+                    snapshotCacheStore?.removeRecentCollection(pluginSnapshot.pluginId, scopeBefore, isPlaylist = true, id = playlist.id)
+                }
             }
-        }
     }
-
     override suspend fun addSongsToPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> {
         if (!capabilities.supportsPlaylistEditTracks) return super.addSongsToPlaylist(playlist, songs)
         val scopeBefore = accountScope()
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.addSongsToPlaylist(
-                pluginId = pluginSnapshot.pluginId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                playlist = playlist,
-                songs = songs,
-                codeBundle = bundle,
-            )
-        }.onSuccess {
-            if (isScopeStillActive(scopeBefore)) {
-                snapshotCacheStore?.invalidateUserPlaylists(pluginSnapshot.pluginId, scopeBefore)
-            }
-        }
+        return runSuspendCatching { val b = bundleProvider(); musicFreeAdapter.addSongsToPlaylist(pluginSnapshot.pluginId, b.entryCode, vars(), playlist, songs, b) }
+            .onSuccess { if (isScopeStillActive(scopeBefore)) snapshotCacheStore?.invalidateUserPlaylists(pluginSnapshot.pluginId, scopeBefore) }
     }
-
-    override suspend fun removeSongsFromPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> {
-        if (!capabilities.supportsPlaylistEditTracks) return super.removeSongsFromPlaylist(playlist, songs)
-        val scopeBefore = accountScope()
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.removeSongsFromPlaylist(
-                pluginId = pluginSnapshot.pluginId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                playlist = playlist,
-                songs = songs,
-                codeBundle = bundle,
-            )
-        }.onSuccess {
-            if (isScopeStillActive(scopeBefore)) {
-                snapshotCacheStore?.invalidateUserPlaylists(pluginSnapshot.pluginId, scopeBefore)
-            }
-        }
-    }
-
+    override suspend fun removeSongsFromPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> =
+        removeSongsFromPlaylist(playlist, songs, emptyList())
+    override suspend fun removeSongsFromPlaylist(playlist: Playlist, songs: List<Song>, songIndexes: List<Int>): Result<Unit> =
+        if (!capabilities.supportsPlaylistEditTracks) super.removeSongsFromPlaylist(playlist, songs, songIndexes)
+        else paritySupport.removeSongsFromPlaylist(playlist, songs, songIndexes)
     override suspend fun renamePlaylist(playlist: Playlist, newTitle: String): Result<Playlist> {
         if (!capabilities.supportsPlaylistRename) return super.renamePlaylist(playlist, newTitle)
         val scopeBefore = accountScope()
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.renamePlaylist(
-                pluginId = pluginSnapshot.pluginId,
-                serverId = serverId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                playlist = playlist,
-                newTitle = newTitle,
-                codeBundle = bundle,
-            )
-        }.onSuccess {
-            if (isScopeStillActive(scopeBefore)) {
-                snapshotCacheStore?.invalidateUserPlaylists(pluginSnapshot.pluginId, scopeBefore)
-            }
-        }
+        return runSuspendCatching { val b = bundleProvider(); musicFreeAdapter.renamePlaylist(pluginSnapshot.pluginId, serverId, b.entryCode, vars(), playlist, newTitle, b) }
+            .onSuccess { if (isScopeStillActive(scopeBefore)) snapshotCacheStore?.invalidateUserPlaylists(pluginSnapshot.pluginId, scopeBefore) }
     }
-
-    override suspend fun reorderPlaylistTracks(
-        playlist: Playlist,
-        fromIndex: Int,
-        toIndex: Int,
-    ): Result<Unit> {
-        if (!capabilities.supportsPlaylistReorder) {
-            return super.reorderPlaylistTracks(playlist, fromIndex, toIndex)
-        }
+    override suspend fun updatePlaylistMetadata(playlist: Playlist, patch: PluginPlaylistMetadataPatch): Result<Playlist> =
+        if (!capabilities.supportsPlaylistMetadataUpdate) super.updatePlaylistMetadata(playlist, patch)
+        else paritySupport.updatePlaylistMetadata(playlist, patch)
+    override suspend fun replacePlaylistTracks(playlist: Playlist, songs: List<Song>, request: PluginPlaylistReplaceRequest): Result<PlaylistWithSongs> =
+        if (!capabilities.supportsPlaylistTrackReplacement) super.replacePlaylistTracks(playlist, songs, request)
+        else paritySupport.replacePlaylistTracks(playlist, songs, request)
+    override suspend fun reorderPlaylistTracks(playlist: Playlist, fromIndex: Int, toIndex: Int): Result<Unit> {
+        if (!capabilities.supportsPlaylistReorder) return super.reorderPlaylistTracks(playlist, fromIndex, toIndex)
         val scopeBefore = accountScope()
-        return runSuspendCatching {
-            val bundle = bundleProvider()
-            musicFreeAdapter.reorderPlaylistTracks(
-                pluginId = pluginSnapshot.pluginId,
-                scriptCode = bundle.entryCode,
-                userVariables = vars(),
-                playlist = playlist,
-                fromIndex = fromIndex,
-                toIndex = toIndex,
-                codeBundle = bundle,
-            )
-        }.onSuccess {
-            if (isScopeStillActive(scopeBefore)) {
-                snapshotCacheStore?.invalidateUserPlaylists(pluginSnapshot.pluginId, scopeBefore)
-            }
-        }
+        return runSuspendCatching { val b = bundleProvider(); musicFreeAdapter.reorderPlaylistTracks(pluginSnapshot.pluginId, b.entryCode, vars(), playlist, fromIndex, toIndex, b) }
+            .onSuccess { if (isScopeStillActive(scopeBefore)) snapshotCacheStore?.invalidateUserPlaylists(pluginSnapshot.pluginId, scopeBefore) }
     }
+    override suspend fun scrobble(request: PluginScrobbleRequest): Result<Boolean> =
+        if (!capabilities.supportsScrobble) super.scrobble(request) else paritySupport.scrobble(request)
+    override suspend fun getSimilarSongs(song: Song, count: Int): Result<ImmutableList<Song>> =
+        if (!capabilities.supportsSimilarSongs) super.getSimilarSongs(song, count) else paritySupport.getSimilarSongs(song, count)
+    override suspend fun getRandomSongs(request: PluginRandomSongsRequest): Result<ImmutableList<Song>> =
+        if (!capabilities.supportsRandomSongs) super.getRandomSongs(request) else paritySupport.getRandomSongs(request)
+    override suspend fun listShares(): Result<ImmutableList<PluginShareRecord>> =
+        if (!capabilities.supportsShareManagement) super.listShares() else paritySupport.listShares()
+    override suspend fun deleteShare(shareId: String): Result<Boolean> =
+        if (!capabilities.supportsShareManagement) super.deleteShare(shareId) else paritySupport.deleteShare(shareId)
+    override suspend fun getMusicFolders(): Result<ImmutableList<MusicFolder>> =
+        if (!capabilities.supportsMusicFolders) super.getMusicFolders() else paritySupport.getMusicFolders()
+    override suspend fun getGenres(): Result<ImmutableList<Genre>> =
+        if (!capabilities.supportsGenres) super.getGenres() else paritySupport.getGenres()
+    override suspend fun syncCatalogPage(request: CatalogSyncPageRequest): Result<CatalogSyncPageResult> =
+        if (!capabilities.supportsFullCatalogSync) super.syncCatalogPage(request) else paritySupport.syncCatalogPage(request)
 
     override suspend fun getAvailableQualities(song: Song): Result<ImmutableList<AudioQualityTier>> = runSuspendCatching {
         val bundle = bundleProvider()

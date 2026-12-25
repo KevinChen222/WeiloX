@@ -3,10 +3,10 @@
 > **Language / 语言**: English (Current) · [简体中文指南 (`PLUGIN_DEVELOPMENT_GUIDE.md`)](./PLUGIN_DEVELOPMENT_GUIDE.md)
 >
 > **Plugin Development Doc Suite (Read by Purpose)**:
-> - **Quickstart, manifest, core 51 hooks & ADB hot-reload (this file)**: plugin formats, `plugin.json`, sandbox & network security, 6 entities, all 51 runtime hooks, 14 error codes, local CLI verification, and native wireless/USB ADB hot-reload.
+> - **Quickstart, manifest, core 62 hooks & ADB hot-reload (this file)**: plugin formats, `plugin.json`, sandbox & network security, 6 entities, all 62 runtime hooks, 14 error codes, local CLI verification, and native wireless/USB ADB hot-reload.
 > - **Advanced contracts & troubleshooting**: [PLUGIN_DEVELOPMENT_ADVANCED.en.md](./PLUGIN_DEVELOPMENT_ADVANCED.en.md) — `getMediaSource` (HLS/DASH/SABR v1/MediaDrm/chunked Range/pre-warming), `getLyric`, podcasts & declarative UI extensions, 3-mode auth, LX enhancers, `requestPolicy`, built-in shims, redacted diagnostic log export, and pre-flight checklist.
-> - **Automated plugin testing**: [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) (daily workflows) · [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) (51-hook matrix & schemas).
-> - **Standalone SDK**: [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK) (recommended — no Android host checkout required) · Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · Types [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · Full 51-Hook Starter [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · Single-File Starter [`demo-plugin.js`](./plugin-sdk/demo-plugin.js).
+> - **Automated plugin testing**: [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) (daily workflows) · [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) (62-hook matrix & schemas).
+> - **Standalone SDK**: [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK) (recommended — no Android host checkout required) · Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · Types [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · Full 62-Hook Starter [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · Single-File Starter [`demo-plugin.js`](./plugin-sdk/demo-plugin.js).
 
 > [!IMPORTANT]
 > **Clean-Room Notice**: WeiloX is an open-source audio player host and isolated QuickJS sandbox runtime. It does **not** bundle, host, or ship any third-party platform scripts or streaming endpoints; all plugins are authored and imported independently by developers or users. All `*.example.com` hosts are fictional placeholders. Host version SSOT: [`app/build.gradle.kts`](../app/build.gradle.kts) / `DEFAULT_HOST_VERSION`.
@@ -20,7 +20,7 @@
 | Format | Recommended Use | Metadata Location | Key Capabilities |
 | :--- | :--- | :--- | :--- |
 | **Modular `.zip` / `.wlxplugin`** (Recommended) | Production sources with icons, podcasts, extensions & multi-file `require('./...')` | `plugin.json` + `locales/*.json` | Zero-build relative `require` (`.js`/`.cjs`/`.json`), live relocalization, `primary` or `lx_enhancer` |
-| **Single-File `.js`** | Lightweight or legacy MusicFree-compatible scripts | `module.exports` + inline `i18n` | All 51 primary hooks (`49` top-level + `qrAuth.{createQr,pollQr}`), live relocalization, 3-mode auth |
+| **Single-File `.js`** | Lightweight or legacy MusicFree-compatible scripts | `module.exports` + inline `i18n` | All 62 primary hooks (`60` top-level + `qrAuth.{createQr,pollQr}`), live relocalization, 3-mode auth |
 | **LX Enhancer `.js` / `.zip`** | High-res stream URL / lyric resolver attached to a primary source | JSDoc `@name` header or `plugin.json` (`kind: "lx_enhancer"`) | `musicUrl` & `lyric` actions; seamless fallback to primary source; auto-skipped for podcasts |
 
 **Directory Layout** (unique top-level wrapper folder is auto-stripped; `__MACOSX/`, `.DS_Store`, `Thumbs.db` ignored):
@@ -55,6 +55,7 @@ Static fields in `plugin.json` override `main` JS `module.exports` (falling back
 | `networkPolicy` / `requestPolicy` / `requestHeaders` | `object`/`array` | No | See §2 & Advanced | Host allowlist, concurrency/rate limits, and image/audio header rules |
 | `userVariables` / `webAuth` / `qrAuth` | `array`/`object` | No | — | Three-mode native authentication declarations (see [Advanced Guide](./PLUGIN_DEVELOPMENT_ADVANCED.en.md)) |
 | `librarySections` / `hiddenLibraryCategories` / `customSearchTypes` | `array` | No | `[]` | Declarative extensions (v2.0.36+, see [Advanced Guide](./PLUGIN_DEVELOPMENT_ADVANCED.en.md); alias `customSearchTabs`) |
+| `supportsMultiInstance` | `boolean` | No | `false` | When `true`, allows creating multiple isolated server/account instances sharing one installed package |
 
 ### 1.3 Deterministic `pluginId`, Live Bilingual i18n (v2.0.38+) & Relative `require`
 
@@ -78,7 +79,7 @@ Static fields in `plugin.json` override `main` JS `module.exports` (falling back
 
 ---
 
-## 3. Core Primary Source Contract (6 Entities, All 51 Hooks & 14 Error Codes)
+## 3. Core Primary Source Contract (6 Entities, All 62 Hooks & 14 Error Codes)
 
 > For streaming/HLS/DASH/SABR v1/MediaDrm, lyrics, podcast guardrails, and declarative UI extensions, see [PLUGIN_DEVELOPMENT_ADVANCED.en.md](./PLUGIN_DEVELOPMENT_ADVANCED.en.md).
 
@@ -93,15 +94,16 @@ Host preserves the entire returned JSON object (up to **64 KiB**, pruning nested
 - **`PodcastItem`**: `id` (req), `title` (`name`, req), `host` (`author`/`artist`/`dj`), `hostId`, `description` (`desc`/`summary`), `category`, `artwork` (`coverImg`/`picUrl`/`coverUrl`), `episodeCount` (`programCount`/`worksNum`), `subscriberCount` (`subCount`), `playCount`, `latestEpisodeTimeMs` (epoch ms), `subscribed` (`subed`).
 - **`PodcastEpisodeItem`**: `id` (req, **prefix `ep_`**; host auto-prefixes if omitted), `title` (req), `mediaType: "podcast_episode"` (host stamps `__weiloxMediaType`), `episodeId`, `podcastId` (`radioId`/`albumId`), `podcastTitle` (`podcastName`/`album`), `host`, `hostId`, `artwork`, `duration` (**integer seconds**; `<= 86400` treated as sec, `> 86400` as ms; `durationMs` takes precedence), `episodeDescription` (`description`/`desc`, Show Notes), `publishedAtEpochMs` (ms), `episodeNumber` (`serialNum`), `playCount`.
 
-### 3.2 All 51 Runtime Hooks (1-based `page`; omitted `isEnd` = `true`; empty array forces `isEnd = true`; never repeat pages)
+### 3.2 All 62 Runtime Hooks (1-based `page`; omitted `isEnd` = `true`; empty array forces `isEnd = true`; never repeat pages)
 
 - **Search & Suggestions (2)**: `search(query, page, type)`, `getSearchSuggestions(query)` (max 20).
-- **Discovery & Charts (4)**: `getRecommendSheetTags()`, `getRecommendSheetsByTag(tag, page)`, `getTopLists()`, `getTopListDetail(topListItem, page)`.
-- **Details, Import & Share (9)**: `getAlbumInfo(albumItem, page)`, `getMusicSheetInfo(sheetItem, page)`, `getArtistWorks(artistItem, page, type: "music"|"album")` *(optional `artistItem`/`artist` hydrates artist photo & metadata; `originalReleaseDate`/`releaseDate`/`date` preserves exact `YYYY`/`YYYY-MM`/`YYYY-MM-DD` precision)*, `getArtistInfo(artistItem)` *(returns `{ biography?|bio?, similarArtists?: ArtistItem[], musicBrainzId?, externalUrl?|lastFmUrl?, avatar?|portraitUrl?|artwork?|picUrl?, artistItem?|artist?, heroImages?|heroImage?, aliases?|aliasNames?, region?, genres?, origin?, birthDate?, latestRelease?, featuredRelease?, topSongs?, actions? }` or `null`)*, `getArtistSections(artistItem)` *(declarative artist-page shelves; unknown `itemType` skipped, empty terminal sections collapsed)*, `getArtistSectionItems(artistItem, sectionId, pageOrCursor)`, `importMusicSheet(urlLike)`, `importMusicItem(urlLike)`, `getShareLink(itemType, item)` *(alias `getShareUrl`; falls back to entity `shareUrl`/`webUrl`/`externalUrl`)*.
-- **Playback, DRM & Lyrics (4)**: `getMediaSource(item, quality, options)`, `acquireDrmLicense(request)`, `getAvailableQualities(item)`, `getLyric(item)`.
-- **Auth (2)**: `getAuthStatus()`, `logout()` *(plus `qrAuth: { createQr, pollQr }`)*.
+- **Discovery, Charts & Radio (6)**: `getRecommendSheetTags()`, `getRecommendSheetsByTag(tag, page)`, `getTopLists()`, `getTopListDetail(topListItem, page)`, `getSimilarSongs(item, count?)`, `getRandomSongs({ size?, genre?, musicFolderId? })`.
+- **Details, Import & Shares (11)**: `getAlbumInfo(albumItem, page)`, `getMusicSheetInfo(sheetItem, page)`, `getArtistWorks(artistItem, page, type: "music"|"album")` *(optional `artistItem`/`artist` hydrates artist photo & metadata; `originalReleaseDate`/`releaseDate`/`date` preserves exact `YYYY`/`YYYY-MM`/`YYYY-MM-DD` precision)*, `getArtistInfo(artistItem)` *(returns `{ biography?|bio?, similarArtists?: ArtistItem[], musicBrainzId?, externalUrl?|lastFmUrl?, avatar?|portraitUrl?|artwork?|picUrl?, artistItem?|artist?, heroImages?|heroImage?, aliases?|aliasNames?, region?, genres?, origin?, birthDate?, latestRelease?, featuredRelease?, topSongs?, actions? }` or `null`)*, `getArtistSections(artistItem)` *(declarative artist-page shelves; unknown `itemType` skipped, empty terminal sections collapsed)*, `getArtistSectionItems(artistItem, sectionId, pageOrCursor)`, `importMusicSheet(urlLike)`, `importMusicItem(urlLike)`, `getShareLink(itemType, item, options?)` *(alias `getShareUrl`; falls back to entity `shareUrl`/`webUrl`/`externalUrl`)*, `listShares()`, `deleteShare(shareId)`.
+- **Playback, Cover Art, DRM & Lyrics (5)**: `getMediaSource(item, quality, options)` *(supports `purpose`, `networkType`, `transcodeProfile`, `timeOffsetSec`, `estimateContentLength`, and `fallbackCandidates`)*, `getCoverArt(coverArtId, sizePx?)` *(enables opaque `coverArtId` mapping and multi-endpoint artwork failover)*, `acquireDrmLicense(request)`, `getAvailableQualities(item)`, `getLyric(item)` *(supports multi-track `structuredTracks`, `romanization`, `voiceAgent`, `backgroundLines`, `offsetMs`)*.
+- **Auth (4)**: `getAuthStatus()`, `logout()`, `qrAuth.createQr()`, `qrAuth.pollQr(key)`.
 - **Account Library, Cloud Queue & Daily (10)**: `getUserPlaylists(page)`, `getUserLikedSongs(page)`, `getUserLikedSongIds()`, `getUserSavedAlbums(page)`, `getUserFollowedArtists(page)`, `getUserRecentSongs(limit /* 1..500 */)`, `getDailyRecommendSongs()`, `getDailyRecommendPlaylists()`, `getPersonalFm()`, `getPlayQueue()`.
-- **Bidirectional Mutations (11)**: `setSongLiked(item, liked)`, `setSongRating(item, rating /* 0..5, 0 clears */)`, `savePlayQueue({ songs, songIds, currentIndex?, currentSongId?, positionMs })`, `checkCollectionSaved(type: "sheet"|"album"|"artist"|"podcast", item)`, `setCollectionSaved(type, item, saved)`, `createPlaylist({ title, description?, isPrivate })`, `deletePlaylist(sheet)`, `addSongsToPlaylist(sheet, items)`, `removeSongsFromPlaylist(sheet, items)`, `renamePlaylist(sheet, newTitle)`, `reorderPlaylistTracks(sheet, fromIdx, toIdx)` (0-based).
+- **Bidirectional Mutations & Scrobble (14)**: `setSongLiked(item, liked)`, `setSongRating(item, rating /* 0..5, 0 clears */)`, `scrobble({ items, submission })`, `savePlayQueue({ songs, songIds, currentIndex?, currentSongId?, positionMs })`, `checkCollectionSaved(type: "sheet"|"album"|"artist"|"podcast", item)`, `setCollectionSaved(type, item, saved)`, `createPlaylist({ title, description?, isPrivate, initialSongs? })`, `deletePlaylist(sheet)`, `addSongsToPlaylist(sheet, items)`, `removeSongsFromPlaylist(sheet, items, { songIndexes? }?)`, `renamePlaylist(sheet, newTitle)`, `updatePlaylistMetadata(sheet, { title?, description?, isPrivate? })`, `replacePlaylistTracks(sheet, items, { name?, isPrivate?, enforcePrivateLock? }?)`, `reorderPlaylistTracks(sheet, fromIdx, toIdx)` (0-based).
+- **Catalog Taxonomy & Full-Catalog Sync (3)**: `getMusicFolders()`, `getGenres()`, `syncCatalogPage({ scope, cursor?, limit?, musicFolderId?, albumListType?, genre?, fromYear?, toYear?, background? })` *(enables `supportsFullCatalogSync`)*.
 - **First-Class Podcasts (4 · v2.0.36+)**: `getPodcastInfo(podcast, page, { sortOrder: "newest"|"oldest" })`, `getPodcastEpisodes(podcast, page, opts)`, `getUserSubscribedPodcasts(page)`, `getRecommendPodcasts(page)`.
 - **Flexible Extensions (3 · v2.0.36+)**: `getLibrarySections()`, `getLibrarySectionItems(sectionId, page)`, `getHomeSections()`.
 
@@ -124,7 +126,7 @@ Throw `Error` with `err.code` (plus optional `err.httpStatus` / `err.retryAfterM
 ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
 ```
 
-- **On-Device Automated Plugin Testing (ADB & Loopback MCP)**: After offline checks pass, run on-device contract, runtime, and integration tests across all 51 primary hooks + 2 LX enhancer actions using the 12 `plugin.*` tools. See **[Plugin Testing Guide (`PLUGIN_TESTING_GUIDE.md`)](./PLUGIN_TESTING_GUIDE.md)**.
+- **On-Device Automated Plugin Testing (ADB & Loopback MCP)**: After offline checks pass, run on-device contract, runtime, and integration tests across all 62 primary hooks + 2 LX enhancer actions using the 12 `plugin.*` tools. See **[Plugin Testing Guide (`PLUGIN_TESTING_GUIDE.md`)](./PLUGIN_TESTING_GUIDE.md)**.
 
 ### 4.2 Native Wireless / USB ADB Plugin Install, Preview & Hot-Reload
 
