@@ -3,7 +3,7 @@
     <string name="settings_personalization_title">个性定制</string>
     <string name="settings_personalization_back_desc">返回设置</string>
     <string name="settings_personalization_swipe_section_header">列表滑动手势</string>
-    <string name="settings_personalization_swipe_section_footer">自定义在曲目列表向右或向左滑动时触发的快捷操作。</string>
+    <string name="settings_personalization_swipe_section_footer">自定义在曲目列表左滑或右滑时触发的快捷操作。</string>
     <string name="settings_personalization_swipe_right">右滑操作</string>
     <string name="settings_personalization_swipe_left">左滑操作</string>
 

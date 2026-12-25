@@ -129,6 +129,7 @@
     <string name="search_no_more_results">No more results</string>
     <string name="plugin_home_empty_title">Ready to Explore</string>
     <string name="plugin_home_empty_body">Pull down to refresh or search for tracks, albums, artists, and playlists.</string>
+    <string name="plugin_search_empty_body">Enter a keyword above to search for tracks, albums, artists, and playlists.</string>
     <string name="plugin_home_retry">Refresh</string>
     <string name="plugin_home_setup_required_title">Configure Server / Sign In</string>
     <string name="plugin_home_setup_required_body">Configure server endpoints and credentials, or sign in to load content for this source.</string>

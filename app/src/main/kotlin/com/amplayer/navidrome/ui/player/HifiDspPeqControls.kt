@@ -140,7 +140,7 @@ internal fun HifiDspPeqSection(
             )
 
             WeiloMochiChipGroup(
-                contentPadding = PaddingValues(0.dp),
+                wrap = true, contentPadding = PaddingValues(0.dp),
                 spacing = 8.dp,
             ) {
                 WeiloMochiChip(

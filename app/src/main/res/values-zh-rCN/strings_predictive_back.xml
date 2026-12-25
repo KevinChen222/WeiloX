@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="settings_personalization_navigation_header">导航与返回手势</string>
-    <string name="settings_personalization_navigation_footer">默认关闭，以避免部分 Android 设备在返回时出现动画跳变；关闭后系统边缘滑动返回仍可正常使用。</string>
+    <string name="settings_personalization_navigation_footer">默认关闭以避免部分设备返回动画跳变；关闭后系统边缘返回仍可正常使用。</string>
     <string name="settings_predictive_back_title">预测返回手势</string>
     <string name="settings_predictive_back_subtitle">在边缘滑动返回时启用 Android 预测性返回预览动画</string>
 </resources>

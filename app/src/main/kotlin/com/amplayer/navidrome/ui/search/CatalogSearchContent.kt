@@ -237,7 +237,7 @@ internal fun SearchBrowseContent(
                 item(key = "search_plugin_browse_hint") {
                     MochiEmptyState(
                         title = activeServer.name,
-                        message = stringResource(R.string.plugin_home_empty_body),
+                        message = stringResource(R.string.plugin_search_empty_body),
                         icon = {
                             WeiloMochiIcon(
                                 spec = WeiloMochiIcons.ExtensionPuzzle,

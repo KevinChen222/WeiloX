@@ -130,6 +130,7 @@
     <string name="signal_status_direct">音频直通</string>
     <string name="signal_status_dsp_enhanced">DSP 增强</string>
     <string name="signal_status_lossless_path">无损通路</string>
+    <string name="signal_status_lossless_dsp_path">DSP 无损通路</string>
     <string name="signal_status_unobserved">待观测</string>
     <string name="signal_badge_transcoded_input">转码输入</string>
     <string name="signal_badge_original_decode">原轨解码</string>

@@ -480,7 +480,7 @@ internal fun PlayerExtrasSheet(
                                 modifier = Modifier.testTag("crossfade_mode_off").automationTarget("player.toolbox.crossfade.toggle", AutomationTargetType.SWITCH, checked = effectiveCrossfadeMode != CrossfadeMode.OFF, onClick = { val targetMode = if (effectiveCrossfadeMode == CrossfadeMode.OFF) CrossfadeMode.FIXED else CrossfadeMode.OFF; val (m, s) = resolveSelectedCrossfadeTransition(targetMode, lastEnabledCrossfadeSec); onUpdateCrossfadeMode(m, s) }),
                             )
                             WeiloMochiChip(
-                                label = stringResource(R.string.crossfade_mode_fixed),
+                                label = stringResource(R.string.crossfade_mode_fixed_short),
                                 selected = effectiveCrossfadeMode == CrossfadeMode.FIXED,
                                 onDarkGlass = true,
                                 onClick = {

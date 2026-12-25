@@ -12,10 +12,10 @@
     <string name="downloads_pure_offline_subtitle">完全跳过网络探测，毫秒级秒开本地已下载/已缓存曲目</string>
     <string name="downloads_policy_section_header">下载策略</string>
     <string name="downloads_policy_section_footer">永久离线文件独立保存在本机，清理边听缓存不会删除已离线曲目。</string>
-    <string name="downloads_quality_raw">原画无损 (RAW)</string>
+    <string name="downloads_quality_raw">原始无损 (RAW)</string>
     <string name="downloads_quality_opus160">省流 Opus 160k</string>
     <string name="downloads_wifi_only_title">仅在 Wi-Fi 下下载</string>
-    <string name="downloads_wifi_only_subtitle">切换移动网络时自动暂停离线任务</string>
+    <string name="downloads_wifi_only_subtitle">移动网络下自动暂停下载</string>
     <string name="downloads_stream_cache_header">边听边存缓存</string>
     <string name="downloads_stream_cache_label">边听缓存：</string>
     <string name="downloads_permanent_offline_label">永久离线：</string>
