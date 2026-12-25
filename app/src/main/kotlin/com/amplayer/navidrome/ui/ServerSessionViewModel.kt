@@ -22,9 +22,12 @@ import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.network.ServerUrlNormalizer
 import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.data.RecentlyPlayedContainerStorage
+import com.amplayer.navidrome.data.RecentlyPlayedContainerStore
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
+import com.amplayer.navidrome.ui.browse.supportsRemoteFullCatalogSync
 import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.server.ServerRemovalImpact
 import com.amplayer.navidrome.util.findCause
@@ -77,28 +80,24 @@ class ServerSessionViewModel internal constructor(
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
     private val offlineDownloadStore: OfflineDownloadStore? = null,
     private val syncMutationRepository: SyncMutationRepository? = null,
+    private val recentlyPlayedContainerStore: RecentlyPlayedContainerStorage? = null,
 ) : ViewModel() {
 
     @Inject
     internal constructor(
-        serverRepository: ServerRepository,
-        libraryRepository: LibraryRepository,
-        localFolderLibraryManager: LocalFolderLibraryManager,
-        sessionCoordinator: ServerSessionCoordinator,
-        optionalSourceRegistry: Optional<SourceRegistry>,
-        offlineDownloadStore: OfflineDownloadStore,
-        syncMutationRepository: SyncMutationRepository,
+        serverRepository: ServerRepository, libraryRepository: LibraryRepository,
+        localFolderLibraryManager: LocalFolderLibraryManager, sessionCoordinator: ServerSessionCoordinator,
+        optionalSourceRegistry: Optional<SourceRegistry>, offlineDownloadStore: OfflineDownloadStore,
+        syncMutationRepository: SyncMutationRepository, recentlyPlayedContainerStore: RecentlyPlayedContainerStore,
         @ApplicationContext context: Context,
     ) : this(
-        serverRepository = serverRepository,
-        libraryRepository = libraryRepository,
+        serverRepository = serverRepository, libraryRepository = libraryRepository,
         localFolderLibraryManager = DefaultLocalFolderSessionBridge(localFolderLibraryManager),
-        sessionCoordinator = sessionCoordinator,
-        scopeOverride = null,
+        sessionCoordinator = sessionCoordinator, scopeOverride = null,
         sourceRegistry = optionalSourceRegistry.orElse(null),
         getString = { id, args -> context.getString(id, *args) },
-        offlineDownloadStore = offlineDownloadStore,
-        syncMutationRepository = syncMutationRepository,
+        offlineDownloadStore = offlineDownloadStore, syncMutationRepository = syncMutationRepository,
+        recentlyPlayedContainerStore = recentlyPlayedContainerStore,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -511,7 +510,7 @@ class ServerSessionViewModel internal constructor(
      */
     fun setBackgroundCatalogSyncEnabled(serverId: ServerId, enabled: Boolean) {
         val target = servers.value.firstOrNull { it.id == serverId } ?: return
-        if (!target.isSubsonic || target.backgroundCatalogSyncEnabled == enabled) return
+        if (!target.supportsRemoteFullCatalogSync(sourceRegistry) || target.backgroundCatalogSyncEnabled == enabled) return
         scope.launch {
             serverRepository.updateBackgroundCatalogSyncEnabled(serverId, enabled)
         }
@@ -583,6 +582,7 @@ class ServerSessionViewModel internal constructor(
                             .forEach(localFolderLibraryManager::releaseSingleFolderPermission)
                     }
                     libraryRepository.clearServerData(serverId)
+                    runSuspendCatching { recentlyPlayedContainerStore?.clear(serverId) }
                 }.onFailure { failure -> _formState.update { it.copy(errorMessage = ErrorMessages.formatConnectionError(failure, getString)) } }
             }
         }

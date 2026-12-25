@@ -65,9 +65,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
@@ -97,8 +99,10 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.NoOpSongActions
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
+import com.amplayer.navidrome.ui.browse.LocalActiveSourceSupportsDownload
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
@@ -255,17 +259,17 @@ fun LibrarySongsScreen(
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
+    val toastController = LocalWeiloToastController.current
+    val sourceSupportsDownload = LocalActiveSourceSupportsDownload.current
+    val canDownloadSongs = activeServer != null && !activeServer.isLocalFolder && sourceSupportsDownload && songActions !== NoOpSongActions
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val dockBackdropScrollSignal = LocalAmDockBackdropScrollSignal.current
 
-    BindDockScrollMinimization(
-        listState = listState,
-        onScrollMinimizedChanged = onScrollMinimizedChanged,
-        allowUpwardExpand = true,
-    )
+    BindDockScrollMinimization(listState = listState, onScrollMinimizedChanged = onScrollMinimizedChanged, allowUpwardExpand = true)
     RequestDockBackdropResampleOnChange(selectedSortOrder)
 
     val collapseState = rememberLargeTitleCollapseState(listState)
+    RegisterAutomationScrollContainer("library.songs", listState = listState, collapseState = collapseState)
     val density = LocalDensity.current
     val isRootTab = LocalLibrarySubPageIsRootTab.current
     val topBarBackdrop = rememberLiquidBackdrop()
@@ -291,9 +295,7 @@ fun LibrarySongsScreen(
         label = "library_songs_top_scrim_alpha",
     )
     val isTopBarScrimVisible by remember(topBarScrimAlphaState) {
-        derivedStateOf {
-            topBarScrimAlphaState.value > LibrarySubPageMetrics.TopScrimVisibilityThreshold
-        }
+        derivedStateOf { topBarScrimAlphaState.value > LibrarySubPageMetrics.TopScrimVisibilityThreshold }
     }
     val topBarBackdropEnabled = shouldEnableLibrarySubPageTopBarBackdrop(
         isRootTab = isRootTab,
@@ -326,8 +328,7 @@ fun LibrarySongsScreen(
 
     val scope = rememberCoroutineScope()
     val initialOffsetCache = remember(activeServer?.id, selectedSortOrder, displaySongCount) {
-        mutableMapOf<String, Int?>()
-    }
+        mutableMapOf<String, Int?>() }
     var pendingJumpJob by remember { mutableStateOf<Job?>(null) }
 
     fun jumpToInitial(letter: String) {
@@ -661,19 +662,18 @@ fun LibrarySongsScreen(
                     }
                     val openSongMenu: (Float, Rect?) -> Unit = { anchorY, anchorBounds ->
                         contextMenu?.showSongMenu(
-                            song = song,
-                            anchorYFraction = anchorY,
-                            anchorBoundsInRoot = anchorBounds,
-                            context = context,
-                            onPlaySingleSongOnly = songActions::playSingleSongOnly,
-                            onPlayNext = songActions::playNext,
-                            onPlayLater = songActions::playLater,
-                            showQueueActions = true,
-                            onToggleStar = songActions::toggleStar,
-                            onAddToPlaylist = { playlistActions.add(listOf(it)) },
-                            onGoToAlbum = songActions::goToAlbum,
-                            onGoToArtists = songActions::goToArtists,
-                            onShowMediaInfo = songActions::showMediaInfo,
+                            song = song, anchorYFraction = anchorY, anchorBoundsInRoot = anchorBounds, context = context,
+                            onPlaySingleSongOnly = songActions::playSingleSongOnly, onPlayNext = songActions::playNext,
+                            onPlayLater = songActions::playLater, showQueueActions = true, onToggleStar = songActions::toggleStar,
+                            onDownload = if (canDownloadSongs && !song.serverId.isLocalFolderId) {
+                                { target ->
+                                    val outcome = resolveSongDownloadActionOutcome(false, isDownloaded = false, canDownload = true)
+                                    if (outcome == SongDownloadActionOutcome.START_DOWNLOAD) songActions.downloadSong(target)
+                                    outcome.showNotice(toastController, context)
+                                }
+                            } else null,
+                            onAddToPlaylist = { playlistActions.add(listOf(it)) }, onGoToAlbum = songActions::goToAlbum,
+                            onGoToArtists = songActions::goToArtists, onShowMediaInfo = songActions::showMediaInfo,
                             onRateSong = songActions.rateSongCallbackFor(song),
                         )
                     }

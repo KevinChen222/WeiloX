@@ -204,6 +204,7 @@ fun SettingsCenterScreen(
         storageClearFeedbackState,
         storageState.otherCacheLimitMb,
         storageState.cacheRefreshPreset,
+        sourceState.activeServerSupportsFullCatalogSync,
     )
     val storageOwnerKey = resolvedStorageActions.refreshPerSourceStorageStats
         .takeIf { resolvedStorageActions.hasPerSourceStorageOwner }
@@ -674,9 +675,8 @@ fun SettingsCenterScreen(
                     showRebuildIndexConfirm = rebuildIndexConfirmation.isVisible,
                     activeServer = activeServer,
                     onDismiss = rebuildIndexConfirmation::dismiss,
-                    onRebuildCatalogIndex = {
-                        rebuildIndexConfirmation.confirm(navigationActions.onRebuildCatalogIndex)
-                    },
+                    onRebuildCatalogIndex = { rebuildIndexConfirmation.confirm(navigationActions.onRebuildCatalogIndex) },
+                    canRebuildCatalogIndex = sourceState.activeServerSupportsFullCatalogSync,
                 )
                 if (pluginDiagnostics.isAvailable) {
                     val diagActions = buildList {

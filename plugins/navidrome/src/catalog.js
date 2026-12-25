@@ -243,27 +243,46 @@ async function getArtistInfo(artistItem) {
   return Object.keys(out).length > 0 ? out : null;
 }
 
+function isFatalCatalogError(err) {
+  if (!err || typeof err !== "object") return false;
+  return (
+    err.code === "SETUP_REQUIRED" ||
+    err.code === "AUTH_REQUIRED" ||
+    err.code === "AUTH_EXPIRED"
+  );
+}
+
 async function getArtistSections(artistItem) {
   const artistId = mappers.idString(artistItem && artistItem.id);
   let artistName = mappers.nonBlankString(artistItem && (artistItem.name || artistItem.title));
 
+  let attempted = 0;
+  let succeeded = 0;
+  let firstError = null;
+
   let albums = [];
   if (artistId) {
+    attempted++;
     try {
       const artistRes = await http.executeSubsonicRequest({
         endpoint: "getArtist",
         params: [["id", artistId]]
       });
+      succeeded++;
       const dto = artistRes.response && artistRes.response.artist;
       if (dto) {
         if (!artistName) artistName = mappers.nonBlankString(dto.name);
         albums = Array.isArray(dto.album) ? dto.album.map(mappers.mapAlbum).filter(Boolean) : [];
       }
-    } catch (_) {}
+    } catch (err) {
+      if (isFatalCatalogError(err)) throw err;
+      if (!firstError) firstError = err;
+    }
   }
 
   let topSongs = [];
   if (artistName) {
+    attempted++;
     try {
       const topRes = await http.executeSubsonicRequest({
         endpoint: "getTopSongs",
@@ -272,9 +291,17 @@ async function getArtistSections(artistItem) {
           ["count", "20"]
         ]
       });
+      succeeded++;
       const rawTop = (topRes.response && topRes.response.topSongs && topRes.response.topSongs.song) || [];
       topSongs = Array.isArray(rawTop) ? rawTop.map(mappers.mapSong).filter(Boolean) : [];
-    } catch (_) {}
+    } catch (err) {
+      if (isFatalCatalogError(err)) throw err;
+      if (!firstError) firstError = err;
+    }
+  }
+
+  if (attempted > 0 && succeeded === 0 && firstError) {
+    throw firstError;
   }
 
   const sections = [];
@@ -330,9 +357,9 @@ async function getMusicSheetInfo(sheetItem, page) {
 async function getHomeSections() {
   const safeFetch = async function (type) {
     try {
-      return await fetchAlbumList(type, HOME_SHELF_SIZE, 0);
-    } catch (_) {
-      return [];
+      return { ok: true, items: await fetchAlbumList(type, HOME_SHELF_SIZE, 0), error: null };
+    } catch (err) {
+      return { ok: false, items: [], error: err };
     }
   };
 
@@ -344,11 +371,27 @@ async function getHomeSections() {
     safeFetch("starred")
   ]);
 
-  const recent = results[0];
-  const newest = results[1];
-  const frequent = results[2];
-  const random = results[3];
-  const starred = results[4];
+  let succeededCount = 0;
+  let firstError = null;
+  for (let i = 0; i < results.length; i++) {
+    if (results[i].ok) {
+      succeededCount++;
+    } else if (results[i].error) {
+      if (isFatalCatalogError(results[i].error)) {
+        throw results[i].error;
+      }
+      if (!firstError) firstError = results[i].error;
+    }
+  }
+  if (succeededCount === 0 && firstError) {
+    throw firstError;
+  }
+
+  const recent = results[0].items;
+  const newest = results[1].items;
+  const frequent = results[2].items;
+  const random = results[3].items;
+  const starred = results[4].items;
 
   const heroSource = recent.length > 0 ? recent : newest;
   const heroItems = heroSource.slice(0, 6).map(function (album) {

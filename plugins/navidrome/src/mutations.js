@@ -291,6 +291,7 @@ async function deletePlaylist(sheetItem) {
     throw auth.createPluginError("INVALID_RESPONSE", "Missing playlist id for deletePlaylist");
   }
   const pinnedEndpoint = endpoints.getCandidateEndpoints()[0];
+  await loadAndVerifyWritablePlaylist(playlistId, pinnedEndpoint);
   await http.executeSubsonicRequest({
     endpoint: "deletePlaylist",
     params: [["id", playlistId]],
@@ -369,7 +370,13 @@ async function removeSongsFromPlaylist(sheetItem, musicItems, options) {
   if (Array.isArray(opts.songIndexes) && opts.songIndexes.length > 0) {
     for (let i = 0; i < opts.songIndexes.length; i++) {
       const idx = Math.trunc(Number(opts.songIndexes[i]));
-      if (isFinite(idx) && idx >= 0 && !indexSet[idx]) {
+      if (!isFinite(idx) || idx < 0 || idx >= currentEntries.length) {
+        throw auth.createPluginError(
+          "INVALID_RESPONSE",
+          "Song index out of range for playlist: " + String(opts.songIndexes[i])
+        );
+      }
+      if (!indexSet[idx]) {
         indexSet[idx] = true;
         indexes.push(idx);
       }
@@ -479,33 +486,15 @@ async function replacePlaylistTracks(sheetItem, musicItems, options) {
   const songIds = extractSongIdsFromItems(musicItems, null);
   const pinnedEndpoint = endpoints.getCandidateEndpoints()[0];
 
-  const existingRes = await http.executeSubsonicRequest({
-    endpoint: "getPlaylist",
-    params: [["id", playlistId]],
-    singleAttemptEndpoint: pinnedEndpoint
-  });
-  const existingDto = existingRes.response && existingRes.response.playlist;
-  if (!existingDto) {
-    throw auth.createPluginError("INVALID_RESPONSE", "Subsonic getPlaylist response missing 'playlist' payload");
-  }
+  const verified = await loadAndVerifyWritablePlaylist(playlistId, pinnedEndpoint);
+  const existingDto = verified.dto;
+  const username = verified.username;
 
   if (enforcePrivateLock && existingDto.public === true) {
     throw auth.createPluginError(
       "INVALID_RESPONSE",
       auth.safeTranslate("err.playlistOverwritePublic", "Refusing to overwrite a public playlist.")
     );
-  }
-
-  const username = await resolveCurrentUsername(pinnedEndpoint);
-  if (username) {
-    const restriction = checkPlaylistWriteRestriction(existingDto, username);
-    if (restriction) {
-      throw auth.createPluginError(
-        "AUTH_REQUIRED",
-        auth.safeTranslate("err.playlistNotWritable", "Playlist is not writable") + ": " + restriction,
-        { subsonicCode: http.SUBSONIC_ERR_NOT_AUTHORIZED }
-      );
-    }
   }
 
   const params = [["playlistId", playlistId]];

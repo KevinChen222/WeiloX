@@ -495,13 +495,19 @@ internal fun resolveListenNowDisplaySections(
     genresTitle: String = "Genres",
     starredSongsTitle: String = "Favorite Songs",
 ): ImmutableList<ListenNowDisplaySection> {
-    val effectiveRecentItems = when {
+    val rawRecentItems = when {
         recentShelfItemsOverride.isNotEmpty() -> recentShelfItemsOverride
         listenNow.recentItems.isNotEmpty() -> listenNow.recentItems
         else -> listenNow.recentAlbums.toHomeAlbumShelfItems()
     }
-    val rows = ArrayList<ListenNowDisplaySection>(HomeSectionKey.entries.size + listenNow.customSections.size)
-    val seenIds = HashSet<String>(HomeSectionKey.entries.size + listenNow.customSections.size)
+    val dedupedRecent = deduplicateRecentCustomSections(
+        hostRecentItems = rawRecentItems,
+        customSections = listenNow.customSections,
+        recentTitle = recentTitle,
+    )
+    val effectiveRecentItems = dedupedRecent.mergedRecentItems
+    val rows = ArrayList<ListenNowDisplaySection>(HomeSectionKey.entries.size + dedupedRecent.remainingCustomSections.size)
+    val seenIds = HashSet<String>(HomeSectionKey.entries.size + dedupedRecent.remainingCustomSections.size)
 
     if (!applySectionCustomization) {
         val standardOrder = resolveListenNowSectionOrder(
@@ -522,6 +528,7 @@ internal fun resolveListenNowDisplaySections(
                                 title = recentTitle,
                                 items = effectiveRecentItems,
                                 testTagPrefix = "recent_album_",
+                                subtitle = dedupedRecent.mergedRecentSubtitle,
                             ),
                         ),
                     )
@@ -529,16 +536,7 @@ internal fun resolveListenNowDisplaySections(
 
                 ListenNowSection.NEWEST -> {
                     seenIds.add(ListenNowSectionIds.NEWEST)
-                    rows.add(
-                        ListenNowDisplaySection.Shelf(
-                            HomeSectionSpec(
-                                id = ListenNowSectionIds.NEWEST,
-                                title = newestTitle,
-                                items = effectiveNewest.toHomeAlbumShelfItems(),
-                                testTagPrefix = "album_card_",
-                            ),
-                        ),
-                    )
+                    rows.add(ListenNowDisplaySection.Shelf(HomeSectionSpec(ListenNowSectionIds.NEWEST, newestTitle, effectiveNewest.toHomeAlbumShelfItems(), "album_card_")))
                 }
 
                 ListenNowSection.FREQUENT -> {
@@ -733,7 +731,7 @@ internal fun resolveListenNowDisplaySections(
         }
     }
 
-    for (custom in listenNow.customSections) {
+    for (custom in dedupedRecent.remainingCustomSections) {
         if (!custom.isEmpty && seenIds.add(custom.id)) {
             rows.add(ListenNowDisplaySection.Shelf(custom))
         }
@@ -741,7 +739,9 @@ internal fun resolveListenNowDisplaySections(
 
     if (!applySectionCustomization && pluginSectionOrder.isNotEmpty() && rows.size > 1) {
         val specs = rows.filterIsInstance<ListenNowDisplaySection.Shelf>().map { it.spec }
-        val orderedSpecs = orderPluginHomeSections(specs, pluginSectionOrder)
+        val normalizedOrder = normalizePluginSectionOrderAliases(
+            pluginSectionOrder, dedupedRecent.aliasedRecentSectionIds)
+        val orderedSpecs = orderPluginHomeSections(specs, normalizedOrder)
         return orderedSpecs.map { ListenNowDisplaySection.Shelf(it) }.toImmutableList()
     }
 

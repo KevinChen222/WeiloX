@@ -111,11 +111,11 @@ internal class QuickPlayQueueCoordinator(
         playIntentCoordinator.cancelAll()
         recentlyPlayedRecorder.cancelHydration()
     }
-
     fun cancelAll() {
         playIntentCoordinator.cancelAll()
         recentlyPlayedRecorder.cancelAll()
     }
+    fun evictRecentlyPlayedServer(serverId: ServerId) = recentlyPlayedRecorder.evictServer(serverId)
 
     suspend fun awaitPendingPlayFetches() {
         playIntentCoordinator.awaitPendingFetches()

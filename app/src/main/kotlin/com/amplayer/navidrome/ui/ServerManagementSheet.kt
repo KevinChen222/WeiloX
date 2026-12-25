@@ -252,7 +252,7 @@ fun ServerManagementScreen(
     val quickAuthPlugin = quickAuthPluginId?.let { id ->
         installedPlugins.firstOrNull { it.pluginId == id }
     }
-    val routePickerServer = servers.firstOrNull { it.id.value == routePickerServerId && it.isSubsonic }
+    val routePickerServer = servers.firstOrNull { it.id.value == routePickerServerId && !it.isLocalFolder }
     val sharesServer = servers.firstOrNull { srv ->
         srv.id.value == sharesServerId &&
             pluginsByServerId[srv.id]?.capabilities?.supportsShareManagement == true

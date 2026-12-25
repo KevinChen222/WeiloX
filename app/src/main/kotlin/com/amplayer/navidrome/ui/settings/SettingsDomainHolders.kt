@@ -166,6 +166,7 @@ data class SettingsSourceState(
     val serverCount: Int = 0,
     val activeRouteRuntime: ServerRouteRuntimeState? = null,
     val isLocalScanning: Boolean = false,
+    val activeServerSupportsFullCatalogSync: Boolean = activeServer != null && activeServer.isSubsonic,
 )
 
 @Immutable
