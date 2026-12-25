@@ -675,4 +675,140 @@ class MochiCardExpandTransitionTest {
         assertEquals(80f, driver.activeBackDy, 1e-4f)
         assertNull(memory.pendingCommitSeed)
     }
+
+    // -------------------------------------------------------------------------
+    // 5. Deferred wide-card close cover when no shared element is flying
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun closeCoverWithoutSharedFlightDefersFillUntilVisibleCollapseWhileKeepingSharedCurveCrisp() {
+        // Pure curve checkpoints
+        assertEquals(0f, MochiCardExpandMath.closeCoverAlphaWithoutShared(1f), 1e-4f)
+        assertEquals(0f, MochiCardExpandMath.closeCoverAlphaWithoutShared(0.85f), 1e-4f)
+        assertEquals(0f, MochiCardExpandMath.closeCoverAlphaWithoutShared(0.60f), 1e-4f)
+        assertTrue(MochiCardExpandMath.closeCoverAlphaWithoutShared(0.35f) in 0.45f..0.70f)
+        assertEquals(1f, MochiCardExpandMath.closeCoverAlphaWithoutShared(0.14f), 1e-4f)
+        assertEquals(1f, MochiCardExpandMath.closeCoverAlphaWithoutShared(0f), 1e-4f)
+
+        // Early close frame (p = 0.85, fadeClock = 0.75):
+        // - WITH shared element (Songs/Genres/Playlists): crisp 1.0 cover so flying title/cover pops
+        // - WITHOUT shared element (ArtistDetail/Downloads): 0.0 cover (zero white-out flash!)
+        val earlyWithShared = MochiCardExpandMath.computeFrame(
+            progress = 0.85f, move = 0.85f, fadeClock = 0.75f, fadeClosing = true,
+            fadeFromCover = 0f, fadeFromCard = 0f, fadeFromOccluder = 0f,
+            back = 0f, backEdge = 0, backDy = 0f, dissolveAlpha = 1f,
+            hostSize = hostSize, sourceRect = wideRowRect, sourceCornerPx = 42f,
+            sourceColor = Color.White, destinationBgColor = Color.White,
+            screenCorners = screenCorners, predictiveFallbackCornerPx = 84f,
+            isDarkTheme = false, hasActiveSharedFlight = true,
+        )
+        val earlyWithoutShared = MochiCardExpandMath.computeFrame(
+            progress = 0.85f, move = 0.85f, fadeClock = 0.75f, fadeClosing = true,
+            fadeFromCover = 0f, fadeFromCard = 0f, fadeFromOccluder = 0f,
+            back = 0f, backEdge = 0, backDy = 0f, dissolveAlpha = 1f,
+            hostSize = hostSize, sourceRect = wideRowRect, sourceCornerPx = 42f,
+            sourceColor = Color.White, destinationBgColor = Color.White,
+            screenCorners = screenCorners, predictiveFallbackCornerPx = 84f,
+            isDarkTheme = false, hasActiveSharedFlight = false,
+        )
+        assertEquals(1f, earlyWithShared.coverAlpha, 1e-4f)
+        assertEquals(0f, earlyWithoutShared.coverAlpha, 1e-4f)
+
+        // Mid collapse (p = 0.35) dissolves softly, and settles to 1.0 right as wideCardAlpha enters at p = 0.14
+        val midWithoutShared = MochiCardExpandMath.computeFrame(
+            progress = 0.35f, move = 0.35f, fadeClock = 1f, fadeClosing = true,
+            fadeFromCover = 0f, fadeFromCard = 0f, fadeFromOccluder = 0f,
+            back = 0f, backEdge = 0, backDy = 0f, dissolveAlpha = 1f,
+            hostSize = hostSize, sourceRect = wideRowRect, sourceCornerPx = 42f,
+            sourceColor = Color.White, destinationBgColor = Color.White,
+            screenCorners = screenCorners, predictiveFallbackCornerPx = 84f,
+            isDarkTheme = false, hasActiveSharedFlight = false,
+        )
+        val tailWithoutShared = MochiCardExpandMath.computeFrame(
+            progress = 0.14f, move = 0.14f, fadeClock = 1f, fadeClosing = true,
+            fadeFromCover = 0f, fadeFromCard = 0f, fadeFromOccluder = 0f,
+            back = 0f, backEdge = 0, backDy = 0f, dissolveAlpha = 1f,
+            hostSize = hostSize, sourceRect = wideRowRect, sourceCornerPx = 42f,
+            sourceColor = Color.White, destinationBgColor = Color.White,
+            screenCorners = screenCorners, predictiveFallbackCornerPx = 84f,
+            isDarkTheme = false, hasActiveSharedFlight = false,
+        )
+        assertTrue(midWithoutShared.coverAlpha in 0.45f..0.70f)
+        assertEquals(1f, tailWithoutShared.coverAlpha, 1e-4f)
+
+        // Mid-flight open -> close reversal preserves C0 continuity at fadeClock = 0f
+        val reversalT0 = MochiCardExpandMath.computeFrame(
+            progress = 0.40f, move = 0.40f, fadeClock = 0f, fadeClosing = true,
+            fadeFromCover = 0.42f, fadeFromCard = 0f, fadeFromOccluder = 0f,
+            back = 0f, backEdge = 0, backDy = 0f, dissolveAlpha = 1f,
+            hostSize = hostSize, sourceRect = wideRowRect, sourceCornerPx = 42f,
+            sourceColor = Color.White, destinationBgColor = Color.White,
+            screenCorners = screenCorners, predictiveFallbackCornerPx = 84f,
+            isDarkTheme = false, hasActiveSharedFlight = false,
+        )
+        assertEquals(0.42f, reversalT0.coverAlpha, 1e-4f)
+    }
+
+    @Test
+    fun registryLatchesHasActiveSharedFlightForSharedTargetsAndClearsForArtistDownloadsOrScrolledOffCover() {
+        val registry = MochiCardExpandRegistry().apply {
+            hostOriginInRoot = Offset.Zero
+            hostViewportSize = hostSize
+        }
+        val root = MochiCardExpandCoordinateRootRef().apply {
+            coordinates = FakeLayoutCoordinates(Rect(0f, 0f, 1080f, 2400f))
+        }
+
+        // 1) ArtistRow / Downloads (no shared targets) -> hasActiveSharedFlight = false
+        val artistKey = MochiCardExpandKey.ArtistRow(ServerId("s1"), "ar_1")
+        val artistSource = MochiCardExpandSourceHostGeometry(
+            key = artistKey, parentRoute = BrowseRoute.LibrarySub(LibrarySubPage.ALL_ARTISTS), sourceId = "artist_ar_1",
+            rowRectInHost = wideRowRect, cornerRadiusDp = 14f, containerColor = Color.White,
+        )
+        registry.beginFlight(artistSource, isClosing = true, readExpandFraction = { 1f }, statusBarTopPx = 96f)
+        assertFalse(registry.hasActiveSharedFlight)
+
+        val dlSource = MochiCardExpandSourceHostGeometry(
+            key = MochiCardExpandKey.Downloads, parentRoute = BrowseRoute.TabRoot, sourceId = "library_cat_DOWNLOADS",
+            rowRectInHost = wideRowRect, cornerRadiusDp = 26f, containerColor = Color.White,
+        )
+        registry.beginFlight(dlSource, isClosing = true, readExpandFraction = { 1f }, statusBarTopPx = 96f)
+        assertFalse(registry.hasActiveSharedFlight)
+
+        // 2) Songs (TITLE target attached) -> hasActiveSharedFlight = true
+        val songsKey = MochiCardExpandKey.LibraryCategory(LibrarySubPage.ALL_SONGS)
+        val songsSource = MochiCardExpandSourceHostGeometry(
+            key = songsKey, parentRoute = BrowseRoute.TabRoot, sourceId = "library_cat_SONGS",
+            rowRectInHost = wideRowRect, cornerRadiusDp = 16f, containerColor = Color.White,
+        )
+        registry.sharedStore.registerTarget(
+            songsKey, MochiCardExpandSharedSlot.TITLE, isInlineTopBarTitle = false, 0f, ContentScale.Fit,
+            FakeLayoutCoordinates(Rect(60f, 240f, 360f, 340f)), root, alphaProvider = { 1f },
+        )
+        registry.beginFlight(songsSource, isClosing = true, readExpandFraction = { 1f }, statusBarTopPx = 96f)
+        assertTrue(registry.hasActiveSharedFlight)
+
+        // 3) PlaylistRow: visible hero cover -> true; scrolled off above status bar -> false
+        val plKey = MochiCardExpandKey.PlaylistRow(ServerId("s1"), "pl_1")
+        val plSource = MochiCardExpandSourceHostGeometry(
+            key = plKey, parentRoute = BrowseRoute.LibrarySub(LibrarySubPage.ALL_PLAYLISTS), sourceId = "pl_1",
+            rowRectInHost = wideRowRect, cornerRadiusDp = 14f, containerColor = Color.White,
+        )
+        registry.sharedStore.registerTarget(
+            plKey, MochiCardExpandSharedSlot.COVER, isInlineTopBarTitle = false, 16f, ContentScale.Crop,
+            FakeLayoutCoordinates(Rect(210f, 220f, 870f, 880f)), root, alphaProvider = null,
+        )
+        registry.beginFlight(plSource, isClosing = true, readExpandFraction = { 1f }, statusBarTopPx = 96f)
+        assertTrue(registry.hasActiveSharedFlight)
+
+        registry.sharedStore.registerTarget(
+            plKey, MochiCardExpandSharedSlot.COVER, isInlineTopBarTitle = false, 16f, ContentScale.Crop,
+            FakeLayoutCoordinates(Rect(210f, -200f, 870f, 460f)), root, alphaProvider = null,
+        )
+        registry.beginFlight(plSource, isClosing = true, readExpandFraction = { 1f }, statusBarTopPx = 96f)
+        assertFalse(registry.hasActiveSharedFlight)
+
+        registry.clearFlight()
+        assertFalse(registry.hasActiveSharedFlight)
+    }
 }

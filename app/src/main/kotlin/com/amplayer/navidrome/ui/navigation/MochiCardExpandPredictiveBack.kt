@@ -269,6 +269,7 @@ internal class MochiCardExpandDriverState(
         isDarkTheme: Boolean,
         spec: MochiNavSpec,
         dissolveAlpha: Float = 1f,
+        hasActiveSharedFlight: Boolean = true,
     ): MochiCardExpandFrame = MochiCardExpandMath.computeFrame(
         progress = readProgress(version),
         move = readMove(version),
@@ -290,6 +291,7 @@ internal class MochiCardExpandDriverState(
         predictiveFallbackCornerPx = predictiveFallbackCornerPx,
         isDarkTheme = isDarkTheme,
         spec = spec,
+        hasActiveSharedFlight = hasActiveSharedFlight,
     )
 
     fun prepareStart(

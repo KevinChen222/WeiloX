@@ -510,7 +510,7 @@ private fun LibraryCategoryRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.mochiCardExpandSharedSource(
-                    key = expandKey,
+                    key = expandKey?.takeIf { it != MochiCardExpandKey.Downloads },
                     sourceId = expandSourceId,
                     slot = MochiCardExpandSharedSlot.TITLE,
                 ),

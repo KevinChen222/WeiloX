@@ -176,6 +176,22 @@ internal class MochiCardExpandSharedStore {
         return isTargetCoverVisible(target, isClosing, statusBarTopPx, hostOriginInRoot, hostViewportSize)
     }
 
+    fun hasAnyActiveTarget(
+        key: MochiCardExpandKey,
+        activeTargetTitleIsInline: Boolean,
+        isClosing: Boolean,
+        statusBarTopPx: Float,
+        hostOriginInRoot: Offset,
+        hostViewportSize: Size,
+    ): Boolean =
+        hasActiveTarget(
+            key, MochiCardExpandSharedSlot.COVER, activeTargetTitleIsInline, isClosing,
+            statusBarTopPx, hostOriginInRoot, hostViewportSize,
+        ) || hasActiveTarget(
+            key, MochiCardExpandSharedSlot.TITLE, activeTargetTitleIsInline, isClosing,
+            statusBarTopPx, hostOriginInRoot, hostViewportSize,
+        )
+
     fun activePair(
         key: MochiCardExpandKey,
         sourceId: String,

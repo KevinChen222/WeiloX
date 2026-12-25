@@ -66,6 +66,7 @@ class MochiCardExpandRegistry {
     private var wasSourceAttachedDuringFlight: Boolean = false
     private var activeTargetTitleIsInline: Boolean = false
     private var activeFlightStatusBarTopPx: Float = 0f
+    var hasActiveSharedFlight: Boolean = false; private set
 
     private var pendingTapKey: MochiCardExpandKey? = null
     private var pendingTapParentRoute: BrowseRoute? = null
@@ -243,8 +244,8 @@ class MochiCardExpandRegistry {
         isOffscreenDissolving = false
         shouldFinishCollapseImmediately = false
         activeFlightStatusBarTopPx = statusBarTopPx
-        activeTargetTitleIsInline = isClosing &&
-            sharedStore.shouldUseInlineTargetTitle(source.key, statusBarTopPx, hostOriginInRoot, hostViewportSize)
+        activeTargetTitleIsInline = isClosing && sharedStore.shouldUseInlineTargetTitle(source.key, statusBarTopPx, hostOriginInRoot, hostViewportSize)
+        hasActiveSharedFlight = isClosing && sharedStore.hasAnyActiveTarget(source.key, activeTargetTitleIsInline, true, statusBarTopPx, hostOriginInRoot, hostViewportSize)
 
         val attached = sourceById[SourceSlotId(source.key, source.sourceId)]?.coordinates?.isAttached == true
         isActiveSourceAttached = attached
@@ -284,8 +285,7 @@ class MochiCardExpandRegistry {
         wasSourceAttachedDuringFlight = false
         isOffscreenDissolving = false
         shouldFinishCollapseImmediately = false
-        activeTargetTitleIsInline = false
-        activeFlightStatusBarTopPx = 0f
+        activeTargetTitleIsInline = false; activeFlightStatusBarTopPx = 0f; hasActiveSharedFlight = false
         if (clearAllRetained) {
             retainedByLevel.clear()
             clearPendingTap()
