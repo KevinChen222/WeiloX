@@ -73,10 +73,10 @@ import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
 import com.amplayer.navidrome.core.source.AudioQualityTier
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
-import com.amplayer.navidrome.core.subsonic.ServerDraft
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.CoverArtworkCache
+import com.amplayer.navidrome.core.network.ServerDraft
+import com.amplayer.navidrome.core.network.ServerRepository
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList

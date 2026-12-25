@@ -13,9 +13,9 @@ import com.amplayer.navidrome.core.model.ServerEndpoint
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.TranscodeProfile
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.ResolvedMediaUrl
+import com.amplayer.navidrome.core.network.ServerRepository
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList

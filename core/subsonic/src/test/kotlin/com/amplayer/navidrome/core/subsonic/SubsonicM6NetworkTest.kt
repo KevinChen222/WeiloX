@@ -1,5 +1,8 @@
 package com.amplayer.navidrome.core.subsonic
 
+import com.amplayer.navidrome.core.network.AesGcmJvmCredentialCipher
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.ServerDraft
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -10,9 +13,9 @@ import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
-import com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository
-import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -375,7 +378,7 @@ class SubsonicM6NetworkTest {
     fun `streaming OkHttpClient shares ConnectionPool and TOFU TLS routing with NAS spin-up timeouts`() {
         val registry = TofuCertificateRegistry()
         val sharedClient = SharedOkHttpClientFactory.create(registry, TEST_APP_VERSION_NAME)
-        val streamingClient = SubsonicModule.provideStreamingOkHttpClient(sharedClient)
+        val streamingClient = SharedOkHttpClientFactory.createStreamingClient(sharedClient)
 
         assertEquals(10_000, sharedClient.connectTimeoutMillis)
         assertEquals(15_000, streamingClient.connectTimeoutMillis)

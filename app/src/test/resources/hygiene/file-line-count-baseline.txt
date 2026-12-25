@@ -222,12 +222,7 @@ core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/se
 core/recommendations/src/main/kotlin/com/amplayer/navidrome/core/recommendations/OfflineRecommendationEvaluator.kt=947
 core/source/src/main/kotlin/com/amplayer/navidrome/core/source/PluginDiagnosticsContracts.kt=635
 core/source/src/main/kotlin/com/amplayer/navidrome/core/source/StreamContracts.kt=663
-core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/CoverArtworkCache.kt=1081
-core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/CoverArtworkDiskStore.kt=650
-core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/PluginOkHttpClient.kt=523
 core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/dto/SubsonicMappers.kt=635
 core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/network/DefaultSubsonicApiClient.kt=1217
 core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/network/ServerEndpointResolver.kt=825
-core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/network/SubsonicHttpExecutor.kt=752
-core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/storage/DataStoreServerRepository.kt=661
-core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/tls/TofuTlsManager.kt=843
+core/subsonic/src/main/kotlin/com/amplayer/navidrome/core/subsonic/network/SubsonicHttpExecutor.kt=750

@@ -1,7 +1,7 @@
 package com.amplayer.navidrome.core.designsystem.cover
 
 import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
-import com.amplayer.navidrome.core.subsonic.CoverArtworkStorage
+import com.amplayer.navidrome.core.network.CoverArtworkStorage
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals

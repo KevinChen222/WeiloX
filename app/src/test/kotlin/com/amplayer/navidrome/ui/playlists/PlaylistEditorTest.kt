@@ -16,8 +16,8 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.PrivatePlaylistCreationUnsupportedException
 import com.amplayer.navidrome.core.subsonic.SubsonicApiException
-import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
-import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.AlbumWithSongs
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import java.lang.reflect.Proxy
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf

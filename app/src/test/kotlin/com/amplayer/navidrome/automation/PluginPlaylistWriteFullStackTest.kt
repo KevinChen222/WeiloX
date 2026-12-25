@@ -45,7 +45,7 @@ import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.playlists.PluginPlaylistMutationService
 import java.io.File

@@ -20,7 +20,7 @@ import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.AlbumPlaybackNotice
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
 import com.amplayer.navidrome.ui.AlbumQuickPlayResolution

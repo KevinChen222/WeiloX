@@ -13,7 +13,7 @@ import com.amplayer.navidrome.core.source.PluginSabrConfig
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.StreamMediaFormat
-import com.amplayer.navidrome.core.subsonic.PluginOutboundBlockedException
+import com.amplayer.navidrome.core.network.PluginOutboundBlockedException
 import java.io.EOFException
 import java.io.InterruptedIOException
 import java.net.ConnectException

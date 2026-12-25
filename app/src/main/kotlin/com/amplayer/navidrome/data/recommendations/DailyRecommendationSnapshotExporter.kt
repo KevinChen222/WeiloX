@@ -13,7 +13,7 @@ import com.amplayer.navidrome.core.recommendations.RecommendationDebugSnapshotCo
 import com.amplayer.navidrome.core.recommendations.SnapshotAlbum
 import com.amplayer.navidrome.core.recommendations.SnapshotListenEvent
 import com.amplayer.navidrome.core.recommendations.toSnapshotSong
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerRepository
 import java.io.FilterOutputStream
 import java.io.OutputStream
 import java.time.Instant

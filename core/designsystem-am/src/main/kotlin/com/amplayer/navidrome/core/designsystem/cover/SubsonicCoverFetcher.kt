@@ -15,11 +15,11 @@ import coil3.memory.MemoryCache
 import coil3.request.Options
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
-import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
-import com.amplayer.navidrome.core.subsonic.PluginOkHttpClient
-import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.CoverArtworkAlbum
+import com.amplayer.navidrome.core.network.CoverArtworkCache
+import com.amplayer.navidrome.core.network.PluginOkHttpClient
+import com.amplayer.navidrome.core.network.SharedOkHttpClient
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream

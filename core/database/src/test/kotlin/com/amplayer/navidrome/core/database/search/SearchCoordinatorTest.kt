@@ -6,7 +6,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.model.SearchResults
+import com.amplayer.navidrome.core.model.SearchResults
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay

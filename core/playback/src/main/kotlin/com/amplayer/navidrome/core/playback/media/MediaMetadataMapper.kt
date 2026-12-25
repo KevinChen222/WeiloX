@@ -21,10 +21,10 @@ import com.amplayer.navidrome.core.playback.lyrics.ColorOsLyricInfoFormatter
 import com.amplayer.navidrome.core.playback.media.ape.LOCAL_APE_MIME
 import com.amplayer.navidrome.core.playback.media.ape.isLocalApe
 import com.amplayer.navidrome.core.source.AudioQualityTier
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
-import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
-import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.CoverArtworkAlbum
+import com.amplayer.navidrome.core.network.CoverArtworkCache
+import com.amplayer.navidrome.core.network.CoverArtworkKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

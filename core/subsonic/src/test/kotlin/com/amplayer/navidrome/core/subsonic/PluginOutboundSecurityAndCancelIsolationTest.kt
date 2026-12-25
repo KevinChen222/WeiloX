@@ -1,5 +1,10 @@
 package com.amplayer.navidrome.core.subsonic
 
+import com.amplayer.navidrome.core.network.AesGcmJvmCredentialCipher
+import com.amplayer.navidrome.core.network.CoverArtworkCache
+import com.amplayer.navidrome.core.network.CoverArtworkKey
+import com.amplayer.navidrome.core.network.PluginOkHttpClient
+import com.amplayer.navidrome.core.network.PluginOkHttpClientFactory
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
@@ -10,9 +15,9 @@ import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.subsonic.network.DefaultCoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
-import com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository
-import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import java.io.IOException
 import java.net.InetAddress
 import java.util.Base64
@@ -139,8 +144,9 @@ class PluginOutboundSecurityAndCancelIsolationTest {
                     )
                 },
             )
-            val cache = CoverArtworkCache(
-                disk = CoverArtworkDiskStore(tempFolder.newFolder("guard_cover_disk")) { 2L * 1024L * 1024L },
+            val cache = CoverArtworkCache.forDirectory(
+                directory = tempFolder.newFolder("guard_cover_disk"),
+                maxBytes = { 2L * 1024L * 1024L },
                 defaultPluginClient = pluginClient,
             )
 

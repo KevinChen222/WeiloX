@@ -16,6 +16,7 @@ room {
 
 dependencies {
     api(projects.core.model)
+    api(projects.core.network)
     api(projects.core.subsonic)
     api(libs.paging.runtime)
 

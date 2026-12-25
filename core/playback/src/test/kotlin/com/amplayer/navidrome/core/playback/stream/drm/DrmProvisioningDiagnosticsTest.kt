@@ -36,7 +36,7 @@ import com.amplayer.navidrome.core.source.PluginDrmConfig
 import com.amplayer.navidrome.core.source.PluginDrmScheme
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
-import com.amplayer.navidrome.core.subsonic.PluginOkHttpClientFactory
+import com.amplayer.navidrome.core.network.PluginOkHttpClientFactory
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.UUID

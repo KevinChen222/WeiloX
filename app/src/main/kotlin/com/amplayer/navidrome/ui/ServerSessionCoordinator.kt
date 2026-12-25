@@ -4,7 +4,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.local.LocalFolderScanSummary
 import com.amplayer.navidrome.local.LocalFolderStats

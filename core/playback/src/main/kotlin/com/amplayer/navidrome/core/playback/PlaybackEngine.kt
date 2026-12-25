@@ -70,7 +70,7 @@ import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginSandboxKeepAlive
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.collections.immutable.ImmutableList

@@ -6,11 +6,11 @@ import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
-import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
-import com.amplayer.navidrome.core.subsonic.CoverArtworkStorage
-import com.amplayer.navidrome.core.subsonic.PluginOkHttpClient
-import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
-import com.amplayer.navidrome.core.subsonic.network.newSubsonicCall
+import com.amplayer.navidrome.core.network.CoverArtworkCache
+import com.amplayer.navidrome.core.network.CoverArtworkStorage
+import com.amplayer.navidrome.core.network.PluginOkHttpClient
+import com.amplayer.navidrome.core.network.SharedOkHttpClient
+import com.amplayer.navidrome.core.network.newSubsonicCall
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton

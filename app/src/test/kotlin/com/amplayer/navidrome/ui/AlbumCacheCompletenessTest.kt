@@ -11,9 +11,9 @@ import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.queue.DualTierQueueManager
 import com.amplayer.navidrome.core.playback.sync.PodcastResumeCheckpoint
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
+import com.amplayer.navidrome.core.model.AlbumWithSongs
 import java.io.IOException
 import java.lang.reflect.Proxy
 import kotlinx.collections.immutable.toImmutableList

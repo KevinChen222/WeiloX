@@ -12,7 +12,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.ui.LibraryCountsState

@@ -2,12 +2,15 @@ package com.amplayer.navidrome.core.subsonic
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import com.amplayer.navidrome.core.network.CredentialCipher
+import com.amplayer.navidrome.core.network.ServerRepository
+import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import com.amplayer.navidrome.core.subsonic.di.SubsonicModule
 import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
-import com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository
-import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.subsonic.storage.ServerEndpointProbeHelper
 import okhttp3.OkHttpClient
 
 /**
@@ -29,13 +32,17 @@ object SubsonicClientFactory {
             certificateRegistry = certificateRegistry,
             endpointResolver = endpointResolver,
         )
+        val probeDelegate = ServerEndpointProbeHelper(
+            endpointResolver = endpointResolver,
+            httpExecutor = httpExecutor,
+            sharedOkHttpClient = okHttpClient,
+        )
         val serverRepository = DataStoreServerRepository(
             dataStore = dataStore,
             credentialCipher = credentialCipher,
             json = json,
             certificateRegistry = certificateRegistry,
-            endpointResolver = endpointResolver,
-            httpExecutor = httpExecutor,
+            probeDelegate = probeDelegate,
             sharedOkHttpClient = okHttpClient,
         )
         val apiClient = DefaultSubsonicApiClient(

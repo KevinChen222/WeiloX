@@ -10,6 +10,7 @@ android {
 
 dependencies {
     api(projects.core.model)
+    api(projects.core.network)
     implementation(projects.core.common)
     implementation(projects.core.source)
     implementation(libs.androidx.datastore.preferences)

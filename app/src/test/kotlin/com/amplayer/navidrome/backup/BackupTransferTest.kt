@@ -34,10 +34,10 @@ import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
-import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
-import com.amplayer.navidrome.core.subsonic.ServerDraft
-import com.amplayer.navidrome.core.subsonic.ServerRepository
-import com.amplayer.navidrome.core.subsonic.normalizeAndValidateServerBackup
+import com.amplayer.navidrome.core.network.ServerBackupEntry
+import com.amplayer.navidrome.core.network.ServerDraft
+import com.amplayer.navidrome.core.network.ServerRepository
+import com.amplayer.navidrome.core.network.normalizeAndValidateServerBackup
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.local.LocalScannerConfig
@@ -1317,7 +1317,7 @@ class BackupTransferTest {
             state.update { it.copy(keepScreenOn = enabled) }
     }
 
-    /** Mirrors [com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository.restoreBackupServers] merge-by-ID semantics. */
+    /** Mirrors [com.amplayer.navidrome.core.network.storage.DataStoreServerRepository.restoreBackupServers] merge-by-ID semantics. */
     private class IdempotentServerRepository(
         initial: List<ServerBackupEntry> = emptyList(),
         private var failNextRestoreWith: Throwable? = null,

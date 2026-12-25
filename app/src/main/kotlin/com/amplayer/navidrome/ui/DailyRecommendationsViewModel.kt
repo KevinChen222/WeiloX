@@ -8,7 +8,7 @@ import com.amplayer.navidrome.core.model.DailyRecommendationRollover
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.data.recommendations.DAILY_RECOMMENDATIONS_ALGORITHM_VERSION
 import com.amplayer.navidrome.data.recommendations.DailyBuild
 import com.amplayer.navidrome.data.recommendations.DailyBuildKind

@@ -6,8 +6,8 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.source.AudioQualityTier
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.CoverArtworkCache
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.io.RandomAccessFile

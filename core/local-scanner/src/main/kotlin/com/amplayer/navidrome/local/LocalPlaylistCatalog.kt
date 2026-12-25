@@ -4,7 +4,7 @@ import com.amplayer.navidrome.core.database.LocalPlaylistMember
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import kotlinx.collections.immutable.toImmutableList
 
 internal data class LocalPlaylistFile(

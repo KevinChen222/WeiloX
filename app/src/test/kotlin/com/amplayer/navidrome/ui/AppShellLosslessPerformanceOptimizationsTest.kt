@@ -9,7 +9,7 @@ import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.core.model.StarredItems
 import com.amplayer.navidrome.shortcuts.PublishedShortcutsKey
 import com.amplayer.navidrome.shortcuts.shouldSkipDynamicShortcutsPublish
 import com.amplayer.navidrome.ui.browse.mapBrowseState

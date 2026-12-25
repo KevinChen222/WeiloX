@@ -29,7 +29,7 @@ import com.amplayer.navidrome.core.source.PluginArtistSectionKind
 import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginNormalizedPoint
 import com.amplayer.navidrome.core.source.PluginShelfItem
-import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
+import com.amplayer.navidrome.core.model.ArtistWithAlbums
 import com.amplayer.navidrome.data.ArtistPageStyle
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
 import com.amplayer.navidrome.ui.DetailCornerGlassSpec

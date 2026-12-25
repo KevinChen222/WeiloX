@@ -28,8 +28,8 @@ import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
-import com.amplayer.navidrome.core.subsonic.ServerDraft
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerDraft
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import java.io.File
 import java.lang.reflect.Proxy

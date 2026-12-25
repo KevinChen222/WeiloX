@@ -51,7 +51,7 @@ import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
-import com.amplayer.navidrome.core.subsonic.ServerDraft
+import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.server.ServerEndpointDraft
 import com.amplayer.navidrome.ui.server.ServerEndpointDraftLogic

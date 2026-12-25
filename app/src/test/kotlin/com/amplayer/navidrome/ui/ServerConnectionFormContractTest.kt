@@ -1,7 +1,7 @@
 package com.amplayer.navidrome.ui
 
 import com.amplayer.navidrome.core.model.AuthMode
-import com.amplayer.navidrome.core.subsonic.ServerDraft
+import com.amplayer.navidrome.core.network.ServerDraft
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

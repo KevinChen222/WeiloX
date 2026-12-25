@@ -33,7 +33,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.cachedMochiRoundedRectangle
 import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
-import com.amplayer.navidrome.core.subsonic.diagnostics.CoverCacheDiagnosticsHook
+import com.amplayer.navidrome.core.network.diagnostics.CoverCacheDiagnosticsHook
 
 @Stable
 private class CoverRetentionHolder {

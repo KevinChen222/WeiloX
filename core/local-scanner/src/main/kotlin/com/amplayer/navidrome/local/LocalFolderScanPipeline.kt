@@ -2,7 +2,7 @@ package com.amplayer.navidrome.local
 
 import com.amplayer.navidrome.core.database.LocalPlaylistMember
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 

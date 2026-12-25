@@ -3,7 +3,7 @@ package com.amplayer.navidrome.ui
 import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
+import com.amplayer.navidrome.core.model.AlbumWithSongs
 
 /**
  * Classifies how complete a cached [AlbumWithSongs] snapshot is relative to its summary metadata.

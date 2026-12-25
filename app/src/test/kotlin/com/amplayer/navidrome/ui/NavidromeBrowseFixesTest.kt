@@ -7,7 +7,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
+import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.ui.album.resolveAlbumTrackArtistSubtitle
 import com.amplayer.navidrome.ui.browse.SearchBrowseCoordinator
 import com.amplayer.navidrome.ui.browse.collectArtistSongsAcrossAlbums

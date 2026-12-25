@@ -92,6 +92,7 @@ internal object ModuleBoundaryRules {
         ":core:recommendations",
         ":core:media-container",
         ":core:jelly",
+        ":core:network",
         ":core:subsonic",
         ":core:database",
         ":core:playback",
@@ -124,7 +125,7 @@ internal object ModuleBoundaryRules {
             modulePath = ":core:plugin-runtime",
             requiredPlugins = setOf("com.android.library"),
             forbiddenPlugins = COMPOSE_PLUGINS,
-            allowedProjectDeps = setOf(":core:model", ":core:source", ":core:common"),
+            allowedProjectDeps = setOf(":core:model", ":core:source", ":core:common", ":core:network"),
             forbiddenExternalPrefixes = NO_COMPOSE_FORBIDDEN_EXTERNAL + setOf(
                 "androidx.room:",
                 "androidx.media3:",
@@ -215,7 +216,7 @@ internal object ModuleBoundaryRules {
             ),
         ),
         ModuleBoundaryRule(
-            modulePath = ":core:subsonic",
+            modulePath = ":core:network",
             requiredPlugins = setOf("com.android.library"),
             forbiddenPlugins = COMPOSE_PLUGINS,
             allowedProjectDeps = setOf(":core:model", ":core:source", ":core:common"),
@@ -225,10 +226,20 @@ internal object ModuleBoundaryRules {
             ),
         ),
         ModuleBoundaryRule(
+            modulePath = ":core:subsonic",
+            requiredPlugins = setOf("com.android.library"),
+            forbiddenPlugins = COMPOSE_PLUGINS,
+            allowedProjectDeps = setOf(":core:model", ":core:source", ":core:common", ":core:network"),
+            forbiddenExternalPrefixes = NO_COMPOSE_FORBIDDEN_EXTERNAL + setOf(
+                "androidx.room:",
+                "androidx.media3:",
+            ),
+        ),
+        ModuleBoundaryRule(
             modulePath = ":core:database",
             requiredPlugins = setOf("com.android.library"),
             forbiddenPlugins = COMPOSE_PLUGINS,
-            allowedProjectDeps = setOf(":core:model", ":core:subsonic", ":core:common"),
+            allowedProjectDeps = setOf(":core:model", ":core:network", ":core:subsonic", ":core:common"),
             forbiddenExternalPrefixes = NO_COMPOSE_FORBIDDEN_EXTERNAL + setOf("androidx.media3:"),
         ),
         ModuleBoundaryRule(
@@ -238,6 +249,7 @@ internal object ModuleBoundaryRules {
             allowedProjectDeps = setOf(
                 ":core:model",
                 ":core:source",
+                ":core:network",
                 ":core:subsonic",
                 ":core:database",
                 ":core:media-container",
@@ -249,7 +261,7 @@ internal object ModuleBoundaryRules {
             modulePath = ":core:lyrics",
             requiredPlugins = setOf("com.android.library"),
             forbiddenPlugins = COMPOSE_PLUGINS,
-            allowedProjectDeps = setOf(":core:model", ":core:source", ":core:subsonic", ":core:database", ":core:common"),
+            allowedProjectDeps = setOf(":core:model", ":core:source", ":core:network", ":core:subsonic", ":core:database", ":core:common"),
             forbiddenExternalPrefixes = NO_COMPOSE_FORBIDDEN_EXTERNAL + setOf("androidx.media3:"),
         ),
         ModuleBoundaryRule(
@@ -272,7 +284,7 @@ internal object ModuleBoundaryRules {
                 ":core:model",
                 ":core:source",
                 ":core:liquidglass",
-                ":core:subsonic",
+                ":core:network",
                 ":core:media-container",
                 ":core:common",
             ),

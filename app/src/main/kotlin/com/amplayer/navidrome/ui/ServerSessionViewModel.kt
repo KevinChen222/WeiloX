@@ -18,9 +18,9 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerEndpoint
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
-import com.amplayer.navidrome.core.subsonic.SelfSignedCertException
-import com.amplayer.navidrome.core.subsonic.ServerDraft
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.SelfSignedCertException
+import com.amplayer.navidrome.core.network.ServerDraft
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
 import com.amplayer.navidrome.data.recommendations.DailySourceTransitions

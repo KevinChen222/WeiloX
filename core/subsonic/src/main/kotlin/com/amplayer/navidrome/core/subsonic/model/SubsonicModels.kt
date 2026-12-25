@@ -5,13 +5,6 @@ import com.amplayer.navidrome.core.model.Song
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 
-typealias AlbumListType = com.amplayer.navidrome.core.model.AlbumListType
-typealias AlbumWithSongs = com.amplayer.navidrome.core.model.AlbumWithSongs
-typealias ArtistWithAlbums = com.amplayer.navidrome.core.model.ArtistWithAlbums
-typealias PlaylistWithSongs = com.amplayer.navidrome.core.model.PlaylistWithSongs
-typealias StarredItems = com.amplayer.navidrome.core.model.StarredItems
-typealias SearchResults = com.amplayer.navidrome.core.model.SearchResults
-
 /**
  * Server metadata returned by `ping`.
  */

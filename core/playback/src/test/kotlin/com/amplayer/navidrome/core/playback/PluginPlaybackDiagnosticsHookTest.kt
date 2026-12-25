@@ -89,7 +89,7 @@ class PluginPlaybackDiagnosticsHookTest {
         val factory = StreamResolvingDataSourceFactory(
             subsonicFactory = SubsonicResolvingDataSourceFactory(
                 okHttpClient = OkHttpClient(),
-                coverArtUrlProvider = object : com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider {
+                coverArtUrlProvider = object : com.amplayer.navidrome.core.network.CoverArtUrlProvider {
                     override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
                     override suspend fun buildStreamUrl(
                         serverId: ServerId,

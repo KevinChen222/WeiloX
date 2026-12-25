@@ -70,7 +70,7 @@ import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
+import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.ui.album.ALBUM_CONTENT_HORIZONTAL_PADDING
 import com.amplayer.navidrome.ui.album.ALBUM_HERO_COVER_WIDTH_FRACTION
 import com.amplayer.navidrome.ui.album.AlbumDetailFooterBlock

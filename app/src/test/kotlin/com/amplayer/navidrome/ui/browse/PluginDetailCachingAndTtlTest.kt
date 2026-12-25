@@ -37,7 +37,7 @@ import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.IndexesResult
 import com.amplayer.navidrome.core.subsonic.model.PingResult
-import com.amplayer.navidrome.core.subsonic.model.SearchResults
+import com.amplayer.navidrome.core.model.SearchResults
 import com.amplayer.navidrome.core.subsonic.model.SubsonicArtistInfo2
 import com.amplayer.navidrome.ui.DetailRefreshEngine
 import com.amplayer.navidrome.ui.DetailRouteKey

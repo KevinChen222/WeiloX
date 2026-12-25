@@ -17,7 +17,7 @@ import com.amplayer.navidrome.core.playback.cache.InMemoryAdaptivePrefetchCache
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginSessionIsolator
-import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
+import com.amplayer.navidrome.core.network.CoverArtworkCache
 import com.amplayer.navidrome.data.AppLocaleController
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.debug.DebugEventRecorder

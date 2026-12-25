@@ -1,6 +1,6 @@
 package com.amplayer.navidrome.core.playback.download
 
-import com.amplayer.navidrome.core.subsonic.network.SubsonicTraffic
+import com.amplayer.navidrome.core.network.SubsonicTraffic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart

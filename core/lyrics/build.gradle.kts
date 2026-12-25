@@ -12,6 +12,7 @@ dependencies {
     // Strictly UI-free lyrics data, parser, provider, and cache engine (no Compose dependency)
     api(projects.core.model)
     implementation(projects.core.source)
+    implementation(projects.core.network)
     implementation(projects.core.subsonic)
     implementation(projects.core.database)
     implementation(libs.androidx.core.ktx)

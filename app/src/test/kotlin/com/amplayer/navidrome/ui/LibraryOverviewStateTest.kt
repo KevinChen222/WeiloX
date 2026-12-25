@@ -2,7 +2,7 @@ package com.amplayer.navidrome.ui
 
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.core.model.StarredItems
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
 import org.junit.Test

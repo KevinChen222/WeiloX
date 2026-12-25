@@ -79,7 +79,7 @@ import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
 import com.kyant.capsule.ContinuousCapsule
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn

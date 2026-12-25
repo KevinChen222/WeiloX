@@ -12,8 +12,8 @@ import com.amplayer.navidrome.core.playback.stream.drm.MediaDrmErrorExtractor
 import com.amplayer.navidrome.core.playback.stream.sabr.SabrSessionException
 import com.amplayer.navidrome.core.source.PluginLocalHelperUnavailableException
 import com.amplayer.navidrome.core.source.PluginSourceException
-import com.amplayer.navidrome.core.subsonic.PluginOutboundBlockedException
-import com.amplayer.navidrome.core.subsonic.httpRetryAfterMillis
+import com.amplayer.navidrome.core.network.PluginOutboundBlockedException
+import com.amplayer.navidrome.core.network.httpRetryAfterMillis
 import java.io.EOFException
 import java.io.FileNotFoundException
 import java.io.IOException

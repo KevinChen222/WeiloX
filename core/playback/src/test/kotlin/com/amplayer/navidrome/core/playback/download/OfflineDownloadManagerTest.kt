@@ -18,9 +18,9 @@ import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope

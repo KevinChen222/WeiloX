@@ -4,11 +4,11 @@ import android.content.Context
 import android.net.Uri
 import com.amplayer.navidrome.core.mediacontainer.WavEmbeddedArtworkReader
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
-import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
-import com.amplayer.navidrome.core.subsonic.PluginOkHttpClient
-import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.CoverArtworkCache
+import com.amplayer.navidrome.core.network.CoverArtworkKey
+import com.amplayer.navidrome.core.network.PluginOkHttpClient
+import com.amplayer.navidrome.core.network.SharedOkHttpClient
 import java.io.FileInputStream
 import java.nio.channels.SeekableByteChannel
 import javax.inject.Inject

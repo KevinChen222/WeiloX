@@ -27,9 +27,9 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
-import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
-import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
+import com.amplayer.navidrome.core.network.CoverArtworkAlbum
+import com.amplayer.navidrome.core.network.CoverArtworkCache
+import com.amplayer.navidrome.core.network.CoverArtworkKey
 
 /**
  * Decode bounds and bitmap policy for each cover surface.

@@ -32,8 +32,8 @@ import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.PluginSourceException
-import com.amplayer.navidrome.core.subsonic.PluginOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.PluginOutboundBlockedException
+import com.amplayer.navidrome.core.network.PluginOkHttpClientFactory
+import com.amplayer.navidrome.core.network.PluginOutboundBlockedException
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException

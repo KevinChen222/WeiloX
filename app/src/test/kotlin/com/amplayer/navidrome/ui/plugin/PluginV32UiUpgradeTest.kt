@@ -27,7 +27,7 @@ import com.amplayer.navidrome.core.source.PluginUpdateResult
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
 import com.amplayer.navidrome.core.source.PluginVariableOption
 import com.amplayer.navidrome.core.source.PluginVariableType
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.ui.PLAYLIST_MENU_ACTION_RENAME
 import com.amplayer.navidrome.ui.PLAYLIST_TRACK_ACTION_MOVE_DOWN
 import com.amplayer.navidrome.ui.PLAYLIST_TRACK_ACTION_MOVE_UP

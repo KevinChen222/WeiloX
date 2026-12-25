@@ -1,7 +1,7 @@
 package com.amplayer.navidrome.update
 
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
-import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
+import com.amplayer.navidrome.core.network.SharedOkHttpClient
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException

@@ -31,7 +31,7 @@ import com.amplayer.navidrome.core.source.PluginTrafficBudgetTracker
 import com.amplayer.navidrome.core.source.PluginTrafficContext
 import com.amplayer.navidrome.core.source.PluginTrafficPriority
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.playlists.PluginPlaylistMutationService
 import java.util.Optional

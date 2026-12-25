@@ -9,8 +9,8 @@ import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSourceDescripto
 import com.amplayer.navidrome.core.designsystem.diagnostics.ArtworkDiagnosticsBridge
 import com.amplayer.navidrome.core.designsystem.diagnostics.CoverArtworkDiagnosticSnapshot
 import com.amplayer.navidrome.core.designsystem.diagnostics.FluidArtworkDiagnosticSnapshot
-import com.amplayer.navidrome.core.subsonic.diagnostics.CoverCacheDiagnosticSnapshot
-import com.amplayer.navidrome.core.subsonic.diagnostics.CoverCacheDiagnosticsHook
+import com.amplayer.navidrome.core.network.diagnostics.CoverCacheDiagnosticSnapshot
+import com.amplayer.navidrome.core.network.diagnostics.CoverCacheDiagnosticsHook
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.Serializable

@@ -24,7 +24,7 @@ import com.amplayer.navidrome.core.playback.queue.DualTierQueueManager
 import com.amplayer.navidrome.core.playback.stream.TranscodeOffsetSeekController
 import com.amplayer.navidrome.core.playback.sync.PodcastResumeTracker
 import com.amplayer.navidrome.core.source.AudioQualityTier
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart

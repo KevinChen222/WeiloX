@@ -25,9 +25,9 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 import com.amplayer.navidrome.core.source.StreamMediaFormat
 import com.amplayer.navidrome.core.source.StreamUrlResolver
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.PluginOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.PluginOkHttpClientFactory
+import com.amplayer.navidrome.core.network.ServerRepository
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Collections

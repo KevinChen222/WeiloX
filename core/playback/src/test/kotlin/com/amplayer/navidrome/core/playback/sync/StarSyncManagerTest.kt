@@ -14,11 +14,11 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.SubsonicApiException
-import com.amplayer.navidrome.core.subsonic.model.AlbumListType
-import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
-import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
-import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.core.model.AlbumListType
+import com.amplayer.navidrome.core.model.AlbumWithSongs
+import com.amplayer.navidrome.core.model.ArtistWithAlbums
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.StarredItems
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.Flow

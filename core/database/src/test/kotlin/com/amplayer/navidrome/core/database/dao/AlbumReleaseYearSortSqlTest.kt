@@ -6,7 +6,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AlbumSortComparators
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.core.model.AlbumListType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals

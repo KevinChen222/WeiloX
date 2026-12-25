@@ -11,8 +11,8 @@ import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackProbe
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.SharedOkHttpClient
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException

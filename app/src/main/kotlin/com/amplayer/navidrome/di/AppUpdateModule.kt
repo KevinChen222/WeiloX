@@ -3,7 +3,7 @@ package com.amplayer.navidrome.di
 import android.content.Context
 import android.os.Build
 import com.amplayer.navidrome.BuildConfig
-import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
+import com.amplayer.navidrome.core.network.SharedOkHttpClient
 import com.amplayer.navidrome.update.AndroidAppUpdateInstaller
 import com.amplayer.navidrome.update.AppUpdateInstaller
 import com.amplayer.navidrome.update.AppUpdateRepository

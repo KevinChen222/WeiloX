@@ -15,9 +15,9 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
-import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
-import com.amplayer.navidrome.core.subsonic.model.AlbumListType
-import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.core.network.CoverArtworkAlbum
+import com.amplayer.navidrome.core.model.AlbumListType
+import com.amplayer.navidrome.core.model.StarredItems
 import com.amplayer.navidrome.data.recommendations.isHiddenSystemRecommendationPlaylist
 import com.amplayer.navidrome.ui.ActiveTrackIndicator
 import com.amplayer.navidrome.ui.LibraryArtistsState

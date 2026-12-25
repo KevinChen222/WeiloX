@@ -24,7 +24,7 @@ import com.amplayer.navidrome.core.lyrics.provider.LyricsProvider
 import com.amplayer.navidrome.core.lyrics.provider.OpenSubsonicLyricsProvider
 import com.amplayer.navidrome.core.lyrics.provider.PluginLyricsProvider
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
-import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
+import com.amplayer.navidrome.core.network.SharedOkHttpClient
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import dagger.BindsOptionalOf
 import dagger.Module

@@ -6,8 +6,8 @@ import com.amplayer.navidrome.core.lyrics.data.LyricsPreferencesRepository
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
-import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerBackupEntry
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.ArtistPageStyle
 import java.io.File

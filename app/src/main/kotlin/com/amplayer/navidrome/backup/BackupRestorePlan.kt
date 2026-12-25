@@ -14,7 +14,7 @@ import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.PluginBackupEntry
-import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
+import com.amplayer.navidrome.core.network.ServerBackupEntry
 import com.amplayer.navidrome.data.ArtistPageStyle
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.TrackSwipeAction

@@ -1,5 +1,8 @@
 package com.amplayer.navidrome.core.subsonic
 
+import com.amplayer.navidrome.core.network.AesGcmJvmCredentialCipher
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.ServerDraft
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.AudioFormat
@@ -7,14 +10,14 @@ import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.model.TranscodeProfile
-import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.subsonic.network.DefaultCoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
-import com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository
-import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json

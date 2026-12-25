@@ -12,8 +12,8 @@ import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginManager
-import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerBackupEntry
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.local.LocalScannerConfig
 import com.amplayer.navidrome.local.LocalScannerConfigStore

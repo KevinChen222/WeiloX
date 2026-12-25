@@ -7,13 +7,13 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.VoiceAgent
-import com.amplayer.navidrome.core.subsonic.CredentialCipher
-import com.amplayer.navidrome.core.subsonic.ServerDraft
+import com.amplayer.navidrome.core.network.CredentialCipher
+import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.SubsonicClientFactory
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
-import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse

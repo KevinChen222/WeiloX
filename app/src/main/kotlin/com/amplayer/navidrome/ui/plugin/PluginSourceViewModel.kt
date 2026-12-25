@@ -25,8 +25,8 @@ import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginUpdateAvailability
 import com.amplayer.navidrome.core.source.PluginUpdateResult
 import com.amplayer.navidrome.core.source.PluginWebAuthSessionMetadata
-import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.CoverArtworkCache
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext

@@ -33,7 +33,7 @@ import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
-import com.amplayer.navidrome.core.subsonic.ServerDraft
+import com.amplayer.navidrome.core.network.ServerDraft
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import org.junit.Assert.assertEquals

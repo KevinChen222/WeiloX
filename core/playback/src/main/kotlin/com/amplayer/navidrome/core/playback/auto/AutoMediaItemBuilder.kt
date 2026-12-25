@@ -11,7 +11,7 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.R
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
 
 /**
  * Builds Android Auto / WearOS Media3 [MediaItem] descriptors with bounded artwork URIs.

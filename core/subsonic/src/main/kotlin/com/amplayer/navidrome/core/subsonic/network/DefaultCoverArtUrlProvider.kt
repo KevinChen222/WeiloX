@@ -3,18 +3,17 @@ package com.amplayer.navidrome.core.subsonic.network
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.PluginCoverArtUrlResolver
+import com.amplayer.navidrome.core.network.ResolvedMediaUrl
+import com.amplayer.navidrome.core.network.ServerRepository
+import com.amplayer.navidrome.core.network.shareSubsonicRouteBudget
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
-import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.PluginCoverKeyNormalizer
-import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
-import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
 import com.amplayer.navidrome.core.subsonic.auth.SubsonicAuthGenerator
-import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
 import kotlinx.coroutines.flow.first
 import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
 internal class DefaultCoverArtUrlProvider(
@@ -38,7 +37,12 @@ internal class DefaultCoverArtUrlProvider(
     ): List<ResolvedMediaUrl> {
         if (coverArtId.isBlank()) return emptyList()
         if (serverId.isPluginId) {
-            return resolvePluginCoverArtCandidates(serverId, coverArtId, sizePx)
+            return PluginCoverArtUrlResolver.resolveCandidates(
+                serverId = serverId,
+                coverArtId = coverArtId,
+                sizePx = sizePx,
+                artworkUrlResolver = artworkUrlResolver,
+            )
         }
         if (!serverId.isSubsonicServerId) return emptyList()
         return buildAuthenticatedEndpointCandidates(serverId, "getCoverArt") { urlBuilder ->
@@ -47,48 +51,6 @@ internal class DefaultCoverArtUrlProvider(
                 urlBuilder.addQueryParameter("size", sizePx.toString())
             }
         }
-    }
-
-    private suspend fun resolvePluginCoverArtCandidates(
-        serverId: ServerId,
-        coverArtId: String,
-        sizePx: Int?,
-    ): List<ResolvedMediaUrl> {
-        val resolved = artworkUrlResolver
-            ?.takeIf { it.supports(serverId) }
-            ?.resolveArtwork(serverId = serverId, coverArtId = coverArtId, sizePx = sizePx)
-        if (resolved != null) {
-            val url = PluginCoverKeyNormalizer.substituteSizeTemplate(resolved.url.trim(), sizePx)
-            if (isSupportedPluginArtworkUrl(url)) {
-                return listOf(
-                    ResolvedMediaUrl(
-                        endpointId = PLUGIN_ARTWORK_ENDPOINT_ID,
-                        baseUrl = url,
-                        url = url,
-                        headers = PluginOutboundUrlGuard.attachInternalServerIdHeader(resolved.headers, serverId),
-                    ),
-                )
-            }
-            return emptyList()
-        }
-        val directUrl = PluginCoverKeyNormalizer.substituteSizeTemplate(coverArtId.trim(), sizePx)
-        if (isSupportedPluginArtworkUrl(directUrl)) {
-            return listOf(
-                ResolvedMediaUrl(
-                    endpointId = PLUGIN_ARTWORK_ENDPOINT_ID,
-                    baseUrl = directUrl,
-                    url = directUrl,
-                    headers = PluginOutboundUrlGuard.attachInternalServerIdHeader(emptyMap(), serverId),
-                ),
-            )
-        }
-        return emptyList()
-    }
-
-    private fun isSupportedPluginArtworkUrl(rawUrl: String): Boolean {
-        val parsed = rawUrl.toHttpUrlOrNull() ?: return false
-        return parsed.scheme.equals("https", ignoreCase = true) ||
-            parsed.scheme.equals("http", ignoreCase = true)
     }
 
     override suspend fun buildStreamUrl(
@@ -220,9 +182,5 @@ internal class DefaultCoverArtUrlProvider(
                 )
             }.getOrNull()
         }
-    }
-
-    private companion object {
-        const val PLUGIN_ARTWORK_ENDPOINT_ID: String = "plugin-artwork"
     }
 }

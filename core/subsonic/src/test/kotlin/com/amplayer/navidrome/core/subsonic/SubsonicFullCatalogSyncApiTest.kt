@@ -1,17 +1,20 @@
 package com.amplayer.navidrome.core.subsonic
 
+import com.amplayer.navidrome.core.network.AesGcmJvmCredentialCipher
+import com.amplayer.navidrome.core.network.ServerDraft
+import com.amplayer.navidrome.core.network.ServerRepository
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.ServerConfig
-import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
-import com.amplayer.navidrome.core.subsonic.network.SubsonicTraffic
-import com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository
-import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.network.SubsonicTraffic
+import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async

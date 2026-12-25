@@ -46,7 +46,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
 import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControlDefaults
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.AppleMusicTheme
-import com.amplayer.navidrome.core.subsonic.ServerDraft
+import com.amplayer.navidrome.core.network.ServerDraft
 import java.util.Locale
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals

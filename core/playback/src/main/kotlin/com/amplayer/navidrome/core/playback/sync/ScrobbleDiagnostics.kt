@@ -1,6 +1,6 @@
 package com.amplayer.navidrome.core.playback.sync
 
-import com.amplayer.navidrome.core.subsonic.InsecureHttpNotAllowedException
+import com.amplayer.navidrome.core.network.InsecureHttpNotAllowedException
 import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
 import java.io.IOException

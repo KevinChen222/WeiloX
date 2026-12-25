@@ -1,5 +1,12 @@
 package com.amplayer.navidrome.core.subsonic
 
+import com.amplayer.navidrome.core.network.AesGcmJvmCredentialCipher
+import com.amplayer.navidrome.core.network.CertificatePinMismatchException
+import com.amplayer.navidrome.core.network.ConflictingCertificatePinException
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.CoverArtworkCache
+import com.amplayer.navidrome.core.network.CoverArtworkKey
+import com.amplayer.navidrome.core.network.ServerDraft
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -16,10 +23,10 @@ import com.amplayer.navidrome.core.subsonic.network.DefaultCoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
-import com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository
-import com.amplayer.navidrome.core.subsonic.tls.CertificateFingerprint
-import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
+import com.amplayer.navidrome.core.network.tls.CertificateFingerprint
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -494,7 +501,7 @@ class MultiEndpointRoutingAndSecurityTest {
             assertEquals(listOf("ep-2"), coverCandidates.map { it.endpointId })
             assertEquals(EndpointRouteMode.LOCK_PINNED, coverCandidates.single().routeMode)
             ep2Server.enqueue(MockResponse().setResponseCode(502))
-            val coverCache = CoverArtworkCache(disk = null)
+            val coverCache = CoverArtworkCache.inMemory()
             assertNull(coverCache.load(CoverArtworkKey(saved.id, "cov-1", 400), client, urlProvider))
             assertEquals(5, ep2Server.requestCount)
             assertEquals("LOCK_PINNED must never failover CoverArt to alternate", 1, ep1Server.requestCount)

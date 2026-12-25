@@ -19,8 +19,8 @@ import com.amplayer.navidrome.core.playback.media.MediaMetadataMapper
 import com.amplayer.navidrome.core.playback.queue.DualTierQueueManager
 import com.amplayer.navidrome.core.playback.sync.ScrobbleSubmissionSink
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicInteger

@@ -10,8 +10,8 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.source.PluginBackupEntry
-import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerBackupEntry
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.local.LocalScannerConfig
 import java.io.InputStream
 import kotlinx.serialization.Serializable

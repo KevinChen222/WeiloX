@@ -13,9 +13,9 @@ import com.amplayer.navidrome.core.recommendations.OfflineCandidateMode
 import com.amplayer.navidrome.core.recommendations.OfflineEvaluationOptions
 import com.amplayer.navidrome.core.recommendations.OfflineRecommendationEvaluator
 import com.amplayer.navidrome.core.recommendations.RecommendationDebugSnapshotCodec
-import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
-import com.amplayer.navidrome.core.subsonic.ServerDraft
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerBackupEntry
+import com.amplayer.navidrome.core.network.ServerDraft
+import com.amplayer.navidrome.core.network.ServerRepository
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets

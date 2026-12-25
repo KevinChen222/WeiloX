@@ -1,5 +1,16 @@
 package com.amplayer.navidrome.core.subsonic
 
+import com.amplayer.navidrome.core.network.AesGcmJvmCredentialCipher
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.CoverArtworkAlbum
+import com.amplayer.navidrome.core.network.CoverArtworkCache
+import com.amplayer.navidrome.core.network.CoverArtworkKey
+import com.amplayer.navidrome.core.network.PluginCoverKeyNormalizer
+import com.amplayer.navidrome.core.network.PluginOkHttpClient
+import com.amplayer.navidrome.core.network.PluginOkHttpClientFactory
+import com.amplayer.navidrome.core.network.ServerBackupEntry
+import com.amplayer.navidrome.core.network.normalizeAndValidateServerBackup
+import com.amplayer.navidrome.core.network.validateServerBackup
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -9,9 +20,9 @@ import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.subsonic.network.DefaultCoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
-import com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository
-import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -208,8 +219,9 @@ class PluginServerAndArtworkWiringTest {
             )
 
             val diskDir = tempFolder.newFolder("plugin_cover_disk")
-            val cache = CoverArtworkCache(
-                disk = CoverArtworkDiskStore(diskDir) { 2L * 1024L * 1024L },
+            val cache = CoverArtworkCache.forDirectory(
+                directory = diskDir,
+                maxBytes = { 2L * 1024L * 1024L },
                 defaultPluginClient = pluginClient,
             )
 
@@ -335,8 +347,11 @@ class PluginServerAndArtworkWiringTest {
             }
 
             val diskDir = tempFolder.newFolder("norm_cover_disk")
-            val store = CoverArtworkDiskStore(diskDir) { 2L * 1024L * 1024L }
-            val cache = CoverArtworkCache(disk = store, defaultPluginClient = pluginClient)
+            val cache = CoverArtworkCache.forDirectory(
+                directory = diskDir,
+                maxBytes = { 2L * 1024L * 1024L },
+                defaultPluginClient = pluginClient,
+            )
 
             // 1. Initial load from search variant performs 1 HTTP request and writes 1 disk artwork entry.
             val first = cache.load(
@@ -362,7 +377,11 @@ class PluginServerAndArtworkWiringTest {
             }
 
             // 3. Cold CoverArtworkCache instance (simulating restart / source switch) hits the EXACT SAME disk entry!
-            val restarted = CoverArtworkCache(disk = store, defaultPluginClient = pluginClient)
+            val restarted = CoverArtworkCache.forDirectory(
+                directory = diskDir,
+                maxBytes = { 2L * 1024L * 1024L },
+                defaultPluginClient = pluginClient,
+            )
             val diskHit = restarted.load(
                 key = CoverArtworkKey(pluginId, playlistVariant, 400),
                 client = pluginClient,
@@ -408,8 +427,9 @@ class PluginServerAndArtworkWiringTest {
             }
 
             val diskDir = tempFolder.newFolder("per_server_cover_disk")
-            val cache = CoverArtworkCache(
-                disk = CoverArtworkDiskStore(diskDir) { 4L * 1024L * 1024L },
+            val cache = CoverArtworkCache.forDirectory(
+                directory = diskDir,
+                maxBytes = { 4L * 1024L * 1024L },
                 defaultPluginClient = client,
             )
 
@@ -630,8 +650,9 @@ class PluginServerAndArtworkWiringTest {
             )
 
             val diskDir = tempFolder.newFolder("size_tpl_disk")
-            val cache = CoverArtworkCache(
-                disk = CoverArtworkDiskStore(diskDir) { 4L * 1024L * 1024L },
+            val cache = CoverArtworkCache.forDirectory(
+                directory = diskDir,
+                maxBytes = { 4L * 1024L * 1024L },
                 defaultPluginClient = pluginClient,
             )
             val album = CoverArtworkAlbum(albumId = "alb-88", albumTitle = "Template Album", albumArtist = "Artist")

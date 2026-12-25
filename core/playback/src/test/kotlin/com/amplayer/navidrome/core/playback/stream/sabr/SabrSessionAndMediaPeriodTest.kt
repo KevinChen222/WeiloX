@@ -39,7 +39,7 @@ import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 import com.amplayer.navidrome.core.source.StreamMediaFormat
-import com.amplayer.navidrome.core.subsonic.PluginOkHttpClientFactory
+import com.amplayer.navidrome.core.network.PluginOkHttpClientFactory
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger

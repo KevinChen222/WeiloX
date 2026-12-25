@@ -9,20 +9,18 @@ import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerEndpoint
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.CertificatePinMismatchException
-import com.amplayer.navidrome.core.subsonic.SelfSignedCertException
+import com.amplayer.navidrome.core.network.*
 import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.subsonic.SubsonicRouteResult
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
-import com.amplayer.navidrome.core.subsonic.httpRetryAfterMillis
 import com.amplayer.navidrome.core.subsonic.auth.SubsonicAuthGenerator
 import com.amplayer.navidrome.core.subsonic.dto.SubsonicEnvelopeDto
 import com.amplayer.navidrome.core.subsonic.dto.SubsonicMappers
 import com.amplayer.navidrome.core.subsonic.dto.SubsonicResponseDto
 import com.amplayer.navidrome.core.subsonic.model.PingResult
-import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
-import com.amplayer.navidrome.core.subsonic.tls.TofuExceptionUnwrappingInterceptor
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.network.tls.TofuExceptionUnwrappingInterceptor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -53,7 +51,7 @@ class SubsonicHttpStatusException internal constructor(
 }
 
 /**
- * Low-level Subsonic / OpenSubsonic REST executor decoupled from [com.amplayer.navidrome.core.subsonic.ServerRepository]
+ * Low-level Subsonic / OpenSubsonic REST executor decoupled from [com.amplayer.navidrome.core.network.ServerRepository]
  * so both `ServerRepository` (onboarding/testing) and `SubsonicApiClient` share identical auth,
  * `formPost`, TOFU TLS, failover, and error parsing logic without cyclic DI dependencies.
  */

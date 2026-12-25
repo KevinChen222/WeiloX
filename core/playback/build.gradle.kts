@@ -18,6 +18,7 @@ dependencies {
     api(projects.core.model)
     api(projects.core.source)
     implementation(projects.core.common)
+    implementation(projects.core.network)
     implementation(projects.core.subsonic)
     api(projects.core.database)
     implementation(project(":core:media-container"))

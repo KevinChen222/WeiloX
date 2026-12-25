@@ -57,8 +57,8 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
-import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.AlbumWithSongs
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.AlbumDetailScreen
 import com.amplayer.navidrome.ui.PlaylistDetailScreen
 import com.amplayer.navidrome.ui.common.AmTrackMoreButtonDefaults

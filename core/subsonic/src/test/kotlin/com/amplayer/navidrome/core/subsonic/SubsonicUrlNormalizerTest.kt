@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.core.subsonic
 
+import com.amplayer.navidrome.core.network.InsecureHttpNotAllowedException
+import com.amplayer.navidrome.core.network.InvalidServerUrlQueryOrFragmentException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows

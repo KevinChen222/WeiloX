@@ -35,7 +35,7 @@ import com.amplayer.navidrome.core.recommendations.ListenSignal
 import com.amplayer.navidrome.core.recommendations.RankInput
 import com.amplayer.navidrome.core.recommendations.SongServerSignal
 import com.amplayer.navidrome.core.recommendations.TargetedRecallPlanner
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.subsonic.SubsonicRouteResult

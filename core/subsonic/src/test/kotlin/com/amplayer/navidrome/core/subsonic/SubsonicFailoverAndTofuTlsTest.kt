@@ -1,5 +1,10 @@
 package com.amplayer.navidrome.core.subsonic
 
+import com.amplayer.navidrome.core.network.AesGcmJvmCredentialCipher
+import com.amplayer.navidrome.core.network.CertificatePinMismatchException
+import com.amplayer.navidrome.core.network.SelfSignedCertException
+import com.amplayer.navidrome.core.network.ServerDraft
+import com.amplayer.navidrome.core.network.SharedOkHttpClient
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -7,13 +12,13 @@ import com.amplayer.navidrome.core.subsonic.network.DefaultSubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
 import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
-import com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository
-import com.amplayer.navidrome.core.subsonic.tls.CertificateFingerprint
-import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
-import com.amplayer.navidrome.core.subsonic.tls.TofuExceptionUnwrappingInterceptor
-import com.amplayer.navidrome.core.subsonic.tls.TofuPinMismatchCertificateException
-import com.amplayer.navidrome.core.subsonic.tls.TofuUntrustedCertificateException
+import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
+import com.amplayer.navidrome.core.network.tls.CertificateFingerprint
+import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.network.tls.TofuExceptionUnwrappingInterceptor
+import com.amplayer.navidrome.core.network.tls.TofuPinMismatchCertificateException
+import com.amplayer.navidrome.core.network.tls.TofuUntrustedCertificateException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json

@@ -4,7 +4,7 @@ import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.database.mapper.toDomain
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtworkAlbumLookup
-import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
+import com.amplayer.navidrome.core.network.CoverArtworkAlbum
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn

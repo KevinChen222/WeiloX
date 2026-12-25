@@ -64,11 +64,11 @@ import com.amplayer.navidrome.core.source.StreamCachePolicy
 import com.amplayer.navidrome.core.source.StreamMediaFormat
 import com.amplayer.navidrome.core.source.StreamResolutionHints
 import com.amplayer.navidrome.core.source.StreamUrlResolver
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.PluginOkHttpClientFactory
-import com.amplayer.navidrome.core.subsonic.PluginOutboundBlockedException
-import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
-import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.PluginOkHttpClientFactory
+import com.amplayer.navidrome.core.network.PluginOutboundBlockedException
+import com.amplayer.navidrome.core.network.ResolvedMediaUrl
+import com.amplayer.navidrome.core.network.ServerRepository
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.ServerSocket

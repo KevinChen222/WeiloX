@@ -51,7 +51,7 @@ import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginRateLimitInspector
 import com.amplayer.navidrome.core.source.PluginRateLimitSnapshot
-import com.amplayer.navidrome.core.subsonic.diagnostics.CoverCacheDiagnosticsHook
+import com.amplayer.navidrome.core.network.diagnostics.CoverCacheDiagnosticsHook
 import java.nio.file.Files
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf

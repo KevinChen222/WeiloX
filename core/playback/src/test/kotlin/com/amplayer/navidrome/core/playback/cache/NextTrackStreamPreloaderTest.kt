@@ -18,9 +18,9 @@ import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamMediaFormat
-import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
-import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
-import com.amplayer.navidrome.core.subsonic.network.SubsonicTraffic
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
+import com.amplayer.navidrome.core.network.ResolvedMediaUrl
+import com.amplayer.navidrome.core.network.SubsonicTraffic
 import java.io.File
 import java.io.IOException
 import java.util.NavigableSet

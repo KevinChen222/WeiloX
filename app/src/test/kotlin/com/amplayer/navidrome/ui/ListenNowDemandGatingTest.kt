@@ -21,7 +21,7 @@ import com.amplayer.navidrome.core.model.StarredItems
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.IndexesResult
 import com.amplayer.navidrome.core.subsonic.model.PingResult
-import com.amplayer.navidrome.core.subsonic.model.SearchResults
+import com.amplayer.navidrome.core.model.SearchResults
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.ui.browse.resolveNewlyEnabledHomeSections
 import kotlinx.collections.immutable.ImmutableList
