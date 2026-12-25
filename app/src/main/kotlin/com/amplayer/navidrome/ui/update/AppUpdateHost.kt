@@ -11,7 +11,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.update.AppUpdateEvent
 import com.amplayer.navidrome.update.AppUpdateViewModel
@@ -39,7 +38,7 @@ internal fun AppShellUpdateHost() {
     val uiState by appUpdateViewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(appUpdateViewModel) {
-        appUpdateViewModel.triggerAutoCheckIfNeeded()
+        appUpdateViewModel.onAppLaunch()
     }
 
     DisposableEffect(lifecycleOwner, appUpdateViewModel) {
@@ -55,12 +54,6 @@ internal fun AppShellUpdateHost() {
     LaunchedEffect(appUpdateViewModel, toastController, context) {
         appUpdateViewModel.events.collect { event ->
             when (event) {
-                AppUpdateEvent.UpToDate -> {
-                    toastController.showSuccess(
-                        context.getString(R.string.update_toast_up_to_date, uiState.currentVersionName),
-                    )
-                }
-
                 is AppUpdateEvent.CheckFailed -> {
                     toastController.showError(formatUpdateErrorMessage(context, event.error))
                 }

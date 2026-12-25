@@ -10,6 +10,9 @@
 
     <!-- 弹窗标题与徽章 -->
     <string name="update_dialog_title_available">发现新版本</string>
+    <string name="update_dialog_title_succeeded">更新成功</string>
+    <string name="update_dialog_title_up_to_date_stable">已是最新稳定版</string>
+    <string name="update_dialog_title_up_to_date_prerelease">已是最新测试版</string>
     <string name="update_dialog_title_downloading">正在下载更新</string>
     <string name="update_dialog_title_permission">需要安装权限</string>
     <string name="update_dialog_title_ready">准备安装</string>
@@ -28,6 +31,7 @@
     <string name="update_action_cancel">取消</string>
     <string name="update_action_retry">重试</string>
     <string name="update_action_close">关闭</string>
+    <string name="update_action_got_it">知道了</string>
     <string name="update_action_install">立即安装</string>
     <string name="update_action_open_settings">前往设置</string>
 

@@ -1,5 +1,10 @@
 package com.amplayer.navidrome.update
 
+import com.amplayer.navidrome.automation.AppAutomationStateProvider
+import com.amplayer.navidrome.core.automation.registry.NavigationRegistry
+import com.amplayer.navidrome.core.automation.registry.TargetRegistry
+import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.ui.settings.SettingsAutomationContributor
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -10,6 +15,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -63,6 +69,28 @@ class AppUpdateViewModelTest {
             openSettingsCalls++
             return Result.success(Unit)
         }
+    }
+
+    private class FakeVersionTracker(
+        var nextNotice: PostUpgradeNotice? = null,
+        var bundledNotes: String = "- 内置中文日志",
+    ) : AppUpdateVersionTracker {
+        var acknowledgeCalls: Int = 0
+        val recordedPendingInstalls = mutableListOf<AppUpdateRelease>()
+
+        override suspend fun evaluateLaunch(): PostUpgradeNotice? =
+            if (acknowledgeCalls > 0) null else nextNotice
+
+        override suspend fun acknowledgeUpgradeNotice() {
+            acknowledgeCalls++
+            nextNotice = null
+        }
+
+        override suspend fun recordPendingInstall(release: AppUpdateRelease) {
+            recordedPendingInstalls += release
+        }
+
+        override fun loadBundledReleaseNotes(): String = bundledNotes
     }
 
     @Test
@@ -130,11 +158,13 @@ class AppUpdateViewModelTest {
     }
 
     @Test
-    fun `confirm downloads with progress, handles missing install permission, and auto-continues on resume`() = runTest {
+    fun `confirm downloads with progress, records pending install, handles permission, and auto-continues`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val repo = FakeUpdateRepository()
         val installer = FakeUpdateInstaller(canInstall = false)
+        val tracker = FakeVersionTracker()
+        val automationState = AppUpdateAutomationState()
         val release = sampleRelease(tag = "v2.0.64")
         val downloadedFile = File(tempFolder.root, "WeiloX-v2.0.64-arm64-v8a-release.apk").apply {
             writeBytes("apk".toByteArray())
@@ -156,11 +186,14 @@ class AppUpdateViewModelTest {
             autoCheckGate = AppUpdateAutoCheckGate(),
             scopeOverride = scope,
             ioDispatcher = dispatcher,
+            versionTracker = tracker,
+            automationState = automationState,
         )
 
         vm.checkForUpdatesManually()
         scope.advanceUntilIdle()
         assertTrue(vm.uiState.value.dialogState is AppUpdateDialogState.UpdateAvailable)
+        assertEquals(AppUpdateAutomationState.KIND_AVAILABLE, automationState.dialogKind)
 
         // Confirm starts download and reflects live progress
         vm.confirmUpdateAndDownload()
@@ -168,12 +201,14 @@ class AppUpdateViewModelTest {
         val downloading = vm.uiState.value.dialogState as AppUpdateDialogState.Downloading
         assertEquals(50, downloading.progress.percent)
         assertEquals(1, repo.downloadCalls)
+        assertEquals(AppUpdateAutomationState.KIND_DOWNLOADING, automationState.dialogKind)
 
-        // Complete download while permission is NOT granted -> PermissionRequired
+        // Complete download while permission is NOT granted -> PermissionRequired & pending install persisted
         finishDownload.complete(Unit)
         scope.advanceUntilIdle()
         assertTrue(vm.uiState.value.dialogState is AppUpdateDialogState.PermissionRequired)
         assertTrue(installer.launchedApkFiles.isEmpty())
+        assertEquals(listOf(release), tracker.recordedPendingInstalls)
 
         // User opens unknown-app-sources settings, grants permission, and returns to app
         vm.openUnknownAppSourcesSettings()
@@ -194,6 +229,7 @@ class AppUpdateViewModelTest {
         val scope = TestScope(dispatcher)
         val repo = FakeUpdateRepository()
         val installer = FakeUpdateInstaller(canInstall = true)
+        val automationState = AppUpdateAutomationState()
         val release = sampleRelease(tag = "v2.0.64")
         val downloadedFile = File(tempFolder.root, "WeiloX-v2.0.64-arm64-v8a-release.apk").apply {
             writeBytes("apk".toByteArray())
@@ -217,6 +253,7 @@ class AppUpdateViewModelTest {
             autoCheckGate = AppUpdateAutoCheckGate(),
             scopeOverride = scope,
             ioDispatcher = dispatcher,
+            automationState = automationState,
         )
 
         vm.checkForUpdatesManually()
@@ -227,6 +264,7 @@ class AppUpdateViewModelTest {
         val errorState = vm.uiState.value.dialogState as AppUpdateDialogState.Error
         assertEquals(UpdateErrorKind.TIMEOUT, errorState.error.kind)
         assertEquals(release, errorState.release)
+        assertEquals(AppUpdateAutomationState.KIND_ERROR, automationState.dialogKind)
 
         vm.retry()
         scope.advanceUntilIdle()
@@ -236,13 +274,15 @@ class AppUpdateViewModelTest {
     }
 
     @Test
-    fun `toggling beta updates off clears cached prerelease badge and manual up-to-date emits event`() = runTest {
+    fun `toggling beta off clears prerelease badge and manual UpToDate opens stable or beta dialog with fallback`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
-        val repo = FakeUpdateRepository()
+        val repo = FakeUpdateRepository(currentVersionName = "2.0.80")
         val installer = FakeUpdateInstaller()
+        val tracker = FakeVersionTracker(bundledNotes = "- 内置兜底中文日志")
+        val automationState = AppUpdateAutomationState()
         val betaPref = MutableStateFlow(true)
-        val prerelease = sampleRelease(tag = "v2.0.64", isPrerelease = true)
+        val prerelease = sampleRelease(tag = "v2.0.81", isPrerelease = true)
         repo.nextCheckResult = UpdateCheckResult.UpdateAvailable(prerelease)
 
         val vm = AppUpdateViewModel(
@@ -252,6 +292,8 @@ class AppUpdateViewModelTest {
             autoCheckGate = AppUpdateAutoCheckGate(),
             scopeOverride = scope,
             ioDispatcher = dispatcher,
+            versionTracker = tracker,
+            automationState = automationState,
         )
 
         vm.checkForUpdatesManually()
@@ -265,13 +307,179 @@ class AppUpdateViewModelTest {
         assertEquals(UpdateCheckStatus.Idle, vm.uiState.value.checkStatus)
         assertEquals(AppUpdateDialogState.Hidden, vm.uiState.value.dialogState)
 
-        // Manual check now returns UpToDate and emits UpToDate toast event
-        repo.nextCheckResult = UpdateCheckResult.UpToDate("2.0.63")
+        // Manual check now returns UpToDate (Stable) with CI-wrapped notes -> opens UpToDate dialog
+        repo.nextCheckResult = UpdateCheckResult.UpToDate(
+            currentVersion = "2.0.80",
+            currentRelease = CurrentReleaseSummary(
+                tagName = "v2.0.80",
+                versionName = "2.0.80",
+                isPrerelease = false,
+                releaseNotes = "## WeiloX v2.0.80\n\n### 更新内容\n\n- 正式版更新内容\n\n### SHA-256 Checksums\n```text\n123\n```",
+                channelIsPrerelease = false,
+            ),
+        )
         vm.checkForUpdatesManually()
         scope.advanceUntilIdle()
         assertEquals(false, repo.lastIncludePrereleases)
         assertTrue(vm.uiState.value.checkStatus is UpdateCheckStatus.UpToDate)
-        assertEquals(AppUpdateEvent.UpToDate, vm.events.first())
+        val stableDialog = vm.uiState.value.dialogState as AppUpdateDialogState.UpToDate
+        assertEquals("2.0.80", stableDialog.versionName)
+        assertFalse(stableDialog.isPrerelease)
+        assertEquals("- 正式版更新内容", stableDialog.releaseNotes)
+        assertEquals(AppUpdateAutomationState.KIND_UP_TO_DATE, automationState.dialogKind)
+
+        // Dismiss closes dialog cleanly
+        vm.dismissDialog()
+        assertEquals(AppUpdateDialogState.Hidden, vm.uiState.value.dialogState)
+        assertEquals(AppUpdateAutomationState.KIND_NONE, automationState.dialogKind)
+
+        // Manual check on prerelease with empty remote notes falls back to bundled Chinese notes
+        betaPref.value = true
+        repo.nextCheckResult = UpdateCheckResult.UpToDate(
+            currentVersion = "2.0.80",
+            currentRelease = CurrentReleaseSummary(
+                tagName = "v2.0.80",
+                versionName = "2.0.80",
+                isPrerelease = true,
+                releaseNotes = "",
+                channelIsPrerelease = true,
+            ),
+        )
+        vm.checkForUpdatesManually()
+        scope.advanceUntilIdle()
+        val betaDialog = vm.uiState.value.dialogState as AppUpdateDialogState.UpToDate
+        assertTrue(betaDialog.isPrerelease)
+        assertEquals("- 内置兜底中文日志", betaDialog.releaseNotes)
+
+        // Network failure during manual check emits CheckFailed event and never shows false UpToDate
+        vm.dismissDialog()
+        val error = UpdateError(UpdateErrorKind.NETWORK, detail = "offline")
+        repo.nextCheckResult = UpdateCheckResult.Failed(error)
+        vm.checkForUpdatesManually()
+        scope.advanceUntilIdle()
+        assertEquals(AppUpdateDialogState.Hidden, vm.uiState.value.dialogState)
+        assertEquals(AppUpdateEvent.CheckFailed(error), vm.events.first())
+    }
+
+    @Test
+    fun `onAppLaunch shows one-shot UpdateSucceeded on upgrade, acknowledges on dismiss, and defers auto-check`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = FakeUpdateRepository(currentVersionName = "2.0.80")
+        val installer = FakeUpdateInstaller()
+        val tracker = FakeVersionTracker(
+            nextNotice = PostUpgradeNotice(
+                versionName = "2.0.80",
+                isPrerelease = false,
+                releaseNotes = "- 升级后首开中文日志",
+            ),
+        )
+        val automationState = AppUpdateAutomationState()
+        val newerRelease = sampleRelease(tag = "v2.0.81")
+        repo.nextCheckResult = UpdateCheckResult.UpdateAvailable(newerRelease)
+
+        val vm = AppUpdateViewModel(
+            repository = repo,
+            installer = installer,
+            includePrereleasesFlow = MutableStateFlow(false),
+            autoCheckGate = AppUpdateAutoCheckGate(),
+            scopeOverride = scope,
+            ioDispatcher = dispatcher,
+            versionTracker = tracker,
+            automationState = automationState,
+        )
+
+        vm.onAppLaunch()
+        scope.advanceUntilIdle()
+
+        // Shows UpdateSucceeded first and defers background auto-check
+        val succeeded = vm.uiState.value.dialogState as AppUpdateDialogState.UpdateSucceeded
+        assertEquals("2.0.80", succeeded.versionName)
+        assertEquals(false, succeeded.isPrerelease)
+        assertEquals("- 升级后首开中文日志", succeeded.releaseNotes)
+        assertEquals(AppUpdateAutomationState.KIND_SUCCEEDED, automationState.dialogKind)
+        assertEquals(0, repo.checkCalls)
+
+        // Dismiss acknowledges tracker so same version never re-prompts, then triggers deferred auto-check
+        vm.dismissDialog()
+        scope.advanceUntilIdle()
+        assertEquals(1, tracker.acknowledgeCalls)
+        assertEquals(1, repo.checkCalls)
+        assertEquals(AppUpdateDialogState.UpdateAvailable(newerRelease), vm.uiState.value.dialogState)
+        assertEquals(AppUpdateAutomationState.KIND_AVAILABLE, automationState.dialogKind)
+    }
+
+    @Test
+    fun `onAppLaunch on fresh install skips UpdateSucceeded and auto-check UpToDate stays silent`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = FakeUpdateRepository(currentVersionName = "2.0.80")
+        val tracker = FakeVersionTracker(nextNotice = null)
+        val automationState = AppUpdateAutomationState()
+        repo.nextCheckResult = UpdateCheckResult.UpToDate("2.0.80")
+
+        val vm = AppUpdateViewModel(
+            repository = repo,
+            installer = FakeUpdateInstaller(),
+            includePrereleasesFlow = MutableStateFlow(false),
+            autoCheckGate = AppUpdateAutoCheckGate(),
+            scopeOverride = scope,
+            ioDispatcher = dispatcher,
+            versionTracker = tracker,
+            automationState = automationState,
+        )
+
+        vm.onAppLaunch()
+        scope.advanceUntilIdle()
+
+        assertEquals(1, repo.checkCalls)
+        assertEquals(AppUpdateDialogState.Hidden, vm.uiState.value.dialogState)
+        assertEquals(AppUpdateAutomationState.KIND_NONE, automationState.dialogKind)
+    }
+
+    @Test
+    fun `automation catalog registers About update targets, protected confirm action, and state extra`() {
+        val contributor = SettingsAutomationContributor()
+        val targetRegistry = TargetRegistry.createForTesting(setOf(contributor))
+        val navRegistry = NavigationRegistry.createForTesting(setOf(contributor))
+
+        assertTrue(targetRegistry.isKnownTarget("settings.about.check_updates"))
+        assertTrue(targetRegistry.isKnownTarget("settings.about.include_prereleases"))
+        assertTrue(targetRegistry.isKnownTarget("app.update.dialog"))
+        assertTrue(targetRegistry.isKnownTarget("app.update.dialog.version"))
+        assertTrue(targetRegistry.isKnownTarget("app.update.dialog.notes"))
+        assertTrue(targetRegistry.isKnownTarget("app.update.dialog.dismiss"))
+        val confirmDescriptor = requireNotNull(targetRegistry.findTarget("app.update.dialog.confirm"))
+        assertTrue(confirmDescriptor.protectedFromMutation)
+        assertTrue(navRegistry.hasEdge("settings.about.check_updates"))
+        assertTrue(navRegistry.hasEdge("settings.about.include_prereleases"))
+
+        val automationState = AppUpdateAutomationState()
+        val provider = AppAutomationStateProvider(
+            activeServerIdProvider = { null },
+            sessionEpochProvider = { 0L },
+            playbackStateProvider = { PlaybackUiState() },
+            currentRouteProvider = { "settings.about" },
+            updateDialogKindProvider = automationState::dialogKind,
+        )
+        assertEquals(
+            AppUpdateAutomationState.KIND_NONE,
+            provider.currentHostState().extras[AppAutomationStateProvider.EXTRA_UPDATE_DIALOG_KIND],
+        )
+        automationState.updateFromDialogState(
+            AppUpdateDialogState.UpToDate("2.0.80", isPrerelease = false, releaseNotes = "- 改动"),
+        )
+        assertEquals(
+            AppUpdateAutomationState.KIND_UP_TO_DATE,
+            provider.currentHostState().extras[AppAutomationStateProvider.EXTRA_UPDATE_DIALOG_KIND],
+        )
+        automationState.updateFromDialogState(
+            AppUpdateDialogState.UpdateSucceeded("2.0.80", isPrerelease = true, releaseNotes = "- 改动"),
+        )
+        assertEquals(
+            AppUpdateAutomationState.KIND_SUCCEEDED,
+            provider.currentHostState().extras[AppAutomationStateProvider.EXTRA_UPDATE_DIALOG_KIND],
+        )
     }
 
     private fun sampleRelease(tag: String, isPrerelease: Boolean = false) = AppUpdateRelease(

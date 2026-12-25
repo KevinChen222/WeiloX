@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.server.LegacyMigrationUiBridge
+import com.amplayer.navidrome.update.AppUpdateAutomationState
 import java.util.Locale
 import java.util.Optional
 import javax.inject.Inject
@@ -32,6 +33,7 @@ class AppAutomationStateProvider internal constructor(
     },
     private val activeOverlayProvider: () -> String? = { null },
     private val lyricsTelemetryProvider: () -> AutomationLyricsTelemetry = { AutomationLyricsTelemetry() },
+    private val updateDialogKindProvider: () -> String = { AppUpdateAutomationState.KIND_NONE },
 ) : AutomationHostStateProvider {
 
     @Inject
@@ -43,6 +45,7 @@ class AppAutomationStateProvider internal constructor(
         optionalPluginManager: Optional<PluginManager>,
         optionalSourceRegistry: Optional<SourceRegistry>,
         optionalLegacyMigrationBridge: Optional<LegacyMigrationUiBridge>,
+        appUpdateAutomationState: AppUpdateAutomationState,
     ) : this(
         activeServerIdProvider = serverSessionCoordinator::currentServerId,
         sessionEpochProvider = serverSessionCoordinator::currentEpoch,
@@ -71,6 +74,7 @@ class AppAutomationStateProvider internal constructor(
         },
         activeOverlayProvider = uiAutomationRegistry::activeOverlayOrNull,
         lyricsTelemetryProvider = { uiAutomationRegistry.lyricsTelemetry },
+        updateDialogKindProvider = appUpdateAutomationState::dialogKind,
     )
 
     override fun currentHostState(): AutomationHostStateSnapshot {
@@ -99,6 +103,7 @@ class AppAutomationStateProvider internal constructor(
             uiRevisionProvider()?.let { put(EXTRA_UI_REVISION, it) }
             artistPageStyleProvider()?.let { put(EXTRA_ARTIST_PAGE_STYLE, it) }
             activeOverlay?.let { put(EXTRA_ACTIVE_OVERLAY, it) }
+            put(EXTRA_UPDATE_DIALOG_KIND, updateDialogKindProvider())
         }
         val details = AutomationPlaybackStateDetails(
             positionMs = playback.positionMs,
@@ -172,5 +177,6 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_UI_REVISION: String = "uiRevision"
         const val EXTRA_ARTIST_PAGE_STYLE: String = "artistPageStyle"
         const val EXTRA_ACTIVE_OVERLAY: String = "activeOverlay"
+        const val EXTRA_UPDATE_DIALOG_KIND: String = "updateDialogKind"
     }
 }

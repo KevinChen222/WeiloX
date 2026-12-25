@@ -37,7 +37,11 @@ class GitHubReleaseSelectorTest {
             includePrereleases = false,
             supportedAbis = listOf("arm64-v8a"),
         )
-        assertEquals(ReleaseSelectionResult.UpToDate, offResult)
+        assertTrue(offResult is ReleaseSelectionResult.UpToDate)
+        val offSummary = (offResult as ReleaseSelectionResult.UpToDate).currentRelease
+        assertNotNull(offSummary)
+        assertEquals("v2.0.62", offSummary!!.tagName)
+        assertFalse(offSummary.isPrerelease)
 
         // Installed 2.0.62, beta switch ON -> offers v2.0.64 as Pre-release
         val onResult = GitHubReleaseSelector.selectBestUpdate(
@@ -58,7 +62,11 @@ class GitHubReleaseSelectorTest {
             includePrereleases = false,
             supportedAbis = listOf("arm64-v8a"),
         )
-        assertEquals(ReleaseSelectionResult.UpToDate, noDowngrade)
+        assertTrue(noDowngrade is ReleaseSelectionResult.UpToDate)
+        val noDowngradeSummary = (noDowngrade as ReleaseSelectionResult.UpToDate).currentRelease
+        assertNotNull(noDowngradeSummary)
+        assertEquals("v2.0.64", noDowngradeSummary!!.tagName)
+        assertTrue(noDowngradeSummary.isPrerelease)
 
         // Installed 2.0.64, v2.0.64 promoted to stable -> equal -> UpToDate
         val promotedReleases = listOf(
@@ -74,7 +82,11 @@ class GitHubReleaseSelectorTest {
             includePrereleases = false,
             supportedAbis = listOf("arm64-v8a"),
         )
-        assertEquals(ReleaseSelectionResult.UpToDate, promotedResult)
+        assertTrue(promotedResult is ReleaseSelectionResult.UpToDate)
+        val promotedSummary = (promotedResult as ReleaseSelectionResult.UpToDate).currentRelease
+        assertNotNull(promotedSummary)
+        assertEquals("v2.0.64", promotedSummary!!.tagName)
+        assertFalse(promotedSummary.isPrerelease)
     }
 
     @Test
@@ -134,7 +146,11 @@ class GitHubReleaseSelectorTest {
             includePrereleases = true,
             supportedAbis = listOf("arm64-v8a"),
         )
-        assertEquals(ReleaseSelectionResult.UpToDate, alreadyOnStable)
+        assertTrue(alreadyOnStable is ReleaseSelectionResult.UpToDate)
+        val alreadyOnStableSummary = (alreadyOnStable as ReleaseSelectionResult.UpToDate).currentRelease
+        assertNotNull(alreadyOnStableSummary)
+        assertEquals("2.0.65", alreadyOnStableSummary!!.versionName)
+        assertFalse(alreadyOnStableSummary.isPrerelease)
     }
 
     @Test

@@ -6,9 +6,7 @@ import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
-import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -23,80 +21,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
-
-/**
- * Process-scoped cooldown gate ensuring automatic startup update checks execute at most once
- * per process (or after [cooldownMs] elapses), never nagging users across Activity recreations.
- */
-@Singleton
-class AppUpdateAutoCheckGate @Inject constructor() {
-    private val lastAttemptEpochMs = AtomicLong(NEVER)
-
-    fun tryClaim(nowEpochMs: Long, cooldownMs: Long = DEFAULT_COOLDOWN_MS): Boolean {
-        while (true) {
-            val prev = lastAttemptEpochMs.get()
-            if (prev != NEVER && nowEpochMs - prev < cooldownMs) {
-                return false
-            }
-            if (lastAttemptEpochMs.compareAndSet(prev, nowEpochMs)) {
-                return true
-            }
-        }
-    }
-
-    companion object {
-        private const val NEVER: Long = Long.MIN_VALUE
-        const val DEFAULT_COOLDOWN_MS: Long = 6L * 60L * 60L * 1000L
-    }
-}
-
-sealed interface UpdateCheckStatus {
-    data object Idle : UpdateCheckStatus
-    data object Checking : UpdateCheckStatus
-    data class UpToDate(val checkedAtEpochMs: Long) : UpdateCheckStatus
-    data class UpdateAvailable(val release: AppUpdateRelease) : UpdateCheckStatus
-    data class Failed(val error: UpdateError) : UpdateCheckStatus
-}
-
-sealed interface AppUpdateDialogState {
-    data object Hidden : AppUpdateDialogState
-    data class UpdateAvailable(val release: AppUpdateRelease) : AppUpdateDialogState
-    data class Downloading(
-        val release: AppUpdateRelease,
-        val progress: ApkDownloadProgress,
-    ) : AppUpdateDialogState
-
-    data class PermissionRequired(
-        val release: AppUpdateRelease,
-        val apkFile: File,
-        val checksumVerified: Boolean,
-    ) : AppUpdateDialogState
-
-    data class ReadyToInstall(
-        val release: AppUpdateRelease,
-        val apkFile: File,
-        val checksumVerified: Boolean,
-    ) : AppUpdateDialogState
-
-    data class Error(
-        val release: AppUpdateRelease?,
-        val error: UpdateError,
-    ) : AppUpdateDialogState
-}
-
-data class AppUpdateUiState(
-    val currentVersionName: String,
-    val checkStatus: UpdateCheckStatus = UpdateCheckStatus.Idle,
-    val dialogState: AppUpdateDialogState = AppUpdateDialogState.Hidden,
-)
-
-sealed interface AppUpdateEvent {
-    data object UpToDate : AppUpdateEvent
-    data class CheckFailed(val error: UpdateError) : AppUpdateEvent
-    data class InstallLaunchFailed(val error: UpdateError) : AppUpdateEvent
-}
 
 @HiltViewModel
 class AppUpdateViewModel internal constructor(
@@ -107,6 +33,8 @@ class AppUpdateViewModel internal constructor(
     scopeOverride: CoroutineScope?,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowEpochMs: () -> Long = System::currentTimeMillis,
+    private val versionTracker: AppUpdateVersionTracker = NoOpAppUpdateVersionTracker,
+    private val automationState: AppUpdateAutomationState = AppUpdateAutomationState(),
 ) : ViewModel() {
 
     @Inject
@@ -115,6 +43,8 @@ class AppUpdateViewModel internal constructor(
         installer: AppUpdateInstaller,
         uiPreferencesRepository: AppUiPreferencesRepository,
         autoCheckGate: AppUpdateAutoCheckGate,
+        versionTracker: AppUpdateVersionTracker,
+        automationState: AppUpdateAutomationState,
     ) : this(
         repository = repository,
         installer = installer,
@@ -123,6 +53,8 @@ class AppUpdateViewModel internal constructor(
             .distinctUntilChanged(),
         autoCheckGate = autoCheckGate,
         scopeOverride = null,
+        versionTracker = versionTracker,
+        automationState = automationState,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -135,6 +67,8 @@ class AppUpdateViewModel internal constructor(
     val events: Flow<AppUpdateEvent> = _events.receiveAsFlow()
 
     private val checkInFlight = AtomicBoolean(false)
+    private val launchHandled = AtomicBoolean(false)
+    private var deferAutoCheckAfterUpgradeNotice: Boolean = false
     private var downloadJob: Job? = null
     private var dismissedTagInSession: String? = null
     private var cachedDownloadedApk: CachedApk? = null
@@ -146,10 +80,11 @@ class AppUpdateViewModel internal constructor(
     )
 
     init {
+        automationState.updateFromDialogState(AppUpdateDialogState.Hidden)
         scope.launch {
             includePrereleasesFlow.collect { includePrereleases ->
                 if (!includePrereleases) {
-                    _uiState.update { current ->
+                    updateUiState { current ->
                         val nextStatus = when (val status = current.checkStatus) {
                             is UpdateCheckStatus.UpdateAvailable if status.release.isPrerelease ->
                                 UpdateCheckStatus.Idle
@@ -163,6 +98,36 @@ class AppUpdateViewModel internal constructor(
                         current.copy(checkStatus = nextStatus, dialogState = nextDialog)
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Startup entry point: evaluates whether this launch is the first open after an upgrade
+     * (displaying the one-shot "Update Successful" dialog first) and otherwise triggers the
+     * silent cooldown-gated background update check.
+     */
+    fun onAppLaunch() {
+        if (!launchHandled.compareAndSet(false, true)) return
+        scope.launch {
+            val notice = versionTracker.evaluateLaunch()
+            if (notice != null) {
+                deferAutoCheckAfterUpgradeNotice = true
+                updateUiState { current ->
+                    if (current.dialogState is AppUpdateDialogState.Hidden) {
+                        current.copy(
+                            dialogState = AppUpdateDialogState.UpdateSucceeded(
+                                versionName = notice.versionName,
+                                isPrerelease = notice.isPrerelease,
+                                releaseNotes = notice.releaseNotes,
+                            ),
+                        )
+                    } else {
+                        current
+                    }
+                }
+            } else {
+                triggerAutoCheckIfNeeded()
             }
         }
     }
@@ -187,8 +152,6 @@ class AppUpdateViewModel internal constructor(
         ) {
             return
         }
-        // If we already finished downloading a valid APK in this session and the user had closed
-        // the dialog, let a manual check verify fresh releases (or reopen if same).
         performCheck(isManual = true)
     }
 
@@ -196,59 +159,16 @@ class AppUpdateViewModel internal constructor(
         if (!checkInFlight.compareAndSet(false, true)) return
         scope.launch {
             if (isManual) {
-                _uiState.update { it.copy(checkStatus = UpdateCheckStatus.Checking) }
+                updateUiState { it.copy(checkStatus = UpdateCheckStatus.Checking) }
             }
             try {
                 val includePrereleases = includePrereleasesFlow.first()
                 when (val result = repository.checkForUpdate(includePrereleases)) {
-                    is UpdateCheckResult.UpdateAvailable -> {
-                        val release = result.release
-                        if (isManual) {
-                            dismissedTagInSession = null
-                        }
-                        val cached = cachedDownloadedApk
-                            ?.takeIf { it.tagName == release.tagName && it.apkFile.isFile }
-                        val shouldShowDialog = isManual || dismissedTagInSession != release.tagName
-                        _uiState.update { current ->
-                            val nextDialog = when {
-                                !shouldShowDialog -> current.dialogState
-                                current.dialogState is AppUpdateDialogState.Downloading -> current.dialogState
-                                cached != null -> {
-                                    if (installer.canRequestPackageInstalls()) {
-                                        AppUpdateDialogState.ReadyToInstall(
-                                            release = release,
-                                            apkFile = cached.apkFile,
-                                            checksumVerified = cached.checksumVerified,
-                                        )
-                                    } else {
-                                        AppUpdateDialogState.PermissionRequired(
-                                            release = release,
-                                            apkFile = cached.apkFile,
-                                            checksumVerified = cached.checksumVerified,
-                                        )
-                                    }
-                                }
-                                else -> AppUpdateDialogState.UpdateAvailable(release)
-                            }
-                            current.copy(
-                                checkStatus = UpdateCheckStatus.UpdateAvailable(release),
-                                dialogState = nextDialog,
-                            )
-                        }
-                    }
-
-                    is UpdateCheckResult.UpToDate -> {
-                        _uiState.update {
-                            it.copy(checkStatus = UpdateCheckStatus.UpToDate(nowEpochMs()))
-                        }
-                        if (isManual) {
-                            _events.trySend(AppUpdateEvent.UpToDate)
-                        }
-                    }
-
+                    is UpdateCheckResult.UpdateAvailable -> handleUpdateAvailable(result.release, isManual)
+                    is UpdateCheckResult.UpToDate -> handleUpToDate(result, isManual)
                     is UpdateCheckResult.Failed -> {
                         if (isManual) {
-                            _uiState.update {
+                            updateUiState {
                                 it.copy(checkStatus = UpdateCheckStatus.Failed(result.error))
                             }
                             _events.trySend(AppUpdateEvent.CheckFailed(result.error))
@@ -263,9 +183,68 @@ class AppUpdateViewModel internal constructor(
         }
     }
 
+    private fun handleUpdateAvailable(release: AppUpdateRelease, isManual: Boolean) {
+        if (isManual) {
+            dismissedTagInSession = null
+        }
+        val cached = cachedDownloadedApk
+            ?.takeIf { it.tagName == release.tagName && it.apkFile.isFile }
+        val shouldShowDialog = isManual || dismissedTagInSession != release.tagName
+        updateUiState { current ->
+            val nextDialog = when {
+                !shouldShowDialog -> current.dialogState
+                current.dialogState is AppUpdateDialogState.Downloading -> current.dialogState
+                !isManual && current.dialogState is AppUpdateDialogState.UpdateSucceeded -> current.dialogState
+                cached != null -> {
+                    if (installer.canRequestPackageInstalls()) {
+                        AppUpdateDialogState.ReadyToInstall(
+                            release = release,
+                            apkFile = cached.apkFile,
+                            checksumVerified = cached.checksumVerified,
+                        )
+                    } else {
+                        AppUpdateDialogState.PermissionRequired(
+                            release = release,
+                            apkFile = cached.apkFile,
+                            checksumVerified = cached.checksumVerified,
+                        )
+                    }
+                }
+                else -> AppUpdateDialogState.UpdateAvailable(release)
+            }
+            current.copy(
+                checkStatus = UpdateCheckStatus.UpdateAvailable(release),
+                dialogState = nextDialog,
+            )
+        }
+    }
+
+    private fun handleUpToDate(result: UpdateCheckResult.UpToDate, isManual: Boolean) {
+        val checkedAt = nowEpochMs()
+        if (!isManual) {
+            updateUiState { it.copy(checkStatus = UpdateCheckStatus.UpToDate(checkedAt)) }
+            return
+        }
+        val summary = result.currentRelease
+        val versionName = summary?.versionName?.takeIf { it.isNotBlank() } ?: result.currentVersion
+        val isPrerelease = summary?.isPrerelease ?: false
+        val remoteNotes = ReleaseNotesParser.extractUserFacingNotes(summary?.releaseNotes)
+        val resolvedNotes = remoteNotes.ifBlank { versionTracker.loadBundledReleaseNotes() }
+        updateUiState {
+            it.copy(
+                checkStatus = UpdateCheckStatus.UpToDate(checkedAt),
+                dialogState = AppUpdateDialogState.UpToDate(
+                    versionName = versionName,
+                    isPrerelease = isPrerelease,
+                    releaseNotes = resolvedNotes,
+                ),
+            )
+        }
+    }
+
     /**
-     * Dismisses the update dialog ("Later" / outside tap / back) without starting any download.
-     * Records the dismissed tag so automatic checks do not re-prompt in the same session.
+     * Dismisses the update dialog ("Later" / "Got It" / outside tap / back) without downloading.
+     * Acknowledges one-shot upgrade notices and suppresses repeat auto-prompts in the same session.
      */
     fun dismissDialog() {
         val current = _uiState.value.dialogState
@@ -275,7 +254,17 @@ class AppUpdateViewModel internal constructor(
         if (current is AppUpdateDialogState.UpdateAvailable) {
             dismissedTagInSession = current.release.tagName
         }
-        _uiState.update { it.copy(dialogState = AppUpdateDialogState.Hidden) }
+        updateUiState { it.copy(dialogState = AppUpdateDialogState.Hidden) }
+        if (current is AppUpdateDialogState.UpdateSucceeded) {
+            val shouldRunDeferredAutoCheck = deferAutoCheckAfterUpgradeNotice
+            deferAutoCheckAfterUpgradeNotice = false
+            scope.launch {
+                versionTracker.acknowledgeUpgradeNotice()
+                if (shouldRunDeferredAutoCheck) {
+                    triggerAutoCheckIfNeeded()
+                }
+            }
+        }
     }
 
     /**
@@ -291,11 +280,14 @@ class AppUpdateViewModel internal constructor(
         val cached = cachedDownloadedApk
             ?.takeIf { it.tagName == release.tagName && it.apkFile.isFile }
         if (cached != null) {
-            proceedToInstallOrRequestPermission(
-                release = release,
-                apkFile = cached.apkFile,
-                checksumVerified = cached.checksumVerified,
-            )
+            scope.launch {
+                versionTracker.recordPendingInstall(release)
+                proceedToInstallOrRequestPermission(
+                    release = release,
+                    apkFile = cached.apkFile,
+                    checksumVerified = cached.checksumVerified,
+                )
+            }
             return
         }
 
@@ -304,7 +296,7 @@ class AppUpdateViewModel internal constructor(
             downloadedBytes = 0L,
             totalBytes = release.apkAsset.sizeBytes.takeIf { it > 0L } ?: -1L,
         )
-        _uiState.update {
+        updateUiState {
             it.copy(
                 dialogState = AppUpdateDialogState.Downloading(
                     release = release,
@@ -316,7 +308,7 @@ class AppUpdateViewModel internal constructor(
         downloadJob = scope.launch(ioDispatcher) {
             try {
                 val result = repository.downloadApk(release) { progress ->
-                    _uiState.update { current ->
+                    updateUiState { current ->
                         val active = current.dialogState
                         if (active is AppUpdateDialogState.Downloading && active.release.tagName == release.tagName) {
                             current.copy(dialogState = active.copy(progress = progress))
@@ -332,6 +324,8 @@ class AppUpdateViewModel internal constructor(
                             apkFile = result.apkFile,
                             checksumVerified = result.checksumVerified,
                         )
+                        // Persist downloaded release notes before PackageInstaller can terminate this process.
+                        versionTracker.recordPendingInstall(release)
                         proceedToInstallOrRequestPermission(
                             release = release,
                             apkFile = result.apkFile,
@@ -340,7 +334,7 @@ class AppUpdateViewModel internal constructor(
                     }
 
                     is ApkDownloadResult.Failed -> {
-                        _uiState.update {
+                        updateUiState {
                             it.copy(
                                 dialogState = AppUpdateDialogState.Error(
                                     release = release,
@@ -362,7 +356,7 @@ class AppUpdateViewModel internal constructor(
     fun cancelDownload() {
         downloadJob?.cancel()
         downloadJob = null
-        _uiState.update { current ->
+        updateUiState { current ->
             if (current.dialogState is AppUpdateDialogState.Downloading) {
                 current.copy(dialogState = AppUpdateDialogState.Hidden)
             } else {
@@ -380,7 +374,7 @@ class AppUpdateViewModel internal constructor(
             if (current.release != null) {
                 confirmUpdateAndDownload()
             } else {
-                _uiState.update { it.copy(dialogState = AppUpdateDialogState.Hidden) }
+                updateUiState { it.copy(dialogState = AppUpdateDialogState.Hidden) }
                 checkForUpdatesManually()
             }
         }
@@ -397,7 +391,7 @@ class AppUpdateViewModel internal constructor(
                 else -> null
             }
             val error = UpdateError(UpdateErrorKind.INSTALL_UNAVAILABLE, detail = cause.message)
-            _uiState.update {
+            updateUiState {
                 it.copy(dialogState = AppUpdateDialogState.Error(release = release, error = error))
             }
         }
@@ -414,7 +408,7 @@ class AppUpdateViewModel internal constructor(
         }
         if (!apkFile.isFile) {
             cachedDownloadedApk = null
-            _uiState.update {
+            updateUiState {
                 it.copy(
                     dialogState = AppUpdateDialogState.Error(
                         release = release,
@@ -424,34 +418,7 @@ class AppUpdateViewModel internal constructor(
             }
             return
         }
-        if (!installer.canRequestPackageInstalls()) {
-            _uiState.update {
-                it.copy(
-                    dialogState = AppUpdateDialogState.PermissionRequired(
-                        release = release,
-                        apkFile = apkFile,
-                        checksumVerified = checksumVerified,
-                    ),
-                )
-            }
-            return
-        }
-        _uiState.update {
-            it.copy(
-                dialogState = AppUpdateDialogState.ReadyToInstall(
-                    release = release,
-                    apkFile = apkFile,
-                    checksumVerified = checksumVerified,
-                ),
-            )
-        }
-        installer.launchInstall(apkFile).onFailure { cause ->
-            val error = UpdateError(UpdateErrorKind.INSTALL_UNAVAILABLE, detail = cause.message)
-            _uiState.update {
-                it.copy(dialogState = AppUpdateDialogState.Error(release = release, error = error))
-            }
-            _events.trySend(AppUpdateEvent.InstallLaunchFailed(error))
-        }
+        proceedToInstallOrRequestPermission(release, apkFile, checksumVerified)
     }
 
     /**
@@ -474,7 +441,7 @@ class AppUpdateViewModel internal constructor(
         checksumVerified: Boolean,
     ) {
         if (installer.canRequestPackageInstalls()) {
-            _uiState.update {
+            updateUiState {
                 it.copy(
                     dialogState = AppUpdateDialogState.ReadyToInstall(
                         release = release,
@@ -483,15 +450,9 @@ class AppUpdateViewModel internal constructor(
                     ),
                 )
             }
-            installer.launchInstall(apkFile).onFailure { cause ->
-                val error = UpdateError(UpdateErrorKind.INSTALL_UNAVAILABLE, detail = cause.message)
-                _uiState.update {
-                    it.copy(dialogState = AppUpdateDialogState.Error(release = release, error = error))
-                }
-                _events.trySend(AppUpdateEvent.InstallLaunchFailed(error))
-            }
+            launchApkInstall(release, apkFile)
         } else {
-            _uiState.update {
+            updateUiState {
                 it.copy(
                     dialogState = AppUpdateDialogState.PermissionRequired(
                         release = release,
@@ -503,8 +464,24 @@ class AppUpdateViewModel internal constructor(
         }
     }
 
+    private fun launchApkInstall(release: AppUpdateRelease, apkFile: File) {
+        installer.launchInstall(apkFile).onFailure { cause ->
+            val error = UpdateError(UpdateErrorKind.INSTALL_UNAVAILABLE, detail = cause.message)
+            updateUiState {
+                it.copy(dialogState = AppUpdateDialogState.Error(release = release, error = error))
+            }
+            _events.trySend(AppUpdateEvent.InstallLaunchFailed(error))
+        }
+    }
+
+    private fun updateUiState(transform: (AppUpdateUiState) -> AppUpdateUiState) {
+        val updated = _uiState.updateAndGet(transform)
+        automationState.updateFromDialogState(updated.dialogState)
+    }
+
     override fun onCleared() {
         downloadJob?.cancel()
+        automationState.updateFromDialogState(AppUpdateDialogState.Hidden)
         super.onCleared()
     }
 }
