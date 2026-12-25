@@ -500,3 +500,33 @@ curl -sS -X POST "http://localhost:${PORT}/mcp" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_sources","arguments":{"requestId":"mcp-sources-001"}}}'
 ```
+
+---
+
+### 备份 v6 与已装插件原包流式通道（绕开系统 SAF）
+
+> 注意：含 `&` 的 URI 必须使用双层引号（如 `"'content://...&...'"`），避免设备端 shell 截断查询参数。
+
+| 端点 | 模式 | 所需权限 / 安全门控 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `content://com.amplayer.navidrome.debug/v1/backup/export?sections=<csv>&include_local_scripts=true\|false` | `r` | 活跃会话 + `diagnostics` | 流式导出**强制零明文凭据** Backup v6 JSON（自动剥离服务器密码、API Key、自建多实例插件凭据、Cookie、Token、`userVariables` 与 `env.storage`；`sections` 支持 `all` / `appearance_and_prefs` / `audio_and_hifi` / `local_folders` / `plugins`，兼容忽略已废弃的 `listening`）。 |
+| `content://com.amplayer.navidrome.plugins/v1/plugins/export?packageId=<id>`（亦支持 `.debug` 同路径） | `r` | 活跃会话 + `plugin_install` 或 `plugin_test_read` | 直接流式导出指定已装插件的当前版本原包（`.wlxplugin` / `.zip` / `.js`），严格校验 `packageId` 零路径穿越，绝不读取 `secrets/`。 |
+| `content://com.amplayer.navidrome.debug/v1/backup/import?sections=<csv>&confirm=OVERWRITE_DEVICE_DATA&confirm_token=<token>&requestId=<id>` | `w` | 活跃会话 + 高危范围（`ui_act` + `plugin_install`）+ 前台解锁 + 本地签发的一次性 `confirm_token` | 受控按分类流式恢复 Backup v6；默认会话与预授权会话一律拒绝；`confirm_token` 绑定当前会话与授权分类且单次消费。完成后经 `/v1/backup/import/result?requestId=<id>` 读取脱敏回执。 |
+
+```bash
+# 一行导出无凭据 Backup v6（含本地插件完整包体）到电脑
+adb -s "$SERIAL" exec-out \
+  "content read --uri 'content://com.amplayer.navidrome.debug/v1/backup/export?sections=all&include_local_scripts=true'" \
+  > WeiloX_backup_v6.json
+
+# 一行提取手机当前已装插件原包到电脑
+adb -s "$SERIAL" exec-out \
+  "content read --uri 'content://com.amplayer.navidrome.plugins/v1/plugins/export?packageId=weilox.navidrome'" \
+  > weilox.navidrome.wlxplugin
+
+# 受控流式恢复（需先在设备端人工签发一次性 confirm_token）
+cat WeiloX_backup_v6.json | adb -s "$SERIAL" exec-in \
+  "content write --uri 'content://com.amplayer.navidrome.debug/v1/backup/import?sections=appearance_and_prefs,audio_and_hifi&confirm=OVERWRITE_DEVICE_DATA&confirm_token=<ONE_TIME_TOKEN>&requestId=imp-001'"
+adb -s "$SERIAL" shell content read \
+  --uri "'content://com.amplayer.navidrome.debug/v1/backup/import/result?requestId=imp-001'"
+```

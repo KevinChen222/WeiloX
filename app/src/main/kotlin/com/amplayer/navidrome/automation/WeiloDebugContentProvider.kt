@@ -9,6 +9,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import com.amplayer.navidrome.automation.streaming.AdbStreamingEntryPoint
 import com.amplayer.navidrome.core.automation.capture.RecordingUploadRegistration
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorResponse
@@ -41,6 +42,7 @@ class WeiloDebugContentProvider : ContentProvider() {
 
     override fun getType(uri: Uri): String {
         requireAuthorizedCaller()
+        resolveStreamingRouterOrNull()?.getStreamingMimeType(uri)?.let { return it }
         val normalizedPath = DebugProviderDispatcher.normalizePath(uri.path)
         return when {
             normalizedPath.startsWith(DebugDiagnosticsRouteHandler.PATH_ARTIFACTS_PREFIX) ->
@@ -95,7 +97,7 @@ class WeiloDebugContentProvider : ContentProvider() {
         return try {
             val dispatcher = resolveEntryPoint().debugProviderDispatcher()
             val normalizedPath = DebugProviderDispatcher.normalizePath(uri.path)
-            // Extension hook: streaming backup and single-plugin transfer endpoints plug in here before standard mode dispatch.
+            resolveStreamingRouterOrNull()?.openStreamingFile(uri, mode)?.let { return it }
             when (mode) {
                 MODE_READ_ONLY -> if (dispatcher.isArtifactStreamPath(normalizedPath)) {
                     openAsyncArtifactZipReadPipe(
@@ -343,6 +345,10 @@ class WeiloDebugContentProvider : ContentProvider() {
         if (validation is CallerValidationResult.Denied) {
             throw SecurityException(validation.reason)
         }
+    }
+
+    private fun resolveStreamingRouterOrNull() = context?.applicationContext?.let {
+        EntryPointAccessors.fromApplication(it, AdbStreamingEntryPoint::class.java).adbStreamingTransferRouter()
     }
 
     private fun resolveEntryPoint(): AdbAutomationEntryPoint {
