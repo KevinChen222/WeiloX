@@ -5,15 +5,14 @@ import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationS
 import com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferencesRepository
-import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
-import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.network.ServerBackupEntry
 import com.amplayer.navidrome.core.network.ServerRepository
+import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.local.LocalScannerConfig
 import com.amplayer.navidrome.local.LocalScannerConfigStore
@@ -21,54 +20,6 @@ import java.util.Optional
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
-
-internal enum class BackupRestoreStage {
-    VALIDATION,
-    PLAYBACK,
-    APPEARANCE,
-    LYRICS,
-    SERVERS,
-    LOCAL_SCANNER,
-    LISTENING_PROFILE,
-    PLUGINS,
-}
-
-/**
- * Secret-free structured error raised when backup restore fails, reporting which preference stages
- * were already persisted before [failedStage] failed.
- */
-internal class BackupRestoreException(
-    val appliedStages: Set<BackupRestoreStage>,
-    val failedStage: BackupRestoreStage,
-    cause: Throwable,
-) : RuntimeException(
-    "Backup restore failed at $failedStage after applying ${appliedStages.joinToString()}",
-    cause,
-)
-
-/** Narrow persistence contract for reading and idempotently importing listening behavior profiles. */
-internal interface ListeningProfileBackupStore {
-    suspend fun exportListeningEvents(serverId: ServerId, nowMs: Long): List<RecommendationListenEvent>
-    suspend fun importListeningEvents(serverId: ServerId, events: List<RecommendationListenEvent>): Int
-
-    companion object {
-        val NoOp: ListeningProfileBackupStore = object : ListeningProfileBackupStore {
-            override suspend fun exportListeningEvents(serverId: ServerId, nowMs: Long): List<RecommendationListenEvent> =
-                emptyList()
-
-            override suspend fun importListeningEvents(
-                serverId: ServerId,
-                events: List<RecommendationListenEvent>,
-            ): Int = 0
-        }
-    }
-}
-
-/** Narrow persistence contract for reading and restoring local folder scan rules. */
-internal interface LocalScannerBackupStore {
-    suspend fun readConfig(): LocalScannerConfig
-    suspend fun writeConfig(config: LocalScannerConfig)
-}
 
 internal class BackupTransfer internal constructor(
     private val uiPreferences: AppUiPreferencesRepository,
@@ -79,6 +30,7 @@ internal class BackupTransfer internal constructor(
     private val nowMsProvider: () -> Long = System::currentTimeMillis,
     private val pluginManager: PluginManager? = null,
     private val localScannerStore: LocalScannerBackupStore? = null,
+    private val tofuCertificateRegistry: TofuCertificateRegistry? = null,
 ) {
     @Inject
     constructor(
@@ -89,6 +41,7 @@ internal class BackupTransfer internal constructor(
         recommendationStore: DailyRecommendationStore,
         optionalPluginManager: Optional<PluginManager>,
         localScannerConfigStore: LocalScannerConfigStore,
+        tofuCertificateRegistry: TofuCertificateRegistry,
     ) : this(
         uiPreferences = uiPreferences,
         playback = playback,
@@ -108,6 +61,7 @@ internal class BackupTransfer internal constructor(
             override suspend fun readConfig(): LocalScannerConfig = localScannerConfigStore.config.first()
             override suspend fun writeConfig(config: LocalScannerConfig) = localScannerConfigStore.update { config }
         },
+        tofuCertificateRegistry = tofuCertificateRegistry,
     )
 
     suspend fun inspectExportCounts(): BackupExportCounts {
@@ -121,6 +75,7 @@ internal class BackupTransfer internal constructor(
         val localCount = currentServers.count { it.isLocalFolder }
         val installedPlugins = pluginManager?.installedPlugins?.value.orEmpty()
         val localOnlyPlugins = installedPlugins.count { it.srcUrl.isNullOrBlank() }
+        val selfHostedPlugins = installedPlugins.count(BackupV6PluginCodec::isSelfHostedEndpointPlugin)
         val nowMs = nowMsProvider()
         val listeningCount = currentServers.sumOf { config ->
             listeningStore.exportListeningEvents(config.id, nowMs).size
@@ -132,11 +87,13 @@ internal class BackupTransfer internal constructor(
             pluginCount = installedPlugins.size,
             localOnlyPluginCount = localOnlyPlugins,
             listeningEventCount = listeningCount,
+            selfHostedPluginCount = selfHostedPlugins,
         )
     }
 
     suspend fun snapshot(
         selection: BackupSectionSelection = BackupSectionSelection.All,
+        includeSelfHostedPluginCredentials: Boolean = selection.effectiveIncludeSelfHostedPluginCredentials,
     ): AmPlayerBackupPayload {
         require(selection.hasAnySelected) { "At least one backup section must be selected" }
         val exportedAt = nowMsProvider()
@@ -186,16 +143,23 @@ internal class BackupTransfer internal constructor(
                 for (config in allCurrentServers) {
                     val events = listeningStore.exportListeningEvents(config.id, exportedAt)
                     if (events.isEmpty()) continue
+                    val canonicalKey = when (config.kind) {
+                        ServerKind.PLUGIN -> BackupV6PluginCodec.computePrimaryCanonicalKeyForPlugin(
+                            pluginManager = pluginManager,
+                            serverId = config.id,
+                        )
+                        else -> BackupManager.computeCanonicalServerKey(
+                            kind = config.kind,
+                            primaryUrl = config.primaryUrl,
+                            username = config.username,
+                        )
+                    }
                     add(
                         BackupListeningProfile(
                             serverId = config.id.value,
                             serverName = config.name,
                             serverKindName = config.kind.name,
-                            canonicalServerKey = BackupManager.computeCanonicalServerKey(
-                                kind = config.kind,
-                                primaryUrl = config.primaryUrl,
-                                username = config.username,
-                            ),
+                            canonicalServerKey = canonicalKey,
                             events = events.map { ev ->
                                 BackupListenEvent(
                                     id = ev.eventId,
@@ -214,16 +178,21 @@ internal class BackupTransfer internal constructor(
         }
 
         val includeLocalScripts = selection.effectiveIncludeLocalPluginScripts
-        val plugins = if (selection.plugins) {
-            pluginManager?.exportBackupManifest(includeLocalScripts = includeLocalScripts)
-                .orEmpty()
-                .let { list ->
-                    if (includeLocalScripts) {
-                        list
-                    } else {
-                        list.map { it.copy(localScriptSource = null, localPackageBase64 = null) }
-                    }
-                }
+        val exportPluginCredentials = selection.plugins && includeSelfHostedPluginCredentials
+        val manager = pluginManager
+        val plugins = if (selection.plugins && manager != null) {
+            BackupV6PluginCodec.deduplicateAndNormalizePluginEntries(
+                entries = manager.exportBackupManifest(includeLocalScripts = includeLocalScripts),
+                includeLocalScripts = includeLocalScripts,
+            )
+        } else {
+            emptyList()
+        }
+        val pluginInstanceConfigs = if (selection.plugins && manager != null) {
+            BackupV6PluginCodec.exportInstanceConfigs(
+                pluginManager = manager,
+                includeSelfHostedPluginCredentials = exportPluginCredentials,
+            )
         } else {
             emptyList()
         }
@@ -271,6 +240,7 @@ internal class BackupTransfer internal constructor(
             localScannerConfig = scannerConfig,
             listeningProfiles = listeningProfiles,
             plugins = plugins,
+            pluginInstanceConfigs = pluginInstanceConfigs,
         )
     }
 
@@ -280,21 +250,23 @@ internal class BackupTransfer internal constructor(
     suspend fun restore(
         payload: AmPlayerBackupPayload,
         selection: BackupSectionSelection = payload.computeRestoreAvailability().availableSelection,
-    ) {
+    ): BackupRestoreSummary {
         val applied = LinkedHashSet<BackupRestoreStage>()
         val plan = runStage(BackupRestoreStage.VALIDATION, applied) {
             BackupManager.prepareRestorePlan(payload)
         }
-        restore(plan, selection)
+        return restore(plan, selection)
     }
 
     internal suspend fun restore(
         plan: ValidatedBackupRestorePlan,
         selection: BackupSectionSelection = plan.availableSelection,
-    ) {
+    ): BackupRestoreSummary {
         val applied = LinkedHashSet<BackupRestoreStage>()
         val effective = selection.intersect(plan.availableSelection)
-        if (!effective.hasAnySelected) return
+        if (!effective.hasAnySelected) {
+            return BackupRestoreSummary(restoredSchemaVersion = plan.schemaVersion)
+        }
 
         if (effective.audioAndHiFi) {
             runStage(BackupRestoreStage.PLAYBACK, applied) {
@@ -335,11 +307,25 @@ internal class BackupTransfer internal constructor(
 
         val previousActiveId = servers.activeServer.first()?.id
         val manager = pluginManager
-        if (effective.plugins && plan.plugins.isNotEmpty() && manager != null) {
-            runStage(BackupRestoreStage.PLUGINS, applied) {
-                manager.restoreBackupManifest(plan.plugins).getOrThrow()
+        var restoredPluginCount = 0
+        var restoredPluginInstanceConfigCount = 0
+        if (effective.plugins && manager != null) {
+            if (plan.plugins.isNotEmpty()) {
+                runStage(BackupRestoreStage.PLUGINS, applied) {
+                    restoredPluginCount = manager.restoreBackupManifest(plan.plugins).getOrThrow()
+                }
+                applied += BackupRestoreStage.PLUGINS
             }
-            applied += BackupRestoreStage.PLUGINS
+            if (plan.pluginInstanceConfigs.isNotEmpty()) {
+                runStage(BackupRestoreStage.PLUGINS, applied) {
+                    restoredPluginInstanceConfigCount = BackupV6PluginCodec.restoreInstanceConfigs(
+                        configs = plan.pluginInstanceConfigs,
+                        pluginManager = manager,
+                        tofuCertificateRegistry = tofuCertificateRegistry,
+                    )
+                }
+                applied += BackupRestoreStage.PLUGINS
+            }
         }
 
         val installedPrimaryPlugins: List<InstalledPlugin> = if (effective.plugins && manager != null) {
@@ -350,28 +336,54 @@ internal class BackupTransfer internal constructor(
         val installedPrimaryPluginServerIds: Set<ServerId> =
             installedPrimaryPlugins.mapTo(HashSet()) { it.serverId }
 
+        var restoredLocalFolderCount = 0
+        var legacyRestoreResult = LegacySubsonicRestoreResult()
+
         if (effective.servers || effective.localFolders || effective.plugins) {
-            val filteredEntries = plan.serverEntries.filter { entry ->
+            val legacySubsonicEntries = if (effective.servers) {
+                plan.serverEntries.filter { it.config.kind == ServerKind.SUBSONIC }
+            } else {
+                emptyList()
+            }
+            if (legacySubsonicEntries.isNotEmpty()) {
+                runStage(BackupRestoreStage.SERVERS, applied) {
+                    legacyRestoreResult = BackupLegacySubsonicRestoreHelper.restoreLegacySubsonicServers(
+                        legacyEntries = legacySubsonicEntries,
+                        pluginManager = manager,
+                        serverRepository = servers,
+                        tofuCertificateRegistry = tofuCertificateRegistry,
+                    )
+                }
+                if (legacyRestoreResult.migratedServerIds.isNotEmpty()) {
+                    applied += BackupRestoreStage.SERVERS
+                }
+            }
+
+            val nonLegacyEntries = plan.serverEntries.filter { entry ->
                 when (entry.config.kind) {
-                    ServerKind.SUBSONIC -> effective.servers
+                    ServerKind.SUBSONIC -> false
                     ServerKind.LOCAL_FOLDER -> effective.localFolders
                     ServerKind.PLUGIN -> effective.plugins &&
                         entry.config.id in installedPrimaryPluginServerIds
                 }
             }
-            val hadExplicitActive = filteredEntries.any { it.config.isActive }
-            if (filteredEntries.isNotEmpty()) {
-                // Publishing the active server also navigates away from onboarding.
+            val hadExplicitActive = nonLegacyEntries.any { it.config.isActive } ||
+                legacyRestoreResult.activatedPluginServerId != null
+            if (nonLegacyEntries.isNotEmpty()) {
                 runStage(BackupRestoreStage.SERVERS, applied) {
                     val normalizedSubset = BackupManager.filterAndNormalizeServersForBackup(
-                        entries = filteredEntries,
-                        includeSubsonic = effective.servers,
+                        entries = nonLegacyEntries,
+                        includeSubsonic = false,
                         includeLocalFolders = effective.localFolders,
                         includePlugins = effective.plugins,
                     )
                     BackupManager.restoreValidatedServers(normalizedSubset, servers)
-                    if (!hadExplicitActive && previousActiveId != null) {
-                        servers.setActiveServer(previousActiveId)
+                    restoredLocalFolderCount = normalizedSubset.count { it.config.isLocalFolder }
+                    when {
+                        legacyRestoreResult.activatedPluginServerId != null ->
+                            servers.setActiveServer(legacyRestoreResult.activatedPluginServerId)
+                        !hadExplicitActive && previousActiveId != null ->
+                            servers.setActiveServer(previousActiveId)
                     }
                 }
                 applied += BackupRestoreStage.SERVERS
@@ -414,21 +426,37 @@ internal class BackupTransfer internal constructor(
             }
         }
 
+        var restoredListeningEventCount = 0
         if (effective.listeningProfiles && plan.listeningProfiles.isNotEmpty()) {
             runStage(BackupRestoreStage.LISTENING_PROFILE, applied) {
                 val availableServers = servers.servers.first().ifEmpty {
                     plan.serverEntries.map { it.config }
                 }
+                val pluginKeysByServer = BackupV6PluginCodec.computeCanonicalKeysByPluginServer(manager)
                 for (profile in plan.listeningProfiles) {
-                    val targetServerId = BackupManager.resolveListeningProfileTargetServerId(
+                    val targetServerId = BackupLegacySubsonicRestoreHelper.resolveListeningProfileTarget(
                         profile = profile,
-                        targetServers = availableServers,
+                        availableServers = availableServers,
+                        migratedLegacyServerIds = legacyRestoreResult.migratedServerIds,
+                        pluginCanonicalKeysByServerId = pluginKeysByServer,
                     ) ?: continue
-                    listeningStore.importListeningEvents(targetServerId, profile.events)
+                    restoredListeningEventCount += listeningStore.importListeningEvents(targetServerId, profile.events)
                 }
             }
             applied += BackupRestoreStage.LISTENING_PROFILE
         }
+
+        return BackupRestoreSummary(
+            restoredSchemaVersion = plan.schemaVersion,
+            restoredLocalFolderCount = restoredLocalFolderCount,
+            restoredPluginCount = restoredPluginCount,
+            restoredPluginInstanceConfigCount = restoredPluginInstanceConfigCount,
+            restoredListeningEventCount = restoredListeningEventCount,
+            migratedLegacySubsonicServerCount = legacyRestoreResult.migratedServerNames.size,
+            migratedLegacySubsonicServerNames = legacyRestoreResult.migratedServerNames,
+            deferredLegacySubsonicServerCount = legacyRestoreResult.deferredServerNames.size,
+            deferredLegacySubsonicServerNames = legacyRestoreResult.deferredServerNames,
+        )
     }
 
     private inline fun <T> runStage(
@@ -447,26 +475,3 @@ internal class BackupTransfer internal constructor(
         )
     }
 }
-
-internal fun restoredPlaybackSettings(
-    current: PlaybackSettings,
-    payload: AmPlayerBackupPayload,
-): PlaybackSettings = restoredPlaybackSettings(current, BackupManager.prepareRestorePlan(payload))
-
-internal fun restoredPlaybackSettings(
-    current: PlaybackSettings,
-    plan: ValidatedBackupRestorePlan,
-): PlaybackSettings = current.copy(
-    wifiProfile = plan.wifiProfile,
-    cellularProfile = plan.cellularProfile,
-    streamingQualityCeiling = plan.streamingQualityCeiling ?: current.streamingQualityCeiling,
-    replayGainMode = plan.replayGainMode,
-    replayGainPreAmpDb = plan.replayGainPreAmpDb,
-    crossfadeDurationSec = plan.crossfadeDurationSec,
-    crossfadeMode = plan.crossfadeMode ?: CrossfadeMode.fromLegacyDurationSec(plan.crossfadeDurationSec),
-    directBypass = plan.directBypass ?: current.directBypass,
-    outputBackendPreference = plan.outputBackendPreference ?: current.outputBackendPreference,
-    bufferProfile = plan.bufferProfile ?: current.bufferProfile,
-    dsdOutputMode = plan.dsdOutputMode ?: current.dsdOutputMode,
-    perDeviceProfilesEnabled = plan.perDeviceProfilesEnabled ?: current.perDeviceProfilesEnabled,
-)

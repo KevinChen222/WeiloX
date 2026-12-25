@@ -99,7 +99,7 @@ class BackupManagerTest {
         val decoded = BackupManager.decode(encoded).getOrThrow()
         assertEquals(original, decoded)
         assertEquals(settings, decoded.copy(servers = emptyList()))
-        assertEquals(5, decoded.schemaVersion)
+        assertEquals(6, decoded.schemaVersion)
         assertTrue(encoded.contains(password))
         assertTrue(encoded.contains(apiKey))
         assertFalse(decoded.toString().contains(password))
@@ -185,7 +185,7 @@ class BackupManagerTest {
 
         val encoded = BackupManager.encode(payload)
         val decoded = BackupManager.decode(encoded).getOrThrow()
-        assertEquals(5, decoded.schemaVersion)
+        assertEquals(6, decoded.schemaVersion)
         assertEquals(1024, decoded.otherCacheLimitMb)
         assertEquals("FAST", decoded.cacheRefreshPresetName)
 
@@ -309,8 +309,8 @@ class BackupManagerTest {
         assertTrue(V2DowngradeIssueKind.MIXED_HTTP_POLICY in decision.issues.single().reasons)
         assertTrue(V2DowngradeIssueKind.MIXED_TLS_MODES in decision.issues.single().reasons)
 
-        // Full v5 retains all 3 endpoints
-        assertEquals(5, decision.fullPayload.schemaVersion)
+        // Full v6 retains all 3 endpoints
+        assertEquals(6, decision.fullPayload.schemaVersion)
         assertEquals(3, decision.fullPayload.servers.single().endpoints.size)
 
         // Primary-only v2 uses preferred endpoint ("ep-public") with its exact TLS/HTTP policy
@@ -730,7 +730,7 @@ class BackupManagerTest {
 
         val encoded = BackupManager.encode(v4Payload)
         val decoded = BackupManager.decode(encoded).getOrThrow()
-        assertEquals(5, decoded.schemaVersion)
+        assertEquals(6, decoded.schemaVersion)
         assertEquals(listOf(profile), decoded.listeningProfiles)
 
         // V2 downgrade strips listeningProfiles cleanly
@@ -835,7 +835,7 @@ class BackupManagerTest {
         assertFalse(encoded.contains("cookie", ignoreCase = true))
         assertFalse(encoded.contains("userVariables", ignoreCase = true))
         val decoded = BackupManager.decode(encoded).getOrThrow()
-        assertEquals(5, decoded.schemaVersion)
+        assertEquals(6, decoded.schemaVersion)
         assertEquals(pluginEntries, decoded.plugins)
 
         val plan = BackupManager.prepareRestorePlan(decoded)

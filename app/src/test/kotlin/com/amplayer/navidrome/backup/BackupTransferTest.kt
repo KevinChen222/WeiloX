@@ -205,7 +205,7 @@ class BackupTransferTest {
         """.trimIndent()
 
         val payload = BackupManager.decode(legacyV2Json).getOrThrow()
-        transfer.restore(payload)
+        val summary = transfer.restore(payload)
 
         assertEquals("DARK", uiPrefs.preferences.first().themeModeName)
         val audio = playbackRepo.settings.first()
@@ -221,11 +221,11 @@ class BackupTransferTest {
         assertFalse(lyrics.enableLrcLib)
         assertTrue(lyrics.enableAmllTtmlDb)
 
-        val active = serverRepo.activeServer.first()
-        assertEquals(ServerId("legacy-v2-server"), active?.id)
-        assertEquals("https://primary.example.com/navidrome", active?.primaryUrl)
-        assertEquals("https://legacy-fallback.example.com/navidrome", active?.fallbackUrl)
-        assertEquals(listOf("https://legacy-fallback.example.com/navidrome"), active?.fallbackUrls)
+        // Without weilox.navidrome plugin installed, legacy SUBSONIC server is safely deferred
+        assertEquals(1, summary.deferredLegacySubsonicServerCount)
+        assertEquals(listOf("Legacy V2"), summary.deferredLegacySubsonicServerNames)
+        assertEquals(0, serverRepo.restoreCalls)
+        assertTrue(serverRepo.currentConfigs().isEmpty())
     }
 
     @Test
@@ -322,23 +322,13 @@ class BackupTransferTest {
               "lyricsEnableAmllTtmlDb": false,
               "servers": [
                 {
-                  "id": "srv-imported-1",
-                  "name": "Primary NAS",
-                  "primaryUrl": "https://nas.example.com",
-                  "fallbackUrls": ["https://backup.example.com"],
-                  "username": "alice",
+                  "id": "local:imported-1",
+                  "name": "Primary Local",
+                  "primaryUrl": "content://com.android.externalstorage.documents/tree/primary%3AMusic",
+                  "username": "local",
                   "authModeName": "SUBSONIC_TOKEN_SALT",
-                  "isActive": true,
-                  "credential": "$secretCredential"
-                },
-                {
-                  "id": "srv-imported-2",
-                  "name": "Secondary NAS",
-                  "primaryUrl": "https://nas2.example.com",
-                  "username": "bob",
-                  "authModeName": "OPEN_SUBSONIC_API_KEY",
-                  "isActive": false,
-                  "credential": "api-key-2"
+                  "kindName": "LOCAL_FOLDER",
+                  "isActive": true
                 }
               ]
             }
@@ -382,12 +372,12 @@ class BackupTransferTest {
         // Even a third full restore of the same file must be completely idempotent (no duplicates!)
         transfer.restore(retryPayload)
 
-        assertEquals(3, serverRepo.currentConfigs().size)
+        assertEquals(2, serverRepo.currentConfigs().size)
         assertEquals(
-            listOf(ServerId("srv-imported-1"), ServerId("srv-imported-2"), ServerId("keep-me")),
+            listOf(ServerId("local:imported-1"), ServerId("keep-me")),
             serverRepo.currentConfigs().map { it.id },
         )
-        assertEquals(ServerId("srv-imported-1"), serverRepo.activeServer.first()?.id)
+        assertEquals(ServerId("local:imported-1"), serverRepo.activeServer.first()?.id)
         assertEquals("OLED_BLACK", uiPrefs.preferences.first().themeModeName)
         assertEquals(ReplayGainMode.ALBUM, playbackRepo.settings.first().replayGainMode)
         assertEquals(6, playbackRepo.settings.first().crossfadeDurationSec)
@@ -454,7 +444,7 @@ class BackupTransferTest {
         )
 
         val exported = sourceTransfer.snapshot()
-        assertEquals(5, exported.schemaVersion)
+        assertEquals(6, exported.schemaVersion)
         assertEquals(768, exported.otherCacheLimitMb)
         assertEquals("DATA_SAVER", exported.cacheRefreshPresetName)
 
@@ -476,13 +466,18 @@ class BackupTransferTest {
                 targetServerRepo,
             )
             val decoded = BackupManager.decode(BackupManager.encode(exported)).getOrThrow()
-            targetTransfer.restore(decoded)
+            val summary = targetTransfer.restore(decoded)
 
             val restoredUi = targetUiPrefs.preferences.first()
             assertEquals("OLED_BLACK", restoredUi.themeModeName)
             assertEquals(768, restoredUi.otherCacheLimitMb)
             assertEquals(CacheRefreshPreset.DATA_SAVER, restoredUi.cacheRefreshPreset)
 
+            // Without weilox.navidrome plugin installed, legacy multi-endpoint server is deferred cleanly
+            assertEquals(1, summary.deferredLegacySubsonicServerCount)
+            assertEquals(listOf("Home NAS v3"), summary.deferredLegacySubsonicServerNames)
+            // Direct BackupManager.restoreServers still preserves full multi-endpoint fields losslessly
+            BackupManager.restoreServers(decoded, targetServerRepo)
             val restoredServer = targetServerRepo.activeServer.first()
             assertEquals(ServerId("v3-home-nas"), restoredServer?.id)
             assertEquals(EndpointRouteMode.LOCK_PINNED, restoredServer?.routeMode)
@@ -533,7 +528,7 @@ class BackupTransferTest {
         )
 
         val exported = sourceTransfer.snapshot()
-        assertEquals(5, exported.schemaVersion)
+        assertEquals(6, exported.schemaVersion)
         assertEquals(1, exported.listeningProfiles.size)
         assertEquals(2, exported.listeningProfiles.single().events.size)
 
@@ -622,7 +617,7 @@ class BackupTransferTest {
         )
 
         val exported = sourceTransfer.snapshot()
-        assertEquals(5, exported.schemaVersion)
+        assertEquals(6, exported.schemaVersion)
         assertEquals(2, exported.plugins.size)
         val encoded = BackupManager.encode(exported)
         assertFalse("Plugin secrets must NEVER appear in exported JSON", encoded.contains("SUPER_SECRET_SESSION_COOKIE_VALUE"))

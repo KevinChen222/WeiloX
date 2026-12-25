@@ -68,7 +68,8 @@ internal data class ValidatedBackupRestorePlan(
     val localScannerConfig: LocalScannerConfig? = null,
     val listeningProfiles: List<ValidatedListeningProfile> = emptyList(),
     val plugins: List<PluginBackupEntry> = emptyList(),
+    val pluginInstanceConfigs: List<BackupPluginInstanceConfig> = emptyList(),
 ) {
     override fun toString(): String =
-        "ValidatedBackupRestorePlan(schemaVersion=$schemaVersion, serverCount=${serverEntries.size}, listeningProfileCount=${listeningProfiles.size}, pluginCount=${plugins.size})"
+        "ValidatedBackupRestorePlan(schemaVersion=$schemaVersion, serverCount=${serverEntries.size}, listeningProfileCount=${listeningProfiles.size}, pluginCount=${plugins.size}, pluginInstanceConfigCount=${pluginInstanceConfigs.size})"
 }

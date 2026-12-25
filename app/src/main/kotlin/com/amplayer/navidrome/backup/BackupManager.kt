@@ -27,6 +27,10 @@ import kotlinx.serialization.Serializable
  * - v5: Secret-free installed plugin metadata manifest (`pluginId`, `name`, `srcUrl`, `version`,
  *   `enabled`, `attachedEnhancerId`, `kind`, and opt-in local `.js` / `.zip` bodies) — NEVER
  *   includes cookies, tokens, or `userVariables`.
+ * - v6: Multi-instance plugin metadata (`packageId`, `instanceId`, `instanceName`,
+ *   `supportsMultiInstance`), deduplicated `localPackageBase64` across sibling instances, and
+ *   non-sensitive per-instance `ENDPOINT_LIST` / route / TOFU metadata. Default exports never
+ *   include passwords, API keys, cookies, `env.storage`, or session tokens.
  */
 @Serializable
 data class AmPlayerBackupPayload(
@@ -70,13 +74,15 @@ data class AmPlayerBackupPayload(
     val pinnedBottomBarTabs: List<String>? = null,
     val includePrereleaseUpdates: Boolean? = null,
     val artistPageStyle: String? = null,
+    val pluginInstanceConfigs: List<BackupPluginInstanceConfig> = emptyList(),
 ) {
     companion object {
         const val LEGACY_V1_SCHEMA_VERSION = 1
         const val V2_SCHEMA_VERSION = 2
         const val V3_SCHEMA_VERSION = 3
         const val V4_SCHEMA_VERSION = 4
-        const val CURRENT_SCHEMA_VERSION = 5
+        const val V5_SCHEMA_VERSION = 5
+        const val CURRENT_SCHEMA_VERSION = 6
     }
 }
 
@@ -172,9 +178,9 @@ sealed interface V2ExportAssessment {
 }
 
 /**
- * Public facade for encoding, decoding, validating, migrating, and restoring WeiloX v1–v5 backups.
+ * Public facade for encoding, decoding, validating, migrating, and restoring WeiloX v1–v6 backups.
  *
- * Delegates wire encoding/stream bounds to [BackupArchiveCodec] and schema v1–v5 validation &
+ * Delegates wire encoding/stream bounds to [BackupArchiveCodec] and schema v1–v6 validation &
  * section migration rules to [BackupSectionMigrators].
  */
 object BackupManager {

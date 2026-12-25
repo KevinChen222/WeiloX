@@ -30,7 +30,7 @@ import kotlinx.serialization.json.intOrNull
 
 /**
  * JSON envelope serializer, bounded SAF stream codec, and stable wire-token codecs for
- * [AmPlayerBackupPayload] v1–v5 archives.
+ * [AmPlayerBackupPayload] v1–v6 archives.
  */
 internal object BackupArchiveCodec {
     private const val LEGACY_SCHEMA_VERSION = AmPlayerBackupPayload.LEGACY_V1_SCHEMA_VERSION

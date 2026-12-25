@@ -4,11 +4,13 @@ import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.core.model.ServerKind
 
 /**
- * User-selectable 6-category checklist governing both Backup v5 export and partial restore.
+ * User-selectable 6-category checklist governing both Backup v6 export and partial restore.
  *
  * Unchecked sections are omitted/sanitized on export (zero credentials exported when [servers] is
  * `false`; zero local script bodies exported unless both [plugins] and [includeLocalPluginScripts]
- * are `true`) and left completely untouched on the target device during restore.
+ * are `true`; zero self-hosted plugin credentials exported unless both [plugins] and
+ * [includeSelfHostedPluginCredentials] are `true`) and left completely untouched on the target
+ * device during restore.
  */
 @Immutable
 data class BackupSectionSelection(
@@ -19,6 +21,7 @@ data class BackupSectionSelection(
     val plugins: Boolean = true,
     val includeLocalPluginScripts: Boolean = false,
     val listeningProfiles: Boolean = true,
+    val includeSelfHostedPluginCredentials: Boolean = false,
 ) {
     /** True when at least one of the 6 top-level backup categories is selected. */
     val hasAnySelected: Boolean
@@ -42,6 +45,10 @@ data class BackupSectionSelection(
     val effectiveIncludeLocalPluginScripts: Boolean
         get() = plugins && includeLocalPluginScripts
 
+    /** Self-hosted `ENDPOINT_LIST` plugin credential export is strictly gated behind [plugins]. */
+    val effectiveIncludeSelfHostedPluginCredentials: Boolean
+        get() = plugins && includeSelfHostedPluginCredentials
+
     /** Encodes selected top-level categories into stable wire keys for [AmPlayerBackupPayload.includedSections]. */
     fun toIncludedSectionKeys(): Set<String> = buildSet {
         if (appearanceAndPrefs) add(SECTION_APPEARANCE_AND_PREFS)
@@ -63,6 +70,7 @@ data class BackupSectionSelection(
             plugins = nextPlugins,
             includeLocalPluginScripts = nextPlugins && includeLocalPluginScripts,
             listeningProfiles = listeningProfiles && available.listeningProfiles,
+            includeSelfHostedPluginCredentials = nextPlugins && includeSelfHostedPluginCredentials,
         )
     }
 
@@ -108,16 +116,20 @@ data class BackupExportCounts(
     val pluginCount: Int = 0,
     val localOnlyPluginCount: Int = 0,
     val listeningEventCount: Int = 0,
+    val selfHostedPluginCount: Int = 0,
 ) {
     val hasLocalOnlyPlugins: Boolean
         get() = localOnlyPluginCount > 0
+
+    val hasSelfHostedPlugins: Boolean
+        get() = selfHostedPluginCount > 0
 }
 
 /**
  * Describes which backup categories are present in a decoded [AmPlayerBackupPayload], along with
  * item counts for the Mochi Restore Options sheet.
  *
- * Backward-compatible with v1–v5 backups whose [AmPlayerBackupPayload.includedSections] is `null`
+ * Backward-compatible with v1–v6 backups whose [AmPlayerBackupPayload.includedSections] is `null`
  * (treated as containing every populated section in that schema version).
  */
 @Immutable
@@ -130,6 +142,7 @@ data class BackupRestoreAvailability(
     val pluginCount: Int = 0,
     val embeddedLocalScriptCount: Int = 0,
     val listeningEventCount: Int = 0,
+    val pluginInstanceConfigCount: Int = 0,
 ) {
     val hasAnyRestorableSection: Boolean
         get() = availableSelection.hasAnySelected
@@ -153,8 +166,13 @@ internal fun AmPlayerBackupPayload.computeRestoreAvailability(): BackupRestoreAv
             1 + profile.fallbackUrls.ifEmpty { listOfNotNull(profile.fallbackUrl) }.size
         }
     }
-    val validPlugins = if (schemaVersion >= AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION) {
+    val validPlugins = if (schemaVersion >= AmPlayerBackupPayload.V5_SCHEMA_VERSION) {
         plugins
+    } else {
+        emptyList()
+    }
+    val validInstanceConfigs = if (schemaVersion >= AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION) {
+        pluginInstanceConfigs
     } else {
         emptyList()
     }
@@ -173,7 +191,7 @@ internal fun AmPlayerBackupPayload.computeRestoreAvailability(): BackupRestoreAv
     val hasLocalFolders = (explicit == null || BackupSectionSelection.SECTION_LOCAL_FOLDERS in explicit) &&
         (localFolderServers.isNotEmpty() || hasScannerConfig)
     val hasPlugins = (explicit == null || BackupSectionSelection.SECTION_PLUGINS in explicit) &&
-        validPlugins.isNotEmpty()
+        (validPlugins.isNotEmpty() || validInstanceConfigs.isNotEmpty())
     val hasListening = (explicit == null || BackupSectionSelection.SECTION_LISTENING_PROFILES in explicit) &&
         totalListeningEvents > 0
 
@@ -196,5 +214,6 @@ internal fun AmPlayerBackupPayload.computeRestoreAvailability(): BackupRestoreAv
             !it.localScriptSource.isNullOrBlank() || !it.localPackageBase64.isNullOrBlank()
         },
         listeningEventCount = totalListeningEvents,
+        pluginInstanceConfigCount = validInstanceConfigs.size,
     )
 }
