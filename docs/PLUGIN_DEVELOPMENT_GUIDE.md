@@ -47,7 +47,7 @@ my-plugin-pkg/
 | `kind` | `string` | 否 | `"primary"` | `"primary"`（兼容 `"musicfree"`）\| `"lx_enhancer"`（兼容 `"lx"`/`"enhancer"`） |
 | `main` | `string` | 否 | `"index.js"` | 包内相对 POSIX `.js`/`.cjs` 路径，禁前导 `/` 或 `..` |
 | `icon` | `string` | 否 | — | 相对 POSIX `.png`/`.webp`/`.jpg`/`.jpeg` 路径，`<= 128 KiB`，严禁 SVG/XML |
-| `minHostVersion` | `string` | 否 | — | 最低宿主 SemVer（别名 `minAppVersion`；播客/扩展填 `"2.0.36"`，实时双语填 `"2.0.38"`，SABR v1 与原生登录态能力填 `"2.0.51"`）；不足拒装报 `UNSUPPORTED` |
+| `minHostVersion` | `string` | 否 | — | 最低宿主 SemVer（别名 `minAppVersion`；播客/扩展填 `"2.0.36"`，实时双语填 `"2.0.38"`，SABR v1 与原生登录态能力填 `"2.0.51"`，多实例/`endpoint_list`/`CatalogSyncFacet`/62 钩子填 `"2.0.73"`）；不足拒装报 `UNSUPPORTED` |
 | `srcUrl` | `string` | 否 | — | `http(s)://` 直链，用于 24h 节流更新探测与一键更新 |
 | `cacheControl` | `string` | 否 | `"no-store"` | 短时效流 URL 内存复用：`"cache"`/`"allow"`/`"no-cache"`/`"no-store"`/`"no_store"`（与磁盘字节缓存解耦） |
 | `audioByteCachePolicy` | `string` | 否 | `"allow"` | 完整非试听、非 DRM 渐进流磁盘 `SimpleCache` 策略：`"allow"` \| `"no-store"`（兼容 `"no_store"`） |
@@ -71,7 +71,7 @@ my-plugin-pkg/
 
 ### 1.4 安全打包硬红线（违反任一条导入即拒）
 
-- **体积**：原始 ZIP `<= 4.5 MiB`（Backup v6 本地嵌入上限 `<= 2 MiB`，且绝不导出凭据）；解压总计 **`<= 4 MiB`**（流式计量防炸弹）；单文本/JS/JSON 文件 **`<= 1 MiB`**（合法 UTF-8）；单文件 `.js` `<= 2 MiB`。
+- **体积**：原始 ZIP **`<= 4.25 MiB`**（`4,456,448` 字节；Backup v6 本地嵌入上限 `<= 2 MiB`，且绝不导出凭据）；解压总计 **`<= 4 MiB`**（流式计量防炸弹）；单文本/JS/JSON 文件 **`<= 1 MiB`**（合法 UTF-8）；单文件 `.js` `<= 2 MiB`。
 - **图标与文件数**：图标 **`<= 128 KiB`** 且严格校验魔数 **PNG**（`89 50 4E 47 0D 0A 1A 0A`）/ **WebP**（`RIFF....WEBP`）/ **JPEG**（`FF D8 FF`）；有效文件总数 **`<= 64`**。
 - **路径与二进制防护**：拦截 Zip Slip（`..`、前导 `/`、`\`、控制字符）与符号链接；严禁 `.so`/`.dex`/`.jar`/`.apk`/`.exe`/`.sh`/`.wasm`/`.svg`/`.xml`/`.html` 及文本内 ELF/DEX/嵌套 ZIP 魔数。
 
@@ -166,8 +166,8 @@ my-plugin-pkg/
 for f in my-plugin-pkg/src/*.js; do node --check "$f"; done
 node -e 'JSON.parse(require("fs").readFileSync("my-plugin-pkg/plugin.json","utf8"))'
 
-# 2. 纯命令行打包（plugin.json 位于 ZIP 根目录）
-(cd my-plugin-pkg && zip -r -X ../my-plugin.zip plugin.json icon.png locales src -x "*.DS_Store" "*__MACOSX*" "*Thumbs.db")
+# 2. 纯命令行打包（plugin.json 位于 ZIP 根目录；推荐版本化命名 <id>-v<version>.wlxplugin）
+(cd my-plugin-pkg && zip -r -X ../my-plugin-v1.0.0.wlxplugin plugin.json icon.png locales src -x "*.DS_Store" "*__MACOSX*" "*Thumbs.db")
 
 # 3. WeiloX 真实 JVM QuickJS 沙箱离线校验（支持目录、.zip/.wlxplugin、.js；也可直接验证独立参考插件 plugins/navidrome）
 ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -Plang=zh-CN --no-daemon
@@ -177,9 +177,9 @@ node -e 'JSON.parse(require("fs").readFileSync("my-plugin-pkg/plugin.json","utf8
 ./gradlew :core:plugin-runtime:testPluginContract -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -Plang=zh-CN --no-daemon
 ./gradlew :core:plugin-runtime:testPluginContract -PpluginFile=plugins/navidrome -Plang=zh-CN --no-daemon
 
-# 5. 校验并确定性打包 .zip（有错误自动拒绝打包）
-./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
-./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=plugins/navidrome -PoutputZip=/tmp/navidrome-plugin.zip --no-daemon
+# 5. 校验并确定性打包版本化 .wlxplugin（有错误自动拒绝打包）
+./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/weilox-sdk-modular-demo-v1.2.0.wlxplugin --no-daemon
+./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=plugins/navidrome -PoutputZip=/tmp/weilox-navidrome-v1.0.0.wlxplugin --no-daemon
 
 # 6. 可选 TypeScript / 第三方纯 JS 库 esbuild 打包（保持内置垫片 external）
 npx esbuild src/index.ts --bundle --platform=neutral --format=cjs --target=es2020 \
@@ -193,7 +193,7 @@ npx esbuild src/index.ts --bundle --platform=neutral --format=cjs --target=es202
 
 ### 4.2 原生无线 / USB ADB 插件安装、校验与同版本热重载
 
-WeiloX 暴露原生 `ContentProvider` 通道（Authority：`com.amplayer.navidrome.plugins`，即 `${applicationId}.plugins`），支持通过 USB 或 Android 无线调试将本地 `.js` / `.zip` / `.wlxplugin` 二进制包直接管道写入设备完成干跑校验（`preview`）、安装或同版本热重载，并查询脱敏的结构化 JSON 结果。完整会话与预授权规则见 [ADB 自动化指南](./ADB_AUTOMATION_GUIDE.md)。
+WeiloX 暴露原生 `ContentProvider` 通道（Authority：`com.amplayer.navidrome.plugins`，即 `${applicationId}.plugins`，注册于 `app/src/main/AndroidManifest.xml`，Debug 与已签名正式 Release APK 均可用），支持通过 USB 或 Android 无线调试将本地 `<id>-v<version>.wlxplugin` / `.zip` / `.js` 二进制包直接管道写入设备完成干跑校验（`preview`）、安装或同版本热重载，并查询脱敏的结构化 JSON 结果。在模拟器或已授权设备上只要存在活跃 ADB 会话或预授权，**开发与测试阶段应一律优先通过此通道直推安装/更新插件**，替代手工从下载目录导入或盲点 UI。完整会话与预授权规则见 [ADB 自动化指南](./ADB_AUTOMATION_GUIDE.md)。
 
 | 端点 URI | 模式 | 行为 |
 | :--- | :--- | :--- |
@@ -216,14 +216,14 @@ adb -s <SERIAL> shell content call \
 
 # 1. 干跑预检（不安装）
 REQ_ID="preview-$(date +%s)"
-cat my-plugin.zip | adb -s <SERIAL> exec-in \
+cat my-plugin-v1.0.0.wlxplugin | adb -s <SERIAL> exec-in \
   "content write --uri content://com.amplayer.navidrome.plugins/v1/preview/${REQ_ID}"
 adb -s <SERIAL> shell content read \
   --uri "content://com.amplayer.navidrome.plugins/v1/preview/${REQ_ID}/result"
 
-# 2. 安装或同版本热重载（.zip / .wlxplugin / .js）
+# 2. 安装或同版本热重载（.wlxplugin / .zip / .js）
 REQ_ID="install-$(date +%s)"
-cat my-plugin.zip | adb -s <SERIAL> exec-in \
+cat my-plugin-v1.0.0.wlxplugin | adb -s <SERIAL> exec-in \
   "content write --uri content://com.amplayer.navidrome.plugins/v1/install/${REQ_ID}"
 adb -s <SERIAL> shell content read \
   --uri "content://com.amplayer.navidrome.plugins/v1/install/${REQ_ID}/result"
@@ -232,11 +232,11 @@ adb -s <SERIAL> shell content read \
 ```cmd
 REM Windows CMD：使用 < 重定向文件流，勿用 echo
 set REQ_ID=preview-001
-adb -s <SERIAL> exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/preview/%REQ_ID%" < my-plugin.zip
+adb -s <SERIAL> exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/preview/%REQ_ID%" < my-plugin-v1.0.0.wlxplugin
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.plugins/v1/preview/%REQ_ID%/result
 
 set REQ_ID=install-001
-adb -s <SERIAL> exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/install/%REQ_ID%" < my-plugin.zip
+adb -s <SERIAL> exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/install/%REQ_ID%" < my-plugin-v1.0.0.wlxplugin
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.plugins/v1/install/%REQ_ID%/result
 ```
 

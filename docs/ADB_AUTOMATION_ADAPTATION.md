@@ -16,11 +16,12 @@
 > WeiloX 是**纯本地无损优先的播放器宿主壳**（0 插件 = 完整本地音乐播放器），所有远端、自建与在线音源均由插件承载。**每一次新增功能、UI 流程、播放/歌词/推荐/下载能力或架构改动，都必须主动在 `:core:source` 设计并预留插件接入接口**——包括 `SourceCapabilities` 能力标志、可选 Facet / 钩子、多实例 `serverId` / `scopeKey` 隔离、插件未实现该钩子时的确定性优雅降级，以及 6 文件 SDK 契约 + `docs/plugin-sdk/` + 中英双语指南的同步更新。**严禁交付只硬编码本地曲库或单一音源、未给插件留接口的宿主功能！**
 
 > [!CAUTION]
-> **铁律 2：每次更新必须同步适配 Automation，严禁出现 Automation 无法到达/操作/观测的地方（Zero-Blind-Spot Mandate）**
+> **铁律 2：Automation 综合优先（开发零盲区 + 测试/装插件优先用 Automation）**
 >
-> **每一次新增或修改任何页面、抽屉、弹窗、对话框、底栏项、设置项、模式、布局变体或用户流程，都必须在同一次改动内同步更新 ADB Automation**，确保应用内**永远不存在** Automation 无法到达、无法点击/输入/滚动操作、或无法通过 `/v1/state` / `/v1/targets` / `/v1/visible` / `assert` 观测的死角：
-> - **L1 必选（每次 UI / 交互变动）**：规范 `Modifier.automationTarget(...)`、所属业务域 `*Automation.kt`（`TargetCatalogContributor` + `NavigationNodeContributor`）、滚动容器 `RegisterAutomationScrollContainer(...)`、局部弹层/弹窗 `RegisterAutomationOverlay(...)` + `clearAndSetSemantics`、动态列表 `/v1/children/<parentId>`、准确条件 `reachable` 与实时 `/v1/state` 暴露、以及鉴权/凭据/破坏性控件 `protectedFromMutation = true`。
-> - **L2 按需（核心管线或插件契约变动）**：`DiagnosticsGate` 门控的 `@IntoSet DiagnosticsSource`、`plugin.test.*` 契约/运行期/集成测试钩子与 6 文件对齐护栏单测。
+> 1. **开发覆盖零盲区**：**每一次新增或修改任何页面、抽屉、弹窗、对话框、底栏项、设置项、模式、布局变体或用户流程，都必须在同一次改动内同步更新 ADB Automation**，确保应用内**永远不存在** Automation 无法到达、无法点击/输入/滚动操作、或无法通过 `/v1/state` / `/v1/targets` / `/v1/visible` / `assert` 观测的死角：
+>    - **L1 必选（每次 UI / 交互变动）**：规范 `Modifier.automationTarget(...)`、所属业务域 `*Automation.kt`（`TargetCatalogContributor` + `NavigationNodeContributor`）、滚动容器 `RegisterAutomationScrollContainer(...)`、局部弹层/弹窗 `RegisterAutomationOverlay(...)` + `clearAndSetSemantics`、动态列表 `/v1/children/<parentId>`、准确条件 `reachable` 与实时 `/v1/state` 暴露、以及鉴权/凭据/破坏性控件 `protectedFromMutation = true`。
+>    - **L2 按需（核心管线或插件契约变动）**：`DiagnosticsGate` 门控的 `@IntoSet DiagnosticsSource`、`plugin.test.*` 契约/运行期/集成测试钩子与 6 文件对齐护栏单测。
+> 2. **测试与操作优先用 Automation**：在模拟器或已授权真机上进行 UI 导航、状态检查、诊断采集或**安装/热更新/测试插件**时，只要存在活跃 ADB 会话或预授权，**一律优先调用内置 `content://com.amplayer.navidrome.debug` 与 `content://com.amplayer.navidrome.plugins`**（如通过 `content write ... /v1/install/<REQ_ID>` 直接流式推送 `<id>-v<version>.wlxplugin`），严禁舍近求远手工盲点坐标或让用户手动从下载目录导入文件。
 
 ---
 
@@ -98,3 +99,4 @@
 - [ ] **L1 必选**：每个局部弹层/对话框已屏蔽底层语义（`clearAndSetSemantics`）、调用 `RegisterAutomationOverlay(...)` 接入返回关闭，并为自身控件挂载 `automationTarget`。
 - [ ] **L1 必选**：条件 `reachable`、实时 `enabled`/`checked`/`selected` 与 `/v1/state`（模式/加载/空态/错误/降级/多实例/迁移状态）准确暴露；鉴权、凭据与破坏性控件均已标记 `protectedFromMutation = true`。
 - [ ] **L2 按需**：核心渲染/动效/播放管线或插件契约变动已接入 `DiagnosticsGate` 门控的 `@IntoSet DiagnosticsSource` / 脱敏日志与 `plugin.test.*` 覆盖，零敏感信息泄漏。
+- [ ] **优先验证闭环**：在模拟器或已授权设备上验收 UI/状态/诊断或安装测试插件时，已优先通过 `content://com.amplayer.navidrome.debug` 与 `content://com.amplayer.navidrome.plugins`（流式推送 `.wlxplugin`）完成闭环验证。

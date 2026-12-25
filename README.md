@@ -76,7 +76,7 @@
   python3 tools/sdk.py new standard ../my-plugin --id org.example.myplugin
   python3 tools/sdk.py verify ../my-plugin/plugin
   python3 tools/sdk.py contract ../my-plugin/plugin --json
-  python3 tools/sdk.py pack ../my-plugin/plugin ../my-plugin/my-plugin.zip
+  python3 tools/sdk.py pack ../my-plugin/plugin ../my-plugin/my-plugin-v1.0.0.wlxplugin
   ```
 
 ### 2. 原生 ADB 自动化、可观测性诊断与插件自测框架（`:core:automation`）

@@ -23,18 +23,18 @@
   - `DiagnosticsGate` — 单一 `@Volatile` 位掩码（空闲时为 `BIT_NONE`），确保未开启诊断时生产热路径零内存分配。
   - `DiagnosticsSource`（`@IntoSet`）与 `DiagnosticsCorrelationContext` — 可插拔诊断数据源，支持按源配置的脱敏策略与请求关联 ID。
 - **`:app` 宿主集成**：
-  - 仅限 Debug 构建的 `ContentProvider`，Authority 为 `com.amplayer.navidrome.debug`（Release 构建中完全不存在）；以及插件开发 `ContentProvider`，Authority 为 `com.amplayer.navidrome.plugins`（`${applicationId}.plugins`）。
+  - 两个 `ContentProvider` 均注册在 `app/src/main/AndroidManifest.xml` 中，**Debug 与已签名正式 Release 构建均内置**且默认严格关闭：自动化总控 `WeiloDebugContentProvider`（Authority `${applicationId}.debug` -> `com.amplayer.navidrome.debug`）与插件开发热重载 `WeiloPluginDevContentProvider`（Authority `${applicationId}.plugins` -> `com.amplayer.navidrome.plugins`），均由 `AdbCallerGuard` 严格限定为非隔离进程的 `adb shell`（UID `2000`）并受会话/预授权门控。
   - `AppAutomationStateProvider` 向 `/v1/state` 注入纯宿主壳实时观测字段：`serverKind`（`none` / `local_folder` / `plugin` / `legacy_subsonic`）、`pluginPackageId`、`pluginInstanceId`、`installedPluginCount`、`hasPendingLegacyMigration`、`supportsFullCatalogSync`、播放连接与队列状态以及当前 UI/艺人页样式变体。
-  - 各业务域贡献者（`ServersAndOnboardingAutomationContributor`、`SettingsAutomation`、`PlayerAutomation`、`LibraryAutomation`、`PluginAutomation`）经 `@IntoSet` 注册全部引导、音源管理、公开分享与多实例插件目标及导航边，消除不可达/不可观测死角。
+  - 各业务域贡献者（`ServersAndOnboardingAutomationContributor`、`SettingsAutomationContributor`、`PlayerAutomationContributor`、`LibraryAutomationContributor`、`PluginAutomationContributor`）经 `@IntoSet` 注册全部引导、音源管理、公开分享与多实例插件目标及导航边，消除不可达/不可观测死角。
   - 设置入口位于 **设置 -> 系统 -> ADB 测试会话**（`SettingsSubPage.ADB_TEST_SESSION`），提供仅限人工操作的手动会话控制、可选的 ADB 自动启动预授权（时长 `15` / `30` / `60` / `120` 分钟；有效期 `1 天` / `7 天` / `30 天` / `永久`）、各项权限范围开关、开发白名单插件标签撤销，以及两项独立的撤销操作。
 
 ---
 
 ## 2. Authority、调用方安全与预授权模型
 
-- **ContentProvider Authorities**：
-  - `com.amplayer.navidrome.debug` — Debug 自动化状态查询、诊断采集、动作分发与会话生命周期控制。
-  - `com.amplayer.navidrome.plugins`（`${applicationId}.plugins`）— 原生二进制插件预览/安装与结果查询通道。
+- **ContentProvider Authorities**（均注册在 `app/src/main/AndroidManifest.xml`，Debug 与正式 Release APK 均可用，默认关闭）：
+  - `com.amplayer.navidrome.debug`（`${applicationId}.debug`）— ADB 自动化状态查询、导航与动作分发、诊断采集、`plugin.*`/歌单工具调用与会话生命周期控制。
+  - `com.amplayer.navidrome.plugins`（`${applicationId}.plugins`）— 原生二进制插件预览/安装/热重载与结果查询通道。
 - **允许的调用方（仅限 Shell UID `2000`）**：`AdbCallerGuard` 默认**仅放行 `adb shell`（UID `2000`）**（仅在显式允许本地仪器化测试时额外放行宿主应用自身 UID）。`root`（UID `0`）、隔离进程（`Process.isIsolated()` 或 UID `99000..99999`，含 `:source_sandbox`）以及所有第三方应用默认一律以 `caller_denied` / `SecurityException` 拒绝。
 - **`Binder.getCallingUid()` 的信任边界**：Android 仅能上报调用方的 UID（`adb shell` 为 `2000`），而无法区分具体是哪台已配对的电脑。任何持有该设备活跃 USB 或无线 ADB Shell 的主机都共享 UID `2000`。因此，预授权应视为受“设备已解锁 + 应用在前台”约束的本地开发便利机制，而非按主机区分的密码学身份认证。
 - **纯内存活跃会话 vs. `noBackupFilesDir` 预授权**：

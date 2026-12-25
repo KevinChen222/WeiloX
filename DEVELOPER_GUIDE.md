@@ -30,10 +30,11 @@
 - **铁律 1 — 每次更新必须为插件考虑，为插件留出必要接口（Plugin-First Shell）**：
   - WeiloX 是**纯本地无损宿主壳**（0 插件 = 完整本地音乐播放器），所有远端/自建/在线音源均由插件承载（独立多实例 Navidrome/OpenSubsonic 参考插件见 `plugins/navidrome/`）。
   - **任何新功能、UI、播放/歌词/推荐/下载或架构更新，必在同次改动内主动在 `:core:source` 预留插件接口**：`SourceCapabilities` 标志、可选 Facet/钩子、多实例 `serverId`/`scopeKey` 隔离、缺失钩子优雅降级，并同步 6 文件契约 + `docs/plugin-sdk` + 双语指南。**严禁交付仅硬编码本地或单一音源的宿主功能！**
-- **铁律 2 — 每次更新必须同步适配 Automation，严禁出现 Automation 无法到达/操作/观测的地方**：
-  - **任何新增或改动页面、弹层、弹窗、底栏、设置、模式、样式变体或流程，必在同次改动内同步更新 ADB Automation，确保应用零盲区**：
+- **铁律 2 — Automation 综合优先（开发零盲区 + 测试/装插件优先用 Automation）**：
+  - **开发零盲区**：任何新增或改动页面、弹层、弹窗、底栏、设置、模式、样式变体或流程，必在同次改动内同步更新 ADB Automation，严禁出现无法到达/操作/观测的死角：
     - **L1 必选**：规范 `Modifier.automationTarget`、域内 `*Automation.kt`（`TargetCatalogContributor` + `NavigationNodeContributor`）、滚动容器 `RegisterAutomationScrollContainer`（自动渐进扫描，禁硬编码索引）、弹层/弹窗 `RegisterAutomationOverlay` + `clearAndSetSemantics`、动态项 `/v1/children/<parentId>`、准确条件 `reachable` 与实时 `/v1/state`（模式/加载/空态/错误/降级/多实例/迁移）、鉴权/凭据/破坏性控件 `protectedFromMutation = true`。
     - **L2 按需**（核心管线或插件契约变动）：`DiagnosticsGate` 门控 `@IntoSet DiagnosticsSource`、`plugin.test.*` 与 6 文件对齐单测。详单见 [ADB_AUTOMATION_ADAPTATION.md](docs/ADB_AUTOMATION_ADAPTATION.md)。
+  - **操作优先用 Automation**：在模拟器或已授权设备上导航 UI、查状态、采诊断或**安装/热更新/测试插件**时，有活跃 ADB 会话/预授权即**优先用内置 `content://com.amplayer.navidrome.debug` 与 `content://com.amplayer.navidrome.plugins`**（如直推 `content write ... /v1/install/...` 安装 `.wlxplugin`），替代手工盲点 UI 或让用户手动导入。
 - **跨边界熔断**：若根因修复涉及超授权跨模块契约重构，立即停手并向用户汇报方案待拍板。
 - **机械卫生护栏（`CodeHygieneGuardTest`，随 `verifyJvm`）**：
   - `src/main` 新增 `.kt` `<= 500` 行，新增 `@Composable` 参数 `<= 15`（存量棘轮锁于 `app/src/test/resources/hygiene/`，只降不升）；
@@ -115,7 +116,7 @@ adb -s emulator-5554 logcat -d | grep -cE 'FATAL EXCEPTION|Fatal signal|ANR in c
 # 5. 发布与晋升：git push origin main 自动发 Test Pre-release；仅用户要求时晋升正式版：
 gh workflow run android-build.yml --ref main -f mode=promote_stable -f promote_tag=v<version> -f release_notes="<更新汇总>"
 
-# 6. 插件离线 QuickJS 校验、契约测试与打包（demo-plugin-pkg 与独立参考插件 plugins/navidrome）
+# 6. 插件离线 QuickJS 校验、契约测试与版本化打包（demo-plugin-pkg 与参考插件 plugins/navidrome）
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew :core:plugin-runtime:verifyPluginScript :core:plugin-runtime:testPluginContract -PpluginFile=plugins/navidrome --no-daemon
-JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=plugins/navidrome -PoutputZip=/tmp/navidrome-plugin.zip --no-daemon
+JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=plugins/navidrome -PoutputZip=/tmp/weilox-navidrome-v1.0.0.wlxplugin --no-daemon
 ```

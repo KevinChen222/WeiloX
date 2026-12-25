@@ -233,7 +233,7 @@
 {
   "schemaVersion": 1,
   "planId": "e2e_search_play_lyrics_01",
-  "pluginId": "demo_music_source",
+  "pluginId": "weilox_sdk_modular_demo",
   "description": "Chain search -> mediaSource -> real playback -> host lyrics parse comparison",
   "stopOnFirstFailure": false,
   "restorePlaybackContext": true,
@@ -289,11 +289,11 @@
   "protocolVersion": 1,
   "requestId": "ptf-req-001",
   "runId": "ptf_1",
-  "pluginId": "demo_music_source",
-  "pluginName": "Demo Music Source",
-  "pluginVersion": "1.0.0",
+  "pluginId": "weilox_sdk_modular_demo",
+  "pluginName": "WeiloX SDK Modular Demo",
+  "pluginVersion": "1.2.0",
   "contentSha256": "a1b2c3d4e5f6...",
-  "hostVersion": "2.0.51",
+  "hostVersion": "2.0.74",
   "suiteId": null,
   "planId": "e2e_search_play_lyrics_01",
   "status": "succeeded",
@@ -321,10 +321,10 @@
       "hookName": "search",
       "layer": "runtime",
       "status": "passed",
-      "pluginId": "demo_music_source",
-      "pluginVersion": "1.0.0",
+      "pluginId": "weilox_sdk_modular_demo",
+      "pluginVersion": "1.2.0",
       "contentSha256": "a1b2c3d4e5f6...",
-      "hostVersion": "2.0.51",
+      "hostVersion": "2.0.74",
       "protocolVersion": 1,
       "sanitizedParams": { "query": "Nocturne", "type": "music", "page": "1" },
       "expected": "non-empty search result",
@@ -423,5 +423,5 @@ WeiloX 要求**每次新增宿主功能都主动为插件预留接口**；每当
    ./gradlew :core:plugin-runtime:verifyPluginScript :core:plugin-runtime:testPluginContract \
      -PpluginFile=plugins/navidrome
    ./gradlew :core:plugin-runtime:packPluginZip \
-     -PpluginDir=plugins/navidrome -PoutputZip=/tmp/navidrome-plugin.zip
+     -PpluginDir=plugins/navidrome -PoutputZip=/tmp/weilox-navidrome-v1.0.0.wlxplugin
    ```

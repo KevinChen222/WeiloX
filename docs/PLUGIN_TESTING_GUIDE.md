@@ -9,7 +9,7 @@
 
 ## 1. 安全边界与权限 Scope 速览
 
-- **兼容正式 Release APK 且默认关闭**：通过 `com.amplayer.navidrome.debug` 与 `com.amplayer.navidrome.plugins` 直接支持已签名的正式 Release APK，仅限 Shell UID `2000`（`adb shell`）调用，且默认**严格关闭**，必须由人工在**设置 -> 系统 -> ADB 测试会话**中开启会话或配置预授权。
+- **兼容正式 Release APK 且默认关闭**：`WeiloDebugContentProvider`（`com.amplayer.navidrome.debug`）与 `WeiloPluginDevContentProvider`（`com.amplayer.navidrome.plugins`）均注册在 `app/src/main/AndroidManifest.xml` 中，直接支持 Debug 与已签名的正式 Release APK，仅限 Shell UID `2000`（`adb shell`）调用，且默认**严格关闭**，必须由人工在**设置 -> 系统 -> ADB 测试会话**中开启会话或配置预授权。只要存在活跃 ADB 会话或预授权，**安装/热更新与测试插件一律优先走 `content://com.amplayer.navidrome.plugins` 直推版本化 `.wlxplugin` 与 `plugin.*` 工具**，避免手工从下载目录导入或盲点 UI。
 - **权限 Scope**：
   - `plugin_test_read` — 全部 12 个 `plugin.*` 工具的基础必需权限（支持按 `pluginId` 可选预授权，范围受 `allowedPluginTestIds` 约束）。
   - `plugin_test_playback` — 真实播放端到端验证必需（`runtime.playback.e2e` / `integration.ui.playback_sync`，自动恢复原播放上下文）；**严禁**预授权。
@@ -56,23 +56,23 @@
   -PoutputReport=build/reports/navidrome-contract-report.json \
   -Pjson=true
 
-# 3. 校验并将模块化目录打包为规范 .zip 插件包
+# 3. 校验并将模块化目录打包为规范版本化 .wlxplugin 插件包（<id>-v<version>.wlxplugin）
 ./gradlew :core:plugin-runtime:packPluginZip \
   -PpluginDir=docs/plugin-sdk/demo-plugin-pkg \
-  -PoutputZip=build/outputs/demo-plugin.zip
+  -PoutputZip=build/outputs/weilox-sdk-modular-demo-v1.2.0.wlxplugin
 ./gradlew :core:plugin-runtime:packPluginZip \
   -PpluginDir=plugins/navidrome \
-  -PoutputZip=build/outputs/navidrome-plugin.zip
+  -PoutputZip=build/outputs/weilox-navidrome-v1.0.0.wlxplugin
 ```
 
 **Windows CMD**：
 ```cmd
 gradlew.bat :core:plugin-runtime:verifyPluginScript -PpluginFile=docs\plugin-sdk\demo-plugin-pkg
 gradlew.bat :core:plugin-runtime:testPluginContract -PpluginFile=docs\plugin-sdk\demo-plugin-pkg -Plang=en -PoutputReport=build\reports\demo-contract-report.json -Pjson=true
-gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=docs\plugin-sdk\demo-plugin-pkg -PoutputZip=build\outputs\demo-plugin.zip
+gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=docs\plugin-sdk\demo-plugin-pkg -PoutputZip=build\outputs\weilox-sdk-modular-demo-v1.2.0.wlxplugin
 gradlew.bat :core:plugin-runtime:verifyPluginScript -PpluginFile=plugins\navidrome
 gradlew.bat :core:plugin-runtime:testPluginContract -PpluginFile=plugins\navidrome -Plang=zh-CN -PoutputReport=build\reports\navidrome-contract-report.json -Pjson=true
-gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=plugins\navidrome -PoutputZip=build\outputs\navidrome-plugin.zip
+gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=plugins\navidrome -PoutputZip=build\outputs\weilox-navidrome-v1.0.0.wlxplugin
 ```
 
 ---
@@ -138,8 +138,8 @@ gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=plugins\navidrome -Po
 ```bash
 SERIAL="<DEVICE_SERIAL_OR_IP_PORT>"
 PLUGIN_DIR="docs/plugin-sdk/demo-plugin-pkg"
-PLUGIN_ZIP="build/outputs/demo-plugin.zip"
-PLUGIN_ID="demo_music_source"
+PLUGIN_ZIP="build/outputs/weilox-sdk-modular-demo-v1.2.0.wlxplugin"
+PLUGIN_ID="weilox_sdk_modular_demo"
 
 # 1. 离线 JVM 沙箱校验、契约测试与 ZIP 打包
 ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile="$PLUGIN_DIR"
@@ -198,7 +198,7 @@ adb -s "$SERIAL" shell content call --uri content://com.amplayer.navidrome.debug
 #    注意：runtime.playback.e2e 需要在设置界面手动开启 plugin_test_playback。
 #    注意：Android 的 `content call --extra` 会按未转义的 `:` 分隔，因此需将 JSON 值
 #    （`planJson` / `paramsJson`）中的 `:` 转义为 `\:`，并在远端 `adb shell` 命令中用单引号包裹。
-PLAN_JSON='{"schemaVersion":1,"planId":"e2e_chain_01","pluginId":"demo_music_source","restorePlaybackContext":true,"steps":[{"stepId":"s1","caseId":"runtime.hook.search","params":{"query":"Nocturne","type":"music"},"outputRefAlias":"song1"},{"stepId":"s2","caseId":"runtime.hook.getMediaSource","inputRefBindings":{"entityRef":"song1"}},{"stepId":"s3","caseId":"runtime.playback.e2e","inputRefBindings":{"entityRef":"song1"},"params":{"verifyPauseResume":"true","verifyLyricsSync":"true"}},{"stepId":"s4","caseId":"runtime.lyrics.parse","inputRefBindings":{"entityRef":"song1"}}]}'
+PLAN_JSON='{"schemaVersion":1,"planId":"e2e_chain_01","pluginId":"weilox_sdk_modular_demo","restorePlaybackContext":true,"steps":[{"stepId":"s1","caseId":"runtime.hook.search","params":{"query":"Nocturne","type":"music"},"outputRefAlias":"song1"},{"stepId":"s2","caseId":"runtime.hook.getMediaSource","inputRefBindings":{"entityRef":"song1"}},{"stepId":"s3","caseId":"runtime.playback.e2e","inputRefBindings":{"entityRef":"song1"},"params":{"verifyPauseResume":"true","verifyLyricsSync":"true"}},{"stepId":"s4","caseId":"runtime.lyrics.parse","inputRefBindings":{"entityRef":"song1"}}]}'
 PLAN_ESCAPED="${PLAN_JSON//:/\\:}"
 adb -s "$SERIAL" shell "content call --uri content://com.amplayer.navidrome.debug --method invoke --arg plugin.test.run --extra requestId:s:ptf-chain-001 --extra 'planJson:s:${PLAN_ESCAPED}'"
 
@@ -248,19 +248,19 @@ adb -s "$SERIAL" shell content call --uri content://com.amplayer.navidrome.debug
 
 ```cmd
 set SERIAL=<DEVICE_SERIAL_OR_IP_PORT>
-set PLUGIN_ID=demo_music_source
+set PLUGIN_ID=weilox_sdk_modular_demo
 
 REM 1. 离线校验、契约测试与打包
 gradlew.bat :core:plugin-runtime:verifyPluginScript -PpluginFile=docs\plugin-sdk\demo-plugin-pkg
 gradlew.bat :core:plugin-runtime:testPluginContract -PpluginFile=docs\plugin-sdk\demo-plugin-pkg -PoutputReport=build\reports\contract.json
-gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=docs\plugin-sdk\demo-plugin-pkg -PoutputZip=build\outputs\demo-plugin.zip
+gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=docs\plugin-sdk\demo-plugin-pkg -PoutputZip=build\outputs\weilox-sdk-modular-demo-v1.2.0.wlxplugin
 
 REM 2. 检查会话状态并启动预授权会话
 adb -s %SERIAL% shell content call --uri content://com.amplayer.navidrome.debug --method session_status
 adb -s %SERIAL% shell content call --uri content://com.amplayer.navidrome.debug --method start_session --extra durationMin:s:30 --extra scopes:s:plugin_install,plugin_test_read
 
 REM 3. 二进制热重载安装并读取安装结果
-type build\outputs\demo-plugin.zip | adb -s %SERIAL% exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/install/req-install-001"
+type build\outputs\weilox-sdk-modular-demo-v1.2.0.wlxplugin | adb -s %SERIAL% exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/install/req-install-001"
 adb -s %SERIAL% shell content read --uri content://com.amplayer.navidrome.plugins/v1/install/req-install-001/result
 
 REM 4. 检查插件清单并分级能力
@@ -297,13 +297,13 @@ curl -sS -X POST "http://localhost:${LOCAL_PORT}/mcp" \
 curl -sS -X POST "http://localhost:${LOCAL_PORT}/mcp" \
   -H "Authorization: Bearer ${TOKEN}" \
   -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plugin.inspect","arguments":{"requestId":"mcp-ins-001","pluginId":"demo_music_source"}}}'
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plugin.inspect","arguments":{"requestId":"mcp-ins-001","pluginId":"weilox_sdk_modular_demo"}}}'
 
 # 3. 运行 smoke 套件
 curl -sS -X POST "http://localhost:${LOCAL_PORT}/mcp" \
   -H "Authorization: Bearer ${TOKEN}" \
   -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"plugin.test.suite","arguments":{"requestId":"mcp-smoke-001","pluginId":"demo_music_source","suite":"smoke","query":"Nocturne"}}}'
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"plugin.test.suite","arguments":{"requestId":"mcp-smoke-001","pluginId":"weilox_sdk_modular_demo","suite":"smoke","query":"Nocturne"}}}'
 
 # 4. 导出 Markdown + JSON 报告
 curl -sS -X POST "http://localhost:${LOCAL_PORT}/mcp" \

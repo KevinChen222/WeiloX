@@ -46,7 +46,7 @@ Static fields in `plugin.json` override `main` JS `module.exports` (falling back
 | `kind` | `string` | No | `"primary"` | `"primary"` \| `"lx_enhancer"` |
 | `main` | `string` | No | `"index.js"` | Relative POSIX `.js`/`.cjs` path (no leading `/` or `..`) |
 | `icon` | `string` | No | — | Relative POSIX `.png`/`.webp`/`.jpg`/`.jpeg` (`<= 128 KiB`, SVG/XML rejected) |
-| `minHostVersion` | `string` | No | — | Minimum WeiloX SemVer (alias `minAppVersion`; `"2.0.36"` for podcasts/extensions, `"2.0.38"` for live bilingual i18n, `"2.0.51"` for SABR v1 & native auth parity) |
+| `minHostVersion` | `string` | No | — | Minimum WeiloX SemVer (alias `minAppVersion`; `"2.0.36"` for podcasts/extensions, `"2.0.38"` for live bilingual i18n, `"2.0.51"` for SABR v1 & native auth parity, `"2.0.73"` for multi-instance/`endpoint_list`/`CatalogSyncFacet`/62-hook parity) |
 | `srcUrl` | `string` | No | — | `http(s)://` URL for 24h throttled update checks |
 | `cacheControl` | `string` | No | `"no-store"` | Ephemeral URL memory reuse: `"cache"`/`"allow"`/`"no-cache"`/`"no-store"`/`"no_store"` |
 | `audioByteCachePolicy` | `string` | No | `"allow"` | Disk `SimpleCache` policy for full non-preview, non-DRM progressive audio: `"allow"` \| `"no-store"` |
@@ -65,7 +65,7 @@ Static fields in `plugin.json` override `main` JS `module.exports` (falling back
 
 ### 1.4 Hard Archive Security Limits (Rejected on Import)
 
-- Raw ZIP `<= 4.5 MiB` (Backup v6 local embed cap: `<= 2 MiB`, zero credentials ever exported); uncompressed total `<= 4 MiB` (stream-metered); single text file `<= 1 MiB` UTF-8; single `.js` `<= 2 MiB`; max **64** files; icon `<= 128 KiB` with strict **PNG/WebP/JPEG** magic bytes.
+- Raw ZIP `<= 4.25 MiB` (`4,456,448` bytes; Backup v6 local embed cap: `<= 2 MiB`, zero credentials ever exported); uncompressed total `<= 4 MiB` (stream-metered); single text file `<= 1 MiB` UTF-8; single `.js` `<= 2 MiB`; max **64** files; icon `<= 128 KiB` with strict **PNG/WebP/JPEG** magic bytes.
 - Blocks Zip Slip (`../`, leading `/`, `\`, control chars), UNIX symlinks, forbidden extensions (`.so`, `.dex`, `.jar`, `.apk`, `.exe`, `.sh`, `.wasm`, `.svg`, `.xml`, `.html`), and embedded ELF/DEX/ZIP magic bytes.
 
 ---
@@ -125,15 +125,16 @@ Throw `Error` with `err.code` (plus optional `err.httpStatus` / `err.retryAfterM
 # Offline JVM contract test emitting the shared PluginTestRunReport JSON schema (optional -PoutputReport=<file> -Pjson=true)
 ./gradlew :core:plugin-runtime:testPluginContract -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -Plang=en --no-daemon
 ./gradlew :core:plugin-runtime:testPluginContract -PpluginFile=plugins/navidrome -Plang=en --no-daemon
-./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
-./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=plugins/navidrome -PoutputZip=/tmp/navidrome-plugin.zip --no-daemon
+# Pack versioned modular archives (<id>-v<version>.wlxplugin recommended)
+./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/weilox-sdk-modular-demo-v1.2.0.wlxplugin --no-daemon
+./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=plugins/navidrome -PoutputZip=/tmp/weilox-navidrome-v1.0.0.wlxplugin --no-daemon
 ```
 
 - **On-Device Automated Plugin Testing (ADB & Loopback MCP)**: After offline checks pass, run on-device contract, runtime, and integration tests across all 62 primary hooks + 2 LX enhancer actions using the 12 `plugin.*` tools. See **[Plugin Testing Guide (`PLUGIN_TESTING_GUIDE.md`)](./PLUGIN_TESTING_GUIDE.md)**.
 
 ### 4.2 Native Wireless / USB ADB Plugin Install, Preview & Hot-Reload
 
-WeiloX exposes a native `ContentProvider` channel (authority: `com.amplayer.navidrome.plugins`, i.e. `${applicationId}.plugins`) for streaming local `.js`, `.zip`, or `.wlxplugin` binaries over USB or Android wireless debugging to run dry-run validation (`preview`), install, or same-version hot-reload, then read a redacted machine-readable JSON result. See [ADB Automation Guide](./ADB_AUTOMATION_GUIDE.md) for the session and pre-authorization model.
+WeiloX exposes a native `ContentProvider` channel (authority: `com.amplayer.navidrome.plugins`, i.e. `${applicationId}.plugins`, registered in `app/src/main/AndroidManifest.xml` for both Debug and signed Release APKs) for streaming local `<id>-v<version>.wlxplugin`, `.zip`, or `.js` binaries over USB or Android wireless debugging to run dry-run validation (`preview`), install, or same-version hot-reload, then read a redacted machine-readable JSON result. Whenever an ADB session or pre-authorization is available on an emulator or authorized device, **always prioritize streaming plugin packages directly via this channel** instead of manual UI tapping or importing files from Downloads. See [ADB Automation Guide](./ADB_AUTOMATION_GUIDE.md) for the session and pre-authorization model.
 
 | Endpoint URI | Mode | Behavior |
 | :--- | :--- | :--- |
@@ -156,14 +157,14 @@ adb -s <SERIAL> shell content call \
 
 # 1. Dry-run preview
 REQ_ID="preview-$(date +%s)"
-cat my-plugin.zip | adb -s <SERIAL> exec-in \
+cat my-plugin-v1.0.0.wlxplugin | adb -s <SERIAL> exec-in \
   "content write --uri content://com.amplayer.navidrome.plugins/v1/preview/${REQ_ID}"
 adb -s <SERIAL> shell content read \
   --uri "content://com.amplayer.navidrome.plugins/v1/preview/${REQ_ID}/result"
 
-# 2. Install or same-version hot-reload (.zip / .wlxplugin / .js)
+# 2. Install or same-version hot-reload (.wlxplugin / .zip / .js)
 REQ_ID="install-$(date +%s)"
-cat my-plugin.zip | adb -s <SERIAL> exec-in \
+cat my-plugin-v1.0.0.wlxplugin | adb -s <SERIAL> exec-in \
   "content write --uri content://com.amplayer.navidrome.plugins/v1/install/${REQ_ID}"
 adb -s <SERIAL> shell content read \
   --uri "content://com.amplayer.navidrome.plugins/v1/install/${REQ_ID}/result"
@@ -172,11 +173,11 @@ adb -s <SERIAL> shell content read \
 ```cmd
 REM Windows CMD: pipe raw binary bytes with input redirection (<)
 set REQ_ID=preview-001
-adb -s <SERIAL> exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/preview/%REQ_ID%" < my-plugin.zip
+adb -s <SERIAL> exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/preview/%REQ_ID%" < my-plugin-v1.0.0.wlxplugin
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.plugins/v1/preview/%REQ_ID%/result
 
 set REQ_ID=install-001
-adb -s <SERIAL> exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/install/%REQ_ID%" < my-plugin.zip
+adb -s <SERIAL> exec-in "content write --uri content://com.amplayer.navidrome.plugins/v1/install/%REQ_ID%" < my-plugin-v1.0.0.wlxplugin
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.plugins/v1/install/%REQ_ID%/result
 ```
 

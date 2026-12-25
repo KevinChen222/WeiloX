@@ -10,7 +10,10 @@
 
 ## 1. 端点与 `call` 方法速查
 
-Debug 自动化使用 ContentProvider Authority `com.amplayer.navidrome.debug`（仅限 Debug 构建，仅放行 Shell UID `2000`）；插件开发热重载使用 `com.amplayer.navidrome.plugins`（`${applicationId}.plugins`）。权限范围定义与安全边界详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md)。
+ADB 自动化（`WeiloDebugContentProvider`，Authority `com.amplayer.navidrome.debug`，即 `${applicationId}.debug`）与插件开发热重载（`WeiloPluginDevContentProvider`，Authority `com.amplayer.navidrome.plugins`，即 `${applicationId}.plugins`）均注册在 `app/src/main/AndroidManifest.xml` 中，**Debug 与已签名正式 Release APK 均可直接使用**；二者默认**严格关闭**，且经 `AdbCallerGuard` 仅放行非隔离进程的 `adb shell`（UID `2000`），必须由用户在「设置 -> 系统 -> ADB 测试会话」中手动开启会话或配置预授权。权限范围定义与安全边界详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md)。
+
+> [!TIP]
+> **Automation 优先操作原则**：在模拟器或已授权设备上执行 UI 导航、状态检查、诊断抓包或**安装/热更新/测试插件**时，只要存在活跃 ADB 会话或预授权，**一律优先通过 `content://com.amplayer.navidrome.debug` 与 `content://com.amplayer.navidrome.plugins`**（例如直接经 `content write ... /v1/install/<REQ_ID>` 流式推送 `<id>-v<version>.wlxplugin`）完成，避免手工盲点 UI 或要求用户手动从下载目录导入文件。
 
 ### 只读与流式端点（`content read --uri content://com.amplayer.navidrome.debug<path>`）
 
@@ -96,8 +99,8 @@ adb -s <SERIAL> shell content call \
   --method stop_session \
   --extra reason:s:test_complete
 
-# 2c. 流式推送插件包进行预览或热重载安装（需活跃会话 + plugin_install）
-cat my-plugin.zip | adb -s <SERIAL> exec-in \
+# 2c. 流式推送版本化插件包（<id>-v<version>.wlxplugin / .zip / .js）预览或热重载安装（需活跃会话 + plugin_install）
+cat my-plugin-v1.0.0.wlxplugin | adb -s <SERIAL> exec-in \
   "content write --uri content://com.amplayer.navidrome.plugins/v1/install/req-plugin-001"
 adb -s <SERIAL> shell content read \
   --uri content://com.amplayer.navidrome.plugins/v1/install/req-plugin-001/result
