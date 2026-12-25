@@ -94,9 +94,17 @@ object GitHubReleaseSelector {
             val exactInChannel = channelEligible.firstOrNull { it.version == currentVersion }
             val exactInAll = exactInChannel ?: allParsed.firstOrNull { it.version == currentVersion }
             val highestInChannel = channelEligible.firstOrNull()
+            val highestIsSameCoreSemverPrerelease = highestInChannel != null &&
+                !currentVersion.isPrerelease &&
+                highestInChannel.version.isPrerelease &&
+                highestInChannel.version.major == currentVersion.major &&
+                highestInChannel.version.minor == currentVersion.minor &&
+                highestInChannel.version.patch == currentVersion.patch &&
+                highestInChannel.version.extraCoreParts == currentVersion.extraCoreParts
             val resolvedIsPrerelease = when {
                 exactInChannel != null -> exactInChannel.isPrerelease
                 exactInAll != null -> exactInAll.isPrerelease
+                highestIsSameCoreSemverPrerelease -> false
                 else -> currentVersion.isPrerelease || (includePrereleases && highestInChannel?.isPrerelease == true)
             }
             val resolvedChannelIsPrerelease = when {
