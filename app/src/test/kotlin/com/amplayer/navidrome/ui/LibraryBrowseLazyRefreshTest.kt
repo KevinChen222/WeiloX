@@ -33,12 +33,9 @@ import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.SearchResults
 import com.amplayer.navidrome.core.model.StarredItems
@@ -321,8 +318,7 @@ class LibraryBrowseLazyRefreshTest {
                 homeSectionsFresh = true,
                 refreshedNewest = freshNewest,
             )
-            val apiClient = CountingApiClient()
-            val (browseVm, coordinator) = createViewModel(vmScope, repo, otherCache, apiClient = apiClient)
+            val (browseVm, coordinator) = createViewModel(vmScope, repo, otherCache)
 
             // Cold start renders Room cache and invokes loadHomeAlbumsIfStale with force = false -> 0 server fetches
             withTimeout(3_000L) {
@@ -330,7 +326,6 @@ class LibraryBrowseLazyRefreshTest {
                 browseVm.listenNowSections.first { it.newestAlbums == cachedNewest && it.randomAlbums == cachedRandom }
                 browseVm.awaitActiveHomeRefresh()
             }
-            assertEquals(0, apiClient.getAlbumList2Calls.get())
             assertEquals(0, repo.homeNetworkRefreshCalls.get())
             assertTrue(repo.recordedHomeStaleCalls.all { !it.second })
             assertEquals(
@@ -498,7 +493,6 @@ class LibraryBrowseLazyRefreshTest {
         vmScope: CoroutineScope,
         libraryRepo: LibraryRepository,
         otherCache: OtherCacheRepository,
-        apiClient: SubsonicApiClient = CountingApiClient(),
         offlineMode: Boolean = false,
     ): Pair<LibraryBrowseViewModel, ServerSessionCoordinator> {
         val serverRepo = StaticServerRepository(srv)
@@ -698,40 +692,6 @@ class LibraryBrowseLazyRefreshTest {
         ) = Unit
         override suspend fun loadLocalAlbums(serverId: ServerId, listType: AlbumListType, limit: Int): ImmutableList<Album> =
             persistentListOf()
-    }
-
-    private class CountingApiClient : SubsonicApiClient {
-        val getAlbumList2Calls = AtomicInteger(0)
-        override suspend fun getAlbumList2(
-            serverId: ServerId,
-            type: AlbumListType,
-            size: Int,
-            offset: Int,
-            genre: String?,
-            musicFolderId: String?,
-            fromYear: Int?,
-            toYear: Int?,
-        ): ImmutableList<Album> {
-            getAlbumList2Calls.incrementAndGet()
-            return persistentListOf()
-        }
-        override suspend fun getOpenSubsonicExtensions(baseUrl: String, fallbackUrl: String?, allowInsecureHttp: Boolean, pinnedCertSha256: String?) = OpenSubsonicCapabilities()
-        override suspend fun ping(server: ServerConfig, secret: String) = PingResult(true, "1.16.1")
-        override suspend fun ping(serverId: ServerId) = PingResult(true, "1.16.1")
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs = error("unused")
-        override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = persistentListOf()
-        override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = error("unused")
-        override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = persistentListOf()
-        override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs = error("unused")
-        override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = persistentListOf()
-        override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?) = StarredItems()
-        override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = persistentListOf()
-        override suspend fun getIndexes(serverId: ServerId, musicFolderId: String?, ifModifiedSince: Long?) = IndexesResult(0L)
-        override suspend fun search3(serverId: ServerId, query: String, artistCount: Int, artistOffset: Int, albumCount: Int, albumOffset: Int, songCount: Int, songOffset: Int, musicFolderId: String?) = SearchResults()
-        override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> = persistentListOf()
-        override suspend fun getRandomSongs(serverId: ServerId, size: Int, genre: String?, musicFolderId: String?): ImmutableList<Song> = persistentListOf()
-        override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
-        override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
     }
 
     private class StaticServerRepository(server: ServerConfig) : ServerRepository {

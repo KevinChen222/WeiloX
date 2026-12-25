@@ -35,7 +35,6 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.local.LocalFolderScanSummary
 import com.amplayer.navidrome.local.LocalFolderStats
 import com.amplayer.navidrome.ui.FavoritesCategory
@@ -616,10 +615,6 @@ class LibraryStarredProjectionAndRoutingTest {
             currentPlaybackServerId = { null },
             stopAndClearPlaybackQueue = playback::stopAndClearQueue,
         )
-        val subsonicApi = Proxy.newProxyInstance(
-            SubsonicApiClient::class.java.classLoader,
-            arrayOf(SubsonicApiClient::class.java),
-        ) { _, _, _ -> null } as SubsonicApiClient
         return LibraryBrowseViewModel(
             serverRepository = serverRepo,
             libraryRepository = libraryRepo,

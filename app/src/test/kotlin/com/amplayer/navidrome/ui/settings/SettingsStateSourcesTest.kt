@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.data.AppLanguagePreference
@@ -343,6 +344,8 @@ class SettingsStateSourcesTest {
     }
 
     private class FakeMinimalPluginManager : PluginManager by unusedProxy() {
+        override val installedPackages: StateFlow<ImmutableList<InstalledPluginPackage>> =
+            MutableStateFlow(persistentListOf())
         override val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> =
             MutableStateFlow(persistentListOf())
     }

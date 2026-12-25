@@ -10,12 +10,13 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginCatalogPage
+import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.PrivatePlaylistCreationUnsupportedException
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
+import com.amplayer.navidrome.data.recommendations.PlaylistPrivacyException
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import java.lang.reflect.Proxy
@@ -71,7 +72,7 @@ class PlaylistEditorTest {
     }
 
     @Test fun denialOffersExplicitDeviceFallbackWithOriginalTracksAndName() {
-        library.remoteError = SubsonicApiException(50, "Forbidden")
+        library.remoteError = PluginSourceException(PluginErrorCode.UNSUPPORTED, "Forbidden")
         editor.setServer(online)
         editor.add(songs)
         editor.newWithSongs()
@@ -86,7 +87,7 @@ class PlaylistEditorTest {
     @Test fun localFallbackKeepsTheEditedNameAndStorageScopeOnRetry() {
         editor.setServer(online)
         editor.create(online)
-        library.remoteError = SubsonicApiException(50, "Denied")
+        library.remoteError = PluginSourceException(PluginErrorCode.UNSUPPORTED, "Denied")
         editor.createNamed("First name")
         library.deviceError = java.io.IOException("device full")
         editor.saveFallback("  Roadtrip  ")
@@ -100,7 +101,7 @@ class PlaylistEditorTest {
     }
 
     @Test fun appendDeniedCanSaveJustThePendingSongsLocally() {
-        library.remoteError = SubsonicApiException(50, "Forbidden")
+        library.remoteError = PluginSourceException(PluginErrorCode.UNSUPPORTED, "Forbidden")
         editor.setServer(online)
         editor.add(songs)
         editor.select(target())
@@ -137,7 +138,7 @@ class PlaylistEditorTest {
         editor.createNamed("Roadtrip")
         assertNull(editor.draft.value!!.fallbackName)
         assertNotNull(editor.draft.value!!.error)
-        library.remoteError = PrivatePlaylistCreationUnsupportedException()
+        library.remoteError = PlaylistPrivacyException(playlistId = null, message = "Privacy unverified")
         editor.createNamed("Roadtrip")
         assertEquals("Roadtrip", editor.draft.value!!.fallbackName)
     }
@@ -246,7 +247,7 @@ class PlaylistEditorTest {
         assertEquals(Call("removeDevice", online, "device-playlist:local-1:0", listOf(track)), library.calls.last())
         assertEquals("Removed from \"Roadtrip\"", editor.messages.first())
 
-        library.remoteError = SubsonicApiException(50, "Forbidden")
+        library.remoteError = PluginSourceException(PluginErrorCode.UNSUPPORTED, "Forbidden")
         editor.removeFromPlaylist(target("pl-1", online), track, 1)
         assertEquals("Unable to modify this playlist; the server restricts writes.", editor.messages.first())
     }

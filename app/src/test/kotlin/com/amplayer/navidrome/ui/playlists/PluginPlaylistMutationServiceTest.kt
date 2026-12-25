@@ -28,7 +28,6 @@ import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.local.LocalFolderScanSummary
 import com.amplayer.navidrome.local.LocalFolderStats
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
@@ -393,7 +392,6 @@ class PluginPlaylistMutationServiceTest {
             override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?) = Unit
             override suspend fun getDecryptedSecret(serverId: ServerId): String? = null
         }
-        val subsonicClient = noopProxy<SubsonicApiClient>()
         val libraryRepo = noopProxy<LibraryRepository>()
         val persistenceRepo = noopProxy<PlaybackPersistenceRepository>()
         val playbackFlow = MutableStateFlow(PlaybackUiState())

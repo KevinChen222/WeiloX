@@ -21,6 +21,7 @@ import com.amplayer.navidrome.core.network.CoverArtworkCache
 import com.amplayer.navidrome.data.AppLocaleController
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.debug.DebugEventRecorder
+import com.amplayer.navidrome.migration.LegacySubsonicMigrationCoordinator
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.plugin.PluginServerSyncBridge
 import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
@@ -55,6 +56,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         fun adbAutomationSessionManager(): AdbAutomationSessionManager
         fun loopbackMcpServer(): LoopbackMcpServer
         fun streamingDiagnosticsZipPackager(): StreamingDiagnosticsZipPackager
+        fun legacySubsonicMigrationCoordinator(): LegacySubsonicMigrationCoordinator
     }
 
     private val appIoScope by lazy(LazyThreadSafetyMode.NONE) {
@@ -76,6 +78,9 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         DebugEventRecorder.install(this)
         LauncherIconSwitcher.reconcileAliasesIfNeeded(this)
         val deps = entryPoint()
+        appIoScope.launch {
+            runSuspendCatching { deps.legacySubsonicMigrationCoordinator().recoverPendingOfflineRelocations() }
+        }
         registerActivityLifecycleCallbacks(deps.automationLifecycleObserver())
         deps.loopbackMcpServer().startObservingSession()
         deps.serverSessionCoordinator().registerIsolationListener { nextServerId ->

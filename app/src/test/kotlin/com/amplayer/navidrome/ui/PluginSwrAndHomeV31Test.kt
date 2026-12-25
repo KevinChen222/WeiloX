@@ -26,7 +26,6 @@ import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.plugin.toListenNowSectionsState
 import java.lang.reflect.Proxy
@@ -93,14 +92,6 @@ class PluginSwrAndHomeV31Test {
         ) { _, method, _ ->
             throw AssertionError("Unexpected LibraryRepository.${method.name} call during plugin load")
         } as LibraryRepository
-
-    private fun unusedSubsonicClient(): SubsonicApiClient =
-        Proxy.newProxyInstance(
-            SubsonicApiClient::class.java.classLoader,
-            arrayOf(SubsonicApiClient::class.java),
-        ) { _, method, _ ->
-            throw AssertionError("Unexpected SubsonicApiClient.${method.name} call during plugin load")
-        } as SubsonicApiClient
 
     private class FakeMusicSource(
         override val serverId: ServerId,

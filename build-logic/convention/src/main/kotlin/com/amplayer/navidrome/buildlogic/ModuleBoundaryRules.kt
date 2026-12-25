@@ -93,7 +93,6 @@ internal object ModuleBoundaryRules {
         ":core:media-container",
         ":core:jelly",
         ":core:network",
-        ":core:subsonic",
         ":core:database",
         ":core:playback",
         ":core:liquidglass",
@@ -226,20 +225,10 @@ internal object ModuleBoundaryRules {
             ),
         ),
         ModuleBoundaryRule(
-            modulePath = ":core:subsonic",
-            requiredPlugins = setOf("com.android.library"),
-            forbiddenPlugins = COMPOSE_PLUGINS,
-            allowedProjectDeps = setOf(":core:model", ":core:source", ":core:common", ":core:network"),
-            forbiddenExternalPrefixes = NO_COMPOSE_FORBIDDEN_EXTERNAL + setOf(
-                "androidx.room:",
-                "androidx.media3:",
-            ),
-        ),
-        ModuleBoundaryRule(
             modulePath = ":core:database",
             requiredPlugins = setOf("com.android.library"),
             forbiddenPlugins = COMPOSE_PLUGINS,
-            allowedProjectDeps = setOf(":core:model", ":core:source", ":core:network", ":core:subsonic", ":core:common"),
+            allowedProjectDeps = setOf(":core:model", ":core:source", ":core:network", ":core:common"),
             forbiddenExternalPrefixes = NO_COMPOSE_FORBIDDEN_EXTERNAL + setOf("androidx.media3:"),
         ),
         ModuleBoundaryRule(
@@ -250,7 +239,6 @@ internal object ModuleBoundaryRules {
                 ":core:model",
                 ":core:source",
                 ":core:network",
-                ":core:subsonic",
                 ":core:database",
                 ":core:media-container",
                 ":core:common",
@@ -261,7 +249,7 @@ internal object ModuleBoundaryRules {
             modulePath = ":core:lyrics",
             requiredPlugins = setOf("com.android.library"),
             forbiddenPlugins = COMPOSE_PLUGINS,
-            allowedProjectDeps = setOf(":core:model", ":core:source", ":core:network", ":core:subsonic", ":core:database", ":core:common"),
+            allowedProjectDeps = setOf(":core:model", ":core:source", ":core:network", ":core:database", ":core:common"),
             forbiddenExternalPrefixes = NO_COMPOSE_FORBIDDEN_EXTERNAL + setOf("androidx.media3:"),
         ),
         ModuleBoundaryRule(

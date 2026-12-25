@@ -11,8 +11,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Optional remote-server connectivity probe and runtime routing state delegate supplied by a
- * protocol module (e.g., `:core:subsonic`) to [com.amplayer.navidrome.core.network.storage.DataStoreServerRepository].
+ * Optional remote-server connectivity probe and runtime routing state delegate supplied to
+ * [com.amplayer.navidrome.core.network.storage.DataStoreServerRepository].
  */
 interface ServerProbeDelegate {
     val routeRuntimeStates: StateFlow<Map<ServerId, ServerRouteRuntimeState>>

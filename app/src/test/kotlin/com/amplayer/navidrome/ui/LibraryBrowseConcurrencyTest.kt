@@ -27,12 +27,9 @@ import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.SearchResults
 import com.amplayer.navidrome.core.model.StarredItems
@@ -833,6 +830,22 @@ class LibraryBrowseConcurrencyTest {
             genres: List<Genre>,
             playlists: List<PlaylistWithSongs>,
         ) = Unit
+        override suspend fun loadHomeAlbumsIfStale(
+            serverId: ServerId,
+            type: AlbumListType,
+            musicFolderId: String?,
+            limit: Int,
+            force: Boolean,
+        ): Result<ImmutableList<Album>> = Result.success(
+            persistentListOf(
+                Album(
+                    id = "${serverId.value}-${type.name}-1",
+                    serverId = serverId,
+                    title = "${type.name} Album",
+                    displayArtist = "Artist",
+                ),
+            ),
+        )
         override suspend fun loadLocalAlbums(serverId: ServerId, listType: AlbumListType, limit: Int): ImmutableList<Album> =
             persistentListOf()
     }
@@ -852,43 +865,6 @@ class LibraryBrowseConcurrencyTest {
         override suspend fun deleteServer(serverId: ServerId) = Unit
         override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?) = Unit
         override suspend fun getDecryptedSecret(serverId: ServerId): String? = null
-    }
-
-    private class MinimalSubsonicApiClient : SubsonicApiClient {
-        override suspend fun getAlbumList2(
-            serverId: ServerId,
-            type: AlbumListType,
-            size: Int,
-            offset: Int,
-            genre: String?,
-            musicFolderId: String?,
-            fromYear: Int?,
-            toYear: Int?,
-        ): ImmutableList<Album> = persistentListOf(
-            Album(
-                id = "${serverId.value}-${type.name}-1",
-                serverId = serverId,
-                title = "${type.name} Album",
-                displayArtist = "Artist",
-            ),
-        )
-        override suspend fun getOpenSubsonicExtensions(baseUrl: String, fallbackUrl: String?, allowInsecureHttp: Boolean, pinnedCertSha256: String?): OpenSubsonicCapabilities = OpenSubsonicCapabilities()
-        override suspend fun ping(server: ServerConfig, secret: String): PingResult = PingResult(true, "1.16.1")
-        override suspend fun ping(serverId: ServerId): PingResult = PingResult(true, "1.16.1")
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs = error("unused")
-        override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = persistentListOf()
-        override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = error("unused")
-        override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = persistentListOf()
-        override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs = error("unused")
-        override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = persistentListOf()
-        override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?): StarredItems = StarredItems()
-        override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = persistentListOf()
-        override suspend fun getIndexes(serverId: ServerId, musicFolderId: String?, ifModifiedSince: Long?): IndexesResult = IndexesResult(0L)
-        override suspend fun search3(serverId: ServerId, query: String, artistCount: Int, artistOffset: Int, albumCount: Int, albumOffset: Int, songCount: Int, songOffset: Int, musicFolderId: String?): SearchResults = SearchResults()
-        override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> = persistentListOf()
-        override suspend fun getRandomSongs(serverId: ServerId, size: Int, genre: String?, musicFolderId: String?): ImmutableList<Song> = persistentListOf()
-        override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
-        override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
     }
 
     private class NoOpPlaybackPersistenceRepository : PlaybackPersistenceRepository {

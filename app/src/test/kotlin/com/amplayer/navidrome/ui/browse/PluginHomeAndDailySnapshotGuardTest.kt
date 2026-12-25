@@ -6,7 +6,6 @@ import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginSnapshotEntry
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.ui.ListenNowLoader
 import com.amplayer.navidrome.ui.ListenNowSectionsState
 import com.amplayer.navidrome.ui.ServerSessionCoordinator

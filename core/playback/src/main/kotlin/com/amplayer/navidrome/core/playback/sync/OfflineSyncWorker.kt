@@ -144,7 +144,7 @@ internal class CoalescedSyncWakeups {
 @InstallIn(SingletonComponent::class)
 internal interface OfflineSyncWorkerEntryPoint {
     fun serverRepository(): ServerRepository
-    fun sourceRegistry(): Optional<SourceRegistry>
+    fun optionalSourceRegistry(): Optional<SourceRegistry>
     fun settingsRepository(): PlaybackSettingsRepository
     fun offlineSyncDelivery(): OfflineSyncDelivery
 }
@@ -157,7 +157,7 @@ class OfflineSyncWorker(appContext: Context, workerParams: WorkerParameters) : C
             val settings = entryPoint.settingsRepository()
             if (settings.settings.first().offlineMode) return Result.success()
             val configuredIds = entryPoint.serverRepository().servers.first().map { it.id }
-            val activeSourceIds = entryPoint.sourceRegistry().orElse(null)?.sources?.value?.map { it.serverId }.orEmpty()
+            val activeSourceIds = entryPoint.optionalSourceRegistry().orElse(null)?.sources?.value?.map { it.serverId }.orEmpty()
             val serverIds = (configuredIds + activeSourceIds).distinct()
             entryPoint.offlineSyncDelivery().drain(serverIds) { !settings.settings.first().offlineMode }
         } catch (e: CancellationException) {

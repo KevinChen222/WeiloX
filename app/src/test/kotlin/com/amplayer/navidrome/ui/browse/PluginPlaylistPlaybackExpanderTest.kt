@@ -9,7 +9,6 @@ import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.DetailRouteKey
 import com.amplayer.navidrome.ui.PlaylistQuickPlayMode

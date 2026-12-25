@@ -7,8 +7,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.amplayer.navidrome.core.network.AndroidKeystoreCredentialCipher
 import com.amplayer.navidrome.core.network.AndroidNetworkRouteObserver
+import com.amplayer.navidrome.core.network.CoverArtUrlProvider
 import com.amplayer.navidrome.core.network.CoverArtworkCache
 import com.amplayer.navidrome.core.network.CredentialCipher
+import com.amplayer.navidrome.core.network.DefaultCoverArtUrlProvider
 import com.amplayer.navidrome.core.network.PluginOkHttpClient
 import com.amplayer.navidrome.core.network.PluginOkHttpClientFactory
 import com.amplayer.navidrome.core.network.ServerEndpointResolver
@@ -21,6 +23,7 @@ import com.amplayer.navidrome.core.network.budget.PerSourceTrafficBudget
 import com.amplayer.navidrome.core.network.storage.DataStoreServerRepository
 import com.amplayer.navidrome.core.network.tls.SharedOkHttpClientFactory
 import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.source.PluginEffectiveNetworkPolicyRegistry
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import dagger.BindsOptionalOf
@@ -51,6 +54,9 @@ internal abstract class NetworkOptionalBindingsModule {
 
     @BindsOptionalOf
     abstract fun bindOptionalServerProbeDelegate(): ServerProbeDelegate
+
+    @BindsOptionalOf
+    abstract fun bindOptionalArtworkUrlResolver(): ArtworkUrlResolver
 }
 
 @Module
@@ -171,4 +177,14 @@ internal object NetworkModule {
     ): CoverArtworkCache = CoverArtworkCache.getOrCreate(context).also { cache ->
         cache.attachPluginClient(pluginOkHttpClient)
     }
+
+    @Provides
+    @Singleton
+    fun provideCoverArtUrlProvider(
+        endpointResolver: ServerEndpointResolver,
+        artworkUrlResolver: Optional<ArtworkUrlResolver>,
+    ): CoverArtUrlProvider = DefaultCoverArtUrlProvider(
+        endpointResolver = endpointResolver,
+        artworkUrlResolver = artworkUrlResolver.orElse(null),
+    )
 }

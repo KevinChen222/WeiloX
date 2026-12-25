@@ -1,12 +1,10 @@
 # Ratchet baseline: legacy @Composable functions with >15 parameters (monotonic decrease only).
 # Format: <repo-relative-path>::<functionName>[#index]=<max-allowed-params>
-app/src/main/kotlin/com/amplayer/navidrome/ui/AddServerScreen.kt::AddServerScreen=20
 app/src/main/kotlin/com/amplayer/navidrome/ui/AlbumDetailScreen.kt::AlbumDetailScreen=41
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellNowPlayingOverlayHost.kt::AppShellPlayerOverlayHost=20
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellNowPlayingOverlayHost.kt::NowPlayingFullScreenHost=20
 app/src/main/kotlin/com/amplayer/navidrome/ui/LibraryScreen.kt::LibraryRootScreen=37
 app/src/main/kotlin/com/amplayer/navidrome/ui/LibrarySongsScreen.kt::LibrarySongsScreen=25
-app/src/main/kotlin/com/amplayer/navidrome/ui/OnboardingServerScreen.kt::OnboardingSubsonicServerPage=33
 app/src/main/kotlin/com/amplayer/navidrome/ui/PlayerSheetScaffold.kt::PlayerSheetOverlay=21
 app/src/main/kotlin/com/amplayer/navidrome/ui/PlaylistDetailScreen.kt::PlaylistDetailScreen=28
 app/src/main/kotlin/com/amplayer/navidrome/ui/PodcastDetailScreen.kt::PodcastDetailScreen=36
@@ -36,7 +34,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/playlists/PlaylistEditorDialog.kt:
 app/src/main/kotlin/com/amplayer/navidrome/ui/playlists/PlaylistEditorDialog.kt::PlaylistEditorPicker=16
 app/src/main/kotlin/com/amplayer/navidrome/ui/plugin/LibraryPodcastsScreen.kt::LibraryPodcastsScreen=29
 app/src/main/kotlin/com/amplayer/navidrome/ui/plugin/PluginCustomLibrarySectionScreen.kt::PluginCustomLibrarySectionScreen=28
-app/src/main/kotlin/com/amplayer/navidrome/ui/plugin/PluginDetailScreen.kt::PluginDetailScreen=23
+app/src/main/kotlin/com/amplayer/navidrome/ui/plugin/PluginDetailScreen.kt::PluginDetailScreen=21
 app/src/main/kotlin/com/amplayer/navidrome/ui/server/LocalSourceDetailScreen.kt::LocalSourceDetailScreen=16
 app/src/main/kotlin/com/amplayer/navidrome/ui/server/ServerEndpointsEditor.kt::ServerEndpointsEditorSection=22
 app/src/main/kotlin/com/amplayer/navidrome/ui/server/ServerEndpointsEditor.kt::ServerEndpointRowCard=24

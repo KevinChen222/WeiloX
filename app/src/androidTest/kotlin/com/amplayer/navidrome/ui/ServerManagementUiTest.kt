@@ -1,22 +1,10 @@
 package com.amplayer.navidrome.ui
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.assertIsNotDisplayed
-import androidx.compose.ui.test.assertIsNotSelected
-import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -25,15 +13,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.amplayer.navidrome.core.model.AuthMode
-import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
-import com.amplayer.navidrome.core.network.ServerDraft
+import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import org.junit.Assert.assertEquals
@@ -93,7 +77,7 @@ class ServerManagementUiTest {
     }
 
     @Test
-    fun tapSwitchesAndLongPressEditsWithoutSelecting() {
+    fun tapSwitchesAndLongPressOpensReadOnlyLegacyViewWithoutSelecting() {
         val server = sampleServer()
         val selected = mutableListOf<ServerId>()
         composeRule.setContent {
@@ -111,8 +95,8 @@ class ServerManagementUiTest {
         }
         val row = composeRule.onNodeWithTag("server_row_${server.id.value}")
         row.performSemanticsAction(SemanticsActions.OnLongClick)
-        composeRule.onNodeWithTag("server_name_input").assertTextContains(server.name)
-        composeRule.onNodeWithTag("server_secret_input").assertTextContains("")
+        composeRule.onNodeWithTag("add_server_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("server_edit_delete_button").performScrollTo().assertIsDisplayed()
         composeRule.runOnIdle { assertEquals(emptyList<ServerId>(), selected) }
         composeRule.onNodeWithTag("add_server_back_button").performClick()
         row.performClick()
@@ -165,51 +149,78 @@ class ServerManagementUiTest {
     }
 
     @Test
-    fun editTestsWithoutSavingAndKeepsOnlyConfirmedFallbackChanges() {
-        val server = sampleServer().copy(fallbackUrls = listOf("https://backup.example.com"))
-        val tested = mutableListOf<ServerDraft>()
-        val saved = mutableListOf<Pair<ServerDraft, ServerMusicFolderSelection?>>()
+    fun addServerScreenDispatchesLocalFolderPluginImportAndMultiInstanceCallbacks() {
+        var localClicks = 0
+        var fileClicks = 0
+        var urlClicks = 0
+        val instancePkgClicks = mutableListOf<String>()
+        val navidromePkg = InstalledPluginPackage(
+            packageId = "weilox.navidrome",
+            name = "Navidrome",
+            version = "1.0.0",
+            supportsMultiInstance = true,
+        )
         composeRule.setContent {
             AddServerScreen(
-                formState = ServerFormUiState(musicFolders = persistentListOf(MusicFolder("jazz", server.id, "Jazz"))),
-                server = server,
+                formState = ServerFormUiState(),
                 onBack = {},
-                onSubmitDraft = { draft, folder -> saved += draft to folder },
-                onTestDraft = { tested += it },
-                onConfirmTofuCert = {},
-                onDismissTofuCert = {},
+                onAddLocalFolder = { localClicks++ },
+                onImportPluginFile = { fileClicks++ },
+                onImportPluginUrl = { urlClicks++ },
+                multiInstancePackages = persistentListOf(navidromePkg),
+                onAddPluginInstance = { instancePkgClicks += it.packageId },
             )
         }
-        val firstFallback = composeRule.onNodeWithTag("server_fallback_url_input_0")
-        firstFallback.performScrollTo().performTextReplacement("")
-        composeRule.onNodeWithTag("server_save_button").performScrollTo().assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_test_button").performScrollTo().assertIsNotEnabled()
-        firstFallback.performScrollTo().performTextReplacement(server.fallbackUrls.single())
 
-        composeRule.onNodeWithTag("server_add_fallback_button").performScrollTo().performClick()
-        composeRule.onNodeWithTag("server_fallback_url_input_1").performScrollTo()
-            .performTextReplacement("https://alternate.example.com")
-        val remove = composeRule.onNodeWithTag("server_remove_fallback_0")
-        remove.performScrollTo().performClick()
-        composeRule.onNodeWithTag("server_delete_cancel").performClick()
-        composeRule.onNodeWithTag("server_fallback_url_input_0").assertTextContains("https://backup.example.com")
-        remove.performClick()
-        composeRule.onNodeWithTag("server_delete_confirm").performClick()
-        composeRule.onNodeWithTag("server_fallback_url_input_1").assertDoesNotExist()
-        composeRule.onNodeWithTag("server_auth_api_key").performScrollTo().performClick()
-        composeRule.onNodeWithTag("server_secret_input").performScrollTo().performTextReplacement("test-key")
-        composeRule.onNodeWithTag("server_allow_http_toggle").performScrollTo().performClick()
-        composeRule.onNodeWithTag("server_music_folder_jazz").performScrollTo().performClick()
-        composeRule.onNodeWithTag("server_test_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("add_server_local_folder_row").performScrollTo().performClick()
+        composeRule.onNodeWithTag("add_server_plugin_instance_weilox.navidrome").performScrollTo().performClick()
+        composeRule.onNodeWithTag("add_server_import_plugin_file_row").performScrollTo().performClick()
+        composeRule.onNodeWithTag("add_server_import_plugin_url_row").performScrollTo().performClick()
+
         composeRule.runOnIdle {
-            assertEquals(emptyList<Pair<ServerDraft, ServerMusicFolderSelection?>>(), saved)
-            assertEquals(server.id, tested.single().id)
-            assertEquals(listOf("https://alternate.example.com"), tested.single().fallbackUrls)
-            assertEquals(AuthMode.OPEN_SUBSONIC_API_KEY, tested.single().authMode)
-            assertEquals(true, tested.single().allowInsecureHttp)
+            assertEquals(1, localClicks)
+            assertEquals(listOf("weilox.navidrome"), instancePkgClicks)
+            assertEquals(1, fileClicks)
+            assertEquals(1, urlClicks)
         }
-        composeRule.onNodeWithTag("server_save_button").performScrollTo().performClick()
-        composeRule.runOnIdle { assertEquals(tested.single() to ServerMusicFolderSelection("jazz"), saved.single()) }
+    }
+
+    @Test
+    fun legacyServerScreenIsReadOnlyAndRequiresConfirmationBeforeDeletion() {
+        val server = sampleServer()
+        var deleted = 0
+        composeRule.setContent {
+            AddServerScreen(
+                formState = ServerFormUiState(),
+                server = server,
+                onBack = {},
+                onDelete = { deleted++ },
+            )
+        }
+
+        composeRule.onNodeWithTag("server_edit_delete_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("server_delete_confirmation").assertIsDisplayed()
+        composeRule.onNodeWithTag("server_delete_cancel").performClick()
+        composeRule.runOnIdle { assertEquals(0, deleted) }
+
+        composeRule.onNodeWithTag("server_edit_delete_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("server_delete_confirm").performClick()
+        composeRule.runOnIdle { assertEquals(1, deleted) }
+    }
+
+    @Test
+    fun submittingStateLocksAllAddServerControls() {
+        composeRule.setContent {
+            AddServerScreen(
+                formState = ServerFormUiState(isSubmitting = true),
+                onBack = {},
+            )
+        }
+
+        composeRule.onNodeWithTag("add_server_local_folder_row").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("add_server_import_plugin_file_row").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("add_server_import_plugin_url_row").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("add_server_back_button").assertIsNotEnabled()
     }
 
     private fun sampleServer() = ServerConfig(
@@ -218,78 +229,4 @@ class ServerManagementUiTest {
         primaryUrl = "https://music.example.com",
         username = "listener",
     )
-
-    @Test
-    fun focusingCredentialBringsItIntoShortViewportAndSaveRemainsReachable() {
-        composeRule.setContent {
-            Box(
-                Modifier
-                    .height(300.dp)
-                    .consumeWindowInsets(WindowInsets.systemBars.union(WindowInsets.ime)),
-            ) {
-                AddServerScreen(
-                    formState = ServerFormUiState(),
-                    onBack = {},
-                    onSubmitDraft = { _, _ -> },
-                    onConfirmTofuCert = {},
-                    onDismissTofuCert = {},
-                )
-            }
-        }
-
-        val credential = composeRule.onNodeWithTag("server_secret_input")
-        credential.assertIsNotDisplayed()
-        credential.performSemanticsAction(SemanticsActions.RequestFocus) { requestFocus ->
-            check(requestFocus())
-        }
-        credential.assertIsFocused().assertIsDisplayed()
-        composeRule.onNodeWithTag("server_save_button").performScrollTo().assertIsDisplayed()
-    }
-
-    @Test
-    fun switchingAuthModeUpdatesSegmentedSelectionClearsSecretAndDismissesStaleError() {
-        composeRule.setContent {
-            AddServerScreen(
-                formState = ServerFormUiState(errorMessage = "Authentication failed"),
-                onBack = {},
-                onSubmitDraft = { _, _ -> },
-                onConfirmTofuCert = {},
-                onDismissTofuCert = {},
-            )
-        }
-
-        composeRule.onNodeWithTag("server_error_message").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("server_auth_password").performScrollTo().assertIsSelected()
-        composeRule.onNodeWithTag("server_auth_api_key").performScrollTo().assertIsNotSelected()
-        composeRule.onNodeWithTag("server_secret_input").performScrollTo().performTextReplacement("stale-password")
-        composeRule.onNodeWithTag("server_error_message").assertDoesNotExist()
-
-        composeRule.onNodeWithTag("server_auth_api_key").performScrollTo().performClick()
-        composeRule.onNodeWithTag("server_auth_api_key").assertIsSelected()
-        composeRule.onNodeWithTag("server_auth_password").assertIsNotSelected()
-        composeRule.onNodeWithTag("server_secret_input").performScrollTo().assertTextContains("")
-    }
-
-    @Test
-    fun submittingStateLocksAllAddServerFormControls() {
-        composeRule.setContent {
-            AddServerScreen(
-                formState = ServerFormUiState(isSubmitting = true),
-                onBack = {},
-                onSubmitDraft = { _, _ -> },
-                onConfirmTofuCert = {},
-                onDismissTofuCert = {},
-            )
-        }
-
-        composeRule.onNodeWithTag("server_name_input").performScrollTo().assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_url_input").performScrollTo().assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_username_input").performScrollTo().assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_auth_password").performScrollTo().assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_auth_api_key").performScrollTo().assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_secret_input").performScrollTo().assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_allow_http_toggle").performScrollTo().assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_test_button").performScrollTo().assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_save_button").performScrollTo().assertIsNotEnabled()
-    }
 }

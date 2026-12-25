@@ -6,7 +6,6 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginCatalogPage
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.fullCapabilities
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.installedPlugin
 import com.amplayer.navidrome.ui.browse.PluginConcurrencyTestFixtures.serverA

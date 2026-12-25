@@ -39,7 +39,6 @@ import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.ArtistWithAlbums
@@ -1031,13 +1030,6 @@ class PluginMultiPagePlaylistPaginationTest {
             override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?) = Unit
             override suspend fun getDecryptedSecret(serverId: ServerId): String? = null
         }
-
-        val subsonicClient = Proxy.newProxyInstance(
-            SubsonicApiClient::class.java.classLoader,
-            arrayOf(SubsonicApiClient::class.java),
-        ) { _, method, _ ->
-            throw AssertionError("Unexpected SubsonicApiClient.${method.name}")
-        } as SubsonicApiClient
 
         val libraryRepo = object : LibraryRepository {
             override fun pagedAlbums(

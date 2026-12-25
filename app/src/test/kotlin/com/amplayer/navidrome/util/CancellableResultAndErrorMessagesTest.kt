@@ -9,7 +9,8 @@ import com.amplayer.navidrome.core.network.DuplicateServerUrlsException
 import com.amplayer.navidrome.core.network.InsecureHttpNotAllowedException
 import com.amplayer.navidrome.core.network.InvalidServerUrlQueryOrFragmentException
 import com.amplayer.navidrome.core.network.ServerIdentityConflictException
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.ui.common.ErrorMessages
 import java.io.IOException
 import java.net.ConnectException
@@ -87,22 +88,26 @@ class CancellableResultAndErrorMessagesTest {
     }
 
     @Test
-    fun `formatDetailLoadError maps subsonic and network exceptions to string resources`() {
+    fun `formatDetailLoadError maps plugin and network exceptions to string resources`() {
         assertEquals(
-            "res:${R.string.detail_load_error_auth}(40)",
-            ErrorMessages.formatDetailLoadError(SubsonicApiException(40, "Wrong creds"), resolver),
+            "res:${R.string.plugin_error_auth_required}",
+            ErrorMessages.formatDetailLoadError(PluginSourceException(PluginErrorCode.AUTH_REQUIRED, ""), resolver),
         )
         assertEquals(
-            "res:${R.string.detail_load_error_not_found}",
-            ErrorMessages.formatDetailLoadError(SubsonicApiException(70, "Missing"), resolver),
+            "Wrong creds",
+            ErrorMessages.formatDetailLoadError(PluginSourceException(PluginErrorCode.AUTH_REQUIRED, "Wrong creds"), resolver),
         )
         assertEquals(
-            "res:${R.string.detail_load_error_api_with_message}(50,Forbidden)",
-            ErrorMessages.formatDetailLoadError(SubsonicApiException(50, "Forbidden"), resolver),
+            "res:${R.string.plugin_error_unavailable}",
+            ErrorMessages.formatDetailLoadError(PluginSourceException(PluginErrorCode.UNAVAILABLE, ""), resolver),
         )
         assertEquals(
-            "res:${R.string.detail_load_error_api}(50)",
-            ErrorMessages.formatDetailLoadError(SubsonicApiException(50, "   "), resolver),
+            "Forbidden",
+            ErrorMessages.formatDetailLoadError(PluginSourceException(PluginErrorCode.UNSUPPORTED, "Forbidden"), resolver),
+        )
+        assertEquals(
+            "res:${R.string.plugin_error_unsupported}",
+            ErrorMessages.formatDetailLoadError(PluginSourceException(PluginErrorCode.UNSUPPORTED, "   "), resolver),
         )
         assertEquals(
             "res:${R.string.detail_load_error_timeout}",
@@ -133,12 +138,16 @@ class CancellableResultAndErrorMessagesTest {
     @Test
     fun `formatConnectionError maps connection and validation exceptions to string resources`() {
         assertEquals(
-            "res:${R.string.server_settings_auth_error}(40)",
-            ErrorMessages.formatConnectionError(SubsonicApiException(40, "Bad"), resolver),
+            "Bad",
+            ErrorMessages.formatConnectionError(PluginSourceException(PluginErrorCode.AUTH_REQUIRED, "Bad"), resolver),
         )
         assertEquals(
-            "res:${R.string.server_settings_api_error}(50,Denied)",
-            ErrorMessages.formatConnectionError(SubsonicApiException(50, "Denied"), resolver),
+            "res:${R.string.plugin_error_auth_required}",
+            ErrorMessages.formatConnectionError(PluginSourceException(PluginErrorCode.AUTH_EXPIRED, "   "), resolver),
+        )
+        assertEquals(
+            "Denied",
+            ErrorMessages.formatConnectionError(PluginSourceException(PluginErrorCode.UNSUPPORTED, "Denied"), resolver),
         )
         assertEquals(
             "res:${R.string.daily_recommendations_new_source_required}",
@@ -171,18 +180,18 @@ class CancellableResultAndErrorMessagesTest {
     }
 
     @Test
-    fun `formatDetailLoadError and formatConnectionError unwrap nested causes with API priority`() {
-        // Nested SubsonicApiException inside IOException takes precedence over generic network IO error.
+    fun `formatDetailLoadError and formatConnectionError unwrap nested causes with plugin priority`() {
+        // Nested PluginSourceException inside IOException takes precedence over generic network IO error.
         val wrappedAuthApi = IOException(
             "wrapper",
-            SubsonicApiException(SubsonicApiException.ERROR_INVALID_API_KEY, "Invalid API key"),
+            PluginSourceException(PluginErrorCode.AUTH_EXPIRED, ""),
         )
         assertEquals(
-            "res:${R.string.detail_load_error_auth}(${SubsonicApiException.ERROR_INVALID_API_KEY})",
+            "res:${R.string.plugin_error_auth_expired}",
             ErrorMessages.formatDetailLoadError(wrappedAuthApi, resolver),
         )
         assertEquals(
-            "res:${R.string.server_settings_auth_error}(${SubsonicApiException.ERROR_INVALID_API_KEY})",
+            "res:${R.string.plugin_error_auth_required}",
             ErrorMessages.formatConnectionError(wrappedAuthApi, resolver),
         )
 
@@ -203,10 +212,10 @@ class CancellableResultAndErrorMessagesTest {
             ErrorMessages.formatConnectionError(wrappedConflict, resolver),
         )
 
-        // SubsonicApiException with null/blank message formats cleanly without null text.
+        // PluginSourceException with blank message formats cleanly via error code fallback.
         assertEquals(
-            "res:${R.string.server_settings_api_error}(50,)",
-            ErrorMessages.formatConnectionError(SubsonicApiException(50, ""), resolver),
+            "res:${R.string.server_settings_connection_error}(${PluginErrorCode.UNSUPPORTED.name})",
+            ErrorMessages.formatConnectionError(PluginSourceException(PluginErrorCode.UNSUPPORTED, ""), resolver),
         )
     }
 }

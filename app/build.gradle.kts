@@ -148,7 +148,6 @@ dependencies {
     implementation(projects.core.pluginRuntime)
     implementation(projects.core.recommendations)
     implementation(projects.core.network)
-    implementation(projects.core.subsonic)
     implementation(projects.core.database)
     implementation(projects.core.playback)
     implementation(projects.core.localScanner)

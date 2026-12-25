@@ -15,7 +15,6 @@ import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
 import com.amplayer.navidrome.core.source.PluginPodcastDetail
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.ui.DetailRouteKey
 import com.amplayer.navidrome.ui.PlaylistQuickPlayMode
 import com.amplayer.navidrome.ui.PluginMutationNotice

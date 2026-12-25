@@ -33,12 +33,9 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.amplayer.navidrome.R
@@ -46,7 +43,6 @@ import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
 import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControlDefaults
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.AppleMusicTheme
-import com.amplayer.navidrome.core.network.ServerDraft
 import java.util.Locale
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
@@ -63,13 +59,13 @@ class ServerFormConsistencyUiTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun onboardingAndAddServerShareIdenticalFieldOrderLabelsAndAuthControlInZhCn() {
-        assertSharedFormConsistencyForLocale(Locale.SIMPLIFIED_CHINESE)
+    fun onboardingAndAddServerShareLocalFirstActionsInZhCn() {
+        assertLocalFirstConsistencyForLocale(Locale.SIMPLIFIED_CHINESE)
     }
 
     @Test
-    fun onboardingAndAddServerShareIdenticalFieldOrderLabelsAndAuthControlInEn() {
-        assertSharedFormConsistencyForLocale(Locale.US)
+    fun onboardingAndAddServerShareLocalFirstActionsInEn() {
+        assertLocalFirstConsistencyForLocale(Locale.US)
     }
 
     @Test
@@ -132,126 +128,62 @@ class ServerFormConsistencyUiTest {
     }
 
     @Test
-    fun onboardingAuthModeSwitchClearsSecretAndStaleError() {
-        var formState by mutableStateOf(ServerFormUiState(errorMessage = "Bad credentials"))
-
-        composeRule.setContent {
-            LocalizedSurface(Locale.US) {
-                OnboardingServerScreen(
-                    savedServers = persistentListOf(),
-                    formState = formState,
-                    onSubmitDraft = {},
-                    onSelectSavedServer = {},
-                    onConfirmTofuCert = {},
-                    onDismissTofuCert = {},
-                    onOpenLicenses = {},
-                    backupImportContent = {},
-                    initialStep = OnboardingStep.SUBSONIC_SERVER,
-                )
-            }
-        }
-
-        composeRule.onNodeWithTag("onboarding_server_screen").performScrollToKey("add_server_actions")
-        composeRule.onNodeWithTag("server_error_message").assertIsDisplayed()
-
-        // Typing into secret clears the first stale error.
-        composeRule.onNodeWithTag("onboarding_server_screen").performScrollToKey("add_server_form")
-        composeRule.onNodeWithTag("server_secret_input").performTextReplacement("old-password")
-        composeRule.onNodeWithTag("onboarding_server_screen").performScrollToKey("add_server_actions")
-        composeRule.onNodeWithTag("server_error_message").assertDoesNotExist()
-
-        // Emit a fresh error, then switch authMode directly -> clears both secret and stale error.
-        composeRule.runOnIdle { formState = ServerFormUiState(errorMessage = "Wrong auth mode") }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("server_error_message").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("onboarding_server_screen").performScrollToKey("add_server_form")
-        composeRule.onNodeWithTag("server_auth_api_key").performClick()
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("server_auth_api_key").assertIsSelected()
-        composeRule.onNodeWithTag("server_auth_password").assertIsNotSelected()
-        composeRule.onNodeWithTag("server_secret_input").assertTextContains("")
-
-        composeRule.onNodeWithTag("onboarding_server_screen").performScrollToKey("add_server_actions")
-        composeRule.onNodeWithTag("server_error_message").assertDoesNotExist()
-    }
-
-    @Test
-    fun onboardingLocksDuringSubmitAndTofuChallengeAndShowsBilingualTofuDialog() {
-        var formState by mutableStateOf(ServerFormUiState(isSubmitting = true))
-        var confirmed = 0
+    fun onboardingPluginImportSubStepDisplaysFileAndUrlOptionsWithoutCjkLeak() {
         val enContext = localizedContext(Locale.US)
 
         composeRule.setContent {
             LocalizedSurface(Locale.US) {
                 OnboardingServerScreen(
                     savedServers = persistentListOf(),
-                    formState = formState,
+                    formState = ServerFormUiState(),
                     onSubmitDraft = {},
                     onSelectSavedServer = {},
-                    onConfirmTofuCert = { confirmed += 1 },
+                    onConfirmTofuCert = {},
                     onDismissTofuCert = {},
                     onOpenLicenses = {},
                     backupImportContent = {},
-                    initialStep = OnboardingStep.SUBSONIC_SERVER,
+                    initialStep = OnboardingStep.PLUGIN_IMPORT,
                 )
             }
         }
 
-        // Submit lock disables form inputs and action controls.
-        composeRule.onNodeWithTag("onboarding_server_screen").performScrollToKey("add_server_form")
-        composeRule.onNodeWithTag("server_name_input").assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_url_input").assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_fallback_url_input").assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_username_input").assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_auth_password").assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_auth_api_key").assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_secret_input").assertIsNotEnabled()
-
-        composeRule.onNodeWithTag("onboarding_server_screen").performScrollToKey("add_server_actions")
-        composeRule.onNodeWithTag("server_allow_http_toggle").assertIsNotEnabled()
-        composeRule.onNodeWithTag("server_save_button").assertIsNotEnabled()
-
-        // Pending TOFU challenge shows localized shared dialog and confirms cleanly.
-        val fingerprint = "AA:BB:CC:DD:EE:FF"
-        composeRule.runOnIdle {
-            formState = ServerFormUiState(
-                isSubmitting = false,
-                pendingTofuCert = PendingTofuCertificate(
-                    draft = ServerDraft(
-                        name = "NAS",
-                        primaryUrl = "https://nas.example.com",
-                        username = "alice",
-                        secret = "secret",
-                    ),
-                    sha256Fingerprint = fingerprint,
-                    subject = "CN=nas.example.com",
-                    issuer = "CN=Home CA",
-                ),
-            )
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithText(enContext.getString(R.string.server_settings_tofu_title)).assertIsDisplayed()
-        composeRule.onNodeWithText(fingerprint).assertIsDisplayed()
-        composeRule.onNodeWithTag("server_tofu_confirm_button")
+        composeRule.onNodeWithTag("onboarding_plugin_import_page").assertIsDisplayed()
+        composeRule.onNodeWithTag("onboarding_plugin_file_button")
             .assertIsDisplayed()
-            .assertTextContains(enContext.getString(R.string.server_settings_tofu_confirm))
-            .performClick()
-
-        composeRule.runOnIdle { assertEquals(1, confirmed) }
+            .assertTextContains(enContext.getString(R.string.plugin_add_from_file), substring = true)
+        composeRule.onNodeWithTag("onboarding_plugin_url_button")
+            .assertIsDisplayed()
+            .assertTextContains(enContext.getString(R.string.plugin_add_from_url), substring = true)
+        assertNoCjkText("onboarding_plugin_import_page")
     }
 
-    private fun assertSharedFormConsistencyForLocale(locale: Locale) {
+    @Test
+    fun onboardingSubmittingStateLocksPrimaryEntryActions() {
+        composeRule.setContent {
+            LocalizedSurface(Locale.US) {
+                OnboardingServerScreen(
+                    savedServers = persistentListOf(),
+                    formState = ServerFormUiState(isSubmitting = true),
+                    onSubmitDraft = {},
+                    onSelectSavedServer = {},
+                    onConfirmTofuCert = {},
+                    onDismissTofuCert = {},
+                    onOpenLicenses = {},
+                    backupImportContent = {},
+                    initialStep = OnboardingStep.HUB,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("onboarding_local_folder_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("onboarding_import_plugin_button").assertIsNotEnabled()
+    }
+
+    private fun assertLocalFirstConsistencyForLocale(locale: Locale) {
         val ctx = localizedContext(locale)
-        val expectedName = ctx.getString(R.string.server_settings_name)
-        val expectedPrimary = ctx.getString(R.string.server_settings_primary)
-        val expectedUsername = ctx.getString(R.string.server_settings_username)
-        val expectedAuthPw = ctx.getString(R.string.server_settings_auth_password)
-        val expectedAuthKey = ctx.getString(R.string.server_settings_auth_key)
-        val expectedPassword = ctx.getString(R.string.server_settings_password)
-        val expectedHttp = ctx.getString(R.string.server_settings_http)
+        val expectedLocal = ctx.getString(R.string.server_settings_add_source_local)
+        val expectedPluginFile = ctx.getString(R.string.plugin_add_from_file)
+        val expectedPluginUrl = ctx.getString(R.string.plugin_add_from_url)
 
         var showAddServer by mutableStateOf(false)
         composeRule.setContent {
@@ -260,9 +192,6 @@ class ServerFormConsistencyUiTest {
                     AddServerScreen(
                         formState = ServerFormUiState(),
                         onBack = {},
-                        onSubmitDraft = { _, _ -> },
-                        onConfirmTofuCert = {},
-                        onDismissTofuCert = {},
                     )
                 } else {
                     OnboardingServerScreen(
@@ -274,104 +203,39 @@ class ServerFormConsistencyUiTest {
                         onDismissTofuCert = {},
                         onOpenLicenses = {},
                         backupImportContent = {},
-                        initialStep = OnboardingStep.SUBSONIC_SERVER,
+                        initialStep = OnboardingStep.HUB,
                     )
                 }
             }
         }
 
-        // 1. Verify OnboardingServerScreen field order, labels, and segmented control semantics.
+        // 1. Verify OnboardingServerScreen hub shows Local Folder as primary CTA above Plugin import.
         if (locale == Locale.US) {
             assertNoCjkText("onboarding_server_screen")
         }
-        composeRule.onNodeWithTag("onboarding_server_screen").performScrollToKey("add_server_form")
-        val onboardingLabels = assertFormCardOrderAndLabels(
-            expectedName = expectedName,
-            expectedPrimary = expectedPrimary,
-            expectedUsername = expectedUsername,
-            expectedAuthPw = expectedAuthPw,
-            expectedAuthKey = expectedAuthKey,
-            expectedPassword = expectedPassword,
-        )
-        if (locale == Locale.US) {
-            assertNoCjkText("onboarding_server_screen")
-        }
-        composeRule.onNodeWithTag("onboarding_server_screen").performScrollToKey("add_server_actions")
-        composeRule.onNodeWithTag("server_allow_http_toggle").assertTextContains(expectedHttp, substring = true)
-        if (locale == Locale.US) {
-            assertNoCjkText("onboarding_server_screen")
-        }
+        val localTop = composeRule.onNodeWithTag("onboarding_local_folder_button")
+            .assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot.top
+        val pluginTop = composeRule.onNodeWithTag("onboarding_import_plugin_button")
+            .assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot.top
+        assertTrue("Local folder CTA ($localTop) must appear above plugin import ($pluginTop)", localTop < pluginTop)
 
-        // 2. Verify AddServerScreen matches OnboardingServerScreen 1:1 on all common fields.
+        // 2. Verify AddServerScreen presents Local Folder + Plugin File + Plugin URL with matching labels.
         composeRule.runOnIdle { showAddServer = true }
         composeRule.waitForIdle()
-        val addServerLabels = assertFormCardOrderAndLabels(
-            expectedName = expectedName,
-            expectedPrimary = expectedPrimary,
-            expectedUsername = expectedUsername,
-            expectedAuthPw = expectedAuthPw,
-            expectedAuthKey = expectedAuthKey,
-            expectedPassword = expectedPassword,
-        )
-        composeRule.onNodeWithTag("server_allow_http_toggle").performScrollTo()
-            .assertTextContains(expectedHttp, substring = true)
+        composeRule.onNodeWithTag("add_server_local_folder_row")
+            .performScrollTo()
+            .assertTextContains(expectedLocal, substring = true)
+        composeRule.onNodeWithTag("add_server_import_plugin_file_row")
+            .performScrollTo()
+            .assertTextContains(expectedPluginFile, substring = true)
+        composeRule.onNodeWithTag("add_server_import_plugin_url_row")
+            .performScrollTo()
+            .assertTextContains(expectedPluginUrl, substring = true)
         if (locale == Locale.US) {
             assertNoCjkText("add_server_screen")
         }
-
-        assertEquals(onboardingLabels, addServerLabels)
-    }
-
-    private fun assertFormCardOrderAndLabels(
-        expectedName: String,
-        expectedPrimary: String,
-        expectedUsername: String,
-        expectedAuthPw: String,
-        expectedAuthKey: String,
-        expectedPassword: String,
-    ): List<String> {
-        // Measure all fields in the same coordinate frame without intermediate scrolling.
-        val nameTop = composeRule.onNodeWithTag("server_name_input")
-            .assertTextContains(expectedName, substring = true)
-            .fetchSemanticsNode().boundsInRoot.top
-        val urlTop = composeRule.onNodeWithTag("server_url_input")
-            .assertTextContains(expectedPrimary, substring = true)
-            .fetchSemanticsNode().boundsInRoot.top
-        val userTop = composeRule.onNodeWithTag("server_username_input")
-            .assertTextContains(expectedUsername, substring = true)
-            .fetchSemanticsNode().boundsInRoot.top
-
-        composeRule.onNodeWithTag("server_auth_mode_segmented").assert(
-            hasAnyDescendant(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)),
-        )
-        val pwTop = composeRule.onNodeWithTag("server_auth_password")
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
-            .assertIsSelected()
-            .assertTextContains(expectedAuthPw)
-            .fetchSemanticsNode().boundsInRoot.top
-        val keyTop = composeRule.onNodeWithTag("server_auth_api_key")
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
-            .assertIsNotSelected()
-            .assertTextContains(expectedAuthKey)
-            .fetchSemanticsNode().boundsInRoot.top
-        val secretTop = composeRule.onNodeWithTag("server_secret_input")
-            .assertTextContains(expectedPassword, substring = true)
-            .fetchSemanticsNode().boundsInRoot.top
-
-        assertTrue("name ($nameTop) must appear above url ($urlTop)", nameTop < urlTop)
-        assertTrue("url ($urlTop) must appear above username ($userTop)", urlTop < userTop)
-        assertTrue("username ($userTop) must appear above auth segmented ($pwTop)", userTop < pwTop)
-        assertEquals("auth segments must sit on the same row", pwTop, keyTop, 2f)
-        assertTrue("auth segmented ($pwTop) must appear above secret ($secretTop)", pwTop < secretTop)
-
-        return listOf(
-            expectedName,
-            expectedPrimary,
-            expectedUsername,
-            expectedAuthPw,
-            expectedAuthKey,
-            expectedPassword,
-        )
     }
 
     private fun assertNoCjkText(rootTag: String) {

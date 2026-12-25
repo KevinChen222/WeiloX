@@ -48,7 +48,6 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.network.ServerDraft
 import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.ArtistWithAlbums
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
@@ -764,16 +763,6 @@ class RecentlyPlayedRecordingTest {
             override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?) = Unit
             override suspend fun getDecryptedSecret(serverId: ServerId): String? = null
         }
-
-        val subsonicClient = Proxy.newProxyInstance(
-            SubsonicApiClient::class.java.classLoader,
-            arrayOf(SubsonicApiClient::class.java),
-        ) { _, method, _ ->
-            when (method.name) {
-                "getAlbumList2" -> persistentListOf<Album>()
-                else -> throw AssertionError("Unexpected SubsonicApiClient.${method.name}")
-            }
-        } as SubsonicApiClient
 
         val libraryRepo = object : LibraryRepository {
             override fun pagedAlbums(
