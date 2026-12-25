@@ -58,22 +58,41 @@ internal fun isTargetOccludedByOverlay(
     bindings: AppShellAutomationBindings?,
     registry: UiAutomationRegistry,
 ): Boolean {
-    if (registry.occludingOverlayFor(targetId) != null) return true
-    if (bindings == null) return false
-    if (targetId == "navigation.back") return false
-
+    if (bindings == null) return registry.occludingOverlayFor(targetId) != null
     val activeMenu = resolveActiveContextMenu(bindings)
-    if (activeMenu != null && (activeMenu.isVisible || activeMenu.isSettledOpen)) {
+    return isTargetOccludedByShellState(
+        targetId = targetId,
+        modalOverlay = bindings.navState.modalOverlay,
+        playerExpanded = bindings.playerSheetState.isExpanded,
+        activeMenuVisible = activeMenu != null && (activeMenu.isVisible || activeMenu.isSettledOpen),
+        registry = registry,
+    )
+}
+
+internal fun isTargetOccludedByShellState(
+    targetId: String,
+    modalOverlay: AppShellModalOverlay,
+    playerExpanded: Boolean,
+    activeMenuVisible: Boolean,
+    registry: UiAutomationRegistry,
+): Boolean {
+    if (registry.occludingOverlayFor(targetId) != null) return true
+    if (targetId == "navigation.back") return false
+    if (activeMenuVisible) {
         val isMenuItem = targetId.startsWith("menu.item.") ||
             targetId.startsWith("player.menu.") ||
             targetId.startsWith("library.playlist.track.more.")
         if (!isMenuItem) return true
     }
-    if (bindings.playerSheetState.isExpanded) {
+    val topLocalOverlay = registry.topLocalOverlay()
+    if (topLocalOverlay != null && isTargetInsideLocalOverlay(targetId, topLocalOverlay)) {
+        return false
+    }
+    if (playerExpanded) {
         val inPlayer = targetId == "player" || targetId.startsWith("player.")
         if (!inPlayer) return true
     }
-    return when (bindings.navState.modalOverlay) {
+    return when (modalOverlay) {
         AppShellModalOverlay.LICENSES -> !(targetId == "settings.licenses" || targetId.startsWith("settings.licenses."))
         AppShellModalOverlay.DOWNLOADS -> !(targetId == "library.downloads" || targetId.startsWith("library.downloads."))
         AppShellModalOverlay.SETTINGS -> !(targetId == "settings" || targetId.startsWith("settings.") || targetId == "servers" || targetId.startsWith("servers."))
@@ -81,6 +100,16 @@ internal fun isTargetOccludedByOverlay(
         AppShellModalOverlay.NONE -> false
     }
 }
+
+private fun isTargetInsideLocalOverlay(
+    targetId: String,
+    overlay: RegisteredLocalOverlay,
+): Boolean = targetId == overlay.overlayId ||
+    targetId.startsWith("${overlay.overlayId}.") ||
+    overlay.allowedTargetPrefixes.any { prefix ->
+        if (prefix.endsWith(".") || prefix.endsWith("_")) targetId.startsWith(prefix)
+        else targetId == prefix || targetId.startsWith("$prefix.")
+    }
 
 internal fun mapContextMenuItemToTargetId(actionId: String, owner: String?): String {
     val cleanOwner = owner?.trim().orEmpty()

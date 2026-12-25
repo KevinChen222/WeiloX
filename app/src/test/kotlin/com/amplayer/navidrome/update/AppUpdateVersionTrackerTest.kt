@@ -93,6 +93,40 @@ class AppUpdateVersionTrackerTest {
     }
 
     @Test
+    fun `upgrade from pre-tracker release emits one-shot notice via package update detector and never repeats`() = runBlocking {
+        val file = File(tempFolder.root, "pre_tracker_upgrade.preferences_pb")
+
+        // Empty DataStore + lastUpdateTime > firstInstallTime -> shows one-shot notice with bundled notes
+        withDataStore(file) { store ->
+            val upgraded = DataStoreAppUpdateVersionTracker(
+                dataStore = store,
+                currentBuild = AppUpdateBuildInfo(versionCode = 145L, versionName = "2.0.80"),
+                bundledNotesProvider = { "- 2.0.80 中文更新日志" },
+                preTrackerUpgradeDetector = PreTrackerUpgradeDetector { true },
+            )
+            val notice = upgraded.evaluateLaunch()
+            assertNotNull(notice)
+            assertEquals("2.0.80", notice!!.versionName)
+            assertNull(notice.isPrerelease)
+            assertEquals("- 2.0.80 中文更新日志", notice.releaseNotes)
+
+            upgraded.acknowledgeUpgradeNotice()
+            assertNull(upgraded.evaluateLaunch())
+        }
+
+        // Subsequent cold start still has lastUpdateTime > firstInstallTime, but stored version suppresses repeat
+        withDataStore(file) { store ->
+            val relaunched = DataStoreAppUpdateVersionTracker(
+                dataStore = store,
+                currentBuild = AppUpdateBuildInfo(versionCode = 145L, versionName = "2.0.80"),
+                bundledNotesProvider = { "- 2.0.80 中文更新日志" },
+                preTrackerUpgradeDetector = PreTrackerUpgradeDetector { true },
+            )
+            assertNull(relaunched.evaluateLaunch())
+        }
+    }
+
+    @Test
     fun `in-app upgrade prefers cached GitHub release notes and channel over bundled fallback`() = runBlocking {
         val file = File(tempFolder.root, "inapp_upgrade.preferences_pb")
 

@@ -26,6 +26,7 @@ import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.automation.LocalAutomationOverlayRegistrar
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
@@ -33,14 +34,13 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiProgressBar
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
-import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.update.ApkDownloadProgress
 import com.amplayer.navidrome.update.AppUpdateAutomationState
 import com.amplayer.navidrome.update.AppUpdateDialogState
 import com.amplayer.navidrome.update.AppUpdateRelease
-import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.theme.MochiTheme
 
@@ -131,59 +131,7 @@ internal fun AppUpdateDialog(
         else -> null
     }
 
-    val actions = when (shown) {
-        is AppUpdateDialogState.UpdateAvailable -> listOf(
-            weiloDialogAction(
-                label = dismissSpec.first,
-                role = MochiDialogActionRole.Cancel,
-                onClick = dismissSpec.second,
-            ),
-            weiloDialogAction(
-                label = confirmSpec!!.first,
-                role = MochiDialogActionRole.Primary,
-                dismissOnClick = false,
-                onClick = confirmSpec.second,
-            ),
-        )
-
-        is AppUpdateDialogState.UpToDate,
-        is AppUpdateDialogState.UpdateSucceeded,
-        -> listOf(
-            weiloDialogAction(
-                label = dismissSpec.first,
-                role = MochiDialogActionRole.Primary,
-                onClick = dismissSpec.second,
-            ),
-        )
-
-        is AppUpdateDialogState.Downloading -> listOf(
-            weiloDialogAction(
-                label = dismissSpec.first,
-                role = MochiDialogActionRole.Cancel,
-                dismissOnClick = false,
-                onClick = dismissSpec.second,
-            ),
-        )
-
-        is AppUpdateDialogState.PermissionRequired,
-        is AppUpdateDialogState.ReadyToInstall,
-        is AppUpdateDialogState.Error,
-        -> listOf(
-            weiloDialogAction(
-                label = dismissSpec.first,
-                role = MochiDialogActionRole.Cancel,
-                onClick = dismissSpec.second,
-            ),
-            weiloDialogAction(
-                label = confirmSpec!!.first,
-                role = MochiDialogActionRole.Primary,
-                dismissOnClick = false,
-                onClick = confirmSpec.second,
-            ),
-        )
-
-        AppUpdateDialogState.Hidden -> emptyList()
-    }
+    val dismissIsPrimary = shown is AppUpdateDialogState.UpToDate || shown is AppUpdateDialogState.UpdateSucceeded
 
     if (visible) {
         RegisterAutomationOverlay(
@@ -202,24 +150,6 @@ internal fun AppUpdateDialog(
             value = AppUpdateAutomationState.mapDialogKind(shown),
             interactive = false,
         )
-        .automationTarget(
-            id = "app.update.dialog.dismiss",
-            type = AutomationTargetType.BUTTON,
-            label = dismissSpec.first,
-            onClick = dismissSpec.second,
-        )
-        .let { base ->
-            if (confirmSpec != null) {
-                base.automationTarget(
-                    id = "app.update.dialog.confirm",
-                    type = AutomationTargetType.BUTTON,
-                    label = confirmSpec.first,
-                    onClick = confirmSpec.second,
-                )
-            } else {
-                base
-            }
-        }
         .testTag("app_update_dialog")
 
     // Suppress generic mochi_dialog overlay hook so app.update.dialog remains the sole active overlay
@@ -232,7 +162,7 @@ internal fun AppUpdateDialog(
             icon = { WeiloMochiIcon(spec = iconSpec, selected = true, tint = iconTint, size = 28.dp) },
             dismissOnOutsideTap = !isDownloading,
             dismissOnBack = !isDownloading,
-            actions = actions,
+            actions = emptyList(),
             modifier = dialogModifier,
         ) {
             when (shown) {
@@ -329,6 +259,74 @@ internal fun AppUpdateDialog(
                 }
 
                 AppUpdateDialogState.Hidden -> Unit
+            }
+
+            UpdateDialogActionsRow(
+                dismissLabel = dismissSpec.first,
+                dismissIsPrimary = dismissIsPrimary,
+                onDismiss = dismissSpec.second,
+                confirmLabel = confirmSpec?.first,
+                onConfirm = confirmSpec?.second,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UpdateDialogActionsRow(
+    dismissLabel: String,
+    dismissIsPrimary: Boolean,
+    onDismiss: () -> Unit,
+    confirmLabel: String?,
+    onConfirm: (() -> Unit)?,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        WeiloMochiButton(
+            onClick = onDismiss,
+            style = if (dismissIsPrimary) MochiButtonStyle.Filled else MochiButtonStyle.Tonal,
+            minHeight = 46.dp,
+            modifier = Modifier
+                .weight(1f)
+                .automationTarget(
+                    id = "app.update.dialog.dismiss",
+                    type = AutomationTargetType.BUTTON,
+                    label = dismissLabel,
+                    onClick = onDismiss,
+                )
+                .testTag("app_update_dismiss_button"),
+        ) {
+            Text(
+                text = dismissLabel,
+                style = MochiTheme.textStyles.body.copy(fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+            )
+        }
+        if (confirmLabel != null && onConfirm != null) {
+            WeiloMochiButton(
+                onClick = onConfirm,
+                style = MochiButtonStyle.Filled,
+                minHeight = 46.dp,
+                modifier = Modifier
+                    .weight(1f)
+                    .automationTarget(
+                        id = "app.update.dialog.confirm",
+                        type = AutomationTargetType.BUTTON,
+                        label = confirmLabel,
+                        onClick = onConfirm,
+                    )
+                    .testTag("app_update_confirm_button"),
+            ) {
+                Text(
+                    text = confirmLabel,
+                    style = MochiTheme.textStyles.body.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                )
             }
         }
     }

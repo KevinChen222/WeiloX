@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.update
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -51,6 +53,10 @@ fun interface BundledReleaseNotesProvider {
     fun loadCurrentReleaseNotes(): String
 }
 
+fun interface PreTrackerUpgradeDetector {
+    fun wasUpgradedFromPreTrackerInstall(): Boolean
+}
+
 /**
  * Tracks installed version history in an isolated device-local DataStore under `noBackupFilesDir`
  * (excluded from Android Auto Backup and Backup v6) to drive the one-shot post-update dialog
@@ -76,6 +82,7 @@ class DataStoreAppUpdateVersionTracker internal constructor(
     private val currentBuild: AppUpdateBuildInfo,
     private val bundledNotesProvider: BundledReleaseNotesProvider,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val preTrackerUpgradeDetector: PreTrackerUpgradeDetector = PreTrackerUpgradeDetector { false },
 ) : AppUpdateVersionTracker {
 
     @Inject
@@ -94,6 +101,9 @@ class DataStoreAppUpdateVersionTracker internal constructor(
             readBundledAssetNotes(context)
         },
         ioDispatcher = Dispatchers.IO,
+        preTrackerUpgradeDetector = PreTrackerUpgradeDetector {
+            detectPackageUpdatedSinceFirstInstall(context)
+        },
     )
 
     private val acknowledgedInSession = AtomicBoolean(false)
@@ -105,10 +115,17 @@ class DataStoreAppUpdateVersionTracker internal constructor(
         val storedCode = prefs[KEY_LAST_LAUNCHED_VERSION_CODE]
         val storedName = prefs[KEY_LAST_LAUNCHED_VERSION_NAME]
 
-        // Fresh install: silently record baseline version and never show post-upgrade dialog.
+        // No history yet: distinguish true fresh install from an upgrade over a pre-tracker release.
         if (storedCode == null && storedName == null) {
-            persistCurrentVersionAndClearPending()
-            return@withContext null
+            if (!preTrackerUpgradeDetector.wasUpgradedFromPreTrackerInstall()) {
+                persistCurrentVersionAndClearPending()
+                return@withContext null
+            }
+            return@withContext PostUpgradeNotice(
+                versionName = currentBuild.versionName,
+                isPrerelease = SemanticVersion.parse(currentBuild.versionName)?.isPrerelease?.takeIf { it },
+                releaseNotes = loadBundledReleaseNotes(),
+            )
         }
 
         // Exact same build relaunched: already seen.
@@ -242,6 +259,21 @@ class DataStoreAppUpdateVersionTracker internal constructor(
             }
         } catch (_: IOException) {
             ""
+        }
+
+        private fun detectPackageUpdatedSinceFirstInstall(context: Context): Boolean = try {
+            val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0L),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            packageInfo.firstInstallTime > 0L && packageInfo.lastUpdateTime > packageInfo.firstInstallTime
+        } catch (_: Exception) {
+            false
         }
     }
 }

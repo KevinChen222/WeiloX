@@ -1,9 +1,13 @@
 package com.amplayer.navidrome.update
 
 import com.amplayer.navidrome.automation.AppAutomationStateProvider
+import com.amplayer.navidrome.automation.ui.RegisteredLocalOverlay
+import com.amplayer.navidrome.automation.ui.UiAutomationRegistry
+import com.amplayer.navidrome.automation.ui.isTargetOccludedByShellState
 import com.amplayer.navidrome.core.automation.registry.NavigationRegistry
 import com.amplayer.navidrome.core.automation.registry.TargetRegistry
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
 import com.amplayer.navidrome.ui.settings.SettingsAutomationContributor
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
@@ -480,6 +484,49 @@ class AppUpdateViewModelTest {
             AppUpdateAutomationState.KIND_SUCCEEDED,
             provider.currentHostState().extras[AppAutomationStateProvider.EXTRA_UPDATE_DIALOG_KIND],
         )
+
+        // Verify app.update.dialog targets are NOT occluded while Settings modal overlay is active beneath it,
+        // whereas underlying Settings and Shell targets ARE occluded.
+        val registry = UiAutomationRegistry()
+        val overlay = RegisteredLocalOverlay(
+            token = registry.nextToken(),
+            overlayId = "app.update.dialog",
+            occludedTargetPrefix = "*",
+            onBack = {},
+            allowedTargetPrefixes = listOf("app.update."),
+        )
+        registry.registerLocalOverlay(overlay)
+        for (dialogTarget in listOf(
+            "app.update.dialog",
+            "app.update.dialog.version",
+            "app.update.dialog.notes",
+            "app.update.dialog.dismiss",
+            "app.update.dialog.confirm",
+        )) {
+            assertFalse(
+                "$dialogTarget must remain unoccluded above Settings modal",
+                isTargetOccludedByShellState(
+                    targetId = dialogTarget,
+                    modalOverlay = AppShellModalOverlay.SETTINGS,
+                    playerExpanded = false,
+                    activeMenuVisible = false,
+                    registry = registry,
+                ),
+            )
+        }
+        for (underlyingTarget in listOf("settings.about.check_updates", "settings.about.include_prereleases", "tab.home")) {
+            assertTrue(
+                "$underlyingTarget must be occluded while update dialog is open",
+                isTargetOccludedByShellState(
+                    targetId = underlyingTarget,
+                    modalOverlay = AppShellModalOverlay.SETTINGS,
+                    playerExpanded = false,
+                    activeMenuVisible = false,
+                    registry = registry,
+                ),
+            )
+        }
+        registry.unregisterLocalOverlay(overlay)
     }
 
     private fun sampleRelease(tag: String, isPrerelease: Boolean = false) = AppUpdateRelease(

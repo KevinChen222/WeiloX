@@ -171,6 +171,60 @@ class GitHubReleaseSelectorUpToDateTest {
     }
 
     @Test
+    fun `unreleased build ahead of stable-only GitHub release reflects stable vs beta channel toggle`() {
+        val stableOnlyReleases = listOf(
+            releaseDto(
+                tag = "v2.0.79",
+                prerelease = false,
+                body = "- 2.0.79 正式版说明",
+            ),
+        )
+
+        val stableChannel = GitHubReleaseSelector.selectBestUpdate(
+            releases = stableOnlyReleases,
+            currentVersionName = "2.0.80",
+            includePrereleases = false,
+            supportedAbis = listOf("arm64-v8a"),
+        ) as ReleaseSelectionResult.UpToDate
+        val stableSummary = requireNotNull(stableChannel.currentRelease)
+        assertFalse(stableSummary.isPrerelease)
+        assertFalse(stableSummary.channelIsPrerelease)
+        assertEquals("", stableSummary.releaseNotes)
+
+        val betaChannel = GitHubReleaseSelector.selectBestUpdate(
+            releases = stableOnlyReleases,
+            currentVersionName = "2.0.80",
+            includePrereleases = true,
+            supportedAbis = listOf("arm64-v8a"),
+        ) as ReleaseSelectionResult.UpToDate
+        val betaSummary = requireNotNull(betaChannel.currentRelease)
+        assertTrue(betaSummary.isPrerelease)
+        assertTrue(betaSummary.channelIsPrerelease)
+        assertEquals("", betaSummary.releaseNotes)
+    }
+
+    @Test
+    fun `stable graduation above same-core semver prerelease stays stable even with beta ON`() {
+        val releases = listOf(
+            releaseDto(
+                tag = "v2.0.65-rc.1",
+                prerelease = true,
+                body = "- RC 说明",
+            ),
+        )
+
+        val result = GitHubReleaseSelector.selectBestUpdate(
+            releases = releases,
+            currentVersionName = "2.0.65",
+            includePrereleases = true,
+            supportedAbis = listOf("arm64-v8a"),
+        ) as ReleaseSelectionResult.UpToDate
+        val summary = requireNotNull(result.currentRelease)
+        assertFalse(summary.isPrerelease)
+        assertFalse(summary.channelIsPrerelease)
+    }
+
+    @Test
     fun `unparseable current version returns UpToDate with null summary`() {
         val result = GitHubReleaseSelector.selectBestUpdate(
             releases = emptyList(),
