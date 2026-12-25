@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -76,7 +77,11 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.library.LibraryCategoryReorderCard
+import com.amplayer.navidrome.ui.library.LibraryHeaderCollapseMetrics
 import com.amplayer.navidrome.ui.library.PluginCustomLibrarySectionsCard
+import com.amplayer.navidrome.ui.library.computeLibraryLargeHeaderSafeTranslationYPx
+import com.amplayer.navidrome.ui.library.computeLibraryLargeHeaderTrailingAlpha
+import com.amplayer.navidrome.ui.library.computeLibraryPinnedActionsAlpha
 import com.amplayer.navidrome.ui.library.libraryRootCatalogRecentlyAddedGridItems
 import com.amplayer.navidrome.ui.library.libraryRootPluginPreviewGridItems
 import com.amplayer.navidrome.ui.library.mapPluginHiddenCategoryTokenMatrix
@@ -329,8 +334,28 @@ fun LibraryRootScreen(
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
     val haptics = rememberAmHaptics()
-    val collapseState = rememberLargeTitleCollapseState(listState)
-    RegisterAutomationScrollContainer("library", listState = listState, scrollAnchor = scrollAnchor, collapseState = collapseState)
+    val collapseState = rememberLargeTitleCollapseState(
+        listState = listState,
+        collapseStartDp = LibraryHeaderCollapseMetrics.CollapseStartDp,
+        collapseEndDp = LibraryHeaderCollapseMetrics.CollapseEndDp,
+        pinThresholdDp = LibraryHeaderCollapseMetrics.PinThresholdDp,
+    )
+    RegisterAutomationScrollContainer(
+        containerId = "library",
+        listState = listState,
+        scrollAnchor = scrollAnchor,
+        collapseState = collapseState,
+        collapseStartDp = LibraryHeaderCollapseMetrics.CollapseStartDp.value,
+        pinThresholdDp = LibraryHeaderCollapseMetrics.PinThresholdDp.value,
+        collapseEndDp = LibraryHeaderCollapseMetrics.CollapseEndDp.value,
+    )
+    val headerTopOffsetPx = with(density) { AmTopChromeMetrics.TopOffset.toPx() }
+    val headerCollapseStartPx = with(density) { LibraryHeaderCollapseMetrics.CollapseStartDp.toPx() }
+    val headerPinThresholdPx = with(density) { LibraryHeaderCollapseMetrics.PinThresholdDp.toPx() }
+    val headerCollapseEndPx = with(density) { LibraryHeaderCollapseMetrics.CollapseEndDp.toPx() }
+    val readHeaderScrollPx: () -> Float = remember(listState, headerCollapseEndPx, headerPinThresholdPx) {
+        { if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else headerCollapseEndPx + headerPinThresholdPx + 1f }
+    }
     var editMode by remember { mutableStateOf(false) }
 
     val normalizedOrder = remember(categoryOrder) {
@@ -412,24 +437,14 @@ fun LibraryRootScreen(
     )
     val openAlbumPreservingScroll: (Album) -> Unit = remember(onOpenAlbum, listState, scrollAnchor) {
         { album ->
-            scrollAnchor.captureBeforeNavigation(
-                firstVisibleItemIndex = listState.firstVisibleItemIndex,
-                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
-            )
+            scrollAnchor.captureBeforeNavigation(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
             onOpenAlbum(album)
         }
     }
-    val openAlbumWithAnchorPreservingScroll: ((Album, AlbumZoomAnchor) -> Unit)? = remember(
-        onOpenAlbumWithAnchor,
-        listState,
-        scrollAnchor,
-    ) {
+    val openAlbumWithAnchorPreservingScroll: ((Album, AlbumZoomAnchor) -> Unit)? = remember(onOpenAlbumWithAnchor, listState, scrollAnchor) {
         onOpenAlbumWithAnchor?.let { delegate ->
             { album, anchor ->
-                scrollAnchor.captureBeforeNavigation(
-                    firstVisibleItemIndex = listState.firstVisibleItemIndex,
-                    firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
-                )
+                scrollAnchor.captureBeforeNavigation(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
                 delegate(album, anchor)
             }
         }
@@ -453,12 +468,7 @@ fun LibraryRootScreen(
     )
     val currentDisplayedCategories by rememberUpdatedState(displayedCategories)
     val reorderState = rememberMochiReorderState { from, to ->
-        val updated = reorderLibraryCategories(
-            workingOrder = workingCategoryOrder,
-            displayedOrder = currentDisplayedCategories,
-            fromIndex = from,
-            toIndex = to,
-        ) ?: return@rememberMochiReorderState
+        val updated = reorderLibraryCategories(workingCategoryOrder, currentDisplayedCategories, from, to) ?: return@rememberMochiReorderState
         workingCategoryOrder = updated
         pendingCommittedOrder = updated
         currentOnReorderCategories(updated)
@@ -564,54 +574,56 @@ fun LibraryRootScreen(
                 ) {
                     item(key = "library_large_header", contentType = "library_large_header") {
                         val libraryTitle = stringResource(R.string.bm_library_title)
-                        AmLargeTitleHeader(
-                            title = libraryTitle,
-                            collapseState = collapseState,
-                            modifier = Modifier.uiAutomationTarget("library.header.title", "header", libraryTitle, interactive = false),
-                            trailingContent = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.graphicsLayer {
-                                        alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
-                                    },
-                                ) {
-                                    if (activeServer != null) {
-                                        SourceSwitcherTriggerPill(
-                                            activeServer = activeServer,
-                                            runtimeState = routeRuntimeStates[activeServer.id],
-                                            pluginMeta = activePluginMeta,
-                                            onClick = { showSourceSwitcher = true },
-                                            isCompact = true,
-                                            modifier = Modifier.widthIn(max = 124.dp),
-                                        )
+                        Box(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+                            AmLargeTitleHeader(
+                                title = libraryTitle,
+                                collapseState = collapseState,
+                                includeTopBarSpacer = false,
+                                modifier = Modifier
+                                    .graphicsLayer { translationY = computeLibraryLargeHeaderSafeTranslationYPx(readHeaderScrollPx(), headerTopOffsetPx) }
+                                    .uiAutomationTarget("library.header.title", "header", libraryTitle, interactive = false),
+                                trailingContent = {
+                                    if (!collapseState.isPinned) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.graphicsLayer { alpha = computeLibraryLargeHeaderTrailingAlpha(readHeaderScrollPx(), headerCollapseStartPx, headerPinThresholdPx) },
+                                        ) {
+                                            if (activeServer != null) {
+                                                SourceSwitcherTriggerPill(
+                                                    activeServer = activeServer,
+                                                    runtimeState = routeRuntimeStates[activeServer.id],
+                                                    pluginMeta = activePluginMeta,
+                                                    onClick = { showSourceSwitcher = true },
+                                                    isCompact = true,
+                                                    modifier = Modifier.widthIn(max = 124.dp),
+                                                )
+                                            }
+                                            val editToggleInteraction = remember { MutableInteractionSource() }
+                                            val editLabel = stringResource(if (editMode) R.string.bm_done else R.string.bm_edit)
+                                            val onToggleEdit: () -> Unit = {
+                                                haptics.tick()
+                                                if (!editMode) workingCategoryOrder = (pendingCommittedOrder ?: normalizedOrder).toList()
+                                                editMode = !editMode
+                                            }
+                                            Text(
+                                                text = editLabel, style = AmTheme.typography.headline, color = colors.brandText,
+                                                modifier = Modifier.testTag("library_edit_toggle")
+                                                    .automationTarget("library.edit", AutomationTargetType.BUTTON, label = editLabel, selected = editMode, onClick = onToggleEdit)
+                                                    .clip(AmHardwareShapes.SearchField)
+                                                    .weiloTrackRowPressFeedback(shape = AmHardwareShapes.SearchField, interactionSource = editToggleInteraction, tint = colors.brandPrimary)
+                                                    .clickable(interactionSource = editToggleInteraction, indication = null, onClick = onToggleEdit)
+                                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                            )
+                                            if (activeServer != null && onOpenSettings != null) {
+                                                UserAvatarButton(initial = activeServer.avatarInitial(),
+                                                    onClick = onOpenSettings, isCompact = true)
+                                            }
+                                        }
                                     }
-                                    val editToggleInteraction = remember { MutableInteractionSource() }
-                                    val editLabel = stringResource(if (editMode) R.string.bm_done else R.string.bm_edit)
-                                    val onToggleEdit: () -> Unit = {
-                                        haptics.tick()
-                                        if (!editMode) workingCategoryOrder = (pendingCommittedOrder ?: normalizedOrder).toList()
-                                        editMode = !editMode
-                                    }
-                                    Text(
-                                        text = editLabel, style = AmTheme.typography.headline, color = colors.brandText,
-                                        modifier = Modifier.testTag("library_edit_toggle")
-                                            .automationTarget("library.edit", AutomationTargetType.BUTTON, label = editLabel, selected = editMode, onClick = onToggleEdit)
-                                            .clip(AmHardwareShapes.SearchField)
-                                            .weiloTrackRowPressFeedback(shape = AmHardwareShapes.SearchField, interactionSource = editToggleInteraction, tint = colors.brandPrimary)
-                                            .clickable(interactionSource = editToggleInteraction, indication = null, onClick = onToggleEdit)
-                                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                                    )
-                                    if (activeServer != null && onOpenSettings != null) {
-                                        UserAvatarButton(
-                                            initial = activeServer.avatarInitial(),
-                                            onClick = onOpenSettings,
-                                            isCompact = true,
-                                        )
-                                    }
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
 
                     if (showLegacyUpgradeNotice) {
@@ -747,19 +759,23 @@ fun LibraryRootScreen(
                     showCollapsedTitle = false,
                     actions = {
                         if (collapseState.isPinned && activeServer != null) {
-                            SourceSwitcherTriggerPill(
-                                activeServer = activeServer,
-                                runtimeState = routeRuntimeStates[activeServer.id],
-                                pluginMeta = activePluginMeta,
-                                onClick = { showSourceSwitcher = true },
-                                isCompact = true,
-                            )
-                            if (onOpenSettings != null) {
-                                UserAvatarButton(
-                                    initial = activeServer.avatarInitial(),
-                                    onClick = onOpenSettings,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = computeLibraryPinnedActionsAlpha(readHeaderScrollPx(), headerPinThresholdPx, headerCollapseEndPx)
+                                },
+                            ) {
+                                SourceSwitcherTriggerPill(
+                                    activeServer = activeServer,
+                                    runtimeState = routeRuntimeStates[activeServer.id],
+                                    pluginMeta = activePluginMeta,
+                                    onClick = { showSourceSwitcher = true },
                                     isCompact = true,
                                 )
+                                if (onOpenSettings != null) {
+                                    UserAvatarButton(initial = activeServer.avatarInitial(), onClick = onOpenSettings, isCompact = true)
+                                }
                             }
                         }
                     },
@@ -784,43 +800,27 @@ fun LibraryRootScreen(
 }
 
 internal fun resolveLibraryCategoryCountLabel(
-    category: LibraryCategoryKey,
-    counts: LibraryCountsState?,
-    overview: LibraryOverviewState,
-    realAlbumCount: Int,
-    downloadedCount: Int,
-    activeServer: ServerConfig,
-    pluginLibrary: PluginLibraryState? = null,
+    category: LibraryCategoryKey, counts: LibraryCountsState?, overview: LibraryOverviewState,
+    realAlbumCount: Int, downloadedCount: Int, activeServer: ServerConfig, pluginLibrary: PluginLibraryState? = null,
 ): String = resolveLibraryCategoryCountLabelMatrix(category, counts, overview, realAlbumCount, downloadedCount, activeServer, pluginLibrary)
 
 internal fun shouldCollectFullLibraryOverview(subPage: LibrarySubPage, isLocalFolder: Boolean): Boolean =
     shouldCollectFullLibraryOverviewMatrix(subPage, isLocalFolder)
 
-internal fun mapPluginHiddenCategoryToken(token: String): LibraryCategoryKey? =
-    mapPluginHiddenCategoryTokenMatrix(token)
+internal fun mapPluginHiddenCategoryToken(token: String): LibraryCategoryKey? = mapPluginHiddenCategoryTokenMatrix(token)
 
 internal fun resolveLibraryDisplayedCategories(
-    normalizedOrder: List<LibraryCategoryKey>,
-    workingOrder: List<LibraryCategoryKey>,
-    pendingCommittedOrder: List<LibraryCategoryKey>?,
-    hiddenCategories: Set<LibraryCategoryKey>,
-    editMode: Boolean,
-    showDownloads: Boolean,
-    isPluginSource: Boolean = false,
-    supportsPodcasts: Boolean = false,
-    pluginCapabilities: SourceCapabilities? = null,
-    pluginHiddenCategories: List<String> = emptyList(),
-    hasFavoriteCustomSections: Boolean = false,
+    normalizedOrder: List<LibraryCategoryKey>, workingOrder: List<LibraryCategoryKey>, pendingCommittedOrder: List<LibraryCategoryKey>?,
+    hiddenCategories: Set<LibraryCategoryKey>, editMode: Boolean, showDownloads: Boolean,
+    isPluginSource: Boolean = false, supportsPodcasts: Boolean = false, pluginCapabilities: SourceCapabilities? = null,
+    pluginHiddenCategories: List<String> = emptyList(), hasFavoriteCustomSections: Boolean = false,
 ): List<LibraryCategoryKey> = resolveLibraryDisplayedCategoriesMatrix(
     normalizedOrder, workingOrder, pendingCommittedOrder, hiddenCategories, editMode, showDownloads,
     isPluginSource, supportsPodcasts, pluginCapabilities, pluginHiddenCategories, hasFavoriteCustomSections,
 )
 
 internal fun reorderLibraryCategories(
-    workingOrder: List<LibraryCategoryKey>,
-    displayedOrder: List<LibraryCategoryKey>,
-    fromIndex: Int,
-    toIndex: Int,
+    workingOrder: List<LibraryCategoryKey>, displayedOrder: List<LibraryCategoryKey>, fromIndex: Int, toIndex: Int,
 ): List<LibraryCategoryKey>? = reorderLibraryCategoriesMatrix(workingOrder, displayedOrder, fromIndex, toIndex)
 
 internal fun resolveLibraryCategoryDividerInset(editMode: Boolean): Dp = resolveLibraryCategoryDividerInsetMatrix(editMode)

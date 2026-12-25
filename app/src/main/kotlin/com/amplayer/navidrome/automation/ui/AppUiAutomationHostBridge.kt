@@ -361,34 +361,14 @@ class AppUiAutomationHostBridge internal constructor(
         bindings: AppShellAutomationBindings,
         density: Float,
     ): UiTargetInspection {
-        val container = registry.findScrollContainer("library")
-        val listState = container?.listState
-        val scrollPx = if (listState == null) {
-            0f
-        } else if (listState.firstVisibleItemIndex == 0) {
-            listState.firstVisibleItemScrollOffset.toFloat()
-        } else {
-            (container.collapseEndDp + container.pinThresholdDp) * density + 1f
-        }
-        val startPx = (container?.collapseStartDp ?: RegisteredScrollContainer.DEFAULT_COLLAPSE_START_DP) * density
-        val pinPx = (container?.pinThresholdDp ?: RegisteredScrollContainer.DEFAULT_PIN_THRESHOLD_DP) * density
-        val endPx = (container?.collapseEndDp ?: RegisteredScrollContainer.DEFAULT_COLLAPSE_END_DP) * density
-        val isPinned = container?.collapseState?.isPinned ?: (scrollPx > pinPx)
-        val registered = registry.findTargetsById("library.header.title").firstOrNull()
-        return UiTargetInspection(
-            found = container != null || registered != null,
-            visible = container != null || registered != null,
-            enabled = true,
-            settled = isHostSettled(bindings),
-            label = registered?.label,
-            boundsDp = registered?.boundsPx?.toUiRectDp(density),
-            stickyMetrics = UiStickyMetrics(
-                currentScrollPx = scrollPx,
-                collapseStartPx = startPx,
-                pinThresholdPx = pinPx,
-                collapseEndPx = endPx,
-                isPinned = isPinned,
-            ),
+        val (settledNow, settleReasonNow) = resolveSettleState(bindings)
+        return buildLibraryStickyHeaderInspection(
+            container = registry.findScrollContainer("library"),
+            registered = registry.findTargetsById("library.header.title").firstOrNull(),
+            density = density,
+            settled = settledNow,
+            settleReason = settleReasonNow,
+            activeOverlay = resolveActiveOverlayId(bindings, registry),
         )
     }
 
@@ -475,6 +455,33 @@ class AppUiAutomationHostBridge internal constructor(
 
         fun resolveUnavailableArtistStyleTargets(artistPageStyle: ArtistPageStyle): Set<String> =
             if (artistPageStyle == ArtistPageStyle.IOS_27) emptySet() else IOS27_ONLY_ARTIST_TARGET_IDS
+
+        internal fun buildLibraryStickyHeaderInspection(
+            container: RegisteredScrollContainer?,
+            registered: RegisteredUiTarget?,
+            density: Float,
+            settled: Boolean,
+            settleReason: String? = null,
+            activeOverlay: String? = null,
+        ): UiTargetInspection {
+            val listState = container?.listState
+            val scrollPx = when {
+                listState == null -> 0f
+                listState.firstVisibleItemIndex == 0 -> listState.firstVisibleItemScrollOffset.toFloat()
+                else -> (container.collapseEndDp + container.pinThresholdDp) * density + 1f
+            }
+            val startPx = (container?.collapseStartDp ?: RegisteredScrollContainer.DEFAULT_COLLAPSE_START_DP) * density
+            val pinPx = (container?.pinThresholdDp ?: RegisteredScrollContainer.DEFAULT_PIN_THRESHOLD_DP) * density
+            val endPx = (container?.collapseEndDp ?: RegisteredScrollContainer.DEFAULT_COLLAPSE_END_DP) * density
+            val isPinned = container?.collapseState?.isPinned ?: (scrollPx > pinPx)
+            return UiTargetInspection(
+                found = container != null || registered != null,
+                visible = container != null || registered != null,
+                enabled = true, settled = settled, settleReason = settleReason, activeOverlay = activeOverlay,
+                label = registered?.label, boundsDp = registered?.boundsPx?.toUiRectDp(density),
+                stickyMetrics = UiStickyMetrics(scrollPx, startPx, pinPx, endPx, isPinned),
+            )
+        }
 
         val PLAYER_TARGET_IDS: Set<String> = setOf(
             "player", "player.controls", "player.play_pause", "player.previous", "player.next",

@@ -84,22 +84,40 @@ object UiViewportAligner {
     /**
      * Computes a deterministic scroll target (in pixels) that places a collapsing header safely
      * before [pinThresholdPx] (`before`) or safely past [pinThresholdPx] / at [collapseEndPx] (`after`).
+     *
+     * When [topInsetPx] is positive (e.g. system status bar height), `before` clamps the scroll
+     * offset so the header never scrolls into the top system inset:
+     * - If [unscrolledHeaderTopPx] is provided, available safe headroom before crossing
+     *   [topInsetPx] is `(unscrolledHeaderTopPx - topInsetPx).coerceAtLeast(0f)`.
+     * - Otherwise, [topInsetPx] is deducted from the raw pre-pin offset.
      */
     fun computeStickyTitleTargetScrollPx(
         collapseStartPx: Float,
         pinThresholdPx: Float,
         collapseEndPx: Float,
         stickyState: UiStickyTitleState,
+        topInsetPx: Float = 0f,
+        unscrolledHeaderTopPx: Float? = null,
     ): Float {
         val start = sanitizeNonNegative(collapseStartPx)
         val pin = maxOf(start, sanitizeNonNegative(pinThresholdPx))
         val end = maxOf(pin, sanitizeNonNegative(collapseEndPx))
+        val safeTopInset = sanitizeNonNegative(topInsetPx)
         return when (stickyState) {
             UiStickyTitleState.BEFORE -> {
-                if (pin > start) {
+                val rawBefore = if (pin > start) {
                     start + (pin - start) * 0.5f
                 } else {
                     (start - 1f).coerceAtLeast(0f)
+                }
+                when {
+                    safeTopInset <= 0f -> rawBefore
+                    unscrolledHeaderTopPx != null -> {
+                        val safeUnscrolledTop = sanitizeNonNegative(unscrolledHeaderTopPx)
+                        val headroom = (safeUnscrolledTop - safeTopInset).coerceAtLeast(0f)
+                        minOf(rawBefore, headroom)
+                    }
+                    else -> (rawBefore - safeTopInset).coerceAtLeast(0f)
                 }
             }
             UiStickyTitleState.AFTER -> {
@@ -113,10 +131,19 @@ object UiViewportAligner {
         pinThresholdPx: Float,
         collapseEndPx: Float,
         stickyState: String,
+        topInsetPx: Float = 0f,
+        unscrolledHeaderTopPx: Float? = null,
     ): Float {
         val parsed = UiStickyTitleState.fromWireName(stickyState)
             ?: throw IllegalArgumentException("Unsupported stickyState '$stickyState'; expected 'before' or 'after'")
-        return computeStickyTitleTargetScrollPx(collapseStartPx, pinThresholdPx, collapseEndPx, parsed)
+        return computeStickyTitleTargetScrollPx(
+            collapseStartPx = collapseStartPx,
+            pinThresholdPx = pinThresholdPx,
+            collapseEndPx = collapseEndPx,
+            stickyState = parsed,
+            topInsetPx = topInsetPx,
+            unscrolledHeaderTopPx = unscrolledHeaderTopPx,
+        )
     }
 
     private fun sanitizeNonNegative(value: Float): Float =

@@ -465,3 +465,28 @@ internal fun LazyGridScope.starredAppendLoadingItem(
         }
     }
 }
+
+internal object LibraryHeaderCollapseMetrics {
+    val CollapseStartDp = 6.dp
+    val PinThresholdDp = 22.dp
+    val CollapseEndDp = 30.dp
+}
+
+private fun sanitizePositivePx(value: Float): Float = if (value.isFinite() && value > 0f) value else 0f
+
+internal fun computeLibraryLargeHeaderSafeTranslationYPx(scrollPx: Float, topOffsetPx: Float): Float =
+    (sanitizePositivePx(scrollPx) - sanitizePositivePx(topOffsetPx)).coerceAtLeast(0f)
+
+internal fun computeLibraryLargeHeaderTrailingAlpha(scrollPx: Float, collapseStartPx: Float, pinThresholdPx: Float): Float {
+    val scroll = sanitizePositivePx(scrollPx)
+    val start = sanitizePositivePx(collapseStartPx)
+    val pin = maxOf(start, sanitizePositivePx(pinThresholdPx))
+    return if (scroll <= start) 1f else if (scroll >= pin) 0f else (1f - (scroll - start) / (pin - start).coerceAtLeast(1f)).coerceIn(0f, 1f)
+}
+
+internal fun computeLibraryPinnedActionsAlpha(scrollPx: Float, pinThresholdPx: Float, collapseEndPx: Float): Float {
+    val scroll = sanitizePositivePx(scrollPx)
+    val pin = sanitizePositivePx(pinThresholdPx)
+    val end = maxOf(pin, sanitizePositivePx(collapseEndPx))
+    return if (scroll <= pin) 0f else if (scroll >= end) 1f else ((scroll - pin) / (end - pin).coerceAtLeast(1f)).coerceIn(0f, 1f)
+}
