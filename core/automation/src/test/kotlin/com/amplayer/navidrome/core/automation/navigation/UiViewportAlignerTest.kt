@@ -1,5 +1,8 @@
 package com.amplayer.navidrome.core.automation.navigation
 
+import com.amplayer.navidrome.core.automation.spi.UiHostSnapshot
+import com.amplayer.navidrome.core.automation.spi.UiStickyMetrics
+import com.amplayer.navidrome.core.automation.spi.UiTargetInspection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -86,5 +89,134 @@ class UiViewportAlignerTest {
     @Test(expected = IllegalArgumentException::class)
     fun `computeStickyTitleTargetScrollPx rejects invalid stickyState wire name`() {
         UiViewportAligner.computeStickyTitleTargetScrollPx(0f, 100f, 160f, "middle")
+    }
+
+    @Test
+    fun `computeStickyTitleTargetScrollPx respects topInsetPx and unscrolledHeaderTopPx in before state`() {
+        // Realme RMX5062: density = 3.5, statusBar = 40dp (140px), collapse = 6/22/30dp (21/77/105px)
+        // Header sits immediately below statusBarsPadding -> unscrolledHeaderTopPx == topInsetPx (140px).
+        val beforeFlush = UiViewportAligner.computeStickyTitleTargetScrollPx(
+            collapseStartPx = 21f,
+            pinThresholdPx = 77f,
+            collapseEndPx = 105f,
+            stickyState = UiStickyTitleState.BEFORE,
+            topInsetPx = 140f,
+            unscrolledHeaderTopPx = 140f,
+        )
+        assertEquals(0f, beforeFlush, 1e-3f)
+        assertTrue(beforeFlush < 77f)
+
+        // When header has 21px (6dp) extra breathing room below status bar, before caps at 21px
+        // so resulting header top (161 - 21 = 140px) never crosses into topInsetPx.
+        val beforeWithHeadroom = UiViewportAligner.computeStickyTitleTargetScrollPx(
+            collapseStartPx = 21f,
+            pinThresholdPx = 77f,
+            collapseEndPx = 105f,
+            stickyState = UiStickyTitleState.BEFORE,
+            topInsetPx = 140f,
+            unscrolledHeaderTopPx = 161f,
+        )
+        assertEquals(21f, beforeWithHeadroom, 1e-3f)
+        assertTrue(161f - beforeWithHeadroom >= 140f)
+        assertTrue(beforeWithHeadroom < 77f)
+
+        // Without explicit unscrolledHeaderTopPx, positive topInsetPx is deducted from rawBefore.
+        val beforeDeducted = UiViewportAligner.computeStickyTitleTargetScrollPx(
+            collapseStartPx = 98f,
+            pinThresholdPx = 133f,
+            collapseEndPx = 161f,
+            stickyState = "before",
+            topInsetPx = 140f,
+        )
+        assertEquals(0f, beforeDeducted, 1e-3f)
+
+        // After state always advances past pinThresholdPx regardless of topInsetPx.
+        val after = UiViewportAligner.computeStickyTitleTargetScrollPx(
+            collapseStartPx = 21f,
+            pinThresholdPx = 77f,
+            collapseEndPx = 105f,
+            stickyState = UiStickyTitleState.AFTER,
+            topInsetPx = 140f,
+            unscrolledHeaderTopPx = 140f,
+        )
+        assertEquals(105f, after, 1e-3f)
+        assertTrue(after > 77f)
+    }
+
+    @Test
+    fun `computeStickyTitleTargetScrollPx sanitizes non-finite topInsetPx and unscrolledHeaderTopPx`() {
+        val beforeNaNInset = UiViewportAligner.computeStickyTitleTargetScrollPx(
+            collapseStartPx = 20f,
+            pinThresholdPx = 80f,
+            collapseEndPx = 120f,
+            stickyState = UiStickyTitleState.BEFORE,
+            topInsetPx = Float.NaN,
+            unscrolledHeaderTopPx = null,
+        )
+        assertEquals(50f, beforeNaNInset, 1e-3f)
+
+        val beforeNaNHeader = UiViewportAligner.computeStickyTitleTargetScrollPx(
+            collapseStartPx = 20f,
+            pinThresholdPx = 80f,
+            collapseEndPx = 120f,
+            stickyState = UiStickyTitleState.BEFORE,
+            topInsetPx = 120f,
+            unscrolledHeaderTopPx = Float.NaN,
+        )
+        assertEquals(0f, beforeNaNHeader, 1e-3f)
+    }
+
+    @Test
+    fun `stickyPinned assertions pass false for safe before scroll and true for after scroll`() {
+        val density = 3.5f
+        val topInsetPx = 40f * density
+        val startPx = 6f * density
+        val pinPx = 22f * density
+        val endPx = 30f * density
+
+        val beforeScroll = UiViewportAligner.computeStickyTitleTargetScrollPx(
+            collapseStartPx = startPx,
+            pinThresholdPx = pinPx,
+            collapseEndPx = endPx,
+            stickyState = UiStickyTitleState.BEFORE,
+            topInsetPx = topInsetPx,
+            unscrolledHeaderTopPx = topInsetPx,
+        )
+        val afterScroll = UiViewportAligner.computeStickyTitleTargetScrollPx(
+            collapseStartPx = startPx,
+            pinThresholdPx = pinPx,
+            collapseEndPx = endPx,
+            stickyState = UiStickyTitleState.AFTER,
+            topInsetPx = topInsetPx,
+            unscrolledHeaderTopPx = topInsetPx,
+        )
+
+        val snapshot = UiHostSnapshot(
+            revision = 1L,
+            currentPage = "library",
+            currentTab = "library",
+            density = density,
+            topInsetPx = topInsetPx,
+            settled = true,
+        )
+        val beforeInspection = UiTargetInspection(
+            found = true,
+            visible = true,
+            settled = true,
+            boundsDp = UiRectDp(0f, 40f, 365.7f, 100f),
+            stickyMetrics = UiStickyMetrics(beforeScroll, startPx, pinPx, endPx, isPinned = beforeScroll > pinPx),
+        )
+        val afterInspection = UiTargetInspection(
+            found = true,
+            visible = true,
+            settled = true,
+            boundsDp = UiRectDp(0f, 34f, 365.7f, 94f),
+            stickyMetrics = UiStickyMetrics(afterScroll, startPx, pinPx, endPx, isPinned = afterScroll > pinPx),
+        )
+
+        val beforeChecks = UiAutomationSupport.evaluateAssertions(mapOf("stickyPinned" to "false"), snapshot, beforeInspection)
+        assertTrue(beforeChecks.all { it.passed })
+        val afterChecks = UiAutomationSupport.evaluateAssertions(mapOf("stickyPinned" to "true"), snapshot, afterInspection)
+        assertTrue(afterChecks.all { it.passed })
     }
 }

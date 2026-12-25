@@ -349,11 +349,19 @@ internal class AppUiAutomationScrollExecutor(
         val listState = container.listState
             ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Library list state is not registered")
         val density = bindings.densityProvider()
+        val topInsetPx = bindings.topInsetPxProvider()
+        val unscrolledHeaderTopPx = if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+            registry.findTargetsById("library.header.title").firstOrNull()?.boundsPx?.top ?: topInsetPx
+        } else {
+            topInsetPx
+        }
         val targetScrollPx = UiViewportAligner.computeStickyTitleTargetScrollPx(
             collapseStartPx = container.collapseStartDp * density,
             pinThresholdPx = container.pinThresholdDp * density,
             collapseEndPx = container.collapseEndDp * density,
             stickyState = stickyState,
+            topInsetPx = topInsetPx,
+            unscrolledHeaderTopPx = unscrolledHeaderTopPx,
         ).roundToInt().coerceAtLeast(0)
         val anchor = container.scrollAnchor
         anchor?.beginExplicitPositioning(0, targetScrollPx)
@@ -366,7 +374,11 @@ internal class AppUiAutomationScrollExecutor(
                 actualOffsetPx = listState.firstVisibleItemScrollOffset,
             )
         }
-        return ok(bindings, actualAlignErrorDp = 0f)
+        val boundsDp = registry.findTargetsById("library.header.title")
+            .firstOrNull()
+            ?.boundsPx
+            ?.toUiRectDp(density)
+        return ok(bindings, actualAlignErrorDp = 0f, boundsDp = boundsDp)
     }
 
     suspend fun executeOpenMoreMenu(
