@@ -75,12 +75,12 @@ import org.junit.Test
 class SongRatingMutationTest {
 
     private val subsonicServer = ServerConfig(
-        id = ServerId("srv-subsonic"),
+        id = ServerId("plugin:weilox.navidrome@home"),
         name = "Navidrome",
         primaryUrl = "https://music.example.com",
         username = "tester",
         authMode = AuthMode.SUBSONIC_TOKEN_SALT,
-        kind = ServerKind.SUBSONIC,
+        kind = ServerKind.PLUGIN,
         backgroundCatalogSyncEnabled = false,
     )
 
@@ -191,7 +191,7 @@ class SongRatingMutationTest {
                 ),
                 playback.ratingUpdates,
             )
-            assertTrue(notices.any { it.isError && it.message == "failed" })
+            assertTrue(notices.any { it.isError && it.message == "network error" })
         } finally {
             vmScope.cancel()
         }

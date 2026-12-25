@@ -124,6 +124,7 @@ internal class ArtistExtrasCoordinator(
         val normalizedName = artistName?.trim().orEmpty()
         val offlineNow = isOfflineMode()
         val authRevision = authRevisions[serverId] ?: 0L
+        val supportsFullSync = sourceRegistry?.capabilitiesFor(serverId)?.supportsFullCatalogSync == true
 
         if (!force) {
             val existingFlight = inFlightJobs[key]
@@ -144,7 +145,7 @@ internal class ArtistExtrasCoordinator(
                     (existing.loadedArtistName.isNullOrBlank() || existing.loadedArtistName == artistId)
                 val cameOnline = existing.loadedOffline && !offlineNow && !serverId.isLocalFolderId
                 if (!upgradedName && !cameOnline) {
-                    if (serverId.isPluginId) {
+                    if (serverId.isPluginId && !supportsFullSync) {
                         existing.artistAvatarUrl?.takeUnless(String::isBlank)?.let { cachedAvatar ->
                             onPluginArtistAvatarResolved(serverId, artistId, cachedAvatar)
                         }
@@ -159,6 +160,24 @@ internal class ArtistExtrasCoordinator(
         val job = scope.launch {
             try {
                 when {
+                    serverId.isLocalFolderId -> loadLocalFolderTopSongs(
+                        key = key,
+                        serverId = serverId,
+                        artistId = artistId,
+                        artistName = normalizedName,
+                        epoch = epoch,
+                    )
+
+                    supportsFullSync -> loadCatalogArtistExtras(
+                        key = key,
+                        serverId = serverId,
+                        artistId = artistId,
+                        artistName = normalizedName,
+                        artistSeed = artistSeed,
+                        offlineNow = offlineNow,
+                        epoch = epoch,
+                    )
+
                     serverId.isPluginId -> loadPluginArtistInfo(
                         key = key,
                         serverId = serverId,
@@ -171,14 +190,6 @@ internal class ArtistExtrasCoordinator(
                         epoch = epoch,
                         authRevision = authRevision,
                         offlineNow = offlineNow,
-                    )
-
-                    serverId.isLocalFolderId -> loadLocalFolderTopSongs(
-                        key = key,
-                        serverId = serverId,
-                        artistId = artistId,
-                        artistName = normalizedName,
-                        epoch = epoch,
                     )
 
                     else -> loadCatalogArtistExtras(

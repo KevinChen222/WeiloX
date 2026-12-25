@@ -40,7 +40,7 @@ import org.junit.Test
 
 class ListenNowDemandGatingTest {
 
-    private val serverId = ServerId("srv-demand")
+    private val serverId = ServerId("plugin:weilox.navidrome@demand")
 
     private fun album(id: String) = Album(
         id = id,

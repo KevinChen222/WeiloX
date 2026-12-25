@@ -105,4 +105,6 @@ class CoordinatorLegacyMigrationUiBridge internal constructor(
         }
         outcomes.count { it is LegacyMigrationOutcome.Migrated }
     }
+
+    override suspend fun clearLegacyServers(): Result<Int> = coordinator.clearLegacyServers()
 }

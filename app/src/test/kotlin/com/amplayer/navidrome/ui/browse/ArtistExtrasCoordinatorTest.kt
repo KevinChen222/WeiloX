@@ -55,7 +55,7 @@ import org.junit.Test
 
 class ArtistExtrasCoordinatorTest {
 
-    private val subsonicServerId = ServerId("srv-navidrome")
+    private val subsonicServerId = ServerId("plugin:weilox.navidrome@home")
     private val localServerId = ServerId("local:folder-1")
     private val pluginServerId = ServerId("plugin:demo")
 

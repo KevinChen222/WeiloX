@@ -15,6 +15,8 @@ import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.InstalledPluginPackage
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginImportResult
+import com.amplayer.navidrome.core.source.PluginInstallOptions
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginPermissionDiff
@@ -218,28 +220,23 @@ class PluginSourceViewModel internal constructor(
                 if (snapshot.isPendingUpdate) {
                     manager.confirmPluginUpdate(preview).getOrThrow()
                 } else {
-                    manager.confirmInstallPlugin(preview).getOrThrow()
+                    manager.confirmInstallPlugin(preview, PluginInstallOptions(autoCreateInstance = !preview.supportsMultiInstance)).getOrThrow()
                 }
             }
             result.onSuccess { importResult ->
-                val installed = importResult.plugin
                 val outcome = handlePrimaryImportCommit(
                     manager = manager,
                     preview = preview,
-                    installed = installed,
-                    replacedExisting = importResult.replacedExisting,
+                    importResult = importResult,
                     isPendingUpdate = snapshot.isPendingUpdate,
                     activateIfFirstSource = activateIfFirstSource,
                 )
                 _importState.value = PluginImportUiState()
                 onImportOutcome?.invoke(outcome)
-                onImported(installed)
+                onImported(importResult.plugin)
             }.onFailure { err ->
                 _importState.update {
-                    it.copy(
-                        isConfirmingInstall = false,
-                        errorMessage = err.message?.takeIf { m -> m.isNotBlank() } ?: err.javaClass.simpleName,
-                    )
+                    it.copy(isConfirmingInstall = false, errorMessage = err.message?.takeIf { m -> m.isNotBlank() } ?: err.javaClass.simpleName)
                 }
             }
         }
@@ -248,40 +245,30 @@ class PluginSourceViewModel internal constructor(
     private suspend fun handlePrimaryImportCommit(
         manager: PluginManager,
         preview: PluginPreviewInfo,
-        installed: InstalledPlugin,
-        replacedExisting: Boolean,
+        importResult: PluginImportResult,
         isPendingUpdate: Boolean,
         activateIfFirstSource: Boolean,
     ): PluginImportOutcome {
+        val installed = importResult.plugin
         if (installed.kind != PluginKind.PRIMARY || !installed.enabled) {
             return PluginImportOutcome(plugin = installed)
         }
         if (!isPendingUpdate && preview.supportsMultiInstance) {
-            if (installed.instanceId?.startsWith("inst_") == true && !installed.authState.loggedIn && !replacedExisting) {
+            if (importResult.createdInstance && installed.instanceId?.startsWith("inst_") == true && !installed.authState.loggedIn && !importResult.replacedExisting) {
                 runSuspendCatching { manager.deleteInstance(installed.pluginId) }
                 detachPluginServerIfPresent(installed.serverId)
             }
-            val pkg = installedPackages.value.firstOrNull { it.packageId == installed.packageId }
+            val pkg = importResult.installedPackage
+                ?: installedPackages.value.firstOrNull { it.packageId == installed.packageId }
                 ?: buildFallbackMultiInstancePackage(installed, preview)
-            return PluginImportOutcome(
-                plugin = installed,
-                multiInstancePackage = pkg,
-                requiresSetup = true,
-                preferredSetupTab = installed.preferredSetupTab(),
-            )
+            return PluginImportOutcome(plugin = installed, multiInstancePackage = pkg, requiresSetup = true, preferredSetupTab = installed.preferredSetupTab())
         }
         val needsSetup = !isPendingUpdate && installed.requiresMandatorySetupBeforeActivation()
         val hasActive = runSuspendCatching { serverRepository.activeServer.first() != null }.getOrDefault(false)
         val shouldActivate = !isPendingUpdate && !needsSetup && activateIfFirstSource && !hasActive
         if (shouldActivate) sessionCoordinator.prepareSwitch(installed.serverId)
-        runSuspendCatching {
-            serverRepository.savePluginServer(installed.serverId, installed.name, activateImmediately = shouldActivate)
-        }
-        return PluginImportOutcome(
-            plugin = installed,
-            requiresSetup = needsSetup,
-            preferredSetupTab = if (needsSetup) installed.preferredSetupTab() else null,
-        )
+        runSuspendCatching { serverRepository.savePluginServer(installed.serverId, installed.name, activateImmediately = shouldActivate) }
+        return PluginImportOutcome(plugin = installed, requiresSetup = needsSetup, preferredSetupTab = if (needsSetup) installed.preferredSetupTab() else null)
     }
 
     fun activatePluginServer(plugin: InstalledPlugin) {
