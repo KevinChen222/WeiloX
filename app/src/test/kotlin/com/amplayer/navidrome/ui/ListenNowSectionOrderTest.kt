@@ -52,7 +52,7 @@ class ListenNowSectionOrderTest {
 
     @Test
     fun `hero card aspect ratio matches resting portrait dimensions`() {
-        assertEquals(272f / 320f, HERO_CARD_ASPECT_RATIO, 1e-4f)
+        assertEquals(261f / 348f, HERO_CARD_ASPECT_RATIO, 1e-4f)
     }
 
     @Test

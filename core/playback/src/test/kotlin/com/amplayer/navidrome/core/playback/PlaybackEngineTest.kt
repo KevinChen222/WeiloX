@@ -3506,6 +3506,7 @@ class PlaybackEngineTest {
 
             // Pausing in background must hold 0 wakeups and 0 retained secondary instances
             h.engine.pause()
+            testScheduler.advanceTimeBy(PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS.toLong())
             testScheduler.runCurrent()
             val pausedReads = sec1.positionReads
             testScheduler.advanceTimeBy(30_000L)

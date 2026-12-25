@@ -599,13 +599,13 @@ class UiSettingsViewModel internal constructor(
         scope.launch { playbackSettingsRepository.updateDspSettings(dspSettings) }
     }
 
-    fun setPerDeviceProfilesEnabled(enabled: Boolean) {
-        scope.launch { playbackSettingsRepository.updatePerDeviceProfilesEnabled(enabled) }
-    }
+    fun setPerDeviceProfilesEnabled(enabled: Boolean) { scope.launch { playbackSettingsRepository.updatePerDeviceProfilesEnabled(enabled) } }
 
-    fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) {
-        scope.launch { playbackSettingsRepository.updatePerDeviceProfile(profile) }
-    }
+    fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) { scope.launch { playbackSettingsRepository.updatePerDeviceProfile(profile) } }
+
+    fun updatePlayPauseFadeEnabled(enabled: Boolean) { scope.launch { playbackSettingsRepository.updatePlayPauseFadeEnabled(enabled) } }
+
+    fun updatePlayPauseFadeDurationMs(durationMs: Int) { scope.launch { playbackSettingsRepository.updatePlayPauseFadeDurationMs(durationMs) } }
 
     // --- Per-Source Storage Breakdown & Scoped Cache Clearing ---
 

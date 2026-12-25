@@ -564,8 +564,8 @@ fun SettingsCenterScreen(
                                 SettingsSubPage.CUSTOMIZATION -> PersonalizationSettingsPage(
                                     personalizationState = personalizationState,
                                     personalizationActions = personalizationActions,
-                                    onBack = { sheetController.popBack() },
-                                    onCloseSettings = dismissSettings,
+                                    playbackSettings = playbackSettings, audioActions = audioActions,
+                                    onBack = { sheetController.popBack() }, onCloseSettings = dismissSettings,
                                     listState = sheetController.listStateFor(page),
                                 )
                                 SettingsSubPage.APPEARANCE_ASSETS -> SettingsAppearanceAssetsSubPage(

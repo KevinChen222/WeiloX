@@ -39,8 +39,10 @@ import com.amplayer.navidrome.core.designsystem.cover.NetworkOnlyCrossfadeTransi
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHit
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
-import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.liquidmenu.computeAnticipationLiftedBounds
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuPressAnticipation
+import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuPressAnticipationState
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
@@ -56,12 +58,15 @@ internal fun HomeHeroAlbumCard(
     sourceKey: String,
     boundsRef: AlbumTileBoundsRef,
     onClick: () -> Unit,
-    onPlayClick: () -> Unit,
-    onLongPress: (Float, Rect) -> Unit,
+    onLongPress: (Float, Rect, Rect, Float) -> Unit,
+    metrics: HomeResponsiveMetrics = HomeResponsiveMetrics.Reference420,
+    occurrence: Int? = null,
 ) {
     val colors = AmTheme.colors
     val context = LocalContext.current
     val zoomController = LocalAlbumZoomController.current
+    val anticipationState = rememberLiquidMenuPressAnticipationState()
+    val cardShape = metrics.portraitCardShape
     val coverRequest = remember(album.serverId, album.coverArtId) {
         SubsonicCoverRequest.from(album, CoverArtTier.DETAIL_640)
     }
@@ -108,27 +113,35 @@ internal fun HomeHeroAlbumCard(
             zoomController?.registerSourceCoverPainter(sourceKey, resolvedVisiblePainter)
         }
     }
+    val handleLongPress: (Float, Rect) -> Unit = { anchorY, anchorBounds ->
+        val resting = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
+        val liftedScale = anticipationState.currentScale
+        onLongPress(anchorY, resting, computeAnticipationLiftedBounds(resting, liftedScale), liftedScale)
+    }
     Box(
         modifier = Modifier
-            .width(HOME_HERO_CARD_WIDTH_DP.dp)
-            .height(HOME_HERO_CARD_HEIGHT_DP.dp)
+            .width(metrics.portraitWidth)
+            .height(metrics.portraitHeight)
             .automationTarget(
                 id = "home.hero.card",
                 type = AutomationTargetType.ALBUM_CARD,
                 label = album.title,
                 dataId = album.id,
                 entryId = sourceKey,
+                occurrence = occurrence,
                 onClick = onClick,
+                onLongClick = { handleLongPress(0.45f, boundsRef.currentUnclippedBoundsInRoot() ?: Rect.Zero) },
             )
             .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
             .amContextMenuAnchorTrigger(
                 onTap = onClick,
                 anchorId = sourceKey,
-                onOpenMenu = onLongPress,
+                anticipationState = anticipationState,
+                onOpenMenu = handleLongPress,
             )
-            .weiloCardPressFeedback(shape = HomeHeroCardShape, follow = 0.dp)
-            .clip(HomeHeroCardShape)
-            .background(colors.artworkPlaceholder, HomeHeroCardShape),
+            .liquidMenuPressAnticipation(state = anticipationState, shape = cardShape, isDarkSurface = colors.isDark)
+            .clip(cardShape)
+            .background(colors.artworkPlaceholder, cardShape),
     ) {
         if (resolvedVisiblePainter == null) {
             Box(
@@ -171,8 +184,9 @@ internal fun HomeHeroAlbumCard(
 
         HomeHeroAlbumCardEditorialOverlay(
             overlay = editorialOverlay,
-            onPlayClick = onPlayClick,
+            onPlayClick = null,
             hasBlurBackdrop = bottomBlurEffect != null && resolvedVisiblePainter != null,
+            showPlayButton = false,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -187,14 +201,17 @@ internal fun HomeHeroGenericArtworkCard(
     placeholderIcon: ImageVector,
     sourceKey: String,
     boundsRef: AlbumTileBoundsRef,
-    playContentDescription: String,
     onClick: () -> Unit,
-    onPlayClick: (() -> Unit)?,
-    onLongPress: ((Float, Rect) -> Unit)?,
+    onLongPress: ((Float, Rect, Rect, Float) -> Unit)?,
+    metrics: HomeResponsiveMetrics = HomeResponsiveMetrics.Reference420,
+    dataId: String? = null,
+    occurrence: Int? = null,
 ) {
     val colors = AmTheme.colors
     val context = LocalContext.current
     val zoomController = LocalAlbumZoomController.current
+    val anticipationState = rememberLiquidMenuPressAnticipationState()
+    val cardShape = metrics.portraitCardShape
     val cacheKey = coverRequest?.stableCacheKey
     val syncCacheHit = remember(context, cacheKey) {
         coverRequest?.let { req -> runCatching { req.resolveMemoryCacheHit(context) }.getOrNull() }
@@ -238,11 +255,19 @@ internal fun HomeHeroGenericArtworkCard(
             zoomController?.registerSourceCoverPainter(sourceKey, resolvedVisiblePainter)
         }
     }
-    val tapModifier = if (onLongPress != null) {
+    val handleLongPress: ((Float, Rect) -> Unit)? = onLongPress?.let { handler ->
+        { anchorY, anchorBounds ->
+            val resting = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
+            val liftedScale = anticipationState.currentScale
+            handler(anchorY, resting, computeAnticipationLiftedBounds(resting, liftedScale), liftedScale)
+        }
+    }
+    val tapModifier = if (handleLongPress != null) {
         Modifier.amContextMenuAnchorTrigger(
             onTap = onClick,
             anchorId = sourceKey,
-            onOpenMenu = onLongPress,
+            anticipationState = anticipationState,
+            onOpenMenu = handleLongPress,
         )
     } else {
         val interaction = remember { MutableInteractionSource() }
@@ -254,14 +279,26 @@ internal fun HomeHeroGenericArtworkCard(
     }
     Box(
         modifier = Modifier
-            .width(HOME_HERO_CARD_WIDTH_DP.dp)
-            .height(HOME_HERO_CARD_HEIGHT_DP.dp)
+            .width(metrics.portraitWidth)
+            .height(metrics.portraitHeight)
             .testTag(testTag)
+            .automationTarget(
+                id = "home.hero.card",
+                type = AutomationTargetType.ALBUM_CARD,
+                label = editorialOverlay.title,
+                dataId = dataId,
+                entryId = sourceKey,
+                occurrence = occurrence,
+                onClick = onClick,
+                onLongClick = handleLongPress?.let { trigger ->
+                    { trigger(0.45f, boundsRef.currentUnclippedBoundsInRoot() ?: Rect.Zero) }
+                },
+            )
             .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
             .then(tapModifier)
-            .weiloCardPressFeedback(shape = HomeHeroCardShape, follow = 0.dp)
-            .clip(HomeHeroCardShape)
-            .background(colors.artworkPlaceholder, HomeHeroCardShape),
+            .liquidMenuPressAnticipation(state = anticipationState, shape = cardShape, isDarkSurface = colors.isDark)
+            .clip(cardShape)
+            .background(colors.artworkPlaceholder, cardShape),
     ) {
         if (resolvedVisiblePainter == null) {
             Box(
@@ -303,9 +340,9 @@ internal fun HomeHeroGenericArtworkCard(
         }
         HomeHeroAlbumCardEditorialOverlay(
             overlay = editorialOverlay,
-            onPlayClick = onPlayClick,
+            onPlayClick = null,
             hasBlurBackdrop = bottomBlurEffect != null && resolvedVisiblePainter != null,
-            playContentDescription = playContentDescription,
+            showPlayButton = false,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }

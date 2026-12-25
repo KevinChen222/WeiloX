@@ -43,6 +43,7 @@ internal class LyricsMetadataPublisher(
     private val hasNetworkProvider: () -> Boolean,
     private val currentEffectivePositionMs: (ExoPlayer, Song?) -> Long,
     private val withInternalMutation: (() -> Unit) -> Unit,
+    private val isPlayingProvider: (ExoPlayer) -> Boolean = { it.isPlaying },
 ) {
     private data class CurrentTrackMetadataOverlay(
         val queueItemId: String,
@@ -332,7 +333,7 @@ internal class LyricsMetadataPublisher(
             isDeviceInteractive &&
             isDeviceKeyguardLocked &&
             exo != null &&
-            exo.isPlaying &&
+            isPlayingProvider(exo) &&
             currentItem != null &&
             track != null
 
@@ -347,7 +348,7 @@ internal class LyricsMetadataPublisher(
         val activeItem = currentItem
         lockscreenLyricsJob = mainScope.launch(start = CoroutineStart.UNDISPATCHED) {
             while (isActive) {
-                val liveExo = playerProvider()?.takeIf { it === activeExo && it.isPlaying } ?: break
+                val liveExo = playerProvider()?.takeIf { it === activeExo && isPlayingProvider(it) } ?: break
                 val liveItem = currentQueueItemProvider()
                     ?.takeIf { it.queueItemId == activeItem.queueItemId } ?: break
                 val liveTrack = latestExternalLyricsTrack

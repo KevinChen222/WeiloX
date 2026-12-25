@@ -49,6 +49,8 @@ internal fun restoredPlaybackSettings(
     replayGainPreAmpDb = plan.replayGainPreAmpDb,
     crossfadeDurationSec = plan.crossfadeDurationSec,
     crossfadeMode = plan.crossfadeMode ?: CrossfadeMode.fromLegacyDurationSec(plan.crossfadeDurationSec),
+    playPauseFadeEnabled = plan.playPauseFadeEnabled ?: current.playPauseFadeEnabled,
+    playPauseFadeDurationMs = plan.playPauseFadeDurationMs ?: current.playPauseFadeDurationMs,
     directBypass = plan.directBypass ?: current.directBypass,
     outputBackendPreference = plan.outputBackendPreference ?: current.outputBackendPreference,
     bufferProfile = plan.bufferProfile ?: current.bufferProfile,

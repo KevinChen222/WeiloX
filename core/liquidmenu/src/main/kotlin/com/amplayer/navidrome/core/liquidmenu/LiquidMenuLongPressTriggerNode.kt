@@ -81,6 +81,7 @@ fun Modifier.liquidMenuLongPressTriggerWithRootHeight(
     onTapLabel: String? = null,
     onOpenMenuLabel: String? = null,
     mergeDescendants: Boolean = false,
+    anticipationState: LiquidMenuPressAnticipationState? = null,
     onOpenMenu: (anchorBoundsInRoot: Rect, rootHeightPx: Int) -> Unit,
 ): Modifier = this then LiquidMenuLongPressTriggerElement(
     onTap = onTap,
@@ -91,6 +92,7 @@ fun Modifier.liquidMenuLongPressTriggerWithRootHeight(
     onTapLabel = onTapLabel,
     onOpenMenuLabel = onOpenMenuLabel,
     mergeDescendants = mergeDescendants,
+    anticipationState = anticipationState,
     onOpenMenu = onOpenMenu,
 )
 
@@ -103,6 +105,7 @@ private data class LiquidMenuLongPressTriggerElement(
     val onTapLabel: String?,
     val onOpenMenuLabel: String?,
     val mergeDescendants: Boolean,
+    val anticipationState: LiquidMenuPressAnticipationState?,
     val onOpenMenu: (anchorBoundsInRoot: Rect, rootHeightPx: Int) -> Unit,
 ) : ModifierNodeElement<LiquidMenuLongPressTriggerNode>() {
     override fun create(): LiquidMenuLongPressTriggerNode = LiquidMenuLongPressTriggerNode(
@@ -114,6 +117,7 @@ private data class LiquidMenuLongPressTriggerElement(
         onTapLabel = onTapLabel,
         onOpenMenuLabel = onOpenMenuLabel,
         mergeDescendants = mergeDescendants,
+        anticipationState = anticipationState,
         onOpenMenu = onOpenMenu,
     )
 
@@ -127,6 +131,7 @@ private data class LiquidMenuLongPressTriggerElement(
             onTapLabel = onTapLabel,
             onOpenMenuLabel = onOpenMenuLabel,
             mergeDescendants = mergeDescendants,
+            anticipationState = anticipationState,
             onOpenMenu = onOpenMenu,
         )
     }
@@ -149,6 +154,7 @@ private class LiquidMenuLongPressTriggerNode(
     private var onTapLabel: String?,
     private var onOpenMenuLabel: String?,
     private var mergeDescendants: Boolean,
+    private var anticipationState: LiquidMenuPressAnticipationState?,
     private var onOpenMenu: (anchorBoundsInRoot: Rect, rootHeightPx: Int) -> Unit,
 ) : DelegatingNode(),
     CompositionLocalConsumerModifierNode,
@@ -181,6 +187,9 @@ private class LiquidMenuLongPressTriggerNode(
                     triggerBoundsInRoot = coordsHolder.currentBoundsInRoot(),
                 )
                 if (hidden) {
+                    if (isAttached && anticipationState?.isFrozenForOpen == true && activeSession.sourceVisibilityAlpha <= 0.01f) {
+                        anticipationState?.snapReset(coroutineScope)
+                    }
                     placeable.placeWithLayer(0, 0) {
                         alpha = activeSession.sourceVisibilityAlpha
                     }
@@ -199,6 +208,7 @@ private class LiquidMenuLongPressTriggerNode(
 
     override fun onDetach() {
         coordsHolder.coordinates = null
+        anticipationState?.stopAnimation()
     }
 
     fun update(
@@ -210,12 +220,11 @@ private class LiquidMenuLongPressTriggerNode(
         onTapLabel: String?,
         onOpenMenuLabel: String?,
         mergeDescendants: Boolean,
+        anticipationState: LiquidMenuPressAnticipationState?,
         onOpenMenu: (anchorBoundsInRoot: Rect, rootHeightPx: Int) -> Unit,
     ) {
-        val pointerConfigChanged = this.enabled != enabled ||
-            this.isInScrollableContainer != isInScrollableContainer
-        val placementConfigChanged = this.session != session ||
-            this.anchorId != anchorId
+        val pointerConfigChanged = this.enabled != enabled || this.isInScrollableContainer != isInScrollableContainer
+        val placementConfigChanged = this.session != session || this.anchorId != anchorId || this.anticipationState !== anticipationState
         val semanticsChanged = this.enabled != enabled ||
             (this.onTap == null) != (onTap == null) ||
             this.onTapLabel != onTapLabel ||
@@ -230,17 +239,12 @@ private class LiquidMenuLongPressTriggerNode(
         this.onTapLabel = onTapLabel
         this.onOpenMenuLabel = onOpenMenuLabel
         this.mergeDescendants = mergeDescendants
+        this.anticipationState = anticipationState
         this.onOpenMenu = onOpenMenu
 
-        if (placementConfigChanged) {
-            invalidatePlacement()
-        }
-        if (semanticsChanged) {
-            invalidateSemantics()
-        }
-        if (pointerConfigChanged) {
-            pointerInputNode.resetPointerInputHandler()
-        }
+        if (placementConfigChanged) invalidatePlacement()
+        if (semanticsChanged) invalidateSemantics()
+        if (pointerConfigChanged) pointerInputNode.resetPointerInputHandler()
     }
 
     override fun SemanticsPropertyReceiver.applySemantics() {
@@ -378,137 +382,133 @@ private class LiquidMenuLongPressTriggerNode(
                 var lastRoot = downRoot
                 var lastConsumed = false
                 val openEpochAtDown = currentSession?.triggerOpenEpoch ?: 0L
-                val holdDelayMs = LiquidMenuTriggerGesturePolicy.resolveHoldAutoOpenDelayMs(
-                    isInScrollableContainer = isInScrollableContainer,
-                )
-                val holdResult = withTimeoutOrNull<TriggerGestureDecision>(holdDelayMs) {
-                    var outcome = TriggerGestureDecision.CANCEL
-                    while (true) {
-                        val event = awaitPointerEvent(pass = PointerEventPass.Main)
-                        val activePressed = event.changes.count { it.pressed }
-                        val change = event.changes.firstOrNull { it.id == pointerId }
-                        if (change == null || activePressed > 1 || change.isConsumed) {
-                            lastConsumed = change?.isConsumed == true
-                            outcome = TriggerGestureDecision.CANCEL
-                            break
-                        }
-
-                        lastRoot = coordsHolder.localToRoot(change.position)
-                        val moved = LiquidMenuTapPolicy.rootDistance(lastRoot, downRoot)
-
-                        if (!change.pressed) {
-                            if (moved <= touchSlop) {
-                                if (onTap != null) {
+                val holdDelayMs = LiquidMenuTriggerGesturePolicy.resolveHoldAutoOpenDelayMs(isInScrollableContainer)
+                val activeAnticipation = anticipationState
+                activeAnticipation?.beginHold(coroutineScope, holdDelayMs)
+                var anticipationHandled = false
+                try {
+                    val holdResult = withTimeoutOrNull<TriggerGestureDecision>(holdDelayMs) {
+                        var outcome = TriggerGestureDecision.CANCEL
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Main)
+                            val activePressed = event.changes.count { it.pressed }
+                            val change = event.changes.firstOrNull { it.id == pointerId }
+                            if (change == null || activePressed > 1 || change.isConsumed) {
+                                lastConsumed = change?.isConsumed == true
+                                outcome = TriggerGestureDecision.CANCEL
+                                break
+                            }
+                            lastRoot = coordsHolder.localToRoot(change.position)
+                            val moved = LiquidMenuTapPolicy.rootDistance(lastRoot, downRoot)
+                            if (!change.pressed) {
+                                if (moved <= touchSlop && onTap != null) {
                                     change.consume()
                                     outcome = TriggerGestureDecision.QUICK_TAP_OPEN
                                 } else {
                                     outcome = TriggerGestureDecision.CANCEL
                                 }
-                            } else {
+                                break
+                            }
+                            if (moved > touchSlop) {
                                 outcome = TriggerGestureDecision.CANCEL
+                                break
                             }
-                            break
                         }
-
-                        if (moved > touchSlop) {
-                            outcome = TriggerGestureDecision.CANCEL
-                            break
-                        }
-                    }
-                    outcome
-                }
-
-                val anotherTriggerOpened = (activeDragSession()?.triggerOpenEpoch ?: 0L) != openEpochAtDown
-                val decision = holdResult ?: LiquidMenuTriggerGesturePolicy.evaluateHoldTimeout(
-                    movedDistancePx = LiquidMenuTapPolicy.rootDistance(lastRoot, downRoot),
-                    touchSlopPx = touchSlop,
-                    isConsumed = lastConsumed || anotherTriggerOpened,
-                )
-
-                when (decision) {
-                    TriggerGestureDecision.QUICK_TAP_OPEN -> {
-                        onTap?.invoke()
+                        outcome
                     }
 
-                    TriggerGestureDecision.HOLD_AUTO_OPEN -> {
-                        currentValueOf(LocalHapticFeedback).performHapticFeedback(HapticFeedbackType.LongPress)
-                        val anchorBounds = coordsHolder.currentBoundsInRoot()
-                        val holdAnchorRoot = lastRoot
-                        val dragToken = Any()
-                        val activeSession = activeDragSession()
-                        val density = requireDensity()
-                        val dragCommitThresholdPx = with(density) { 6.dp.toPx() }
-                        val holdPostOpenWideDragPx = with(density) {
-                            LiquidMenuTriggerGesturePolicy.HOLD_POST_OPEN_WIDE_DRAG_DP.dp.toPx()
+                    val anotherTriggerOpened = (activeDragSession()?.triggerOpenEpoch ?: 0L) != openEpochAtDown
+                    val decision = holdResult ?: LiquidMenuTriggerGesturePolicy.evaluateHoldTimeout(
+                        movedDistancePx = LiquidMenuTapPolicy.rootDistance(lastRoot, downRoot),
+                        touchSlopPx = touchSlop,
+                        isConsumed = lastConsumed || anotherTriggerOpened,
+                    )
+
+                    when (decision) {
+                        TriggerGestureDecision.QUICK_TAP_OPEN -> {
+                            activeAnticipation?.cancel(coroutineScope)
+                            anticipationHandled = true
+                            onTap?.invoke()
                         }
 
-                        activeSession?.notifyTriggerOpening(
-                            triggerToken = triggerToken,
-                            anchorId = anchorId,
-                            anchorBoundsInRoot = anchorBounds,
-                            triggerButtonBoundsInRoot = anchorBounds,
-                        )
-                        onOpenMenu(anchorBounds, coordsHolder.currentRootHeightPx())
+                        TriggerGestureDecision.HOLD_AUTO_OPEN -> {
+                            activeAnticipation?.freezeForOpen()
+                            anticipationHandled = true
+                            currentValueOf(LocalHapticFeedback).performHapticFeedback(HapticFeedbackType.LongPress)
+                            val anchorBounds = coordsHolder.currentBoundsInRoot()
+                            val holdAnchorRoot = lastRoot
+                            val dragToken = Any()
+                            val activeSession = activeDragSession()
+                            val density = requireDensity()
+                            val dragCommitThresholdPx = with(density) { 6.dp.toPx() }
+                            val holdPostOpenWideDragPx = with(density) {
+                                LiquidMenuTriggerGesturePolicy.HOLD_POST_OPEN_WIDE_DRAG_DP.dp.toPx()
+                            }
 
-                        var hasEnteredDragSelect = false
-                        var completedNormally = false
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                                val change = event.changes.firstOrNull { it.id == pointerId }
-                                if (change == null) {
-                                    if (hasEnteredDragSelect) {
-                                        activeSession?.cancelDrag(dragToken)
+                            activeSession?.notifyTriggerOpening(triggerToken, anchorId, anchorBounds, anchorBounds)
+                            onOpenMenu(anchorBounds, coordsHolder.currentRootHeightPx())
+
+                            var hasEnteredDragSelect = false
+                            var completedNormally = false
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == pointerId }
+                                    if (change == null) {
+                                        if (hasEnteredDragSelect) activeSession?.cancelDrag(dragToken)
+                                        break
                                     }
-                                    break
+                                    change.consume()
+                                    val rootPos = coordsHolder.localToRoot(change.position)
+                                    if (!change.pressed) {
+                                        if (hasEnteredDragSelect) {
+                                            activeSession?.finishDrag(dragToken, rootPos)
+                                            completedNormally = true
+                                        }
+                                        break
+                                    } else if (!hasEnteredDragSelect) {
+                                        val movedSinceHold = LiquidMenuTapPolicy.rootDistance(rootPos, holdAnchorRoot)
+                                        if (
+                                            LiquidMenuTriggerGesturePolicy.shouldEnterDragSelectAfterHoldOpen(
+                                                movedSinceHoldPx = movedSinceHold,
+                                                dragThresholdPx = dragCommitThresholdPx,
+                                                touchSlopPx = touchSlop,
+                                                currentPosInRoot = rootPos,
+                                                triggerButtonBoundsInRoot = anchorBounds,
+                                                wideDragPx = holdPostOpenWideDragPx,
+                                            )
+                                        ) {
+                                            hasEnteredDragSelect = true
+                                            activeSession?.beginDrag(
+                                                dragToken, holdAnchorRoot,
+                                                rootPos,
+                                                movedBeyondThreshold = true, panelInitiated = false,
+                                            )
+                                        }
+                                    } else {
+                                        activeSession?.updateDrag(dragToken, rootPos, dragCommitThresholdPx)
+                                    }
                                 }
-
-                                change.consume()
-                                val rootPos = coordsHolder.localToRoot(change.position)
-
-                                if (!change.pressed) {
-                                    if (hasEnteredDragSelect) {
-                                        activeSession?.finishDrag(dragToken, rootPos)
-                                        completedNormally = true
-                                    }
-                                    break
-                                } else if (!hasEnteredDragSelect) {
-                                    val movedSinceHold = LiquidMenuTapPolicy.rootDistance(rootPos, holdAnchorRoot)
-                                    if (
-                                        LiquidMenuTriggerGesturePolicy.shouldEnterDragSelectAfterHoldOpen(
-                                            movedSinceHoldPx = movedSinceHold,
-                                            dragThresholdPx = dragCommitThresholdPx,
-                                            touchSlopPx = touchSlop,
-                                            currentPosInRoot = rootPos,
-                                            triggerButtonBoundsInRoot = anchorBounds,
-                                            wideDragPx = holdPostOpenWideDragPx,
-                                        )
-                                    ) {
-                                        hasEnteredDragSelect = true
-                                        activeSession?.beginDrag(
-                                            token = dragToken,
-                                            originInRoot = holdAnchorRoot,
-                                            initialPositionInRoot = rootPos,
-                                            movedBeyondThreshold = true,
-                                            panelInitiated = false,
-                                        )
-                                    }
+                            } finally {
+                                if (hasEnteredDragSelect && !completedNormally) activeSession?.cancelDrag(dragToken)
+                                val isHidden = activeSession?.isTriggerHidden(anchorId, triggerToken, coordsHolder.currentBoundsInRoot()) == true
+                                if (isHidden) {
+                                    activeAnticipation?.snapReset(coroutineScope)
                                 } else {
-                                    activeSession?.updateDrag(
-                                        token = dragToken,
-                                        positionInRoot = rootPos,
-                                        dragThresholdPx = dragCommitThresholdPx,
-                                    )
+                                    activeAnticipation?.cancel(coroutineScope)
                                 }
                             }
-                        } finally {
-                            if (hasEnteredDragSelect && !completedNormally) {
-                                activeSession?.cancelDrag(dragToken)
-                            }
+                        }
+
+                        else -> {
+                            activeAnticipation?.cancel(coroutineScope)
+                            anticipationHandled = true
                         }
                     }
-
-                    else -> Unit
+                } finally {
+                    if (!anticipationHandled) {
+                        activeAnticipation?.cancel(coroutineScope)
+                    }
                 }
             }
         },

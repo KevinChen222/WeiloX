@@ -178,6 +178,29 @@ class PlaybackSettingsAndNetworkPolicyTest {
         val fixedRestored = repository.settings.first()
         assertEquals(CrossfadeMode.FIXED, fixedRestored.crossfadeMode)
         assertEquals(PlaybackSettings.DEFAULT_ENABLED_FIXED_CROSSFADE_SEC, fixedRestored.crossfadeDurationSec)
+
+        // Play/pause fade defaults ON at 200ms, clamps/snaps 50..1000 step 50, and retains duration across disable/enable
+        assertTrue(defaults.playPauseFadeEnabled)
+        assertEquals(PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS, defaults.playPauseFadeDurationMs)
+
+        repository.updatePlayPauseFadeDurationMs(425) // snaps to 450ms
+        assertEquals(450, repository.settings.first().playPauseFadeDurationMs)
+        repository.updatePlayPauseFadeDurationMs(10) // clamps to 50ms
+        assertEquals(PlaybackSettings.MIN_PLAY_PAUSE_FADE_MS, repository.settings.first().playPauseFadeDurationMs)
+        repository.updatePlayPauseFadeDurationMs(2_500) // clamps to 1000ms
+        assertEquals(PlaybackSettings.MAX_PLAY_PAUSE_FADE_MS, repository.settings.first().playPauseFadeDurationMs)
+        repository.updatePlayPauseFadeDurationMs(350)
+        repository.updatePlayPauseFadeEnabled(false)
+
+        val disabledFade = repository.settings.first()
+        assertFalse(disabledFade.playPauseFadeEnabled)
+        assertEquals(350, disabledFade.playPauseFadeDurationMs)
+
+        // Re-enabling restores the previously chosen duration
+        repository.updatePlayPauseFadeEnabled(true)
+        val reEnabledFade = repository.settings.first()
+        assertTrue(reEnabledFade.playPauseFadeEnabled)
+        assertEquals(350, reEnabledFade.playPauseFadeDurationMs)
     }
 
     @Test

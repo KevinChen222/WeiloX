@@ -153,6 +153,8 @@ internal class BackupTransfer internal constructor(
             replayGainPreAmpDb = if (selection.audioAndHiFi && audio != null) audio.replayGainPreAmpDb else defaults.replayGainPreAmpDb,
             crossfadeDurationSec = if (selection.audioAndHiFi && audio != null) audio.crossfadeDurationSec else defaults.crossfadeDurationSec,
             crossfadeModeName = if (selection.audioAndHiFi && audio != null) encodeBackupCrossfadeMode(audio.effectiveCrossfadeMode) else null,
+            playPauseFadeEnabled = if (selection.audioAndHiFi && audio != null) audio.playPauseFadeEnabled else null,
+            playPauseFadeDurationMs = if (selection.audioAndHiFi && audio != null) audio.playPauseFadeDurationMs else null,
             directBypass = if (selection.audioAndHiFi && audio != null) audio.directBypass else null,
             audioCacheLimitMb = if (selection.appearanceAndPrefs && audio != null) audio.cacheSizeLimitMb else null,
             outputBackendPreferenceName = if (selection.audioAndHiFi && audio != null) encodeBackupOutputBackendPreference(audio.outputBackendPreference) else null,

@@ -69,6 +69,7 @@ internal fun HomeShelfGenreCard(
     cardTitleStyle: TextStyle,
     cardArtistStyle: TextStyle,
     onOpenGenre: (String) -> Unit,
+    occurrence: Int? = null,
 ) {
     val genre = item.genre
     val sourceKey = remember(section.testTagPrefix, genre.name) {
@@ -94,7 +95,7 @@ internal fun HomeShelfGenreCard(
         modifier = Modifier
             .width(cardMetrics.coverSize)
             .height(cardMetrics.rowHeight)
-            .automationTarget("home.section.item", AutomationTargetType.BUTTON, label = item.title, dataId = genre.name, entryId = sourceKey, onClick = { onOpenGenre(genre.name) })
+            .automationTarget("home.section.item", AutomationTargetType.BUTTON, label = item.title, dataId = genre.name, entryId = sourceKey, occurrence = occurrence, onClick = { onOpenGenre(genre.name) })
             .testTag(sourceKey)
             .clickable(
                 interactionSource = cardInteraction,
@@ -168,6 +169,7 @@ internal fun HomeShelfArtistRadioCard(
     cardTitleStyle: TextStyle,
     cardArtistStyle: TextStyle,
     onPlayArtistRadio: (Artist) -> Unit,
+    occurrence: Int? = null,
 ) {
     val colors = AmTheme.colors
     val artist = item.artist
@@ -180,7 +182,7 @@ internal fun HomeShelfArtistRadioCard(
         modifier = Modifier
             .width(cardMetrics.coverSize)
             .height(cardMetrics.rowHeight)
-            .automationTarget("home.section.item", AutomationTargetType.BUTTON, label = item.title, dataId = artist.id, entryId = sourceKey, onClick = { onPlayArtistRadio(artist) })
+            .automationTarget("home.section.item", AutomationTargetType.BUTTON, label = item.title, dataId = artist.id, entryId = sourceKey, occurrence = occurrence, onClick = { onPlayArtistRadio(artist) })
             .testTag(sourceKey)
             .clickable(
                 interactionSource = cardInteraction,

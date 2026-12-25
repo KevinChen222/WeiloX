@@ -85,5 +85,36 @@ class BackupPlaybackSettingsTest {
 
         val invalidMode = AmPlayerBackupPayload(crossfadeModeName = "invalid_dj_mode")
         assertTrue(runCatching { restoredPlaybackSettings(PlaybackSettings(), invalidMode) }.isFailure)
+
+        for (badFadeMs in listOf(-100, 0, 49, 1_001, 5_000)) {
+            val invalidFade = AmPlayerBackupPayload(playPauseFadeDurationMs = badFadeMs)
+            assertTrue("badFadeMs=$badFadeMs", runCatching { restoredPlaybackSettings(PlaybackSettings(), invalidFade) }.isFailure)
+        }
+    }
+
+    @Test
+    fun backupV6RoundTripsPlayPauseFadePreservesLegacyDefaultsAndStripsOnV2Downgrade() {
+        val current = PlaybackSettings(playPauseFadeEnabled = true, playPauseFadeDurationMs = 350)
+
+        // Older backup with null play/pause fade fields preserves existing device choice
+        val legacyPayload = AmPlayerBackupPayload()
+        val legacyRestored = restoredPlaybackSettings(current, legacyPayload)
+        assertTrue(legacyRestored.playPauseFadeEnabled)
+        assertEquals(350, legacyRestored.playPauseFadeDurationMs)
+
+        // Backup v6 with explicit disabled + custom duration round-trips cleanly
+        val v6Payload = AmPlayerBackupPayload(
+            playPauseFadeEnabled = false,
+            playPauseFadeDurationMs = 600,
+        )
+        val decoded = BackupManager.decode(BackupManager.encode(v6Payload)).getOrThrow()
+        val restored = restoredPlaybackSettings(current, decoded)
+        assertEquals(false, restored.playPauseFadeEnabled)
+        assertEquals(600, restored.playPauseFadeDurationMs)
+
+        // V2 export strips optional v6 play/pause fade fields cleanly
+        val v2 = BackupManager.assessV2Export(v6Payload) as V2ExportAssessment.Lossless
+        assertNull(v2.payload.playPauseFadeEnabled)
+        assertNull(v2.payload.playPauseFadeDurationMs)
     }
 }

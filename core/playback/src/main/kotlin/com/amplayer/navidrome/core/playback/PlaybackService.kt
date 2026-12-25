@@ -117,6 +117,7 @@ class PlaybackService : MediaLibraryService() {
 
     private var screenReceiverRegistered: Boolean = false
     private var exoPlayer: ExoPlayer? = null
+    private var sessionPlayer: PlaybackSessionForwardingPlayer? = null
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var mixerNegotiator: Android14MixerAttributeNegotiator? = null
     private var primaryHandle: ManagedPlayerHandle? = null
@@ -167,17 +168,11 @@ class PlaybackService : MediaLibraryService() {
         }
         val primaryPlayer = primary.player
         exoPlayer = primaryPlayer
-
         val initialState = playbackEngine.uiState.value
-        val initialButtons = buildCustomButtons(
-            isStarred = initialState.isCurrentSongStarred,
-            repeatMode = initialState.repeatMode,
-        )
-        val sessionBuilder = MediaLibrarySession.Builder(
-            this,
-            primaryPlayer,
-            PlaybackLibrarySessionCallback(),
-        )
+        val initialButtons = buildCustomButtons(initialState.isCurrentSongStarred, initialState.repeatMode)
+        val wrappedPrimary = wrapSessionPlayer(primaryPlayer)
+        playbackEngine.onSessionPlaybackIntentChanged = { sessionPlayer?.notifyEffectivePlaybackIntentChanged() }
+        val sessionBuilder = MediaLibrarySession.Builder(this, wrappedPrimary, PlaybackLibrarySessionCallback())
             .setCustomLayout(initialButtons)
             .setMediaButtonPreferences(initialButtons)
         packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
@@ -242,11 +237,11 @@ class PlaybackService : MediaLibraryService() {
                 screenReceiverRegistered = false
             }
             playbackEngine.onOutputBackendConfigChanged = null
+            playbackEngine.onSessionPlaybackIntentChanged = null
             playbackEngine.detachServicePlayer()
             mediaLibrarySession?.release()
-            mediaLibrarySession = null
-            exoPlayer?.release()
-            exoPlayer = null
+            mediaLibrarySession = null; sessionPlayer = null
+            exoPlayer?.release(); exoPlayer = null
             primaryHandle?.outputProvider?.release()
             primaryHandle?.outputProvider = null
             primaryHandle = null
@@ -309,7 +304,7 @@ class PlaybackService : MediaLibraryService() {
         newPrimary.player.setWakeMode(C.WAKE_MODE_LOCAL)
 
         // Hot-swap MediaLibrarySession onto the already-playing promoted player.
-        mediaLibrarySession?.setPlayer(newPrimary.player)
+        mediaLibrarySession?.setPlayer(wrapSessionPlayer(newPrimary.player))
 
         // Replay promoted output telemetry into PlaybackOutputRoutes for Signal Path.
         val promotedOutput = newHandle?.activeOutput
@@ -415,6 +410,11 @@ class PlaybackService : MediaLibraryService() {
             decoderRetry = decoderRetry,
         )
     }
+
+    private fun wrapSessionPlayer(player: ExoPlayer): PlaybackSessionForwardingPlayer =
+        PlaybackSessionForwardingPlayer(player, playbackEngine::play, playbackEngine::pause) {
+            playbackEngine.effectiveSessionPlayingOverride
+        }.also { sessionPlayer = it }
 
     private fun buildCustomButtons(
         isStarred: Boolean,

@@ -10,6 +10,8 @@ import com.amplayer.navidrome.core.model.Playlist as DomainPlaylist
 import com.amplayer.navidrome.core.model.Podcast as DomainPodcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song as DomainSong
+import com.amplayer.navidrome.core.source.PluginHomeSectionDisplayStyle
+import com.amplayer.navidrome.core.source.PluginSectionAttribution
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.ui.common.formatPodcastCompactMeta
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
@@ -62,6 +64,12 @@ private fun localizeDefaultEyebrow(raw: String, context: Context? = AppContextMe
  * [Playlist] cards through one shelf renderer with identical resting geometry and 120Hz scroll
  * performance.
  */
+private fun payloadHasExplicitFlag(payloadJson: String?): Boolean {
+    if (payloadJson.isNullOrBlank()) return false
+    return payloadJson.contains("\"isExplicit\":true", ignoreCase = true) ||
+        payloadJson.contains("\"explicit\":true", ignoreCase = true)
+}
+
 @Immutable
 sealed interface HomeShelfItem {
     val stableKey: String
@@ -70,25 +78,25 @@ sealed interface HomeShelfItem {
     val title: String
     val subtitle: String
     val eyebrow: String
+    val isExplicit: Boolean get() = false
 
     @Immutable
     data class Album(
         val album: DomainAlbum,
         override val eyebrow: String = album.primaryGenre?.uppercase() ?: DEFAULT_ALBUM_EYEBROW,
+        val explicitOverride: Boolean = false,
     ) : HomeShelfItem {
         override val stableKey: String get() = "album:${album.id}"
         override val id: String get() = album.id
         override val serverId: ServerId get() = album.serverId
         override val title: String get() = album.title
         override val subtitle: String get() = album.displayArtist
+        override val isExplicit: Boolean get() = explicitOverride || payloadHasExplicitFlag(album.sourcePayloadJson)
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
             genreLabel = localizeDefaultEyebrow(eyebrow.trim()),
             title = album.title,
-            subtitle = buildString {
-                append(album.displayArtist)
-                album.year?.let { append(" · $it") }
-            },
+            subtitle = album.displayArtist,
         )
     }
 
@@ -97,14 +105,15 @@ sealed interface HomeShelfItem {
         val playlist: DomainPlaylist,
         override val eyebrow: String = DEFAULT_PLAYLIST_EYEBROW,
         val subtitleOverride: String? = null,
+        val explicitOverride: Boolean = false,
     ) : HomeShelfItem {
         override val stableKey: String get() = "playlist:${playlist.id}"
         override val id: String get() = playlist.id
         override val serverId: ServerId get() = playlist.serverId
         override val title: String get() = playlist.name
         override val subtitle: String
-            get() = subtitleOverride?.takeIf { it.isNotBlank() }
-                ?: formatPlaylistShelfSubtitle(playlist)
+            get() = subtitleOverride?.takeIf { it.isNotBlank() } ?: formatPlaylistShelfSubtitle(playlist)
+        override val isExplicit: Boolean get() = explicitOverride || payloadHasExplicitFlag(playlist.sourcePayloadJson)
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
             genreLabel = localizeDefaultEyebrow(eyebrow.trim()),
@@ -119,6 +128,7 @@ sealed interface HomeShelfItem {
         override val serverId: ServerId = podcast.serverId ?: ServerId("plugin:unknown"),
         override val eyebrow: String = DEFAULT_PODCAST_EYEBROW,
         val subtitleOverride: String? = null,
+        val explicitOverride: Boolean = false,
     ) : HomeShelfItem {
         override val stableKey: String get() = "podcast:${podcast.id}"
         override val id: String get() = podcast.id
@@ -126,6 +136,7 @@ sealed interface HomeShelfItem {
         override val subtitle: String
             get() = subtitleOverride?.takeIf { it.isNotBlank() }
                 ?: formatPodcastCompactMeta(podcast, context = AppContextMenuLocaleBridge.currentContext)
+        override val isExplicit: Boolean get() = explicitOverride || payloadHasExplicitFlag(podcast.sourcePayloadJson)
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
             genreLabel = localizeDefaultEyebrow(eyebrow.trim()),
@@ -139,6 +150,7 @@ sealed interface HomeShelfItem {
         val song: DomainSong,
         override val eyebrow: String = DEFAULT_SONG_EYEBROW,
         val subtitleOverride: String? = null,
+        val explicitOverride: Boolean = false,
     ) : HomeShelfItem {
         override val stableKey: String get() = "song:${song.id}"
         override val id: String get() = song.id
@@ -149,6 +161,7 @@ sealed interface HomeShelfItem {
                 ?: song.displayArtist.ifBlank {
                     AppContextMenuLocaleBridge.currentContext?.getString(R.string.bm_home_item_track_fallback) ?: "Track"
                 }
+        override val isExplicit: Boolean get() = explicitOverride || song.isExplicit
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
             genreLabel = localizeDefaultEyebrow(eyebrow.trim()),
@@ -281,6 +294,10 @@ data class HomeSectionSpec(
     val items: ImmutableList<HomeShelfItem> = persistentListOf(),
     val testTagPrefix: String = "${id}_",
     val subtitle: String? = null,
+    val displayStyle: PluginHomeSectionDisplayStyle = PluginHomeSectionDisplayStyle.AUTO,
+    val attribution: PluginSectionAttribution? = null,
+    val hasMore: Boolean = false,
+    val seeAllTargetId: String? = null,
 ) {
     val isEmpty: Boolean get() = items.isEmpty()
 }
@@ -505,14 +522,20 @@ internal fun resolveListenNowDisplaySections(
         customSections = listenNow.customSections,
         recentTitle = recentTitle,
     )
+    val dedupedNewest = deduplicateNewestCustomSections(
+        hostNewestAlbums = effectiveNewest,
+        customSections = dedupedRecent.remainingCustomSections,
+        newestTitle = newestTitle,
+    )
     val effectiveRecentItems = dedupedRecent.mergedRecentItems
-    val rows = ArrayList<ListenNowDisplaySection>(HomeSectionKey.entries.size + dedupedRecent.remainingCustomSections.size)
-    val seenIds = HashSet<String>(HomeSectionKey.entries.size + dedupedRecent.remainingCustomSections.size)
+    val effectiveNewestItems = dedupedNewest.mergedNewestItems
+    val rows = ArrayList<ListenNowDisplaySection>(HomeSectionKey.entries.size + dedupedNewest.remainingCustomSections.size)
+    val seenIds = HashSet<String>(HomeSectionKey.entries.size + dedupedNewest.remainingCustomSections.size)
 
     if (!applySectionCustomization) {
         val standardOrder = resolveListenNowSectionOrder(
             hasRecentItems = effectiveRecentItems.isNotEmpty(),
-            hasNewestAlbums = effectiveNewest.isNotEmpty(),
+            hasNewestAlbums = effectiveNewestItems.isNotEmpty(),
             hasFrequentAlbums = listenNow.frequentAlbums.isNotEmpty(),
             hasStarredAlbums = listenNow.starredAlbums.isNotEmpty(),
             hasRandomAlbums = listenNow.randomAlbums.isNotEmpty(),
@@ -524,10 +547,8 @@ internal fun resolveListenNowDisplaySections(
                     rows.add(
                         ListenNowDisplaySection.Shelf(
                             HomeSectionSpec(
-                                id = ListenNowSectionIds.RECENT,
-                                title = recentTitle,
-                                items = effectiveRecentItems,
-                                testTagPrefix = "recent_album_",
+                                id = ListenNowSectionIds.RECENT, title = recentTitle,
+                                items = effectiveRecentItems, testTagPrefix = "recent_album_",
                                 subtitle = dedupedRecent.mergedRecentSubtitle,
                             ),
                         ),
@@ -536,49 +557,28 @@ internal fun resolveListenNowDisplaySections(
 
                 ListenNowSection.NEWEST -> {
                     seenIds.add(ListenNowSectionIds.NEWEST)
-                    rows.add(ListenNowDisplaySection.Shelf(HomeSectionSpec(ListenNowSectionIds.NEWEST, newestTitle, effectiveNewest.toHomeAlbumShelfItems(), "album_card_")))
+                    rows.add(ListenNowDisplaySection.Shelf(HomeSectionSpec(
+                        id = ListenNowSectionIds.NEWEST, title = newestTitle, items = effectiveNewestItems,
+                        testTagPrefix = "album_card_", subtitle = dedupedNewest.mergedNewestSubtitle,
+                        displayStyle = dedupedNewest.mergedNewestDisplayStyle, attribution = dedupedNewest.mergedNewestAttribution,
+                        hasMore = dedupedNewest.mergedNewestHasMore, seeAllTargetId = dedupedNewest.mergedNewestSeeAllTargetId,
+                    )))
                 }
 
                 ListenNowSection.FREQUENT -> {
-                    seenIds.add(ListenNowSectionIds.FREQUENT)
-                    rows.add(
-                        ListenNowDisplaySection.Shelf(
-                            HomeSectionSpec(
-                                id = ListenNowSectionIds.FREQUENT,
-                                title = frequentTitle,
-                                items = listenNow.frequentAlbums.toHomeAlbumShelfItems(),
-                                testTagPrefix = "frequent_album_",
-                            ),
-                        ),
-                    )
+                    seenIds.add(ListenNowSectionIds.FREQUENT); rows.add(ListenNowDisplaySection.Shelf(
+                        HomeSectionSpec(ListenNowSectionIds.FREQUENT, frequentTitle, listenNow.frequentAlbums.toHomeAlbumShelfItems(), "frequent_album_"),
+                    ))
                 }
 
                 ListenNowSection.STARRED -> {
                     seenIds.add(ListenNowSectionIds.STARRED)
-                    rows.add(
-                        ListenNowDisplaySection.Shelf(
-                            HomeSectionSpec(
-                                id = ListenNowSectionIds.STARRED,
-                                title = favoritesTitle,
-                                items = listenNow.starredAlbums.toHomeAlbumShelfItems(),
-                                testTagPrefix = "starred_album_",
-                            ),
-                        ),
-                    )
+                    rows.add(ListenNowDisplaySection.Shelf(HomeSectionSpec(ListenNowSectionIds.STARRED, favoritesTitle, listenNow.starredAlbums.toHomeAlbumShelfItems(), "starred_album_")))
                 }
 
                 ListenNowSection.RANDOM -> {
                     seenIds.add(ListenNowSectionIds.RANDOM)
-                    rows.add(
-                        ListenNowDisplaySection.Shelf(
-                            HomeSectionSpec(
-                                id = ListenNowSectionIds.RANDOM,
-                                title = randomTitle,
-                                items = listenNow.randomAlbums.toHomeAlbumShelfItems(),
-                                testTagPrefix = "random_album_",
-                            ),
-                        ),
-                    )
+                    rows.add(ListenNowDisplaySection.Shelf(HomeSectionSpec(ListenNowSectionIds.RANDOM, randomTitle, listenNow.randomAlbums.toHomeAlbumShelfItems(), "random_album_")))
                 }
             }
         }
@@ -626,12 +626,13 @@ internal fun resolveListenNowDisplaySections(
                     )
                 }
 
-                HomeSectionKey.NEWEST -> effectiveNewest.takeIf { it.isNotEmpty() }?.let {
+                HomeSectionKey.NEWEST -> effectiveNewestItems.takeIf { it.isNotEmpty() }?.let {
                     HomeSectionSpec(
                         id = ListenNowSectionIds.NEWEST,
                         title = newestTitle,
-                        items = it.toHomeAlbumShelfItems(),
+                        items = it,
                         testTagPrefix = "album_card_",
+                        subtitle = dedupedNewest.mergedNewestSubtitle,
                     )
                 }
 
@@ -731,19 +732,18 @@ internal fun resolveListenNowDisplaySections(
         }
     }
 
-    for (custom in dedupedRecent.remainingCustomSections) {
+    for (custom in dedupedNewest.remainingCustomSections) {
         if (!custom.isEmpty && seenIds.add(custom.id)) {
             rows.add(ListenNowDisplaySection.Shelf(custom))
         }
     }
 
-    if (!applySectionCustomization && pluginSectionOrder.isNotEmpty() && rows.size > 1) {
-        val specs = rows.filterIsInstance<ListenNowDisplaySection.Shelf>().map { it.spec }
-        val normalizedOrder = normalizePluginSectionOrderAliases(
-            pluginSectionOrder, dedupedRecent.aliasedRecentSectionIds)
-        val orderedSpecs = orderPluginHomeSections(specs, normalizedOrder)
-        return orderedSpecs.map { ListenNowDisplaySection.Shelf(it) }.toImmutableList()
-    }
-
-    return rows.toImmutableList()
+    return finalizeListenNowDisplaySections(
+        rows = rows,
+        applySectionCustomization = applySectionCustomization,
+        pluginSectionOrder = pluginSectionOrder,
+        aliasedRecentSectionIds = dedupedRecent.aliasedRecentSectionIds,
+        aliasedNewestSectionIds = dedupedNewest.aliasedNewestSectionIds,
+        recentTitle = recentTitle,
+    )
 }

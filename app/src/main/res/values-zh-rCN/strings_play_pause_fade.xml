@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_play_pause_fade_section_header">播放与暂停过渡</string>
+    <string name="settings_play_pause_fade_section_footer">同一时长同时用于播放淡入和暂停淡出，仅调节播放器输出增益，不改变系统媒体音量。不影响无缝换曲，耳机或蓝牙断开时仍立即停播。</string>
+    <string name="settings_play_pause_fade_toggle_title">播放与暂停淡入淡出</string>
+    <string name="settings_play_pause_fade_toggle_subtitle">播放时从静音平滑升至目标音量，暂停时平滑淡出后停播</string>
+    <string name="settings_play_pause_fade_duration_title">过渡时长</string>
+    <string name="settings_play_pause_fade_duration_ms">%1$d ms</string>
+    <string name="settings_play_pause_fade_reset">恢复默认</string>
+</resources>

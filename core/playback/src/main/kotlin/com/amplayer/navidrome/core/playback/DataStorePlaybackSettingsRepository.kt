@@ -165,37 +165,18 @@ internal class DataStorePlaybackSettingsRepository(
         }
     }
 
-    override suspend fun updateLockPitch(lockPitch: Boolean) {
-        dataStore.edit { prefs -> prefs[KEY_LOCK_PITCH] = lockPitch }
-    }
+    override suspend fun updateLockPitch(lockPitch: Boolean) { dataStore.edit { it[KEY_LOCK_PITCH] = lockPitch } }
 
-    override suspend fun updateStatusBarLyricsEnabled(enabled: Boolean) {
-        dataStore.edit { prefs -> prefs[KEY_STATUS_BAR_LYRICS_ENABLED] = enabled }
-    }
+    override suspend fun updateStatusBarLyricsEnabled(enabled: Boolean) { dataStore.edit { it[KEY_STATUS_BAR_LYRICS_ENABLED] = enabled } }
 
-    override suspend fun setLockscreenLyricsEnabled(enabled: Boolean) {
-        dataStore.edit { prefs -> prefs[KEY_LOCKSCREEN_LYRICS_ENABLED] = enabled }
-    }
+    override suspend fun setLockscreenLyricsEnabled(enabled: Boolean) { dataStore.edit { it[KEY_LOCKSCREEN_LYRICS_ENABLED] = enabled } }
 
-    override suspend fun setDirectBypass(enabled: Boolean) {
-        dataStore.edit { prefs -> prefs[KEY_DIRECT_BYPASS] = enabled }
-    }
+    override suspend fun setDirectBypass(enabled: Boolean) { dataStore.edit { it[KEY_DIRECT_BYPASS] = enabled } }
 
-    override suspend fun updateOutputBackendPreference(preference: AudioOutputBackendPreference) {
-        dataStore.edit { prefs -> prefs[KEY_OUTPUT_BACKEND_PREFERENCE] = preference.name }
-    }
-
-    override suspend fun updateBufferProfile(profile: AudioBufferProfile) {
-        dataStore.edit { prefs -> prefs[KEY_BUFFER_PROFILE] = profile.name }
-    }
-
-    override suspend fun updateDspSettings(dspSettings: DspSettings) {
-        dataStore.edit { prefs -> prefs.writeDspSettings(dspSettings) }
-    }
-
-    override suspend fun updatePerDeviceProfilesEnabled(enabled: Boolean) {
-        dataStore.edit { prefs -> prefs[KEY_PER_DEVICE_PROFILES_ENABLED] = enabled }
-    }
+    override suspend fun updateOutputBackendPreference(preference: AudioOutputBackendPreference) { dataStore.edit { it[KEY_OUTPUT_BACKEND_PREFERENCE] = preference.name } }
+    override suspend fun updateBufferProfile(profile: AudioBufferProfile) { dataStore.edit { it[KEY_BUFFER_PROFILE] = profile.name } }
+    override suspend fun updateDspSettings(dspSettings: DspSettings) { dataStore.edit { it.writeDspSettings(dspSettings) } }
+    override suspend fun updatePerDeviceProfilesEnabled(enabled: Boolean) { dataStore.edit { it[KEY_PER_DEVICE_PROFILES_ENABLED] = enabled } }
 
     override suspend fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) {
         dataStore.edit { prefs ->
@@ -210,6 +191,15 @@ internal class DataStorePlaybackSettingsRepository(
 
     override suspend fun updateStreamingQualityCeiling(tier: AudioQualityTier) {
         dataStore.edit { prefs -> prefs[KEY_STREAMING_QUALITY_CEILING] = tier.wireKey }
+    }
+
+    override suspend fun updatePlayPauseFadeEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_PLAY_PAUSE_FADE_ENABLED] = enabled }
+    }
+
+    override suspend fun updatePlayPauseFadeDurationMs(durationMs: Int) {
+        val sanitized = PlaybackSettings.sanitizePlayPauseFadeDurationMs(durationMs)
+        dataStore.edit { prefs -> prefs[KEY_PLAY_PAUSE_FADE_DURATION_MS] = sanitized }
     }
 
     override suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) {
@@ -243,6 +233,9 @@ internal class DataStorePlaybackSettingsRepository(
             prefs[KEY_PER_DEVICE_PROFILES] = encodePerDeviceProfiles(updated.perDeviceProfiles)
             prefs[KEY_DSD_OUTPUT_MODE] = updated.dsdOutputMode.name
             prefs[KEY_STREAMING_QUALITY_CEILING] = updated.streamingQualityCeiling.wireKey
+            prefs[KEY_PLAY_PAUSE_FADE_ENABLED] = updated.playPauseFadeEnabled
+            prefs[KEY_PLAY_PAUSE_FADE_DURATION_MS] =
+                PlaybackSettings.sanitizePlayPauseFadeDurationMs(updated.playPauseFadeDurationMs)
         }
     }
 
@@ -361,6 +354,11 @@ internal class DataStorePlaybackSettingsRepository(
             streamingQualityCeiling = this[KEY_STREAMING_QUALITY_CEILING]
                 ?.let(AudioQualityTier::fromWireKey)
                 ?: AudioQualityTier.HI_RES,
+            playPauseFadeEnabled = this[KEY_PLAY_PAUSE_FADE_ENABLED]
+                ?: PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_ENABLED,
+            playPauseFadeDurationMs = this[KEY_PLAY_PAUSE_FADE_DURATION_MS]
+                ?.let(PlaybackSettings::sanitizePlayPauseFadeDurationMs)
+                ?: PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS,
         )
     }
 
@@ -423,6 +421,8 @@ internal class DataStorePlaybackSettingsRepository(
         val KEY_PER_DEVICE_PROFILES = stringPreferencesKey("per_device_profiles_v1")
         val KEY_DSD_OUTPUT_MODE = stringPreferencesKey("dsd_output_mode")
         val KEY_STREAMING_QUALITY_CEILING = stringPreferencesKey("streaming_quality_ceiling")
+        val KEY_PLAY_PAUSE_FADE_ENABLED = booleanPreferencesKey("play_pause_fade_enabled")
+        val KEY_PLAY_PAUSE_FADE_DURATION_MS = intPreferencesKey("play_pause_fade_duration_ms")
 
         fun encodePeqBands(bands: List<PeqBand>): String =
             bands.take(ParametricEqSettings.MAX_BANDS).joinToString(";") { band ->

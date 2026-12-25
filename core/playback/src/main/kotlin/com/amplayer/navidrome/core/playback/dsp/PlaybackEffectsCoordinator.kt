@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.playback.dsp
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
@@ -37,12 +38,15 @@ internal class PlaybackEffectsCoordinator(
     private val activeMixerStatusProvider: () -> MixerNegotiationStatus = { MixerNegotiationStatus.NOT_APPLICABLE },
     private val isWeakOrMeteredNetworkProvider: () -> Boolean = { false },
     private val onAutomixAnalysisReady: () -> Unit = {},
+    private val onPlayerVolumeApplied: (Float) -> Unit = {},
+    private val isPlayPauseFadingOutProvider: () -> Boolean = { false },
 ) {
     private var primary: PlayerAudioChain? = null
     private var crossfade: CrossfadeEngine? = null
     private var settings = PlaybackSettings()
     private var currentSpeedConfig = PlaybackSpeedConfig()
     private var sleepTimer = SleepTimerState()
+    internal val gainCompositor = PlayerGainCompositor(onVolumeApplied = onPlayerVolumeApplied)
 
     val appliedReplayGainDb: Double? get() = primary?.replayGain?.currentAppliedGainDb
     val configuredEffectiveSpeed: Float get() = currentSpeedConfig.sanitizedSpeed
@@ -52,12 +56,10 @@ internal class PlaybackEffectsCoordinator(
         get() = isFadingOut || mode == SleepTimerMode.END_OF_CURRENT_TRACK
 
     val canEvaluateCrossfade: Boolean
-        get() = settings.isCrossfadeOrAutomixEnabled &&
-            !settings.directBypass &&
+        get() = settings.isCrossfadeOrAutomixEnabled && !settings.directBypass &&
             !AutomixPolicy.isBitPerfectBypass(settings.outputBackendPreference, activeMixerStatusProvider()) &&
-            !sleepTimer.blocksCrossfade &&
-            !sessionEffects.state.value.isEnabled &&
-            crossfade?.isCrossfading == false
+            !sleepTimer.blocksCrossfade && !isPlayPauseFadingOutProvider() &&
+            !sessionEffects.state.value.isEnabled && crossfade?.isCrossfading == false
 
     val activeCrossfadeTransition: CrossfadeTransition?
         get() = crossfade?.currentTransition
@@ -84,11 +86,12 @@ internal class PlaybackEffectsCoordinator(
     ) {
         detach()
         primary = chain
+        gainCompositor.resetAll(applyToPlayer = false)
         crossfade = CrossfadeEngine(
-            scope = scope,
-            createSecondaryPlayer = createSecondary,
+            scope = scope, createSecondaryPlayer = createSecondary,
             onSecondaryPlayerReleased = onSecondaryPlayerReleased,
             elapsedRealtimeMsProvider = elapsedRealtimeMsProvider,
+            applyPrimaryGain = { player, gain -> if (player != null) gainCompositor.setCrossfadeGain(player, gain) },
         )
         chain.dspChain.applySettings(settings.dspSettings, settings.directBypass)
         syncOutroStatsTap()
@@ -100,21 +103,20 @@ internal class PlaybackEffectsCoordinator(
     }
 
     fun promotePrimary(promoted: PlayerAudioChain) {
-        promoted.dspChain.clearTransientAutomixDsp()
-        promoted.dspChain.resetOutroStats()
+        promoted.dspChain.clearTransientAutomixDsp(); promoted.dspChain.resetOutroStats()
         automixAnalyzer?.cancelPending()
         primary = promoted
+        gainCompositor.resetCrossfadeGain(applyToPlayer = false)
         syncOutroStatsTap()
         onAudioSessionIdChanged(promoted.player.audioSessionId)
     }
 
     fun detach() {
         automixAnalyzer?.clear()
-        primary?.dspChain?.clearTransientAutomixDsp()
-        primary?.dspChain?.setOutroStatsEnabled(false)
+        primary?.dspChain?.clearTransientAutomixDsp(); primary?.dspChain?.setOutroStatsEnabled(false)
         crossfade?.cancelFades(primary?.player)
-        crossfade = null
-        primary = null
+        crossfade = null; primary = null
+        gainCompositor.resetAll(applyToPlayer = false)
         sessionEffects.release()
     }
 
@@ -129,7 +131,9 @@ internal class PlaybackEffectsCoordinator(
             crossfade?.cancelFades(chain?.player)
             sessionEffects.setDirectBypass(updated.directBypass)
             if (updated.directBypass && chain != null) {
-                if (sleepTimer.isFadingOut) chain.player.volume = 1f
+                if (sleepTimer.isFadingOut || gainCompositor.effectiveGain < 1f) {
+                    gainCompositor.resetAll(chain.player, applyToPlayer = true)
+                }
                 // Rotate away from the session previously advertised to external effects.
                 chain.player.setAudioSessionId(C.AUDIO_SESSION_ID_UNSET)
             }
@@ -190,7 +194,19 @@ internal class PlaybackEffectsCoordinator(
     fun setSleepTimerVolume(volume: Float) {
         if (settings.directBypass) return
         if (volume < 1f) onPlaybackInterrupted()
-        primary?.player?.volume = volume
+        gainCompositor.setSleepTimerGain(primary?.player, volume)
+    }
+
+    fun setPlayPauseFadeGain(player: Player?, gain: Float) {
+        gainCompositor.setPlayPauseFadeGain(player ?: primary?.player, gain)
+    }
+
+    fun cancelCrossfadeForPause(): Float? {
+        if (crossfade?.isCrossfading != true) return null
+        val liveGain = gainCompositor.effectiveGain
+        gainCompositor.resetCrossfadeGain(applyToPlayer = false)
+        automixAnalyzer?.cancelPending(); primary?.dspChain?.clearTransientAutomixDsp(); crossfade?.cancelCrossfade(null)
+        return liveGain
     }
 
     fun onEqualizerStateChanged(state: EqualizerState) {
@@ -245,14 +261,7 @@ internal class PlaybackEffectsCoordinator(
         mediaItemForId: (String) -> MediaItem?,
         isStillCurrent: (CrossfadeTransition) -> Boolean,
         onComplete: (CrossfadeTransition, PlayerAudioChain) -> Boolean,
-    ): Long? = maybeCrossfade(
-        snapshot = snapshot,
-        remainingMs = remainingMs,
-        trackDurationMs = C.TIME_UNSET,
-        mediaItemForId = mediaItemForId,
-        isStillCurrent = isStillCurrent,
-        onComplete = onComplete,
-    )
+    ): Long? = maybeCrossfade(snapshot, remainingMs, C.TIME_UNSET, mediaItemForId, isStillCurrent, onComplete)
 
     fun maybeCrossfade(
         snapshot: PlaybackQueueSnapshot,
@@ -490,19 +499,10 @@ internal class PlaybackEffectsCoordinator(
         onComplete: (CrossfadeTransition, PlayerAudioChain) -> Boolean,
     ): Long? = when (fallbackDecision) {
         is AutomixTransitionDecision.FixedCrossfade -> executePlannedSchedule(
-            primaryChain = primaryChain,
-            engine = engine,
-            snapshot = snapshot,
-            nextSong = nextSong,
-            transition = transition,
-            plan = AutomixTransitionPlanner.fixedCrossfadePlan(fallbackDecision.durationSec),
-            remainingMs = remainingMs,
-            trackDurationMs = trackDurationMs,
-            mediaItemForId = mediaItemForId,
-            isStillCurrent = isStillCurrent,
-            onComplete = onComplete,
+            primaryChain, engine, snapshot, nextSong, transition,
+            AutomixTransitionPlanner.fixedCrossfadePlan(fallbackDecision.durationSec),
+            remainingMs, trackDurationMs, mediaItemForId, isStillCurrent, onComplete,
         )
-
         else -> {
             if (engine.hasStandbySecondary) engine.cancelCrossfade(primaryChain.player)
             null

@@ -55,7 +55,10 @@ internal interface PlaybackEngineHost {
     val isInternalMutation: Boolean
     val uiStateValue: PlaybackUiState
     val hasPendingServiceActions: Boolean
+    val isPlayPauseFading: Boolean
 
+    fun isEffectivelyPlaying(exo: ExoPlayer?): Boolean
+    fun finalizePendingPauseForSeek()
     fun activeTranscodeProfile(): TranscodeProfile
     fun withInternalMutation(block: () -> Unit)
     fun refreshUiState(forceSnapClock: Boolean = false, progressOnly: Boolean = false)
@@ -548,10 +551,7 @@ internal class QueueRestoreCoordinator(
         val positionMs = currentEffectivePositionMs(host.player, currentSong)
         host.queueManager.updatePositionMs(positionMs)
         queuePersistenceWriter.enqueuePosition(
-            serverId = currentSong.serverId,
-            currentIndex = snapshot.currentIndex,
-            positionMs = positionMs,
-        )
+            currentSong.serverId, snapshot.currentIndex, positionMs)
     }
 
     fun onPodcastTrackTransition(
