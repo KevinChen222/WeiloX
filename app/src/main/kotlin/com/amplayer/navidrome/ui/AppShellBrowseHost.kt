@@ -84,6 +84,7 @@ import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayBlurDp
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayScale
 import com.amplayer.navidrome.ui.navigation.mochiCardExpandKeyForBrowseRoute
 import com.amplayer.navidrome.ui.navigation.shouldFreezeBrowseBackdropDuringCloseTail
+import com.amplayer.navidrome.ui.navigation.shouldFreezeBrowseBackdropForMochiCardExpand
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
 import com.amplayer.navidrome.ui.navigation.rememberBrowseScrollAnchor
@@ -260,23 +261,11 @@ internal fun AppShellBrowseHost(
                             viewportHeightPx = registry.hostViewportSize.height,
                             dockExclusionHeightPx = dockExclusionHeightPx,
                         )
-                    } else if (
-                        mochiCardExpandRegistry != null &&
-                        mochiCardExpandRegistry.isActiveFlightClosing &&
-                        !mochiCardExpandRegistry.isOffscreenDissolving
-                    ) {
-                        shouldFreezeBrowseBackdropDuringCloseTail(
-                            isClosing = true,
-                            closeProgress = mochiCardExpandRegistry.observeFlightExpandFraction(),
-                            isUserScrolling = mochiCardExpandRegistry.hasActiveSourceScrolled(),
-                            targetBottomInHostPx =
-                                mochiCardExpandRegistry.liveSourceGeometry?.rowRectInHost?.bottom
-                                    ?: Float.NaN,
-                            viewportHeightPx = mochiCardExpandRegistry.hostViewportSize.height,
+                    } else {
+                        shouldFreezeBrowseBackdropForMochiCardExpand(
+                            registry = mochiCardExpandRegistry,
                             dockExclusionHeightPx = dockExclusionHeightPx,
                         )
-                    } else {
-                        false
                     }
                 }
             }

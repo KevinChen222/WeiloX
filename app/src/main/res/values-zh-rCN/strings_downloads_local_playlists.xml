@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Offline Downloads & Cache Screen -->
-    <string name="downloads_title">离线下载与缓存</string>
+    <!-- Downloads & Cache Screen -->
+    <string name="downloads_title">已下载与缓存</string>
     <string name="downloads_clear_all_dialog_title">清空全部离线下载？</string>
     <string name="downloads_clear_all_dialog_body">将从此设备删除全部 %1$d 首永久离线文件，此操作不可恢复。仅删除本机离线文件，不会影响服务器上的原始文件。</string>
     <string name="downloads_clear_all_confirm">确认清空</string>

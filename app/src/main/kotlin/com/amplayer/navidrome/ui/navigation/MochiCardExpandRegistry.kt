@@ -53,6 +53,7 @@ class MochiCardExpandRegistry {
     var activeFlightSourceId: String? by mutableStateOf(null); private set
     var activeFlightVersion: Int by mutableIntStateOf(0); private set
     var activeTargetRevision: Int by mutableIntStateOf(0); private set
+    var capturedLayerRevision: Int by mutableIntStateOf(0); private set
     var isActiveFlightClosing: Boolean by mutableStateOf(false); private set
     var isActivePredictiveBack: Boolean by mutableStateOf(false); private set
     var activeTopChromeKey: AlbumZoomTopChromeKey? by mutableStateOf(null); private set
@@ -87,17 +88,10 @@ class MochiCardExpandRegistry {
         pendingTapSourceId = sourceId
     }
 
-    fun suppressNextExpand() {
-        suppressNextExpandFlag = true
-        clearPendingTap()
-    }
+    fun suppressNextExpand() { suppressNextExpandFlag = true; clearPendingTap() }
 
     fun clearPendingTap(key: MochiCardExpandKey? = null) {
-        if (key == null || pendingTapKey == key) {
-            pendingTapKey = null
-            pendingTapParentRoute = null
-            pendingTapSourceId = null
-        }
+        if (key == null || pendingTapKey == key) { pendingTapKey = null; pendingTapParentRoute = null; pendingTapSourceId = null }
     }
 
     fun updateTopChromeBottom(key: AlbumZoomTopChromeKey, bottomInRoot: Float) {
@@ -381,9 +375,15 @@ class MochiCardExpandRegistry {
         return retained.takeIf { intersectsViewport(it.rowRectInHost, hostWidthPx, hostHeightPx) }
     }
 
+    internal fun notifyLayerCaptured() { if (activeFlightKey != null) capturedLayerRevision += 1 }
+    internal fun hasCapturedActiveSourceLayer(): Boolean {
+        val k = activeFlightKey ?: return false; val id = activeFlightSourceId ?: return false
+        return capturedLayerRevision >= 0 && activeSourceLayer(k, id) != null
+    }
+    internal fun hasActiveSharedFlightFor(key: MochiCardExpandKey, sourceId: String): Boolean =
+        hasActiveSharedFlight && (sharedStore.hasSource(key, sourceId, MochiCardExpandSharedSlot.COVER) || sharedStore.hasSource(key, sourceId, MochiCardExpandSharedSlot.TITLE))
     internal fun activeSourceLayer(key: MochiCardExpandKey, sourceId: String): Pair<GraphicsLayer, Size>? {
-        val slot = sourceById[SourceSlotId(key, sourceId)] ?: return null
-        val layer = slot.layer ?: return null
+        val slot = sourceById[SourceSlotId(key, sourceId)] ?: return null; val layer = slot.layer ?: return null
         return if (slot.recordedSize.width > 0.5f && slot.recordedSize.height > 0.5f) layer to slot.recordedSize else null
     }
 

@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -26,14 +27,96 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 
 /** Allocation-free per-frame path/paint scratch reused by the Mochi card-expand draw layers. */
 internal class MochiCardExpandDrawScratch {
     val containerClipPath = Path()
     val sharedClipPath = Path()
     val layerPaint = Paint().apply { blendMode = BlendMode.SrcOver }
+}
+
+/** Tracks single-record offscreen capture of a parked outgoing card-expand screen. */
+internal class MochiCardExpandClosingRecordState {
+    var hasRecorded: Boolean = false
+    var recordedSize: IntSize = IntSize.Zero
+
+    fun reset() {
+        hasRecorded = false
+        recordedSize = IntSize.Zero
+    }
+}
+
+/**
+ * Parks an outgoing modal/detail screen at `zIndex = -1f` so its unscaled 1:1 display list (and
+ * any shared target title/cover layers) record ONCE before the `zIndex = 1f` closing overlay and
+ * `zIndex = 1.5f` shared flight overlay draw in the same frame.
+ */
+internal fun Modifier.mochiCardExpandParkClosingContent(
+    closingLayer: GraphicsLayer,
+    recordState: MochiCardExpandClosingRecordState,
+): Modifier = this
+    .zIndex(-1f)
+    .clearAndSetSemantics {}
+    .drawWithCache {
+        val widthPx = size.width.roundToInt()
+        val heightPx = size.height.roundToInt()
+        val currentSize = IntSize(widthPx, heightPx)
+        onDrawWithContent {
+            if (widthPx > 0 && heightPx > 0 && (!recordState.hasRecorded || recordState.recordedSize != currentSize)) {
+                closingLayer.record(size = currentSize) { this@onDrawWithContent.drawContent() }
+                recordState.hasRecorded = true
+                recordState.recordedSize = currentSize
+            }
+        }
+    }
+
+/**
+ * Pure shared-element crossfade mix resolving single-sided Frame-0 readiness:
+ * - Opening while `fromLayer` has not recorded yet (`!canDrawFrom && canDrawTo`) keeps
+ *   `sharedCrossfadeMix` (`0f` while `t <= 0.30`) instead of snapping `toLayer` to `1f` on Frame 0.
+ * - Closing while only `toLayer` is ready preserves `1f` so the outgoing title stays visible.
+ */
+internal fun computeMochiSharedLayerMix(
+    canDrawFrom: Boolean,
+    canDrawTo: Boolean,
+    sharedCrossfadeMix: Float,
+    isClosing: Boolean,
+): Float = when {
+    canDrawFrom && canDrawTo -> sharedCrossfadeMix
+    canDrawFrom -> 0f
+    canDrawTo -> if (isClosing) 1f else sharedCrossfadeMix
+    else -> 0f
+}
+
+/**
+ * Freezes Layer-0 `FreezableLayerBackdropNode` offscreen recording while a Mochi card-expand
+ * source row has not yet captured its `GraphicsLayer` (preventing nested backdrop + source
+ * `GraphicsLayer.record` collisions when an occluding modal re-enables the backdrop on close),
+ * throughout stationary Layer-1.5 `Downloads` collapse, and during normal close tails.
+ */
+internal fun shouldFreezeBrowseBackdropForMochiCardExpand(
+    registry: MochiCardExpandRegistry?,
+    dockExclusionHeightPx: Float,
+): Boolean {
+    if (registry == null || !registry.isFlightActive || registry.isOffscreenDissolving) return false
+    if (!registry.hasCapturedActiveSourceLayer()) return true
+    if (!registry.isActiveFlightClosing) return false
+    if (registry.activeFlightKey == MochiCardExpandKey.Downloads && !registry.hasActiveSourceScrolled()) {
+        return true
+    }
+    return shouldFreezeBrowseBackdropDuringCloseTail(
+        isClosing = true,
+        closeProgress = registry.observeFlightExpandFraction(),
+        isUserScrolling = registry.hasActiveSourceScrolled(),
+        targetBottomInHostPx = registry.liveSourceGeometry?.rowRectInHost?.bottom ?: Float.NaN,
+        viewportHeightPx = registry.hostViewportSize.height,
+        dockExclusionHeightPx = dockExclusionHeightPx,
+    )
 }
 
 /**
@@ -51,7 +134,7 @@ internal fun DrawScope.drawMochiCardExpandOver(
     }
     val cardAlpha = frame.wideCardAlpha
     if (cardAlpha <= 0.001f) return
-    val captured = registry?.activeSourceLayer(source.key, source.sourceId) ?: return
+    val captured = registry?.let { if (it.capturedLayerRevision >= 0) it.activeSourceLayer(source.key, source.sourceId) else null } ?: return
     val (sourceLayer, recordedSize) = captured
     if (recordedSize.width <= 0.5f || size.width <= 0.5f) return
 
@@ -130,6 +213,38 @@ internal fun MochiCardExpandClosingOverlay(
 }
 
 /**
+ * Combined `zIndex = 1f` closing overlay + `zIndex = 1.5f` shared-element flight overlay for
+ * Layer-1.5 modal Mochi card-expand transitions (e.g., `Library -> Downloads`).
+ */
+@Composable
+internal fun MochiCardExpandModalOverlays(
+    registry: MochiCardExpandRegistry?,
+    source: MochiCardExpandSourceHostGeometry,
+    isClosing: Boolean,
+    closingLayer: GraphicsLayer,
+    closingRecordState: MochiCardExpandClosingRecordState,
+    statusBarTopPx: Float,
+    readFrame: (Size) -> MochiCardExpandFrame,
+) {
+    val liveSource = { registry?.resolveLiveSourceGeometry(source) ?: source }
+    if (isClosing) {
+        MochiCardExpandClosingOverlay(
+            registry = registry,
+            closingLayer = closingLayer,
+            hasRecordedClosingLayer = { closingRecordState.hasRecorded },
+            readFrame = readFrame,
+            liveSourceProvider = liveSource,
+        )
+    }
+    MochiCardExpandSharedFlightOverlay(
+        registry = registry,
+        statusBarTopPx = statusBarTopPx,
+        readFrame = readFrame,
+        liveSourceProvider = liveSource,
+    )
+}
+
+/**
  * Visual-only (`zIndex = 1.5f`, zero `pointerInput`) container-clipped shared-element flight layer.
  * Uses hardware `Path.addRoundRect` (`SkPath::isRRect`) instead of software G2 cubic masks so
  * 48dp -> 220dp playlist covers and row -> large/inline titles run lockstep at 120Hz.
@@ -148,7 +263,7 @@ internal fun MochiCardExpandSharedFlightOverlay(
             .fillMaxSize()
             .zIndex(1.5f)
             .drawBehind {
-                if (registry == null || size.width <= 1f || size.height <= 1f) return@drawBehind
+                if (registry == null || registry.capturedLayerRevision < 0 || size.width <= 1f || size.height <= 1f) return@drawBehind
                 val currentSource = liveSourceProvider()
                 val frame = readFrame(size)
                 if (frame.containerAlpha <= 0.004f) return@drawBehind
@@ -195,11 +310,13 @@ private fun DrawScope.drawSharedSlotIfActive(
 
     val s = frame.pageScale
     val t = frame.sharedFlightT
-    val mix = when {
-        canDrawFrom && canDrawTo -> frame.sharedCrossfadeMix
-        canDrawFrom -> 0f
-        else -> 1f
-    }
+    val mix = computeMochiSharedLayerMix(
+        canDrawFrom = canDrawFrom,
+        canDrawTo = canDrawTo,
+        sharedCrossfadeMix = frame.sharedCrossfadeMix,
+        isClosing = registry.isActiveFlightClosing,
+    )
+    if (!canDrawFrom && mix <= 0.004f) return
     val srcRow = source.rowRectInHost
 
     val relLeft = MochiCardExpandMath.lerp(fromRect.left - srcRow.left, toLocalRect.left * s, t)

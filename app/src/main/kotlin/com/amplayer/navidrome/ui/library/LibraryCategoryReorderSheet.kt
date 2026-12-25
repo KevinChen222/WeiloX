@@ -503,17 +503,14 @@ private fun LibraryCategoryRow(
         }
         Spacer(modifier = Modifier.width(12.dp))
         Box(modifier = Modifier.weight(1f)) {
+            val sharedTitleKey = if (expandKey == MochiCardExpandKey.Downloads && label != stringResource(R.string.library_category_downloads)) null else expandKey
             Text(
                 text = label,
                 style = labelStyle,
                 color = colors.labelPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.mochiCardExpandSharedSource(
-                    key = expandKey?.takeIf { it != MochiCardExpandKey.Downloads },
-                    sourceId = expandSourceId,
-                    slot = MochiCardExpandSharedSlot.TITLE,
-                ),
+                modifier = Modifier.mochiCardExpandSharedSource(sharedTitleKey, expandSourceId, MochiCardExpandSharedSlot.TITLE),
             )
         }
         if (showCountAsBadge) {

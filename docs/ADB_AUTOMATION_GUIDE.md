@@ -289,6 +289,9 @@ adb -s "$SERIAL" shell content call \
 
 诊断采集按需开启，空闲时保持零开销（`DiagnosticsGate`）。9 项内置诊断数据源、ZIP 归档结构以及 `coarse_window` 与 `syncMarker` 对齐细节详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#7-诊断门控9-项内置诊断源与-zip-归档结构)。
 
+> [!IMPORTANT]
+> **转场动效 / 共享元素 / 预测性返回验证铁律**：验证页面展开与收起动画、共享元素形变（shared-element morph / Mochi card-expand）或系统预测性返回（predictive back）时，**必须走真实用户交互路径**（通过 `act` 点击可见入口行与返回按钮，或直接注入真机触控 / 系统返回手势），**禁止使用 `goto` 状态直达捷径**（例如 `goto library.downloads` 会直接切换导航状态而跳过源行待点锚点登记与 `prepareExpand`，导致展开与返回均退化为无锚点的普通淡入淡出）。`goto` 仅适用于静态落地页巡检、滚动状态定位或准备前置页面状态。
+
 | 模式 | 所需权限范围 | 摘要说明 |
 | :--- | :--- | :--- |
 | `off` | 无 | 默认模式。普通导航，无任何诊断开销。 |

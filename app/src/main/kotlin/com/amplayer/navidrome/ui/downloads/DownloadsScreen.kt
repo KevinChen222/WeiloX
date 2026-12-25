@@ -82,6 +82,9 @@ import com.amplayer.navidrome.ui.ServerConfirmationHost
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.LocalSuppressDownloadsPlainBackHandler
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedSlot
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedTarget
 import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvider
 import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
@@ -270,11 +273,7 @@ fun DownloadsScreen(
                     start = SettingsSubPageMetrics.HorizontalPadding,
                     end = SettingsSubPageMetrics.HorizontalPadding,
                     top = topContentClearance,
-                    bottom = if (isEmbeddedTab) {
-                        embeddedBottomClearance + 16.dp
-                    } else {
-                        navBottom + SettingsSubPageMetrics.BottomClearanceExtra
-                    },
+                    bottom = if (isEmbeddedTab) embeddedBottomClearance + 16.dp else navBottom + SettingsSubPageMetrics.SheetBottomClearanceExtra,
                 ),
                 verticalArrangement = Arrangement.spacedBy(DownloadsListItemSpacing),
             ) {
@@ -308,10 +307,10 @@ fun DownloadsScreen(
                             color = colors.labelPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            minFontScale = 0.85f,
                             modifier = Modifier
-                                .graphicsLayer {
-                                    alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
-                                },
+                                .mochiCardExpandSharedTarget(MochiCardExpandSharedSlot.TITLE, isInlineTopBarTitle = false, alphaProvider = collapseState.largeTitleAlpha, explicitKey = MochiCardExpandKey.Downloads)
+                                .graphicsLayer { alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f) },
                         )
                     }
                 }
@@ -630,13 +629,14 @@ fun DownloadsScreen(
                 showBackButton = !isEmbeddedTab,
                 showInlineTitle = !isEmbeddedTab,
                 enableProgressiveBlur = topBarBackdropEnabled,
-                scrimAlphaProvider = if (isEmbeddedTab) {
-                    { topBarScrimAlphaState.value }
-                } else {
-                    { 1f }
-                },
+                scrimAlphaProvider = if (isEmbeddedTab) ({ topBarScrimAlphaState.value }) else ({ 1f }),
                 canSampleBackdrop = { topBarBackdropEnabled && !isNavTransitioning },
                 titleAlphaProvider = { (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f) },
+                inlineTitleModifier = if (!isEmbeddedTab) {
+                    Modifier.mochiCardExpandSharedTarget(MochiCardExpandSharedSlot.TITLE, isInlineTopBarTitle = true, explicitKey = MochiCardExpandKey.Downloads)
+                } else {
+                    Modifier
+                },
             )
         }
     }

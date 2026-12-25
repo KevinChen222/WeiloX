@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Offline Downloads & Cache Screen -->
-    <string name="downloads_title">Offline Downloads &amp; Cache</string>
+    <!-- Downloads & Cache Screen -->
+    <string name="downloads_title">Downloads &amp; Cache</string>
     <string name="downloads_clear_all_dialog_title">Clear All Offline Downloads?</string>
     <string name="downloads_clear_all_dialog_body">Deletes all %1$d permanent offline files from this device. This cannot be undone. Only local files are removed; original files on your server are untouched.</string>
     <string name="downloads_clear_all_confirm">Clear All</string>

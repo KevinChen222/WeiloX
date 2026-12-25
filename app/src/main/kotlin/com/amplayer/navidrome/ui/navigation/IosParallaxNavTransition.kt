@@ -1071,12 +1071,11 @@ fun <T> IosParallaxNavHost(
                                 hostSizePx = Size(widthPx, heightPx)
                                 anchorRegistry?.hostOriginInRoot = pos
                                 anchorRegistry?.hostViewportSize = hostSizePx
-                                anchorRegistry?.underlayPivotInRoot = Offset(
-                                    x = pos.x + widthPx * 0.5f,
-                                    y = pos.y + heightPx * 0.5f,
-                                )
-                                mochiCardRegistry?.hostOriginInRoot = pos
-                                mochiCardRegistry?.hostViewportSize = hostSizePx
+                                anchorRegistry?.underlayPivotInRoot = Offset(pos.x + widthPx * 0.5f, pos.y + heightPx * 0.5f)
+                                if (mochiCardExpandConfig != null && mochiCardRegistry != null) {
+                                    mochiCardRegistry.hostOriginInRoot = pos
+                                    mochiCardRegistry.hostViewportSize = hostSizePx
+                                }
                             }
                         }
                     }

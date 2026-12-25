@@ -811,4 +811,79 @@ class MochiCardExpandTransitionTest {
         registry.clearFlight()
         assertFalse(registry.hasActiveSharedFlight)
     }
+
+    @Test
+    fun computeMochiSharedLayerMixPreventsOpenFrameZeroEarlySnapWhilePreservingCloseFrameZero() {
+        // Opening Frame 0 when only target layer is ready must keep sharedCrossfadeMix (0f at t = 0)
+        // instead of snapping mix = 1f over the source row.
+        assertEquals(0f, computeMochiSharedLayerMix(canDrawFrom = false, canDrawTo = true, sharedCrossfadeMix = 0f, isClosing = false), 1e-4f)
+        assertEquals(0.45f, computeMochiSharedLayerMix(canDrawFrom = false, canDrawTo = true, sharedCrossfadeMix = 0.45f, isClosing = false), 1e-4f)
+        // Closing Frame 0 when only target layer is ready keeps mix = 1f so the outgoing title never blanks.
+        assertEquals(1f, computeMochiSharedLayerMix(canDrawFrom = false, canDrawTo = true, sharedCrossfadeMix = 1f, isClosing = true), 1e-4f)
+        // Both layers ready or source-only follow the exact crossfade curve / source fallback.
+        assertEquals(0.38f, computeMochiSharedLayerMix(canDrawFrom = true, canDrawTo = true, sharedCrossfadeMix = 0.38f, isClosing = false), 1e-4f)
+        assertEquals(0f, computeMochiSharedLayerMix(canDrawFrom = true, canDrawTo = false, sharedCrossfadeMix = 0.8f, isClosing = true), 1e-4f)
+        assertEquals(0f, computeMochiSharedLayerMix(canDrawFrom = false, canDrawTo = false, sharedCrossfadeMix = 0.5f, isClosing = false), 1e-4f)
+    }
+
+    @Test
+    fun downloadsSharedTitleFlightActivatesWithMatchingSourceAndDisablesInOfflineMode() {
+        val registry = MochiCardExpandRegistry().apply {
+            hostOriginInRoot = Offset.Zero
+            hostViewportSize = hostSize
+        }
+        val root = MochiCardExpandCoordinateRootRef().apply {
+            coordinates = FakeLayoutCoordinates(Rect(0f, 0f, 1080f, 2400f))
+        }
+        val dlKey = MochiCardExpandKey.Downloads
+        val dlSource = MochiCardExpandSourceHostGeometry(
+            key = dlKey, parentRoute = BrowseRoute.TabRoot, sourceId = "library_cat_DOWNLOADS",
+            rowRectInHost = wideRowRect, cornerRadiusDp = 26f, containerColor = Color.White,
+        )
+        registry.sharedStore.registerTarget(
+            dlKey, MochiCardExpandSharedSlot.TITLE, isInlineTopBarTitle = false, 0f, ContentScale.Fit,
+            FakeLayoutCoordinates(Rect(60f, 240f, 440f, 340f)), root, alphaProvider = { 1f },
+        )
+
+        // Offline mode: source row omitted shared title registration -> target stays live & no-shared curve applies
+        registry.beginFlight(dlSource, isClosing = true, readExpandFraction = { 1f }, statusBarTopPx = 96f)
+        assertFalse(registry.hasActiveSharedFlightFor(dlKey, "library_cat_DOWNLOADS"))
+        assertFalse(registry.isSharedFlightActiveForTarget(dlKey, MochiCardExpandSharedSlot.TITLE, isInlineTopBarTitle = false))
+
+        // Normal mode: source row registered verbatim shared title -> shared flight activates for close
+        registry.sharedStore.registerSource(
+            dlKey, "library_cat_DOWNLOADS", MochiCardExpandSharedSlot.TITLE, 0f, ContentScale.Fit,
+            FakeLayoutCoordinates(Rect(160f, 880f, 460f, 940f)), root,
+        )
+        registry.beginFlight(dlSource, isClosing = true, readExpandFraction = { 1f }, statusBarTopPx = 96f)
+        assertTrue(registry.hasActiveSharedFlightFor(dlKey, "library_cat_DOWNLOADS"))
+        assertTrue(registry.isSharedFlightActiveForTarget(dlKey, MochiCardExpandSharedSlot.TITLE, isInlineTopBarTitle = false))
+    }
+
+    @Test
+    fun browseBackdropFreezesBeforeSourceCaptureAndDuringDownloadsClose() {
+        val registry = MochiCardExpandRegistry().apply {
+            hostOriginInRoot = Offset.Zero
+            hostViewportSize = hostSize
+        }
+        // Idle registry never freezes Layer 0 backdrop and ignores notifyLayerCaptured()
+        val revIdle = registry.capturedLayerRevision
+        registry.notifyLayerCaptured()
+        assertEquals(revIdle, registry.capturedLayerRevision)
+        assertFalse(shouldFreezeBrowseBackdropForMochiCardExpand(registry, dockExclusionHeightPx = 528f))
+
+        // Active flight before sourceLayer capture freezes Layer 0 backdrop to prevent nested GraphicsLayer.record collision
+        val dlSource = MochiCardExpandSourceHostGeometry(
+            key = MochiCardExpandKey.Downloads, parentRoute = BrowseRoute.TabRoot, sourceId = "library_cat_DOWNLOADS",
+            rowRectInHost = wideRowRect, cornerRadiusDp = 26f, containerColor = Color.White,
+        )
+        registry.beginFlight(dlSource, isClosing = true, readExpandFraction = { 0.95f }, statusBarTopPx = 96f)
+        assertTrue(shouldFreezeBrowseBackdropForMochiCardExpand(registry, dockExclusionHeightPx = 528f))
+        registry.notifyLayerCaptured()
+        assertEquals(revIdle + 1, registry.capturedLayerRevision)
+
+        // Closing Downloads keeps backdrop frozen while stationary, then clears cleanly on clearFlight()
+        registry.clearFlight()
+        assertFalse(shouldFreezeBrowseBackdropForMochiCardExpand(registry, dockExclusionHeightPx = 528f))
+    }
 }

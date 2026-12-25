@@ -185,6 +185,7 @@ private class MochiCardExpandSharedSourceNode(
         recordedSize = size
         slotRef?.layer = targetLayer
         slotRef?.recordedSize = size
+        reg.notifyLayerCaptured()
     }
 }
 
@@ -368,5 +369,6 @@ private class MochiCardExpandSharedTargetNode(
         recordedSize = size
         slotRef?.layer = targetLayer
         slotRef?.recordedSize = size
+        reg.notifyLayerCaptured()
     }
 }

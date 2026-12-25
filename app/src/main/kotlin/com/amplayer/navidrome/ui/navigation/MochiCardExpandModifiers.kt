@@ -278,5 +278,6 @@ private class MochiCardExpandSourceNode(
         recordedSize = size
         slotRef?.layer = targetLayer
         slotRef?.recordedSize = size
+        reg.notifyLayerCaptured()
     }
 }
