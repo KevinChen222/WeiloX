@@ -35,6 +35,12 @@ data class PlaybackAudioTelemetry(
     val supportsBitPerfectMixer: Boolean? = null,
     /** Honest diagnostic reason when user-requested DoP falls back to DSD→PCM. */
     val dopFallbackReason: String? = null,
+    /** True when multi-channel (>2ch) DSD was downmixed to stereo PCM during DSD-to-PCM decoding. */
+    val dsdDownmixedToStereo: Boolean = false,
+    /** Structured or diagnostic reason describing active DSD conversion/downmix. */
+    val dsdConversionReason: String? = null,
+    /** Original source format reported by a plugin when server-side transcoding is active. */
+    val pluginSourceFormat: String? = null,
     /** Actual stream quality tier reported by a plugin resolver, when available. */
     val resolvedQualityTier: AudioQualityTier? = null,
     /** Whether the active stream is a preview clip (e.g. guest 30s sample). */

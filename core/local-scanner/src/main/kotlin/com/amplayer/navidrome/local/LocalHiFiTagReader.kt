@@ -1,7 +1,5 @@
 package com.amplayer.navidrome.local
 
-import com.amplayer.navidrome.core.mediacontainer.DsdAudioHeaderReader
-import com.amplayer.navidrome.core.mediacontainer.DsdContainerFormat
 import com.amplayer.navidrome.core.mediacontainer.FlacCuesheet
 import com.amplayer.navidrome.core.mediacontainer.FlacCuesheetReader
 import com.amplayer.navidrome.core.mediacontainer.FlacMetadataSummary
@@ -672,49 +670,14 @@ internal object LocalHiFiTagReader {
     // DSD (DSF / DFF)
     // -------------------------------------------------------------------------
 
-    private fun readDsd(source: ByteSource, tagEncoding: String): LocalExtraAudioTags? {
-        val dsdHeader = when (source) {
-            is ChannelSource -> DsdAudioHeaderReader.read(source.channel, 0L, source.channel.size())
-            is ByteArraySource -> DsdAudioHeaderReader.read(source.rawBytes)
-            is StreamSource -> DsdAudioHeaderReader.read(source.readUpTo(MAX_STREAM_SCAN_BYTES.toInt()))
-        } ?: return null
-
-        val mime = when (dsdHeader.format) {
-            DsdContainerFormat.DSF -> "audio/dsf"
-            DsdContainerFormat.DFF -> "audio/dff"
-        }
-
-        val id3Tags = if (dsdHeader.id3Offset != null) {
-            val offset = dsdHeader.id3Offset!!
-            val id3Len = dsdHeader.id3Size ?: -1L
-            when (source) {
-                is ChannelSource -> Id3v2TagDecoder.decodeSlice(
-                    channel = source.channel,
-                    startOffset = offset,
-                    length = id3Len,
-                    tagEncoding = tagEncoding,
-                )
-                is ByteArraySource -> if (offset < source.rawBytes.size) {
-                    val end = if (id3Len > 0L) minOf(source.rawBytes.size.toLong(), offset + id3Len).toInt() else source.rawBytes.size
-                    Id3v2TagDecoder.decodeBytes(source.rawBytes.copyOfRange(offset.toInt(), end), tagEncoding)
-                } else {
-                    null
-                }
-                is StreamSource -> null
-            }
-        } else {
-            null
-        }
-
-        val base = LocalExtraAudioTags(
-            samplingRateHz = dsdHeader.samplingRateHz,
-            bitDepth = dsdHeader.bitsPerSample,
-            channelCount = dsdHeader.channelCount,
-            durationMs = dsdHeader.durationMs,
-            bitRateKbps = dsdHeader.bitRateKbps,
-            mimeType = mime,
+    private fun readDsd(source: ByteSource, tagEncoding: String): LocalExtraAudioTags? = when (source) {
+        is ChannelSource -> LocalDsdTagReader.readSeekable(source.channel, tagEncoding)
+        is ByteArraySource -> LocalDsdTagReader.readBytes(source.rawBytes, tagEncoding)
+        is StreamSource -> LocalDsdTagReader.readStream(
+            prefetchedHeader = source.bufferedPrefixSnapshot(),
+            remainingStream = source.rawInputStream(),
+            tagEncoding = tagEncoding,
         )
-        return mergeWithLegacy(base, id3Tags)
     }
 
     // -------------------------------------------------------------------------
@@ -848,6 +811,11 @@ internal object LocalHiFiTagReader {
         val parts = existing.split(" / ")
         return if (parts.any { it.equals(next, ignoreCase = true) }) existing else "$existing / $next"
     }
+
+    internal fun mergeWithLegacyTags(
+        base: LocalExtraAudioTags?,
+        legacy: LocalLegacyTags?,
+    ): LocalExtraAudioTags? = mergeWithLegacy(base, legacy)
 
     private fun mergeWithLegacy(
         base: LocalExtraAudioTags?,
@@ -1137,5 +1105,13 @@ internal object LocalHiFiTagReader {
             pos += avail
             return out
         }
+
+        fun bufferedPrefixSnapshot(): ByteArray = if (pos < data.size) {
+            data.copyOfRange(pos, data.size)
+        } else {
+            ByteArray(0)
+        }
+
+        fun rawInputStream(): InputStream = input
     }
 }

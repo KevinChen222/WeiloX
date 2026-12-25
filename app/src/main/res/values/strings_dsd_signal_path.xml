@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_banner_error_dsd_dst_unsupported">DST-compressed DSDIFF (.dff) files are not currently supported. Please use uncompressed DSF or DFF files.</string>
+    <string name="playback_banner_error_dsd_malformed">DSD audio file is corrupted or truncated and cannot be played.</string>
+
+    <string name="signal_dsd_card_title">DSD Signal Path</string>
+    <string name="signal_dsd_stage_source">Source format</string>
+    <string name="signal_dsd_stage_processing">Processing &amp; conversion</string>
+    <string name="signal_dsd_stage_backend">Output backend</string>
+    <string name="signal_dsd_stage_reason">Conversion / fallback reason</string>
+    <string name="signal_dsd_downmix_row">Multi-channel downmix</string>
+    <string name="signal_dsd_downmix_value">%1$s -&gt; Stereo</string>
+    <string name="signal_dsd_downstream_row">Downstream mixer</string>
+    <string name="signal_dsd_downstream_unknown">System mixer active (downstream resampling unknown)</string>
+    <string name="signal_dsd_downstream_bit_perfect">Android 14+ Bit-Perfect direct</string>
+    <string name="signal_dsd_downstream_dop_unknown_lock">DoP active (DAC DSD lock status not exposed by Android)</string>
+
+    <string name="signal_dsd_processing_pcm">DSD -&gt; PCM · %1$s</string>
+    <string name="signal_dsd_processing_pcm_downmix">DSD -&gt; PCM · %1$s · %2$s -&gt; Stereo</string>
+    <string name="signal_dsd_processing_dop">DoP · %1$s</string>
+    <string name="signal_dsd_processing_server_transcoded">Server transcoded -&gt; %1$s</string>
+    <string name="signal_dsd_processing_pending">DSD -&gt; PCM (awaiting playback)</string>
+    <string name="signal_dsd_source_transcoded_note">%1$s (server transcoded)</string>
+
+    <string name="signal_dsd_backend_system_bit_perfect">System Bit-Perfect</string>
+    <string name="signal_dsd_backend_system_aaudio_exclusive">System Output · AAudio MMAP Exclusive</string>
+    <string name="signal_dsd_backend_system_aaudio">System Output · AAudio</string>
+    <string name="signal_dsd_backend_system_audiotrack">System Output · AudioTrack</string>
+    <string name="signal_dsd_backend_system_default">System Output</string>
+
+    <string name="signal_dsd_reason_multichannel_downmix">Multi-channel DSD (%1$s) converted to stereo PCM for standard output</string>
+    <string name="signal_dsd_reason_bluetooth">Bluetooth output does not support DoP; converting DSD to PCM</string>
+    <string name="signal_dsd_reason_speaker">Built-in speaker uses system audio pipeline; converting DSD to PCM</string>
+    <string name="signal_dsd_reason_wired">Wired audio output uses system mixer; converting DSD to PCM</string>
+    <string name="signal_dsd_reason_eq_dsp">EQ or DSP processing is active; converting DSD to PCM</string>
+    <string name="signal_dsd_reason_direct_bypass_off">Direct Bypass is off; converting DSD to PCM</string>
+    <string name="signal_dsd_reason_speed">Playback speed is not 1.0x; converting DSD to PCM</string>
+    <string name="signal_dsd_reason_volume">Software volume is below 100%%; converting DSD to PCM</string>
+    <string name="signal_dsd_reason_system_mixer">System mixer active (Bit-Perfect path unavailable); converting DSD to PCM</string>
+    <string name="signal_dsd_reason_pcm_mode">DSD output set to PCM conversion</string>
+    <string name="signal_dsd_reason_dac_rate_unsupported">USB DAC does not report the required DoP carrier rate; converting DSD to PCM</string>
+    <string name="signal_dsd_reason_dac_depth_unsupported">USB DAC does not expose 24/32-bit PCM for DoP; converting DSD to PCM</string>
+    <string name="signal_dsd_reason_server_transcoded">Server transcoded this DSD track before delivery; playing received format</string>
+    <string name="signal_dsd_reason_dop_unverified_lock">DoP stream active; Android cannot verify whether the external DAC locked DSD mode</string>
+</resources>

@@ -4,7 +4,13 @@ import com.amplayer.navidrome.core.model.DsdDeliveryMode
 
 internal data class AudioPeriodKey<P : Any>(val queueItemId: String, val period: P)
 
-internal data class DsdDeliveryObservation(val mode: DsdDeliveryMode, val sourceSampleRateHz: Int? = null)
+internal data class DsdDeliveryObservation(
+    val mode: DsdDeliveryMode,
+    val sourceSampleRateHz: Int? = null,
+    val sourceChannelCount: Int? = null,
+    val downmixedToStereo: Boolean = false,
+    val conversionReason: String? = null,
+)
 
 internal data class ObservedAudioDecoder(val name: String, val mode: PlaybackAudioDecoderMode) {
     companion object {
@@ -31,6 +37,8 @@ internal class AudioTelemetryTracker<P : Any> {
         var outputMode: PlaybackAudioDecoderMode? = null
         var decodedPcm: PlaybackAudioOutput? = null
         var dsdDeliveryMode: DsdDeliveryMode = DsdDeliveryMode.NONE
+        var dsdDownmixedToStereo: Boolean = false
+        var dsdConversionReason: String? = null
 
         fun clearOutput() {
             output = null
@@ -60,6 +68,8 @@ internal class AudioTelemetryTracker<P : Any> {
         this.input = input
         this.upstreamDecoder = upstreamDecoder
         dsdDeliveryMode = dsdDelivery?.mode ?: DsdDeliveryMode.NONE
+        dsdDownmixedToStereo = dsdDelivery?.downmixedToStereo == true
+        dsdConversionReason = dsdDelivery?.conversionReason
         decoder = reusedDecoder ?: decoder.takeIf { decoderInitializedSinceInput }
         decoderInitializedSinceInput = false
     }
@@ -107,6 +117,10 @@ internal class AudioTelemetryTracker<P : Any> {
         val decodedPcm = observed?.decodedPcm
         val dsdMode = if (observed?.input != null) observed.dsdDeliveryMode
             else selectedDsdDelivery?.mode ?: DsdDeliveryMode.NONE
+        val dsdDownmixed = if (observed?.input != null) observed.dsdDownmixedToStereo
+            else selectedDsdDelivery?.downmixedToStereo == true
+        val dsdReason = if (observed?.input != null) observed.dsdConversionReason
+            else selectedDsdDelivery?.conversionReason
         if (input == null && decoder == null && output == null && decodedPcm == null) return null
         return PlaybackAudioTelemetry(
             queueItemId = key.queueItemId,
@@ -116,6 +130,8 @@ internal class AudioTelemetryTracker<P : Any> {
             output = output,
             decodedPcm = decodedPcm,
             dsdDeliveryMode = dsdMode,
+            dsdDownmixedToStereo = dsdDownmixed,
+            dsdConversionReason = dsdReason,
         )
     }
 

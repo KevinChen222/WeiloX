@@ -119,6 +119,14 @@ internal fun signalPathOutputRows(
     when (telemetry?.dsdDeliveryMode) {
         DsdDeliveryMode.DSD_TO_PCM -> {
             add(R.string.signal_dsd_delivery.localized(R.string.signal_dsd_delivery_pcm))
+            if (telemetry.dsdDownmixedToStereo) {
+                add(
+                    R.string.signal_dsd_downmix_row.localized(
+                        R.string.signal_dsd_downmix_value,
+                        formatDsdChannelLayoutShort(telemetry.input?.channelCount ?: 6),
+                    ),
+                )
+            }
             (telemetry.dopFallbackReason ?: device?.dopFallbackReason)
                 ?.takeIf { it.isNotBlank() }
                 ?.let { reason -> add(R.string.signal_dsd_dop_fallback row reason) }
@@ -395,11 +403,12 @@ internal fun resolveSignalPathOverallStatus(
         else -> null
     }
 
+    val isDsdPcmConverted = telemetry?.dsdDeliveryMode == DsdDeliveryMode.DSD_TO_PCM
     val (overallLabelRes, overallTone) = when {
-        mixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE ||
+        (mixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE && !isDsdPcmConverted) ||
             telemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP ->
             R.string.signal_status_bit_perfect to SignalPathTone.BIT_PERFECT
-        changes.sampleRateChanged == true || changes.precisionReduced == true || hasDopFallback ->
+        changes.sampleRateChanged == true || changes.precisionReduced == true || hasDopFallback || isDsdPcmConverted ->
             R.string.signal_status_converted to SignalPathTone.WARNING
         playbackState.directBypass ->
             R.string.signal_status_direct to SignalPathTone.BIT_PERFECT

@@ -450,6 +450,8 @@ data class ResolvedStreamMedia(
     val endpointId: String? = null,
     val supportsTranscodeOffsetSeek: Boolean = false,
     val fallbackCandidates: List<ResolvedStreamCandidate> = emptyList(),
+    val isServerTranscoded: Boolean? = null,
+    val sourceFormat: String? = null,
 ) {
     init {
         require(uri.isNotBlank()) { "ResolvedStreamMedia uri must not be blank" }
@@ -465,16 +467,11 @@ data class ResolvedStreamMedia(
     }
 
     /** Effective stream container/manifest format after MIME and URI extension inference. */
-    val effectiveStreamFormat: StreamMediaFormat
-        get() = StreamMediaFormat.infer(streamFormat, mimeType, uri)
-
+    val effectiveStreamFormat: StreamMediaFormat get() = StreamMediaFormat.infer(streamFormat, mimeType, uri)
     /** True when this resolved stream uses the stateful SABR audio transport. */
-    val isSabr: Boolean
-        get() = effectiveStreamFormat == StreamMediaFormat.SABR || sabr != null
-
+    val isSabr: Boolean get() = effectiveStreamFormat == StreamMediaFormat.SABR || sabr != null
     /** Whether the ephemeral stream URL itself may be reused beyond immediate open. */
-    val allowUrlCache: Boolean
-        get() = cachePolicy == StreamCachePolicy.ALLOW && !isPreview && !isSabr
+    val allowUrlCache: Boolean get() = cachePolicy == StreamCachePolicy.ALLOW && !isPreview && !isSabr
 
     /**
      * Whether audio bytes may be persisted in Media3 `SimpleCache`. Preview clips, DRM-protected

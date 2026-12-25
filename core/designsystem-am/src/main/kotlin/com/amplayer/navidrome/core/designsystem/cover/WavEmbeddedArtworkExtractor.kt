@@ -21,24 +21,34 @@ import okhttp3.OkHttpClient
  */
 internal object WavEmbeddedArtworkExtractor {
 
-    fun extract(context: Context?, uriStr: String): ByteArray? = runCatching {
+    fun extract(
+        context: Context?,
+        uriStr: String,
+        maxBytes: Int = WavEmbeddedArtworkReader.MAX_ARTWORK_FRAME_BYTES,
+    ): ByteArray? = runCatching {
+        val clampedMax = maxBytes.coerceIn(1, WavEmbeddedArtworkReader.MAX_ARTWORK_FRAME_BYTES)
         if (uriStr.startsWith("content:", ignoreCase = true)) {
             val ctx = context ?: return@runCatching null
             ctx.contentResolver.openFileDescriptor(Uri.parse(uriStr), "r")?.use { pfd ->
                 FileInputStream(pfd.fileDescriptor).use { fis ->
                     val channel = fis.channel
-                    if (channel.size() > 12L) WavEmbeddedArtworkReader.extract(channel) else null
+                    if (channel.size() > 12L) WavEmbeddedArtworkReader.extract(channel, clampedMax) else null
                 }
             }
         } else {
-            WavEmbeddedArtworkReader.extractFromFileUriOrPath(uriStr)
+            WavEmbeddedArtworkReader.extractFromFileUriOrPath(uriStr, clampedMax)
         }
     }.getOrNull()
 
-    fun extractFromBytes(bytes: ByteArray): ByteArray? = WavEmbeddedArtworkReader.extract(bytes)
+    fun extractFromBytes(
+        bytes: ByteArray,
+        maxBytes: Int = WavEmbeddedArtworkReader.MAX_ARTWORK_FRAME_BYTES,
+    ): ByteArray? = WavEmbeddedArtworkReader.extract(bytes, maxBytes)
 
-    fun extractFromChannel(channel: SeekableByteChannel): ByteArray? =
-        WavEmbeddedArtworkReader.extract(channel)
+    fun extractFromChannel(
+        channel: SeekableByteChannel,
+        maxBytes: Int = WavEmbeddedArtworkReader.MAX_ARTWORK_FRAME_BYTES,
+    ): ByteArray? = WavEmbeddedArtworkReader.extract(channel, maxBytes)
 }
 
 /**

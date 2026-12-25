@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import com.amplayer.navidrome.core.playback.R
 import com.amplayer.navidrome.core.playback.diagnostics.PlaybackDiagnosticsBridge
 import com.amplayer.navidrome.core.playback.download.OfflineModeUnavailableException
+import com.amplayer.navidrome.core.playback.media.dsd.DsdErrorClassifier
 import com.amplayer.navidrome.core.playback.stream.drm.DrmNativeStageException
 import com.amplayer.navidrome.core.playback.stream.drm.DrmOperationStage
 import com.amplayer.navidrome.core.playback.stream.drm.MediaDrmErrorExtractor
@@ -425,13 +426,11 @@ internal fun PlaybackException.safePlaybackMessage(
     resolveString: PlaybackStringResolver? = null,
 ): String {
     val chain = MediaDrmErrorExtractor.walkCauseChain(this)
-    val offlineErr = chain.firstOrNull { it is OfflineModeUnavailableException } as? OfflineModeUnavailableException
-    if (offlineErr != null) {
-        return offlineErr.message?.takeIf { it.isNotBlank() } ?: OfflineModeUnavailableException.DEFAULT_MESSAGE
+    (chain.firstOrNull { it is OfflineModeUnavailableException } as? OfflineModeUnavailableException)?.let {
+        return it.message?.takeIf(String::isNotBlank) ?: OfflineModeUnavailableException.DEFAULT_MESSAGE
     }
-    if (chain.any { it is PluginLocalHelperUnavailableException }) {
-        return PluginLocalHelperUnavailableException.localizedMessage(languageTag)
-    }
+    if (chain.any { it is PluginLocalHelperUnavailableException }) return PluginLocalHelperUnavailableException.localizedMessage(languageTag)
+    DsdErrorClassifier.classifyCauseChain(chain)?.let { return it }
 
     fun text(resId: Int, fallback: String, vararg args: Any): String =
         resolveString?.let { resolver ->
