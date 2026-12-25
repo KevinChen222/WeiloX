@@ -320,5 +320,6 @@ internal fun ServerPluginManagementDialogs(
         onAuthChanged = {
             quickAuthPlugin?.let { onPluginAuthChanged(it.serverId) }
         },
+        occludedTargetPrefix = "servers.manage",
     )
 }

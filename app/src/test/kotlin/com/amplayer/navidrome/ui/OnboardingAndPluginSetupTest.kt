@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.source.PluginAuthSpec
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginBackupEntry
 import com.amplayer.navidrome.core.source.PluginImportResult
+import com.amplayer.navidrome.core.source.PluginInstallOptions
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
@@ -24,6 +25,7 @@ import com.amplayer.navidrome.ui.home.PluginHomeEmptyDisplayKind
 import com.amplayer.navidrome.ui.home.resolvePluginHomeEmptyDisplayKind
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginImportOutcome
+import com.amplayer.navidrome.ui.plugin.PluginServerSyncBridge
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.plugin.PluginUiError
 import com.amplayer.navidrome.ui.plugin.preferredSetupTab
@@ -300,6 +302,163 @@ class OnboardingAndPluginSetupTest {
         }
     }
 
+    @Test
+    fun `confirmPendingImport returns multiInstancePackage even when package-only placeholder has enabled=false and createdInstance=false`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val authSpec = PluginAuthSpec(
+                userVariables = persistentListOf(
+                    PluginUserVariableSpec(key = "endpoints", name = "Endpoints", type = PluginVariableType.ENDPOINT_LIST),
+                ),
+            )
+            val packageOnlyPlaceholder = InstalledPlugin(
+                pluginId = "weilox.navidrome",
+                name = "Navidrome / OpenSubsonic",
+                version = "1.0.0",
+                enabled = false,
+                packageId = "weilox.navidrome",
+                instanceId = null,
+                supportsMultiInstance = true,
+                authSpec = authSpec,
+                authState = PluginAuthState(loggedIn = false),
+            )
+            val pkg = InstalledPluginPackage(
+                packageId = "weilox.navidrome",
+                name = "Navidrome / OpenSubsonic",
+                version = "1.0.0",
+                supportsMultiInstance = true,
+                kind = PluginKind.PRIMARY,
+                authSpec = authSpec,
+            )
+            val preview = PluginPreviewInfo(
+                pluginId = "weilox.navidrome",
+                name = "Navidrome / OpenSubsonic",
+                version = "1.0.0",
+                kind = PluginKind.PRIMARY,
+                authSpec = authSpec,
+                sourceCode = "module.exports = {};",
+                sha256Digest = "sha-pkg-only",
+                supportsMultiInstance = true,
+            )
+            val fakeManager = FakeOnboardingPluginManager(
+                preview = preview,
+                installedOnConfirm = packageOnlyPlaceholder,
+                installedPkg = pkg,
+                createdInstanceOnConfirm = false,
+            )
+            val savedServerCalls = mutableListOf<Pair<ServerId, Boolean>>()
+            val serversFlow = MutableStateFlow<ImmutableList<ServerConfig>>(persistentListOf())
+            val activeServerFlow = MutableStateFlow<ServerConfig?>(null)
+            val fakeServerRepo = createFakeServerRepo(serversFlow, activeServerFlow, savedServerCalls)
+            val vm = createPluginViewModel(fakeManager, fakeServerRepo, dispatcher)
+
+            vm.previewLocalPluginBytes(readBytes = { Result.success("bytes".toByteArray()) })
+            advanceUntilIdle()
+
+            var outcome: PluginImportOutcome? = null
+            vm.confirmPendingImport(activateIfFirstSource = true, onImportOutcome = { outcome = it })
+            advanceUntilIdle()
+
+            val resolved = outcome
+            assertNotNull("Multi-instance package-only import must emit outcome", resolved)
+            assertEquals("weilox.navidrome", resolved!!.multiInstancePackage?.packageId)
+            assertTrue("Multi-instance import must require setup", resolved.requiresSetup)
+            assertEquals(PluginAuthTab.VARIABLES, resolved.preferredSetupTab)
+            assertTrue("Package-only install creates 0 instances so deleteInstance must not run", fakeManager.deletedInstances.isEmpty())
+            assertTrue("Must not register placeholder in ServerRepository", savedServerCalls.isEmpty())
+            assertNull("Onboarding must remain active (activeServer == null)", activeServerFlow.value)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `createPluginInstance from onboarding with activateIfFirstSource=false keeps activeServer null until activatePluginServer`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val authSpec = PluginAuthSpec(
+                userVariables = persistentListOf(
+                    PluginUserVariableSpec(key = "endpoints", name = "Endpoints", type = PluginVariableType.ENDPOINT_LIST),
+                ),
+            )
+            val pkg = InstalledPluginPackage(
+                packageId = "weilox.navidrome",
+                name = "Navidrome / OpenSubsonic",
+                version = "1.0.0",
+                supportsMultiInstance = true,
+                kind = PluginKind.PRIMARY,
+                authSpec = authSpec,
+            )
+            val preview = PluginPreviewInfo(
+                pluginId = "weilox.navidrome",
+                name = "Navidrome / OpenSubsonic",
+                version = "1.0.0",
+                kind = PluginKind.PRIMARY,
+                authSpec = authSpec,
+                sourceCode = "module.exports = {};",
+                sha256Digest = "sha-inst",
+                supportsMultiInstance = true,
+            )
+            val placeholder = InstalledPlugin(
+                pluginId = "weilox.navidrome",
+                name = "Navidrome / OpenSubsonic",
+                enabled = false,
+                packageId = "weilox.navidrome",
+                supportsMultiInstance = true,
+                authSpec = authSpec,
+            )
+            val fakeManager = FakeOnboardingPluginManager(
+                preview = preview,
+                installedOnConfirm = placeholder,
+                installedPkg = pkg,
+                createdInstanceOnConfirm = false,
+            )
+            val savedServerCalls = mutableListOf<Pair<ServerId, Boolean>>()
+            val serversFlow = MutableStateFlow<ImmutableList<ServerConfig>>(persistentListOf())
+            val activeServerFlow = MutableStateFlow<ServerConfig?>(null)
+            val fakeServerRepo = createFakeServerRepo(serversFlow, activeServerFlow, savedServerCalls)
+            val vm = createPluginViewModel(fakeManager, fakeServerRepo, dispatcher)
+            val syncBridge = PluginServerSyncBridge(
+                pluginManager = fakeManager,
+                serverRepository = fakeServerRepo,
+                sessionCoordinator = ServerSessionCoordinator(
+                    disconnectAllConnections = {},
+                    stopLocalWatching = {},
+                    currentPlaybackServerId = { null },
+                    stopAndClearPlaybackQueue = {},
+                ),
+            )
+
+            var createdPlugin: InstalledPlugin? = null
+            vm.createPluginInstance(
+                packageId = "weilox.navidrome",
+                instanceName = "Home Lab",
+                activateIfFirstSource = false,
+                onCreated = { createdPlugin = it },
+            )
+            advanceUntilIdle()
+
+            val created = createdPlugin
+            assertNotNull(created)
+            assertEquals("Home Lab", created!!.name)
+            // Even when PluginServerSyncBridge reconciles the newly created instance immediately,
+            // activeServer must stay null so Onboarding stays mounted while PluginAuthSheet opens.
+            syncBridge.reconcile(fakeManager.installedPlugins.value)
+            assertEquals(1, serversFlow.value.size)
+            assertFalse(serversFlow.value.single().isActive)
+            assertNull("Onboarding must not unmount before PluginAuthSheet setup completes", activeServerFlow.value)
+
+            // Once user finishes configuring in PluginAuthSheet, activatePluginServer activates and enters Home.
+            vm.activatePluginServer(created)
+            advanceUntilIdle()
+            assertEquals(created.serverId, activeServerFlow.value?.id)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     private fun createFakeServerRepo(
         serversFlow: MutableStateFlow<ImmutableList<ServerConfig>>,
         activeServerFlow: MutableStateFlow<ServerConfig?>,
@@ -358,6 +517,7 @@ class OnboardingAndPluginSetupTest {
         private val preview: PluginPreviewInfo,
         private val installedOnConfirm: InstalledPlugin,
         private val installedPkg: InstalledPluginPackage?,
+        private val createdInstanceOnConfirm: Boolean = true,
     ) : PluginManager {
         private val plugins = MutableStateFlow<ImmutableList<InstalledPlugin>>(persistentListOf())
         private val packages = MutableStateFlow<ImmutableList<InstalledPluginPackage>>(persistentListOf())
@@ -375,10 +535,49 @@ class OnboardingAndPluginSetupTest {
         override suspend fun previewPluginFromUrl(url: String): Result<PluginPreviewInfo> =
             Result.success(preview)
 
-        override suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult> {
+        override suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult> =
+            confirmInstallPlugin(preview, PluginInstallOptions())
+
+        override suspend fun confirmInstallPlugin(
+            preview: PluginPreviewInfo,
+            options: PluginInstallOptions,
+        ): Result<PluginImportResult> {
             installedPkg?.let { packages.value = persistentListOf(it) }
-            plugins.value = persistentListOf(installedOnConfirm)
-            return Result.success(PluginImportResult(plugin = installedOnConfirm, replacedExisting = false))
+            if (createdInstanceOnConfirm) {
+                plugins.value = persistentListOf(installedOnConfirm)
+            }
+            return Result.success(
+                PluginImportResult(
+                    plugin = installedOnConfirm,
+                    replacedExisting = false,
+                    installedPackage = installedPkg,
+                    createdInstance = createdInstanceOnConfirm,
+                ),
+            )
+        }
+
+        override suspend fun createInstance(
+            packageId: String,
+            instanceName: String,
+            instanceId: String?,
+            initialUserVariables: Map<String, String>,
+        ): Result<InstalledPlugin> {
+            val resolvedInstanceId = instanceId ?: "inst_homelab"
+            val scopeKey = "$packageId@$resolvedInstanceId"
+            val created = InstalledPlugin(
+                pluginId = scopeKey,
+                serverId = ServerId.forPlugin(scopeKey),
+                name = instanceName,
+                version = installedPkg?.version ?: "1.0.0",
+                enabled = true,
+                packageId = packageId,
+                instanceId = resolvedInstanceId,
+                supportsMultiInstance = true,
+                authSpec = installedPkg?.authSpec ?: preview.authSpec,
+                authState = PluginAuthState(loggedIn = false),
+            )
+            plugins.value = persistentListOf(created)
+            return Result.success(created)
         }
 
         override suspend fun deleteInstance(instanceScopeKey: String): Result<Unit> {

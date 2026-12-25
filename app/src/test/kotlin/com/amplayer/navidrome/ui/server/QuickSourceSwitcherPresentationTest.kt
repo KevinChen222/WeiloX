@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.source.PluginEndpointListConfig
 import com.amplayer.navidrome.core.source.PluginQrAuthSpec
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
 import com.amplayer.navidrome.core.source.PluginVariableType
+import java.io.File
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -223,5 +224,82 @@ class QuickSourceSwitcherPresentationTest {
         assertTrue(shouldShowLegacyUpgradeNotice(activeServerIsLegacySubsonic = true, pendingLegacyCount = 0))
         assertTrue(shouldShowLegacyUpgradeNotice(activeServerIsLegacySubsonic = false, pendingLegacyCount = 2))
         assertEquals(Result.success(0), NoOpLegacyMigrationUiBridge.clearLegacyServers())
+    }
+
+    @Test
+    fun `server overview card subtitle shows package name instead of generic Plugin Sources header`() {
+        val homeLab = navidromePlugin("inst_home", "Home Lab", loggedIn = true)
+        val studioNas = navidromePlugin("inst_studio", "Studio NAS", loggedIn = false)
+        val appleMusic = InstalledPlugin(
+            pluginId = "mf_apple_music",
+            serverId = ServerId.forPlugin("mf_apple_music"),
+            name = "Apple Music",
+            version = "0.6.1",
+            authSpec = PluginAuthSpec(qrAuth = PluginQrAuthSpec()),
+            authState = PluginAuthState(loggedIn = false),
+        )
+
+        assertEquals(
+            "Navidrome / OpenSubsonic · v1.0.0 · Signed In",
+            formatPluginOverviewSubtitle(
+                pluginMeta = homeLab,
+                pluginPackageName = "Navidrome / OpenSubsonic",
+                pluginFallbackLabel = "Plugin Sources",
+                signedInAs = { "Signed in: $it" },
+                signedInLabel = "Signed In",
+                notConfiguredLabel = "Not configured",
+                notSignedInLabel = "Guest",
+            ),
+        )
+        assertEquals(
+            "Navidrome / OpenSubsonic · v1.0.0 · Not configured",
+            formatPluginOverviewSubtitle(
+                pluginMeta = studioNas,
+                pluginPackageName = "Navidrome / OpenSubsonic",
+                pluginFallbackLabel = "Plugin Sources",
+                signedInAs = { "Signed in: $it" },
+                signedInLabel = "Signed In",
+                notConfiguredLabel = "Not configured",
+                notSignedInLabel = "Guest",
+            ),
+        )
+        assertEquals(
+            "Apple Music · v0.6.1 · Guest",
+            formatPluginOverviewSubtitle(
+                pluginMeta = appleMusic,
+                pluginPackageName = null,
+                pluginFallbackLabel = "Plugin Sources",
+                signedInAs = { "Signed in: $it" },
+                signedInLabel = "Signed In",
+                notConfiguredLabel = "Not configured",
+                notSignedInLabel = "Guest",
+            ),
+        )
+    }
+
+    @Test
+    fun `no MochiAnchoredMenuOverlay caller nests verticalScroll inside overlay content`() {
+        var root = File(System.getProperty("user.dir") ?: ".").canonicalFile
+        repeat(6) {
+            if (File(root, "settings.gradle.kts").isFile) return@repeat
+            root = root.parentFile ?: return@repeat
+        }
+        val sourceRoots = listOf(File(root, "app/src/main/kotlin"), File(root, "core"))
+            .filter { it.isDirectory }
+        val violations = mutableListOf<String>()
+        for (srcRoot in sourceRoots) {
+            srcRoot.walkTopDown()
+                .filter { it.isFile && it.extension == "kt" && "/src/main/" in it.invariantSeparatorsPath }
+                .forEach { file ->
+                    val text = file.readText()
+                    if ("MochiAnchoredMenuOverlay(" in text && ".verticalScroll(" in text) {
+                        violations += file.relativeTo(root).invariantSeparatorsPath
+                    }
+                }
+        }
+        assertTrue(
+            "MochiAnchoredMenuOverlay already provides internal vertical scrolling; remove nested .verticalScroll(...) from: $violations",
+            violations.isEmpty(),
+        )
     }
 }

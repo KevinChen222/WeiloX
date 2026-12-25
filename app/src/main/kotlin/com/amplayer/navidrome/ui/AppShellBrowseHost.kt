@@ -366,13 +366,11 @@ private fun SignedInBrowseHost(
 ) {
     val signedInServer = serverSessionViewModel.activeServer.collectAsStateWithLifecycle().value ?: return
     val pluginAuthLauncher = remember(signedInServer.id) { PluginAuthLauncher(signedInServer.id) }
+    LaunchedEffect(navState.isModalOpen) { if (navState.isModalOpen && pluginAuthLauncher.visible) pluginAuthLauncher.dismiss() }
     val dailyRecommendationsViewModel: DailyRecommendationsViewModel = viewModel()
     val celebrationEdgeGlow = LocalCelebrationEdgeGlow.current
     LaunchedEffect(dailyRecommendationsViewModel, celebrationEdgeGlow) {
-        if (celebrationEdgeGlow == null) return@LaunchedEffect
-        dailyRecommendationsViewModel.manualRefreshCompleted.collect {
-            celebrationEdgeGlow.trigger()
-        }
+        if (celebrationEdgeGlow != null) dailyRecommendationsViewModel.manualRefreshCompleted.collect { celebrationEdgeGlow.trigger() }
     }
     val dailyScope = signedInServer.dailyRecommendationsRoute()
     val localManifest = signedInServer.primaryUrl.takeIf { signedInServer.isLocalFolder }
@@ -1134,7 +1132,7 @@ private fun SignedInBrowseHost(
         if (signedInServer.isPlugin || pluginAuthLauncher.visible) {
             val rootPluginViewModel: PluginSourceViewModel = viewModel()
             PluginActiveAuthSheetHost(
-                visible = pluginAuthLauncher.visible,
+                visible = pluginAuthLauncher.visible && !navState.isModalOpen,
                 activeServerId = pluginAuthLauncher.targetServerId,
                 pluginViewModel = rootPluginViewModel,
                 initialTab = pluginAuthLauncher.initialTab,

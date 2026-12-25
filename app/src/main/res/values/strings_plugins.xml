@@ -271,6 +271,7 @@
     <string name="plugin_network_private_blocked">Private Network Blocked</string>
     <string name="plugin_network_hosts_more"> and %1$d total</string>
     <string name="plugin_network_allowlist_summary">Allowed Hosts: %1$s%2$s · %3$s</string>
+    <string name="plugin_network_derived_from_endpoints">Derived from configured endpoints</string>
     <string name="plugin_network_public_and_private">Public &amp; Private Networks (relaxed)</string>
     <string name="plugin_network_public_compat">Public Network · %1$s</string>
     <string name="plugin_policy_concurrency">Concurrency ≤ %1$d</string>
@@ -335,7 +336,7 @@
     <string name="plugin_multi_instance_dialog_title">New %1$s Instance</string>
     <string name="plugin_multi_instance_dialog_message">Each instance stores its own endpoints, credentials, library cache, and playback state independently.</string>
     <string name="plugin_multi_instance_name_placeholder">Instance name (e.g. Home NAS)</string>
-    <string name="plugin_multi_instance_create_confirm">Create &amp; Configure</string>
+    <string name="plugin_multi_instance_create_confirm">Create</string>
     <string name="plugin_multi_instance_created_toast">Created instance: %1$s</string>
     <string name="plugin_multi_instance_badge">Multi-Instance</string>
     <string name="plugin_multi_instance_package_header">Multi-Instance Packages</string>

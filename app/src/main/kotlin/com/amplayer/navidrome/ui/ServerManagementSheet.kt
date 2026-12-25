@@ -290,14 +290,13 @@ fun ServerManagementScreen(
     )
     val serversAutomation = LocalServersAutomationController.current
     LaunchedEffect(serversAutomation, activeSubPage, serversAutomation?.pendingPluginDetailId) {
+        if (activeSubPage !is ServerManagementSubPage.Overview && quickAuthPluginId != null) quickAuthPluginId = null
         val ctrl = serversAutomation ?: return@LaunchedEffect
         val pending = ctrl.pendingPluginDetailId
         if (pending != null && installedPlugins.any { it.pluginId == pending }) editPluginId = pending
         ctrl.syncSubPage(activeSubPage.routeKey, (activeSubPage as? ServerManagementSubPage.PluginDetail)?.pluginId)
     }
-    LaunchedEffect(serversAutomation?.dismissSubPageEpoch) {
-        if ((serversAutomation?.dismissSubPageEpoch ?: 0) > 0) { showAddServer = false; editId = null; editPluginId = null }
-    }
+    LaunchedEffect(serversAutomation?.dismissSubPageEpoch) { if ((serversAutomation?.dismissSubPageEpoch ?: 0) > 0) { showAddServer = false; editId = null; editPluginId = null; quickAuthPluginId = null } }
     val directionTracker = remember { ServerSubPageDirectionTracker(activeSubPage) }
     val subPageIsForward = directionTracker.update(activeSubPage)
 

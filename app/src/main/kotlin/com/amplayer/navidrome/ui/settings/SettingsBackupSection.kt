@@ -297,7 +297,7 @@ internal fun BackupExportOptionsSheet(
     val listeningCountLabel = stringResource(R.string.backup_section_count_listening, counts.listeningEventCount)
     val scrollState = rememberScrollState()
     if (selecting != null) {
-        RegisterAutomationOverlay("settings.backup.export.sheet", "settings", onDismiss)
+        RegisterAutomationOverlay("settings.backup.export.sheet", "settings", onDismiss, listOf("settings.backup.export."))
         RegisterAutomationScrollContainer(containerId = "settings.backup.export.sheet", scrollState = scrollState)
     }
 
@@ -536,7 +536,7 @@ internal fun BackupRestoreOptionsSheet(
     ).count { it }
     val restoreScrollState = rememberScrollState()
     if (pending != null) {
-        RegisterAutomationOverlay("settings.backup.restore.sheet", "settings", onDismiss)
+        RegisterAutomationOverlay("settings.backup.restore.sheet", "settings", onDismiss, listOf("settings.backup.restore."))
         RegisterAutomationScrollContainer(containerId = "settings.backup.restore.sheet", scrollState = restoreScrollState)
     }
 

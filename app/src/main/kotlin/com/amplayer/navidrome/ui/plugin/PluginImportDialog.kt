@@ -27,6 +27,7 @@ import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
 import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogScrollContent
@@ -92,7 +93,7 @@ internal fun PluginUrlImportDialog(
     }
 
     if (visible) {
-        RegisterAutomationOverlay("servers.plugin.import_url", "servers.manage") { if (!isLoading) onDismiss() }
+        RegisterAutomationOverlay("servers.plugin.import_url", "servers.manage", { if (!isLoading) onDismiss() })
     }
     WeiloMochiDialog(
         visible = visible,
@@ -133,7 +134,7 @@ internal fun PluginUrlImportDialog(
                 imeAction = ImeAction.Done,
             ),
             keyboardActions = KeyboardActions(onDone = { trySubmit() }),
-            modifier = Modifier.testTag("plugin_url_import_field").automationTarget("servers.plugin.import_url.field", enabled = !isLoading),
+            modifier = Modifier.testTag("plugin_url_import_field").automationTarget("servers.plugin.import_url.field", AutomationTargetType.TEXT_FIELD, enabled = !isLoading, value = urlInput, onInputText = { urlInput = it; localError = null }),
         )
         if (isLoading) {
             Row(
@@ -253,7 +254,7 @@ internal fun PluginImportConfirmDialog(
     }
 
     if (preview != null) {
-        RegisterAutomationOverlay("servers.plugin.import_confirm", "servers.manage") { if (!isConfirming) onDismiss() }
+        RegisterAutomationOverlay("servers.plugin.import_confirm", "servers.manage", { if (!isConfirming) onDismiss() })
     }
     WeiloMochiDialog(
         visible = preview != null,
@@ -465,22 +466,21 @@ internal fun formatPluginNetworkPolicySummary(
     } else {
         context?.getString(R.string.plugin_network_private_blocked) ?: "Private Network Blocked"
     }
-    return if (normalized.isRestricted) {
-        val previewHosts = normalized.allowedHosts.take(4).joinToString(", ")
-        val suffix = if (normalized.allowedHosts.size > 4) {
-            context?.getString(R.string.plugin_network_hosts_more, normalized.allowedHosts.size)
-                ?: " and ${normalized.allowedHosts.size} total"
-        } else {
-            ""
+    return when {
+        normalized.isRestricted && normalized.allowedHosts.isEmpty() && normalized.deriveHostsFromEndpointVariables -> {
+            val derivedLabel = context?.getString(R.string.plugin_network_derived_from_endpoints) ?: "Derived from configured endpoints"
+            "$derivedLabel · $privateLabel"
         }
-        context?.getString(R.string.plugin_network_allowlist_summary, previewHosts, suffix, privateLabel)
-            ?: "Allowed Hosts: $previewHosts$suffix · $privateLabel"
-    } else if (normalized.allowPrivateNetwork) {
-        context?.getString(R.string.plugin_network_public_and_private)
-            ?: "Public & Private Networks (relaxed)"
-    } else {
-        context?.getString(R.string.plugin_network_public_compat, privateLabel)
-            ?: "Public Network · $privateLabel"
+        normalized.isRestricted -> {
+            val previewHosts = normalized.allowedHosts.take(4).joinToString(", ")
+            val suffix = if (normalized.allowedHosts.size > 4) {
+                context?.getString(R.string.plugin_network_hosts_more, normalized.allowedHosts.size) ?: " and ${normalized.allowedHosts.size} total"
+            } else ""
+            context?.getString(R.string.plugin_network_allowlist_summary, previewHosts, suffix, privateLabel)
+                ?: "Allowed Hosts: $previewHosts$suffix · $privateLabel"
+        }
+        normalized.allowPrivateNetwork -> context?.getString(R.string.plugin_network_public_and_private) ?: "Public & Private Networks (relaxed)"
+        else -> context?.getString(R.string.plugin_network_public_compat, privateLabel) ?: "Public Network · $privateLabel"
     }
 }
 

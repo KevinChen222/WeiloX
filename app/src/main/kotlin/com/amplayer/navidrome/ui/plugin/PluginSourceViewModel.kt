@@ -250,9 +250,7 @@ class PluginSourceViewModel internal constructor(
         activateIfFirstSource: Boolean,
     ): PluginImportOutcome {
         val installed = importResult.plugin
-        if (installed.kind != PluginKind.PRIMARY || !installed.enabled) {
-            return PluginImportOutcome(plugin = installed)
-        }
+        if (installed.kind != PluginKind.PRIMARY) return PluginImportOutcome(plugin = installed)
         if (!isPendingUpdate && preview.supportsMultiInstance) {
             if (importResult.createdInstance && installed.instanceId?.startsWith("inst_") == true && !installed.authState.loggedIn && !importResult.replacedExisting) {
                 runSuspendCatching { manager.deleteInstance(installed.pluginId) }
@@ -263,6 +261,7 @@ class PluginSourceViewModel internal constructor(
                 ?: buildFallbackMultiInstancePackage(installed, preview)
             return PluginImportOutcome(plugin = installed, multiInstancePackage = pkg, requiresSetup = true, preferredSetupTab = installed.preferredSetupTab())
         }
+        if (!installed.enabled) return PluginImportOutcome(plugin = installed)
         val needsSetup = !isPendingUpdate && installed.requiresMandatorySetupBeforeActivation()
         val hasActive = runSuspendCatching { serverRepository.activeServer.first() != null }.getOrDefault(false)
         val shouldActivate = !isPendingUpdate && !needsSetup && activateIfFirstSource && !hasActive

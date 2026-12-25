@@ -88,6 +88,7 @@ internal data class RegisteredLocalOverlay(
     val overlayId: String,
     val occludedTargetPrefix: String,
     val onBack: () -> Unit,
+    val allowedTargetPrefixes: List<String> = emptyList(),
 )
 
 @Stable
@@ -221,10 +222,14 @@ class UiAutomationRegistry @Inject constructor() {
 
     internal fun occludingOverlayFor(targetId: String): RegisteredLocalOverlay? =
         localOverlays.lastOrNull { overlay ->
-            val underScope = targetId == overlay.occludedTargetPrefix ||
-                targetId.startsWith("${overlay.occludedTargetPrefix}.")
+            val scope = overlay.occludedTargetPrefix.trimEnd('.')
+            val underScope = scope.isNotEmpty() && (targetId == scope || targetId.startsWith("$scope."))
             val insideOverlay = targetId == overlay.overlayId ||
-                targetId.startsWith("${overlay.overlayId}.")
+                targetId.startsWith("${overlay.overlayId}.") ||
+                overlay.allowedTargetPrefixes.any { prefix ->
+                    if (prefix.endsWith(".")) targetId.startsWith(prefix)
+                    else targetId == prefix || targetId.startsWith("$prefix.")
+                }
             underScope && !insideOverlay
         }
 

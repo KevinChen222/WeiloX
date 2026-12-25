@@ -1,7 +1,9 @@
 package com.amplayer.navidrome.ui.plugin
 
+import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -45,6 +47,37 @@ class PluginImportDialogFormatTest {
         assertEquals(
             "Concurrency ≤ 2 · Interval 250ms · Ignore 429 Backoff · Preload Disabled · Downloads Disabled",
             formatPluginRequestPolicySummary(strict),
+        )
+    }
+
+    @Test
+    fun formatNetworkPolicyRendersEndpointDerivedLabelWithoutBlankAllowedHostsGap() {
+        val derivedPrivateAllowed = PluginNetworkPolicy(
+            allowedHosts = emptyList(),
+            allowPrivateNetwork = true,
+            deriveHostsFromEndpointVariables = true,
+        )
+        val summaryAllowed = formatPluginNetworkPolicySummary(derivedPrivateAllowed)
+        assertEquals("Derived from configured endpoints · Private Network Allowed", summaryAllowed)
+        assertFalse(summaryAllowed.contains("Allowed Hosts:"))
+
+        val derivedPrivateBlocked = PluginNetworkPolicy(
+            allowedHosts = emptyList(),
+            allowPrivateNetwork = false,
+            deriveHostsFromEndpointVariables = true,
+        )
+        assertEquals(
+            "Derived from configured endpoints · Private Network Blocked",
+            formatPluginNetworkPolicySummary(derivedPrivateBlocked),
+        )
+
+        val staticAllowlist = PluginNetworkPolicy(
+            allowedHosts = listOf("api.example.com"),
+            allowPrivateNetwork = false,
+        )
+        assertEquals(
+            "Allowed Hosts: api.example.com · Private Network Blocked",
+            formatPluginNetworkPolicySummary(staticAllowlist),
         )
     }
 }

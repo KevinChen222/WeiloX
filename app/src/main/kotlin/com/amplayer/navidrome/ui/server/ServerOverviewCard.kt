@@ -66,6 +66,7 @@ import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiAnchoredMenuController
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
@@ -114,6 +115,8 @@ internal fun ServerManagementOverviewPane(
     val isNavTransitioning = LocalIsNavTransitioning.current
     val migrationBridge = rememberLegacyMigrationUiBridge()
     val pendingLegacyCount by migrationBridge.pendingLegacyCount.collectAsStateWithLifecycle()
+    val installedPackages = pluginViewModel?.installedPackages?.collectAsStateWithLifecycle()?.value ?: persistentListOf()
+    val packageNamesById = remember(installedPackages) { installedPackages.associate { it.packageId to it.name } }
     val showLegacyUpgradeNotice = shouldShowLegacyUpgradeNotice(
         activeServerIsLegacySubsonic = activeServer?.isSubsonic == true,
         pendingLegacyCount = pendingLegacyCount,
@@ -184,6 +187,7 @@ internal fun ServerManagementOverviewPane(
                             server = activeServer,
                             runtime = routeRuntimeStates[activeServer.id],
                             pluginMeta = activePluginMeta,
+                            pluginPackageName = activePluginMeta?.let { packageNamesById[it.packageId] },
                             isActive = true,
                             enabled = !isSubmitting,
                             isQuickRouteTriggerHidden = routePickerController.isTriggerHidden &&
@@ -218,6 +222,7 @@ internal fun ServerManagementOverviewPane(
                             server = server,
                             runtime = routeRuntimeStates[server.id],
                             pluginMeta = pluginMeta,
+                            pluginPackageName = pluginMeta?.let { packageNamesById[it.packageId] },
                             isActive = false,
                             enabled = !isSubmitting,
                             onOpenDetail = { onOpenServerDetail(server, pluginMeta) },
@@ -342,6 +347,7 @@ internal fun ServerOverviewCard(
     isActive: Boolean,
     enabled: Boolean,
     pluginMeta: InstalledPlugin? = null,
+    pluginPackageName: String? = null,
     isQuickRouteTriggerHidden: Boolean = false,
     onQuickRouteBoundsChanged: ((Rect?) -> Unit)? = null,
     onOpenDetail: () -> Unit,
@@ -353,7 +359,7 @@ internal fun ServerOverviewCard(
     val cardShape = remember { MochiRoundedRectangle(26.dp) }
     val cardContainer = weiloMochiListColors().container
     val dotColor = healthToneColor(resolveServerHealthTone(server, runtime, pluginMeta))
-    val pluginReadiness = if (server.isPlugin) resolvePluginReadiness(pluginMeta) else null
+    val context = androidx.compose.ui.platform.LocalContext.current
     val subtitle = when {
         server.isLocalFolder -> {
             val entries = remember(server.primaryUrl) { LocalFolderManifestCodec.decode(server.primaryUrl) }
@@ -365,26 +371,15 @@ internal fun ServerOverviewCard(
                 "${stringResource(R.string.server_settings_local)} · $enabledCount/${entries.size} · $pathSummary"
             }
         }
-        server.isPlugin -> {
-            buildList {
-                add(stringResource(R.string.plugin_section_header))
-                pluginMeta?.version?.takeIf { it.isNotBlank() }?.let { add("v$it") }
-                when {
-                    pluginMeta?.authState?.loggedIn == true -> {
-                        val nick = pluginMeta.authState.account?.nickname?.takeIf { it.isNotBlank() }
-                        add(
-                            if (nick != null) {
-                                stringResource(R.string.plugin_auth_status_signed_in, nick)
-                            } else {
-                                stringResource(R.string.plugin_logged_in_badge)
-                            },
-                        )
-                    }
-                    pluginReadiness == PluginReadiness.UNCONFIGURED -> add(stringResource(R.string.plugin_not_configured_badge))
-                    pluginReadiness == PluginReadiness.NEEDS_AUTH -> add(stringResource(R.string.plugin_not_logged_in_badge))
-                }
-            }.joinToString(" · ")
-        }
+        server.isPlugin -> formatPluginOverviewSubtitle(
+            pluginMeta = pluginMeta,
+            pluginPackageName = pluginPackageName,
+            pluginFallbackLabel = stringResource(R.string.plugin_section_header),
+            signedInAs = { nick -> context.getString(R.string.plugin_auth_status_signed_in, nick) },
+            signedInLabel = stringResource(R.string.plugin_logged_in_badge),
+            notConfiguredLabel = stringResource(R.string.plugin_not_configured_badge),
+            notSignedInLabel = stringResource(R.string.plugin_not_logged_in_badge),
+        )
         else -> {
             formatRemoteOverviewSubtitle(
                 server = server,

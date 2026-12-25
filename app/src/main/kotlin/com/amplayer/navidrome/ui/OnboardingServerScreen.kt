@@ -411,10 +411,10 @@ fun OnboardingServerScreen(
                 onLogout = pluginViewModel::logoutPlugin,
                 onAuthChanged = {
                     val configured = setupPlugin ?: return@PluginAuthSheet
-                    setupPluginId = null
-                    setupInitialTab = null
+                    setupPluginId = null; setupInitialTab = null
                     pluginViewModel.activatePluginServer(configured)
                 },
+                occludedTargetPrefix = "onboarding",
             )
         }
     }

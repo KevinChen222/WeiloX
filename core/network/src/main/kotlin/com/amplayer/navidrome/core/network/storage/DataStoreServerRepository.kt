@@ -117,7 +117,7 @@ class DataStoreServerRepository(
         .distinctUntilChanged()
 
     override val activeServer: Flow<ServerConfig?> = servers.map { list ->
-        list.firstOrNull { it.isActive } ?: list.firstOrNull()
+        list.firstOrNull { it.isActive } ?: list.firstOrNull { !it.isPlugin }
     }.distinctUntilChanged()
 
     private fun decodeCachedServers(rawJson: String?): ImmutableList<ServerConfig> =
@@ -305,7 +305,7 @@ class DataStoreServerRepository(
                 val shouldActivate = when {
                     activateImmediately -> true
                     existing != null -> existing.isActive
-                    else -> existingList.isEmpty()
+                    else -> false
                 }
                 savedConfig = ServerConfig(
                     id = serverId,
@@ -356,8 +356,9 @@ class DataStoreServerRepository(
     override suspend fun deleteServer(serverId: ServerId) {
         val committed = dataStore.edit { prefs ->
             val current = jsonCodec.decodeServers(prefs[SERVERS_KEY])
+            val removedWasActive = current.firstOrNull { it.id == serverId }?.isActive == true
             val remaining = current.filterNot { it.id == serverId }
-            val normalized = if (remaining.isNotEmpty() && remaining.none { it.isActive }) {
+            val normalized = if (removedWasActive && remaining.isNotEmpty() && remaining.none { it.isActive }) {
                 remaining.mapIndexed { idx, item -> item.copy(isActive = idx == 0) }
             } else {
                 remaining

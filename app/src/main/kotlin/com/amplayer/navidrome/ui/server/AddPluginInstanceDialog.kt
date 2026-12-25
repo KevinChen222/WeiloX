@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
 import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
@@ -109,7 +110,13 @@ internal fun AddPluginInstanceDialog(
             keyboardActions = KeyboardActions(onDone = { submit() }),
             modifier = Modifier
                 .testTag("plugin_create_instance_name_field")
-                .automationTarget("servers.plugin.instance_create.name"),
+                .automationTarget(
+                    id = "servers.plugin.instance_create.name",
+                    type = AutomationTargetType.TEXT_FIELD,
+                    enabled = !isCreating,
+                    value = instanceName,
+                    onInputText = { instanceName = it },
+                ),
         )
         if (isCreating) {
             Row(
@@ -147,6 +154,10 @@ internal fun RenamePluginInstanceDialog(
         overlayId = "servers.plugin.instance_rename",
         occludedTargetPrefix = "servers.plugin.detail",
         onBack = { if (!isSaving) onDismiss() },
+        allowedTargetPrefixes = listOf(
+            "servers.plugin.detail.rename_dialog",
+            "servers.plugin.detail.rename_field",
+        ),
     )
 
     val submit: () -> Unit = {
@@ -189,7 +200,13 @@ internal fun RenamePluginInstanceDialog(
             keyboardActions = KeyboardActions(onDone = { submit() }),
             modifier = Modifier
                 .testTag("plugin_rename_instance_field")
-                .automationTarget("servers.plugin.detail.rename_field"),
+                .automationTarget(
+                    id = "servers.plugin.detail.rename_field",
+                    type = AutomationTargetType.TEXT_FIELD,
+                    enabled = !isSaving,
+                    value = draftName,
+                    onInputText = { draftName = it },
+                ),
         )
     }
 }

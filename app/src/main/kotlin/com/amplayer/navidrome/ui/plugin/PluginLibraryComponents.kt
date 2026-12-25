@@ -231,6 +231,7 @@ internal fun PluginActiveAuthSheetHost(
     onDismissRequest: () -> Unit,
     initialTab: PluginAuthTab? = null,
     onAuthChanged: () -> Unit = {},
+    occludedTargetPrefix: String = "home",
 ) {
     if (!activeServerId.isPluginId) return
     val installedPlugins by pluginViewModel.installedPlugins.collectAsStateWithLifecycle()
@@ -250,6 +251,7 @@ internal fun PluginActiveAuthSheetHost(
         onRefreshAuthStatus = pluginViewModel::refreshAuthStatus,
         onLogout = pluginViewModel::logoutPlugin,
         onAuthChanged = onAuthChanged,
+        occludedTargetPrefix = occludedTargetPrefix,
     )
 }
 

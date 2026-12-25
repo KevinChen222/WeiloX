@@ -168,7 +168,7 @@ internal fun OnboardingSettingsButton(
 
 /**
  * Multi-line-safe grouped action row for Onboarding and Add Source cards (`maxLines = 2` for titles
- * and `maxLines = 3` for subtitles) preventing cramped ellipsis clipping at large font scales.
+ * and `maxLines = 4` for subtitles) preventing cramped ellipsis clipping at large font scales.
  */
 @Composable
 internal fun OnboardingActionRow(
@@ -215,7 +215,7 @@ internal fun OnboardingActionRow(
                     text = subtitle,
                     style = MochiTheme.textStyles.subhead,
                     color = colors.labelSecondary,
-                    maxLines = 3,
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

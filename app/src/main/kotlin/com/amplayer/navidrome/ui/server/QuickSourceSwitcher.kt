@@ -17,9 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -53,7 +51,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
-import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
@@ -323,7 +320,7 @@ internal fun QuickSourceSwitcherOverlay(
     }
 
     if (visible) {
-        RegisterAutomationOverlay("servers.quick_switcher", "library.", onDismiss)
+        RegisterAutomationOverlay("servers.quick_switcher", "library", onDismiss)
     }
     MochiAnchoredMenuOverlay(
         visible = visible,
@@ -343,12 +340,9 @@ internal fun QuickSourceSwitcherOverlay(
         panelTestTag = "quick_source_switcher_panel",
     ) {
         val commitTarget: (String) -> Unit = { target -> handleCommit(target, dismiss) }
-        val scrollState = rememberScrollState()
-        RegisterAutomationScrollContainer("servers.quick_switcher.list", scrollState = scrollState)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(scrollState)
                 .automationTarget("servers.quick_switcher.panel")
                 .semantics { paneTitle = title }
                 .padding(vertical = 8.dp),

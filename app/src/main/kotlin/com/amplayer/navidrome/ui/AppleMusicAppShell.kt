@@ -535,19 +535,18 @@ fun AppleMusicAppShell(
                             )
                             playerPluginAuthTargetServerId?.let { targetPluginServerId ->
                                 val playerPluginViewModel: PluginSourceViewModel = viewModel()
+                                LaunchedEffect(navState.isModalOpen) { if (navState.isModalOpen && playerPluginAuthVisible) playerPluginAuthVisible = false }
                                 PluginActiveAuthSheetHost(
-                                    visible = playerPluginAuthVisible,
+                                    visible = playerPluginAuthVisible && !navState.isModalOpen,
                                     activeServerId = targetPluginServerId,
                                     pluginViewModel = playerPluginViewModel,
                                     initialTab = playerPluginAuthInitialTab,
                                     onDismissRequest = { playerPluginAuthVisible = false },
                                     onAuthChanged = {
-                                        libraryBrowseViewModel.clearPlaybackError()
-                                        libraryBrowseViewModel.retryPlayback()
-                                        if (targetPluginServerId == activeServerId) {
-                                            libraryBrowseViewModel.refreshActiveLibrary()
-                                        }
+                                        libraryBrowseViewModel.clearPlaybackError(); libraryBrowseViewModel.retryPlayback()
+                                        if (targetPluginServerId == activeServerId) libraryBrowseViewModel.refreshActiveLibrary()
                                     },
+                                    occludedTargetPrefix = "player",
                                 )
                             }
 

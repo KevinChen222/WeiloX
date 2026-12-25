@@ -93,7 +93,7 @@
     <string name="server_onboarding_connect_server_title">Connect Music Server</string>
     <string name="server_onboarding_connect_server_subtitle">Navidrome / OpenSubsonic media server</string>
     <string name="server_onboarding_import_plugin_title">Import Source Plugin</string>
-    <string name="server_onboarding_import_plugin_subtitle">Import isolated .wlxplugin / .zip / .js source plugins from file or URL</string>
+    <string name="server_onboarding_import_plugin_subtitle">Install .wlxplugin / .zip / .js plugins from file or URL</string>
     <string name="server_onboarding_local_music_title">Scan Local Music</string>
     <string name="server_onboarding_local_music_subtitle">Choose folders on this device with lossless &amp; CUE</string>
     <string name="server_onboarding_restore_backup_title">Restore from Backup</string>

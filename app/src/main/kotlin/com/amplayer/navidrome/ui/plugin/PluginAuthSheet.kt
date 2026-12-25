@@ -117,16 +117,9 @@ internal fun PluginAuthSheet(
     onRefreshAuthStatus: suspend (pluginId: String) -> Result<PluginAuthState>,
     onLogout: suspend (pluginId: String) -> Result<PluginAuthState>,
     onAuthChanged: () -> Unit = {},
+    occludedTargetPrefix: String = "servers.plugin.detail",
 ) {
-    val actions = remember(
-        onStartQrLogin,
-        onPollQrLogin,
-        onSubmitWebAuthCookies,
-        onLoadUserVariables,
-        onSaveUserVariables,
-        onRefreshAuthStatus,
-        onLogout,
-    ) {
+    val actions = remember(onStartQrLogin, onPollQrLogin, onSubmitWebAuthCookies, onLoadUserVariables, onSaveUserVariables, onRefreshAuthStatus, onLogout) {
         PluginAuthActions(
             onStartQrLogin = onStartQrLogin,
             onPollQrLogin = onPollQrLogin,
@@ -144,6 +137,7 @@ internal fun PluginAuthSheet(
         initialTab = initialTab,
         onDismissRequest = onDismissRequest,
         onAuthChanged = onAuthChanged,
+        occludedTargetPrefix = occludedTargetPrefix,
     )
 }
 
@@ -158,6 +152,7 @@ internal fun PluginAuthSheet(
     initialTab: PluginAuthTab? = null,
     onDismissRequest: () -> Unit,
     onAuthChanged: () -> Unit = {},
+    occludedTargetPrefix: String = "servers.plugin.detail",
 ) {
     var renderedPlugin by remember { mutableStateOf<InstalledPlugin?>(null) }
     if (plugin != null) {
@@ -208,7 +203,7 @@ internal fun PluginAuthSheet(
     )
 
     if (visible) {
-        RegisterAutomationOverlay("servers.plugin.auth", "servers.plugin.detail", onDismissRequest)
+        RegisterAutomationOverlay("servers.plugin.auth", occludedTargetPrefix, onDismissRequest)
     }
     WeiloMochiSheet(
         visible = visible,

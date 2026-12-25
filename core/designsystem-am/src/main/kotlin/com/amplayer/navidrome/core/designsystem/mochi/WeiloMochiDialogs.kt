@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -389,6 +390,8 @@ fun WeiloMochiSheet(
         detents = resolvedDetents,
         initial = resolvedInitial,
     )
+    val currentVisible by rememberUpdatedState(visible)
+    val currentOnDismiss by rememberUpdatedState(onDismissRequest)
     LaunchedEffect(visible, sheetState) {
         if (visible) {
             if (!sheetState.isVisible) {
@@ -400,10 +403,19 @@ fun WeiloMochiSheet(
             }
         }
     }
+    LaunchedEffect(sheetState) {
+        var wasShown = sheetState.isVisible
+        snapshotFlow { sheetState.isVisible }.collect { isNowVisible ->
+            if (wasShown && !isNowVisible && currentVisible) {
+                currentOnDismiss()
+            }
+            wasShown = isNowVisible
+        }
+    }
     AcquireModalBackdropDemand(active = visible)
     WeiloMochiSheet(
         state = sheetState,
-        onDismissRequest = onDismissRequest,
+        onDismissRequest = { if (currentVisible) currentOnDismiss() },
         modifier = modifier,
         title = title,
         navigationIcon = navigationIcon,

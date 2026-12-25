@@ -323,6 +323,33 @@ internal fun formatSinglePluginQuickSwitcherSubtitle(
     }
 }
 
+internal fun formatPluginOverviewSubtitle(
+    pluginMeta: InstalledPlugin?,
+    pluginPackageName: String?,
+    pluginFallbackLabel: String,
+    signedInAs: (String) -> String,
+    signedInLabel: String,
+    notConfiguredLabel: String,
+    notSignedInLabel: String,
+): String {
+    val readiness = resolvePluginReadiness(pluginMeta)
+    val sourceLabel = pluginPackageName?.trim()?.takeIf { it.isNotEmpty() }
+        ?: pluginMeta?.name?.trim()?.takeIf { it.isNotEmpty() }
+        ?: pluginFallbackLabel
+    return buildList {
+        add(sourceLabel)
+        pluginMeta?.version?.takeIf { it.isNotBlank() }?.let { add("v$it") }
+        when {
+            pluginMeta?.authState?.loggedIn == true -> {
+                val nick = pluginMeta.authState.account?.nickname?.takeIf { it.isNotBlank() }
+                add(if (nick != null) signedInAs(nick) else signedInLabel)
+            }
+            readiness == PluginReadiness.UNCONFIGURED -> add(notConfiguredLabel)
+            readiness == PluginReadiness.NEEDS_AUTH -> add(notSignedInLabel)
+        }
+    }.joinToString(" · ")
+}
+
 /**
  * Loads only non-secret `ENDPOINT_LIST` display labels for installed plugins that declare endpoint
  * variables. Secrets (passwords, API keys, cookies) are never read or retained.

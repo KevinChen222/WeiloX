@@ -271,6 +271,7 @@
     <string name="plugin_network_private_blocked">禁止私网</string>
     <string name="plugin_network_hosts_more"> 等 %1$d 项</string>
     <string name="plugin_network_allowlist_summary">白名单域名：%1$s%2$s · %3$s</string>
+    <string name="plugin_network_derived_from_endpoints">根据已配置线路自动派生</string>
     <string name="plugin_network_public_and_private">公网及私网（已放宽私网限制）</string>
     <string name="plugin_network_public_compat">兼容公网 · %1$s</string>
     <string name="plugin_policy_concurrency">并发 ≤ %1$d</string>
@@ -335,7 +336,7 @@
     <string name="plugin_multi_instance_dialog_title">新建 %1$s 实例</string>
     <string name="plugin_multi_instance_dialog_message">每个实例独立保存连接线路、账号凭据、曲库缓存与播放状态，互不干扰。</string>
     <string name="plugin_multi_instance_name_placeholder">实例名称（例如：家庭 NAS）</string>
-    <string name="plugin_multi_instance_create_confirm">创建并配置</string>
+    <string name="plugin_multi_instance_create_confirm">创建</string>
     <string name="plugin_multi_instance_created_toast">已创建实例：%1$s</string>
     <string name="plugin_multi_instance_badge">多实例</string>
     <string name="plugin_multi_instance_package_header">支持多实例的插件包</string>

@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -224,7 +225,15 @@ internal fun PluginUserVariablesPane(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("plugin_var_switch_${spec.key}")
-                                            .automationTarget("servers.plugin.variables.toggle", entryId = spec.key, checked = checked)
+                                            .automationTarget(
+                                                id = "servers.plugin.variables.toggle",
+                                                type = AutomationTargetType.SWITCH,
+                                                label = spec.name,
+                                                entryId = spec.key,
+                                                enabled = !isSaving,
+                                                checked = checked,
+                                                onClick = { onValueChange(spec.key, formatBooleanVariableValue(!checked)) },
+                                            )
                                             .toggleable(
                                                 value = checked,
                                                 enabled = !isSaving,
@@ -356,7 +365,15 @@ internal fun PluginUserVariablesPane(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("plugin_var_field_${spec.key}")
-                                            .automationTarget("servers.plugin.variables.field", entryId = spec.key),
+                                            .automationTarget(
+                                                id = "servers.plugin.variables.field",
+                                                type = AutomationTargetType.TEXT_FIELD,
+                                                label = spec.name,
+                                                entryId = spec.key,
+                                                enabled = !isSaving,
+                                                value = values[spec.key].orEmpty(),
+                                                onInputText = { next -> onValueChange(spec.key, next) },
+                                            ),
                                     )
                                 }
                             }
