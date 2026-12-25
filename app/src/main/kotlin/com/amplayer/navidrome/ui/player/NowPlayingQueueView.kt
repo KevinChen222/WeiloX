@@ -76,6 +76,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
@@ -343,58 +345,26 @@ internal fun NowPlayingQueueView(
             horizontalArrangement = Arrangement.spacedBy(QueueModePillMetrics.PILL_SPACING_DP.dp),
         ) {
             QueueModeGlassPill(
-                icon = AmIcons.Shuffle,
-                iconSize = QueueModePillMetrics.ICON_SIZE_DP.dp,
-                contentDescription = stringResource(
-                    if (playbackState.isShuffleEnabled) R.string.player_queue_shuffle_off else R.string.player_queue_shuffle_on,
-                ),
-                active = playbackState.isShuffleEnabled,
-                testTag = "now_playing_shuffle",
-                onClick = {
-                    swipeCoordinator.closeAll()
-                    haptics.tick()
-                    onToggleShuffle()
-                },
-                modifier = Modifier.weight(1f),
+                icon = AmIcons.Shuffle, iconSize = QueueModePillMetrics.ICON_SIZE_DP.dp,
+                contentDescription = stringResource(if (playbackState.isShuffleEnabled) R.string.player_queue_shuffle_off else R.string.player_queue_shuffle_on),
+                active = playbackState.isShuffleEnabled, testTag = "now_playing_shuffle",
+                onClick = { swipeCoordinator.closeAll(); haptics.tick(); onToggleShuffle() },
+                modifier = Modifier.weight(1f).automationTarget("player.queue.shuffle", AutomationTargetType.SWITCH, checked = playbackState.isShuffleEnabled, onClick = onToggleShuffle),
             )
             QueueModeGlassPill(
-                icon = if (playbackState.repeatMode == RepeatMode.ONE) {
-                    AmIcons.RepeatOne
-                } else {
-                    AmIcons.Repeat
-                },
+                icon = if (playbackState.repeatMode == RepeatMode.ONE) AmIcons.RepeatOne else AmIcons.Repeat,
                 iconSize = QueueModePillMetrics.ICON_SIZE_DP.dp,
-                contentDescription = stringResource(
-                    when (playbackState.repeatMode) {
-                        RepeatMode.OFF -> R.string.player_queue_repeat_off
-                        RepeatMode.ALL -> R.string.player_queue_repeat_all
-                        RepeatMode.ONE -> R.string.player_queue_repeat_one
-                    },
-                ),
-                active = playbackState.repeatMode != RepeatMode.OFF,
-                testTag = "now_playing_repeat",
-                morphIcon = true,
-                onClick = {
-                    swipeCoordinator.closeAll()
-                    haptics.tick()
-                    onCycleRepeatMode()
-                },
-                modifier = Modifier.weight(1f),
+                contentDescription = stringResource(when (playbackState.repeatMode) { RepeatMode.OFF -> R.string.player_queue_repeat_off; RepeatMode.ALL -> R.string.player_queue_repeat_all; RepeatMode.ONE -> R.string.player_queue_repeat_one }),
+                active = playbackState.repeatMode != RepeatMode.OFF, testTag = "now_playing_repeat", morphIcon = true,
+                onClick = { swipeCoordinator.closeAll(); haptics.tick(); onCycleRepeatMode() },
+                modifier = Modifier.weight(1f).automationTarget("player.queue.repeat", AutomationTargetType.BUTTON, value = playbackState.repeatMode.name.lowercase(), onClick = onCycleRepeatMode),
             )
             QueueModeGlassPill(
-                icon = AmIcons.Infinity,
-                iconSize = QueueModePillMetrics.INFINITY_ICON_SIZE_DP.dp,
-                contentDescription = stringResource(
-                    if (playbackState.isAutoplayEnabled) R.string.player_queue_autoplay_off else R.string.player_queue_autoplay_on,
-                ),
-                active = playbackState.isAutoplayEnabled,
-                testTag = "now_playing_autoplay",
-                onClick = {
-                    swipeCoordinator.closeAll()
-                    haptics.tick()
-                    onToggleAutoplay()
-                },
-                modifier = Modifier.weight(1f),
+                icon = AmIcons.Infinity, iconSize = QueueModePillMetrics.INFINITY_ICON_SIZE_DP.dp,
+                contentDescription = stringResource(if (playbackState.isAutoplayEnabled) R.string.player_queue_autoplay_off else R.string.player_queue_autoplay_on),
+                active = playbackState.isAutoplayEnabled, testTag = "now_playing_autoplay",
+                onClick = { swipeCoordinator.closeAll(); haptics.tick(); onToggleAutoplay() },
+                modifier = Modifier.weight(1f).automationTarget("player.queue.autoplay", AutomationTargetType.SWITCH, checked = playbackState.isAutoplayEnabled, onClick = onToggleAutoplay),
             )
         }
 
@@ -505,7 +475,8 @@ internal fun NowPlayingQueueView(
                             contentDescription = historyLabel,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
                             minHeight = 28.dp,
-                            modifier = Modifier.testTag("queue_history_toggle"),
+                            modifier = Modifier.testTag("queue_history_toggle")
+                                .automationTarget("player.queue.history", AutomationTargetType.BUTTON, label = historyLabel, selected = showHistorySection, onClick = onToggleHistory),
                         ) {
                             Text(
                                 text = historyLabel,
@@ -749,11 +720,28 @@ internal fun NowPlayingQueueView(
                                 swipeCoordinator.onItemDeleted(item.queueItemId)
                                 onRemoveQueueItem(item.queueItemId)
                             },
-                            modifier = if (isDraggingThis || isSettlingThis) {
-                                Modifier.zIndex(20f)
-                            } else {
-                                Modifier.animateItem(placementSpec = itemPlacementSpec)
-                            },
+                            modifier = (
+                                if (isDraggingThis || isSettlingThis) {
+                                    Modifier.zIndex(20f)
+                                } else {
+                                    Modifier.animateItem(placementSpec = itemPlacementSpec)
+                                }
+                                ).automationTarget(
+                                id = "player.queue.item",
+                                type = AutomationTargetType.BUTTON,
+                                label = item.song.title,
+                                dataId = item.song.id,
+                                entryId = item.song.id,
+                                occurrence = entry.absoluteIndex,
+                                selected = entry.absoluteIndex == snapshot.currentIndex,
+                                onClick = {
+                                    if (swipeCoordinator.hasOpenRow) {
+                                        swipeCoordinator.closeAll()
+                                    } else if (draggedItemId == null && entry.absoluteIndex >= 0) {
+                                        onSkipToQueueIndex(entry.absoluteIndex)
+                                    }
+                                },
+                            ),
                         )
                     }
                 }

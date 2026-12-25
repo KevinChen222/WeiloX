@@ -43,6 +43,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.automation.ui.uiAutomationTarget
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
@@ -585,30 +587,19 @@ fun LibraryRootScreen(
                                         )
                                     }
                                     val editToggleInteraction = remember { MutableInteractionSource() }
+                                    val editLabel = stringResource(if (editMode) R.string.bm_done else R.string.bm_edit)
+                                    val onToggleEdit: () -> Unit = {
+                                        haptics.tick()
+                                        if (!editMode) workingCategoryOrder = (pendingCommittedOrder ?: normalizedOrder).toList()
+                                        editMode = !editMode
+                                    }
                                     Text(
-                                        text = stringResource(
-                                            if (editMode) R.string.bm_done else R.string.bm_edit,
-                                        ),
-                                        style = AmTheme.typography.headline,
-                                        color = colors.brandText,
-                                        modifier = Modifier
-                                            .testTag("library_edit_toggle")
+                                        text = editLabel, style = AmTheme.typography.headline, color = colors.brandText,
+                                        modifier = Modifier.testTag("library_edit_toggle")
+                                            .automationTarget("library.edit", AutomationTargetType.BUTTON, label = editLabel, selected = editMode, onClick = onToggleEdit)
                                             .clip(AmHardwareShapes.SearchField)
-                                            .weiloTrackRowPressFeedback(
-                                                shape = AmHardwareShapes.SearchField,
-                                                interactionSource = editToggleInteraction,
-                                                tint = colors.brandPrimary,
-                                            )
-                                            .clickable(
-                                                interactionSource = editToggleInteraction,
-                                                indication = null,
-                                            ) {
-                                                haptics.tick()
-                                                if (!editMode) {
-                                                    workingCategoryOrder = (pendingCommittedOrder ?: normalizedOrder).toList()
-                                                }
-                                                editMode = !editMode
-                                            }
+                                            .weiloTrackRowPressFeedback(shape = AmHardwareShapes.SearchField, interactionSource = editToggleInteraction, tint = colors.brandPrimary)
+                                            .clickable(interactionSource = editToggleInteraction, indication = null, onClick = onToggleEdit)
                                             .padding(horizontal = 6.dp, vertical = 6.dp),
                                     )
                                     if (activeServer != null && onOpenSettings != null) {

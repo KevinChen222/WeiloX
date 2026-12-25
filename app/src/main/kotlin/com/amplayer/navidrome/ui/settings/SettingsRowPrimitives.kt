@@ -331,6 +331,7 @@ internal fun SettingsNavigationRow(
     testTag: String,
     enabled: Boolean = true,
     trailingText: String? = null,
+    automationTargetId: String? = null,
     onClick: () -> Unit,
 ) {
     val baseColors = weiloMochiListColors()
@@ -350,6 +351,18 @@ internal fun SettingsNavigationRow(
             )
         }
     }
+    val autoMod = if (automationTargetId != null) {
+        Modifier.automationTarget(
+            id = automationTargetId,
+            type = AutomationTargetType.BUTTON,
+            label = title,
+            enabled = enabled,
+            value = trailingText,
+            onClick = onClick,
+        )
+    } else {
+        Modifier
+    }
     WeiloMochiListRow(
         title = title,
         value = trailingText?.takeIf { it.isNotBlank() },
@@ -357,7 +370,7 @@ internal fun SettingsNavigationRow(
         enabled = enabled,
         colors = resolvedColors,
         onClick = onClick,
-        modifier = Modifier.testTag(testTag),
+        modifier = autoMod.testTag(testTag),
     )
 }
 

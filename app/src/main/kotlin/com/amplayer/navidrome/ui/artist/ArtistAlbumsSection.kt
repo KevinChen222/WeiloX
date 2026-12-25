@@ -117,6 +117,7 @@ internal fun ArtistDiscographyRail(
             metrics = metrics,
             primaryInk = state.primaryInk,
             secondaryInk = state.secondaryInk,
+            sectionId = section.kind.name.lowercase(),
             horizontalPadding = horizontalPadding,
             topPadding = headerTopPadding,
             bottomPadding = headerBottomPadding,

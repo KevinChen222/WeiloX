@@ -28,6 +28,8 @@ data class PlaybackUiState(
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
+    val activeAudioFocus: Boolean = false,
     val queueSnapshot: PlaybackQueueSnapshot = PlaybackQueueSnapshot(),
     val activeStreamSpec: AudioStreamSpec? = null,
     val errorMessage: String? = null,

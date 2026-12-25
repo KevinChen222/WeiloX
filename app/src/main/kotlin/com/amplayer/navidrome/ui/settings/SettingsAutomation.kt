@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui.settings
 import com.amplayer.navidrome.core.automation.navigation.UiNavActions
 import com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner
 import com.amplayer.navidrome.core.automation.navigation.UiTargetDescriptor
+import com.amplayer.navidrome.core.automation.navigation.UiTargetParamSpec
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.automation.registry.NavigationNodeContributor
 import com.amplayer.navidrome.core.automation.registry.NavigationNodeEdge
@@ -39,7 +40,15 @@ class SettingsAutomationContributor @Inject constructor() :
             id = "settings.personalization.artist_page_style",
             category = "settings",
             description = "Artist page layout style selector (iOS 26 / iOS 27) inside personalization settings",
-            supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL),
+            params = listOf(
+                UiTargetParamSpec(
+                    name = "option",
+                    type = "enum",
+                    description = "Artist page layout style option",
+                    allowedValues = listOf("ios26", "ios27"),
+                ),
+            ),
+            supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SET_OPTION, UiNavActions.SCROLL),
             supportedVia = listOf("settings", "settings.appearance", "settings.personalization"),
             type = AutomationTargetType.BUTTON.wireName,
         ),

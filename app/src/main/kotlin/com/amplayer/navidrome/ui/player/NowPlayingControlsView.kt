@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.AmElasticSlider
 import com.amplayer.navidrome.core.designsystem.components.AmFadingMarqueeText
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingArtwork
@@ -626,9 +628,7 @@ internal fun NowPlayingPlaybackConsole(
             backdropShadowLuminance = appearance.backdropShadowLuminance,
         )
     }
-    Column(
-        modifier = modifier.fillMaxWidth(),
-    ) {
+    Column(modifier = modifier.fillMaxWidth().automationTarget("player.controls", AutomationTargetType.CUSTOM, interactive = false)) {
         NowPlayingProgressSection(
             currentSong = currentSong,
             playbackState = playbackState,

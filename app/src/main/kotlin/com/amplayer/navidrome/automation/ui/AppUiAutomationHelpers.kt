@@ -40,6 +40,8 @@ internal data class HostPageResolution(
     val isSettingsOpen: Boolean,
     val settingsSubPage: String?,
     val isServersOpen: Boolean,
+    val isLicensesOpen: Boolean = false,
+    val isDownloadsOpen: Boolean = false,
 )
 
 internal data class IndexedCandidateMatch(
@@ -66,6 +68,9 @@ internal fun pluginSectionItemEntryId(index: Int, itemId: String): String =
 
 internal fun mapMenuActionIdForHost(rawActionId: String?): String = when (rawActionId?.trim()?.lowercase(Locale.ROOT)) {
     "cache", "download", "save_offline" -> MENU_ACTION_ID_DOWNLOAD
+    "goto_album" -> "go_to_album"
+    "goto_artist" -> "go_to_artist"
+    "rating" -> "rate_song"
     else -> rawActionId?.trim().orEmpty()
 }
 
@@ -100,6 +105,8 @@ internal fun resolveHostPage(bindings: AppShellAutomationBindings): HostPageReso
     val isQueueOpen = isPlayerExpanded && !isLyricsOpen && npController.subView == NowPlayingSubView.QUEUE
     val isSettingsOpen = !isPlayerExpanded && navState.modalOverlay == AppShellModalOverlay.SETTINGS
     val isServersOpen = !isPlayerExpanded && navState.modalOverlay == AppShellModalOverlay.SERVERS
+    val isLicensesOpen = !isPlayerExpanded && navState.modalOverlay == AppShellModalOverlay.LICENSES
+    val isDownloadsOpen = !isPlayerExpanded && navState.modalOverlay == AppShellModalOverlay.DOWNLOADS
     val settingsSubPage = if (isSettingsOpen) mapSettingsSubPage(settingsController.activeSubPage) else null
 
     var entityId: String? = null
@@ -109,6 +116,7 @@ internal fun resolveHostPage(bindings: AppShellAutomationBindings): HostPageReso
         isLyricsOpen -> "player.lyrics"
         isQueueOpen -> "player.queue"
         isPlayerExpanded -> "player.controls"
+        isLicensesOpen -> "settings.licenses"
         isSettingsOpen -> settingsSubPage ?: "settings"
         isServersOpen -> {
             val pluginId = serversController.activePluginDetailId
@@ -119,7 +127,7 @@ internal fun resolveHostPage(bindings: AppShellAutomationBindings): HostPageReso
                 "servers"
             }
         }
-        navState.modalOverlay == AppShellModalOverlay.DOWNLOADS -> "library.downloads"
+        isDownloadsOpen -> "library.downloads"
         bindings.serverSessionViewModel.activeServer.value == null &&
             navState.modalOverlay == AppShellModalOverlay.NONE -> "onboarding"
         else -> {
@@ -171,6 +179,8 @@ internal fun resolveHostPage(bindings: AppShellAutomationBindings): HostPageReso
         isSettingsOpen = isSettingsOpen,
         settingsSubPage = settingsSubPage,
         isServersOpen = isServersOpen,
+        isLicensesOpen = isLicensesOpen,
+        isDownloadsOpen = isDownloadsOpen,
     )
 }
 

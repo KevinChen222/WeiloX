@@ -90,6 +90,8 @@ import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.ui.showAlbumMenu
 import com.amplayer.navidrome.ui.showPodcastMenu
 import com.amplayer.navidrome.ui.showSongMenu
@@ -251,20 +253,11 @@ internal fun GenreBrowseCard(
     val palette = GenreGradientPalettes[abs(genre.name.hashCode()) % GenreGradientPalettes.size]
     val cardInteractionSource = remember { MutableInteractionSource() }
     Box(
-        modifier = modifier
-            .height(86.dp)
-            .testTag("genre_card_${genre.name}")
-            .weiloCardPressFeedback(shape = AmHardwareShapes.GridCard)
-            .clip(AmHardwareShapes.GridCard)
-            .background(
-                Brush.linearGradient(colors = listOf(palette.first, palette.second)),
-                AmHardwareShapes.GridCard,
-            )
-            .clickable(
-                interactionSource = cardInteractionSource,
-                indication = null,
-                onClick = onClick,
-            )
+        modifier = modifier.height(86.dp).testTag("genre_card_${genre.name}")
+            .automationTarget("search.result.item", AutomationTargetType.BUTTON, label = genre.name, dataId = genre.name, entryId = "genre_${genre.name}", onClick = onClick)
+            .weiloCardPressFeedback(shape = AmHardwareShapes.GridCard).clip(AmHardwareShapes.GridCard)
+            .background(Brush.linearGradient(colors = listOf(palette.first, palette.second)), AmHardwareShapes.GridCard)
+            .clickable(interactionSource = cardInteractionSource, indication = null, onClick = onClick)
             .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 14.dp),
     ) {
         if (coverRequest != null) {
@@ -369,9 +362,8 @@ internal fun LazyListScope.pluginSearchSongItems(
             },
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weiloTrackRowPressFeedback()
+                modifier = Modifier.fillMaxWidth().weiloTrackRowPressFeedback()
+                    .automationTarget("search.result.item", AutomationTargetType.BUTTON, label = song.title, dataId = song.id, entryId = "${keyPrefix}_${index}_${song.id}", onClick = { onTapSong(song) })
                     .amContextMenuAnchorTrigger(
                         onTap = { onTapSong(song) },
                         onOpenMenu = { anchorY, anchorBounds ->
@@ -570,9 +562,8 @@ internal fun LazyListScope.pluginSearchAlbumItems(
         val songActions = LocalSongActions.current
         val coverCoordsRef = remember(album.id) { arrayOfNulls<LayoutCoordinates>(1) }
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weiloTrackRowPressFeedback()
+            modifier = Modifier.fillMaxWidth().weiloTrackRowPressFeedback()
+                .automationTarget("search.result.item", AutomationTargetType.BUTTON, label = album.title, dataId = album.id, entryId = "${keyPrefix}_${index}_${album.id}", onClick = { onOpenAlbum(album) })
                 .amContextMenuAnchorTrigger(
                     onTap = { onOpenAlbum(album) },
                     onOpenMenu = { anchorY, anchorBounds ->
@@ -664,14 +655,11 @@ internal fun LazyListScope.pluginSearchArtistItems(
         val artistExpandKey = remember(artist.serverId, artist.id) { MochiCardExpandKey.ArtistRow(artist.serverId, artist.id) }
         val artistSourceId = "${keyPrefix}_${index}_${artist.id}"
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
+            modifier = Modifier.fillMaxWidth()
+                .automationTarget("search.result.item", AutomationTargetType.BUTTON, label = artist.name, dataId = artist.id, entryId = artistSourceId, onClick = { mochiCardRegistry?.selectSourceForNextTransition(artistExpandKey, parentRoute, artistSourceId); onOpenArtist(artist) })
                 .mochiCardExpandSource(artistExpandKey, artistSourceId, 14.dp, colors.bgCanvas)
                 .weiloTrackRowPressFeedback(interactionSource = artistRowInteraction)
-                .clickable(interactionSource = artistRowInteraction, indication = null) {
-                    mochiCardRegistry?.selectSourceForNextTransition(artistExpandKey, parentRoute, artistSourceId)
-                    onOpenArtist(artist)
-                }
+                .clickable(interactionSource = artistRowInteraction, indication = null) { mochiCardRegistry?.selectSourceForNextTransition(artistExpandKey, parentRoute, artistSourceId); onOpenArtist(artist) }
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -711,14 +699,11 @@ internal fun LazyListScope.pluginSearchPlaylistItems(
         val expandKey = remember(playlist.serverId, playlist.id) { MochiCardExpandKey.PlaylistRow(playlist.serverId, playlist.id) }
         val sourceKey = remember(keyPrefix, index, playlist.id) { "${keyPrefix}_${index}_${playlist.id}" }
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
+            modifier = Modifier.fillMaxWidth()
+                .automationTarget("search.result.item", AutomationTargetType.BUTTON, label = playlist.name, dataId = playlist.id, entryId = sourceKey, onClick = { mochiCardRegistry?.selectSourceForNextTransition(expandKey, parentRoute, sourceKey); onOpenPlaylist(playlist) })
                 .mochiCardExpandSource(expandKey, sourceKey, 14.dp, colors.bgCanvas)
                 .weiloTrackRowPressFeedback(interactionSource = playlistRowInteraction)
-                .clickable(interactionSource = playlistRowInteraction, indication = null) {
-                    mochiCardRegistry?.selectSourceForNextTransition(expandKey, parentRoute, sourceKey)
-                    onOpenPlaylist(playlist)
-                }
+                .clickable(interactionSource = playlistRowInteraction, indication = null) { mochiCardRegistry?.selectSourceForNextTransition(expandKey, parentRoute, sourceKey); onOpenPlaylist(playlist) }
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -797,9 +782,8 @@ internal fun LazyListScope.pluginSearchPodcastItems(
             }
         }
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weiloTrackRowPressFeedback()
+            modifier = Modifier.fillMaxWidth().weiloTrackRowPressFeedback()
+                .automationTarget("search.result.item", AutomationTargetType.BUTTON, label = podcast.title, dataId = podcast.id, entryId = "${keyPrefix}_${index}_${podcast.id}", onClick = { onOpenPodcast(podcast) })
                 .amContextMenuAnchorTrigger(
                     onTap = { openPodcastRow(podcast) },
                     anchorId = sourceKey,

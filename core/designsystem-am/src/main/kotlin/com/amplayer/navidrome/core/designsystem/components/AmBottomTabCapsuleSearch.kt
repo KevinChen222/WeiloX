@@ -60,6 +60,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.automation.AutomationTargetHookSpec
+import com.amplayer.navidrome.core.designsystem.automation.automationTargetHook
 import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
@@ -209,18 +211,20 @@ internal fun AmLiquidGlassSearchCapsule(
 
     Box(
         modifier = modifier
-            .previewChromeCapsuleOccluder(
-                zone = PreviewChromeOccluderZone.BOTTOM_CAPSULE,
-                alphaProvider = { if (canSampleBackdrop?.invoke() == false) 0f else 1f },
+            .automationTargetHook(
+                AutomationTargetHookSpec(
+                    id = if (isSearchMode) "search.input" else "tab.search",
+                    role = if (isSearchMode) "text_field" else "tab",
+                    label = searchTabLabel,
+                    selected = if (isSearchMode) null else false,
+                    value = if (isSearchMode) searchQuery else null,
+                    onClick = if (!isSearchMode) onEnterSearchTab else onActivateSearchInput,
+                    onInputText = if (isSearchMode) onSearchQueryChange else null,
+                ),
             )
+            .previewChromeCapsuleOccluder(zone = PreviewChromeOccluderZone.BOTTOM_CAPSULE, alphaProvider = { if (canSampleBackdrop?.invoke() == false) 0f else 1f })
             .testTag(if (isSearchMode) "bottom_docked_search_pill" else AmTabDestination.SEARCH.testTag)
-            .semantics {
-                if (!isSearchMode) {
-                    this.selected = false
-                    this.contentDescription = searchTabLabel
-                    this.role = Role.Tab
-                }
-            }
+            .semantics { if (!isSearchMode) { this.selected = false; this.contentDescription = searchTabLabel; this.role = Role.Tab } }
             .then(gestureModifier),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -393,22 +397,11 @@ internal fun AmLiquidGlassSearchCapsule(
                     }
                     if (isSearchMode && isSearchActive) {
                         AmDockSearchInput(
-                            value = searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            ink = ColorProducer { readForeground().primaryInk },
-                            accentColor = colors.brandPrimary,
+                            value = searchQuery, onValueChange = onSearchQueryChange,
+                            ink = ColorProducer { readForeground().primaryInk }, accentColor = colors.brandPrimary,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(
-                                onSearch = {
-                                    onCommitSearch(searchQuery)
-                                    keyboardController?.hide()
-                                },
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester)
-                                .onFocusChanged { onFocusChanged(it.isFocused) }
-                                .testTag("m1_search_input"),
+                            keyboardActions = KeyboardActions(onSearch = { onCommitSearch(searchQuery); keyboardController?.hide() }),
+                            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).onFocusChanged { onFocusChanged(it.isFocused) }.testTag("m1_search_input"),
                         )
                     } else if (searchQuery.isNotEmpty()) {
                         BasicText(

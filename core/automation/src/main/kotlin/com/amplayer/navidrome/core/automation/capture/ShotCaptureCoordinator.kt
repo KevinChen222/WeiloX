@@ -14,6 +14,16 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
+ * Interval during which `shots` mode paused automation awaiting host `screencap -p` PNG upload.
+ */
+data class ShotWaitWindow(
+    val node: Int,
+    val checkpoint: String,
+    val tStartMs: Long,
+    val tEndMs: Long,
+)
+
+/**
  * Validated PNG file stored in the session cache along with its [ShotIndexEntry] metadata.
  */
 data class StoredShotAsset(
@@ -72,6 +82,7 @@ class ShotCaptureCoordinator(
     private val nextShotChannel = Channel<ShotSlot>(capacity = Channel.UNLIMITED)
     private val slots = LinkedHashMap<Int, ShotSlot>()
     private val storedShots = mutableListOf<StoredShotAsset>()
+    private val waitWindows = mutableListOf<ShotWaitWindow>()
 
     private var totalAcceptedBytes: Long = 0L
     private var inFlightUploads: Int = 0
@@ -122,11 +133,13 @@ class ShotCaptureCoordinator(
             if (slot.state == SlotState.PENDING) {
                 slot.state = SlotState.TIMED_OUT
                 partial = true
+                recordWaitWindowLocked(slot)
                 ShotCheckpointOutcome.TimedOut(slot.node, slot.checkpoint)
             } else if (slot.uploadDeferred.isCompleted) {
                 slot.uploadDeferred.getCompleted()
             } else {
                 partial = true
+                recordWaitWindowLocked(slot)
                 ShotCheckpointOutcome.TimedOut(slot.node, slot.checkpoint)
             }
         }
@@ -260,6 +273,7 @@ class ShotCaptureCoordinator(
                 claimed.state = SlotState.UPLOADED
                 totalAcceptedBytes += valid.sizeBytes
                 storedShots += StoredShotAsset(entry = entry, file = finalFile)
+                waitWindows += ShotWaitWindow(node, claimed.checkpoint, claimed.tRequestedMs, entry.tCapturedMs)
                 ShotIngestResult.Accepted(entry)
             }
 
@@ -324,6 +338,15 @@ class ShotCaptureCoordinator(
     }
 
     fun snapshotStoredShots(): List<StoredShotAsset> = synchronized(lock) { storedShots.toList() }
+
+    fun snapshotWaitWindows(): List<ShotWaitWindow> = synchronized(lock) { waitWindows.toList() }
+
+    private fun recordWaitWindowLocked(slot: ShotSlot) {
+        val tEnd = clockAnchor.relativeMs().coerceAtLeast(slot.tRequestedMs)
+        if (waitWindows.none { it.node == slot.node }) {
+            waitWindows += ShotWaitWindow(slot.node, slot.checkpoint, slot.tRequestedMs, tEnd)
+        }
+    }
 
     fun currentCaptureStatus(): String = synchronized(lock) {
         abortStatus ?: if (partial) DiagnosticsCaptureStatuses.PARTIAL else DiagnosticsCaptureStatuses.COMPLETE

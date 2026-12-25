@@ -123,6 +123,7 @@ class UiAutomationEngine private constructor(
         return UiVisibleResponse(
             revision = snapshot?.revision ?: 0L,
             page = snapshot?.currentPage,
+            activeOverlay = snapshot?.activeOverlay,
             elements = hostBridge?.listVisibleElements().orEmpty(),
         )
     }
@@ -137,7 +138,9 @@ class UiAutomationEngine private constructor(
             onSuccess = { page ->
                 UiChildrenResponse(
                     ok = true, revision = snapshot.revision, parentId = parentId,
-                    loading = page.loading, nextCursor = page.nextCursor, items = page.items,
+                    loading = page.loading, nextCursor = page.nextCursor,
+                    totalCount = page.totalCount, cachedCount = page.cachedCount,
+                    isPartial = page.isPartial, items = page.items,
                 )
             },
             onFailure = {

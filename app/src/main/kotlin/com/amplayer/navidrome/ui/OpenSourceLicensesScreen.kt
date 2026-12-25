@@ -62,6 +62,12 @@ import com.mikepenz.aboutlibraries.entity.Library
 import com.mikepenz.aboutlibraries.ui.compose.android.produceLibraries
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.Text
+import com.amplayer.navidrome.automation.ui.AutomationLicenseEntry
+import com.amplayer.navidrome.automation.ui.LocalUiAutomationRegistry
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import ui.feice.mochi.list.LocalMochiListItemSpacing
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.list.rows
@@ -105,6 +111,19 @@ fun OpenSourceLicensesScreen(
     }
 
     BackHandler(enabled = selectedLibrary == null, onBack = onBack)
+    RegisterAutomationScrollContainer(containerId = "settings.licenses", listState = listState)
+    val automationRegistry = LocalUiAutomationRegistry.current
+    val loadedLibraries = libraries?.libraries
+    androidx.compose.runtime.LaunchedEffect(automationRegistry, loadedLibraries) {
+        automationRegistry?.openSourceLicenseItems = loadedLibraries.orEmpty().map { lib ->
+            AutomationLicenseEntry(
+                id = lib.uniqueId,
+                name = lib.name,
+                version = lib.artifactVersion?.trim()?.takeIf(String::isNotEmpty),
+                licenses = formatOpenSourceLibraryLicenseNames(lib.licenses.map { it.name }),
+            )
+        }
+    }
 
     Box(
         modifier = modifier
@@ -114,9 +133,9 @@ fun OpenSourceLicensesScreen(
                 enabled = dialogBackdropTracker.isActive,
             )
             .background(colors.bgGroupedPrimary)
+            .automationTarget("settings.licenses", AutomationTargetType.DIALOG, interactive = false)
             .testTag("open_source_licenses_screen"),
     ) {
-        val loadedLibraries = libraries?.libraries
         val componentsHeader = loadedLibraries
             ?.takeIf { it.isNotEmpty() }
             ?.let { stringResource(R.string.licenses_components_header, it.size) }
@@ -234,6 +253,15 @@ fun OpenSourceLicensesScreen(
     }
 
     val shownLibrary = selectedLibrary ?: lastSelectedLibrary
+    if (selectedLibrary != null) {
+        RegisterAutomationOverlay(
+            overlayId = "settings.licenses.dialog",
+            occludedTargetPrefix = "*",
+            onBack = { selectedLibrary = null },
+            allowedTargetPrefixes = listOf("settings.licenses.dialog"),
+        )
+    }
+    val closeLicenseLabel = stringResource(R.string.licenses_close)
     CompositionLocalProvider(
         LocalLiquidBackdrop provides dialogBackdrop,
         LocalModalBackdropDemandTracker provides dialogBackdropTracker,
@@ -243,10 +271,23 @@ fun OpenSourceLicensesScreen(
                 visible = selectedLibrary != null,
                 onDismissRequest = { selectedLibrary = null },
                 title = shownLibrary?.name.orEmpty(),
-                modifier = Modifier.testTag("license_detail_dialog"),
+                modifier = Modifier
+                    .testTag("license_detail_dialog")
+                    .automationTarget(
+                        id = "settings.licenses.dialog",
+                        type = AutomationTargetType.DIALOG,
+                        label = shownLibrary?.name,
+                        interactive = false,
+                    )
+                    .automationTarget(
+                        id = "settings.licenses.dialog.close",
+                        type = AutomationTargetType.BUTTON,
+                        label = closeLicenseLabel,
+                        onClick = { selectedLibrary = null },
+                    ),
                 actions = listOf(
                     weiloDialogAction(
-                        label = stringResource(R.string.licenses_close),
+                        label = closeLicenseLabel,
                         role = MochiDialogActionRole.Cancel,
                         onClick = { selectedLibrary = null },
                     ),
@@ -281,6 +322,14 @@ private fun OpenSourceLibraryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .automationTarget(
+                id = "settings.licenses.item",
+                type = AutomationTargetType.BUTTON,
+                label = library.name,
+                dataId = library.uniqueId,
+                entryId = library.uniqueId,
+                onClick = onClick,
+            )
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -90,8 +90,8 @@ object UiTargetCatalogSpec {
         t("library", "tab", "Library root tab", actions = ACT_CLICK_SCROLL),
         t("search", "tab", "Search root tab", actions = ACT_CLICK_SCROLL),
         t("search.input", "search", "Search query input field",
-            params = listOf(p("query", desc = "Search text to enter")),
-            actions = listOf(UiNavActions.CLICK, UiNavActions.INPUT_TEXT)),
+            params = listOf(p("query", desc = "Search text to enter"), p("submit", "bool", false, "Submit search immediately")),
+            actions = listOf(UiNavActions.CLICK, UiNavActions.INPUT_TEXT, UiNavActions.SUBMIT)),
         t("search.tab", "search", "Search result category tab",
             params = listOf(p("tabId", required = true, desc = "Search category tab key")),
             actions = ACT_CLICK),
@@ -220,7 +220,9 @@ object UiTargetCatalogSpec {
         t("settings.gestures.predictive_back", "settings", "Predictive back gesture toggle inside personalization settings",
             params = alignParams, actions = ACT_CLICK_SCROLL, via = listOf("settings", "settings.appearance", "settings.personalization")),
         t("settings.personalization.artist_page_style", "settings", "Artist page layout style selector (iOS 26 / iOS 27) inside personalization settings",
-            params = alignParams, actions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL), via = listOf("settings", "settings.appearance", "settings.personalization"), type = "button"),
+            params = listOf(p("option", "enum", false, "Artist page layout style", listOf("ios26", "ios27"))) + alignParams,
+            actions = listOf("read", UiNavActions.CLICK, UiNavActions.SET_OPTION, UiNavActions.SCROLL),
+            via = listOf("settings", "settings.appearance", "settings.personalization"), type = "button"),
         t("settings.playback_audio", "settings", "Playback and audio quality subpage",
             actions = ACT_CLICK_SCROLL, via = listOf("settings")),
         t("settings.hifi_dsp", "settings", "Hi-Fi audio and DSP settings subpage",
@@ -257,7 +259,7 @@ object UiTargetCatalogSpec {
                 p("instanceId", required = false, desc = "Multi-instance discriminator"),
             ),
             actions = ACT_CLICK_SCROLL, via = listOf("servers")),
-    )
+    ) + UiTargetCatalogExtendedTargets.ALL
 
     private val targetsById: Map<String, UiTargetDescriptor> = ALL_TARGETS.associateBy { it.id }
 
@@ -318,7 +320,9 @@ object UiTargetCatalogSpec {
     ): Pair<String, String>? {
         val id = descriptor.id
         if (id in snapshot.unavailableTargets) {
-            return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Target '$id' is unavailable for the active source"
+            val detail = snapshot.unavailableTargetReasons[id]
+            val msg = if (detail != null) "Target '$id' is unavailable ($detail)" else "Target '$id' is unavailable for the active source"
+            return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to msg
         }
         if (id in PLUGIN_ONLY_TARGETS && snapshot.activeSourceKind != UiSourceKind.PLUGIN) {
             return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Target '$id' requires an active plugin source"
@@ -352,11 +356,12 @@ object UiTargetCatalogSpec {
     ): UiTargetDescriptor {
         val blocker = evaluateAvailability(descriptor, snapshot)
         return if (blocker == null) {
-            descriptor.copy(reachable = true, unavailableReason = null)
+            descriptor.copy(reachable = true, unavailableReason = null, unreachableReason = null)
         } else {
             descriptor.copy(
                 reachable = false,
                 unavailableReason = blocker.first,
+                unreachableReason = UiTargetCatalogExtendedTargets.resolveUnreachableReason(descriptor, snapshot, blocker.first),
                 requiresLogin = descriptor.requiresLogin || blocker.first == UiNavErrorCodes.REQUIRES_LOGIN,
             )
         }
@@ -454,5 +459,5 @@ object UiFeatureCoverageManifest {
         cov("servers.root", "servers", notes = "Servers and source manager"),
         cov("servers.shares", "servers.shares", notes = "Remote public shares management sheet"),
         cov("servers.plugin.detail", "servers.plugin.detail", notes = "Installed plugin or instance detail view"),
-    )
+    ) + UiTargetCatalogExtendedTargets.COVERAGE
 }

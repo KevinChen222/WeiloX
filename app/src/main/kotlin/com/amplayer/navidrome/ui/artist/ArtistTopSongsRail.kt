@@ -117,6 +117,7 @@ internal fun ArtistTopSongsRail(
             secondaryInk = state.secondaryInk,
             topPadding = headerTopPadding,
             bottomPadding = metrics.sectionHeaderToContentGap,
+            sectionId = "top_songs",
         )
         LazyRow(
             modifier = Modifier.fillMaxWidth().testTag("artist_top_songs_rail"),

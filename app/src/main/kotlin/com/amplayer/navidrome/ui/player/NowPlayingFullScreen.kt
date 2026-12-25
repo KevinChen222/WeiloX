@@ -45,6 +45,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.AutomationLyricsTelemetry
+import com.amplayer.navidrome.automation.ui.LocalUiAutomationRegistry
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkBackground
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
@@ -265,16 +267,13 @@ fun NowPlayingFullScreen(
             showLyricsControlsSheet = uiController.showLyricsControlsSheet,
         )
     val lyricsControlsShown = !isPortraitLyricsActive || lyricsControlsState.controlsVisible
+    LocalUiAutomationRegistry.current?.lyricsTelemetry = AutomationLyricsTelemetry(
+        offsetMs = lyricsState.userOffsetMs, blurEnabled = lyricsState.inactiveLineBlurEnabled,
+        immersive = isPortraitLyricsActive && !lyricsControlsShown,
+    )
     val controlsFadeShiftState = animateFloatAsState(
-        targetValue = if (lyricsControlsShown) {
-            LyricsControlsAutoHideMath.CONTROLS_FADE_SHIFT_SHOWN
-        } else {
-            LyricsControlsAutoHideMath.CONTROLS_FADE_SHIFT_HIDDEN
-        },
-        animationSpec = appleMusicLyricsControlsFadeSpring(
-            controlsVisible = lyricsControlsShown,
-            motionConfig = motionConfig,
-        ),
+        targetValue = if (lyricsControlsShown) LyricsControlsAutoHideMath.CONTROLS_FADE_SHIFT_SHOWN else LyricsControlsAutoHideMath.CONTROLS_FADE_SHIFT_HIDDEN,
+        animationSpec = appleMusicLyricsControlsFadeSpring(controlsVisible = lyricsControlsShown, motionConfig = motionConfig),
         label = "lyrics_controls_fade_shift",
     )
 

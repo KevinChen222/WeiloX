@@ -35,6 +35,9 @@ data class UiHostSnapshot(
     val isSettingsOpen: Boolean = false,
     val settingsSubPage: String? = null,
     val isServersOpen: Boolean = false,
+    val isLicensesOpen: Boolean = false,
+    val isDownloadsOpen: Boolean = false,
+    val activeOverlay: String? = null,
     val openMenuOwner: String? = null,
     val blockingDialogTag: String? = null,
     val searchQuery: String? = null,
@@ -44,6 +47,7 @@ data class UiHostSnapshot(
     val isLoggedIn: Boolean = true,
     val hasLocalSource: Boolean = false,
     val unavailableTargets: Set<String> = emptySet(),
+    val unavailableTargetReasons: Map<String, String> = emptyMap(),
     val loginRequiredTargets: Set<String> = emptySet(),
     val density: Float = 1f,
     val viewportHeightPx: Float = 0f,
@@ -51,6 +55,7 @@ data class UiHostSnapshot(
     val bottomInsetPx: Float = 0f,
     val imeInsetPx: Float = 0f,
     val settled: Boolean = true,
+    val settleReason: String? = null,
     val serverKind: String = when (activeSourceKind) {
         UiSourceKind.LOCAL -> "local_folder"
         UiSourceKind.PLUGIN -> "plugin"
@@ -128,6 +133,8 @@ data class UiTargetInspection(
     val selected: Boolean? = null,
     val occluded: Boolean = false,
     val settled: Boolean = true,
+    val settleReason: String? = null,
+    val activeOverlay: String? = null,
     val label: String? = null,
     val entryId: String? = null,
     val menuOwner: String? = null,
@@ -145,6 +152,9 @@ data class UiChildrenPage(
     val loading: Boolean = false,
     val nextCursor: String? = null,
     val items: List<UiChildItem> = emptyList(),
+    val totalCount: Int = items.size,
+    val cachedCount: Int? = null,
+    val isPartial: Boolean = false,
 )
 
 /**
@@ -164,6 +174,11 @@ interface UiAutomationHostBridge {
     suspend fun executeStep(step: UiNavStepSpec): UiStepExecutionOutcome
 
     suspend fun waitForSettled(timeoutMs: Long = DEFAULT_SETTLE_TIMEOUT_MS): Boolean
+
+    suspend fun waitForSettledWithReason(timeoutMs: Long = DEFAULT_SETTLE_TIMEOUT_MS): Pair<Boolean, String> {
+        val settled = waitForSettled(timeoutMs)
+        return settled to if (settled) "settled" else "transition_timeout"
+    }
 
     suspend fun inspectTarget(
         targetId: String,

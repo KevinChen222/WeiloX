@@ -31,6 +31,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -92,6 +94,7 @@ internal fun HomeShelfGenreCard(
         modifier = Modifier
             .width(cardMetrics.coverSize)
             .height(cardMetrics.rowHeight)
+            .automationTarget("home.section.item", AutomationTargetType.BUTTON, label = item.title, dataId = genre.name, entryId = sourceKey, onClick = { onOpenGenre(genre.name) })
             .testTag(sourceKey)
             .clickable(
                 interactionSource = cardInteraction,
@@ -177,6 +180,7 @@ internal fun HomeShelfArtistRadioCard(
         modifier = Modifier
             .width(cardMetrics.coverSize)
             .height(cardMetrics.rowHeight)
+            .automationTarget("home.section.item", AutomationTargetType.BUTTON, label = item.title, dataId = artist.id, entryId = sourceKey, onClick = { onPlayArtistRadio(artist) })
             .testTag(sourceKey)
             .clickable(
                 interactionSource = cardInteraction,

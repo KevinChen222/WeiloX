@@ -75,7 +75,7 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
 
     fun handlesCallMethod(normalizedMethod: String, extras: Map<String, String>): Boolean = when (normalizedMethod) {
         METHOD_PREPARE, METHOD_START -> true
-        DebugNavigationRouteHandler.METHOD_GOTO -> shouldInterceptGoto(extras)
+        DebugNavigationRouteHandler.METHOD_GOTO, DebugProviderDispatcher.METHOD_ACT -> shouldInterceptGoto(extras)
         else -> false
     }
 
@@ -102,6 +102,7 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
         METHOD_PREPARE -> handlePrepare(arg, extras)
         METHOD_START -> handleStart(arg, extras)
         DebugNavigationRouteHandler.METHOD_GOTO -> handleDiagnosticGoto(arg, extras)
+        DebugProviderDispatcher.METHOD_ACT -> handleDiagnosticAct(arg, extras)
         else -> DebugProviderResponses.error(
             DebugProviderResponses.HTTP_NOT_IMPLEMENTED,
             AutomationErrorCodes.NOT_IMPLEMENTED,
@@ -349,6 +350,19 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
                 "Navigation 'goto' requires a target identifier",
             )
         return toStartDispatchResult(coordinator.runOneShotGoto(targetId, extras))
+    }
+
+    private suspend fun handleDiagnosticAct(arg: String?, extras: Map<String, String>): DispatchResult {
+        val targetId = arg?.trim()?.takeIf { it.isNotEmpty() }
+            ?: extras["target"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: extras["targetId"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return DebugProviderResponses.error(
+                DebugProviderResponses.HTTP_BAD_REQUEST,
+                AutomationErrorCodes.BAD_REQUEST,
+                "Navigation 'act' requires a target identifier",
+            )
+        val action = extras["action"]?.trim()?.takeIf { it.isNotEmpty() } ?: "click"
+        return toStartDispatchResult(coordinator.runOneShotAct(targetId, action, extras))
     }
 
     private fun toStartDispatchResult(outcome: DiagnosticsStartOutcome): DispatchResult = when (outcome) {

@@ -32,7 +32,6 @@ import java.util.Optional
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -183,6 +182,13 @@ class DiagnosticsSessionCoordinator private constructor(
     }
 
     suspend fun runOneShotGoto(targetId: String, extras: Map<String, String>): DiagnosticsStartOutcome =
+        runOneShot(targetId, extras)
+
+    suspend fun runOneShotAct(targetId: String, action: String, extras: Map<String, String>): DiagnosticsStartOutcome = runOneShot(
+        targetId, extras + mapOf(DiagnosticsActExecution.EXTRA_METHOD to DiagnosticsActExecution.METHOD_ACT, DiagnosticsActExecution.EXTRA_ACTION to action),
+    )
+
+    private suspend fun runOneShot(targetId: String, extras: Map<String, String>): DiagnosticsStartOutcome =
         when (val prepared = prepare(targetId, extras)) {
             is DiagnosticsPrepareOutcome.Denied -> DiagnosticsStartOutcome.Denied(
                 prepared.statusCode, prepared.errorCode, prepared.message, prepared.requestId,
@@ -321,12 +327,13 @@ class DiagnosticsSessionCoordinator private constructor(
                 }
             }
 
-            if (preRollMs > 0L && synchronized(lock) { session.abortStatus == null }) {
-                sampleAllSamplersNow(session, -1)
-                delay(preRollMs)
-            }
+            DiagnosticsActExecution.runPreRoll(session, preRollMs, lock) { stepIdx -> sampleAllSamplersNow(session, stepIdx) }
 
-            if (targetId != null) {
+            if (targetId != null && DiagnosticsActExecution.isActSession(extras)) {
+                navResult = DiagnosticsActExecution.executeActTarget(
+                    session, targetId, extras, preRollMs, postRollMs, lock, uiEngine,
+                ) { stepIdx -> sampleAllSamplersNow(session, stepIdx) }
+            } else if (targetId != null) {
                 val observer = DiagnosticsSessionSupport.createStepObserver(session, extras, lock) { stepIdx ->
                     sampleAllSamplersNow(session, stepIdx)
                 }
@@ -352,10 +359,7 @@ class DiagnosticsSessionCoordinator private constructor(
             }
 
             val navSucceeded = navResult?.ok ?: true
-            if (postRollMs > 0L && navSucceeded && synchronized(lock) { session.abortStatus == null }) {
-                sampleAllSamplersNow(session, -1)
-                delay(postRollMs)
-            }
+            if (navSucceeded) DiagnosticsActExecution.runPostRoll(session, postRollMs, lock) { sampleAllSamplersNow(session, it) }
             if (navSucceeded && synchronized(lock) { session.abortStatus == null }) {
                 session.videoCoordinator?.markCompleted()
             }

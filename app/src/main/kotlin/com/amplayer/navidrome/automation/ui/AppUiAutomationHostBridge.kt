@@ -69,11 +69,12 @@ class AppUiAutomationHostBridge internal constructor(
     private val actionExecutor = AppUiAutomationActionExecutor(
         registry = registry,
         targetRegistry = targetRegistry,
+        playbackController = playbackController,
         stepExecutor = stepExecutor,
         scrollExecutor = scrollExecutor,
         uiDispatcher = uiDispatcher,
     )
-    private val childrenProvider = AppUiAutomationChildrenProvider(playbackController)
+    private val childrenProvider = AppUiAutomationChildrenProvider(playbackController, registry)
 
     override fun currentSnapshot(): UiHostSnapshot {
         val bindings = registry.bindings ?: return UiHostSnapshot(
@@ -111,14 +112,27 @@ class AppUiAutomationHostBridge internal constructor(
         val installedPluginCount = pluginManager?.installedPlugins?.value?.size ?: 0
         val playback = playbackController.playbackState.value
         val hasPlaybackQueue = playback.currentSong != null || playback.queueSnapshot.items.isNotEmpty()
-        val unavailableTargets = buildSet {
-            if (!hasPlaybackQueue) addAll(PLAYER_TARGET_IDS)
-            val offlineMode = bindings.uiSettingsViewModel.offlineMode.value
-            val pluginSupportsDownload = activeCaps?.supportsDownload == true
-            if (offlineMode || sourceKind == UiSourceKind.LOCAL || (sourceKind == UiSourceKind.PLUGIN && !pluginSupportsDownload)) {
-                add("library.playlist.track.more.cache")
+        val unavailableTargets = LinkedHashSet<String>()
+        val unavailableTargetReasons = LinkedHashMap<String, String>()
+        if (!hasPlaybackQueue) {
+            for (id in PLAYER_TARGET_IDS) {
+                unavailableTargets += id
+                unavailableTargetReasons[id] = "no_active_playback_queue"
             }
-            addAll(resolveUnavailableArtistStyleTargets(bindings.uiSettingsViewModel.artistPageStyle.value))
+        }
+        val offlineMode = bindings.uiSettingsViewModel.offlineMode.value
+        val pluginSupportsDownload = activeCaps?.supportsDownload == true
+        if (offlineMode || sourceKind == UiSourceKind.LOCAL || (sourceKind == UiSourceKind.PLUGIN && !pluginSupportsDownload)) {
+            unavailableTargets += "library.playlist.track.more.cache"
+            unavailableTargetReasons["library.playlist.track.more.cache"] = when {
+                offlineMode -> "offline_mode_enabled"
+                sourceKind == UiSourceKind.LOCAL -> "local_source_already_offline"
+                else -> "source_lacks_download_support"
+            }
+        }
+        for (id in resolveUnavailableArtistStyleTargets(bindings.uiSettingsViewModel.artistPageStyle.value)) {
+            unavailableTargets += id
+            unavailableTargetReasons[id] = "requires_ios27_artist_page_style"
         }
         val activeMenu = resolveActiveContextMenu(bindings)
         val openMenuOwner = activeMenu?.takeIf { it.isVisible || it.isSettledOpen }?.activeAnchorId
@@ -128,6 +142,7 @@ class AppUiAutomationHostBridge internal constructor(
         } else {
             null
         }
+        val (settledNow, settleReasonNow) = resolveSettleState(bindings)
         return UiHostSnapshot(
             revision = registry.currentRevision,
             currentPage = pageInfo.currentPage,
@@ -141,8 +156,11 @@ class AppUiAutomationHostBridge internal constructor(
             isSettingsOpen = pageInfo.isSettingsOpen,
             settingsSubPage = pageInfo.settingsSubPage,
             isServersOpen = pageInfo.isServersOpen,
+            isLicensesOpen = pageInfo.isLicensesOpen,
+            isDownloadsOpen = pageInfo.isDownloadsOpen,
+            activeOverlay = resolveActiveOverlayId(bindings, registry),
             openMenuOwner = openMenuOwner,
-            blockingDialogTag = resolveBlockingDialogTag(bindings),
+            blockingDialogTag = resolveShellBlockingDialogTag(bindings),
             searchQuery = bindings.libraryBrowseViewModel.searchQuery.value.takeIf { it.isNotEmpty() },
             activeSearchTab = activeSearchTab,
             activeSourceId = activeServerId?.value,
@@ -150,12 +168,14 @@ class AppUiAutomationHostBridge internal constructor(
             isLoggedIn = isLoggedIn,
             hasLocalSource = hasLocalSource,
             unavailableTargets = unavailableTargets,
+            unavailableTargetReasons = unavailableTargetReasons,
             density = bindings.densityProvider(),
             viewportHeightPx = bindings.viewportHeightPxProvider(),
             topInsetPx = bindings.topInsetPxProvider(),
             bottomInsetPx = bindings.bottomInsetPxProvider(),
             imeInsetPx = bindings.imeInsetPxProvider(),
-            settled = isHostSettled(bindings),
+            settled = settledNow,
+            settleReason = settleReasonNow,
             pluginPackageId = activeServerId?.pluginPackageIdOrNull,
             pluginInstanceId = activeServerId?.pluginInstanceIdOrNull,
             installedPluginCount = installedPluginCount,
@@ -177,7 +197,7 @@ class AppUiAutomationHostBridge internal constructor(
             val rect = target.boundsPx ?: continue
             if (rect.isEmpty) continue
             if (viewportHeight > 0f && (rect.bottom <= 0f || rect.top >= viewportHeight)) continue
-            val occluded = registry.occludingOverlayFor(target.targetId) != null
+            val occluded = isTargetOccludedByOverlay(target.targetId, bindings, registry)
             results += UiVisibleElement(
                 targetId = target.targetId,
                 role = target.role,
@@ -198,11 +218,7 @@ class AppUiAutomationHostBridge internal constructor(
         if (activeMenu != null && activeMenu.isSettledOpen) {
             val owner = activeMenu.activeAnchorId
             for (item in activeMenu.visibleMenuItems) {
-                val targetId = if (item.id == MENU_ACTION_ID_DOWNLOAD && owner?.startsWith("playlist_track_menu_") == true) {
-                    "library.playlist.track.more.cache"
-                } else {
-                    "menu.item.${item.id}"
-                }
+                val targetId = mapContextMenuItemToTargetId(item.id, owner)
                 results += UiVisibleElement(
                     targetId = targetId,
                     role = "menu_item",
@@ -229,18 +245,28 @@ class AppUiAutomationHostBridge internal constructor(
     override suspend fun executeStep(step: UiNavStepSpec): UiStepExecutionOutcome =
         stepExecutor.executeStep(step)
 
-    override suspend fun waitForSettled(timeoutMs: Long): Boolean {
-        val bindings = registry.bindings ?: return false
+    override suspend fun waitForSettled(timeoutMs: Long): Boolean =
+        waitForSettledWithReason(timeoutMs).first
+
+    override suspend fun waitForSettledWithReason(timeoutMs: Long): Pair<Boolean, String> {
+        val bindings = registry.bindings ?: return false to "bridge_unavailable"
         return withContext(AndroidUiDispatcher.Main) {
-            val settled = withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
-                snapshotFlow { isHostSettled(bindings) }.first { it }
+            val uiSettled = withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
+                snapshotFlow { isUiTransitionSettled(bindings) }.first { it }
                 true
             } ?: false
-            if (settled) {
-                withFrameNanos { }
-                withFrameNanos { }
+            if (!uiSettled) return@withContext false to "transition_timeout"
+            withFrameNanos { }
+            withFrameNanos { }
+            if (isActiveRouteLoading(bindings)) {
+                val metadataBudgetMs = minOf(METADATA_SETTLE_GRACE_MS, (timeoutMs / 4L).coerceAtLeast(50L))
+                val metadataReady = withTimeoutOrNull(metadataBudgetMs) {
+                    snapshotFlow { !isActiveRouteLoading(bindings) }.first { it }
+                    true
+                } ?: false
+                if (!metadataReady) return@withContext true to "ui_settled_metadata_loading"
             }
-            settled
+            true to "settled"
         }
     }
 
@@ -256,10 +282,11 @@ class AppUiAutomationHostBridge internal constructor(
         if (normalizedId == "library.header.title") {
             return inspectLibraryStickyHeader(bindings, density)
         }
-        if (normalizedId == "library.playlist.track.more.cache") {
-            return inspectMenuActionTarget(bindings, MENU_ACTION_ID_DOWNLOAD, density)
+        resolveHostMenuActionIdForTarget(normalizedId)?.let { hostActionId ->
+            return inspectMenuActionTarget(bindings, hostActionId, density)
         }
-
+        val activeOverlay = resolveActiveOverlayId(bindings, registry)
+        val (settledNow, settleReasonNow) = resolveSettleState(bindings)
         val matchingRegistered = filterRegisteredTargets(registry.findTargetsById(normalizedId), params)
         if (matchingRegistered.size > 1) {
             val candidates = matchingRegistered.mapIndexed { idx, target ->
@@ -270,14 +297,17 @@ class AppUiAutomationHostBridge internal constructor(
                     index = idx,
                 )
             }
-            return UiTargetInspection(found = true, visible = true, candidates = candidates, settled = isHostSettled(bindings))
+            return UiTargetInspection(
+                found = true, visible = true, candidates = candidates,
+                settled = settledNow, settleReason = settleReasonNow, activeOverlay = activeOverlay,
+            )
         }
         val target = matchingRegistered.firstOrNull()
         if (target != null) {
             val rect = target.boundsPx
             val visible = rect != null && !rect.isEmpty &&
                 (viewportHeight <= 0f || (rect.bottom > 0f && rect.top < viewportHeight))
-            val occluded = registry.occludingOverlayFor(target.targetId) != null
+            val occluded = isTargetOccludedByOverlay(target.targetId, bindings, registry)
             return UiTargetInspection(
                 found = true,
                 visible = visible,
@@ -285,7 +315,9 @@ class AppUiAutomationHostBridge internal constructor(
                 checked = target.checked,
                 selected = target.selected,
                 occluded = occluded,
-                settled = isHostSettled(bindings),
+                settled = settledNow,
+                settleReason = settleReasonNow,
+                activeOverlay = activeOverlay,
                 label = target.label,
                 entryId = target.entryId,
                 boundsDp = rect?.toUiRectDp(density),
@@ -306,12 +338,17 @@ class AppUiAutomationHostBridge internal constructor(
                 found = true,
                 visible = true,
                 enabled = true,
-                settled = isHostSettled(bindings),
+                settled = settledNow,
+                settleReason = settleReasonNow,
+                activeOverlay = activeOverlay,
                 entryId = pageInfo.currentEntityId ?: pageInfo.currentSectionId,
                 properties = pageProps,
             )
         }
-        return UiTargetInspection(found = false, visible = false, settled = isHostSettled(bindings))
+        return UiTargetInspection(
+            found = false, visible = false, settled = settledNow,
+            settleReason = settleReasonNow, activeOverlay = activeOverlay,
+        )
     }
 
     override suspend fun executeAction(
@@ -391,16 +428,24 @@ class AppUiAutomationHostBridge internal constructor(
         return filtered
     }
 
-    private fun isHostSettled(bindings: AppShellAutomationBindings): Boolean {
+    private fun isUiTransitionSettled(bindings: AppShellAutomationBindings): Boolean {
         val player = bindings.playerSheetState
         val playerSettled = !player.isDragging && (!player.isVisible || player.isSettledExpanded)
         val modalSettled = bindings.navState.modalOverlay == bindings.navState.renderedModalOverlay &&
             bindings.isModalSettledProvider()
         val menu = resolveActiveContextMenu(bindings)
         val menuSettled = menu == null || !menu.isVisible || menu.isSettledOpen
-        val routeSettled = !isActiveRouteLoading(bindings)
-        return playerSettled && modalSettled && menuSettled && routeSettled
+        return playerSettled && modalSettled && menuSettled
     }
+
+    private fun resolveSettleState(bindings: AppShellAutomationBindings): Pair<Boolean, String> = when {
+        !isUiTransitionSettled(bindings) -> false to "transition_in_progress"
+        isActiveRouteLoading(bindings) -> true to "ui_settled_metadata_loading"
+        else -> true to "settled"
+    }
+
+    private fun isHostSettled(bindings: AppShellAutomationBindings): Boolean =
+        isUiTransitionSettled(bindings)
 
     private fun isActiveRouteLoading(bindings: AppShellAutomationBindings): Boolean {
         val vm = bindings.libraryBrowseViewModel
@@ -419,18 +464,9 @@ class AppUiAutomationHostBridge internal constructor(
         }
     }
 
-    private fun resolveBlockingDialogTag(bindings: AppShellAutomationBindings): String? {
-        if (bindings.serverSessionViewModel.pendingRemoval.value != null) return "server_removal_dialog"
-        val vm = bindings.libraryBrowseViewModel
-        return when {
-            vm.artistPickerTargets.value.isNotEmpty() -> "artist_picker_dialog"
-            vm.mediaInfoSong.value != null -> "media_info_dialog"
-            vm.ratingSong.value != null -> "song_rating_dialog"
-            else -> null
-        }
-    }
-
     internal companion object {
+        private const val METADATA_SETTLE_GRACE_MS: Long = 300L
+
         val IOS27_ONLY_ARTIST_TARGET_IDS: Set<String> = setOf(
             "library.artist.detail.share",
             "library.artist.detail.info",
@@ -441,13 +477,12 @@ class AppUiAutomationHostBridge internal constructor(
             if (artistPageStyle == ArtistPageStyle.IOS_27) emptySet() else IOS27_ONLY_ARTIST_TARGET_IDS
 
         val PLAYER_TARGET_IDS: Set<String> = setOf(
-            "player",
-            "player.controls",
-            "player.queue",
-            "player.queue.current",
-            "player.queue.item",
-            "player.lyrics",
-            "player.lyrics.share",
+            "player", "player.controls", "player.play_pause", "player.previous", "player.next",
+            "player.seek_bar", "player.favorite", "player.more", "player.signal_path", "player.toolbox",
+            "player.lyrics_button", "player.queue_button", "player.queue", "player.queue.current",
+            "player.queue.item", "player.queue.shuffle", "player.queue.repeat", "player.queue.autoplay",
+            "player.queue.history", "player.lyrics", "player.lyrics.canvas", "player.lyrics.more",
+            "player.lyrics.controls_sheet", "player.lyrics.share",
         )
     }
 }

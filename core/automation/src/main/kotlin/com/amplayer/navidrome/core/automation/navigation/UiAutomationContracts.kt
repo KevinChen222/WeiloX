@@ -53,8 +53,11 @@ object UiNavActions {
     const val BACK: String = "back"
     const val INPUT_TEXT: String = "input_text"
     const val SET_SLIDER: String = "set_slider"
+    const val SET_OPTION: String = "set_option"
+    const val DISMISS: String = "dismiss"
+    const val SUBMIT: String = "submit"
 
-    val ALL: Set<String> = setOf(CLICK, LONG_CLICK, SCROLL, BACK, INPUT_TEXT, SET_SLIDER)
+    val ALL: Set<String> = setOf(CLICK, LONG_CLICK, SCROLL, BACK, INPUT_TEXT, SET_SLIDER, SET_OPTION, DISMISS, SUBMIT)
 }
 
 /**
@@ -139,6 +142,7 @@ data class UiTargetDescriptor(
     val supportedVia: List<String> = emptyList(),
     val reachable: Boolean = true,
     val unavailableReason: String? = null,
+    val unreachableReason: String? = null,
     val requiresLogin: Boolean = false,
     val protectedFromMutation: Boolean = false,
     val type: String = "custom",
@@ -198,6 +202,7 @@ data class UiVisibleResponse(
     val protocolVersion: Int = AUTOMATION_PROTOCOL_VERSION,
     val revision: Long = 0L,
     val page: String? = null,
+    val activeOverlay: String? = null,
     val elements: List<UiVisibleElement>,
 )
 
@@ -227,6 +232,9 @@ data class UiChildrenResponse(
     val parentId: String,
     val loading: Boolean = false,
     val nextCursor: String? = null,
+    val totalCount: Int = 0,
+    val cachedCount: Int? = null,
+    val isPartial: Boolean = false,
     val items: List<UiChildItem>,
 )
 
@@ -308,6 +316,7 @@ data class UiNavigationResult(
     val selected: Boolean? = null,
     val value: String? = null,
     val settled: Boolean = false,
+    val settleReason: String? = null,
     val actionExecuted: Boolean = false,
     val executionMode: UiExecutionMode? = null,
     val actualAlignErrorDp: Float? = null,

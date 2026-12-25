@@ -42,6 +42,7 @@ import ui.feice.mochi.basic.MochiDialogScrollContentDefaults
 import ui.feice.mochi.basic.MochiSheet
 import ui.feice.mochi.basic.MochiSheetContent
 import ui.feice.mochi.basic.MochiSheetDetent
+import com.amplayer.navidrome.core.designsystem.automation.RegisterAutomationOverlayHook
 import ui.feice.mochi.basic.MochiSheetHeader
 import ui.feice.mochi.basic.MochiSheetState
 import ui.feice.mochi.basic.rememberMochiSheetState
@@ -236,6 +237,11 @@ fun WeiloMochiDialog(
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val currentOnDismiss by rememberUpdatedState(onDismissRequest)
+    if (visible) {
+        RegisterAutomationOverlayHook("mochi_dialog", "*", listOf("settings.licenses.dialog", "mochi_dialog")) {
+            if (dismissOnBack) currentOnDismiss()
+        }
+    }
     val backdropTracker = LocalModalBackdropDemandTracker.current
     AcquireModalBackdropDemand(
         active = rememberDialogBackdropDemandActive(visible),
@@ -331,6 +337,9 @@ fun WeiloMochiConfirmationDialog(
         return
     }
     val immutableActions = remember(actions) { actions.toImmutableList() }
+    if (visible) {
+        RegisterAutomationOverlayHook("mochi_dialog", "*", listOf("mochi_dialog"), onDismissRequest)
+    }
     AcquireModalBackdropDemand(active = rememberDialogBackdropDemandActive(visible))
     MochiConfirmationDialog(
         visible = visible,

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.automation.diagnostics
 
+import com.amplayer.navidrome.core.automation.capture.ShotWaitWindow
 import java.util.Locale
 
 /**
@@ -40,11 +41,15 @@ object DiagnosticsSummaryAnalyzer {
         droppedFrames: Int,
         metricsCallbacksDropped: Int,
         shotCount: Int,
+        shotWaitWindows: List<ShotWaitWindow> = emptyList(),
     ): DiagnosticsSummary {
         var frameCount = 0
         var jankyFrameCount = 0
         var gapEventCount = 0
         var gapDroppedSum = 0
+        var hostWaitDroppedSum = 0
+        var hostWaitGapEvents = 0
+        val hostWaitDurationMs = shotWaitWindows.sumOf { (it.tEndMs - it.tStartMs).coerceAtLeast(0L) }
 
         val state = LinkedHashMap<String, Float>()
         val overlapWindows = mutableListOf<OverlapWindow>()
@@ -53,8 +58,15 @@ object DiagnosticsSummaryAnalyzer {
 
         for (record in frames) {
             if (record.gap) {
+                val duringHostWait = shotWaitWindows.any { w ->
+                    record.tMs in (w.tStartMs - HOST_WAIT_MARGIN_BEFORE_MS)..(w.tEndMs + HOST_WAIT_MARGIN_AFTER_MS)
+                }
                 gapEventCount++
                 gapDroppedSum += record.droppedFrames
+                if (duringHostWait) {
+                    hostWaitGapEvents++
+                    hostWaitDroppedSum += record.droppedFrames
+                }
                 state.clear()
                 currentOverlap?.let {
                     overlapWindows += it.toImmutable()
@@ -73,7 +85,10 @@ object DiagnosticsSummaryAnalyzer {
             }
 
             val resolvedStep = record.stepIndex ?: resolveStepIndexForTime(steps, record.tMs)
-            if (record.janky) {
+            val duringHostWait = shotWaitWindows.any { w ->
+                record.tMs in w.tStartMs..(w.tEndMs + HOST_WAIT_MARGIN_AFTER_MS)
+            }
+            if (record.janky && !duringHostWait) {
                 jankyFrameCount++
                 jankyTimestampsByStep.getOrPut(resolvedStep) { mutableListOf() }.add(record.tMs)
             }
@@ -111,11 +126,16 @@ object DiagnosticsSummaryAnalyzer {
         currentOverlap?.let { overlapWindows += it.toImmutable() }
 
         val effectiveDropped = maxOf(droppedFrames, gapDroppedSum)
+        val uiDroppedFrames = (effectiveDropped - hostWaitDroppedSum).coerceAtLeast(0)
         val observations = buildObservations(
             durationMs = durationMs,
             steps = steps,
             frameCount = frameCount,
             droppedFrames = effectiveDropped,
+            uiDroppedFrames = uiDroppedFrames,
+            hostWaitDurationMs = hostWaitDurationMs,
+            hostWaitDroppedFrames = hostWaitDroppedSum,
+            hostWaitGapEvents = hostWaitGapEvents,
             metricsCallbacksDropped = metricsCallbacksDropped,
             jankyFrameCount = jankyFrameCount,
             shotCount = shotCount,
@@ -126,7 +146,7 @@ object DiagnosticsSummaryAnalyzer {
             captureMode = captureMode,
             overlapWindows = overlapWindows,
             jankyTimestampsByStep = jankyTimestampsByStep,
-            droppedFrames = effectiveDropped,
+            droppedFrames = uiDroppedFrames,
             metricsCallbacksDropped = metricsCallbacksDropped,
         )
         val suggestedNext = resolveSuggestedNextMode(captureMode, inferences)
@@ -143,6 +163,10 @@ object DiagnosticsSummaryAnalyzer {
             metricsCallbacksDropped = metricsCallbacksDropped.coerceAtLeast(0),
             jankyFrameCount = jankyFrameCount,
             shotCount = shotCount.coerceAtLeast(0),
+            hostWaitDurationMs = hostWaitDurationMs,
+            hostWaitDroppedFrames = hostWaitDroppedSum,
+            hostWaitGapEvents = hostWaitGapEvents,
+            uiDroppedFrames = uiDroppedFrames,
             observations = observations,
             inferences = inferences,
             suggestedNextCaptureMode = suggestedNext,
@@ -154,6 +178,10 @@ object DiagnosticsSummaryAnalyzer {
         steps: List<DiagnosticsStepEntry>,
         frameCount: Int,
         droppedFrames: Int,
+        uiDroppedFrames: Int,
+        hostWaitDurationMs: Long,
+        hostWaitDroppedFrames: Int,
+        hostWaitGapEvents: Int,
         metricsCallbacksDropped: Int,
         jankyFrameCount: Int,
         shotCount: Int,
@@ -164,6 +192,12 @@ object DiagnosticsSummaryAnalyzer {
         add(DiagnosticsObservation(key = "step_count", value = steps.size.toString(), unit = "steps"))
         add(DiagnosticsObservation(key = "frame_count", value = frameCount.toString(), unit = "frames"))
         add(DiagnosticsObservation(key = "dropped_frames", value = droppedFrames.coerceAtLeast(0).toString(), unit = "frames"))
+        if (hostWaitDurationMs > 0L || hostWaitDroppedFrames > 0 || hostWaitGapEvents > 0) {
+            add(DiagnosticsObservation(key = "ui_dropped_frames", value = uiDroppedFrames.toString(), unit = "frames"))
+            add(DiagnosticsObservation(key = "host_wait_duration_ms", value = hostWaitDurationMs.toString(), unit = "ms"))
+            add(DiagnosticsObservation(key = "host_wait_dropped_frames", value = hostWaitDroppedFrames.toString(), unit = "frames"))
+            add(DiagnosticsObservation(key = "host_wait_gap_events", value = hostWaitGapEvents.toString(), unit = "events"))
+        }
         add(
             DiagnosticsObservation(
                 key = "metrics_callbacks_dropped",
@@ -322,6 +356,9 @@ object DiagnosticsSummaryAnalyzer {
         steps.firstOrNull { tMs in it.tStartMs..it.tEndMs }?.step
 
     private fun formatFloat(value: Float): String = String.format(Locale.US, "%.3f", value)
+
+    private const val HOST_WAIT_MARGIN_BEFORE_MS: Long = 16L
+    private const val HOST_WAIT_MARGIN_AFTER_MS: Long = 100L
 
     private class MutableOverlapWindow(
         val stepIndex: Int?,

@@ -41,6 +41,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
@@ -128,6 +131,10 @@ fun SearchScreen(
     val colors = AmTheme.colors
     val activeSearchListState = rememberLazyListState()
     var scopeFilter by rememberSaveable { mutableStateOf(SearchScopeFilter.ALL) }
+    RegisterAutomationScrollContainer(
+        containerId = "search",
+        listState = if (isSearchActive) activeSearchListState else listState,
+    )
 
     val genreCoverLookup = remember(activeServer?.id, genreCoverArtIds, sampleAlbums) {
         buildGenreCoverLookup(

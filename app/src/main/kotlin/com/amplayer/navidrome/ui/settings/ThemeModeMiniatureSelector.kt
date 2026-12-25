@@ -45,6 +45,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSelectFrame
 import com.amplayer.navidrome.core.designsystem.theme.AmColors
 import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
@@ -110,6 +112,16 @@ internal fun ThemeModeMiniatureSelector(
             modifier = Modifier
                 .fillMaxWidth()
                 .selectableGroup()
+                .automationTarget(
+                    id = "settings.appearance.theme_mode",
+                    type = AutomationTargetType.BUTTON,
+                    value = selectedMode.name.lowercase(),
+                    onClick = {
+                        val all = AmThemeMode.entries
+                        val next = all[(all.indexOf(selectedMode) + 1) % all.size]
+                        onSelectMode(next, null)
+                    },
+                )
                 .testTag("theme_mode_segmented"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {

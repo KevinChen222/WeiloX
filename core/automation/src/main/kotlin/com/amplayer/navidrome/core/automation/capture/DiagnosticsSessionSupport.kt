@@ -267,6 +267,7 @@ internal object DiagnosticsSessionSupport {
             val snapshot = runSuspendCatching {
                 source.collectSnapshotJson(correlationId = session.requestId)
             }.getOrElse { err -> """{"error":"${err.message ?: "collect_failed"}"}""" }
+            val parsedSnapshot = runSuspendCatching { AutomationJson.parseToJsonElement(snapshot) }.getOrNull()
             synchronized(lock) {
                 session.logs += DiagnosticsLogLine(
                     seq = session.logSeq++,
@@ -275,7 +276,8 @@ internal object DiagnosticsSessionSupport {
                     domain = source.descriptor.domain,
                     correlationId = session.requestId,
                     message = "snapshot:$stageLabel",
-                    fields = mapOf("snapshotJson" to snapshot),
+                    fields = if (parsedSnapshot == null) mapOf("rawSnapshot" to snapshot) else emptyMap(),
+                    snapshot = parsedSnapshot,
                 )
             }
         }
@@ -411,6 +413,7 @@ internal object DiagnosticsSessionSupport {
             droppedFrames = session.ringBuffer.totalDroppedFrames(),
             metricsCallbacksDropped = session.ringBuffer.metricsCallbacksDroppedCount(),
             shotCount = storedShots.size,
+            shotWaitWindows = session.shotCoordinator?.snapshotWaitWindows().orEmpty(),
         )
         val manifest = DiagnosticsManifest(
             requestId = requestId,

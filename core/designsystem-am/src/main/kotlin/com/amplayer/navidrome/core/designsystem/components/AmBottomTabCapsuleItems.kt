@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.automation.AutomationTargetHookSpec
+import com.amplayer.navidrome.core.designsystem.automation.automationTargetHook
 import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
@@ -244,6 +246,15 @@ internal fun AmCircularGlassTabButton(
         role = Role.Tab,
         canSampleBackdrop = canSampleBackdrop,
         modifier = modifier
+            .automationTargetHook(
+                AutomationTargetHookSpec(
+                    id = tabAutomationTargetId(destination),
+                    role = "tab",
+                    label = destinationLabel,
+                    selected = selected,
+                    onClick = onClick,
+                ),
+            )
             .previewChromeCapsuleOccluder(
                 zone = PreviewChromeOccluderZone.BOTTOM_CAPSULE,
                 alphaProvider = { if (canSampleBackdrop?.invoke() == false) 0f else 1f },
@@ -348,6 +359,15 @@ internal fun AmFloatingTabItem(
 
     Column(
         modifier = modifier
+            .automationTargetHook(
+                AutomationTargetHookSpec(
+                    id = tabAutomationTargetId(destination),
+                    role = "tab",
+                    label = destinationLabel,
+                    selected = selected,
+                    onClick = onSemanticClick,
+                ),
+            )
             .fillMaxHeight()
             .padding(horizontal = itemMetrics.horizontalPaddingDp.dp, vertical = 2.dp)
             .graphicsLayer {
@@ -446,3 +466,10 @@ fun amTabDestinationIcon(
 @Composable
 internal fun destinationIcon(destination: AmTabDestination): ImageVector =
     amTabDestinationIcon(destination = destination, selected = true)
+
+private fun tabAutomationTargetId(destination: AmTabDestination): String = when (destination) {
+    AmTabDestination.LISTEN_NOW -> "tab.home"
+    AmTabDestination.LIBRARY -> "tab.library"
+    AmTabDestination.SEARCH -> "tab.search"
+    else -> "tab.${destination.name.lowercase()}"
+}
