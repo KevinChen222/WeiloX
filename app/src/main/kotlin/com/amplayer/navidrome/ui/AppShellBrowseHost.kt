@@ -6,9 +6,7 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -71,16 +69,20 @@ import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomPodcastOpener
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomKey
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomMath
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomParentRoute
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandActiveDestinationKey
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandFlightMemory
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandHostConfig
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
+import com.amplayer.navidrome.ui.navigation.MochiCardPredictiveBackHandler
+import com.amplayer.navidrome.ui.navigation.MochiCardPredictiveBackState
 import com.amplayer.navidrome.ui.navigation.NavStackEntry
 import com.amplayer.navidrome.ui.navigation.PredictiveBackPolicy
 import com.amplayer.navidrome.ui.navigation.anchorCardKeyForBrowseRoute
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayBlurDp
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayScale
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomKeyForBrowseRoute
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandKeyForBrowseRoute
 import com.amplayer.navidrome.ui.navigation.shouldFreezeBrowseBackdropDuringCloseTail
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
@@ -140,7 +142,7 @@ internal fun AppShellBrowseHost(
     val nestedScrollKey = remember { Any() }
     val density = LocalDensity.current
     val anchorRegistryHolder = remember { BrowseAnchorRegistryHolder() }
-    val libraryTitleZoomRegistry = LocalLibraryTitleZoomRegistry.current
+    val mochiCardExpandRegistry = LocalMochiCardExpandRegistry.current
     val isSessionReady by serverSessionViewModel.isSessionReady.collectAsStateWithLifecycle()
     var isLayer0UserScrolling by remember { mutableStateOf(false) }
 
@@ -215,7 +217,7 @@ internal fun AppShellBrowseHost(
         contextMenuState,
         albumZoomController,
         anchorRegistryHolder,
-        libraryTitleZoomRegistry,
+        mochiCardExpandRegistry,
         dockExclusionHeightPx,
     ) {
         {
@@ -259,18 +261,18 @@ internal fun AppShellBrowseHost(
                             dockExclusionHeightPx = dockExclusionHeightPx,
                         )
                     } else if (
-                        libraryTitleZoomRegistry != null &&
-                        libraryTitleZoomRegistry.isActiveFlightClosing &&
-                        !libraryTitleZoomRegistry.isOffscreenDissolving
+                        mochiCardExpandRegistry != null &&
+                        mochiCardExpandRegistry.isActiveFlightClosing &&
+                        !mochiCardExpandRegistry.isOffscreenDissolving
                     ) {
                         shouldFreezeBrowseBackdropDuringCloseTail(
                             isClosing = true,
-                            closeProgress = libraryTitleZoomRegistry.observeFlightExpandFraction(),
-                            isUserScrolling = libraryTitleZoomRegistry.hasActiveSourceScrolled(),
+                            closeProgress = mochiCardExpandRegistry.observeFlightExpandFraction(),
+                            isUserScrolling = mochiCardExpandRegistry.hasActiveSourceScrolled(),
                             targetBottomInHostPx =
-                                libraryTitleZoomRegistry.liveSourceGeometry?.titleRectInHost?.bottom
+                                mochiCardExpandRegistry.liveSourceGeometry?.rowRectInHost?.bottom
                                     ?: Float.NaN,
-                            viewportHeightPx = libraryTitleZoomRegistry.hostViewportSize.height,
+                            viewportHeightPx = mochiCardExpandRegistry.hostViewportSize.height,
                             dockExclusionHeightPx = dockExclusionHeightPx,
                         )
                     } else {
@@ -429,10 +431,10 @@ private fun SignedInBrowseHost(
         libraryBrowseViewModel.pagedAlbums.collectAsLazyPagingItems()
     }
 
-    val libraryTitleZoomRegistry = LocalLibraryTitleZoomRegistry.current
-    DisposableEffect(libraryTitleZoomRegistry, signedInServer.id) {
+    val mochiCardExpandRegistry = LocalMochiCardExpandRegistry.current
+    DisposableEffect(mochiCardExpandRegistry, signedInServer.id) {
         onDispose {
-            libraryTitleZoomRegistry?.clearFlight(clearAllRetained = true)
+            mochiCardExpandRegistry?.clearFlight(clearAllRetained = true)
         }
     }
     val activeBackStackIds = navState.backStack.mapTo(HashSet()) { it.id }
@@ -448,7 +450,7 @@ private fun SignedInBrowseHost(
             activeEntryIds = activeBackStackIds,
             protectedEntryId = previousEntryIdRef.value,
         )
-        libraryTitleZoomRegistry?.pruneRetainedOutsideRoutes(activeBackStackRoutes)
+        mochiCardExpandRegistry?.pruneRetainedOutsideRoutes(activeBackStackRoutes)
         previousEntryIdRef.value = currentEntryId
     }
 
@@ -527,73 +529,69 @@ private fun SignedInBrowseHost(
     val reduceMotion = mochiReduceMotion()
     val currentSlowMotionFactor by rememberUpdatedState(LocalAmMotionConfig.current.slowMotionFactor)
     val density = LocalDensity.current
-    val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val predictiveBackState = remember(signedInServer.id) {
         AnchorPredictiveBackState<Pair<AmTabDestination, NavStackEntry>>()
     }
-    DisposableEffect(predictiveBackState) {
-        onDispose { predictiveBackState.clearImmediately() }
+    val mochiPredictiveBackState = remember(signedInServer.id) {
+        MochiCardPredictiveBackState<Pair<AmTabDestination, NavStackEntry>>()
+    }
+    val mochiFlightMemory = remember(signedInServer.id) { MochiCardExpandFlightMemory() }
+    DisposableEffect(predictiveBackState, mochiPredictiveBackState) {
+        onDispose {
+            predictiveBackState.clearImmediately()
+            mochiPredictiveBackState.clearImmediately()
+        }
     }
     val predictiveBackScope = rememberCoroutineScope()
+    val currentMochiKey = mochiCardExpandKeyForBrowseRoute(navState.currentRoute)
     val currentAnchorKey = anchorCardKeyForBrowseRoute(navState.currentRoute)
     val predictiveBackEnabled = LocalMochiPredictiveBack.current
     val predictiveUnderlayEntry = navState.backStack.getOrNull(navState.backStack.lastIndex - 1)
-    val canPredictiveAnchorBack = PredictiveBackPolicy.shouldEnableAnchorPredictiveBack(
-        predictiveBackEnabled = predictiveBackEnabled,
-        reduceMotion = reduceMotion,
-        hasAnchorKey = currentAnchorKey != null,
-        isInLocalSubfolder = false,
-        backStackSize = navState.backStack.size,
-        hasUnderlayEntry = predictiveUnderlayEntry != null,
-        hasRegisteredAnchor = currentAnchorKey != null && anchorCardRegistry.hasAnchor(currentAnchorKey),
-        isModalOpen = navState.isModalOpen,
-        isContextMenuVisible = contextMenuState.isVisible,
-        isPlayerExpanded = playerSheetState.isExpanded,
-        isAlbumZoomBlockingBack = albumZoomController.isBlockingBackNavigation,
+    val canPredictiveMochiCardBack = PredictiveBackPolicy.shouldEnableMochiCardPredictiveBack(
+        predictiveBackEnabled, reduceMotion, currentMochiKey != null, navState.backStack.size,
+        predictiveUnderlayEntry != null,
+        currentMochiKey != null && predictiveUnderlayEntry != null &&
+            mochiCardExpandRegistry?.hasSourceFor(currentMochiKey, predictiveUnderlayEntry.route) == true,
+        navState.isModalOpen, contextMenuState.isVisible, playerSheetState.isExpanded, albumZoomController.isBlockingBackNavigation,
+    )
+    val canPredictiveAnchorBack = !canPredictiveMochiCardBack && PredictiveBackPolicy.shouldEnableAnchorPredictiveBack(
+        predictiveBackEnabled, reduceMotion, currentAnchorKey != null, false, navState.backStack.size,
+        predictiveUnderlayEntry != null, currentAnchorKey != null && anchorCardRegistry.hasAnchor(currentAnchorKey),
+        navState.isModalOpen, contextMenuState.isVisible, playerSheetState.isExpanded, albumZoomController.isBlockingBackNavigation,
     )
 
-    LaunchedEffect(
-        predictiveBackEnabled,
-        navState.isModalOpen,
-        contextMenuState.isVisible,
-        playerSheetState.isExpanded,
-        albumZoomController.isActive,
-        reduceMotion,
-    ) {
-        if (
-            predictiveBackState.isActive &&
-            (
-                !predictiveBackEnabled ||
-                    navState.isModalOpen ||
-                    contextMenuState.isVisible ||
-                    playerSheetState.isExpanded ||
-                    albumZoomController.isActive ||
-                    reduceMotion
-                )
+    LaunchedEffect(predictiveBackEnabled, navState.isModalOpen, contextMenuState.isVisible, playerSheetState.isExpanded, albumZoomController.isActive, reduceMotion) {
+        if (!predictiveBackEnabled || navState.isModalOpen || contextMenuState.isVisible ||
+            playerSheetState.isExpanded || albumZoomController.isActive || reduceMotion
         ) {
-            predictiveBackState.clearImmediately()
+            if (predictiveBackState.isActive) predictiveBackState.clearImmediately()
+            if (mochiPredictiveBackState.isActive) mochiPredictiveBackState.clearImmediately()
         }
     }
 
-    LaunchedEffect(
-        navState.selectedTab,
-        navState.currentEntry.id,
-        navState.currentRoute,
-        signedInServer.id,
-    ) {
-        if (predictiveBackState.isActive) {
-            predictiveBackState.clearImmediately()
-        }
+    LaunchedEffect(navState.selectedTab, navState.currentEntry.id, navState.currentRoute, signedInServer.id) {
+        if (predictiveBackState.isActive) predictiveBackState.clearImmediately()
+        if (mochiPredictiveBackState.isActive) mochiPredictiveBackState.clearImmediately()
     }
 
     SignedInBrowseBackHandler(
-        navState = navState,
-        contextMenuState = contextMenuState,
-        playerSheetState = playerSheetState,
-        albumZoomController = albumZoomController,
-        onPopRoute = navigator::popRoute,
-        onClearSearchQuery = { libraryBrowseViewModel.updateSearchQuery("") },
-        excludePredictiveAnchorBack = canPredictiveAnchorBack,
+        navState, contextMenuState, playerSheetState, albumZoomController,
+        navigator::popRoute, { libraryBrowseViewModel.updateSearchQuery("") },
+        excludePredictiveAnchorBack = canPredictiveAnchorBack || canPredictiveMochiCardBack,
+    )
+
+    MochiCardPredictiveBackHandler(
+        enabled = canPredictiveMochiCardBack,
+        predictiveBackState = mochiPredictiveBackState,
+        flightMemory = mochiFlightMemory,
+        scope = predictiveBackScope,
+        slowMotionFactor = currentSlowMotionFactor,
+        resolveGestureTarget = {
+            val underlayEntry = navState.backStack.getOrNull(navState.backStack.size - 2)
+            currentMochiKey?.takeIf { underlayEntry != null }?.let { (navState.selectedTab to underlayEntry!!) to it }
+        },
+        isCurrentKeyMatching = { expected -> mochiCardExpandKeyForBrowseRoute(navState.currentRoute) == expected },
+        onCommitPop = navigator::popRoute,
     )
 
     PredictiveBackHandler(enabled = canPredictiveAnchorBack) { events ->
@@ -680,6 +678,7 @@ private fun SignedInBrowseHost(
             // Invalidation is a cut, not a pop: do not retain the old route as a parallax layer.
             dailyNavigationReset++
             predictiveBackState.clearImmediately()
+            mochiPredictiveBackState.clearImmediately()
             albumZoomController.dismissImmediately()
         }
     }
@@ -747,25 +746,12 @@ private fun SignedInBrowseHost(
                             reduceMotion = reduceMotion,
                             retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
                         )
-                        val downloadsScale = if (
-                            !reduceMotion &&
-                            libraryTitleZoomRegistry?.activeFlightKey == LibraryTitleZoomKey.Downloads
-                        ) {
-                            LibraryTitleZoomMath.parentUnderlayScale(
-                                expandFraction = libraryTitleZoomRegistry.observeFlightExpandFraction(),
-                            ).also { scale ->
-                                libraryTitleZoomRegistry.currentUnderlayScale = scale
-                            }
-                        } else {
-                            1f
-                        }
-                        val s = minOf(albumScale, downloadsScale)
                         albumZoomController.currentUnderlayScale = albumScale
-                        scaleX = s
-                        scaleY = s
+                        scaleX = albumScale
+                        scaleY = albumScale
                     }
                     .mochiBlur(continuous = true, overflow = 16.dp, minDownsample = 4) {
-                        val albumBlur = computeAlbumZoomUnderlayBlurDp(
+                        computeAlbumZoomUnderlayBlurDp(
                             isActive = albumZoomController.isActive,
                             phase = albumZoomController.phase,
                             isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
@@ -773,18 +759,7 @@ private fun SignedInBrowseHost(
                             dissolveAlpha = albumZoomController.dissolveAlpha,
                             reduceMotion = reduceMotion,
                             retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
-                        )
-                        val downloadsBlur = if (
-                            !reduceMotion &&
-                            libraryTitleZoomRegistry?.activeFlightKey == LibraryTitleZoomKey.Downloads
-                        ) {
-                            LibraryTitleZoomMath.parentUnderlayBlurDp(
-                                expandFraction = libraryTitleZoomRegistry.observeFlightExpandFraction(),
-                            )
-                        } else {
-                            0f
-                        }
-                        maxOf(albumBlur, downloadsBlur).dp
+                        ).dp
                     },
             ) {
                 key(dailyNavigationReset) {
@@ -809,51 +784,35 @@ private fun SignedInBrowseHost(
                             navState.clearPendingOutgoingOverride(targetId)
                             albumZoomController.completeNavPushHandoff(targetId)
                         },
-                        resolveTitleZoom = { outgoing, incoming, isForward ->
-                            val (outTab, outEntry) = outgoing
-                            val (inTab, inEntry) = incoming
-                            val registry = libraryTitleZoomRegistry
-                            if (
-                                registry != null &&
-                                outTab == inTab &&
-                                browseStageSizePx.width > 0 &&
-                                browseStageSizePx.height > 0
-                            ) {
-                                val hostW = browseStageSizePx.width.toFloat()
-                                val hostH = browseStageSizePx.height.toFloat()
-                                val targetRoute = if (isForward) inEntry.route else outEntry.route
-                                val parentRoute = if (isForward) outEntry.route else inEntry.route
-                                val key = libraryTitleZoomKeyForBrowseRoute(targetRoute)
-                                val source = key?.let { resolvedKey ->
-                                    registry.resolveSourceInHost(
-                                        key = resolvedKey,
-                                        expectedParentRoute = parentRoute,
-                                        hostOriginInRoot = browseStageOriginInRoot,
-                                        hostWidthPx = hostW,
-                                        hostHeightPx = hostH,
-                                    )
-                                }
-                                if (source != null) {
-                                    val target = if (!isForward && key != null) {
-                                        registry.resolveTargetInHost(
-                                            key = key,
+                        mochiCardExpandConfig = MochiCardExpandHostConfig(
+                            resolveSource = { outgoing, incoming, isForward ->
+                                val (outTab, outEntry) = outgoing
+                                val (inTab, inEntry) = incoming
+                                val registry = mochiCardExpandRegistry
+                                if (
+                                    registry != null &&
+                                    outTab == inTab &&
+                                    browseStageSizePx.width > 0 &&
+                                    browseStageSizePx.height > 0
+                                ) {
+                                    val targetRoute = if (isForward) inEntry.route else outEntry.route
+                                    val parentRoute = if (isForward) outEntry.route else inEntry.route
+                                    mochiCardExpandKeyForBrowseRoute(targetRoute)?.let { resolvedKey ->
+                                        registry.resolveSourceInHost(
+                                            key = resolvedKey,
+                                            expectedParentRoute = parentRoute,
                                             hostOriginInRoot = browseStageOriginInRoot,
-                                            hostWidthPx = hostW,
-                                            hostHeightPx = hostH,
-                                            preferVisibleForClose = true,
-                                            statusBarTopPx = statusBarTopPx,
+                                            hostWidthPx = browseStageSizePx.width.toFloat(),
+                                            hostHeightPx = browseStageSizePx.height.toFloat(),
                                         )
-                                    } else {
-                                        null
                                     }
-                                    source to target
                                 } else {
                                     null
                                 }
-                            } else {
-                                null
-                            }
-                        },
+                            },
+                            predictiveBackState = mochiPredictiveBackState,
+                            flightMemory = mochiFlightMemory,
+                        ),
                         resolveAnchorRect = { outgoing, incoming, isForward ->
                             val (outTab, outEntry) = outgoing
                             val (inTab, inEntry) = incoming
@@ -899,7 +858,7 @@ private fun SignedInBrowseHost(
 
                                     AmTabDestination.LIBRARY -> {
                                         CompositionLocalProvider(
-                                            LocalLibraryTitleZoomParentRoute provides BrowseRoute.TabRoot,
+                                            LocalMochiCardExpandParentRoute provides BrowseRoute.TabRoot,
                                         ) {
                                             LibraryTabHost(
                                                 activeServer = signedInServer,
@@ -918,32 +877,40 @@ private fun SignedInBrowseHost(
                                     }
 
                                     AmTabDestination.SEARCH -> {
-                                        SearchTabHost(
-                                            activeServer = signedInServer,
-                                            listState = searchListState,
-                                            libraryBrowseViewModel = libraryBrowseViewModel,
-                                            uiSettingsViewModel = uiSettingsViewModel,
-                                            downloadsViewModel = downloadsViewModel,
-                                            navState = navState,
-                                            navigator = navigator,
-                                        )
+                                        CompositionLocalProvider(
+                                            LocalMochiCardExpandParentRoute provides BrowseRoute.TabRoot,
+                                        ) {
+                                            SearchTabHost(
+                                                activeServer = signedInServer,
+                                                listState = searchListState,
+                                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                                uiSettingsViewModel = uiSettingsViewModel,
+                                                downloadsViewModel = downloadsViewModel,
+                                                navState = navState,
+                                                navigator = navigator,
+                                            )
+                                        }
                                     }
 
                                     else -> {
-                                        PinnedLibraryTabHost(
-                                            tab = renderedTab,
-                                            activeServer = signedInServer,
-                                            pagedAlbums = pagedAlbums,
-                                            scrollStates = librarySubScrollStates,
-                                            downloadsListState = downloadsTabListState,
-                                            serverSessionViewModel = serverSessionViewModel,
-                                            libraryBrowseViewModel = libraryBrowseViewModel,
-                                            uiSettingsViewModel = uiSettingsViewModel,
-                                            downloadsViewModel = downloadsViewModel,
-                                            navState = navState,
-                                            navigator = navigator,
-                                            onOpenAlbumWithZoom = openAlbumWithZoom,
-                                        )
+                                        CompositionLocalProvider(
+                                            LocalMochiCardExpandParentRoute provides BrowseRoute.TabRoot,
+                                        ) {
+                                            PinnedLibraryTabHost(
+                                                tab = renderedTab,
+                                                activeServer = signedInServer,
+                                                pagedAlbums = pagedAlbums,
+                                                scrollStates = librarySubScrollStates,
+                                                downloadsListState = downloadsTabListState,
+                                                serverSessionViewModel = serverSessionViewModel,
+                                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                                uiSettingsViewModel = uiSettingsViewModel,
+                                                downloadsViewModel = downloadsViewModel,
+                                                navState = navState,
+                                                navigator = navigator,
+                                                onOpenAlbumWithZoom = openAlbumWithZoom,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1040,29 +1007,43 @@ private fun SignedInBrowseHost(
                                 )
                             }
 
-                            is BrowseRoute.ArtistDetail -> ArtistDetailRouteHost(
-                                entryId = entry.id,
-                                serverId = route.serverId,
-                                artistId = route.artistId,
-                                detailScrollStates = detailScrollStates,
-                                libraryBrowseViewModel = libraryBrowseViewModel,
-                                uiSettingsViewModel = uiSettingsViewModel,
-                                navState = navState, playerSheetState = playerSheetState,
-                                navigator = navigator,
-                                onOpenAlbumWithZoom = openAlbumWithZoom,
-                            )
+                            is BrowseRoute.ArtistDetail -> CompositionLocalProvider(
+                                LocalMochiCardExpandActiveDestinationKey provides MochiCardExpandKey.ArtistRow(
+                                    route.serverId,
+                                    route.artistId,
+                                ),
+                            ) {
+                                ArtistDetailRouteHost(
+                                    entryId = entry.id,
+                                    serverId = route.serverId,
+                                    artistId = route.artistId,
+                                    detailScrollStates = detailScrollStates,
+                                    libraryBrowseViewModel = libraryBrowseViewModel,
+                                    uiSettingsViewModel = uiSettingsViewModel,
+                                    navState = navState, playerSheetState = playerSheetState,
+                                    navigator = navigator,
+                                    onOpenAlbumWithZoom = openAlbumWithZoom,
+                                )
+                            }
 
-                            is BrowseRoute.PlaylistDetail -> PlaylistDetailRouteHost(
-                                entryId = entry.id,
-                                serverId = route.serverId,
-                                playlistId = route.playlistId,
-                                detailScrollStates = detailScrollStates,
-                                libraryBrowseViewModel = libraryBrowseViewModel,
-                                uiSettingsViewModel = uiSettingsViewModel,
-                                downloadsViewModel = downloadsViewModel,
-                                navState = navState,
-                                navigator = navigator,
-                            )
+                            is BrowseRoute.PlaylistDetail -> CompositionLocalProvider(
+                                LocalMochiCardExpandActiveDestinationKey provides MochiCardExpandKey.PlaylistRow(
+                                    route.serverId,
+                                    route.playlistId,
+                                ),
+                            ) {
+                                PlaylistDetailRouteHost(
+                                    entryId = entry.id,
+                                    serverId = route.serverId,
+                                    playlistId = route.playlistId,
+                                    detailScrollStates = detailScrollStates,
+                                    libraryBrowseViewModel = libraryBrowseViewModel,
+                                    uiSettingsViewModel = uiSettingsViewModel,
+                                    downloadsViewModel = downloadsViewModel,
+                                    navState = navState,
+                                    navigator = navigator,
+                                )
+                            }
 
                             is BrowseRoute.PodcastDetail -> {
                                 PodcastDetailRouteHost(

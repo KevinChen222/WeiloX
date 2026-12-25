@@ -110,7 +110,11 @@ import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
 import com.amplayer.navidrome.ui.navigation.anchorCardSource
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSource
 import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.showAlbumMenu
@@ -712,59 +716,39 @@ internal fun LazyGridScope.pluginCustomLibrarySectionGridItems(
             ) { index, artist ->
                 val colors = AmTheme.colors
                 val isNavTransitioning = LocalIsNavTransitioning.current
+                val mochiCardRegistry = LocalMochiCardExpandRegistry.current
+                val parentRoute = LocalMochiCardExpandParentRoute.current
                 val rowInteraction = remember { MutableInteractionSource() }
+                val artistExpandKey = remember(artist.serverId, artist.id) { MochiCardExpandKey.ArtistRow(artist.serverId, artist.id) }
+                val artistSourceId = "csec_${section.id}_ar_${index}_${artist.id}"
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .mochiCardExpandSource(artistExpandKey, artistSourceId, 14.dp, colors.bgCanvas)
                             .clip(AmHardwareShapes.ListThumb)
-                            .weiloTrackRowPressFeedback(
-                                shape = AmHardwareShapes.ListThumb,
-                                interactionSource = rowInteraction,
-                            )
-                            .clickable(
-                                interactionSource = rowInteraction,
-                                indication = null,
-                            ) { onOpenArtist(artist) }
+                            .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb, interactionSource = rowInteraction)
+                            .clickable(interactionSource = rowInteraction, indication = null) {
+                                mochiCardRegistry?.selectSourceForNextTransition(artistExpandKey, parentRoute, artistSourceId)
+                                onOpenArtist(artist)
+                            }
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         ArtistAvatarArtwork(
-                            artist = artist,
-                            tier = CoverArtTier.THUMBNAIL_240,
-                            contentDescription = artist.name,
-                            shape = CircleShape,
-                            deferColdLoad = isNavTransitioning,
-                            modifier = Modifier.size(46.dp),
-                            placeholderContent = {
-                                BasicText(
-                                    text = artist.name.take(1).uppercase(),
-                                    style = AmTheme.typography.headline.copy(color = colors.brandText),
-                                )
-                            },
+                            artist = artist, tier = CoverArtTier.THUMBNAIL_240, contentDescription = artist.name,
+                            shape = CircleShape, deferColdLoad = isNavTransitioning, modifier = Modifier.size(46.dp),
+                            placeholderContent = { BasicText(text = artist.name.take(1).uppercase(), style = AmTheme.typography.headline.copy(color = colors.brandText)) },
                         )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = artist.name,
-                                style = AmTheme.typography.body,
-                                color = colors.labelPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Text(text = artist.name, style = AmTheme.typography.body, color = colors.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (artist.albumCount > 0) {
-                                Text(
-                                    text = stringResource(R.string.plugin_artist_albums_count, artist.albumCount),
-                                    style = AmTheme.typography.caption1.tabularNumbers,
-                                    color = colors.labelSecondary,
-                                    maxLines = 1,
-                                )
+                                Text(text = stringResource(R.string.plugin_artist_albums_count, artist.albumCount), style = AmTheme.typography.caption1.tabularNumbers, color = colors.labelSecondary, maxLines = 1)
                             }
                         }
                     }
-                    if (index < sectionState.artists.lastIndex) {
-                        AmHairlineDivider(startIndent = 58.dp)
-                    }
+                    if (index < sectionState.artists.lastIndex) { AmHairlineDivider(startIndent = 58.dp) }
                 }
             }
         }

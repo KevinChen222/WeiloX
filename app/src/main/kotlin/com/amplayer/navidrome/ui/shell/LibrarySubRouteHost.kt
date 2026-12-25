@@ -44,9 +44,9 @@ import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseNavigator
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomActiveDestinationKey
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomParentRoute
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomKeyForBrowseRoute
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandActiveDestinationKey
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandKeyForBrowseRoute
 import com.amplayer.navidrome.ui.plugin.LibraryPodcastsScreen
 import com.amplayer.navidrome.ui.plugin.PluginCustomLibrarySectionScreen
 import com.amplayer.navidrome.ui.plugin.PluginCustomLibrarySectionState
@@ -85,13 +85,13 @@ internal fun LibrarySubRouteHost(
 
     val isRootTab = LocalLibrarySubPageIsRootTab.current
     val currentRoute = if (isRootTab) BrowseRoute.TabRoot else BrowseRoute.LibrarySub(subPage)
-    val activeDestinationZoomKey = remember(currentRoute, isRootTab) {
-        if (isRootTab) null else libraryTitleZoomKeyForBrowseRoute(currentRoute)
+    val activeDestinationExpandKey = remember(currentRoute, isRootTab) {
+        if (isRootTab) null else mochiCardExpandKeyForBrowseRoute(currentRoute)
     }
 
     CompositionLocalProvider(
-        LocalLibraryTitleZoomActiveDestinationKey provides activeDestinationZoomKey,
-        LocalLibraryTitleZoomParentRoute provides currentRoute,
+        LocalMochiCardExpandActiveDestinationKey provides activeDestinationExpandKey,
+        LocalMochiCardExpandParentRoute provides currentRoute,
     ) {
     when (subPage) {
         LibrarySubPage.ALL_SONGS -> {

@@ -46,7 +46,6 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,7 +60,6 @@ import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPaint
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
-import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.liquidglass.physics.rememberReducedMotion
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardBottomBlurBackdrop
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardEditorialOverlay
@@ -69,6 +67,8 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.effect.content.mochiBlur
+import ui.feice.mochi.navigation.MochiNavDefaults
+import ui.feice.mochi.navigation.rememberMochiScreenCorners
 
 /**
  * True while [IosParallaxNavHost] is actively animating between two routes.
@@ -137,7 +137,7 @@ fun <T> IosParallaxNavHost(
     containerColor: Color = AmTheme.colors.bgCanvas,
     onProgressProviderReady: (((() -> Float)?) -> Unit)? = null,
     onSuppressedTransitionEnded: (() -> Unit)? = null,
-    resolveTitleZoom: ((outgoing: T, incoming: T, isForward: Boolean) -> Pair<LibraryTitleZoomSourceHostGeometry, LibraryTitleZoomTargetHostGeometry?>?)? = null,
+    mochiCardExpandConfig: MochiCardExpandHostConfig<T>? = null,
     resolveAnchorRect: ((outgoing: T, incoming: T, isForward: Boolean) -> AnchorCardHostRect?)? = null,
     predictiveBackState: AnchorPredictiveBackState<T>? = null,
     slideConfig: IosParallaxSlideConfig<T>? = null,
@@ -147,16 +147,21 @@ fun <T> IosParallaxNavHost(
     val motionConfig = LocalAmMotionConfig.current
     val reduceMotion = mochiReduceMotion() || rememberReducedMotion()
     val slowMotionFactor = motionConfig.slowMotionFactor
-    val jellyTimeScale = LocalJellyTimeScale.current
     val density = LocalDensity.current
     val slideBackScope = rememberCoroutineScope()
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val anchorRegistry = LocalAnchorCardRegistry.current
-    val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
+    val mochiCardRegistry = LocalMochiCardExpandRegistry.current
     val albumZoomController = LocalAlbumZoomController.current
-    val amLargeTitleStyle = AmTheme.typography.largeTitle
-    val amLabelPrimaryColor = AmTheme.colors.labelPrimary
     val isDarkTheme = AmTheme.colors.isDark
+    val mochiScreenCorners = rememberMochiScreenCorners()
+    val framePeriodNanos = rememberMochiCardFramePeriodNanos()
+    val mochiNavSpec = MochiNavDefaults.spec(
+        sourceScrim = Color.Black.copy(alpha = MochiCardExpandMath.sourceScrimMaxAlpha(isDarkTheme)),
+    )
+    val predictiveFallbackCornerPx = with(density) {
+        MochiCardExpandMath.PREDICTIVE_FALLBACK_CORNER_DP.dp.toPx()
+    }
     var hostOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var hostSizePx by remember { mutableStateOf(Size.Zero) }
     val resolvedKey = contentKey(targetState)
@@ -183,6 +188,12 @@ fun <T> IosParallaxNavHost(
     }
     val progress = remember { Animatable(1f) }
     var animatedVersion by remember { mutableIntStateOf(0) }
+    val internalMochiFlightMemory = remember { MochiCardExpandFlightMemory() }
+    val mochiFlightMemory = mochiCardExpandConfig?.flightMemory ?: internalMochiFlightMemory
+    val mochiDriver = remember(mochiFlightMemory) { MochiCardExpandDriverState(mochiFlightMemory) }
+    val mochiOpenScratch = remember { MochiCardExpandDrawScratch() }
+    var activeMochiFlightVersion by remember { mutableIntStateOf(0) }
+
     val closingAnchorLayer = rememberGraphicsLayer().apply {
         compositingStrategy = CompositingStrategy.Offscreen
     }
@@ -200,9 +211,16 @@ fun <T> IosParallaxNavHost(
         }
     }
 
-    val readProgress: () -> Float = remember(navState, progress) {
+    val readProgress: () -> Float = remember(navState, progress, mochiDriver, reduceMotion) {
         {
-            if (animatedVersion == navState.transitionVersion) {
+            if (
+                !reduceMotion &&
+                (navState.mode == NavTransitionMode.MOCHI_CARD_EXPAND ||
+                    navState.mode == NavTransitionMode.MOCHI_CARD_COLLAPSE)
+            ) {
+                val mp = mochiDriver.readProgress(navState.transitionVersion).coerceIn(0f, 1f)
+                if (navState.mode == NavTransitionMode.MOCHI_CARD_EXPAND) mp else (1f - mp)
+            } else if (animatedVersion == navState.transitionVersion) {
                 progress.value.coerceIn(0f, 1f)
             } else {
                 navState.pendingStartProgress.coerceIn(0f, 1f)
@@ -210,16 +228,24 @@ fun <T> IosParallaxNavHost(
         }
     }
     // 0f = source row/card, 1f = fully expanded page (collapsed page during COLLAPSE).
-    val readExpandFraction: () -> Float = remember(navState, readProgress) {
+    val readExpandFraction: () -> Float = remember(navState, readProgress, mochiDriver, reduceMotion) {
         {
-            val p = readProgress().coerceIn(0f, 1f)
             if (
-                navState.mode == NavTransitionMode.ANCHOR_EXPAND ||
-                navState.mode == NavTransitionMode.LIBRARY_TITLE_EXPAND
+                !reduceMotion &&
+                (navState.mode == NavTransitionMode.MOCHI_CARD_EXPAND ||
+                    navState.mode == NavTransitionMode.MOCHI_CARD_COLLAPSE)
             ) {
-                p
+                mochiDriver.readProgress(navState.transitionVersion).coerceIn(0f, 1f)
             } else {
-                1f - p
+                val p = readProgress().coerceIn(0f, 1f)
+                if (
+                    navState.mode == NavTransitionMode.ANCHOR_EXPAND ||
+                    navState.mode == NavTransitionMode.MOCHI_CARD_EXPAND
+                ) {
+                    p
+                } else {
+                    1f - p
+                }
             }
         }
     }
@@ -227,8 +253,22 @@ fun <T> IosParallaxNavHost(
     // Read progress.value ONLY when target route changes and outside Snapshot observation so the
     // 120Hz spring animation NEVER triggers per-frame recomposition of IosParallaxNavHost.
     if (resolvedKey != navState.activeKey || navState.activeState != targetState) {
+        val prevMode = navState.mode
+        val prevVersion = navState.transitionVersion
+        val prevWasMochi = navState.isTransitioning &&
+            !reduceMotion &&
+            (prevMode == NavTransitionMode.MOCHI_CARD_EXPAND ||
+                prevMode == NavTransitionMode.MOCHI_CARD_COLLAPSE)
+        val prevMochiSource = navState.activeMochiCardSource
+        val curMochiP = Snapshot.withoutReadObservation { mochiDriver.readProgress(prevVersion) }
+        val curMochiM = Snapshot.withoutReadObservation { mochiDriver.readMove(prevVersion) }
+        val curMochiF = Snapshot.withoutReadObservation { mochiDriver.readFade(prevVersion) }
+        val curMochiB = Snapshot.withoutReadObservation { mochiDriver.readBack(prevVersion) }
         val currentProgress = Snapshot.withoutReadObservation {
-            if (animatedVersion == navState.transitionVersion) {
+            if (prevWasMochi) {
+                val clamped = curMochiP.coerceIn(0f, 1f)
+                if (prevMode == NavTransitionMode.MOCHI_CARD_EXPAND) clamped else (1f - clamped)
+            } else if (animatedVersion == prevVersion) {
                 progress.value.coerceIn(0f, 1f)
             } else {
                 navState.pendingStartProgress
@@ -238,12 +278,12 @@ fun <T> IosParallaxNavHost(
         val canResolveShared = resolvedKey != navState.activeKey &&
             !isRootSwitch &&
             !suppressOutgoingForOverride
-        val titleZoomPair = if (canResolveShared) {
-            resolveTitleZoom?.invoke(navState.activeState, targetState, isForward)
+        val mochiSource = if (canResolveShared) {
+            mochiCardExpandConfig?.resolveSource?.invoke(navState.activeState, targetState, isForward)
         } else {
             null
         }
-        val anchorRect = if (canResolveShared && titleZoomPair == null) {
+        val anchorRect = if (canResolveShared && mochiSource == null) {
             resolveAnchorRect?.invoke(navState.activeState, targetState, isForward)
         } else {
             null
@@ -264,8 +304,7 @@ fun <T> IosParallaxNavHost(
             outgoingOverrideKey = overrideKey,
             suppressOutgoing = suppressOutgoingForOverride,
             anchorRect = anchorRect,
-            titleZoomSource = titleZoomPair?.first,
-            titleZoomTarget = titleZoomPair?.second,
+            mochiCardSource = mochiSource,
             forcedStartProgress = commitSeed?.startProgress,
             forcedInitialVelocity = commitSeed?.initialVelocity ?: 0f,
         )
@@ -273,19 +312,52 @@ fun <T> IosParallaxNavHost(
             slideBackState.clearImmediately()
             closingAnchorRecordState.hasRecorded = false
             closingAnchorRecordState.recordedSize = IntSize.Zero
-            val resolvedTitleSource = navState.activeTitleZoomSource
+            val resolvedMochiSource = navState.activeMochiCardSource
             val resolvedAnchor = navState.activeAnchorRect
             val flightKey = resolvedAnchor?.anchorKey
             if (
                 !reduceMotion &&
-                (navState.mode == NavTransitionMode.LIBRARY_TITLE_EXPAND ||
-                    navState.mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE) &&
-                resolvedTitleSource != null
+                (navState.mode == NavTransitionMode.MOCHI_CARD_EXPAND ||
+                    navState.mode == NavTransitionMode.MOCHI_CARD_COLLAPSE) &&
+                resolvedMochiSource != null
             ) {
                 activeCommitStart = null
                 predictiveBackState?.clearPendingCommitStart()
                 anchorRegistry?.clearFlight(clearRetained = isRootSwitch)
-                val candidateKey = resolvedTitleSource.payload.topChromeKey
+                val isClosing = navState.mode == NavTransitionMode.MOCHI_CARD_COLLAPSE
+                val isMochiReversal = navState.lastTransitionWasExactReversal && prevWasMochi
+                val reversalFrame = if (isMochiReversal) {
+                    val sampleSize = hostSizePx.takeIf { it.width > 1f && it.height > 1f }
+                        ?: Size(with(density) { 412.dp.toPx() }, with(density) { 900.dp.toPx() })
+                    val sampleSource = prevMochiSource ?: resolvedMochiSource
+                    val liveSampleSource = mochiCardRegistry?.resolveLiveSourceGeometry(sampleSource)
+                        ?: sampleSource
+                    mochiDriver.computeFrame(
+                        version = prevVersion,
+                        hostSize = sampleSize,
+                        source = liveSampleSource,
+                        sourceCornerPx = with(density) { liveSampleSource.cornerRadiusDp.dp.toPx() },
+                        sourceColor = liveSampleSource.containerColor,
+                        destinationBgColor = containerColor,
+                        screenCorners = mochiScreenCorners,
+                        predictiveFallbackCornerPx = predictiveFallbackCornerPx,
+                        isDarkTheme = isDarkTheme,
+                        spec = mochiNavSpec,
+                    )
+                } else {
+                    null
+                }
+                mochiDriver.prepareStart(
+                    isClosing = isClosing,
+                    isReversal = isMochiReversal,
+                    curP = curMochiP,
+                    curM = curMochiM,
+                    curF = curMochiF,
+                    curB = curMochiB,
+                    reversalSampleFrame = reversalFrame,
+                    sourceKey = resolvedMochiSource.key,
+                )
+                val candidateKey = resolvedMochiSource.topChromeKey
                 if (candidateKey != null) {
                     val liveChrome = albumZoomController?.resolveSourceTopChrome(candidateKey)
                     val liveBottom = if (
@@ -298,21 +370,23 @@ fun <T> IosParallaxNavHost(
                         0f
                     }
                     if (liveBottom > 0f) {
-                        titleZoomRegistry?.updateTopChromeBottom(candidateKey, liveBottom)
+                        mochiCardRegistry?.updateTopChromeBottom(candidateKey, liveBottom)
                     }
                 }
-                titleZoomRegistry?.beginFlight(
-                    source = resolvedTitleSource,
-                    target = navState.activeTitleZoomTarget,
-                    isClosing = navState.mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+                mochiCardRegistry?.beginFlight(
+                    source = resolvedMochiSource,
+                    isClosing = isClosing,
                     readExpandFraction = readExpandFraction,
+                    statusBarTopPx = statusBarTopPx,
                 )
+                activeMochiFlightVersion = mochiCardRegistry?.activeFlightVersion ?: 0
             } else if (!reduceMotion &&
                 (navState.mode == NavTransitionMode.ANCHOR_EXPAND ||
                     navState.mode == NavTransitionMode.ANCHOR_COLLAPSE) &&
                 flightKey != null
             ) {
-                titleZoomRegistry?.clearFlight(clearAllRetained = isRootSwitch)
+                mochiFlightMemory.clearCommitSeed()
+                mochiCardRegistry?.clearFlight(clearAllRetained = isRootSwitch, expectedFlightVersion = activeMochiFlightVersion)
                 val candidateKey = resolvedAnchor.topChromeKey
                 if (candidateKey != null) {
                     val liveChrome = albumZoomController?.resolveSourceTopChrome(candidateKey)
@@ -341,11 +415,9 @@ fun <T> IosParallaxNavHost(
                         anchorRegistry?.resolveHeroBridge(flightKey, resolvedAnchor.sourceId)?.painter != null) ||
                         anchorRegistry?.resolvePainter(flightKey, resolvedAnchor.sourceId) != null
                     )
-                val hasListRowBridgeOnStart = !resolvedAnchor.isHeroCard &&
-                    anchorRegistry?.resolveListRowBridge(flightKey) != null
                 anchorRegistry?.beginFlight(
                     key = flightKey,
-                    hasSourceBridge = hasCoverBridgeOnStart || hasListRowBridgeOnStart,
+                    hasSourceBridge = hasCoverBridgeOnStart,
                     isClosing = navState.mode == NavTransitionMode.ANCHOR_COLLAPSE,
                     readExpandFraction = readExpandFraction,
                     topChromeKey = candidateKey,
@@ -357,8 +429,9 @@ fun <T> IosParallaxNavHost(
             } else {
                 activeCommitStart = null
                 predictiveBackState?.clearPendingCommitStart()
+                mochiFlightMemory.clearCommitSeed()
                 anchorRegistry?.clearFlight(clearRetained = isRootSwitch)
-                titleZoomRegistry?.clearFlight(clearAllRetained = isRootSwitch)
+                mochiCardRegistry?.clearFlight(clearAllRetained = isRootSwitch, expectedFlightVersion = activeMochiFlightVersion)
             }
         }
     }
@@ -367,6 +440,30 @@ fun <T> IosParallaxNavHost(
     LaunchedEffect(currentVersion) {
         if (currentVersion == 0) return@LaunchedEffect
         val wasSuppressingThisVersion = navState.suppressOutgoingVersion == currentVersion
+        if (
+            !reduceMotion &&
+            (navState.mode == NavTransitionMode.MOCHI_CARD_EXPAND ||
+                navState.mode == NavTransitionMode.MOCHI_CARD_COLLAPSE)
+        ) {
+            val launchedFlightVersion = activeMochiFlightVersion
+            mochiDriver.runFlight(
+                version = currentVersion,
+                isClosing = navState.mode == NavTransitionMode.MOCHI_CARD_COLLAPSE,
+                wasExactReversal = navState.lastTransitionWasExactReversal,
+                slowMotionFactor = slowMotionFactor,
+                framePeriodNanos = framePeriodNanos,
+            )
+            if (navState.transitionVersion == currentVersion) {
+                navState.onTransitionFinished(currentVersion)
+                if (!navState.isTransitioning) {
+                    mochiCardRegistry?.clearFlight(expectedFlightVersion = launchedFlightVersion)
+                }
+            }
+            if (wasSuppressingThisVersion) {
+                currentOnSuppressedTransitionEnded?.invoke()
+            }
+            return@LaunchedEffect
+        }
         val start = navState.pendingStartProgress.coerceIn(0f, 1f)
         val startVelocity = navState.pendingInitialVelocity
         progress.snapTo(start)
@@ -434,16 +531,12 @@ fun <T> IosParallaxNavHost(
                         visibilityThreshold = AnchorCardTransitionSpec.VISIBILITY_THRESHOLD,
                     )
                 }
-                NavTransitionMode.LIBRARY_TITLE_EXPAND -> if (reduceMotion) {
-                    LibraryTitleZoomMath.reduceMotionTween(isClosing = false, timeScale = jellyTimeScale)
-                } else {
-                    LibraryTitleZoomMath.openSpringSpec(timeScale = jellyTimeScale)
-                }
-                NavTransitionMode.LIBRARY_TITLE_COLLAPSE -> if (reduceMotion) {
-                    LibraryTitleZoomMath.reduceMotionTween(isClosing = true, timeScale = jellyTimeScale)
-                } else {
-                    LibraryTitleZoomMath.closeSpringSpec(timeScale = jellyTimeScale)
-                }
+                NavTransitionMode.MOCHI_CARD_EXPAND -> tween<Float>(
+                    durationMillis = MochiCardExpandMath.REDUCE_MOTION_OPEN_MS,
+                )
+                NavTransitionMode.MOCHI_CARD_COLLAPSE -> tween<Float>(
+                    durationMillis = MochiCardExpandMath.REDUCE_MOTION_CLOSE_MS,
+                )
             }
             progress.animateTo(
                 targetValue = 1f,
@@ -454,7 +547,7 @@ fun <T> IosParallaxNavHost(
         navState.onTransitionFinished(currentVersion)
         if (!navState.isTransitioning) {
             anchorRegistry?.clearFlight()
-            titleZoomRegistry?.clearFlight()
+            mochiCardRegistry?.clearFlight(expectedFlightVersion = activeMochiFlightVersion)
             activeCommitStart = null
         }
         if (wasSuppressingThisVersion) {
@@ -553,65 +646,30 @@ fun <T> IosParallaxNavHost(
     }
     val isAnchorMode = mode == NavTransitionMode.ANCHOR_EXPAND ||
         mode == NavTransitionMode.ANCHOR_COLLAPSE
-    val isTitleZoomMode = mode == NavTransitionMode.LIBRARY_TITLE_EXPAND ||
-        mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE
+    val isMochiCardMode = mode == NavTransitionMode.MOCHI_CARD_EXPAND ||
+        mode == NavTransitionMode.MOCHI_CARD_COLLAPSE
     val activeAnchor = navState.activeAnchorRect
-    val activeTitleSource = navState.activeTitleZoomSource
-    val fallbackTitleTarget = remember(
-        activeTitleSource,
-        navState.activeTitleZoomTarget,
-        statusBarTopPx,
-        hostSizePx,
-        density,
-        amLargeTitleStyle,
-        amLabelPrimaryColor,
-    ) {
-        navState.activeTitleZoomTarget ?: activeTitleSource?.let { src ->
-            val widthPx = hostSizePx.width.takeIf { it > 1f } ?: with(density) { 412.dp.toPx() }
-            LibraryTitleZoomTargetHostGeometry(
-                key = src.payload.key,
-                label = src.payload.label,
-                titleRectInHost = LibraryTitleZoomMath.predictDefaultTargetTitleRect(
-                    statusBarTopPx = statusBarTopPx,
-                    hostWidthPx = widthPx,
-                    densityPxPerDp = density.density,
-                    fontScale = density.fontScale,
-                ),
-                textStyle = amLargeTitleStyle,
-                textColor = amLabelPrimaryColor,
-                isInlineTopBarTitle = false,
-            )
-        }
-    }
-    val effectiveHostHeightPx = hostSizePx.height.takeIf { it > 1f } ?: with(density) { 900.dp.toPx() }
-    fun liveTitleSourceFor(src: LibraryTitleZoomSourceHostGeometry): LibraryTitleZoomSourceHostGeometry =
-        titleZoomRegistry?.resolveLiveSourceGeometry(src) ?: src
-    fun liveTitleTargetFor(fallback: LibraryTitleZoomTargetHostGeometry): LibraryTitleZoomTargetHostGeometry =
-        titleZoomRegistry?.resolveLiveTargetGeometry(fallback) ?: fallback
-    fun computeActiveTitleFrame(
-        src: LibraryTitleZoomSourceHostGeometry,
-        fallbackTgt: LibraryTitleZoomTargetHostGeometry,
-        isClosing: Boolean,
+    val activeMochiSource = navState.activeMochiCardSource
+    fun liveMochiSourceFor(src: MochiCardExpandSourceHostGeometry): MochiCardExpandSourceHostGeometry =
+        mochiCardRegistry?.resolveLiveSourceGeometry(src) ?: src
+    fun computeActiveMochiFrame(
+        size: Size,
+        src: MochiCardExpandSourceHostGeometry,
         dissolve: Float = 1f,
-    ): LibraryTitleZoomFrame {
-        val currentSource = liveTitleSourceFor(src)
-        val currentTarget = liveTitleTargetFor(fallbackTgt)
-        return LibraryTitleZoomMath.computeFrame(
-            expandFraction = readExpandFraction(),
-            isClosing = isClosing,
-            dissolveAlpha = dissolve,
-            reduceMotion = reduceMotion,
-            sourceTitleRect = currentSource.titleRectInHost,
-            sourceIconRect = currentSource.iconRectInHost,
-            targetTitleRect = currentTarget.titleRectInHost,
-            sourceFontSizeSp = currentSource.payload.textStyle.resolvedFontSizeSp(19f),
-            targetFontSizeSp = currentTarget.textStyle.resolvedFontSizeSp(
-                if (currentTarget.isInlineTopBarTitle) 17f else 34f,
-            ),
-            hostHeightPx = effectiveHostHeightPx,
-            topChromeBottomInHostPx = currentSource.topChromeBottomInHostPx,
-            isSameLabel = currentSource.payload.label == currentTarget.label,
+    ): MochiCardExpandFrame {
+        val currentSource = liveMochiSourceFor(src)
+        return mochiDriver.computeFrame(
+            version = navState.transitionVersion,
+            hostSize = size,
+            source = currentSource,
+            sourceCornerPx = with(density) { currentSource.cornerRadiusDp.dp.toPx() },
+            sourceColor = currentSource.containerColor,
+            destinationBgColor = containerColor,
+            screenCorners = mochiScreenCorners,
+            predictiveFallbackCornerPx = predictiveFallbackCornerPx,
             isDarkTheme = isDarkTheme,
+            spec = mochiNavSpec,
+            dissolveAlpha = dissolve,
         )
     }
     val closingCommitStart = activeCommitStart?.takeIf {
@@ -619,11 +677,37 @@ fun <T> IosParallaxNavHost(
     }
     val predictiveState = predictiveBackState
     val previewUnderlay = predictiveState?.previewUnderlayState
-    val isPredictivePreview = !isTransitioning &&
+    val isAnchorPredictivePreview = !isTransitioning &&
         !reduceMotion &&
         predictiveState?.isActive == true &&
         previewUnderlay != null &&
         contentKey(previewUnderlay) != activeKey
+    val mochiPredictiveState = mochiCardExpandConfig?.predictiveBackState
+    val mochiPreviewUnderlay = mochiPredictiveState?.previewUnderlayState
+    val isMochiPredictivePreview = !isTransitioning &&
+        !reduceMotion &&
+        !isAnchorPredictivePreview &&
+        mochiPredictiveState?.isActive == true &&
+        mochiPreviewUnderlay != null &&
+        contentKey(mochiPreviewUnderlay) != activeKey
+    val isPredictivePreview = isAnchorPredictivePreview || isMochiPredictivePreview
+    DisposableEffect(mochiCardRegistry, isMochiPredictivePreview) {
+        if (isMochiPredictivePreview) mochiCardRegistry?.setPredictiveBackActive(true)
+        onDispose { if (isMochiPredictivePreview) mochiCardRegistry?.setPredictiveBackActive(false) }
+    }
+    fun computeActiveMochiPredictiveFrame(
+        size: Size,
+        state: MochiCardPredictiveBackState<T>,
+    ): MochiCardExpandFrame = computeMochiPredictiveCardFrame(
+        backProgress = state.currentBackProgress,
+        swipeEdge = state.swipeEdge,
+        dragOffsetYPx = state.dragOffsetYPx,
+        hostSize = size,
+        screenCorners = mochiScreenCorners,
+        predictiveFallbackCornerPx = predictiveFallbackCornerPx,
+        isDarkTheme = isDarkTheme,
+        spec = mochiNavSpec,
+    )
 
     fun resolveAnchorRevealRect(
         anchor: AnchorCardHostRect,
@@ -692,12 +776,8 @@ fun <T> IosParallaxNavHost(
             null
         }
     }
-    val listRowBridge = remember(anchorRegistry, activeAnchor?.anchorKey, currentVersion) {
-        activeAnchor?.anchorKey?.let { key -> anchorRegistry?.resolveListRowBridge(key) }
-    }
     val hasCoverBridge = bridgePainter != null
-    val hasListRowBridge = activeAnchor?.isHeroCard == false && listRowBridge != null
-    val hasAnySourceBridge = hasCoverBridge || hasListRowBridge
+    val hasAnySourceBridge = hasCoverBridge
     val isCoverMatchedBridge = remember(
         anchorRegistry,
         activeAnchor?.anchorKey,
@@ -714,10 +794,6 @@ fun <T> IosParallaxNavHost(
     }
 
     fun readContentAlpha(expand: Float, isClosing: Boolean): Float = when {
-        hasListRowBridge -> AnchorCardTransitionSpec.anchorListRowContentAlpha(
-            expandFraction = expand,
-            isClosing = isClosing,
-        )
         hasCoverBridge && !isCoverMatchedBridge ->
             AnchorCardTransitionSpec.anchorMismatchedContentAlpha(
                 expandFraction = expand,
@@ -756,34 +832,35 @@ fun <T> IosParallaxNavHost(
         mode == NavTransitionMode.ANCHOR_COLLAPSE &&
         !reduceMotion &&
         activeAnchor != null
-    val isInterruptibleTitleZoomCollapse = isTransitioning &&
-        mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE &&
+    val isInterruptibleMochiCollapse = isTransitioning &&
+        mode == NavTransitionMode.MOCHI_CARD_COLLAPSE &&
         !reduceMotion &&
-        activeTitleSource != null
-    val isInterruptibleCollapse = isInterruptibleAnchorCollapse || isInterruptibleTitleZoomCollapse
+        activeMochiSource != null
+    val isInterruptibleCollapse = isInterruptibleAnchorCollapse || isInterruptibleMochiCollapse
 
     LaunchedEffect(
         currentVersion,
         isInterruptibleAnchorCollapse,
-        isInterruptibleTitleZoomCollapse,
+        isInterruptibleMochiCollapse,
         activeAnchor,
-        activeTitleSource,
+        activeMochiSource,
         anchorRegistry,
-        titleZoomRegistry,
+        mochiCardRegistry,
     ) {
         collapseDissolveAlpha.snapTo(1f)
         collapseDissolveVersion = currentVersion
-        if (isInterruptibleTitleZoomCollapse && activeTitleSource != null && titleZoomRegistry != null) {
+        if (isInterruptibleMochiCollapse && activeMochiSource != null && mochiCardRegistry != null) {
+            val dissolveFlightVersion = activeMochiFlightVersion
             withFrameNanos { }
             withFrameNanos { }
-            if (!titleZoomRegistry.isActiveSourceAttached && titleZoomRegistry.isActiveFlightClosing) {
-                titleZoomRegistry.triggerOffscreenDissolveIfNeeded()
+            if (!mochiCardRegistry.isActiveSourceAttached && mochiCardRegistry.isActiveFlightClosing) {
+                mochiCardRegistry.triggerOffscreenDissolveIfNeeded()
             }
             snapshotFlow {
                 Triple(
-                    titleZoomRegistry.isOffscreenDissolving ||
-                        titleZoomRegistry.isLiveTargetOffscreen(activeTitleSource),
-                    titleZoomRegistry.shouldFinishCollapseImmediately,
+                    mochiCardRegistry.isOffscreenDissolving ||
+                        mochiCardRegistry.isLiveTargetOffscreen(activeMochiSource),
+                    mochiCardRegistry.shouldFinishCollapseImmediately,
                     currentVersion,
                 )
             }
@@ -793,14 +870,21 @@ fun <T> IosParallaxNavHost(
                         collapseDissolveAlpha.snapTo(0f)
                         navState.onTransitionFinished(currentVersion)
                         if (!navState.isTransitioning) {
-                            titleZoomRegistry.clearFlight()
+                            mochiCardRegistry.clearFlight(expectedFlightVersion = dissolveFlightVersion)
                         }
                         return@collect
                     }
                     if (offscreen) {
-                        titleZoomRegistry.triggerOffscreenDissolveIfNeeded()
+                        mochiCardRegistry.triggerOffscreenDissolveIfNeeded()
                         if (collapseDissolveAlpha.value > 0.001f) {
-                            val durationMs = LibraryTitleZoomMath.offscreenDissolveDurationMs(jellyTimeScale)
+                            val safeScale = if (slowMotionFactor.isFinite()) {
+                                slowMotionFactor.coerceIn(0.1f, 4f)
+                            } else {
+                                1f
+                            }
+                            val durationMs = (MochiCardExpandMath.OFFSCREEN_DISSOLVE_MS / safeScale)
+                                .roundToInt()
+                                .coerceIn(60, 420)
                             collapseDissolveAlpha.animateTo(
                                 targetValue = 0f,
                                 animationSpec = tween(
@@ -811,7 +895,7 @@ fun <T> IosParallaxNavHost(
                         }
                         navState.onTransitionFinished(currentVersion)
                         if (!navState.isTransitioning) {
-                            titleZoomRegistry.clearFlight()
+                            mochiCardRegistry.clearFlight(expectedFlightVersion = dissolveFlightVersion)
                         }
                     }
                 }
@@ -873,18 +957,18 @@ fun <T> IosParallaxNavHost(
 
     fun liveAnchorFor(anchor: AnchorCardHostRect): AnchorCardHostRect =
         anchorRegistry?.resolveLiveHostRect(anchor) ?: anchor
-    DisposableEffect(anchorRegistry, titleZoomRegistry) {
+    DisposableEffect(anchorRegistry, mochiCardRegistry) {
         onDispose {
             anchorRegistry?.clearFlight()
-            titleZoomRegistry?.clearFlight()
+            mochiCardRegistry?.clearFlight(expectedFlightVersion = activeMochiFlightVersion)
         }
     }
     val anchorFallbackMode = when (mode) {
         NavTransitionMode.ANCHOR_COLLAPSE,
-        NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+        NavTransitionMode.MOCHI_CARD_COLLAPSE,
         -> NavTransitionMode.POP
         NavTransitionMode.ANCHOR_EXPAND,
-        NavTransitionMode.LIBRARY_TITLE_EXPAND,
+        NavTransitionMode.MOCHI_CARD_EXPAND,
         -> NavTransitionMode.PUSH
         else -> mode
     }
@@ -895,10 +979,18 @@ fun <T> IosParallaxNavHost(
             NavRenderLayer(state = outgoing, key = outgoingKey, isActive = false),
             NavRenderLayer(state = active, key = activeKey, isActive = true),
         )
-        isPredictivePreview && previewUnderlay != null -> listOf(
+        isAnchorPredictivePreview && previewUnderlay != null -> listOf(
             NavRenderLayer(
                 state = previewUnderlay,
                 key = contentKey(previewUnderlay),
+                isActive = false,
+            ),
+            NavRenderLayer(state = active, key = activeKey, isActive = true),
+        )
+        isMochiPredictivePreview && mochiPreviewUnderlay != null -> listOf(
+            NavRenderLayer(
+                state = mochiPreviewUnderlay,
+                key = contentKey(mochiPreviewUnderlay),
                 isActive = false,
             ),
             NavRenderLayer(state = active, key = activeKey, isActive = true),
@@ -983,12 +1075,8 @@ fun <T> IosParallaxNavHost(
                                     x = pos.x + widthPx * 0.5f,
                                     y = pos.y + heightPx * 0.5f,
                                 )
-                                titleZoomRegistry?.hostOriginInRoot = pos
-                                titleZoomRegistry?.hostViewportSize = hostSizePx
-                                titleZoomRegistry?.underlayPivotInRoot = Offset(
-                                    x = pos.x + widthPx * 0.5f,
-                                    y = pos.y + heightPx * 0.5f,
-                                )
+                                mochiCardRegistry?.hostOriginInRoot = pos
+                                mochiCardRegistry?.hostViewportSize = hostSizePx
                             }
                         }
                     }
@@ -1015,11 +1103,11 @@ fun <T> IosParallaxNavHost(
                         else -> isTransitioning && when (mode) {
                             NavTransitionMode.PUSH,
                             NavTransitionMode.ANCHOR_EXPAND,
-                            NavTransitionMode.LIBRARY_TITLE_EXPAND,
+                            NavTransitionMode.MOCHI_CARD_EXPAND,
                             -> layer.isActive
                             NavTransitionMode.POP,
                             NavTransitionMode.ANCHOR_COLLAPSE,
-                            NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+                            NavTransitionMode.MOCHI_CARD_COLLAPSE,
                             -> !layer.isActive
                             NavTransitionMode.ROOT_FADE -> false
                         }
@@ -1031,11 +1119,11 @@ fun <T> IosParallaxNavHost(
                         else -> isTransitioning && when (mode) {
                             NavTransitionMode.PUSH,
                             NavTransitionMode.ANCHOR_EXPAND,
-                            NavTransitionMode.LIBRARY_TITLE_EXPAND,
+                            NavTransitionMode.MOCHI_CARD_EXPAND,
                             -> !layer.isActive
                             NavTransitionMode.POP,
                             NavTransitionMode.ANCHOR_COLLAPSE,
-                            NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+                            NavTransitionMode.MOCHI_CARD_COLLAPSE,
                             -> layer.isActive
                             NavTransitionMode.ROOT_FADE -> false
                         }
@@ -1085,7 +1173,7 @@ fun <T> IosParallaxNavHost(
                             alpha = 1f
                         }
 
-                        isPredictivePreview && layer.isActive && predictiveState != null -> {
+                        isAnchorPredictivePreview && layer.isActive && predictiveState != null -> {
                             val state = predictiveState
                             val predictiveShape = remember(state, density) {
                                 AnchorRevealClipShape(
@@ -1129,7 +1217,7 @@ fun <T> IosParallaxNavHost(
                                 }
                         }
 
-                        isPredictivePreview && !layer.isActive && predictiveState != null -> {
+                        isAnchorPredictivePreview && !layer.isActive && predictiveState != null -> {
                             val state = predictiveState
                             Modifier
                                 .background(containerColor)
@@ -1159,8 +1247,26 @@ fun <T> IosParallaxNavHost(
                                 }
                         }
 
+                        isMochiPredictivePreview && layer.isActive && mochiPredictiveState != null -> {
+                            val state = mochiPredictiveState
+                            Modifier
+                                .graphicsLayer {
+                                    val frame = computeActiveMochiPredictiveFrame(size, state)
+                                    shape = MochiCardExpandOutlineShape(frame.outline)
+                                    clip = true
+                                    alpha = 1f
+                                }
+                                .drawWithContent {
+                                    drawRect(containerColor)
+                                    drawContent()
+                                }
+                        }
+
+                        // Stationary source page behind Mochi predictive back preview (zero blur).
+                        isMochiPredictivePreview && !layer.isActive -> Modifier.background(containerColor)
+
                         // Reduced motion: no clipping, no scale, no slide — a clean cross-fade.
-                        (isAnchorMode || isTitleZoomMode) && reduceMotion -> Modifier.graphicsLayer {
+                        (isAnchorMode || isMochiCardMode) && reduceMotion -> Modifier.graphicsLayer {
                             translationX = 0f
                             scaleX = 1f
                             scaleY = 1f
@@ -1173,8 +1279,8 @@ fun <T> IosParallaxNavHost(
                             }
                         }
 
-                        // Parked closing anchor route (zIndex = -1f): records its unscaled display
-                        // list once into offscreen closingAnchorLayer and skips direct screen draw;
+                        // Parked closing route (zIndex = -1f): records its unscaled display list
+                        // once into offscreen closingAnchorLayer and skips direct screen draw;
                         // the zIndex = 1f visual overlay replays the cached texture without
                         // re-traversing the detail tree or blocking touches on Layer 0.
                         isParkedClosingAnchor -> Modifier.drawWithCache {
@@ -1199,63 +1305,22 @@ fun <T> IosParallaxNavHost(
                             }
                         }
 
-                        // Title-zoom expanding page: subtle AlbumZoom-style depth scrim above the
-                        // blurred & scaled parent underlay, with settle-only edge backing once the
-                        // blooming rounded destination sheet is already opaque (zero white flash).
-                        isTitleZoomMode &&
-                            isTopMovingSheet &&
-                            activeTitleSource != null &&
-                            fallbackTitleTarget != null -> {
-                            val src = activeTitleSource
-                            val tgt = fallbackTitleTarget
-                            Modifier.drawBehind {
-                                val frame = computeActiveTitleFrame(
-                                    src = src,
-                                    fallbackTgt = tgt,
-                                    isClosing = mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
-                                )
-                                if (frame.parentUnderlayScrimAlpha > 0.001f) {
-                                    drawRect(Color.Black.copy(alpha = frame.parentUnderlayScrimAlpha))
-                                }
-                                if (frame.destinationCanvasAlpha > 0.001f) {
-                                    drawRect(containerColor.copy(alpha = frame.destinationCanvasAlpha))
-                                }
+                        // Mochi wide-card expanding container: hardware RoundRect clip driven by
+                        // dual springs (size smooth 300ms + move snappy 300ms).
+                        isMochiCardMode && isTopMovingSheet && activeMochiSource != null -> {
+                            val src = activeMochiSource
+                            Modifier.graphicsLayer {
+                                val frame = computeActiveMochiFrame(size, src)
+                                shape = MochiCardExpandOutlineShape(frame.outline)
+                                clip = true
+                                alpha = frame.containerAlpha
                             }
                         }
 
-                        // Title-zoom parent list underneath: keeps every sibling row and horizontal
-                        // hairline divider 100% intact on Frame 0 and recedes/blurs smoothly.
-                        isTitleZoomMode &&
-                            isUnderlyingSheet &&
-                            activeTitleSource != null &&
-                            fallbackTitleTarget != null -> Modifier
-                                .background(containerColor)
-                                .graphicsLayer {
-                                    val dissolve = if (isInterruptibleTitleZoomCollapse) {
-                                        readDissolveAlpha()
-                                    } else {
-                                        1f
-                                    }
-                                    val scale = LibraryTitleZoomMath.parentUnderlayScale(
-                                        expandFraction = readExpandFraction(),
-                                        dissolveAlpha = dissolve,
-                                    )
-                                    titleZoomRegistry?.currentUnderlayScale = scale
-                                    scaleX = scale
-                                    scaleY = scale
-                                    translationX = 0f
-                                }
-                                .mochiBlur(continuous = true, overflow = 16.dp, minDownsample = 4) {
-                                    val dissolve = if (isInterruptibleTitleZoomCollapse) {
-                                        readDissolveAlpha()
-                                    } else {
-                                        1f
-                                    }
-                                    LibraryTitleZoomMath.parentUnderlayBlurDp(
-                                        expandFraction = readExpandFraction(),
-                                        dissolveAlpha = dissolve,
-                                    ).dp
-                                }
+                        // Mochi wide-card parent list underneath: stays stationary (scale = 1f,
+                        // zero blur) with flat scrim darkening in the sibling scrim Box below.
+                        isMochiCardMode && isUnderlyingSheet && activeMochiSource != null ->
+                            Modifier.background(containerColor)
 
                         // Expanded page itself: hardware rounded-rect clip growing from the source
                         // card rect, with a colour-blended opaque surface, analytical Gaussian
@@ -1329,21 +1394,7 @@ fun <T> IosParallaxNavHost(
                                     )
                                 }
                                 .drawWithContent {
-                                    val expand = readExpandFraction()
-                                    val surfaceColor = if (anchor.isHeroCard) {
-                                        containerColor
-                                    } else {
-                                        val startSurfaceColor =
-                                            listRowBridge?.containerColor ?: containerColor
-                                        lerp(
-                                            startSurfaceColor,
-                                            containerColor,
-                                            AnchorCardTransitionSpec.anchorSurfaceBlendFraction(
-                                                expand,
-                                            ),
-                                        )
-                                    }
-                                    drawRect(surfaceColor)
+                                    drawRect(containerColor)
                                     drawContent()
                                 }
                         }
@@ -1426,8 +1477,8 @@ fun <T> IosParallaxNavHost(
 
                                     NavTransitionMode.ANCHOR_EXPAND,
                                     NavTransitionMode.ANCHOR_COLLAPSE,
-                                    NavTransitionMode.LIBRARY_TITLE_EXPAND,
-                                    NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+                                    NavTransitionMode.MOCHI_CARD_EXPAND,
+                                    NavTransitionMode.MOCHI_CARD_COLLAPSE,
                                     -> {
                                         translationX = 0f
                                         scaleX = 1f
@@ -1452,53 +1503,53 @@ fun <T> IosParallaxNavHost(
                             isTopMovingSheet &&
                             !isParkedClosingAnchor &&
                             activeAnchor != null
-                        val isTitleZoomTopSheet = isTitleZoomMode &&
+                        val isMochiTopSheet = isMochiCardMode &&
                             !reduceMotion &&
                             isTopMovingSheet &&
                             !isParkedClosingAnchor &&
-                            activeTitleSource != null &&
-                            fallbackTitleTarget != null
-                        val isPredictiveTopSheet = isPredictivePreview &&
+                            activeMochiSource != null
+                        val isAnchorPredictiveTopSheet = isAnchorPredictivePreview &&
                             layer.isActive &&
                             predictiveState != null
+                        val isMochiPredictiveTopSheet = isMochiPredictivePreview &&
+                            layer.isActive &&
+                            mochiPredictiveState != null
                         val layerCoordRootRef = remember(layer.key) {
-                            LibraryTitleZoomCoordinateRootRef()
+                            MochiCardExpandCoordinateRootRef()
                         }
                         // Single unconditional composition slot so destination screens never
-                        // dispose/remount across anchor settle, collapse start, or predictive back.
+                        // dispose/remount across expand settle, collapse start, or predictive back.
                         CompositionLocalProvider(
-                            LocalLibraryTitleZoomCoordinateRoot provides layerCoordRootRef,
+                            LocalMochiCardExpandCoordinateRoot provides layerCoordRootRef,
                         ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
                                     when {
-                                        isTitleZoomTopSheet &&
-                                            activeTitleSource != null &&
-                                            fallbackTitleTarget != null -> {
-                                            val frame = computeActiveTitleFrame(
-                                                src = activeTitleSource,
-                                                fallbackTgt = fallbackTitleTarget,
-                                                isClosing =
-                                                    mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+                                        isMochiTopSheet && activeMochiSource != null -> {
+                                            val frame = computeActiveMochiFrame(size, activeMochiSource)
+                                            transformOrigin = TransformOrigin(0f, 0f)
+                                            translationX = frame.rect.left
+                                            translationY = frame.rect.top
+                                            scaleX = frame.pageScale
+                                            scaleY = frame.pageScale
+                                            alpha = 1f
+                                            clip = false
+                                        }
+
+                                        isMochiPredictiveTopSheet && mochiPredictiveState != null -> {
+                                            val frame = computeActiveMochiPredictiveFrame(
+                                                size = size,
+                                                state = mochiPredictiveState,
                                             )
-                                            transformOrigin = TransformOrigin(
-                                                0.5f,
-                                                frame.destinationPivotYFraction,
-                                            )
-                                            translationX = 0f
-                                            translationY = frame.destinationContentTranslationY
-                                            scaleX = frame.destinationContentScale
-                                            scaleY = frame.destinationContentScale
-                                            alpha = frame.destinationContentAlpha
-                                            val cornerPx = frame.destinationCornerDp.dp.toPx()
-                                            if (cornerPx > 0.5f && frame.destinationContentAlpha > 0.001f) {
-                                                shape = LibraryTitleZoomSheetShape(cornerPx)
-                                                clip = true
-                                            } else {
-                                                clip = false
-                                            }
+                                            transformOrigin = TransformOrigin(0f, 0f)
+                                            translationX = frame.rect.left
+                                            translationY = frame.rect.top
+                                            scaleX = frame.pageScale
+                                            scaleY = frame.pageScale
+                                            alpha = 1f
+                                            clip = false
                                         }
 
                                         isAnchorTopSheet && activeAnchor != null -> {
@@ -1546,7 +1597,7 @@ fun <T> IosParallaxNavHost(
                                             )
                                         }
 
-                                        isPredictiveTopSheet && predictiveState != null -> {
+                                        isAnchorPredictiveTopSheet && predictiveState != null -> {
                                             clip = false
                                             val state = predictiveState
                                             val rect =
@@ -1582,7 +1633,24 @@ fun <T> IosParallaxNavHost(
                                         }
                                     }
                                 }
-                                .libraryTitleZoomCoordinateRoot(layerCoordRootRef),
+                                .mochiCardExpandCoordinateRoot(layerCoordRootRef)
+                                .then(
+                                    if (isMochiTopSheet && activeMochiSource != null) {
+                                        val src = activeMochiSource
+                                        Modifier.drawWithContent {
+                                            val frame = computeActiveMochiFrame(size, src)
+                                            drawContent()
+                                            drawMochiCardExpandOver(
+                                                frame = frame,
+                                                source = liveMochiSourceFor(src),
+                                                registry = mochiCardRegistry,
+                                                scratch = mochiOpenScratch,
+                                            )
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         ) {
                             content(layer.state)
                         }
@@ -1673,25 +1741,6 @@ fun <T> IosParallaxNavHost(
                                     )
                                 }
                             }
-
-                            val rowBridge = listRowBridge
-                            if (!anchor.isHeroCard && rowBridge != null) {
-                                AnchorListRowBridgeOverlay(
-                                    anchor = anchor,
-                                    rowBridge = rowBridge,
-                                    isClosing = mode == NavTransitionMode.ANCHOR_COLLAPSE,
-                                    readExpandFraction = readExpandFraction,
-                                    liveAnchorFor = ::liveAnchorFor,
-                                    resolveRevealRect = { current, expand ->
-                                        resolveAnchorRevealRect(
-                                            anchor = current,
-                                            fullWidth = hostSizePx.width,
-                                            fullHeight = hostSizePx.height,
-                                            expandFraction = expand,
-                                        )
-                                    },
-                                )
-                            }
                         }
 
                         if (isUnderlyingSheet) {
@@ -1704,7 +1753,7 @@ fun <T> IosParallaxNavHost(
                                                 computeInteractiveSlideUnderlayScrimAlpha(
                                                     slideBackState.currentDragFraction,
                                                 )
-                                            isPredictivePreview -> {
+                                            isAnchorPredictivePreview -> {
                                                 val state = predictiveState
                                                 if (state != null) {
                                                     AnchorCardTransitionSpec
@@ -1718,7 +1767,25 @@ fun <T> IosParallaxNavHost(
                                                     0f
                                                 }
                                             }
-                                            isTitleZoomMode -> 0f
+                                            isMochiPredictivePreview && mochiPredictiveState != null -> {
+                                                computeActiveMochiPredictiveFrame(
+                                                    size = size,
+                                                    state = mochiPredictiveState,
+                                                ).underScrimAlpha
+                                            }
+                                            isMochiCardMode && !reduceMotion && activeMochiSource != null -> {
+                                                val dissolve = if (isInterruptibleMochiCollapse) {
+                                                    readDissolveAlpha()
+                                                } else {
+                                                    1f
+                                                }
+                                                computeActiveMochiFrame(
+                                                    size = size,
+                                                    src = activeMochiSource,
+                                                    dissolve = dissolve,
+                                                ).underScrimAlpha
+                                            }
+                                            isMochiCardMode -> 0f
                                             isAnchorMode -> {
                                                 val dissolve = if (isInterruptibleAnchorCollapse) {
                                                     readDissolveAlpha()
@@ -1869,19 +1936,7 @@ fun <T> IosParallaxNavHost(
                             ) * dissolve
                         }
                         .drawWithContent {
-                            val expand = readExpandFraction()
-                            val surfaceColor = if (anchor.isHeroCard) {
-                                containerColor
-                            } else {
-                                val startSurfaceColor =
-                                    listRowBridge?.containerColor ?: containerColor
-                                lerp(
-                                    startSurfaceColor,
-                                    containerColor,
-                                    AnchorCardTransitionSpec.anchorSurfaceBlendFraction(expand),
-                                )
-                            }
-                            drawRect(surfaceColor)
+                            drawRect(containerColor)
                             drawContent()
                         },
                 ) {
@@ -2020,125 +2075,33 @@ fun <T> IosParallaxNavHost(
                             )
                         }
                     }
-
-                    val rowBridge = listRowBridge
-                    if (!anchor.isHeroCard && rowBridge != null) {
-                        AnchorListRowBridgeOverlay(
-                            anchor = anchor,
-                            rowBridge = rowBridge,
-                            isClosing = true,
-                            readExpandFraction = readExpandFraction,
-                            liveAnchorFor = ::liveAnchorFor,
-                            resolveRevealRect = { current, expand ->
-                                resolveAnchorRevealRect(
-                                    anchor = current,
-                                    fullWidth = hostSizePx.width,
-                                    fullHeight = hostSizePx.height,
-                                    expandFraction = expand,
-                                )
-                            },
-                        )
-                    }
                 }
             }
 
-            // Visual-only collapsing overlay for Library title zoom (zIndex = 1f, zero
-            // pointerInput): replays the title-excluded outgoing sub-page texture while touches
-            // pass directly through to Layer 0 from t = 0ms.
-            if (isInterruptibleTitleZoomCollapse && fallbackTitleTarget != null) {
-                val src = activeTitleSource
-                val tgt = fallbackTitleTarget
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .zIndex(1f)
-                        .drawBehind {
-                            val frame = computeActiveTitleFrame(
-                                src = src,
-                                fallbackTgt = tgt,
-                                isClosing = true,
-                                dissolve = readDissolveAlpha(),
-                            )
-                            if (frame.parentUnderlayScrimAlpha > 0.001f) {
-                                drawRect(Color.Black.copy(alpha = frame.parentUnderlayScrimAlpha))
-                            }
-                            if (frame.destinationCanvasAlpha > 0.001f) {
-                                drawRect(containerColor.copy(alpha = frame.destinationCanvasAlpha))
-                            }
-                        },
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val frame = computeActiveTitleFrame(
-                                    src = src,
-                                    fallbackTgt = tgt,
-                                    isClosing = true,
-                                    dissolve = readDissolveAlpha(),
-                                )
-                                alpha = frame.destinationContentAlpha
-                                if (frame.destinationContentAlpha > 0.001f) {
-                                    transformOrigin = TransformOrigin(
-                                        0.5f,
-                                        frame.destinationPivotYFraction,
-                                    )
-                                    translationX = 0f
-                                    translationY = frame.destinationContentTranslationY
-                                    scaleX = frame.destinationContentScale
-                                    scaleY = frame.destinationContentScale
-                                    val cornerPx = frame.destinationCornerDp.dp.toPx()
-                                    if (cornerPx > 0.5f) {
-                                        shape = LibraryTitleZoomSheetShape(cornerPx)
-                                        clip = true
-                                    } else {
-                                        clip = false
-                                    }
-                                } else {
-                                    clip = false
-                                }
-                            }
-                            .drawBehind {
-                                val frame = computeActiveTitleFrame(
-                                    src = src,
-                                    fallbackTgt = tgt,
-                                    isClosing = true,
-                                    dissolve = readDissolveAlpha(),
-                                )
-                                if (
-                                    closingAnchorRecordState.hasRecorded &&
-                                    frame.destinationContentAlpha > 0.001f
-                                ) {
-                                    drawLayer(closingAnchorLayer)
-                                }
-                            },
-                    )
-                }
+            // Visual-only collapsing overlay for Mochi wide-card expand (zIndex = 1f, zero
+            // pointerInput): replays the single-record outgoing page texture while touches pass
+            // straight through to Layer 0 from t = 0ms.
+            if (isInterruptibleMochiCollapse && activeMochiSource != null) {
+                val src = activeMochiSource
+                MochiCardExpandClosingOverlay(
+                    registry = mochiCardRegistry, closingLayer = closingAnchorLayer,
+                    hasRecordedClosingLayer = { closingAnchorRecordState.hasRecorded },
+                    readFrame = { size -> computeActiveMochiFrame(size, src, dissolve = readDissolveAlpha()) },
+                    liveSourceProvider = { liveMochiSourceFor(src) },
+                )
             }
 
-            // Flying shared-element title + accompanying leading icon overlay (zIndex = 1.5f,
-            // zero pointerInput): renders above both layers for both open and close flights.
-            if (
-                isTitleZoomMode &&
-                isTransitioning &&
-                !reduceMotion &&
-                activeTitleSource != null &&
-                fallbackTitleTarget != null
-            ) {
-                val src = activeTitleSource
-                val tgt = fallbackTitleTarget
-                LibraryTitleZoomFlyingOverlay(
-                    initialSource = src,
-                    fallbackTarget = tgt,
-                    isClosing = mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
-                    reduceMotion = false,
-                    hostHeightPx = effectiveHostHeightPx,
-                    readExpandFraction = readExpandFraction,
-                    readDissolveAlpha = {
-                        if (isInterruptibleTitleZoomCollapse) readDissolveAlpha() else 1f
+            // Shared-element flight overlay (zIndex = 1.5f, zero pointerInput): flies playlist
+            // 48dp -> 220dp cover and library row -> large/inline titles inside the hardware clip.
+            if (isMochiCardMode && isTransitioning && !reduceMotion && activeMochiSource != null) {
+                val src = activeMochiSource
+                MochiCardExpandSharedFlightOverlay(
+                    registry = mochiCardRegistry,
+                    statusBarTopPx = statusBarTopPx,
+                    readFrame = { size ->
+                        computeActiveMochiFrame(size, src, dissolve = if (isInterruptibleMochiCollapse) readDissolveAlpha() else 1f)
                     },
-                    liveSourceProvider = { liveTitleSourceFor(src) },
-                    liveTargetProvider = { liveTitleTargetFor(tgt) },
+                    liveSourceProvider = { liveMochiSourceFor(src) },
                 )
             }
 
@@ -2150,42 +2113,68 @@ fun <T> IosParallaxNavHost(
                     .fillMaxSize()
                     .zIndex(2f)
                     .graphicsLayer {
-                        val topChromeKey = anchorRegistry?.activeTopChromeKey
-                        alpha = if (
-                            !isAnchorMode ||
-                            !isTransitioning ||
-                            reduceMotion ||
-                            topChromeKey == null ||
-                            anchorRegistry?.shouldProxyTopChrome(topChromeKey) != true ||
-                            albumZoomController == null
-                        ) {
-                            0f
-                        } else {
-                            AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(
-                                readExpandFraction(),
-                            )
+                        if (!isTransitioning || reduceMotion || albumZoomController == null) {
+                            alpha = 0f
+                            return@graphicsLayer
+                        }
+                        alpha = when {
+                            isMochiCardMode -> {
+                                val key = mochiCardRegistry?.activeTopChromeKey
+                                if (key != null && mochiCardRegistry.shouldProxyTopChrome(key)) {
+                                    mochiCardRegistry.currentTopChromeAlpha()
+                                } else {
+                                    0f
+                                }
+                            }
+                            isAnchorMode -> {
+                                val key = anchorRegistry?.activeTopChromeKey
+                                if (key != null && anchorRegistry.shouldProxyTopChrome(key)) {
+                                    AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(
+                                        readExpandFraction(),
+                                    )
+                                } else {
+                                    0f
+                                }
+                            }
+                            else -> 0f
                         }
                     }
                     .drawBehind {
-                        val topChromeKey = anchorRegistry?.activeTopChromeKey ?: return@drawBehind
-                        if (!isAnchorMode ||
-                            !isTransitioning ||
-                            reduceMotion ||
-                            anchorRegistry?.shouldProxyTopChrome(topChromeKey) != true ||
-                            albumZoomController == null
-                        ) {
+                        if (!isTransitioning || reduceMotion || albumZoomController == null) {
                             return@drawBehind
                         }
-                        if (
-                            AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(
-                                readExpandFraction(),
-                            ) <= 0.001f
-                        ) {
-                            return@drawBehind
-                        }
-                        val controller = albumZoomController ?: return@drawBehind
+                        val topChromeKey = when {
+                            isMochiCardMode -> {
+                                val key = mochiCardRegistry?.activeTopChromeKey
+                                if (
+                                    key != null &&
+                                    mochiCardRegistry.shouldProxyTopChrome(key) &&
+                                    mochiCardRegistry.currentTopChromeAlpha() > 0.001f
+                                ) {
+                                    key
+                                } else {
+                                    null
+                                }
+                            }
+                            isAnchorMode -> {
+                                val key = anchorRegistry?.activeTopChromeKey
+                                if (
+                                    key != null &&
+                                    anchorRegistry.shouldProxyTopChrome(key) &&
+                                    AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(
+                                        readExpandFraction(),
+                                    ) > 0.001f
+                                ) {
+                                    key
+                                } else {
+                                    null
+                                }
+                            }
+                            else -> null
+                        } ?: return@drawBehind
                         val chromeState =
-                            controller.resolveSourceTopChrome(topChromeKey) ?: return@drawBehind
+                            albumZoomController.resolveSourceTopChrome(topChromeKey)
+                                ?: return@drawBehind
                         if (!chromeState.hasRecorded) return@drawBehind
                         translate(
                             left = chromeState.originInRoot.x - hostOriginInRoot.x,

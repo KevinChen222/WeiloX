@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,7 +20,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,14 +51,14 @@ import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BindBrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.BrowseScrollAnchor
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomParentRoute
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedSlot
 import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomAccessory
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomLabel
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomRow
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedSource
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSource
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.rememberLibrarySubPageScrollStates
 import kotlinx.collections.immutable.ImmutableList
@@ -190,8 +190,8 @@ internal fun LibraryGenresScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
-    val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
-    val parentRoute = LocalLibraryTitleZoomParentRoute.current
+    val mochiCardRegistry = LocalMochiCardExpandRegistry.current
+    val parentRoute = LocalMochiCardExpandParentRoute.current
     val genreRowStyle = AmTheme.typography.body
 
     BindDockScrollMinimization(
@@ -224,18 +224,17 @@ internal fun LibraryGenresScreen(
             }
             itemsIndexed(items = genres, key = { _, g -> g.name }) { index, genre ->
                 val rowInteractionSource = remember { MutableInteractionSource() }
-                val genreZoomKey = LibraryTitleZoomKey.Genre(genre.name)
+                val genreExpandKey = MochiCardExpandKey.Genre(genre.name)
                 val genreSourceId = "library_genre_${genre.name}"
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
-                        .libraryTitleZoomRow(
-                            key = genreZoomKey,
+                        .mochiCardExpandSource(
+                            key = genreExpandKey,
                             sourceId = genreSourceId,
-                            label = genre.name,
-                            textStyle = genreRowStyle,
-                            textColor = colors.labelPrimary,
+                            cornerRadius = 14.dp,
+                            containerColor = colors.bgCanvas,
                         )
                         .clip(AmHardwareShapes.ListThumb)
                         .weiloTrackRowPressFeedback(
@@ -246,8 +245,8 @@ internal fun LibraryGenresScreen(
                             interactionSource = rowInteractionSource,
                             indication = null,
                         ) {
-                            titleZoomRegistry?.selectSourceForNextTransition(
-                                key = genreZoomKey,
+                            mochiCardRegistry?.selectSourceForNextTransition(
+                                key = genreExpandKey,
                                 parentRoute = parentRoute,
                                 sourceId = genreSourceId,
                             )
@@ -256,24 +255,21 @@ internal fun LibraryGenresScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = genre.name,
-                        style = genreRowStyle,
-                        color = colors.labelPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .libraryTitleZoomLabel(
-                                key = genreZoomKey,
+                    Box(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = genre.name,
+                            style = genreRowStyle,
+                            color = colors.labelPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.mochiCardExpandSharedSource(
+                                key = genreExpandKey,
                                 sourceId = genreSourceId,
+                                slot = MochiCardExpandSharedSlot.TITLE,
                             ),
-                    )
+                        )
+                    }
                     Row(
-                        modifier = Modifier.libraryTitleZoomAccessory(
-                            key = genreZoomKey,
-                            sourceId = genreSourceId,
-                        ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {

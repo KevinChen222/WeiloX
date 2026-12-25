@@ -96,6 +96,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -130,7 +131,11 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedSlot
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedTarget
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
@@ -448,25 +453,19 @@ fun PlaylistDetailScreen(
                             val heroView = LocalView.current
                             var heroCoverBounds by remember { mutableStateOf<Rect?>(null) }
                             val coverClickable = canCustomizeCover || hasCustomCover
-                            val heroAnchorBridgePainter = remember(anchorRegistry, playlist.serverId, playlist.id) {
-                                anchorRegistry?.resolvePainter(AnchorCardKey.Playlist(playlist.serverId, playlist.id))
+                            val mochiCardRegistry = LocalMochiCardExpandRegistry.current
+                            val heroMochiKey = remember(playlist.serverId, playlist.id) { MochiCardExpandKey.PlaylistRow(playlist.serverId, playlist.id) }
+                            val heroAnchorBridgePainter = remember(anchorRegistry, mochiCardRegistry, playlist.serverId, playlist.id) {
+                                anchorRegistry?.resolvePainter(AnchorCardKey.Playlist(playlist.serverId, playlist.id)) ?: mochiCardRegistry?.resolveCoverPainter(heroMochiKey)
                             }
                             PlaylistCoverArtwork(
-                                playlist = heroCoverPlaylist ?: playlist,
-                                tier = CoverArtTier.DETAIL_640,
-                                contentDescription = playlist.name,
-                                shape = AmShapes.ArtworkHero,
-                                deferColdLoad = isNavTransitioning,
-                                retainPreviousOnRequestChange = true,
-                                initialPainter = heroAnchorBridgePainter,
+                                playlist = heroCoverPlaylist ?: playlist, tier = CoverArtTier.DETAIL_640, contentDescription = playlist.name, shape = AmShapes.ArtworkHero,
+                                deferColdLoad = isNavTransitioning, retainPreviousOnRequestChange = true, initialPainter = heroAnchorBridgePainter,
                                 modifier = Modifier
                                     .size(220.dp)
+                                    .mochiCardExpandSharedTarget(MochiCardExpandSharedSlot.COVER, AmArtworkRadii.DetailHeroDp.dp, explicitKey = heroMochiKey)
                                     .testTag("playlist_detail_hero_artwork")
-                                    .onGloballyPositioned { coords ->
-                                        if (coords.isAttached) {
-                                            heroCoverBounds = coords.boundsInRoot()
-                                        }
-                                    }
+                                    .onGloballyPositioned { coords -> if (coords.isAttached) heroCoverBounds = coords.boundsInRoot() }
                                     .then(
                                         if (coverClickable) {
                                             val heroCoverInteraction = remember { MutableInteractionSource() }

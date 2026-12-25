@@ -18,8 +18,8 @@ internal fun shouldDeferFirstFrameForPush(mode: NavTransitionMode, startProgress
             mode == NavTransitionMode.POP ||
             mode == NavTransitionMode.ANCHOR_EXPAND ||
             mode == NavTransitionMode.ANCHOR_COLLAPSE ||
-            mode == NavTransitionMode.LIBRARY_TITLE_EXPAND ||
-            mode == NavTransitionMode.LIBRARY_TITLE_COLLAPSE
+            mode == NavTransitionMode.MOCHI_CARD_EXPAND ||
+            mode == NavTransitionMode.MOCHI_CARD_COLLAPSE
         ) &&
         startProgress.isFinite() &&
         startProgress <= 0.001f

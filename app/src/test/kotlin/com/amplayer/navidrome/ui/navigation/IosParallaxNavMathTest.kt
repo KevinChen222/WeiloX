@@ -14,8 +14,8 @@ class IosParallaxNavMathTest {
             NavTransitionMode.POP,
             NavTransitionMode.ANCHOR_EXPAND,
             NavTransitionMode.ANCHOR_COLLAPSE,
-            NavTransitionMode.LIBRARY_TITLE_EXPAND,
-            NavTransitionMode.LIBRARY_TITLE_COLLAPSE,
+            NavTransitionMode.MOCHI_CARD_EXPAND,
+            NavTransitionMode.MOCHI_CARD_COLLAPSE,
         )
         assertEquals(
             NavTransitionMode.entries.toSet(),

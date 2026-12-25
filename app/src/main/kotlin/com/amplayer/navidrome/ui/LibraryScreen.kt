@@ -92,7 +92,7 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
 import com.amplayer.navidrome.ui.navigation.RootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.navigation.rememberBrowseScrollAnchor
@@ -465,7 +465,7 @@ fun LibraryRootScreen(
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val albumZoomController = LocalAlbumZoomController.current
     val anchorRegistry = LocalAnchorCardRegistry.current
-    val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
+    val mochiCardRegistry = LocalMochiCardExpandRegistry.current
     val isOccludedByAlbumZoom = albumZoomController != null &&
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
@@ -533,10 +533,10 @@ fun LibraryRootScreen(
                             backdrop = topBarBackdrop,
                             enabled = topBarBackdropEnabled,
                             freezeRecording = {
-                                isNavTransitioning &&
-                                    anchorRegistry?.activeTopChromeKey != rootTopChromeKey &&
+                                isNavTransitioning && anchorRegistry?.activeTopChromeKey != rootTopChromeKey &&
                                     anchorRegistry?.isActiveFlightClosing != true &&
-                                    titleZoomRegistry?.isActiveFlightClosing != true
+                                    mochiCardRegistry?.activeTopChromeKey != rootTopChromeKey &&
+                                    mochiCardRegistry?.isActiveFlightClosing != true
                             },
                             onDrawOverlay = if (needsTopChromePatch) {
                                 { backdropOriginInRoot ->

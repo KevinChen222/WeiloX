@@ -38,6 +38,7 @@ import com.amplayer.navidrome.ui.LibraryGridAlbumCardPlaceholder
 import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.plugin.PodcastGridCard
@@ -95,6 +96,7 @@ internal fun LazyListScope.libraryRootPluginPreviewGridItems(
                     color = colors.labelPrimary,
                 )
                 val seeAllInteraction = remember { MutableInteractionSource() }
+                val mochiCardRegistry = LocalMochiCardExpandRegistry.current
                 Text(
                     text = stringResource(R.string.bm_see_all),
                     style = AmTheme.typography.subhead,
@@ -110,6 +112,7 @@ internal fun LazyListScope.libraryRootPluginPreviewGridItems(
                             interactionSource = seeAllInteraction,
                             indication = null,
                         ) {
+                            mochiCardRegistry?.suppressNextExpand()
                             onOpenCategory(LibraryCategoryKey.PODCASTS)
                         }
                         .padding(horizontal = 4.dp, vertical = 2.dp),
@@ -179,6 +182,7 @@ internal fun LazyListScope.libraryRootPluginPreviewGridItems(
                 )
                 if (pluginAlbums.isNotEmpty()) {
                     val seeAllInteraction = remember { MutableInteractionSource() }
+                    val mochiCardRegistry = LocalMochiCardExpandRegistry.current
                     Text(
                         text = stringResource(R.string.bm_see_all),
                         style = AmTheme.typography.subhead,
@@ -194,6 +198,7 @@ internal fun LazyListScope.libraryRootPluginPreviewGridItems(
                                 interactionSource = seeAllInteraction,
                                 indication = null,
                             ) {
+                                mochiCardRegistry?.suppressNextExpand()
                                 onOpenCategory(LibraryCategoryKey.ALBUMS)
                             }
                             .padding(horizontal = 4.dp, vertical = 2.dp),
@@ -329,6 +334,7 @@ internal fun LazyListScope.libraryRootCatalogRecentlyAddedGridItems(
             )
             if ((pagedAlbums?.itemCount ?: 0) > 0) {
                 val seeAllInteraction = remember { MutableInteractionSource() }
+                val mochiCardRegistry = LocalMochiCardExpandRegistry.current
                 Text(
                     text = stringResource(R.string.bm_see_all),
                     style = AmTheme.typography.subhead,
@@ -344,6 +350,7 @@ internal fun LazyListScope.libraryRootCatalogRecentlyAddedGridItems(
                             interactionSource = seeAllInteraction,
                             indication = null,
                         ) {
+                            mochiCardRegistry?.suppressNextExpand()
                             onOpenCategory(LibraryCategoryKey.ALBUMS)
                         }
                         .padding(horizontal = 4.dp, vertical = 2.dp),

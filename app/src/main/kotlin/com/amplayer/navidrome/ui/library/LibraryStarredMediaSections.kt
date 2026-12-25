@@ -49,6 +49,10 @@ import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSource
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginPaginatedSlice
 import com.amplayer.navidrome.ui.plugin.PodcastGridCard
@@ -155,6 +159,14 @@ internal fun LazyGridScope.starredArtistsGridItems(
         contentType = { _, _ -> "favorite_artist_row" },
     ) { index, artist ->
         val colors = AmTheme.colors
+        val mochiCardRegistry = LocalMochiCardExpandRegistry.current
+        val parentRoute = LocalMochiCardExpandParentRoute.current
+        val artistExpandKey = MochiCardExpandKey.ArtistRow(artist.serverId, artist.id)
+        val artistSourceId = "favorite_artist_${artist.id}"
+        val openFavoriteArtist = {
+            mochiCardRegistry?.selectSourceForNextTransition(artistExpandKey, parentRoute, artistSourceId)
+            actions.onOpenArtist(artist)
+        }
         val openArtistMenu: (Float, Rect) -> Unit = { anchorY, anchorBounds ->
             ctx.contextMenu?.showFavoriteArtistMenu(
                 artist = artist,
@@ -166,7 +178,7 @@ internal fun LazyGridScope.starredArtistsGridItems(
                 openLabel = ctx.openArtistLabel,
                 unstarLabel = ctx.unstarLabel,
                 starLabel = ctx.starLabel,
-                onOpenArtist = actions.onOpenArtist,
+                onOpenArtist = { openFavoriteArtist() },
                 onToggleFavorite = actions.onToggleFavoriteArtist,
             )
         }
@@ -174,6 +186,12 @@ internal fun LazyGridScope.starredArtistsGridItems(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .mochiCardExpandSource(
+                        key = artistExpandKey,
+                        sourceId = artistSourceId,
+                        cornerRadius = 14.dp,
+                        containerColor = colors.bgCanvas,
+                    )
                     .testTag("favorite_artist_row_${artist.id}"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -184,7 +202,7 @@ internal fun LazyGridScope.starredArtistsGridItems(
                         .clip(AmHardwareShapes.ListThumb)
                         .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
                         .amContextMenuAnchorTrigger(
-                            onTap = { actions.onOpenArtist(artist) },
+                            onTap = openFavoriteArtist,
                             onOpenMenu = openArtistMenu,
                         )
                         .padding(vertical = 8.dp),

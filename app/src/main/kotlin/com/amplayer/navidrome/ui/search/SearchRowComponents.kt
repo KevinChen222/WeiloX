@@ -72,13 +72,16 @@ import com.amplayer.navidrome.ui.common.formatEpisodeMetaLine
 import com.amplayer.navidrome.ui.common.formatPodcastCompactMeta
 import com.amplayer.navidrome.ui.common.formatPodcastSubtitle
 import com.amplayer.navidrome.ui.common.fromPodcast
-import com.amplayer.navidrome.ui.navigation.AnchorCardKey
-import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
-import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomPodcastOpener
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedSlot
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedSource
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSource
 import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
 import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -655,55 +658,38 @@ internal fun LazyListScope.pluginSearchArtistItems(
         contentType = { _, _ -> "search_artist_row" },
     ) { index, artist ->
         val colors = AmTheme.colors
+        val mochiCardRegistry = LocalMochiCardExpandRegistry.current
+        val parentRoute = LocalMochiCardExpandParentRoute.current
         val artistRowInteraction = remember { MutableInteractionSource() }
+        val artistExpandKey = remember(artist.serverId, artist.id) { MochiCardExpandKey.ArtistRow(artist.serverId, artist.id) }
+        val artistSourceId = "${keyPrefix}_${index}_${artist.id}"
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .mochiCardExpandSource(artistExpandKey, artistSourceId, 14.dp, colors.bgCanvas)
                 .weiloTrackRowPressFeedback(interactionSource = artistRowInteraction)
-                .clickable(
-                    interactionSource = artistRowInteraction,
-                    indication = null,
-                ) { onOpenArtist(artist) }
+                .clickable(interactionSource = artistRowInteraction, indication = null) {
+                    mochiCardRegistry?.selectSourceForNextTransition(artistExpandKey, parentRoute, artistSourceId)
+                    onOpenArtist(artist)
+                }
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ArtistAvatarArtwork(
-                artist = artist,
-                tier = CoverArtTier.THUMBNAIL_240,
-                contentDescription = artist.name,
-                shape = CircleShape,
-                modifier = Modifier.size(44.dp),
-                placeholderContent = {
-                    Text(
-                        text = artist.name.take(1).uppercase(),
-                        style = AmTheme.typography.headline,
-                        color = colors.brandText,
-                    )
-                },
+                artist = artist, tier = CoverArtTier.THUMBNAIL_240, contentDescription = artist.name,
+                shape = CircleShape, modifier = Modifier.size(44.dp),
+                placeholderContent = { Text(text = artist.name.take(1).uppercase(), style = AmTheme.typography.headline, color = colors.brandText) },
             )
             Column(modifier = Modifier.weight(1f)) {
+                Text(text = artist.name, style = AmTheme.typography.body, color = colors.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    text = artist.name,
-                    style = AmTheme.typography.body,
-                    color = colors.labelPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (artist.albumCount > 0) {
-                        stringResource(R.string.bm_search_artist_albums_subtitle, artist.albumCount)
-                    } else {
-                        stringResource(R.string.bm_artist)
-                    },
-                    style = AmTheme.typography.caption1,
-                    color = colors.labelSecondary,
+                    text = if (artist.albumCount > 0) stringResource(R.string.bm_search_artist_albums_subtitle, artist.albumCount) else stringResource(R.string.bm_artist),
+                    style = AmTheme.typography.caption1, color = colors.labelSecondary,
                 )
             }
         }
-        if (index < artists.lastIndex) {
-            AmHairlineDivider(startIndent = 76.dp)
-        }
+        if (index < artists.lastIndex) { AmHairlineDivider(startIndent = 76.dp) }
     }
 }
 
@@ -719,28 +705,18 @@ internal fun LazyListScope.pluginSearchPlaylistItems(
     ) { index, playlist ->
         val colors = AmTheme.colors
         val rowContext = LocalContext.current
-        val anchorRegistry = LocalAnchorCardRegistry.current
+        val mochiCardRegistry = LocalMochiCardExpandRegistry.current
+        val parentRoute = LocalMochiCardExpandParentRoute.current
         val playlistRowInteraction = remember { MutableInteractionSource() }
-        val anchorKey = remember(playlist.serverId, playlist.id) {
-            AnchorCardKey.Playlist(playlist.serverId, playlist.id)
-        }
-        val sourceKey = remember(keyPrefix, index, playlist.id) {
-            "${keyPrefix}_${index}_${playlist.id}"
-        }
+        val expandKey = remember(playlist.serverId, playlist.id) { MochiCardExpandKey.PlaylistRow(playlist.serverId, playlist.id) }
+        val sourceKey = remember(keyPrefix, index, playlist.id) { "${keyPrefix}_${index}_${playlist.id}" }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .anchorCardSource(
-                    key = anchorKey,
-                    cornerRadiusDp = AmArtworkRadii.ListThumbDp.dp,
-                    sourceId = sourceKey,
-                )
+                .mochiCardExpandSource(expandKey, sourceKey, 14.dp, colors.bgCanvas)
                 .weiloTrackRowPressFeedback(interactionSource = playlistRowInteraction)
-                .clickable(
-                    interactionSource = playlistRowInteraction,
-                    indication = null,
-                ) {
-                    anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
+                .clickable(interactionSource = playlistRowInteraction, indication = null) {
+                    mochiCardRegistry?.selectSourceForNextTransition(expandKey, parentRoute, sourceKey)
                     onOpenPlaylist(playlist)
                 }
                 .padding(horizontal = 20.dp, vertical = 8.dp),
@@ -748,38 +724,23 @@ internal fun LazyListScope.pluginSearchPlaylistItems(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             PlaylistCoverArtwork(
-                playlist = playlist,
-                tier = CoverArtTier.THUMBNAIL_240,
-                contentDescription = playlist.name,
+                playlist = playlist, tier = CoverArtTier.THUMBNAIL_240, contentDescription = playlist.name,
                 cornerRadius = AmArtworkRadii.ListThumbDp.dp,
-                modifier = Modifier.size(46.dp),
+                onPainterLoaded = { painter -> mochiCardRegistry?.updateCoverPainter(expandKey, painter) },
+                modifier = Modifier
+                    .size(46.dp)
+                    .mochiCardExpandSharedSource(expandKey, sourceKey, MochiCardExpandSharedSlot.COVER, AmArtworkRadii.ListThumbDp.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = playlist.name,
-                    style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
-                    color = colors.labelPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = HomeShelfItem.formatPlaylistShelfSubtitle(playlist, context = rowContext),
-                    style = AmTheme.typography.caption1,
-                    color = colors.labelSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(text = playlist.name, style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium), color = colors.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(text = HomeShelfItem.formatPlaylistShelfSubtitle(playlist, context = rowContext), style = AmTheme.typography.caption1, color = colors.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Image(
-                painter = rememberVectorPainter(AmIcons.ChevronRight),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(colors.labelTertiary),
-                modifier = Modifier.size(14.dp),
+                painter = rememberVectorPainter(AmIcons.ChevronRight), contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.labelTertiary), modifier = Modifier.size(14.dp),
             )
         }
-        if (index < playlists.lastIndex) {
-            AmHairlineDivider(startIndent = 78.dp)
-        }
+        if (index < playlists.lastIndex) { AmHairlineDivider(startIndent = 78.dp) }
     }
 }
 

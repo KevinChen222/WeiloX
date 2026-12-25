@@ -172,6 +172,7 @@ fun Modifier.albumZoomSourceTopChrome(
     key: AlbumZoomTopChromeKey,
 ): Modifier = composed {
     val anchorRegistry = LocalAnchorCardRegistry.current
+    val mochiCardRegistry = LocalMochiCardExpandRegistry.current
     val zoomController = LocalAlbumZoomController.current ?: return@composed this
     val chromeLayer = rememberGraphicsLayer()
     val chromeState = remember(chromeLayer) { AlbumZoomSourceTopChromeState(chromeLayer) }
@@ -213,6 +214,22 @@ fun Modifier.albumZoomSourceTopChrome(
             val heightPx = size.height.roundToInt()
             val currentSize = IntSize(widthPx, heightPx)
             onDrawWithContent {
+                val mochiReg = mochiCardRegistry
+                if (mochiReg != null && mochiReg.shouldProxyTopChrome(key)) {
+                    if (mochiReg.currentTopChromeAlpha() <= 0.001f) {
+                        return@onDrawWithContent
+                    }
+                    if (widthPx > 0 && heightPx > 0) {
+                        if (!chromeState.hasRecorded || chromeState.recordedSize != currentSize) {
+                            chromeLayer.record(size = currentSize) {
+                                this@onDrawWithContent.drawContent()
+                            }
+                            chromeState.recordedSize = currentSize
+                            chromeState.hasRecorded = true
+                        }
+                        return@onDrawWithContent
+                    }
+                }
                 val registry = anchorRegistry
                 if (registry != null && registry.shouldProxyTopChrome(key)) {
                     val proxyAlpha = registry.currentTopChromeAlpha()
@@ -240,10 +257,9 @@ fun Modifier.albumZoomSourceTopChrome(
                         if (!chromeState.hasRecorded) {
                             chromeState.hasRecorded = true
                         }
-                        anchorRegistry?.updateTopChromeBottom(
-                            key = key,
-                            bottomInRoot = chromeState.originInRoot.y + heightPx.toFloat(),
-                        )
+                        val bottomInRoot = chromeState.originInRoot.y + heightPx.toFloat()
+                        anchorRegistry?.updateTopChromeBottom(key = key, bottomInRoot = bottomInRoot)
+                        mochiCardRegistry?.updateTopChromeBottom(key = key, bottomInRoot = bottomInRoot)
                         drawLayer(chromeLayer)
                     } else {
                         drawContent()

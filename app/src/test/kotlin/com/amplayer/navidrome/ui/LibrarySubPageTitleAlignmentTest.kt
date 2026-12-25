@@ -5,7 +5,7 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.theme.DefaultAmSpacing
 import com.amplayer.navidrome.ui.downloads.computeDownloadsTopContentPadding
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomMath
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandMath
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
 import org.junit.Assert.assertEquals
@@ -73,7 +73,7 @@ class LibrarySubPageTitleAlignmentTest {
     }
 
     @Test
-    fun `pushed subpage preserves 60dp top clearance and LibraryTitleZoom target geometry`() {
+    fun `pushed subpage preserves 60dp top clearance and MochiCardExpand target geometry`() {
         val statusBarTop = 32.dp
         val pushedSubPageTop = computeLibrarySubPageTopContentPadding(
             statusBarTop = statusBarTop,
@@ -88,7 +88,7 @@ class LibrarySubPageTitleAlignmentTest {
         assertEquals(computeSettingsSubPageTopClearance(statusBarTop), pushedDownloadsTop)
         assertEquals(pushedSubPageTop, pushedDownloadsTop)
         assertEquals(
-            LibraryTitleZoomMath.DEFAULT_TARGET_TOP_BELOW_STATUS_DP.dp,
+            MochiCardExpandMath.DEFAULT_TARGET_TOP_BELOW_STATUS_DP.dp,
             computeLibrarySubPageLargeTitleTopOffsetBelowStatusBar(isRootTab = false),
         )
     }
