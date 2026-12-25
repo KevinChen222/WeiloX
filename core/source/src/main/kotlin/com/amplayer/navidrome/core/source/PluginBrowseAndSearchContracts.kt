@@ -83,39 +83,90 @@ data class PluginSearchResult(
 typealias PluginSearchPage = PluginSearchResult
 
 /**
+ * Optional presentation hint advertised by a plugin on a declarative Home shelf section.
+ *
+ * The host treats this as an advisory hint combined with actual item metadata; unknown wire values
+ * always normalize cleanly to [AUTO].
+ */
+enum class PluginHomeSectionDisplayStyle(val wireValue: String) {
+    AUTO("auto"),
+    SQUARE_RAIL("square_rail"),
+    PORTRAIT_EDITORIAL("portrait_editorial"),
+    ;
+
+    companion object {
+        fun fromWireValue(raw: String?): PluginHomeSectionDisplayStyle {
+            val cleaned = raw?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return AUTO
+            return when (cleaned) {
+                "auto", "default" -> AUTO
+                "square", "square_rail", "rail", "carousel" -> SQUARE_RAIL
+                "portrait", "editorial", "portrait_editorial", "portrait_card" -> PORTRAIT_EDITORIAL
+                else -> entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: AUTO
+            }
+        }
+    }
+}
+
+/**
+ * Optional source-attribution header metadata for a plugin Home shelf section (for example,
+ * "More Like / Voicenotes" with a 40x40 artwork thumbnail and clickable destination).
+ */
+data class PluginSectionAttribution(
+    val label: String,
+    val title: String,
+    val coverArtId: String? = null,
+    val targetType: PluginItemType? = null,
+    val targetId: String? = null,
+) {
+    init {
+        require(label.isNotBlank()) { "PluginSectionAttribution label must not be blank" }
+        require(title.isNotBlank()) { "PluginSectionAttribution title must not be blank" }
+    }
+
+    val hasDestination: Boolean
+        get() = targetType != null && !targetId.isNullOrBlank()
+}
+
+/**
  * Unified shelf card item produced by a plugin's Home feed, mapping 1:1 to Listen Now hero cards
  * and horizontal carousel items.
  */
 sealed interface PluginShelfItem {
     val eyebrow: String?
+    val isExplicit: Boolean get() = false
 
     data class AlbumItem(
         val album: Album,
         override val eyebrow: String? = null,
+        override val isExplicit: Boolean = false,
     ) : PluginShelfItem
 
     data class PlaylistItem(
         val playlist: Playlist,
         override val eyebrow: String? = null,
         val subtitleOverride: String? = null,
+        override val isExplicit: Boolean = false,
     ) : PluginShelfItem
 
     data class PodcastItem(
         val podcast: Podcast,
         override val eyebrow: String? = null,
         val subtitleOverride: String? = null,
+        override val isExplicit: Boolean = false,
     ) : PluginShelfItem
 
     data class SongItem(
         val song: Song,
         override val eyebrow: String? = null,
         val subtitleOverride: String? = null,
+        override val isExplicit: Boolean = song.isExplicit,
     ) : PluginShelfItem
 
     data class ArtistItem(
         val artist: Artist,
         override val eyebrow: String? = null,
         val subtitleOverride: String? = null,
+        override val isExplicit: Boolean = false,
     ) : PluginShelfItem
 }
 
@@ -127,6 +178,10 @@ data class PluginHomeShelfSection(
     val title: String,
     val items: ImmutableList<PluginShelfItem> = persistentListOf(),
     val subtitle: String? = null,
+    val displayStyle: PluginHomeSectionDisplayStyle = PluginHomeSectionDisplayStyle.AUTO,
+    val attribution: PluginSectionAttribution? = null,
+    val hasMore: Boolean = false,
+    val seeAllTargetId: String? = null,
 ) {
     init {
         require(id.isNotBlank()) { "PluginHomeShelfSection id must not be blank" }

@@ -72,6 +72,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.backdropEpoch
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.effectiveLiquidStiffness
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuDragSession
+import com.amplayer.navidrome.core.liquidmenu.LiquidMenuPressAnticipationState
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuVerticalPreference
 import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuLongPressTriggerWithRootHeight
@@ -169,7 +170,11 @@ internal fun resolvePreferredPreviewWidthDp(
     sourceBoundsInWindow: Rect?,
     density: Float = 1f,
     style: AmContextMenuAlbumPreviewStyle = AmContextMenuAlbumPreviewStyle.FRAMED_SQUARE,
+    hostWidthDp: Float = 0f,
 ): Dp {
+    if (style == AmContextMenuAlbumPreviewStyle.HOME_PROMINENT_SQUARE) {
+        return computeHomeProminentPreviewSpec(availableWidthDp = hostWidthDp).previewWidthDp
+    }
     if (sourceBoundsInWindow == null || sourceBoundsInWindow.isEmpty) {
         return AM_CONTEXT_MENU_PREVIEW_DEFAULT_WIDTH_DP.dp
     }
@@ -182,10 +187,7 @@ internal fun resolvePreferredPreviewWidthDp(
     val sourceWidthDp = sourceW / safeDensity
     if (style == AmContextMenuAlbumPreviewStyle.FULL_BLEED_HERO) {
         return (sourceWidthDp * AM_CONTEXT_MENU_PREVIEW_FULL_BLEED_HERO_LIFT_SCALE)
-            .coerceIn(
-                AM_CONTEXT_MENU_PREVIEW_FULL_BLEED_HERO_MIN_WIDTH_DP,
-                AM_CONTEXT_MENU_PREVIEW_FULL_BLEED_HERO_MAX_WIDTH_DP,
-            )
+            .coerceIn(AM_CONTEXT_MENU_PREVIEW_FULL_BLEED_HERO_MIN_WIDTH_DP, AM_CONTEXT_MENU_PREVIEW_FULL_BLEED_HERO_MAX_WIDTH_DP)
             .dp
     }
     if (sourceH < sourceW * AM_CONTEXT_MENU_PREVIEW_WIDE_ROW_ASPECT_RATIO) {
@@ -239,25 +241,26 @@ internal fun resolveAmMochiMenuPlacementSpec(
     density: Float,
     isDarkSurface: Boolean = false,
 ): AmMochiMenuPlacementSpec {
-    val hasAlbumPreview = request?.albumPreview != null
+    val previewStyle = request?.albumPreview?.style
+    val hasAlbumPreview = previewStyle != null
+    val isHomeProminentPreview = previewStyle == AmContextMenuAlbumPreviewStyle.HOME_PROMINENT_SQUARE
     val rawGapDp = request?.anchorGapDp?.takeIf { it.isFinite() && it > 0f } ?: 0f
     val openMode = if (hasAlbumPreview || rawGapDp > 0f) MochiOpenMode.Detach else MochiOpenMode.Cover
     val anchorGapDp = when {
+        isHomeProminentPreview -> HOME_PREVIEW_MENU_GAP_DP
         hasAlbumPreview -> AM_CONTEXT_MENU_PREVIEW_ANCHOR_GAP_DP
         openMode == MochiOpenMode.Detach -> rawGapDp
         else -> 0f
     }
-    val preferAbove = if (hasAlbumPreview) {
-        false
-    } else {
-        request?.verticalPreference == LiquidMenuVerticalPreference.PREFER_ABOVE
-    }
+    val preferAbove = if (hasAlbumPreview) false else request?.verticalPreference == LiquidMenuVerticalPreference.PREFER_ABOVE
     val hideTriggerSource = request?.hideTriggerSource != false
     val shouldHideTriggerSource = (hasAlbumPreview || openMode == MochiOpenMode.Cover) && hideTriggerSource
-    val scrimColor = if (hasAlbumPreview) {
-        Color.Black.copy(alpha = resolveAmContextMenuPreviewScrimAlpha(isDarkSurface))
-    } else {
-        Color.Transparent
+    val scrimColor = when {
+        isHomeProminentPreview -> Color.Black.copy(
+            alpha = if (isDarkSurface) HOME_PREVIEW_DARK_SCRIM_ALPHA else HOME_PREVIEW_LIGHT_SCRIM_ALPHA,
+        )
+        hasAlbumPreview -> Color.Black.copy(alpha = resolveAmContextMenuPreviewScrimAlpha(isDarkSurface))
+        else -> Color.Transparent
     }
     val align = resolveAmMochiMenuAlign(
         anchorBoundsInWindow = anchorBoundsInWindow,
@@ -362,6 +365,7 @@ fun AmContextMenuHost(
 
     var rootToWindowOffset by remember { mutableStateOf(Offset.Zero) }
     var hostWidthPx by remember { mutableFloatStateOf(0f) }
+    var hostHeightPx by remember { mutableFloatStateOf(0f) }
     var lastDragPosInWindow by remember { mutableStateOf<Offset?>(null) }
 
     val active = renderedRequest
@@ -392,13 +396,7 @@ fun AmContextMenuHost(
             ?: activeAnchorInWindow
     }
     val placementSpec = remember(active, activeAnchorInWindow, hostWidthPx, density.density, useDarkCards) {
-        resolveAmMochiMenuPlacementSpec(
-            request = active,
-            anchorBoundsInWindow = activeAnchorInWindow,
-            hostWidthPx = hostWidthPx,
-            density = density.density,
-            isDarkSurface = useDarkCards,
-        )
+        resolveAmMochiMenuPlacementSpec(active, activeAnchorInWindow, hostWidthPx, density.density, useDarkCards)
     }
     val currentHaptics by rememberUpdatedState(haptics)
     val currentActive by rememberUpdatedState(active)
@@ -407,12 +405,17 @@ fun AmContextMenuHost(
     val currentAnchorInWindow by rememberUpdatedState(activeAnchorInWindow)
     val currentRootToWindow by rememberUpdatedState(rootToWindowOffset)
 
+    val safeHostWidthDp = if (hostWidthPx > 0f && density.density > 0f) hostWidthPx / density.density else 0f
+    val safeHostHeightDp = if (hostHeightPx > 0f && density.density > 0f) hostHeightPx / density.density else 0f
+    val homeProminentSpec = remember(activeAlbumPreview?.style, safeHostWidthDp, safeHostHeightDp, useDarkCards) {
+        if (activeAlbumPreview?.style == AmContextMenuAlbumPreviewStyle.HOME_PROMINENT_SQUARE) {
+            computeHomeProminentPreviewSpec(safeHostWidthDp, safeHostHeightDp, useDarkCards)
+        } else {
+            null
+        }
+    }
     val floatingPreviewSpec = remember(
-        activeAlbumPreview,
-        previewSourceBoundsInWindow,
-        density.density,
-        previewChromeOccluders,
-        hostWidthPx,
+        activeAlbumPreview, previewSourceBoundsInWindow, density.density, previewChromeOccluders, hostWidthPx, homeProminentSpec,
     ) {
         if (activeAlbumPreview == null || previewSourceBoundsInWindow == null) {
             null
@@ -422,19 +425,25 @@ fun AmContextMenuHost(
             ) ?: MochiPreviewOcclusionSpec()
             val previewClickCallback = activeAlbumPreview.onPreviewClick
             val isFullBleedHero = activeAlbumPreview.style == AmContextMenuAlbumPreviewStyle.FULL_BLEED_HERO
-            val resolvedAspectRatio = resolvePreviewArtworkAspectRatio(
-                preview = activeAlbumPreview,
-                sourceBoundsInWindow = previewSourceBoundsInWindow,
-            )
+            val resolvedAspectRatio = resolvePreviewArtworkAspectRatio(activeAlbumPreview, previewSourceBoundsInWindow)
             MochiFloatingPreviewSpec(
                 sourceBoundsInWindow = previewSourceBoundsInWindow,
-                preferredWidthDp = resolvePreferredPreviewWidthDp(
+                preferredWidthDp = homeProminentSpec?.previewWidthDp ?: resolvePreferredPreviewWidthDp(
                     sourceBoundsInWindow = previewSourceBoundsInWindow,
                     density = density.density,
                     style = activeAlbumPreview.style,
+                    hostWidthDp = safeHostWidthDp,
                 ),
-                footerHeightDp = if (isFullBleedHero) 0.dp else AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP.dp,
-                artworkInsetDp = if (isFullBleedHero) 0.dp else AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
+                footerHeightDp = when {
+                    isFullBleedHero -> 0.dp
+                    homeProminentSpec != null -> homeProminentSpec.footerHeightDp
+                    else -> AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP.dp
+                },
+                artworkInsetDp = when {
+                    isFullBleedHero -> 0.dp
+                    homeProminentSpec != null -> homeProminentSpec.artworkInsetDp
+                    else -> AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp
+                },
                 artworkAspectRatio = resolvedAspectRatio,
                 openStartPressScale = activeAlbumPreview.openStartPressScale,
                 occlusion = occlusionSpec,
@@ -660,6 +669,7 @@ fun AmContextMenuHost(
                     useDarkCards = useDarkCards,
                     chromeDissolveAlpha = { previewState.chromeDissolveAlpha },
                     isArtworkHandedOff = { previewState.isArtworkHandedOff },
+                    isOpeningProvider = { currentVisible },
                 )
             }
         } else {
@@ -677,6 +687,7 @@ fun AmContextMenuHost(
                     if (coords.isAttached) {
                         rootToWindowOffset = coords.positionInWindow() - coords.positionInRoot()
                         hostWidthPx = coords.size.width.toFloat()
+                        hostHeightPx = coords.size.height.toFloat()
                     }
                 },
         ) {
@@ -701,7 +712,7 @@ fun AmContextMenuHost(
                 align = placementSpec.align,
                 anchorGap = placementSpec.anchorGapDp.dp,
                 preferAbove = placementSpec.preferAbove,
-                panelWidth = (active?.preferredWidthDp ?: AM_CONTEXT_MENU_WIDTH_DP).dp,
+                panelWidth = homeProminentSpec?.menuWidthDp ?: (active?.preferredWidthDp ?: AM_CONTEXT_MENU_WIDTH_DP).dp,
                 panelCornerRadius = (active?.cornerRadiusDp ?: AM_CONTEXT_MENU_CORNER_RADIUS_DP).dp,
                 externalBackdrop = mochiExternalBackdrop,
                 isDarkSurfaceOverride = useDarkCards,
@@ -1109,37 +1120,26 @@ fun Modifier.amContextMenuAnchorTrigger(
     onTapLabel: String? = null,
     onOpenMenuLabel: String? = null,
     mergeDescendants: Boolean = false,
+    anticipationState: LiquidMenuPressAnticipationState? = null,
     onOpenMenu: (anchorYFraction: Float, anchorBoundsInRoot: Rect) -> Unit,
 ): Modifier = if (onTap == null) {
     this.liquidMenuTriggerWithRootHeight(
-        enabled = enabled,
-        isInScrollableContainer = isInScrollableContainer,
-        bloomShape = bloomShape,
-        bloomLiftScale = bloomLiftScale,
-        anchorId = anchorId,
-        accessibilityActionLabel = onOpenMenuLabel,
+        enabled = enabled, isInScrollableContainer = isInScrollableContainer,
+        bloomShape = bloomShape, bloomLiftScale = bloomLiftScale,
+        anchorId = anchorId, accessibilityActionLabel = onOpenMenuLabel,
         onOpen = { boundsInRoot, rootHeightPx ->
             val rootHeight = rootHeightPx.coerceAtLeast(1).toFloat()
-            val centerYFraction = (boundsInRoot.center.y / rootHeight).coerceIn(0.05f, 0.95f)
-            onOpenMenu(centerYFraction, boundsInRoot)
+            onOpenMenu((boundsInRoot.center.y / rootHeight).coerceIn(0.05f, 0.95f), boundsInRoot)
         },
     )
 } else {
     this.liquidMenuLongPressTriggerWithRootHeight(
-        onTap = onTap,
-        enabled = enabled,
-        isInScrollableContainer = true,
-        anchorId = anchorId,
-        onTapLabel = onTapLabel,
-        onOpenMenuLabel = onOpenMenuLabel,
-        mergeDescendants = mergeDescendants,
+        onTap = onTap, enabled = enabled, isInScrollableContainer = true,
+        anchorId = anchorId, onTapLabel = onTapLabel, onOpenMenuLabel = onOpenMenuLabel,
+        mergeDescendants = mergeDescendants, anticipationState = anticipationState,
         onOpenMenu = { boundsInRoot, rootHeightPx ->
             val rootHeight = rootHeightPx.coerceAtLeast(1).toFloat()
-            val centerYFraction = if (boundsInRoot.isEmpty || !boundsInRoot.center.y.isFinite()) {
-                0.45f
-            } else {
-                (boundsInRoot.center.y / rootHeight).coerceIn(0.05f, 0.95f)
-            }
+            val centerYFraction = if (boundsInRoot.isEmpty || !boundsInRoot.center.y.isFinite()) 0.45f else (boundsInRoot.center.y / rootHeight).coerceIn(0.05f, 0.95f)
             onOpenMenu(centerYFraction, boundsInRoot)
         },
     )

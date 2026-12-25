@@ -7,9 +7,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -67,7 +70,6 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleCollapseState
-import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
@@ -88,17 +90,23 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.home.HOME_HERO_CARD_ASPECT_RATIO
+import com.amplayer.navidrome.ui.home.HomeAutomationSnapshotStore
 import com.amplayer.navidrome.ui.home.HomeCustomizeFooterButton
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardBottomBlurBackdrop
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardEditorialOverlay
 import com.amplayer.navidrome.ui.home.HomeOfflineModeBanner
+import com.amplayer.navidrome.ui.home.HomeSectionRenderStyle
 import com.amplayer.navidrome.ui.home.HomeShelfHorizontalCarousel
+import com.amplayer.navidrome.ui.home.HomeTopChromeHeader
 import com.amplayer.navidrome.ui.home.ListenNowActions
 import com.amplayer.navidrome.ui.home.ListenNowContentState
 import com.amplayer.navidrome.ui.home.ListenNowHeroCarouselSection
 import com.amplayer.navidrome.ui.home.ListenNowPluginState
 import com.amplayer.navidrome.ui.home.PluginHomeEmptyOrErrorState
+import com.amplayer.navidrome.ui.home.rememberHomeResponsiveMetrics
 import com.amplayer.navidrome.ui.home.rememberListenNowContextMenuHandlers
+import com.amplayer.navidrome.ui.home.resolveHomeSectionRenderStyle
+import com.amplayer.navidrome.ui.server.avatarInitial
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
@@ -215,8 +223,13 @@ fun ListenNowScreen(
         playlistActions = playlistActions,
         songActions = songActions,
     )
-    val collapseState = rememberLargeTitleCollapseState(listState)
-    RegisterAutomationScrollContainer("home", listState = listState, collapseState = collapseState)
+    val collapseState = rememberLargeTitleCollapseState(
+        listState = listState,
+        collapseStartDp = 12.dp,
+        collapseEndDp = 38.dp,
+        pinThresholdDp = 34.dp,
+    )
+    RegisterAutomationScrollContainer("home", aliasId = "home.root", listState = listState, collapseState = collapseState)
     val scrollToTopActiveRef = remember { BooleanArray(1) }
     val latestIsRefreshing by rememberUpdatedState(isRefreshing)
     val latestOnRefresh by rememberUpdatedState(onRefresh)
@@ -431,13 +444,25 @@ fun ListenNowScreen(
     val migrationBridge = rememberLegacyMigrationUiBridge()
     val pendingLegacyCount by migrationBridge.pendingLegacyCount.collectAsStateWithLifecycle()
     val showLegacyUpgradeNotice = shouldShowLegacyUpgradeNotice(activeServer.isSubsonic, pendingLegacyCount)
+    val heroItemKeys = remember(displayedHeroItems) { displayedHeroItems.mapTo(HashSet()) { it.stableKey } }
+    val sectionRenderStyles = remember(displaySections, heroItemKeys) {
+        displaySections.map { section ->
+            when (section) {
+                is ListenNowDisplaySection.Shelf -> resolveHomeSectionRenderStyle(section.spec, heroItemKeys)
+            }
+        }
+    }
+    LaunchedEffect(displayedHeroItems.size, displaySections.size) {
+        HomeAutomationSnapshotStore.update(displayedHeroItems.size, displaySections.size)
+    }
 
     CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides homeTopChromeKey) {
-        Box(
+        BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
                 .background(colors.bgCanvas),
         ) {
+            val metrics = rememberHomeResponsiveMetrics(maxWidth)
             LazyColumn(
                 state = listState,
                 overscrollEffect = overscroll,
@@ -453,16 +478,8 @@ fun ListenNowScreen(
                         },
                         onDrawOverlay = if (needsTopChromePatch) {
                             { backdropOriginInRoot ->
-                                albumZoomController?.drawPatchedSourceArtworkInBackdrop(
-                                    key = homeTopChromeKey,
-                                    backdropOriginInRoot = backdropOriginInRoot,
-                                    drawScope = this,
-                                )
-                                anchorRegistry?.drawPatchedAnchorCardInBackdrop(
-                                    key = homeTopChromeKey,
-                                    backdropOriginInRoot = backdropOriginInRoot,
-                                    drawScope = this,
-                                )
+                                albumZoomController?.drawPatchedSourceArtworkInBackdrop(homeTopChromeKey, backdropOriginInRoot, this)
+                                anchorRegistry?.drawPatchedAnchorCardInBackdrop(homeTopChromeKey, backdropOriginInRoot, this)
                             }
                         } else {
                             null
@@ -473,33 +490,39 @@ fun ListenNowScreen(
                     .background(colors.bgCanvas)
                     .testTag("m0_home_list"),
                 contentPadding = PaddingValues(bottom = bottomClearance + 20.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp),
+                verticalArrangement = Arrangement.Top,
             ) {
                 item(key = "large_header", contentType = "large_header") {
-                    AmLargeTitleHeader(
+                    HomeTopChromeHeader(
                         title = stringResource(R.string.bm_home_title),
-                        collapseState = collapseState,
+                        avatarInitial = activeServer.avatarInitial(),
+                        listState = listState,
+                        metrics = metrics,
+                        onOpenSettings = actions.onOpenSettings,
                     )
                 }
 
                 if (content.offlineMode) {
                     item(key = "home_offline_banner", contentType = "offline_banner") {
+                        Spacer(modifier = Modifier.height(14.dp))
                         HomeOfflineModeBanner(hoistedChevronForward = hoistedChevronForward, onOpenDownloads = actions.onOpenDownloads)
                     }
                 }
                 if (showLegacyUpgradeNotice) {
                     item(key = "home_legacy_upgrade_notice", contentType = "legacy_upgrade_notice") {
+                        Spacer(modifier = Modifier.height(14.dp))
                         LegacyArchitectureUpgradeNoticeCard(
                             bridge = migrationBridge,
                             activeServerIsLegacy = activeServer.isSubsonic,
                             onExportBackup = { actions.onOpenSettings?.invoke() },
-                            modifier = Modifier.padding(horizontal = 20.dp),
+                            modifier = Modifier.padding(horizontal = metrics.horizontalMargin),
                         )
                     }
                 }
 
                 if (displayedHeroItems.isNotEmpty()) {
                     item(key = "hero_carousel", contentType = "hero_carousel") {
+                        Spacer(modifier = Modifier.height(metrics.headerToTopPicksGap))
                         ListenNowHeroCarouselSection(
                             heroListState = scrollStates.hero,
                             displayedHeroItems = displayedHeroItems,
@@ -508,34 +531,34 @@ fun ListenNowScreen(
                             playlistActions = playlistActions,
                             songActions = songActions,
                             actions = actions,
-                            openPlaylistMenu = menuHandlers.openPlaylistMenu,
-                            openPodcastMenu = menuHandlers.openPodcastMenu,
+                            menuHandlers = menuHandlers,
+                            metrics = metrics,
                         )
                     }
                 }
 
-                displaySections.forEach { section ->
+                displaySections.forEachIndexed { index, section ->
                     when (section) {
                         is ListenNowDisplaySection.Shelf -> {
                             val spec = section.spec
+                            val renderStyle = sectionRenderStyles[index]
+                            val topGap = when {
+                                index == 0 && displayedHeroItems.isNotEmpty() -> metrics.heroBottomToSectionHeaderGap
+                                index == 0 -> metrics.headerToTopPicksGap
+                                sectionRenderStyles[index - 1] == HomeSectionRenderStyle.PORTRAIT_EDITORIAL ->
+                                    metrics.portraitRowToNextHeaderGap
+                                else -> metrics.squareRowToNextHeaderGap
+                            }
                             item(key = section.key, contentType = "home_shelf_carousel") {
+                                Spacer(modifier = Modifier.height(topGap))
                                 HomeShelfHorizontalCarousel(
                                     section = spec,
                                     rowState = scrollStates.sectionState(spec.id),
-                                    onOpenAlbum = actions.onOpenAlbum,
-                                    onOpenAlbumWithAnchor = actions.onOpenAlbumWithAnchor,
-                                    onAlbumLongPress = menuHandlers.openCarouselAlbumMenu,
-                                    onOpenPlaylist = actions.onOpenPlaylist,
-                                    onPlaylistLongPress = menuHandlers.openCarouselPlaylistMenu,
-                                    onOpenPodcast = actions.onOpenPodcast,
-                                    onPodcastLongPress = menuHandlers.openCarouselPodcastMenu,
-                                    onPlaySong = { song ->
-                                        if (song.isPodcastEpisode) actions.onPlayPodcastEpisode(song) else actions.onPlaySong(song)
-                                    },
-                                    onSongLongPress = menuHandlers.openSongMenu,
-                                    onOpenArtist = actions.onOpenArtist,
-                                    onOpenGenre = actions.onOpenGenre,
-                                    onPlayArtistRadio = actions.onPlayArtistRadio,
+                                    activeServerId = activeServer.id,
+                                    metrics = metrics,
+                                    renderStyle = renderStyle,
+                                    actions = actions,
+                                    menuHandlers = menuHandlers,
                                 )
                             }
                         }
@@ -545,12 +568,14 @@ fun ListenNowScreen(
                 val onOpenCustomizeHome = actions.onOpenCustomizeHome
                 if (onOpenCustomizeHome != null && (!activeServer.isPlugin || displaySections.isNotEmpty())) {
                     item(key = "home_customize_footer", contentType = "home_customize_footer") {
+                        Spacer(modifier = Modifier.height(28.dp))
                         HomeCustomizeFooterButton(onClick = onOpenCustomizeHome)
                     }
                 }
 
                 if (activeServer.isPlugin && displayedHeroItems.isEmpty() && displaySections.isEmpty() && !isRefreshing) {
                     item(key = "plugin_home_empty", contentType = "plugin_home_empty") {
+                        Spacer(modifier = Modifier.height(24.dp))
                         PluginHomeEmptyOrErrorState(
                             homeError = pluginState.homeError,
                             needsConfiguration = pluginState.needsConfiguration,
@@ -615,6 +640,7 @@ internal fun UserAvatarButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isCompact: Boolean = false,
+    size: Dp = if (isCompact) 30.dp else 36.dp,
 ) {
     val colors = AmTheme.colors
     val context = LocalContext.current
@@ -647,7 +673,7 @@ internal fun UserAvatarButton(
                 .build()
         }
     }
-    val buttonSize = if (isCompact) 30.dp else 36.dp
+    val buttonSize = size
     val avatarInteractionSource = remember { MutableInteractionSource() }
     val openSettingsDesc = stringResource(R.string.bm_home_open_settings_a11y)
     Box(
@@ -719,7 +745,7 @@ internal fun HeroAlbumCardEditorialOverlay(
     modifier: Modifier = Modifier,
     onPlayClick: (() -> Unit)? = null,
     hasBlurBackdrop: Boolean = false,
-    showPlayButton: Boolean = true,
+    showPlayButton: Boolean = false,
     playContentDescription: String = stringResource(R.string.bm_home_play_album_a11y),
 ) = HomeHeroAlbumCardEditorialOverlay(
     overlay = overlay,
@@ -737,6 +763,7 @@ internal data class HomeCarouselCardLayoutMetrics(
     val titleSlotHeight: Dp,
     val artistSlotHeight: Dp,
     val rowHeight: Dp,
+    val titleToArtistSpacing: Dp = verticalSpacing,
 )
 
 internal object HomeCarouselCardSpec {
@@ -745,53 +772,26 @@ internal object HomeCarouselCardSpec {
     val VerticalSpacing: Dp = 6.dp
     private val FallbackTitleLineHeight: TextUnit = 19.sp
     private val FallbackArtistLineHeight: TextUnit = 16.sp
-
     val TextPlatformStyle: PlatformTextStyle = PlatformTextStyle(includeFontPadding = false)
     val TextLineHeightStyle: LineHeightStyle = LineHeightStyle(
-        alignment = LineHeightStyle.Alignment.Center,
-        trim = LineHeightStyle.Trim.None,
-        mode = LineHeightStyle.Mode.Tight,
+        alignment = LineHeightStyle.Alignment.Center, trim = LineHeightStyle.Trim.None, mode = LineHeightStyle.Mode.Tight,
     )
-
-    fun resolveTitleTextStyle(
-        baseStyle: TextStyle,
-        color: Color,
-    ): TextStyle = baseStyle.copy(
-        fontWeight = FontWeight.Medium,
-        color = color,
-        platformStyle = TextPlatformStyle,
-        lineHeightStyle = TextLineHeightStyle,
+    fun resolveTitleTextStyle(baseStyle: TextStyle, color: Color): TextStyle = baseStyle.copy(
+        fontWeight = FontWeight.Medium, color = color, platformStyle = TextPlatformStyle, lineHeightStyle = TextLineHeightStyle,
     )
-
-    fun resolveArtistTextStyle(
-        baseStyle: TextStyle,
-        color: Color,
-    ): TextStyle = baseStyle.copy(
-        color = color,
-        platformStyle = TextPlatformStyle,
-        lineHeightStyle = TextLineHeightStyle,
+    fun resolveArtistTextStyle(baseStyle: TextStyle, color: Color): TextStyle = baseStyle.copy(
+        color = color, platformStyle = TextPlatformStyle, lineHeightStyle = TextLineHeightStyle,
     )
-
     fun computeMetrics(
-        coverSize: Dp,
-        titleLineHeight: TextUnit,
-        artistLineHeight: TextUnit,
-        density: Density,
-        verticalSpacing: Dp = VerticalSpacing,
+        coverSize: Dp, titleLineHeight: TextUnit, artistLineHeight: TextUnit, density: Density,
+        verticalSpacing: Dp = VerticalSpacing, titleToArtistSpacing: Dp = verticalSpacing,
     ): HomeCarouselCardLayoutMetrics = with(density) {
         val safeTitleLineHeight = if (titleLineHeight.isSp) titleLineHeight else FallbackTitleLineHeight
         val safeArtistLineHeight = if (artistLineHeight.isSp) artistLineHeight else FallbackArtistLineHeight
         val coverPx = coverSize.roundToPx()
-        val spacingPx = verticalSpacing.roundToPx()
-        val titleSlotPx = ceil(safeTitleLineHeight.toPx()).toInt().coerceAtLeast(1)
-        val artistSlotPx = ceil(safeArtistLineHeight.toPx()).toInt().coerceAtLeast(1)
-        val rowHeightPx = coverPx + spacingPx + titleSlotPx + spacingPx + artistSlotPx
-        HomeCarouselCardLayoutMetrics(
-            coverSize = coverSize,
-            verticalSpacing = verticalSpacing,
-            titleSlotHeight = titleSlotPx.toDp(),
-            artistSlotHeight = artistSlotPx.toDp(),
-            rowHeight = rowHeightPx.toDp(),
-        )
+        val spacingPx = verticalSpacing.roundToPx(); val secondSpacingPx = titleToArtistSpacing.roundToPx()
+        val titleSlotPx = ceil(safeTitleLineHeight.toPx()).toInt().coerceAtLeast(1); val artistSlotPx = ceil(safeArtistLineHeight.toPx()).toInt().coerceAtLeast(1)
+        val rowHeightPx = coverPx + spacingPx + titleSlotPx + secondSpacingPx + artistSlotPx
+        HomeCarouselCardLayoutMetrics(coverSize, verticalSpacing, titleSlotPx.toDp(), artistSlotPx.toDp(), rowHeightPx.toDp(), titleToArtistSpacing)
     }
 }

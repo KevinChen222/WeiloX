@@ -195,6 +195,8 @@ async function getHomeSections() {
         title: auth.tr("home.studioPodcasts.title"),
         subtitle: auth.tr("home.studioPodcasts.subtitle"),
         itemType: "podcast",
+        displayStyle: "square_rail",
+        hasMore: false,
         items: podcasts
       }
     ]

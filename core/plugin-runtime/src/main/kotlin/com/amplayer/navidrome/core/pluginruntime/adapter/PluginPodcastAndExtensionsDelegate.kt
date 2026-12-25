@@ -404,6 +404,7 @@ internal class PluginPodcastAndExtensionsDelegate(
                         serverId = serverId,
                         scriptCode = scriptCode,
                         userVariables = userVariables,
+                        allowOpaqueCoverArtId = capabilities.supportsCoverArtResolution,
                         codeBundle = codeBundle,
                     )
                 }
@@ -709,6 +710,7 @@ internal class PluginPodcastAndExtensionsDelegate(
         serverId: ServerId,
         scriptCode: String,
         userVariables: Map<String, String>,
+        allowOpaqueCoverArtId: Boolean = false,
         codeBundle: PluginCodeBundle? = null,
     ): CustomHomeSectionsPayload {
         val raw = invoker.callMethod(
@@ -744,17 +746,21 @@ internal class PluginPodcastAndExtensionsDelegate(
             val itemsArr = (secObj["items"] as? JsonArray) ?: (secObj["data"] as? JsonArray) ?: continue
             val shelfItems = itemsArr.take(SHELF_ITEM_LIMIT).mapNotNull { itemElem ->
                 val itemObj = itemElem as? JsonObject ?: return@mapNotNull null
-                val resolvedType = PluginItemType.fromWireValue(itemObj.str("itemType") ?: itemObj.str("type"))
-                    ?: sectionItemType
+                val resolvedType = PluginItemType.fromWireValue(itemObj.str("itemType") ?: itemObj.str("type")) ?: sectionItemType
                 mapHomeShelfItem(serverId = serverId, itemObj = itemObj, defaultType = resolvedType)
             }
             if (shelfItems.isNotEmpty()) {
+                val seeAllTargetId = PluginHomeSectionHintParser.parseSeeAllTargetId(secObj)
                 sections.add(
                     PluginHomeShelfSection(
                         id = secId,
                         title = secTitle,
                         items = shelfItems.toImmutableList(),
                         subtitle = secSubtitle,
+                        displayStyle = PluginHomeSectionHintParser.parseDisplayStyle(secObj),
+                        attribution = PluginHomeSectionHintParser.parseAttribution(secObj, allowOpaqueCoverArtId),
+                        hasMore = PluginHomeSectionHintParser.parseHasMore(secObj, seeAllTargetId),
+                        seeAllTargetId = seeAllTargetId,
                     ),
                 )
             }
@@ -773,50 +779,44 @@ internal class PluginPodcastAndExtensionsDelegate(
     ): PluginShelfItem? {
         val eyebrow = itemObj.str("eyebrow")?.trim()?.takeIf { it.isNotEmpty() }
         val subtitleOverride = itemObj.str("subtitleOverride")?.trim()?.takeIf { it.isNotEmpty() }
+        val explicit = PluginHomeSectionHintParser.parseItemExplicit(itemObj)
         return when (defaultType) {
             PluginItemType.PLAYLIST -> mapper.mapPlaylist(serverId, itemObj)?.let { playlist ->
                 PluginShelfItem.PlaylistItem(
                     playlist = playlist,
                     eyebrow = eyebrow,
-                    subtitleOverride = subtitleOverride
-                        ?: playlist.comment?.takeIf { it.isNotBlank() }
-                        ?: playlist.owner?.takeIf { it.isNotBlank() },
+                    subtitleOverride = subtitleOverride ?: playlist.comment?.takeIf { it.isNotBlank() } ?: playlist.owner?.takeIf { it.isNotBlank() },
+                    isExplicit = explicit,
                 )
             }
             PluginItemType.ALBUM -> mapper.mapAlbum(serverId, itemObj)?.let { album ->
-                PluginShelfItem.AlbumItem(album = album, eyebrow = eyebrow)
+                PluginShelfItem.AlbumItem(album = album, eyebrow = eyebrow, isExplicit = explicit)
             }
             PluginItemType.PODCAST -> mapper.mapPodcast(serverId, itemObj)?.let { podcast ->
                 PluginShelfItem.PodcastItem(
                     podcast = podcast,
                     eyebrow = eyebrow,
-                    subtitleOverride = subtitleOverride
-                        ?: podcast.host.takeIf { it.isNotBlank() }
-                        ?: podcast.category.takeIf { it.isNotBlank() },
+                    subtitleOverride = subtitleOverride ?: podcast.host.takeIf { it.isNotBlank() } ?: podcast.category.takeIf { it.isNotBlank() },
+                    isExplicit = explicit,
                 )
             }
             PluginItemType.SONG -> mapper.mapSong(serverId, itemObj)?.let { song ->
                 PluginShelfItem.SongItem(
-                    song = song,
-                    eyebrow = eyebrow,
+                    song = song, eyebrow = eyebrow,
                     subtitleOverride = subtitleOverride ?: song.displayArtist.takeIf { it.isNotBlank() },
+                    isExplicit = PluginHomeSectionHintParser.parseItemExplicit(itemObj, fallback = song.isExplicit),
                 )
             }
             PluginItemType.PODCAST_EPISODE -> mapper.mapPodcastEpisode(serverId, itemObj)?.let { episode ->
                 PluginShelfItem.SongItem(
                     song = episode,
                     eyebrow = eyebrow,
-                    subtitleOverride = subtitleOverride
-                        ?: episode.albumTitle?.takeIf { it.isNotBlank() }
-                        ?: episode.displayArtist.takeIf { it.isNotBlank() },
+                    subtitleOverride = subtitleOverride ?: episode.albumTitle?.takeIf { it.isNotBlank() } ?: episode.displayArtist.takeIf { it.isNotBlank() },
+                    isExplicit = PluginHomeSectionHintParser.parseItemExplicit(itemObj, fallback = episode.isExplicit),
                 )
             }
             PluginItemType.ARTIST -> mapper.mapArtist(serverId, itemObj)?.let { artist ->
-                PluginShelfItem.ArtistItem(
-                    artist = artist,
-                    eyebrow = eyebrow,
-                    subtitleOverride = subtitleOverride,
-                )
+                PluginShelfItem.ArtistItem(artist = artist, eyebrow = eyebrow, subtitleOverride = subtitleOverride, isExplicit = explicit)
             }
         }
     }

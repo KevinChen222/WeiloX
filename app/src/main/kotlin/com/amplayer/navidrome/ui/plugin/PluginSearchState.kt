@@ -467,6 +467,10 @@ internal fun PluginHomeShelfFeed.toListenNowSectionsState(
                 items = section.items.map { it.toHomeShelfItem(fallbackServerId) }.toImmutableList(),
                 testTagPrefix = "${normalizedId}_",
                 subtitle = section.subtitle?.trim()?.takeIf { it.isNotEmpty() },
+                displayStyle = section.displayStyle,
+                attribution = section.attribution,
+                hasMore = section.hasMore,
+                seeAllTargetId = section.seeAllTargetId,
             )
         }
 
@@ -490,23 +494,15 @@ internal fun PluginHomeShelfFeed.toListenNowSectionsState(
     val explicitHero = heroItems.map { it.toHomeShelfItem(fallbackServerId) }
     val resolvedHero = when {
         explicitHero.isNotEmpty() -> explicitHero
-        dailyRecommendPlaylists.isNotEmpty() -> {
-            (
-                dailyRecommendPlaylists.take(ListenNowLoader.HOME_HERO_LIMIT).toHomePlaylistShelfItems(eyebrow = "") +
-                    mappedSections.asSequence().flatMap { it.items.asSequence() }
-                )
-                .distinctBy { it.stableKey }
-                .take(ListenNowLoader.HOME_HERO_LIMIT)
-                .toList()
-        }
-        else -> {
-            mappedSections
-                .asSequence()
-                .flatMap { it.items.asSequence() }
-                .distinctBy { it.stableKey }
-                .take(ListenNowLoader.HOME_HERO_LIMIT)
-                .toList()
-        }
+        dailyRecommendPlaylists.isNotEmpty() -> (
+            dailyRecommendPlaylists.take(ListenNowLoader.HOME_HERO_LIMIT).toHomePlaylistShelfItems(eyebrow = "") +
+                mappedSections.asSequence().flatMap { it.items.asSequence() }
+            ).distinctBy { it.stableKey }.take(ListenNowLoader.HOME_HERO_LIMIT).toList()
+        else -> mappedSections
+            .asSequence()
+            .flatMap { it.items.asSequence() }
+            .distinctBy { it.stableKey }
+            .take(ListenNowLoader.HOME_HERO_LIMIT).toList()
     }.toImmutableList()
 
     return ListenNowSectionsState(
@@ -523,12 +519,14 @@ internal fun PluginShelfItem.toHomeShelfItem(
         eyebrow = eyebrow?.trim().orEmpty().ifEmpty {
             album.primaryGenre?.uppercase() ?: HomeShelfItem.DEFAULT_ALBUM_EYEBROW
         },
+        explicitOverride = isExplicit,
     )
 
     is PluginShelfItem.PlaylistItem -> HomeShelfItem.Playlist(
         playlist = playlist,
         eyebrow = eyebrow?.trim().orEmpty(),
         subtitleOverride = subtitleOverride,
+        explicitOverride = isExplicit,
     )
 
     is PluginShelfItem.PodcastItem -> {
@@ -543,6 +541,7 @@ internal fun PluginShelfItem.toHomeShelfItem(
             serverId = resolvedServer,
             eyebrow = eyebrow?.trim().orEmpty(),
             subtitleOverride = subtitleOverride,
+            explicitOverride = isExplicit,
         )
     }
 
@@ -550,6 +549,7 @@ internal fun PluginShelfItem.toHomeShelfItem(
         song = song,
         eyebrow = eyebrow?.trim().orEmpty(),
         subtitleOverride = subtitleOverride,
+        explicitOverride = isExplicit,
     )
 
     is PluginShelfItem.ArtistItem -> HomeShelfItem.ArtistItem(

@@ -62,6 +62,9 @@ enum class AmContextMenuAlbumPreviewStyle {
 
     /** Full-bleed portrait/editorial hero card lifting directly from its carousel slot with zero inset or aspect jump. */
     FULL_BLEED_HERO,
+
+    /** Prominent Home square-card preview (~85%W outer frame, 16dp inset, 20dp menu gap, ~70% menu width). */
+    HOME_PROMINENT_SQUARE,
 }
 
 /**
@@ -81,6 +84,7 @@ data class AmContextMenuAlbumPreview(
     val subtitle: String,
     val coverRequest: SubsonicCoverRequest?,
     val sourceArtworkBoundsInRoot: Rect? = null,
+    val liftedSourceBoundsInRoot: Rect? = null,
     val sourceCornerRadiusDp: Float = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
     val onPreviewClick: ((liveArtworkBoundsInRoot: Rect) -> Boolean)? = null,
     val style: AmContextMenuAlbumPreviewStyle = AmContextMenuAlbumPreviewStyle.FRAMED_SQUARE,
