@@ -11,7 +11,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Domain automation contributor for Settings surfaces and reusable controls.
+ * Domain automation contributor for Settings L1 -> L2 -> L3 surfaces and reusable controls.
  */
 @Singleton
 class SettingsAutomationContributor @Inject constructor() :
@@ -21,27 +21,18 @@ class SettingsAutomationContributor @Inject constructor() :
     override val contributorId: String = "settings"
 
     override fun targets(): List<UiTargetDescriptor> = listOf(
-        UiTargetDescriptor(
-            id = "settings",
-            category = "settings",
-            description = "Settings root screen",
-            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
-            type = AutomationTargetType.PAGE.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.personalization",
-            category = "settings",
-            description = "Settings personalization subpage",
-            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.PAGE.wireName,
-        ),
+        pageTarget("settings", "Settings root screen"),
+        pageTarget("settings.local_scanner", "Local folder scanner rules subpage", via = listOf("settings")),
+        pageTarget("settings.backup", "Backup and restore subpage", via = listOf("settings")),
+        pageTarget("settings.appearance", "Appearance and personalization subpage", via = listOf("settings")),
+        pageTarget("settings.personalization", "Settings personalization subpage", via = listOf("settings", "settings.appearance")),
+        pageTarget("settings.appearance.assets", "Custom avatar and font subpage", via = listOf("settings", "settings.appearance")),
         UiTargetDescriptor(
             id = "settings.gestures.predictive_back",
             category = "settings",
             description = "Predictive back gesture toggle inside personalization settings",
             supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
-            supportedVia = listOf("settings", "settings.personalization"),
+            supportedVia = listOf("settings", "settings.appearance", "settings.personalization"),
             type = AutomationTargetType.SWITCH.wireName,
         ),
         UiTargetDescriptor(
@@ -49,184 +40,109 @@ class SettingsAutomationContributor @Inject constructor() :
             category = "settings",
             description = "Artist page layout style selector (iOS 26 / iOS 27) inside personalization settings",
             supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL),
-            supportedVia = listOf("settings", "settings.personalization"),
+            supportedVia = listOf("settings", "settings.appearance", "settings.personalization"),
             type = AutomationTargetType.BUTTON.wireName,
         ),
-        UiTargetDescriptor(
-            id = "settings.hifi_dsp",
-            category = "settings",
-            description = "Hi-Fi audio and DSP settings subpage",
-            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.PAGE.wireName,
+        pageTarget("settings.playback_audio", "Playback and audio quality subpage", via = listOf("settings")),
+        pageTarget("settings.hifi_dsp", "Hi-Fi audio and DSP settings subpage", via = listOf("settings", "settings.playback_audio")),
+        pageTarget("settings.audio_output", "Audio output backend, buffer and DSD subpage", via = listOf("settings", "settings.playback_audio")),
+        pageTarget("settings.lyrics", "Lyrics display, system and online sources subpage", via = listOf("settings")),
+        pageTarget("settings.storage", "Offline downloads and cache storage subpage", via = listOf("settings")),
+        pageTarget("settings.system", "System compatibility and plugin diagnostics subpage", via = listOf("settings")),
+        protectedAdbPageTarget("settings.adb_test_session", "ADB Test Session read-only status screen", via = listOf("settings")),
+        protectedAdbPageTarget(
+            "settings.adb_test_session.preauth_permissions",
+            "ADB pre-authorization and core permissions read-only subpage",
+            via = listOf("settings", "settings.adb_test_session"),
         ),
-        UiTargetDescriptor(
-            id = "settings.adb_test_session",
-            category = "settings",
-            description = "ADB Test Session read-only status screen",
-            supportedActions = emptyList(),
-            supportedVia = listOf("settings"),
-            protectedFromMutation = true,
-            type = AutomationTargetType.PAGE.wireName,
+        protectedAdbPageTarget(
+            "settings.adb_test_session.plugin_test_scope",
+            "ADB plugin test scope read-only subpage",
+            via = listOf("settings", "settings.adb_test_session"),
         ),
-        UiTargetDescriptor(
-            id = "settings.backup.export",
-            category = "settings",
-            description = "Open Backup v6 export options sheet",
-            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.BUTTON.wireName,
+        protectedAdbPageTarget(
+            "settings.adb_test_session.mcp_bridge",
+            "ADB local MCP bridge read-only subpage",
+            via = listOf("settings", "settings.adb_test_session"),
         ),
-        UiTargetDescriptor(
-            id = "settings.backup.import",
-            category = "settings",
-            description = "Open backup file picker to restore settings/plugins",
-            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
-            supportedVia = listOf("settings"),
-            protectedFromMutation = true,
-            type = AutomationTargetType.BUTTON.wireName,
+        protectedAdbPageTarget(
+            "settings.adb_test_session.playlist_grants",
+            "ADB playlist permissions and grants read-only subpage",
+            via = listOf("settings", "settings.adb_test_session"),
         ),
-        UiTargetDescriptor(
-            id = "settings.backup.export.sheet",
-            category = "settings",
-            description = "Backup export category selection sheet",
-            supportedActions = listOf(UiNavActions.SCROLL),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.DIALOG.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.export.toggle_all",
-            category = "settings",
-            description = "Select or deselect all backup export categories",
-            supportedActions = listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.BUTTON.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.export.section_appearance",
-            category = "settings",
-            description = "Include appearance and UI preferences in backup export",
-            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.SWITCH.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.export.section_audio",
-            category = "settings",
-            description = "Include audio, quality, and Hi-Fi settings in backup export",
-            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.SWITCH.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.export.section_servers",
-            category = "settings",
-            description = "Include legacy music server configurations in backup export",
-            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.SWITCH.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.export.section_local_folders",
-            category = "settings",
-            description = "Include local library folder entries in backup export",
-            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.SWITCH.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.export.section_plugins",
-            category = "settings",
-            description = "Include installed plugins manifest in backup export",
-            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.SWITCH.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.export.include_local_scripts",
-            category = "settings",
-            description = "Embed locally imported .wlxplugin/.zip/.js packages inside backup JSON",
-            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.SWITCH.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.export.include_self_hosted_credentials",
-            category = "settings",
-            description = "Include plaintext endpoints and credentials for self-hosted multi-instance plugins in backup export",
-            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.SWITCH.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.export.section_listening",
-            category = "settings",
-            description = "Include listening profile and dislikes in backup export",
-            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.SWITCH.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.export.confirm",
-            category = "settings",
-            description = "Confirm backup export selection and launch system file picker",
-            supportedActions = listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.BUTTON.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.export.close",
-            category = "settings",
-            description = "Dismiss backup export options sheet",
-            supportedActions = listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.BUTTON.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.restore.sheet",
-            category = "settings",
-            description = "Backup restore category selection sheet",
-            supportedActions = listOf(UiNavActions.SCROLL),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.DIALOG.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.restore.confirm",
-            category = "settings",
-            description = "Confirm backup restore selection",
-            supportedActions = listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            protectedFromMutation = true,
-            type = AutomationTargetType.BUTTON.wireName,
-        ),
-        UiTargetDescriptor(
-            id = "settings.backup.restore.close",
-            category = "settings",
-            description = "Dismiss backup restore options sheet",
-            supportedActions = listOf(UiNavActions.CLICK),
-            supportedVia = listOf("settings"),
-            type = AutomationTargetType.BUTTON.wireName,
-        ),
+        pageTarget("settings.about", "About WeiloX and app updates subpage", via = listOf("settings")),
+        backupTarget("settings.backup.export", "Open Backup v6 export options sheet", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK, UiNavActions.SCROLL)),
+        backupTarget("settings.backup.import", "Open backup file picker to restore settings/plugins", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK, UiNavActions.SCROLL), protectedFromMutation = true),
+        backupTarget("settings.backup.export.sheet", "Backup export category selection sheet", AutomationTargetType.DIALOG, listOf(UiNavActions.SCROLL)),
+        backupTarget("settings.backup.export.toggle_all", "Select or deselect all backup export categories", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
+        backupSwitchTarget("settings.backup.export.section_appearance", "Include appearance and UI preferences in backup export"),
+        backupSwitchTarget("settings.backup.export.section_audio", "Include audio, quality, and Hi-Fi settings in backup export"),
+        backupSwitchTarget("settings.backup.export.section_servers", "Include legacy music server configurations in backup export"),
+        backupSwitchTarget("settings.backup.export.section_local_folders", "Include local library folder entries in backup export"),
+        backupSwitchTarget("settings.backup.export.section_plugins", "Include installed plugins manifest in backup export"),
+        backupSwitchTarget("settings.backup.export.include_local_scripts", "Embed locally imported .wlxplugin/.zip/.js packages inside backup JSON"),
+        backupSwitchTarget("settings.backup.export.include_self_hosted_credentials", "Include plaintext endpoints and credentials for self-hosted multi-instance plugins in backup export"),
+        backupSwitchTarget("settings.backup.export.section_listening", "Include listening profile and dislikes in backup export"),
+        backupTarget("settings.backup.export.confirm", "Confirm backup export selection and launch system file picker", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
+        backupTarget("settings.backup.export.close", "Dismiss backup export options sheet", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
+        backupTarget("settings.backup.restore.sheet", "Backup restore category selection sheet", AutomationTargetType.DIALOG, listOf(UiNavActions.SCROLL)),
+        backupTarget("settings.backup.restore.confirm", "Confirm backup restore selection", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK), protectedFromMutation = true),
+        backupTarget("settings.backup.restore.close", "Dismiss backup restore options sheet", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
     )
 
-    override fun edges(): List<NavigationNodeEdge> = listOf(
-        NavigationNodeEdge(
-            nodeId = "settings.personalization",
-            parentId = "settings",
-            entryAction = UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE,
-            entryParams = mapOf("subPage" to "personalization"),
-        ),
-        NavigationNodeEdge(
-            nodeId = "settings.hifi_dsp",
-            parentId = "settings",
-            entryAction = UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE,
-            entryParams = mapOf("subPage" to "hifi_dsp"),
-        ),
-        NavigationNodeEdge(
-            nodeId = "settings.adb_test_session",
-            parentId = "settings",
-            entryAction = UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE,
-            entryParams = mapOf("subPage" to "adb_test_session"),
-        ),
+    override fun edges(): List<NavigationNodeEdge> =
+        SettingsSubPage.entries
+            .filter { it != SettingsSubPage.ROOT }
+            .map { page ->
+                NavigationNodeEdge(
+                    nodeId = page.automationPageId,
+                    parentId = page.parent?.automationPageId ?: "settings",
+                    entryAction = UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE,
+                    entryParams = mapOf("subPage" to page.subPageParam),
+                )
+            }
+
+    private fun pageTarget(id: String, description: String, via: List<String> = emptyList()) =
+        UiTargetDescriptor(
+            id = id,
+            category = "settings",
+            description = description,
+            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = via,
+            type = AutomationTargetType.PAGE.wireName,
+        )
+
+    private fun protectedAdbPageTarget(id: String, description: String, via: List<String>) =
+        UiTargetDescriptor(
+            id = id,
+            category = "settings",
+            description = description,
+            supportedActions = emptyList(),
+            supportedVia = via,
+            protectedFromMutation = true,
+            type = AutomationTargetType.PAGE.wireName,
+        )
+
+    private fun backupTarget(
+        id: String,
+        description: String,
+        type: AutomationTargetType,
+        actions: List<String>,
+        protectedFromMutation: Boolean = false,
+    ) = UiTargetDescriptor(
+        id = id,
+        category = "settings",
+        description = description,
+        supportedActions = actions,
+        supportedVia = listOf("settings", "settings.backup"),
+        protectedFromMutation = protectedFromMutation,
+        type = type.wireName,
+    )
+
+    private fun backupSwitchTarget(id: String, description: String) = backupTarget(
+        id = id,
+        description = description,
+        type = AutomationTargetType.SWITCH,
+        actions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK),
     )
 }

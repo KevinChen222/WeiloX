@@ -180,14 +180,6 @@ internal fun PersonalizationSettingsPage(
                 )
             }
 
-            item(key = "personalization_cloud_queue") {
-                CloudPlayQueueSettingsSection(
-                    cloudQueueSyncEnabled = personalizationState.cloudQueueSyncEnabled,
-                    cloudQueueAutoResumeEnabled = personalizationState.cloudQueueAutoResumeEnabled,
-                    onSetCloudQueueSyncEnabled = personalizationActions.onSetCloudQueueSyncEnabled,
-                    onSetCloudQueueAutoResumeEnabled = personalizationActions.onSetCloudQueueAutoResumeEnabled,
-                )
-            }
         }
 
         // Pinned top navigation bar aligned with SettingsCenterScreen & HifiDspSettingsPage chrome

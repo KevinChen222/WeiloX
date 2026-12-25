@@ -142,13 +142,8 @@ internal class AppUiAutomationStepExecutor(
         params: Map<String, String>,
     ): UiStepExecutionOutcome {
         val raw = params["subPage"]?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        val target = when (raw) {
-            "personalization", "customization" -> SettingsSubPage.CUSTOMIZATION
-            "hifi_dsp" -> SettingsSubPage.HIFI_DSP
-            "adb_test_session" -> SettingsSubPage.ADB_TEST_SESSION
-            "root", "" -> SettingsSubPage.ROOT
-            else -> return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Unknown settings subpage '$raw'")
-        }
+        val target = SettingsSubPage.fromSubPageParam(raw)
+            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Unknown settings subpage '$raw'")
         bindings.settingsSheetController.openSubPage(target)
         return ok(bindings)
     }

@@ -211,12 +211,7 @@ internal fun mapLibrarySubPage(subPage: LibrarySubPage): String = when (subPage)
     is LibrarySubPage.CUSTOM_SECTION -> "plugin.library.section"
 }
 
-internal fun mapSettingsSubPage(subPage: SettingsSubPage): String? = when (subPage) {
-    SettingsSubPage.ROOT -> null
-    SettingsSubPage.HIFI_DSP -> "settings.hifi_dsp"
-    SettingsSubPage.CUSTOMIZATION -> "settings.personalization"
-    SettingsSubPage.ADB_TEST_SESSION -> "settings.adb_test_session"
-}
+internal fun mapSettingsSubPage(subPage: SettingsSubPage): String? = subPage.routeId
 
 internal fun collectAllPlaylists(bindings: AppShellAutomationBindings): List<Playlist> {
     val vm = bindings.libraryBrowseViewModel

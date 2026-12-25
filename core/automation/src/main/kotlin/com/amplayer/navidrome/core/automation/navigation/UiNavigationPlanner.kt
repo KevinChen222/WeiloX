@@ -190,21 +190,27 @@ object UiNavigationPlanner {
         if (s.isServersOpen) b.add(STEP_CLOSE_SERVERS, s.currentTab)
         val isPersonalizationChild = target == "settings.gestures.predictive_back" ||
             target == "settings.personalization.artist_page_style"
+        val isBackupChild = target.startsWith("settings.backup.")
         val desiredSubpage = when {
             target == "settings" -> null
             isPersonalizationChild -> "settings.personalization"
+            isBackupChild -> "settings.backup"
             else -> target
         }
         if (!s.isSettingsOpen) {
             b.add(STEP_OPEN_SETTINGS, "settings", "settings")
-        } else if (s.settingsSubPage != null && s.settingsSubPage != desiredSubpage) {
-            b.add(STEP_NAVIGATE_BACK, "settings", "navigation.back")
+        } else if (desiredSubpage == null && s.settingsSubPage != null) {
+            b.add(STEP_OPEN_SETTINGS_SUBPAGE, "settings", "settings", mapOf("subPage" to "root"))
         }
         if (desiredSubpage != null && (!s.isSettingsOpen || s.settingsSubPage != desiredSubpage)) {
-            b.add(STEP_OPEN_SETTINGS_SUBPAGE, desiredSubpage, desiredSubpage,
-                mapOf("subPage" to desiredSubpage.removePrefix("settings.")))
+            b.add(
+                STEP_OPEN_SETTINGS_SUBPAGE,
+                desiredSubpage,
+                desiredSubpage,
+                mapOf("subPage" to desiredSubpage.removePrefix("settings.")),
+            )
         }
-        if (isPersonalizationChild && (s.currentPage != target || alignSubset(args).isNotEmpty())) {
+        if ((isPersonalizationChild || isBackupChild) && (s.currentPage != target || alignSubset(args).isNotEmpty())) {
             b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args))
         }
     }
