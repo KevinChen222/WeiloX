@@ -45,6 +45,32 @@ internal object PredictiveBackPolicy {
         !isAlbumZoomBlockingBack
 
     /**
+     * Enables Compose `PredictiveBackHandler` for Mochi vertical-list card-expand destinations
+     * (Library sub-lists, nested genres/local folders, playlist rows, artist rows).
+     */
+    fun shouldEnableMochiCardPredictiveBack(
+        predictiveBackEnabled: Boolean,
+        reduceMotion: Boolean,
+        hasCardKey: Boolean,
+        backStackSize: Int,
+        hasUnderlayEntry: Boolean,
+        hasRegisteredSource: Boolean,
+        isModalOpen: Boolean,
+        isContextMenuVisible: Boolean,
+        isPlayerExpanded: Boolean,
+        isAlbumZoomBlockingBack: Boolean,
+    ): Boolean = predictiveBackEnabled &&
+        !reduceMotion &&
+        hasCardKey &&
+        backStackSize >= 2 &&
+        hasUnderlayEntry &&
+        hasRegisteredSource &&
+        !isModalOpen &&
+        !isContextMenuVisible &&
+        !isPlayerExpanded &&
+        !isAlbumZoomBlockingBack
+
+    /**
      * Enables interactive predictive-back progress tracking on the expanded Now Playing sheet.
      */
     fun shouldEnablePlayerPredictiveBack(

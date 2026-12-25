@@ -2,8 +2,6 @@ package com.amplayer.navidrome.ui.navigation
 
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.ui.LibrarySubPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,41 +19,25 @@ class IosNavTransitionStateTest {
         cornerRadiusDp = 18f,
     )
 
-    private fun sampleTitleZoomSource(
+    private fun sampleMochiCardSource(
         sourceId: String = "library_cat_songs",
-        label: String = "Songs",
-    ): LibraryTitleZoomSourceHostGeometry = LibraryTitleZoomSourceHostGeometry(
-        payload = LibraryTitleZoomSourcePayload(
-            key = LibraryTitleZoomKey.Category(LibrarySubPage.ALL_SONGS),
-            parentRoute = BrowseRoute.TabRoot,
-            sourceId = sourceId,
-            label = label,
-            textStyle = TextStyle(fontSize = 18.sp),
-            textColor = Color.Black,
-        ),
-        titleRectInHost = Rect(168f, 520f, 640f, 588f),
-        iconRectInHost = Rect(72f, 514f, 156f, 598f),
+        subPage: LibrarySubPage = LibrarySubPage.ALL_SONGS,
+    ): MochiCardExpandSourceHostGeometry = MochiCardExpandSourceHostGeometry(
+        key = MochiCardExpandKey.LibraryCategory(subPage),
+        parentRoute = BrowseRoute.TabRoot,
+        sourceId = sourceId,
         rowRectInHost = Rect(60f, 488f, 1020f, 624f),
-    )
-
-    private fun sampleTitleZoomTarget(
-        label: String = "Songs",
-    ): LibraryTitleZoomTargetHostGeometry = LibraryTitleZoomTargetHostGeometry(
-        key = LibraryTitleZoomKey.Category(LibrarySubPage.ALL_SONGS),
-        label = label,
-        titleRectInHost = Rect(48f, 160f, 420f, 240f),
-        textStyle = TextStyle(fontSize = 32.sp),
-        textColor = Color.Black,
+        cornerRadiusDp = 16f,
+        containerColor = Color.White,
     )
 
     @Test
     fun midFlightInterruptionAToBByCProtectsNewLayerFromStaleCompletion() {
         val anchorB = sampleAnchorRect(left = 24f)
         val anchorC = sampleAnchorRect(left = 120f)
-        val titleSourceC = sampleTitleZoomSource(sourceId = "library_cat_c", label = "Albums")
-        val titleTargetC = sampleTitleZoomTarget(label = "Albums")
+        val mochiSourceC = sampleMochiCardSource(sourceId = "library_cat_c", subPage = LibrarySubPage.ALL_ALBUMS)
 
-        // Case 1: A -> B (ANCHOR_EXPAND v1) interrupted mid-flight by C (LIBRARY_TITLE_EXPAND v2)
+        // Case 1: A -> B (ANCHOR_EXPAND v1) interrupted mid-flight by C (MOCHI_CARD_EXPAND v2)
         val state = IosNavTransitionState(initialState = "A", initialKey = "A")
         assertTrue(
             state.onTargetChanged(
@@ -80,8 +62,7 @@ class IosNavTransitionStateTest {
                 isRootSwitch = false,
                 isForward = true,
                 currentProgress = 0.42f,
-                titleZoomSource = titleSourceC,
-                titleZoomTarget = titleTargetC,
+                mochiCardSource = mochiSourceC,
             ),
         )
         assertEquals(2, state.transitionVersion)
@@ -89,19 +70,18 @@ class IosNavTransitionStateTest {
         assertEquals("B", state.outgoingKey)
         assertEquals("C", state.activeState)
         assertEquals("C", state.activeKey)
-        assertEquals(NavTransitionMode.LIBRARY_TITLE_EXPAND, state.mode)
+        assertEquals(NavTransitionMode.MOCHI_CARD_EXPAND, state.mode)
+        assertFalse(state.lastTransitionWasExactReversal)
         assertEquals(0f, state.pendingStartProgress, 1e-4f)
         assertNull(state.activeAnchorRect)
-        assertEquals(titleSourceC, state.activeTitleZoomSource)
-        assertEquals(titleTargetC, state.activeTitleZoomTarget)
+        assertEquals(mochiSourceC, state.activeMochiCardSource)
 
-        // Stale v1 completion must never clear C's outgoing layer or title-zoom geometry.
+        // Stale v1 completion must never clear C's outgoing layer or card-expand geometry.
         state.onTransitionFinished(completedVersion = 1)
         assertTrue(state.isTransitioning)
         assertEquals("B", state.outgoingState)
         assertEquals("B", state.outgoingKey)
-        assertEquals(titleSourceC, state.activeTitleZoomSource)
-        assertEquals(titleTargetC, state.activeTitleZoomTarget)
+        assertEquals(mochiSourceC, state.activeMochiCardSource)
 
         // Current v2 completion clears all in-flight state cleanly.
         state.onTransitionFinished(completedVersion = 2)
@@ -109,8 +89,7 @@ class IosNavTransitionStateTest {
         assertNull(state.outgoingState)
         assertNull(state.outgoingKey)
         assertNull(state.activeAnchorRect)
-        assertNull(state.activeTitleZoomSource)
-        assertNull(state.activeTitleZoomTarget)
+        assertNull(state.activeMochiCardSource)
         assertEquals(0f, state.activeLayerZIndex(), 1e-4f)
 
         // Case 2: A -> B (v1) interrupted mid-flight by suppressed override PUSH to C (v2)
@@ -251,57 +230,53 @@ class IosNavTransitionStateTest {
         assertEquals(1f, anchorState.activeLayerZIndex(), 1e-4f)
         assertEquals(0f, anchorState.outgoingLayerZIndex(), 1e-4f)
 
-        // 3. LIBRARY_TITLE_EXPAND -> LIBRARY_TITLE_COLLAPSE (preserves source & target geometry)
-        val titleSource = sampleTitleZoomSource()
-        val titleTarget = sampleTitleZoomTarget()
-        val titleState = IosNavTransitionState(initialState = "library", initialKey = "library")
-        titleState.onTargetChanged(
+        // 3. MOCHI_CARD_EXPAND -> MOCHI_CARD_COLLAPSE (preserves source geometry and flags reversal)
+        val mochiSource = sampleMochiCardSource()
+        val mochiState = IosNavTransitionState(initialState = "library", initialKey = "library")
+        mochiState.onTargetChanged(
             nextState = "songs",
             nextKey = "songs",
             isRootSwitch = false,
             isForward = true,
             currentProgress = 1f,
-            titleZoomSource = titleSource,
-            titleZoomTarget = titleTarget,
+            mochiCardSource = mochiSource,
         )
-        assertEquals(NavTransitionMode.LIBRARY_TITLE_EXPAND, titleState.mode)
-        assertEquals(titleSource, titleState.activeTitleZoomSource)
-        assertEquals(titleTarget, titleState.activeTitleZoomTarget)
-        assertEquals(1f, titleState.activeLayerZIndex(), 1e-4f)
-        assertEquals(0f, titleState.outgoingLayerZIndex(), 1e-4f)
+        assertEquals(NavTransitionMode.MOCHI_CARD_EXPAND, mochiState.mode)
+        assertFalse(mochiState.lastTransitionWasExactReversal)
+        assertEquals(mochiSource, mochiState.activeMochiCardSource)
+        assertEquals(1f, mochiState.activeLayerZIndex(), 1e-4f)
+        assertEquals(0f, mochiState.outgoingLayerZIndex(), 1e-4f)
 
-        titleState.onTargetChanged(
+        mochiState.onTargetChanged(
             nextState = "library",
             nextKey = "library",
             isRootSwitch = false,
             isForward = false,
             currentProgress = 0.40f,
-            titleZoomSource = null,
-            titleZoomTarget = null,
+            mochiCardSource = null,
         )
-        assertEquals(NavTransitionMode.LIBRARY_TITLE_COLLAPSE, titleState.mode)
-        assertEquals(titleSource, titleState.activeTitleZoomSource)
-        assertEquals(titleTarget, titleState.activeTitleZoomTarget)
-        assertEquals(0.60f, titleState.pendingStartProgress, 1e-4f)
-        assertEquals(0f, titleState.activeLayerZIndex(), 1e-4f)
-        assertEquals(1f, titleState.outgoingLayerZIndex(), 1e-4f)
+        assertEquals(NavTransitionMode.MOCHI_CARD_COLLAPSE, mochiState.mode)
+        assertTrue(mochiState.lastTransitionWasExactReversal)
+        assertEquals(mochiSource, mochiState.activeMochiCardSource)
+        assertEquals(0.60f, mochiState.pendingStartProgress, 1e-4f)
+        assertEquals(0f, mochiState.activeLayerZIndex(), 1e-4f)
+        assertEquals(1f, mochiState.outgoingLayerZIndex(), 1e-4f)
 
-        // Reverse again LIBRARY_TITLE_COLLAPSE -> LIBRARY_TITLE_EXPAND
-        titleState.onTargetChanged(
+        // Reverse again MOCHI_CARD_COLLAPSE -> MOCHI_CARD_EXPAND
+        mochiState.onTargetChanged(
             nextState = "songs",
             nextKey = "songs",
             isRootSwitch = false,
             isForward = true,
             currentProgress = 0.20f,
-            titleZoomSource = null,
-            titleZoomTarget = null,
+            mochiCardSource = null,
         )
-        assertEquals(NavTransitionMode.LIBRARY_TITLE_EXPAND, titleState.mode)
-        assertEquals(titleSource, titleState.activeTitleZoomSource)
-        assertEquals(titleTarget, titleState.activeTitleZoomTarget)
-        assertEquals(0.80f, titleState.pendingStartProgress, 1e-4f)
-        assertEquals(1f, titleState.activeLayerZIndex(), 1e-4f)
-        assertEquals(0f, titleState.outgoingLayerZIndex(), 1e-4f)
+        assertEquals(NavTransitionMode.MOCHI_CARD_EXPAND, mochiState.mode)
+        assertTrue(mochiState.lastTransitionWasExactReversal)
+        assertEquals(mochiSource, mochiState.activeMochiCardSource)
+        assertEquals(0.80f, mochiState.pendingStartProgress, 1e-4f)
+        assertEquals(1f, mochiState.activeLayerZIndex(), 1e-4f)
+        assertEquals(0f, mochiState.outgoingLayerZIndex(), 1e-4f)
 
         // 4. ROOT_FADE -> ROOT_FADE
         val rootState = IosNavTransitionState(initialState = "tab_home", initialKey = "tab_home")
@@ -405,16 +380,14 @@ class IosNavTransitionStateTest {
             isForward = true,
             currentProgress = 0.5f,
             anchorRect = sampleAnchorRect(),
-            titleZoomSource = sampleTitleZoomSource(),
-            titleZoomTarget = sampleTitleZoomTarget(),
+            mochiCardSource = sampleMochiCardSource(),
         )
         assertFalse(state.isSuppressingOutgoing)
         assertEquals(-1, state.suppressOutgoingVersion)
-        assertEquals(NavTransitionMode.LIBRARY_TITLE_EXPAND, state.mode)
-        assertEquals(sampleTitleZoomSource(), state.activeTitleZoomSource)
-        assertEquals(sampleTitleZoomTarget(), state.activeTitleZoomTarget)
+        assertEquals(NavTransitionMode.MOCHI_CARD_EXPAND, state.mode)
+        assertEquals(sampleMochiCardSource(), state.activeMochiCardSource)
 
-        // Root switch ignores outgoingOverride/suppressOutgoing and clears anchor & title-zoom metadata.
+        // Root switch ignores outgoingOverride/suppressOutgoing and clears anchor & card-expand metadata.
         assertTrue(
             state.onTargetChanged(
                 nextState = "tab_search",
@@ -426,8 +399,7 @@ class IosNavTransitionStateTest {
                 outgoingOverrideKey = "ignored_override",
                 suppressOutgoing = true,
                 anchorRect = sampleAnchorRect(),
-                titleZoomSource = sampleTitleZoomSource(),
-                titleZoomTarget = sampleTitleZoomTarget(),
+                mochiCardSource = sampleMochiCardSource(),
             ),
         )
         assertEquals(NavTransitionMode.ROOT_FADE, state.mode)
@@ -437,8 +409,7 @@ class IosNavTransitionStateTest {
         assertFalse(state.isSuppressingOutgoing)
         assertEquals(-1, state.suppressOutgoingVersion)
         assertNull(state.activeAnchorRect)
-        assertNull(state.activeTitleZoomSource)
-        assertNull(state.activeTitleZoomTarget)
+        assertNull(state.activeMochiCardSource)
         assertEquals(0f, state.pendingStartProgress, 1e-4f)
     }
 }

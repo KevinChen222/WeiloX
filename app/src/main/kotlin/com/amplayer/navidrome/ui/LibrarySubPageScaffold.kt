@@ -50,9 +50,10 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedSlot
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomTargetTitle
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedTarget
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.effect.content.mochiBlurReveal
@@ -77,7 +78,7 @@ internal object LibrarySubPageMetrics {
  *   `statusBarTop + AmTopChromeMetrics.TopOffset` (`+6.dp`), matching `AmLargeTitleHeader` on
  *   `ListenNowScreen` and `LibraryRootScreen` pixel-for-pixel.
  * - Pushed subpages ([isRootTab] = false) sit below the floating `44.dp` back-button row plus
- *   `10.dp` gap (`statusBarTop + 60.dp`), preserving `LibraryTitleZoom`.
+ *   `10.dp` gap (`statusBarTop + 60.dp`).
  */
 internal fun computeLibrarySubPageTopContentPadding(
     statusBarTop: Dp,
@@ -205,7 +206,7 @@ internal fun LibrarySubPageScaffold(
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val albumZoomController = LocalAlbumZoomController.current
     val anchorRegistry = LocalAnchorCardRegistry.current
-    val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
+    val mochiCardRegistry = LocalMochiCardExpandRegistry.current
     val isOccludedByAlbumZoom = albumZoomController != null &&
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
@@ -292,7 +293,8 @@ internal fun LibrarySubPageScaffold(
                             isNavTransitioning &&
                                 anchorRegistry?.activeTopChromeKey != subPageTopChromeKey &&
                                 anchorRegistry?.isActiveFlightClosing != true &&
-                                titleZoomRegistry?.isActiveFlightClosing != true
+                                mochiCardRegistry?.activeTopChromeKey != subPageTopChromeKey &&
+                                mochiCardRegistry?.isActiveFlightClosing != true
                         },
                         onDrawOverlay = if (needsTopChromePatch) {
                             { backdropOriginInRoot ->
@@ -381,11 +383,9 @@ internal fun LibrarySubPageScaffold(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .align(Alignment.Center)
-                                    .libraryTitleZoomTargetTitle(
-                                        label = pageTitle,
-                                        textStyle = AmTheme.typography.navInlineTitle,
-                                        textColor = colors.labelPrimary,
-                                        isInline = true,
+                                    .mochiCardExpandSharedTarget(
+                                        slot = MochiCardExpandSharedSlot.TITLE,
+                                        isInlineTopBarTitle = true,
                                     )
                                     .graphicsLayer {
                                         alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
@@ -457,11 +457,9 @@ internal fun LibrarySubPageLargeTitle(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .padding(bottom = bottomPadding)
-                .libraryTitleZoomTargetTitle(
-                    label = title,
-                    textStyle = textStyle,
-                    textColor = textColor,
-                    isInline = false,
+                .mochiCardExpandSharedTarget(
+                    slot = MochiCardExpandSharedSlot.TITLE,
+                    isInlineTopBarTitle = false,
                     alphaProvider = collapseState.largeTitleAlpha,
                 )
                 .graphicsLayer {

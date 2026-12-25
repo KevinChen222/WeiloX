@@ -103,9 +103,10 @@ import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedSlot
 import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomTargetTitle
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedTarget
 import com.amplayer.navidrome.ui.player.formatPlayerTime
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
@@ -834,11 +835,9 @@ fun LibrarySongsScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .libraryTitleZoomTargetTitle(
-                                    label = songsInlineTitle,
-                                    textStyle = AmTheme.typography.navInlineTitle,
-                                    textColor = colors.labelPrimary,
-                                    isInline = true,
+                                .mochiCardExpandSharedTarget(
+                                    slot = MochiCardExpandSharedSlot.TITLE,
+                                    isInlineTopBarTitle = true,
                                 )
                                 .graphicsLayer {
                                     alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)

@@ -378,7 +378,8 @@ class GestureNavDiagnosticSource internal constructor(
             }
             val inTransition = !bindings.isModalSettledProvider() ||
                 bindings.albumZoomController?.isActive == true ||
-                bindings.libraryTitleZoomRegistry?.isFlightActive == true ||
+                bindings.mochiCardExpandRegistry?.isFlightActive == true ||
+                bindings.mochiCardExpandRegistry?.isActivePredictiveBack == true ||
                 navState.modalOverlay != navState.renderedModalOverlay
             return GestureNavSampleSnapshot(
                 predictiveBackEnabled = bindings.uiSettingsViewModel.predictiveBackEnabled.value,

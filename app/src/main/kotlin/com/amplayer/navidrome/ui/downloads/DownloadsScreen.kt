@@ -80,10 +80,10 @@ import com.amplayer.navidrome.ui.LibrarySubPageMetrics
 import com.amplayer.navidrome.ui.ServerConfirmation
 import com.amplayer.navidrome.ui.ServerConfirmationHost
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomTargetTitle
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedSlot
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedTarget
 import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvider
 import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
@@ -113,7 +113,7 @@ private val DownloadsListItemSpacing = 16.dp
  *   `statusBarTop + AmTopChromeMetrics.TopOffset` (`+6.dp`), matching `ListenNowScreen` and
  *   `LibraryRootScreen`.
  * - Standalone/pushed screen ([isEmbeddedTab] = false): clears the floating back-button header via
- *   [computeSettingsSubPageTopClearance] (`statusBarTop + 60.dp`), preserving `LibraryTitleZoom`.
+ *   [computeSettingsSubPageTopClearance] (`statusBarTop + 60.dp`).
  */
 internal fun computeDownloadsTopContentPadding(
     statusBarTop: Dp,
@@ -311,13 +311,11 @@ fun DownloadsScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .libraryTitleZoomTargetTitle(
-                                    label = downloadsTitle,
-                                    textStyle = AmTheme.typography.largeTitle,
-                                    textColor = colors.labelPrimary,
-                                    isInline = false,
+                                .mochiCardExpandSharedTarget(
+                                    slot = MochiCardExpandSharedSlot.TITLE,
+                                    isInlineTopBarTitle = false,
                                     alphaProvider = collapseState.largeTitleAlpha,
-                                    explicitKey = LibraryTitleZoomKey.Downloads,
+                                    explicitKey = MochiCardExpandKey.Downloads,
                                 )
                                 .graphicsLayer {
                                     alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
@@ -631,7 +629,6 @@ fun DownloadsScreen(
             }
             }
 
-            val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
             val downloadsHeaderTitle = stringResource(R.string.downloads_title)
             SettingsSubPageFloatingHeader(
                 title = downloadsHeaderTitle,
@@ -648,22 +645,16 @@ fun DownloadsScreen(
                 },
                 canSampleBackdrop = { topBarBackdropEnabled && !isNavTransitioning },
                 inlineTitleModifier = if (!isEmbeddedTab) {
-                    Modifier.libraryTitleZoomTargetTitle(
-                        label = downloadsHeaderTitle,
-                        textStyle = AmTheme.typography.navInlineTitle,
-                        textColor = colors.labelPrimary,
-                        isInline = true,
-                        explicitKey = LibraryTitleZoomKey.Downloads,
+                    Modifier.mochiCardExpandSharedTarget(
+                        slot = MochiCardExpandSharedSlot.TITLE,
+                        isInlineTopBarTitle = true,
+                        explicitKey = MochiCardExpandKey.Downloads,
                     )
                 } else {
                     Modifier
                 },
                 titleAlphaProvider = {
-                    if (!isEmbeddedTab && titleZoomRegistry?.shouldHideTargetTitle(LibraryTitleZoomKey.Downloads, isInline = true) == true) {
-                        0f
-                    } else {
-                        (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
-                    }
+                    (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
                 },
             )
         }

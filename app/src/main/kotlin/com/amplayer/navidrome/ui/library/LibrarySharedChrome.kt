@@ -37,10 +37,13 @@ import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
-import com.amplayer.navidrome.ui.navigation.AnchorCardKey
-import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedSlot
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
-import com.amplayer.navidrome.ui.navigation.anchorCardSource
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedSource
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSource
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
 
@@ -59,30 +62,32 @@ internal fun LibraryPlaylistRow(
     leadingBadgeIcon: ImageVector? = null,
 ) {
     val colors = AmTheme.colors
-    val anchorRegistry = LocalAnchorCardRegistry.current
+    val mochiCardRegistry = LocalMochiCardExpandRegistry.current
+    val parentRoute = LocalMochiCardExpandParentRoute.current
     val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
-    val anchorKey = remember(playlist.serverId, playlist.id) {
-        AnchorCardKey.Playlist(playlist.serverId, playlist.id)
+    val expandKey = remember(playlist.serverId, playlist.id) {
+        MochiCardExpandKey.PlaylistRow(playlist.serverId, playlist.id)
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("playlist_row_${playlist.id}")
-            .anchorCardSource(
-                key = anchorKey,
-                cornerRadiusDp = AmArtworkRadii.ListThumbDp.dp,
+            .mochiCardExpandSource(
+                key = expandKey,
                 sourceId = sourceKey,
+                cornerRadius = 14.dp,
+                containerColor = colors.bgCanvas,
             )
             .clip(AmHardwareShapes.ListThumb)
             .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
             .amContextMenuAnchorTrigger(
                 onTap = {
-                    anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
+                    mochiCardRegistry?.selectSourceForNextTransition(expandKey, parentRoute, sourceKey)
                     onTap()
                 },
                 anchorId = sourceKey,
                 onOpenMenu = { anchorY, anchorBounds ->
-                    anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
+                    mochiCardRegistry?.selectSourceForNextTransition(expandKey, parentRoute, sourceKey)
                     val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
                     onOpenMenu(anchorY, anchorBounds, artworkBounds)
                 },
@@ -97,8 +102,17 @@ internal fun LibraryPlaylistRow(
             contentDescription = playlist.name,
             shape = AmShapes.ArtworkThumb,
             deferColdLoad = isNavTransitioning,
+            onPainterLoaded = { painter ->
+                mochiCardRegistry?.updateCoverPainter(expandKey, painter)
+            },
             modifier = Modifier
                 .size(48.dp)
+                .mochiCardExpandSharedSource(
+                    key = expandKey,
+                    sourceId = sourceKey,
+                    slot = MochiCardExpandSharedSlot.COVER,
+                    cornerRadius = AmArtworkRadii.ListThumbDp.dp,
+                )
                 .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef),
             placeholderContent = {
                 Image(

@@ -84,7 +84,7 @@ fun anchorCardKeyForBrowseRoute(route: BrowseRoute): AnchorCardKey? = when (rout
         -> AnchorCardKey.LibraryCategory(page)
 
         is LibrarySubPage.CUSTOM_SECTION -> AnchorCardKey.LibraryCategory(page)
-        // Nested genre / local folder drill-downs use LibraryTitleZoom, not AnchorCard.
+        // Nested genre / local folder drill-downs use MochiCardExpand, not AnchorCard.
         LibrarySubPage.GENRE_ALBUMS,
         is LibrarySubPage.GENRE_DETAIL,
         is LibrarySubPage.LOCAL_FOLDER,

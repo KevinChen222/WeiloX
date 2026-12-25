@@ -10,6 +10,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.ScaleFactor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -161,5 +169,41 @@ class AnchorPredictiveBackState<T> {
         activeAnchorKey = null
         dragOffsetYPx = 0f
         pendingCommitStart = null
+    }
+}
+
+internal fun DrawScope.drawAnchorCoverBridge(
+    painter: Painter,
+    reveal: Rect,
+    bridgeAlpha: Float,
+) {
+    val bridgeWidth = reveal.width
+    val bridgeHeight = reveal.height
+    if (bridgeAlpha <= 0.001f || bridgeWidth <= 0f || bridgeHeight <= 0f) return
+    val bridgeSize = Size(bridgeWidth, bridgeHeight)
+    val intrinsic = painter.intrinsicSize
+    val scaleFactor = if (intrinsic.isSpecified && intrinsic.width > 0f && intrinsic.height > 0f) {
+        ContentScale.Crop.computeScaleFactor(intrinsic, bridgeSize)
+    } else {
+        ScaleFactor(1f, 1f)
+    }
+    val drawWidth = if (intrinsic.isSpecified && intrinsic.width > 0f) {
+        intrinsic.width * scaleFactor.scaleX
+    } else {
+        bridgeWidth
+    }
+    val drawHeight = if (intrinsic.isSpecified && intrinsic.height > 0f) {
+        intrinsic.height * scaleFactor.scaleY
+    } else {
+        bridgeHeight
+    }
+    val left = reveal.left + (bridgeWidth - drawWidth) * 0.5f
+    val top = reveal.top + (bridgeHeight - drawHeight) * 0.5f
+    clipRect(left = reveal.left, top = reveal.top, right = reveal.right, bottom = reveal.bottom) {
+        translate(left = left, top = top) {
+            with(painter) {
+                draw(size = Size(drawWidth, drawHeight), alpha = bridgeAlpha)
+            }
+        }
     }
 }

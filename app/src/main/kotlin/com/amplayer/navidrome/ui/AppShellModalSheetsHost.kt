@@ -16,6 +16,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -43,8 +45,8 @@ import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
-import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
@@ -58,18 +60,24 @@ import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomCoordinateRootRef
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomFlyingOverlay
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomKey
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomMath
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomSheetShape
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomSourceHostGeometry
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomTargetHostGeometry
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomCoordinateRoot
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomCoordinateRoot
-import com.amplayer.navidrome.ui.navigation.resolvedFontSizeSp
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandCoordinateRoot
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandCoordinateRootRef
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandDrawScratch
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandDriverState
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandFlightMemory
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandFrame
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandMath
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandOutlineShape
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedFlightOverlay
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandSourceHostGeometry
+import com.amplayer.navidrome.ui.navigation.drawMochiCardExpandOver
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandCoordinateRoot
+import com.amplayer.navidrome.ui.navigation.rememberMochiCardFramePeriodNanos
 import ui.feice.mochi.anim.mochiReduceMotion
+import ui.feice.mochi.navigation.MochiNavDefaults
+import ui.feice.mochi.navigation.rememberMochiScreenCorners
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.settings.CustomAvatarSettingsSection
 import com.amplayer.navidrome.ui.settings.CustomFontSettingsSection
@@ -123,20 +131,28 @@ internal fun AppShellModalOverlayHost(
     val modalDismissSpring = rememberScaledMochiSpring(AmMotion.Settle)
     var settingsDragProgress by remember { mutableFloatStateOf(0f) }
     val amColors = AmTheme.colors
-    val amLargeTitleStyle = AmTheme.typography.largeTitle
     val density = LocalDensity.current
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
-    val jellyTimeScale = LocalJellyTimeScale.current
+    val slowMotionFactor = LocalAmMotionConfig.current.slowMotionFactor
     val reduceMotion = mochiReduceMotion() || rememberReducedMotion()
-    val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
+    val mochiCardRegistry = LocalMochiCardExpandRegistry.current
+    val mochiScreenCorners = rememberMochiScreenCorners()
+    val framePeriodNanos = rememberMochiCardFramePeriodNanos()
+    val mochiNavSpec = MochiNavDefaults.spec(
+        sourceScrim = Color.Black.copy(alpha = MochiCardExpandMath.sourceScrimMaxAlpha(amColors.isDark)),
+    )
+    val predictiveFallbackCornerPx = with(density) {
+        MochiCardExpandMath.PREDICTIVE_FALLBACK_CORNER_DP.dp.toPx()
+    }
+    val downloadsDriver = remember { MochiCardExpandDriverState(MochiCardExpandFlightMemory()) }
+    val downloadsDrawScratch = remember { MochiCardExpandDrawScratch() }
+    var downloadsFlightVersion by remember { mutableIntStateOf(0) }
     var modalHostOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var modalHostSizePx by remember { mutableStateOf(Size.Zero) }
-    var downloadsZoomSource by remember { mutableStateOf<LibraryTitleZoomSourceHostGeometry?>(null) }
-    var downloadsZoomTarget by remember { mutableStateOf<LibraryTitleZoomTargetHostGeometry?>(null) }
-    var isDownloadsZoomClosing by remember { mutableStateOf(false) }
-    var wasDownloadsOpenedWithTitleZoom by remember { mutableStateOf(false) }
-    val readModalExpandFraction = remember(modalProgress) {
-        { modalProgress.value.coerceIn(0f, 1f) }
+    var downloadsMochiSource by remember { mutableStateOf<MochiCardExpandSourceHostGeometry?>(null) }
+    var wasDownloadsOpenedWithMochi by remember { mutableStateOf(false) }
+    val readDownloadsExpandFraction = remember(downloadsDriver) {
+        { downloadsDriver.readProgress(downloadsFlightVersion).coerceIn(0f, 1f) }
     }
 
     LaunchedEffect(navState.modalOverlay) {
@@ -144,12 +160,12 @@ internal fun AppShellModalOverlayHost(
         val effectiveOrigin = if (modalHostSizePx.width > 1f) {
             modalHostOriginInRoot
         } else {
-            titleZoomRegistry?.hostOriginInRoot ?: Offset.Zero
+            mochiCardRegistry?.hostOriginInRoot ?: Offset.Zero
         }
         val effectiveSize = if (modalHostSizePx.width > 1f && modalHostSizePx.height > 1f) {
             modalHostSizePx
         } else {
-            titleZoomRegistry?.hostViewportSize ?: Size.Zero
+            mochiCardRegistry?.hostViewportSize ?: Size.Zero
         }
         if (navState.modalOverlay != AppShellModalOverlay.NONE) {
             val wasClosed = navState.renderedModalOverlay == AppShellModalOverlay.NONE
@@ -163,16 +179,16 @@ internal fun AppShellModalOverlayHost(
                 downloadsEntryId += 1L
             }
             val downloadsSource = if (
-                (wasClosed || wasDownloadsOpenedWithTitleZoom) &&
+                (wasClosed || wasDownloadsOpenedWithMochi) &&
                 navState.modalOverlay == AppShellModalOverlay.DOWNLOADS &&
                 navState.downloadsReturnTarget == AppShellModalOverlay.NONE &&
                 !reduceMotion &&
-                titleZoomRegistry != null &&
+                mochiCardRegistry != null &&
                 effectiveSize.width > 1f &&
                 effectiveSize.height > 1f
             ) {
-                titleZoomRegistry.resolveSourceInHost(
-                    key = LibraryTitleZoomKey.Downloads,
+                mochiCardRegistry.resolveSourceInHost(
+                    key = MochiCardExpandKey.Downloads,
                     expectedParentRoute = BrowseRoute.TabRoot,
                     hostOriginInRoot = effectiveOrigin,
                     hostWidthPx = effectiveSize.width,
@@ -183,63 +199,67 @@ internal fun AppShellModalOverlayHost(
                 null
             }
 
-            if (downloadsSource != null && titleZoomRegistry != null) {
-                downloadsZoomSource = downloadsSource
-                downloadsZoomTarget = null
-                isDownloadsZoomClosing = false
-                wasDownloadsOpenedWithTitleZoom = true
-                titleZoomRegistry.beginFlight(
-                    source = downloadsSource,
-                    target = null,
+            if (downloadsSource != null && mochiCardRegistry != null) {
+                val version = downloadsFlightVersion + 1
+                downloadsFlightVersion = version
+                downloadsMochiSource = downloadsSource
+                wasDownloadsOpenedWithMochi = true
+                downloadsDriver.prepareStart(
                     isClosing = false,
-                    readExpandFraction = readModalExpandFraction,
+                    isReversal = false,
+                    curP = 0f,
+                    curM = 0f,
+                    curF = 1f,
+                    curB = 0f,
+                    reversalSampleFrame = null,
+                    sourceKey = MochiCardExpandKey.Downloads,
                 )
+                mochiCardRegistry.beginFlight(
+                    source = downloadsSource,
+                    isClosing = false,
+                    readExpandFraction = readDownloadsExpandFraction,
+                    statusBarTopPx = statusBarTopPx,
+                )
+                navState.renderedModalOverlay = navState.modalOverlay
+                modalProgress.snapTo(0f)
+                downloadsDriver.runFlight(
+                    version = version,
+                    isClosing = false,
+                    wasExactReversal = false,
+                    slowMotionFactor = slowMotionFactor,
+                    framePeriodNanos = framePeriodNanos,
+                )
+                modalProgress.snapTo(1f)
+                downloadsMochiSource = null
+                if (mochiCardRegistry.activeFlightKey == MochiCardExpandKey.Downloads) {
+                    mochiCardRegistry.clearFlight()
+                }
             } else {
                 if (navState.modalOverlay != AppShellModalOverlay.DOWNLOADS) {
-                    wasDownloadsOpenedWithTitleZoom = false
+                    wasDownloadsOpenedWithMochi = false
                 }
-                downloadsZoomSource = null
-                downloadsZoomTarget = null
-                isDownloadsZoomClosing = false
-                if (titleZoomRegistry?.activeFlightKey == LibraryTitleZoomKey.Downloads) {
-                    titleZoomRegistry.clearFlight()
+                downloadsMochiSource = null
+                if (mochiCardRegistry?.activeFlightKey == MochiCardExpandKey.Downloads) {
+                    mochiCardRegistry.clearFlight()
                 }
-            }
-
-            navState.renderedModalOverlay = navState.modalOverlay
-            if (wasClosed) {
-                // Allow 1 frame for initial Settings/Downloads layout measurement before starting
-                // the GPU translationY/alpha glide so opening never drops frame 0.
-                withFrameNanos { }
-            }
-            modalProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = if (downloadsSource != null) {
-                    LibraryTitleZoomMath.openSpringSpec(jellyTimeScale)
-                } else {
-                    modalPresentSpring
-                },
-            )
-            if (downloadsSource != null) {
-                downloadsZoomSource = null
-                downloadsZoomTarget = null
-                isDownloadsZoomClosing = false
-                if (titleZoomRegistry?.activeFlightKey == LibraryTitleZoomKey.Downloads) {
-                    titleZoomRegistry.clearFlight()
+                navState.renderedModalOverlay = navState.modalOverlay
+                if (wasClosed) {
+                    withFrameNanos { }
                 }
+                modalProgress.animateTo(targetValue = 1f, animationSpec = modalPresentSpring)
             }
         } else if (navState.renderedModalOverlay != AppShellModalOverlay.NONE) {
             val closingDownloadsSource = if (
                 navState.renderedModalOverlay == AppShellModalOverlay.DOWNLOADS &&
-                wasDownloadsOpenedWithTitleZoom &&
+                wasDownloadsOpenedWithMochi &&
                 navState.downloadsReturnTarget == AppShellModalOverlay.NONE &&
                 !reduceMotion &&
-                titleZoomRegistry != null &&
+                mochiCardRegistry != null &&
                 effectiveSize.width > 1f &&
                 effectiveSize.height > 1f
             ) {
-                titleZoomRegistry.resolveSourceInHost(
-                    key = LibraryTitleZoomKey.Downloads,
+                mochiCardRegistry.resolveSourceInHost(
+                    key = MochiCardExpandKey.Downloads,
                     expectedParentRoute = BrowseRoute.TabRoot,
                     hostOriginInRoot = effectiveOrigin,
                     hostWidthPx = effectiveSize.width,
@@ -249,48 +269,50 @@ internal fun AppShellModalOverlayHost(
             } else {
                 null
             }
-            if (closingDownloadsSource != null && titleZoomRegistry != null) {
-                val closingTarget = titleZoomRegistry.resolveTargetInHost(
-                    key = LibraryTitleZoomKey.Downloads,
-                    hostOriginInRoot = effectiveOrigin,
-                    hostWidthPx = effectiveSize.width,
-                    hostHeightPx = effectiveSize.height,
-                    preferVisibleForClose = true,
+            if (closingDownloadsSource != null && mochiCardRegistry != null) {
+                val version = downloadsFlightVersion + 1
+                downloadsFlightVersion = version
+                downloadsMochiSource = closingDownloadsSource
+                downloadsDriver.prepareStart(
+                    isClosing = true,
+                    isReversal = false,
+                    curP = 1f,
+                    curM = 1f,
+                    curF = 0f,
+                    curB = 0f,
+                    reversalSampleFrame = null,
+                    sourceKey = MochiCardExpandKey.Downloads,
+                )
+                mochiCardRegistry.beginFlight(
+                    source = closingDownloadsSource,
+                    isClosing = true,
+                    readExpandFraction = readDownloadsExpandFraction,
                     statusBarTopPx = statusBarTopPx,
                 )
-                downloadsZoomSource = closingDownloadsSource
-                downloadsZoomTarget = closingTarget
-                isDownloadsZoomClosing = true
-                titleZoomRegistry.beginFlight(
-                    source = closingDownloadsSource,
-                    target = closingTarget,
+                downloadsDriver.runFlight(
+                    version = version,
                     isClosing = true,
-                    readExpandFraction = readModalExpandFraction,
+                    wasExactReversal = false,
+                    slowMotionFactor = slowMotionFactor,
+                    framePeriodNanos = framePeriodNanos,
                 )
+                modalProgress.snapTo(0f)
+            } else {
+                modalProgress.animateTo(targetValue = 0f, animationSpec = modalDismissSpring)
             }
-            modalProgress.animateTo(
-                targetValue = 0f,
-                animationSpec = if (closingDownloadsSource != null) {
-                    LibraryTitleZoomMath.closeSpringSpec(jellyTimeScale)
-                } else {
-                    modalDismissSpring
-                },
-            )
             navState.renderedModalOverlay = AppShellModalOverlay.NONE
-            downloadsZoomSource = null
-            downloadsZoomTarget = null
-            isDownloadsZoomClosing = false
-            wasDownloadsOpenedWithTitleZoom = false
-            if (titleZoomRegistry?.activeFlightKey == LibraryTitleZoomKey.Downloads) {
-                titleZoomRegistry.clearFlight()
+            downloadsMochiSource = null
+            wasDownloadsOpenedWithMochi = false
+            if (mochiCardRegistry?.activeFlightKey == MochiCardExpandKey.Downloads) {
+                mochiCardRegistry.clearFlight()
             }
         }
     }
 
-    DisposableEffect(titleZoomRegistry) {
+    DisposableEffect(mochiCardRegistry) {
         onDispose {
-            if (titleZoomRegistry?.activeFlightKey == LibraryTitleZoomKey.Downloads) {
-                titleZoomRegistry.clearFlight()
+            if (mochiCardRegistry?.activeFlightKey == MochiCardExpandKey.Downloads) {
+                mochiCardRegistry.clearFlight()
             }
         }
     }
@@ -304,6 +326,7 @@ internal fun AppShellModalOverlayHost(
         derivedStateOf {
             navState.modalOverlay != AppShellModalOverlay.NONE &&
                 navState.renderedModalOverlay != AppShellModalOverlay.NONE &&
+                downloadsMochiSource == null &&
                 !modalProgress.isRunning &&
                 modalProgress.value >= 0.999f &&
                 settingsDragProgress <= 0.001f
@@ -349,39 +372,26 @@ internal fun AppShellModalOverlayHost(
                 Modifier
             }
 
-            val activeDownloadsZoom = downloadsZoomSource
-            val modalCoordRootRef = remember { LibraryTitleZoomCoordinateRootRef() }
-            val fallbackDownloadsTarget = remember(
-                activeDownloadsZoom,
-                downloadsZoomTarget,
-                statusBarTopPx,
-                modalHostSizePx,
-                density,
-                amLargeTitleStyle,
-                amColors.labelPrimary,
-            ) {
-                downloadsZoomTarget ?: activeDownloadsZoom?.let { src ->
-                    val widthPx = modalHostSizePx.width.takeIf { it > 1f }
-                        ?: titleZoomRegistry?.hostViewportSize?.width?.takeIf { it > 1f }
-                        ?: with(density) { 412.dp.toPx() }
-                    LibraryTitleZoomTargetHostGeometry(
-                        key = LibraryTitleZoomKey.Downloads,
-                        label = src.payload.label,
-                        titleRectInHost = LibraryTitleZoomMath.predictDefaultTargetTitleRect(
-                            statusBarTopPx = statusBarTopPx,
-                            hostWidthPx = widthPx,
-                            densityPxPerDp = density.density,
-                            fontScale = density.fontScale,
-                        ),
-                        textStyle = amLargeTitleStyle,
-                        textColor = amColors.labelPrimary,
-                        isInlineTopBarTitle = false,
-                    )
-                }
+            val activeDownloadsMochi = downloadsMochiSource
+            val modalCoordRootRef = remember { MochiCardExpandCoordinateRootRef() }
+            fun computeDownloadsFrame(
+                size: Size,
+                src: MochiCardExpandSourceHostGeometry,
+            ): MochiCardExpandFrame {
+                val currentSource = mochiCardRegistry?.resolveLiveSourceGeometry(src) ?: src
+                return downloadsDriver.computeFrame(
+                    version = downloadsFlightVersion,
+                    hostSize = size,
+                    source = currentSource,
+                    sourceCornerPx = with(density) { currentSource.cornerRadiusDp.dp.toPx() },
+                    sourceColor = currentSource.containerColor,
+                    destinationBgColor = amColors.bgGroupedPrimary,
+                    screenCorners = mochiScreenCorners,
+                    predictiveFallbackCornerPx = predictiveFallbackCornerPx,
+                    isDarkTheme = amColors.isDark,
+                    spec = mochiNavSpec,
+                )
             }
-            val effectiveHostHeightPx = modalHostSizePx.height.takeIf { it > 1f }
-                ?: titleZoomRegistry?.hostViewportSize?.height?.takeIf { it > 1f }
-                ?: with(density) { 900.dp.toPx() }
 
             Box(
                 modifier = Modifier
@@ -402,37 +412,14 @@ internal fun AppShellModalOverlayHost(
                         enabled = confirmationVisible || modalBackdropTracker.isActive,
                     ),
             ) {
-                if (activeDownloadsZoom != null && fallbackDownloadsTarget != null) {
+                if (activeDownloadsMochi != null) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .drawBehind {
-                                val currentSource = titleZoomRegistry?.resolveLiveSourceGeometry(activeDownloadsZoom)
-                                    ?: activeDownloadsZoom
-                                val currentTarget = titleZoomRegistry?.resolveLiveTargetGeometry(fallbackDownloadsTarget)
-                                    ?: fallbackDownloadsTarget
-                                val frame = LibraryTitleZoomMath.computeFrame(
-                                    expandFraction = readModalExpandFraction(),
-                                    isClosing = isDownloadsZoomClosing,
-                                    dissolveAlpha = 1f,
-                                    reduceMotion = false,
-                                    sourceTitleRect = currentSource.titleRectInHost,
-                                    sourceIconRect = currentSource.iconRectInHost,
-                                    targetTitleRect = currentTarget.titleRectInHost,
-                                    sourceFontSizeSp = currentSource.payload.textStyle.resolvedFontSizeSp(19f),
-                                    targetFontSizeSp = currentTarget.textStyle.resolvedFontSizeSp(
-                                        if (currentTarget.isInlineTopBarTitle) 17f else 34f,
-                                    ),
-                                    hostHeightPx = effectiveHostHeightPx,
-                                    topChromeBottomInHostPx = currentSource.topChromeBottomInHostPx,
-                                    isSameLabel = currentSource.payload.label == currentTarget.label,
-                                    isDarkTheme = amColors.isDark,
-                                )
-                                if (frame.parentUnderlayScrimAlpha > 0.001f) {
-                                    drawRect(Color.Black.copy(alpha = frame.parentUnderlayScrimAlpha))
-                                }
-                                if (frame.destinationCanvasAlpha > 0.001f) {
-                                    drawRect(amColors.bgGroupedPrimary.copy(alpha = frame.destinationCanvasAlpha))
+                                val frame = computeDownloadsFrame(size, activeDownloadsMochi)
+                                if (frame.underScrimAlpha > 0.001f) {
+                                    drawRect(Color.Black.copy(alpha = frame.underScrimAlpha))
                                 }
                             },
                     )
@@ -454,42 +441,13 @@ internal fun AppShellModalOverlayHost(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            val p = modalProgress.value.coerceIn(0f, 1f)
-                            if (activeDownloadsZoom != null && fallbackDownloadsTarget != null) {
-                                val currentSource = titleZoomRegistry?.resolveLiveSourceGeometry(activeDownloadsZoom)
-                                    ?: activeDownloadsZoom
-                                val currentTarget = titleZoomRegistry?.resolveLiveTargetGeometry(fallbackDownloadsTarget)
-                                    ?: fallbackDownloadsTarget
-                                val frame = LibraryTitleZoomMath.computeFrame(
-                                    expandFraction = p,
-                                    isClosing = isDownloadsZoomClosing,
-                                    dissolveAlpha = 1f,
-                                    reduceMotion = false,
-                                    sourceTitleRect = currentSource.titleRectInHost,
-                                    sourceIconRect = currentSource.iconRectInHost,
-                                    targetTitleRect = currentTarget.titleRectInHost,
-                                    sourceFontSizeSp = currentSource.payload.textStyle.resolvedFontSizeSp(19f),
-                                    targetFontSizeSp = currentTarget.textStyle.resolvedFontSizeSp(
-                                        if (currentTarget.isInlineTopBarTitle) 17f else 34f,
-                                    ),
-                                    hostHeightPx = effectiveHostHeightPx,
-                                    topChromeBottomInHostPx = currentSource.topChromeBottomInHostPx,
-                                    isSameLabel = currentSource.payload.label == currentTarget.label,
-                                    isDarkTheme = amColors.isDark,
-                                )
-                                transformOrigin = TransformOrigin(0.5f, frame.destinationPivotYFraction)
-                                translationY = frame.destinationContentTranslationY
-                                scaleX = frame.destinationContentScale
-                                scaleY = frame.destinationContentScale
-                                alpha = frame.destinationContentAlpha
-                                val cornerPx = frame.destinationCornerDp.dp.toPx()
-                                if (cornerPx > 0.5f && frame.destinationContentAlpha > 0.001f) {
-                                    shape = LibraryTitleZoomSheetShape(cornerPx)
-                                    clip = true
-                                } else {
-                                    clip = false
-                                }
+                            if (activeDownloadsMochi != null) {
+                                val frame = computeDownloadsFrame(size, activeDownloadsMochi)
+                                shape = MochiCardExpandOutlineShape(frame.outline)
+                                clip = true
+                                alpha = frame.containerAlpha
                             } else {
+                                val p = modalProgress.value.coerceIn(0f, 1f)
                                 transformOrigin = TransformOrigin.Center
                                 translationY = lerp(size.height * 0.065f, 0f, p)
                                 scaleX = 1f
@@ -498,95 +456,127 @@ internal fun AppShellModalOverlayHost(
                                 clip = false
                             }
                         }
-                        .libraryTitleZoomCoordinateRoot(modalCoordRootRef)
                         .then(modalDismissPointerGuard),
                 ) {
-                    CompositionLocalProvider(
-                        LocalLiquidBackdrop provides modalBackdrop,
-                        LocalLibraryTitleZoomCoordinateRoot provides modalCoordRootRef,
-                    ) {
-                        ProvideWeiloMochiBackdrop(modalBackdrop) {
-                            IosParallaxNavHost(
-                                targetState = activeModalToRender,
-                                isRootSwitch = false,
-                                isForward = navState.modalNavForward,
-                                contentKey = { it.name },
-                                containerColor = Color.Transparent,
-                            ) { modalScreen ->
-                                when (modalScreen) {
-                                    AppShellModalOverlay.SETTINGS -> {
-                                        SettingsModalHost(
-                                            serverSessionViewModel = serverSessionViewModel,
-                                            libraryBrowseViewModel = libraryBrowseViewModel,
-                                            uiSettingsViewModel = uiSettingsViewModel,
-                                            lyricsViewModel = lyricsViewModel,
-                                            downloadsViewModel = downloadsViewModel,
-                                            navState = navState,
-                                            listState = settingsListState,
-                                            onDismissDragProgress = { settingsDragProgress = it },
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                if (activeDownloadsMochi != null) {
+                                    val frame = computeDownloadsFrame(size, activeDownloadsMochi)
+                                    transformOrigin = TransformOrigin(0f, 0f)
+                                    translationX = frame.rect.left
+                                    translationY = frame.rect.top
+                                    scaleX = frame.pageScale
+                                    scaleY = frame.pageScale
+                                    alpha = 1f
+                                } else {
+                                    transformOrigin = TransformOrigin.Center
+                                    translationX = 0f
+                                    translationY = 0f
+                                    scaleX = 1f
+                                    scaleY = 1f
+                                    alpha = 1f
+                                }
+                            }
+                            .mochiCardExpandCoordinateRoot(modalCoordRootRef)
+                            .then(
+                                if (activeDownloadsMochi != null) {
+                                    Modifier.drawWithContent {
+                                        val frame = computeDownloadsFrame(size, activeDownloadsMochi)
+                                        drawContent()
+                                        drawMochiCardExpandOver(
+                                            frame = frame,
+                                            source = mochiCardRegistry?.resolveLiveSourceGeometry(activeDownloadsMochi)
+                                                ?: activeDownloadsMochi,
+                                            registry = mochiCardRegistry,
+                                            scratch = downloadsDrawScratch,
                                         )
                                     }
-
-                                    AppShellModalOverlay.DOWNLOADS -> {
-                                        key(downloadsEntryId) {
-                                            val freshDownloadsListState = rememberLazyListState()
-                                            DownloadsModalHost(
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        CompositionLocalProvider(
+                            LocalLiquidBackdrop provides modalBackdrop,
+                            LocalMochiCardExpandCoordinateRoot provides modalCoordRootRef,
+                        ) {
+                            ProvideWeiloMochiBackdrop(modalBackdrop) {
+                                IosParallaxNavHost(
+                                    targetState = activeModalToRender,
+                                    isRootSwitch = false,
+                                    isForward = navState.modalNavForward,
+                                    contentKey = { it.name },
+                                    containerColor = Color.Transparent,
+                                ) { modalScreen ->
+                                    when (modalScreen) {
+                                        AppShellModalOverlay.SETTINGS -> {
+                                            SettingsModalHost(
                                                 serverSessionViewModel = serverSessionViewModel,
+                                                libraryBrowseViewModel = libraryBrowseViewModel,
                                                 uiSettingsViewModel = uiSettingsViewModel,
+                                                lyricsViewModel = lyricsViewModel,
                                                 downloadsViewModel = downloadsViewModel,
                                                 navState = navState,
-                                                listState = freshDownloadsListState,
+                                                listState = settingsListState,
+                                                onDismissDragProgress = { settingsDragProgress = it },
                                             )
                                         }
-                                    }
 
-                                    AppShellModalOverlay.SERVERS -> {
-                                        ServersModalHost(
-                                            serverSessionViewModel = serverSessionViewModel,
-                                            libraryBrowseViewModel = libraryBrowseViewModel,
-                                            navState = navState,
-                                            listState = serverListState,
-                                            confirmedLocalFolderRemoval = lastConfirmedFolderRemoval,
-                                        )
-                                    }
+                                        AppShellModalOverlay.DOWNLOADS -> {
+                                            key(downloadsEntryId) {
+                                                val freshDownloadsListState = rememberLazyListState()
+                                                DownloadsModalHost(
+                                                    serverSessionViewModel = serverSessionViewModel,
+                                                    uiSettingsViewModel = uiSettingsViewModel,
+                                                    downloadsViewModel = downloadsViewModel,
+                                                    navState = navState,
+                                                    listState = freshDownloadsListState,
+                                                )
+                                            }
+                                        }
 
-                                    AppShellModalOverlay.LICENSES -> {
-                                        OpenSourceLicensesScreen(
-                                            onBack = {
-                                                val backTarget = if (isSignedIn) {
-                                                    AppShellModalOverlay.SETTINGS
-                                                } else {
-                                                    AppShellModalOverlay.NONE
-                                                }
-                                                navState.openModal(backTarget, forward = false)
-                                            },
-                                            listState = licensesListState,
-                                        )
-                                    }
+                                        AppShellModalOverlay.SERVERS -> {
+                                            ServersModalHost(
+                                                serverSessionViewModel = serverSessionViewModel,
+                                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                                navState = navState,
+                                                listState = serverListState,
+                                                confirmedLocalFolderRemoval = lastConfirmedFolderRemoval,
+                                            )
+                                        }
 
-                                    AppShellModalOverlay.NONE -> Unit
+                                        AppShellModalOverlay.LICENSES -> {
+                                            OpenSourceLicensesScreen(
+                                                onBack = {
+                                                    val backTarget = if (isSignedIn) {
+                                                        AppShellModalOverlay.SETTINGS
+                                                    } else {
+                                                        AppShellModalOverlay.NONE
+                                                    }
+                                                    navState.openModal(backTarget, forward = false)
+                                                },
+                                                listState = licensesListState,
+                                            )
+                                        }
+
+                                        AppShellModalOverlay.NONE -> Unit
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                if (activeDownloadsZoom != null && fallbackDownloadsTarget != null) {
-                    LibraryTitleZoomFlyingOverlay(
-                        initialSource = activeDownloadsZoom,
-                        fallbackTarget = fallbackDownloadsTarget,
-                        isClosing = isDownloadsZoomClosing,
-                        reduceMotion = false,
-                        hostHeightPx = effectiveHostHeightPx,
-                        readExpandFraction = readModalExpandFraction,
-                        readDissolveAlpha = { 1f },
+                if (activeDownloadsMochi != null) {
+                    MochiCardExpandSharedFlightOverlay(
+                        registry = mochiCardRegistry,
+                        statusBarTopPx = statusBarTopPx,
+                        readFrame = { size -> computeDownloadsFrame(size, activeDownloadsMochi) },
                         liveSourceProvider = {
-                            titleZoomRegistry?.resolveLiveSourceGeometry(activeDownloadsZoom)
-                                ?: activeDownloadsZoom
-                        },
-                        liveTargetProvider = {
-                            titleZoomRegistry?.resolveLiveTargetGeometry(fallbackDownloadsTarget)
-                                ?: fallbackDownloadsTarget
+                            mochiCardRegistry?.resolveLiveSourceGeometry(activeDownloadsMochi)
+                                ?: activeDownloadsMochi
                         },
                     )
                 }

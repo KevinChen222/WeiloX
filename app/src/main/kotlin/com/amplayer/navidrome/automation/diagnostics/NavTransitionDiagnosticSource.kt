@@ -323,19 +323,19 @@ class NavTransitionDiagnosticSource internal constructor(
             val scrollOffsetDp = (scrollOffsetPx / density).coerceAtLeast(0f)
             val isPinned = collapseState?.isPinned == true
 
-            val titleZoom = bindings.libraryTitleZoomRegistry
-            val titleZoomActive = titleZoom?.isFlightActive == true
-            val titleZoomProgress = if (titleZoom != null && titleZoomActive) {
-                titleZoom.observeFlightExpandFraction().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+            val cardExpand = bindings.mochiCardExpandRegistry
+            val titleZoomActive = cardExpand?.isFlightActive == true
+            val titleZoomProgress = if (cardExpand != null && titleZoomActive) {
+                cardExpand.observeFlightExpandFraction().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
             } else {
                 0f
             }
             val overlayAlpha = when {
-                titleZoom == null || !titleZoomActive -> 0f
-                titleZoom.isOffscreenDissolving -> 0.5f
+                cardExpand == null || !titleZoomActive -> 0f
+                cardExpand.isOffscreenDissolving -> 0.5f
                 else -> 1f
             }
-            val targetIsInline = titleZoom?.liveTargetGeometry?.isInlineTopBarTitle
+            val targetIsInline = cardExpand?.isTargetTitleInline
             val rawLargeAlpha = collapseState?.largeTitleAlpha()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
                 ?: if (isPinned) 0f else 1f
             val largeAlpha = if (titleZoomActive && targetIsInline == false) 0f else rawLargeAlpha

@@ -57,15 +57,13 @@ import com.amplayer.navidrome.ui.LibraryOverviewState
 import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.common.pluginSectionIcon
 import com.amplayer.navidrome.ui.common.podcast
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomIconVisual
-import com.amplayer.navidrome.ui.navigation.LibraryTitleZoomKey
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomParentRoute
-import com.amplayer.navidrome.ui.navigation.LocalLibraryTitleZoomRegistry
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedSlot
 import com.amplayer.navidrome.ui.navigation.libraryCategoryKeyToSubPage
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomAccessory
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomIcon
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomLabel
-import com.amplayer.navidrome.ui.navigation.libraryTitleZoomRow
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedSource
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSource
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.math.roundToInt
@@ -127,8 +125,8 @@ internal fun LibraryCategoryReorderCard(
         displayedCategories.count { it !in hiddenCategories }
     }
     val editControlSpring = rememberScaledMochiSpring(AmMotion.Control)
-    val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
-    val parentRoute = LocalLibraryTitleZoomParentRoute.current
+    val mochiCardRegistry = LocalMochiCardExpandRegistry.current
+    val parentRoute = LocalMochiCardExpandParentRoute.current
     val baseTitle3Style = AmTheme.typography.title3
     val categoryLabelStyle = remember(baseTitle3Style) {
         baseTitle3Style.copy(
@@ -203,21 +201,22 @@ internal fun LibraryCategoryReorderCard(
                     pluginLibrary = scopedPluginLibrary,
                 )
                 val subPage = libraryCategoryKeyToSubPage(category)
-                val titleZoomKey: LibraryTitleZoomKey? = when {
+                val expandKey: MochiCardExpandKey? = when {
                     editMode -> null
-                    category == LibraryCategoryKey.DOWNLOADS -> LibraryTitleZoomKey.Downloads
-                    subPage != null -> LibraryTitleZoomKey.Category(subPage)
+                    category == LibraryCategoryKey.DOWNLOADS -> MochiCardExpandKey.Downloads
+                    subPage != null -> MochiCardExpandKey.LibraryCategory(subPage)
                     else -> null
                 }
                 val rowSourceId = "library_cat_${category.name}"
                 val rowIcon = category.vectorIcon()
-                val iconVisual = remember(rowIcon, colors.brandPrimary) {
-                    LibraryTitleZoomIconVisual(
-                        icon = rowIcon,
-                        tint = colors.brandPrimary,
-                        slotSizeDp = 28f,
-                        iconSizeDp = 22f,
-                    )
+                val rowExpandCorner = if (
+                    displayedCategories.size == 1 ||
+                    index == 0 ||
+                    index == displayedCategories.lastIndex
+                ) {
+                    LibraryCategoryCardCorner
+                } else {
+                    16.dp
                 }
                 LibraryCategoryRow(
                     icon = rowIcon,
@@ -234,8 +233,8 @@ internal fun LibraryCategoryReorderCard(
                     checkColors = categoryCheckColors,
                     rowShape = rowShape,
                     isDragging = isDraggingThis,
-                    titleZoomKey = titleZoomKey,
-                    titleZoomSourceId = rowSourceId,
+                    expandKey = expandKey,
+                    expandSourceId = rowSourceId,
                     testTag = "library_cat_${category.name.lowercase()}",
                     dragHandleTestTag = "library_cat_drag_${category.name.lowercase()}",
                     // 保持 mochiReorderable 常驻并切换 enabled，避免进入编辑态时动态插入 LayoutModifierNode
@@ -246,13 +245,11 @@ internal fun LibraryCategoryReorderCard(
                         index = index,
                         liftedColor = draggedRowContainerColor,
                         enabled = editMode,
-                    ).libraryTitleZoomRow(
-                        key = titleZoomKey,
+                    ).mochiCardExpandSource(
+                        key = expandKey,
                         sourceId = rowSourceId,
-                        label = rowLabel,
-                        textStyle = categoryLabelStyle,
-                        textColor = colors.labelPrimary,
-                        iconVisual = iconVisual,
+                        cornerRadius = rowExpandCorner,
+                        containerColor = cardContainerColor,
                     ),
                     onClick = {
                         if (reorderState.isDragging) return@LibraryCategoryRow
@@ -263,9 +260,9 @@ internal fun LibraryCategoryReorderCard(
                             }
                         } else {
                             onHapticTick()
-                            if (titleZoomKey != null) {
-                                titleZoomRegistry?.selectSourceForNextTransition(
-                                    key = titleZoomKey,
+                            if (expandKey != null) {
+                                mochiCardRegistry?.selectSourceForNextTransition(
+                                    key = expandKey,
                                     parentRoute = parentRoute,
                                     sourceId = rowSourceId,
                                 )
@@ -295,8 +292,8 @@ internal fun PluginCustomLibrarySectionsCard(
     val colors = AmTheme.colors
     val listColors = weiloMochiListColors()
     val cardContainerColor = if (colors.isDark) listColors.container else colors.bgGroupedPrimary
-    val titleZoomRegistry = LocalLibraryTitleZoomRegistry.current
-    val parentRoute = LocalLibraryTitleZoomParentRoute.current
+    val mochiCardRegistry = LocalMochiCardExpandRegistry.current
+    val parentRoute = LocalMochiCardExpandParentRoute.current
     val baseTitle3Style = AmTheme.typography.title3
     val sectionTitleStyle = remember(baseTitle3Style) {
         baseTitle3Style.copy(
@@ -359,16 +356,16 @@ internal fun PluginCustomLibrarySectionsCard(
                     ?.displayCountFor(section.itemType) ?: 0
                 val sectionCountLabel = cachedCount.takeIf { it > 0 }?.toString().orEmpty()
                 val sectionIcon = WeiloMochiIcons.pluginSectionIcon(section.safeIcon, selected = false)
-                val titleZoomKey =
-                    LibraryTitleZoomKey.Category(LibrarySubPage.CUSTOM_SECTION(section.id))
+                val expandKey = MochiCardExpandKey.LibraryCategory(LibrarySubPage.CUSTOM_SECTION(section.id))
                 val sectionSourceId = "library_custom_section_${section.id}"
-                val sectionIconVisual = remember(sectionIcon, colors.brandPrimary) {
-                    LibraryTitleZoomIconVisual(
-                        icon = sectionIcon,
-                        tint = colors.brandPrimary,
-                        slotSizeDp = 28f,
-                        iconSizeDp = 22f,
-                    )
+                val rowExpandCorner = if (
+                    pluginCustomSections.size == 1 ||
+                    index == 0 ||
+                    index == pluginCustomSections.lastIndex
+                ) {
+                    LibraryCategoryCardCorner
+                } else {
+                    16.dp
                 }
                 PluginCustomLibrarySectionRow(
                     icon = sectionIcon,
@@ -378,21 +375,19 @@ internal fun PluginCustomLibrarySectionsCard(
                     subtitle = section.subtitle,
                     countLabel = sectionCountLabel,
                     rowShape = rowShape,
-                    titleZoomKey = titleZoomKey,
-                    titleZoomSourceId = sectionSourceId,
+                    expandKey = expandKey,
+                    expandSourceId = sectionSourceId,
                     testTag = "library_custom_section_${section.id}",
-                    modifier = rowDividerModifier.libraryTitleZoomRow(
-                        key = titleZoomKey,
+                    modifier = rowDividerModifier.mochiCardExpandSource(
+                        key = expandKey,
                         sourceId = sectionSourceId,
-                        label = section.title,
-                        textStyle = sectionTitleStyle,
-                        textColor = colors.labelPrimary,
-                        iconVisual = sectionIconVisual,
+                        cornerRadius = rowExpandCorner,
+                        containerColor = cardContainerColor,
                     ),
                     onClick = {
                         onHapticTick()
-                        titleZoomRegistry?.selectSourceForNextTransition(
-                            key = titleZoomKey,
+                        mochiCardRegistry?.selectSourceForNextTransition(
+                            key = expandKey,
                             parentRoute = parentRoute,
                             sourceId = sectionSourceId,
                         )
@@ -419,8 +414,8 @@ private fun LibraryCategoryRow(
     canToggleVisibility: Boolean,
     checkColors: MochiCheckboxColors,
     rowShape: Shape,
-    titleZoomKey: LibraryTitleZoomKey?,
-    titleZoomSourceId: String,
+    expandKey: MochiCardExpandKey?,
+    expandSourceId: String,
     testTag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -496,9 +491,7 @@ private fun LibraryCategoryRow(
         }
 
         Box(
-            modifier = Modifier
-                .size(28.dp)
-                .libraryTitleZoomIcon(key = titleZoomKey, sourceId = titleZoomSourceId),
+            modifier = Modifier.size(28.dp),
             contentAlignment = Alignment.Center,
         ) {
             Image(
@@ -509,16 +502,20 @@ private fun LibraryCategoryRow(
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = label,
-            style = labelStyle,
-            color = colors.labelPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .libraryTitleZoomLabel(key = titleZoomKey, sourceId = titleZoomSourceId),
-        )
+        Box(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = labelStyle,
+                color = colors.labelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.mochiCardExpandSharedSource(
+                    key = expandKey,
+                    sourceId = expandSourceId,
+                    slot = MochiCardExpandSharedSlot.TITLE,
+                ),
+            )
+        }
         if (showCountAsBadge) {
             val badgeText = if (!editMode && countLabel.isNotEmpty() && countLabel != "0") {
                 countLabel
@@ -531,7 +528,6 @@ private fun LibraryCategoryRow(
                 contentColor = colors.onBrandPrimary,
                 modifier = Modifier
                     .padding(end = 6.dp)
-                    .libraryTitleZoomAccessory(key = titleZoomKey, sourceId = titleZoomSourceId)
                     .testTag("${testTag}_badge"),
             )
         } else if (!editMode && countLabel.isNotEmpty() && countLabel != "0") {
@@ -539,11 +535,9 @@ private fun LibraryCategoryRow(
                 text = countLabel,
                 style = AmTheme.typography.subhead.tabularNumbers,
                 color = colors.labelSecondary,
-                modifier = Modifier
-                    .libraryTitleZoomAccessory(key = titleZoomKey, sourceId = titleZoomSourceId)
-                    .graphicsLayer {
-                        alpha = (1f - editProgress()).coerceIn(0f, 1f)
-                    },
+                modifier = Modifier.graphicsLayer {
+                    alpha = (1f - editProgress()).coerceIn(0f, 1f)
+                },
             )
             Spacer(modifier = Modifier.width(6.dp))
         }
@@ -596,7 +590,6 @@ private fun LibraryCategoryRow(
                 colorFilter = ColorFilter.tint(colors.labelTertiary),
                 modifier = Modifier
                     .size(16.dp)
-                    .libraryTitleZoomAccessory(key = titleZoomKey, sourceId = titleZoomSourceId)
                     .graphicsLayer {
                         alpha = (1f - editProgress()).coerceIn(0f, 1f)
                     },
@@ -614,8 +607,8 @@ private fun PluginCustomLibrarySectionRow(
     subtitle: String?,
     countLabel: String,
     rowShape: Shape,
-    titleZoomKey: LibraryTitleZoomKey,
-    titleZoomSourceId: String,
+    expandKey: MochiCardExpandKey,
+    expandSourceId: String,
     testTag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -642,9 +635,7 @@ private fun PluginCustomLibrarySectionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier
-                .size(28.dp)
-                .libraryTitleZoomIcon(key = titleZoomKey, sourceId = titleZoomSourceId),
+            modifier = Modifier.size(28.dp),
             contentAlignment = Alignment.Center,
         ) {
             Image(
@@ -662,9 +653,10 @@ private fun PluginCustomLibrarySectionRow(
                 color = colors.labelPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.libraryTitleZoomLabel(
-                    key = titleZoomKey,
-                    sourceId = titleZoomSourceId,
+                modifier = Modifier.mochiCardExpandSharedSource(
+                    key = expandKey,
+                    sourceId = expandSourceId,
+                    slot = MochiCardExpandSharedSlot.TITLE,
                 ),
             )
             if (hasSubtitle) {
@@ -674,10 +666,6 @@ private fun PluginCustomLibrarySectionRow(
                     color = colors.labelSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.libraryTitleZoomAccessory(
-                        key = titleZoomKey,
-                        sourceId = titleZoomSourceId,
-                    ),
                 )
             }
         }
@@ -686,10 +674,6 @@ private fun PluginCustomLibrarySectionRow(
                 text = countLabel,
                 style = AmTheme.typography.subhead.tabularNumbers,
                 color = colors.labelSecondary,
-                modifier = Modifier.libraryTitleZoomAccessory(
-                    key = titleZoomKey,
-                    sourceId = titleZoomSourceId,
-                ),
             )
             Spacer(modifier = Modifier.width(6.dp))
         }
@@ -697,12 +681,7 @@ private fun PluginCustomLibrarySectionRow(
             painter = rememberVectorPainter(chevronIcon),
             contentDescription = null,
             colorFilter = ColorFilter.tint(colors.labelTertiary),
-            modifier = Modifier
-                .size(16.dp)
-                .libraryTitleZoomAccessory(
-                    key = titleZoomKey,
-                    sourceId = titleZoomSourceId,
-                ),
+            modifier = Modifier.size(16.dp),
         )
     }
 }

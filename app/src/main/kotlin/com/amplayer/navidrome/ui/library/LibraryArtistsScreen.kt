@@ -49,6 +49,10 @@ import com.amplayer.navidrome.ui.buildLetterIndexMap
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSource
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginErrorBanner
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
@@ -88,6 +92,8 @@ internal fun LibraryArtistsScreen(
 ) {
     val colors = AmTheme.colors
     val isNavTransitioning = LocalIsNavTransitioning.current
+    val mochiCardRegistry = LocalMochiCardExpandRegistry.current
+    val parentRoute = LocalMochiCardExpandParentRoute.current
     val contextMenu = LocalAmContextMenuState.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val scope = rememberCoroutineScope()
@@ -224,11 +230,23 @@ internal fun LibraryArtistsScreen(
                         contentType = { _, _ -> "artist_row" },
                     ) { index, artist ->
                         val rowInteractionSource = remember { MutableInteractionSource() }
+                        val artistExpandKey = remember(artist.serverId, artist.id) {
+                            MochiCardExpandKey.ArtistRow(artist.serverId, artist.id)
+                        }
+                        val artistSourceId = "library_artist_${artist.id}"
+                        val openArtistWithExpand = {
+                            mochiCardRegistry?.selectSourceForNextTransition(
+                                key = artistExpandKey,
+                                parentRoute = parentRoute,
+                                sourceId = artistSourceId,
+                            )
+                            onOpenArtist(artist)
+                        }
                         val rowActionModifier = if (
                             isPluginSource && canUnfollowPluginArtist && onToggleFavoriteArtist != null
                         ) {
                             Modifier.amContextMenuAnchorTrigger(
-                                onTap = { onOpenArtist(artist) },
+                                onTap = openArtistWithExpand,
                                 onOpenMenu = { anchorY, anchorBounds ->
                                     contextMenu?.showFavoriteArtistMenu(
                                         artist = artist,
@@ -240,7 +258,7 @@ internal fun LibraryArtistsScreen(
                                         openLabel = openArtistLabel,
                                         unstarLabel = unstarLabel,
                                         starLabel = starLabel,
-                                        onOpenArtist = onOpenArtist,
+                                        onOpenArtist = { openArtistWithExpand() },
                                         onToggleFavorite = onToggleFavoriteArtist,
                                     )
                                 },
@@ -249,12 +267,19 @@ internal fun LibraryArtistsScreen(
                             Modifier.clickable(
                                 interactionSource = rowInteractionSource,
                                 indication = null,
-                            ) { onOpenArtist(artist) }
+                                onClick = openArtistWithExpand,
+                            )
                         }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("artist_row_${artist.id}")
+                                .mochiCardExpandSource(
+                                    key = artistExpandKey,
+                                    sourceId = artistSourceId,
+                                    cornerRadius = 14.dp,
+                                    containerColor = colors.bgCanvas,
+                                )
                                 .clip(AmHardwareShapes.ListThumb)
                                 .weiloTrackRowPressFeedback(
                                     shape = AmHardwareShapes.ListThumb,

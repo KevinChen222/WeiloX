@@ -73,6 +73,10 @@ import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
+import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
+import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
+import com.amplayer.navidrome.ui.navigation.mochiCardExpandSource
 import com.amplayer.navidrome.ui.UserAvatarButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.SongActions
@@ -377,16 +381,18 @@ internal fun LazyListScope.catalogActiveSearchItems(
                 contentType = { _, _ -> "search_artist_row" },
             ) { index, artist ->
                 val artistRowInteraction = remember { MutableInteractionSource() }
+                val mochiCardRegistry = LocalMochiCardExpandRegistry.current
+                val parentRoute = LocalMochiCardExpandParentRoute.current
+                val artistExpandKey = remember(artist.serverId, artist.id) { MochiCardExpandKey.ArtistRow(artist.serverId, artist.id) }
+                val artistSourceId = "catalog_search_artist_${artist.id}"
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .mochiCardExpandSource(artistExpandKey, artistSourceId, 14.dp, colors.bgCanvas)
                         .weiloTrackRowPressFeedback(interactionSource = artistRowInteraction)
-                        .clickable(
-                            interactionSource = artistRowInteraction,
-                            indication = null,
-                        ) {
-                            dismissKeyboard()
-                            onCommitSearch(searchQuery)
+                        .clickable(interactionSource = artistRowInteraction, indication = null) {
+                            dismissKeyboard(); onCommitSearch(searchQuery)
+                            mochiCardRegistry?.selectSourceForNextTransition(artistExpandKey, parentRoute, artistSourceId)
                             onOpenArtist(artist)
                         }
                         .padding(horizontal = 20.dp, vertical = 8.dp),
@@ -394,37 +400,16 @@ internal fun LazyListScope.catalogActiveSearchItems(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     ArtistAvatarArtwork(
-                        artist = artist,
-                        tier = CoverArtTier.THUMBNAIL_240,
-                        contentDescription = artist.name,
-                        shape = CircleShape,
-                        modifier = Modifier.size(44.dp),
-                        placeholderContent = {
-                            Text(
-                                text = artist.name.take(1).uppercase(),
-                                style = AmTheme.typography.headline,
-                                color = colors.brandText,
-                            )
-                        },
+                        artist = artist, tier = CoverArtTier.THUMBNAIL_240, contentDescription = artist.name,
+                        shape = CircleShape, modifier = Modifier.size(44.dp),
+                        placeholderContent = { Text(text = artist.name.take(1).uppercase(), style = AmTheme.typography.headline, color = colors.brandText) },
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = artist.name,
-                            style = AmTheme.typography.body,
-                            color = colors.labelPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = stringResource(R.string.bm_search_artist_albums_subtitle, artist.albumCount),
-                            style = AmTheme.typography.caption1,
-                            color = colors.labelSecondary,
-                        )
+                        Text(text = artist.name, style = AmTheme.typography.body, color = colors.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(text = stringResource(R.string.bm_search_artist_albums_subtitle, artist.albumCount), style = AmTheme.typography.caption1, color = colors.labelSecondary)
                     }
                 }
-                if (index < searchState.results.artists.lastIndex) {
-                    AmHairlineDivider(startIndent = 76.dp)
-                }
+                if (index < searchState.results.artists.lastIndex) { AmHairlineDivider(startIndent = 76.dp) }
             }
         }
 
