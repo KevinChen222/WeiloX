@@ -429,7 +429,7 @@ fun SettingsCenterScreen(
                                                 start = SettingsSubPageMetrics.HorizontalPadding,
                                                 end = SettingsSubPageMetrics.HorizontalPadding,
                                                 top = 74.dp,
-                                                bottom = navBottomPadding + SettingsSubPageMetrics.BottomClearanceExtra,
+                                                bottom = navBottomPadding + SettingsSubPageMetrics.SheetBottomClearanceExtra,
                                             ),
                                             verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
                                         ) {

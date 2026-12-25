@@ -217,4 +217,77 @@ class SettingsSheetControllerTest {
             )
         }
     }
+
+    @Test
+    fun adbTestSessionTargetsHaveSingleRegistrationPerPageAndStaySelfElevationProtected() {
+        val adbPages = listOf(
+            SettingsSubPage.ADB_TEST_SESSION,
+            SettingsSubPage.ADB_PREAUTH_PERMISSIONS,
+            SettingsSubPage.ADB_PLUGIN_TEST_SCOPE,
+            SettingsSubPage.ADB_MCP_BRIDGE,
+            SettingsSubPage.ADB_PLAYLIST_GRANTS,
+        )
+        val registry = com.amplayer.navidrome.automation.ui.UiAutomationRegistry()
+        val rect = androidx.compose.ui.geometry.Rect(0f, 0f, 1080f, 2400f)
+
+        // Simulate retained parent (ROOT or ADB_TEST_SESSION) + active ADB destination page:
+        // Only each destination page registers its settings.adb_test_session* targetId (no entry-row collision).
+        val tokens = adbPages.map { page ->
+            val token = registry.nextToken()
+            registry.registerTarget(
+                com.amplayer.navidrome.automation.ui.RegisteredUiTarget(
+                    token = token,
+                    targetId = page.automationPageId,
+                    role = "region",
+                    label = page.name,
+                    dataId = null,
+                    entryId = null,
+                    occurrence = null,
+                    enabled = true,
+                    checked = null,
+                    selected = null,
+                    interactive = false,
+                    onClick = null,
+                    onLongClick = null,
+                    onSetSlider = null,
+                    onInputText = null,
+                    initialBoundsPx = rect,
+                ),
+            )
+            token
+        }
+        try {
+            for (page in adbPages) {
+                val id = page.automationPageId
+                val matches = registry.findTargetsById(id)
+                assertEquals("Expected unambiguous single registration for $id", 1, matches.size)
+                assertFalse("Expected $id to be non-interactive", matches.single().interactive)
+                val guardResult = com.amplayer.navidrome.core.automation.session.SelfElevationGuard
+                    .checkAction(action = "click", target = id)
+                assertFalse("Expected SelfElevationGuard to block mutations on $id", guardResult.allowed)
+                assertEquals(
+                    com.amplayer.navidrome.core.automation.session.SelfElevationGuard.ERROR_CODE_SELF_ELEVATION_FORBIDDEN,
+                    guardResult.errorCode,
+                )
+            }
+        } finally {
+            tokens.forEach(registry::unregisterTarget)
+        }
+
+        // Source-level regression guard: entry rows in SettingsHomeContent and AdbTestSessionSettingsPage
+        // must never register duplicate automationTargetId for settings.adb_test_session* pages.
+        val repoRoot = com.amplayer.navidrome.hygiene.KotlinHygieneScanner.resolveRepoRoot()
+        val homeSource = repoRoot.resolve("app/src/main/kotlin/com/amplayer/navidrome/ui/settings/SettingsHomeContent.kt").readText()
+        val adbOverviewSource = repoRoot.resolve("app/src/main/kotlin/com/amplayer/navidrome/ui/settings/AdbTestSessionSettingsPage.kt").readText()
+        assertFalse(
+            "SettingsHomeContent must not register duplicate automationTargetId for settings.adb_test_session",
+            homeSource.contains("automationTargetId = \"settings.adb_test_session\""),
+        )
+        for (child in adbPages.drop(1)) {
+            assertFalse(
+                "AdbTestSessionSettingsPage entry row must not register duplicate automationTargetId for ${child.name}",
+                adbOverviewSource.contains("automationTargetId = SettingsSubPage.${child.name}.automationPageId"),
+            )
+        }
+    }
 }

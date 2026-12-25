@@ -97,7 +97,7 @@ internal fun SettingsPlaybackAudioSubPage(
                     onClick = onOpenHifiDsp,
                 )
                 SettingsCategoryEntryRow(
-                    title = stringResource(R.string.settings_audio_output_title),
+                    title = stringResource(R.string.settings_audio_output_row_title),
                     subtitle = stringResource(R.string.settings_audio_output_subtitle),
                     value = outputSummary,
                     iconSpec = WeiloMochiIcons.Options,
