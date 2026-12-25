@@ -1,282 +1,55 @@
 package com.amplayer.navidrome.ui
 
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
-import com.amplayer.navidrome.core.designsystem.components.AmIcons
-import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloThemeRevealState
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
-import com.amplayer.navidrome.automation.ui.automationTarget
-import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
-import com.amplayer.navidrome.core.designsystem.mochi.triggerWeiloThemeChange
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
-import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
-import com.amplayer.navidrome.core.model.EndpointProbeStatus
 import com.amplayer.navidrome.core.model.ServerConfig
-import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
-import com.amplayer.navidrome.data.AppLanguagePreference
-import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.debug.DebugEventRecorder
-import com.amplayer.navidrome.local.LocalFolderManifestCodec
-import com.amplayer.navidrome.ui.server.displayName
-import com.amplayer.navidrome.ui.server.extractReadableHost
-import com.amplayer.navidrome.ui.server.resolveActiveEndpoint
-import com.amplayer.navidrome.ui.settings.AppLauncherIconSelector
 import com.amplayer.navidrome.ui.settings.AudioCacheBreakdownExpandable
-import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
 import com.amplayer.navidrome.ui.settings.OtherCacheBreakdownExpandable
 import com.amplayer.navidrome.ui.settings.SettingsCacheQuotaBlock
 import com.amplayer.navidrome.ui.settings.SettingsCacheRefreshPolicyBlock
-import com.amplayer.navidrome.ui.settings.SettingsLiquidOptionMenuRow
 import com.amplayer.navidrome.ui.settings.SettingsLyricsActions
-import com.amplayer.navidrome.ui.settings.SettingsSlider
 import com.amplayer.navidrome.ui.settings.SettingsStorageActions
 import com.amplayer.navidrome.ui.settings.SettingsStorageClearFeedbackState
 import com.amplayer.navidrome.ui.settings.SettingsStorageDisplayState
-import com.amplayer.navidrome.ui.settings.ThemeModeMiniatureSelector
+import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.audioCachePresets
 import com.amplayer.navidrome.ui.settings.cacheUsageLabel
 import com.amplayer.navidrome.ui.settings.otherCachePresets
-import kotlin.math.roundToInt
-import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.list.MochiListColors
 import ui.feice.mochi.list.MochiListSectionHeader
-import ui.feice.mochi.shape.MochiRoundedRectangle
-
-@Composable
-internal fun SettingsMusicSources(
-    activeServer: ServerConfig?,
-    activeRouteRuntime: ServerRouteRuntimeState?,
-    serverCount: Int,
-    onOpenServerManager: () -> Unit,
-    onSetBackgroundCatalogSyncEnabled: (ServerId, Boolean) -> Unit,
-) {
-    val colors = AmTheme.colors
-    val countSuffix = if (serverCount > 1) {
-        stringResource(R.string.settings_sources_count_suffix, serverCount)
-    } else {
-        ""
-    }
-    val sourceSummary = when {
-        activeServer == null -> stringResource(R.string.settings_sources_none_selected)
-        activeServer.isLocalFolder -> {
-            val count = LocalFolderManifestCodec.decode(activeServer.primaryUrl).size
-            pluralStringResource(R.plurals.settings_sources_local_summary, count, activeServer.displayName(), count)
-        }
-        activeServer.isPlugin -> {
-            stringResource(R.string.settings_sources_plugin_summary, activeServer.displayName(), countSuffix)
-        }
-        else -> {
-            val activeEp = resolveActiveEndpoint(activeServer, activeRouteRuntime)
-            val epLabel = activeEp?.effectiveLabel?.ifBlank { extractReadableHost(activeServer.primaryUrl) }
-                ?: extractReadableHost(activeServer.primaryUrl)
-            val latency = activeEp?.let { activeRouteRuntime?.endpointHealth?.get(it.id) }
-                ?.takeIf { it.status == EndpointProbeStatus.REACHABLE }
-                ?.latencyMs
-            val routeSuffix = if (latency != null) "$epLabel (${latency}ms)" else epLabel
-            stringResource(R.string.settings_sources_remote_summary, activeServer.displayName(), routeSuffix, countSuffix)
-        }
-    }
-
-    val leadingTileShape = remember { MochiRoundedRectangle(6.25.dp) }
-    WeiloMochiListSection(header = stringResource(R.string.settings_section_sources)) {
-        WeiloMochiListRow(
-            title = stringResource(R.string.settings_sources_manage_title),
-            subtitle = sourceSummary,
-            chevron = true,
-            leading = {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .background(colors.brandContainer, leadingTileShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(AmIcons.Library),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(colors.brandPrimary),
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            },
-            onClick = onOpenServerManager,
-            modifier = Modifier.testTag("settings_manage_servers"),
-        )
-    }
-}
-
-@Composable
-internal fun SettingsAppearanceSection(
-    themeMode: AmThemeMode,
-    onSelectThemeMode: (AmThemeMode) -> Unit,
-    resolvedAppLanguage: AppLanguagePreference,
-    onSelectAppLanguage: (AppLanguagePreference) -> Unit,
-    glassTier: LiquidGlassTier = LiquidGlassTier.Default,
-    onSelectGlassTier: (LiquidGlassTier) -> Unit = {},
-    glassBlurStrength: Float = AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH,
-    onSetGlassBlurStrength: (Float) -> Unit = {},
-    onOpenPersonalization: (() -> Unit)? = null,
-) {
-    val context = LocalContext.current
-    val toastController = LocalWeiloToastController.current
-    val themeRevealState = LocalWeiloThemeRevealState.current
-    val systemInDarkTheme = isSystemInDarkTheme()
-    val reduceMotion = mochiReduceMotion()
-    val followSystemLanguageLabel = stringResource(R.string.settings_language_follow_system)
-    val zhCnLanguageLabel = stringResource(R.string.settings_language_zh_cn)
-    val enLanguageLabel = stringResource(R.string.settings_language_en)
-    val glassTintedLabel = stringResource(R.string.settings_glass_style_tinted)
-    val glassClearLabel = stringResource(R.string.settings_glass_style_clear)
-
-    WeiloMochiListSection(header = stringResource(R.string.settings_section_appearance)) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("settings_theme_status")
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        ) {
-            ThemeModeMiniatureSelector(
-                selectedMode = themeMode,
-                onSelectMode = { next, origin ->
-                    DebugEventRecorder.log("SETTINGS", "ThemeMode -> ${next.name}")
-                    triggerWeiloThemeChange(
-                        revealState = themeRevealState,
-                        fromMode = themeMode,
-                        toMode = next,
-                        systemIsDark = systemInDarkTheme,
-                        reduceMotion = reduceMotion,
-                        origin = origin,
-                    ) {
-                        onSelectThemeMode(next)
-                    }
-                },
-            )
-        }
-
-        var activeLauncherIcon by remember(context) {
-            mutableStateOf(LauncherIconSwitcher.currentIcon(context))
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        ) {
-            AppLauncherIconSelector(
-                selectedIcon = activeLauncherIcon,
-                onSelectIcon = { nextIcon ->
-                    if (LauncherIconSwitcher.applyIcon(context, nextIcon)) {
-                        activeLauncherIcon = nextIcon
-                        DebugEventRecorder.log("SETTINGS", "LauncherIcon -> ${nextIcon.name}")
-                        toastController.showSuccess(
-                            title = context.getString(
-                                R.string.settings_app_icon_switched_title,
-                                nextIcon.displayLabel,
-                            ),
-                            subtitle = context.getString(R.string.settings_app_icon_switched_subtitle),
-                        )
-                    } else {
-                        toastController.showError(
-                            context.getString(R.string.settings_app_icon_switch_failed),
-                        )
-                    }
-                },
-            )
-        }
-
-        SettingsLiquidOptionMenuRow(
-            title = stringResource(R.string.settings_language_title),
-            options = AppLanguagePreference.entries,
-            current = resolvedAppLanguage,
-            label = { pref ->
-                when (pref) {
-                    AppLanguagePreference.SYSTEM -> followSystemLanguageLabel
-                    AppLanguagePreference.ZH_CN -> zhCnLanguageLabel
-                    AppLanguagePreference.EN -> enLanguageLabel
-                }
-            },
-            onSelect = onSelectAppLanguage,
-            rowTestTag = "settings_app_language",
-            triggerTestTag = "settings_app_language_trigger",
-            optionTestTag = { "settings_app_language_${it.wireKey}" },
-            anchorId = "settings_app_language",
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-
-        SettingsLiquidOptionMenuRow(
-            title = stringResource(R.string.settings_glass_style_title),
-            options = listOf(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.ULTRA_LIQUID_GLASS),
-            current = glassTier.normalizedMode(),
-            label = { tier ->
-                if (tier.normalizedMode() == LiquidGlassTier.BALANCED_HAZE) glassTintedLabel else glassClearLabel
-            },
-            onSelect = onSelectGlassTier,
-            rowTestTag = "settings_glass_style",
-            triggerTestTag = "settings_glass_style_trigger",
-            optionTestTag = { "settings_glass_style_${it.name.lowercase()}" },
-            anchorId = "settings_glass_style",
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-
-        SettingsSlider(
-            title = stringResource(R.string.settings_glass_blur_strength_title),
-            value = glassBlurStrength,
-            range = AppUiPrefsSnapshot.MIN_GLASS_BLUR_STRENGTH..AppUiPrefsSnapshot.MAX_GLASS_BLUR_STRENGTH,
-            step = 0.1f,
-            default = AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH,
-            detents = listOf(0.5f, 1.0f, 1.5f),
-            format = { "${(it * 100f).roundToInt()}%" },
-            onCommit = onSetGlassBlurStrength,
-            tag = "settings_glass_blur_strength",
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-
-        if (onOpenPersonalization != null) {
-            SettingsNavigationRow(
-                title = stringResource(R.string.settings_personalization_title),
-                titleColor = AmTheme.colors.labelPrimary,
-                testTag = "settings_open_personalization",
-                onClick = onOpenPersonalization,
-            )
-        }
-    }
-}
 
 @Composable
 internal fun SettingsLyricsSection(
@@ -285,65 +58,71 @@ internal fun SettingsLyricsSection(
     lockscreenLyricsEnabled: Boolean,
     actions: SettingsLyricsActions,
 ) {
-    WeiloMochiListSection(header = stringResource(R.string.settings_section_lyrics)) {
-        SettingsToggleRow(
-            title = stringResource(R.string.settings_lyrics_translation),
-            checked = lyricsPreferences.showTranslation,
-            testTag = "settings_lyrics_show_translation",
-            onCheckedChange = actions.setShowTranslation,
-        )
-        SettingsToggleRow(
-            title = stringResource(R.string.settings_lyrics_romanization),
-            checked = lyricsPreferences.showRomanization,
-            testTag = "settings_lyrics_show_romanization",
-            onCheckedChange = actions.setShowRomanization,
-        )
-        SettingsToggleRow(
-            title = stringResource(R.string.settings_lyrics_inactive_blur_title),
-            subtitle = stringResource(R.string.settings_lyrics_inactive_blur_subtitle),
-            checked = lyricsPreferences.inactiveLineBlurEnabled,
-            testTag = "settings_lyrics_inactive_blur",
-            onCheckedChange = actions.setInactiveLineBlurEnabled,
-        )
-        SettingsToggleRow(
-            title = stringResource(R.string.settings_lyrics_keep_screen_on_title),
-            subtitle = stringResource(R.string.settings_lyrics_keep_screen_on_subtitle),
-            checked = lyricsPreferences.keepScreenOn,
-            testTag = "settings_lyrics_keep_screen_on",
-            onCheckedChange = actions.setKeepScreenOn,
-        )
-        SettingsToggleRow(
-            title = stringResource(R.string.settings_lyrics_statusbar_title),
-            subtitle = stringResource(R.string.settings_lyrics_statusbar_subtitle),
-            checked = statusBarLyricsEnabled,
-            testTag = "settings_statusbar_lyrics_switch",
-            onCheckedChange = {
-                DebugEventRecorder.log("SETTINGS", "StatusBarLyrics -> $it")
-                actions.setStatusBarLyricsEnabled(it)
-            },
-        )
-        SettingsToggleRow(
-            title = stringResource(R.string.settings_lyrics_lockscreen_title),
-            subtitle = stringResource(R.string.settings_lyrics_lockscreen_subtitle),
-            checked = lockscreenLyricsEnabled,
-            testTag = "settings_lockscreen_lyrics_switch",
-            onCheckedChange = {
-                DebugEventRecorder.log("SETTINGS", "LockscreenLyrics -> $it")
-                actions.setLockscreenLyricsEnabled(it)
-            },
-        )
-        SettingsToggleRow(
-            title = stringResource(R.string.settings_lyrics_lrclib),
-            checked = lyricsPreferences.enableLrcLib,
-            testTag = "settings_lyrics_enable_lrclib",
-            onCheckedChange = actions.setEnableLrcLib,
-        )
-        SettingsToggleRow(
-            title = stringResource(R.string.settings_lyrics_amll),
-            checked = lyricsPreferences.enableAmllTtmlDb,
-            testTag = "settings_lyrics_enable_amll",
-            onCheckedChange = actions.setEnableAmllTtmlDb,
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing)) {
+        WeiloMochiListSection(header = stringResource(R.string.settings_lyrics_group_display)) {
+            SettingsToggleRow(
+                title = stringResource(R.string.settings_lyrics_translation),
+                checked = lyricsPreferences.showTranslation,
+                testTag = "settings_lyrics_show_translation",
+                onCheckedChange = actions.setShowTranslation,
+            )
+            SettingsToggleRow(
+                title = stringResource(R.string.settings_lyrics_romanization),
+                checked = lyricsPreferences.showRomanization,
+                testTag = "settings_lyrics_show_romanization",
+                onCheckedChange = actions.setShowRomanization,
+            )
+            SettingsToggleRow(
+                title = stringResource(R.string.settings_lyrics_inactive_blur_title),
+                subtitle = stringResource(R.string.settings_lyrics_inactive_blur_subtitle),
+                checked = lyricsPreferences.inactiveLineBlurEnabled,
+                testTag = "settings_lyrics_inactive_blur",
+                onCheckedChange = actions.setInactiveLineBlurEnabled,
+            )
+            SettingsToggleRow(
+                title = stringResource(R.string.settings_lyrics_keep_screen_on_title),
+                subtitle = stringResource(R.string.settings_lyrics_keep_screen_on_subtitle),
+                checked = lyricsPreferences.keepScreenOn,
+                testTag = "settings_lyrics_keep_screen_on",
+                onCheckedChange = actions.setKeepScreenOn,
+            )
+        }
+        WeiloMochiListSection(header = stringResource(R.string.settings_lyrics_group_system)) {
+            SettingsToggleRow(
+                title = stringResource(R.string.settings_lyrics_statusbar_title),
+                subtitle = stringResource(R.string.settings_lyrics_statusbar_subtitle),
+                checked = statusBarLyricsEnabled,
+                testTag = "settings_statusbar_lyrics_switch",
+                onCheckedChange = {
+                    DebugEventRecorder.log("SETTINGS", "StatusBarLyrics -> $it")
+                    actions.setStatusBarLyricsEnabled(it)
+                },
+            )
+            SettingsToggleRow(
+                title = stringResource(R.string.settings_lyrics_lockscreen_title),
+                subtitle = stringResource(R.string.settings_lyrics_lockscreen_subtitle),
+                checked = lockscreenLyricsEnabled,
+                testTag = "settings_lockscreen_lyrics_switch",
+                onCheckedChange = {
+                    DebugEventRecorder.log("SETTINGS", "LockscreenLyrics -> $it")
+                    actions.setLockscreenLyricsEnabled(it)
+                },
+            )
+        }
+        WeiloMochiListSection(header = stringResource(R.string.settings_lyrics_group_online)) {
+            SettingsToggleRow(
+                title = stringResource(R.string.settings_lyrics_lrclib),
+                checked = lyricsPreferences.enableLrcLib,
+                testTag = "settings_lyrics_enable_lrclib",
+                onCheckedChange = actions.setEnableLrcLib,
+            )
+            SettingsToggleRow(
+                title = stringResource(R.string.settings_lyrics_amll),
+                checked = lyricsPreferences.enableAmllTtmlDb,
+                testTag = "settings_lyrics_enable_amll",
+                onCheckedChange = actions.setEnableAmllTtmlDb,
+            )
+        }
     }
 }
 

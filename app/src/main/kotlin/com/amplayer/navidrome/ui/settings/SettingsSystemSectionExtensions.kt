@@ -1,26 +1,9 @@
 package com.amplayer.navidrome.ui.settings
 
 import androidx.annotation.StringRes
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
-import com.amplayer.navidrome.core.automation.session.AdbSessionSnapshot
-import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
-import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.debug.DebugEventRecorder
-import com.amplayer.navidrome.ui.SettingsNavigationRow
 import java.util.Locale
-import kotlinx.coroutines.flow.MutableStateFlow
 
 internal data class AdbScopeToggleSpec(
     val scope: AdbAutomationScope,
@@ -110,65 +93,5 @@ internal fun formatAdbSessionRemainingDuration(remainingMs: Long): String {
         String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
     } else {
         String.format(Locale.US, "%02d:%02d", minutes, seconds)
-    }
-}
-
-@Composable
-internal fun SettingsSystemSection(
-    pluginDiagnosticsAvailable: Boolean,
-    allPluginLogCount: Int,
-    onOpenPluginDiagnostics: () -> Unit,
-    onOpenAdbTestSession: () -> Unit,
-) {
-    val context = LocalContext.current
-    val colors = AmTheme.colors
-    val toastController = LocalWeiloToastController.current
-    val sessionManager = rememberAdbAutomationSessionManager()
-    val fallbackFlow = remember { MutableStateFlow(AdbSessionSnapshot()) }
-    val adbSnapshot by (sessionManager?.sessionState ?: fallbackFlow).collectAsStateWithLifecycle()
-
-    LaunchedEffect(sessionManager) {
-        sessionManager?.refreshExpiryIfNeeded()
-    }
-
-    WeiloMochiListSection(header = stringResource(R.string.settings_section_system)) {
-        SettingsNavigationRow(
-            title = stringResource(R.string.settings_system_keepalive_title),
-            titleColor = colors.labelPrimary,
-            testTag = "settings_coloros_keepalive",
-            onClick = {
-                DebugEventRecorder.log("SETTINGS", "Open ColorOS keep-alive guide")
-                if (!ColorOsKeepAliveHelper.openBatteryKeepAliveSettings(context)) {
-                    toastController.showInfo(
-                        context.getString(R.string.settings_system_keepalive_fallback_toast),
-                    )
-                }
-            },
-        )
-        if (pluginDiagnosticsAvailable) {
-            WeiloMochiListRow(
-                title = stringResource(R.string.plugin_diag_settings_row_title),
-                subtitle = stringResource(R.string.plugin_diag_settings_row_subtitle),
-                value = stringResource(R.string.plugin_diag_entries_count, allPluginLogCount),
-                chevron = true,
-                onClick = onOpenPluginDiagnostics,
-                modifier = Modifier.testTag("settings_export_plugin_logs"),
-            )
-        }
-        WeiloMochiListRow(
-            title = stringResource(R.string.settings_adb_session_row_title),
-            subtitle = stringResource(R.string.settings_adb_session_row_subtitle),
-            value = if (adbSnapshot.isActive) {
-                stringResource(R.string.settings_adb_session_status_active)
-            } else {
-                stringResource(R.string.settings_adb_session_status_off)
-            },
-            chevron = true,
-            onClick = {
-                DebugEventRecorder.log("SETTINGS", "Open ADB Test Session")
-                onOpenAdbTestSession()
-            },
-            modifier = Modifier.testTag("settings_adb_test_session"),
-        )
     }
 }

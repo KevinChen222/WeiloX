@@ -86,6 +86,7 @@ internal class AppUiAutomationStepExecutor(
                     ok(bindings)
                 }
                 UiNavigationPlanner.STEP_OPEN_SETTINGS -> {
+                    bindings.settingsSheetController.consumePendingResetOnOpen()
                     bindings.navState.openModal(
                         target = AppShellModalOverlay.SETTINGS,
                         forward = true,
@@ -96,6 +97,7 @@ internal class AppUiAutomationStepExecutor(
                 UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE -> executeOpenSettingsSubPage(bindings, step.params)
                 UiNavigationPlanner.STEP_CLOSE_SETTINGS -> {
                     bindings.settingsSheetController.settingsContextMenuState.dismiss()
+                    bindings.settingsSheetController.markDismissed()
                     bindings.navState.closeModal()
                     ok(bindings)
                 }
@@ -142,13 +144,8 @@ internal class AppUiAutomationStepExecutor(
         params: Map<String, String>,
     ): UiStepExecutionOutcome {
         val raw = params["subPage"]?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        val target = when (raw) {
-            "personalization", "customization" -> SettingsSubPage.CUSTOMIZATION
-            "hifi_dsp" -> SettingsSubPage.HIFI_DSP
-            "adb_test_session" -> SettingsSubPage.ADB_TEST_SESSION
-            "root", "" -> SettingsSubPage.ROOT
-            else -> return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Unknown settings subpage '$raw'")
-        }
+        val target = SettingsSubPage.fromSubPageParam(raw)
+            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Unknown settings subpage '$raw'")
         bindings.settingsSheetController.openSubPage(target)
         return ok(bindings)
     }
@@ -317,7 +314,7 @@ internal class AppUiAutomationStepExecutor(
             bindings.playerSheetState.isExpanded -> bindings.playerSheetState.collapse()
             localOverlay != null -> localOverlay.onBack.invoke()
             bindings.navState.modalOverlay == AppShellModalOverlay.SETTINGS ->
-                bindings.settingsSheetController.handleBack { bindings.navState.closeModal() }
+                bindings.settingsSheetController.handleBack { bindings.settingsSheetController.markDismissed(); bindings.navState.closeModal() }
             bindings.navState.modalOverlay == AppShellModalOverlay.SERVERS -> {
                 if (bindings.serversController.activePluginDetailId != null) {
                     bindings.serversController.requestBackToOverview()

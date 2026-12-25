@@ -36,14 +36,17 @@ class UiFeatureCoverageManifestTest {
     @Test
     fun everySettingsSubPageIsCoveredByManifestAndCatalog() {
         for (subPage in SettingsSubPage.entries) {
-            val targetId = when (subPage) {
-                SettingsSubPage.ROOT -> "settings"
-                SettingsSubPage.HIFI_DSP -> "settings.hifi_dsp"
-                SettingsSubPage.CUSTOMIZATION -> "settings.personalization"
-                SettingsSubPage.ADB_TEST_SESSION -> "settings.adb_test_session"
-            }
+            val targetId = subPage.automationPageId
             assertTrue("Missing catalog target '$targetId' for SettingsSubPage.$subPage", UiTargetCatalogSpec.isKnownTarget(targetId))
-            assertNotNull("Missing manifest coverage '$targetId' for SettingsSubPage.$subPage", manifestByTargetId[targetId])
+            val manifestEntry = manifestByTargetId[targetId]
+            assertNotNull("Missing manifest coverage '$targetId' for SettingsSubPage.$subPage", manifestEntry)
+            if (subPage.protectedFromMutation) {
+                assertFalse("$targetId must be non-actionable", manifestEntry!!.actionable)
+                assertTrue(
+                    "$targetId must be protectedFromMutation",
+                    UiTargetCatalogSpec.findTarget(targetId)!!.protectedFromMutation,
+                )
+            }
         }
     }
 

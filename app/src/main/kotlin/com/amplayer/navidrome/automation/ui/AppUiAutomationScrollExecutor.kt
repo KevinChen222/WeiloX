@@ -46,14 +46,14 @@ internal class AppUiAutomationScrollExecutor(
         val currentPage = resolveHostPage(bindings).currentPage
         var container = awaitOwningScrollContainer(bindings, targetId, currentPage, findBounds)
         var listState = container?.listState
-            ?: bindings.settingsSheetController.personalizationListState.takeIf { currentPage == "settings.personalization" }
+            ?: bindings.settingsSheetController.activeListState().takeIf { currentPage == "settings" || currentPage.startsWith("settings.") }
         var scrollState = container?.scrollState
 
         if (listState == null && scrollState == null) {
             awaitLayoutSettleFrames()
             container = resolveOwningScrollContainer(targetId, currentPage, registry.snapshotScrollContainers())
             listState = container?.listState
-                ?: bindings.settingsSheetController.personalizationListState.takeIf { currentPage == "settings.personalization" }
+                ?: bindings.settingsSheetController.activeListState().takeIf { currentPage == "settings" || currentPage.startsWith("settings.") }
             scrollState = container?.scrollState
         }
 
@@ -129,8 +129,8 @@ internal class AppUiAutomationScrollExecutor(
         repeat(CONTAINER_MOUNT_SETTLE_FRAMES) { attempt ->
             val container = resolveOwningScrollContainer(targetId, currentPage, registry.snapshotScrollContainers())
             if (container != null || findBounds() != null) return container
-            val hasFallbackPersonalization = currentPage == "settings.personalization" &&
-                bindings.settingsSheetController.personalizationListState.layoutInfo.totalItemsCount > 0
+            val hasFallbackPersonalization = (currentPage == "settings" || currentPage.startsWith("settings.")) &&
+                bindings.settingsSheetController.activeListState().layoutInfo.totalItemsCount > 0
             if (hasFallbackPersonalization) return null
             if (attempt + 1 < CONTAINER_MOUNT_SETTLE_FRAMES) {
                 withFrameNanos { }

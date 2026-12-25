@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
@@ -110,6 +111,7 @@ internal fun HifiDspSettingsPage(
     var expandedBandIndex by remember { mutableStateOf<Int?>(0) }
 
     val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
+    RegisterAutomationScrollContainer(containerId = "settings.hifi_dsp", listState = listState)
 
     Box(
         modifier = modifier

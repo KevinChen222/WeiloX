@@ -25,11 +25,102 @@ import com.amplayer.navidrome.ui.ServerSessionViewModel
 import com.amplayer.navidrome.ui.UiSettingsViewModel
 import com.amplayer.navidrome.ui.downloads.StorageStatsSnapshot
 
-internal enum class SettingsSubPage {
-    ROOT,
-    HIFI_DSP,
-    CUSTOMIZATION,
-    ADB_TEST_SESSION,
+internal enum class SettingsSubPage(
+    val routeId: String?,
+    val parent: SettingsSubPage?,
+    val protectedFromMutation: Boolean = false,
+) {
+    ROOT(routeId = null, parent = null),
+
+    // Level 2 — Sources & Data
+    LOCAL_SCANNER(routeId = "settings.local_scanner", parent = ROOT),
+    BACKUP_RESTORE(routeId = "settings.backup", parent = ROOT),
+
+    // Level 2 — Experience & Playback
+    APPEARANCE(routeId = "settings.appearance", parent = ROOT),
+    PLAYBACK_AUDIO(routeId = "settings.playback_audio", parent = ROOT),
+    LYRICS(routeId = "settings.lyrics", parent = ROOT),
+    OFFLINE_STORAGE(routeId = "settings.storage", parent = ROOT),
+
+    // Level 2 — System & Automation
+    SYSTEM_COMPAT(routeId = "settings.system", parent = ROOT),
+    ADB_TEST_SESSION(routeId = "settings.adb_test_session", parent = ROOT, protectedFromMutation = true),
+
+    // Level 2 — About & Updates
+    ABOUT_UPDATES(routeId = "settings.about", parent = ROOT),
+
+    // Level 3 — Under APPEARANCE
+    CUSTOMIZATION(routeId = "settings.personalization", parent = APPEARANCE),
+    APPEARANCE_ASSETS(routeId = "settings.appearance.assets", parent = APPEARANCE),
+
+    // Level 3 — Under PLAYBACK_AUDIO
+    HIFI_DSP(routeId = "settings.hifi_dsp", parent = PLAYBACK_AUDIO),
+    AUDIO_OUTPUT(routeId = "settings.audio_output", parent = PLAYBACK_AUDIO),
+
+    // Level 3 — Under ADB_TEST_SESSION (all read-only protected by SelfElevationGuard prefix)
+    ADB_PREAUTH_PERMISSIONS(
+        routeId = "settings.adb_test_session.preauth_permissions",
+        parent = ADB_TEST_SESSION,
+        protectedFromMutation = true,
+    ),
+    ADB_PLUGIN_TEST_SCOPE(
+        routeId = "settings.adb_test_session.plugin_test_scope",
+        parent = ADB_TEST_SESSION,
+        protectedFromMutation = true,
+    ),
+    ADB_MCP_BRIDGE(
+        routeId = "settings.adb_test_session.mcp_bridge",
+        parent = ADB_TEST_SESSION,
+        protectedFromMutation = true,
+    ),
+    ADB_PLAYLIST_GRANTS(
+        routeId = "settings.adb_test_session.playlist_grants",
+        parent = ADB_TEST_SESSION,
+        protectedFromMutation = true,
+    );
+
+    val automationPageId: String
+        get() = routeId ?: "settings"
+
+    val subPageParam: String
+        get() = routeId?.removePrefix("settings.") ?: "root"
+
+    fun canonicalStack(): List<SettingsSubPage> {
+        val reversed = ArrayList<SettingsSubPage>(3)
+        var cursor: SettingsSubPage? = this
+        while (cursor != null) {
+            reversed.add(cursor)
+            cursor = cursor.parent
+        }
+        return reversed.asReversed()
+    }
+
+    companion object {
+        fun fromSubPageParam(raw: String): SettingsSubPage? {
+            val normalized = raw.trim().lowercase(java.util.Locale.ROOT).removePrefix("settings.")
+            return when (normalized) {
+                "", "root" -> ROOT
+                "local_scanner" -> LOCAL_SCANNER
+                "backup", "backup_restore" -> BACKUP_RESTORE
+                "appearance" -> APPEARANCE
+                "appearance.assets", "appearance_assets" -> APPEARANCE_ASSETS
+                "personalization", "customization" -> CUSTOMIZATION
+                "playback_audio" -> PLAYBACK_AUDIO
+                "hifi_dsp" -> HIFI_DSP
+                "audio_output" -> AUDIO_OUTPUT
+                "lyrics" -> LYRICS
+                "storage", "offline_storage" -> OFFLINE_STORAGE
+                "system", "system_compat" -> SYSTEM_COMPAT
+                "adb_test_session" -> ADB_TEST_SESSION
+                "adb_test_session.preauth_permissions" -> ADB_PREAUTH_PERMISSIONS
+                "adb_test_session.plugin_test_scope" -> ADB_PLUGIN_TEST_SCOPE
+                "adb_test_session.mcp_bridge" -> ADB_MCP_BRIDGE
+                "adb_test_session.playlist_grants" -> ADB_PLAYLIST_GRANTS
+                "about", "about_updates" -> ABOUT_UPDATES
+                else -> null
+            }
+        }
+    }
 }
 
 internal data class SettingsSubPageTransition(

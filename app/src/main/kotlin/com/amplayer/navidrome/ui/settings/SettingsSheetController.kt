@@ -23,41 +23,86 @@ internal class SettingsSheetController(
     initialSubPage: SettingsSubPage = SettingsSubPage.ROOT,
     private val onSubPageChanged: ((SettingsSubPage) -> Unit)? = null,
 ) {
-    var activeSubPage: SettingsSubPage by mutableStateOf(initialSubPage)
+    private val listStatesByPage: MutableMap<SettingsSubPage, LazyListState> = mutableMapOf(
+        SettingsSubPage.ROOT to rootListState,
+        SettingsSubPage.HIFI_DSP to hifiDspListState,
+        SettingsSubPage.CUSTOMIZATION to personalizationListState,
+        SettingsSubPage.ADB_TEST_SESSION to adbTestSessionListState,
+    )
+
+    var backStack: List<SettingsSubPage> by mutableStateOf(initialSubPage.canonicalStack())
         private set
+
+    val activeSubPage: SettingsSubPage
+        get() = backStack.last()
+
+    val parentSubPage: SettingsSubPage?
+        get() = backStack.getOrNull(backStack.lastIndex - 1)
+
+    val canPopBack: Boolean
+        get() = backStack.size > 1
 
     var subPageNavForward: Boolean by mutableStateOf(true)
         private set
 
+    private var pendingResetOnOpen: Boolean = false
+
+    fun markDismissed() {
+        pendingResetOnOpen = true
+    }
+
+    fun consumePendingResetOnOpen() {
+        if (!pendingResetOnOpen) return
+        pendingResetOnOpen = false
+        if (backStack.size > 1 || activeSubPage != SettingsSubPage.ROOT) {
+            subPageNavForward = true
+            backStack = listOf(SettingsSubPage.ROOT)
+            onSubPageChanged?.invoke(SettingsSubPage.ROOT)
+        }
+    }
+
     fun openSubPage(target: SettingsSubPage) {
+        pendingResetOnOpen = false
+        if (target == activeSubPage) return
         if (target == SettingsSubPage.ROOT) {
             popToRoot()
             return
         }
-        val transition = openSettingsSubPage(target)
-        subPageNavForward = transition.isForward
-        activeSubPage = transition.activeSubPage
+        val existingIdx = backStack.indexOf(target)
+        if (existingIdx >= 0) {
+            subPageNavForward = false
+            backStack = backStack.subList(0, existingIdx + 1)
+        } else {
+            subPageNavForward = true
+            backStack = target.canonicalStack()
+        }
         onSubPageChanged?.invoke(activeSubPage)
+    }
+
+    fun popBack(): Boolean {
+        if (backStack.size <= 1) return false
+        subPageNavForward = false
+        backStack = backStack.dropLast(1)
+        onSubPageChanged?.invoke(activeSubPage)
+        return true
     }
 
     fun popToRoot() {
         val transition = popSettingsSubPageToRoot()
         subPageNavForward = transition.isForward
-        activeSubPage = transition.activeSubPage
+        backStack = listOf(transition.activeSubPage)
         onSubPageChanged?.invoke(activeSubPage)
     }
 
-    fun activeListState(): LazyListState = when (activeSubPage) {
-        SettingsSubPage.ROOT -> rootListState
-        SettingsSubPage.HIFI_DSP -> hifiDspListState
-        SettingsSubPage.CUSTOMIZATION -> personalizationListState
-        SettingsSubPage.ADB_TEST_SESSION -> adbTestSessionListState
-    }
+    fun listStateFor(page: SettingsSubPage): LazyListState =
+        listStatesByPage.getOrPut(page) { LazyListState() }
+
+    fun activeListState(): LazyListState = listStateFor(activeSubPage)
 
     fun handleBack(onDismissSheet: () -> Unit) {
         when {
             settingsContextMenuState.isVisible -> settingsContextMenuState.dismiss()
-            activeSubPage != SettingsSubPage.ROOT -> popToRoot()
+            canPopBack -> popBack()
             else -> onDismissSheet()
         }
     }

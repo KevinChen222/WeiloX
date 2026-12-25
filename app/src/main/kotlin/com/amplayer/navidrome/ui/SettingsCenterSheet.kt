@@ -58,8 +58,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
@@ -67,10 +67,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
@@ -83,28 +80,36 @@ import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.data.AppLocaleController
-import com.amplayer.navidrome.debug.DebugEventRecorder
-import com.amplayer.navidrome.local.LocalFolderManifestCodec
-import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
+import com.amplayer.navidrome.ui.navigation.IosParallaxSlideConfig
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.plugin.PluginDiagnosticLogExporter
+import com.amplayer.navidrome.ui.settings.AdbMcpBridgeSubPage
+import com.amplayer.navidrome.ui.settings.AdbPlaylistGrantsSubPage
+import com.amplayer.navidrome.ui.settings.AdbPluginTestScopeSubPage
+import com.amplayer.navidrome.ui.settings.AdbPreAuthPermissionsSubPage
 import com.amplayer.navidrome.ui.settings.AdbTestSessionSettingsPage
 import com.amplayer.navidrome.ui.settings.HifiDspSettingsPage
-import com.amplayer.navidrome.ui.settings.HifiOutputSection
 import com.amplayer.navidrome.ui.settings.LocalSettingsPopoverBackdropTracker
 import com.amplayer.navidrome.ui.settings.LocalSettingsSheetController
-import com.amplayer.navidrome.ui.settings.NetworkQualitySection
 import com.amplayer.navidrome.ui.settings.PersonalizationSettingsPage
-import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
+import com.amplayer.navidrome.ui.settings.SettingsAboutUpdatesSubPage
 import com.amplayer.navidrome.ui.settings.SettingsAppearanceActions
+import com.amplayer.navidrome.ui.settings.SettingsAppearanceAssetsSubPage
 import com.amplayer.navidrome.ui.settings.SettingsAppearanceState
+import com.amplayer.navidrome.ui.settings.SettingsAppearanceSubPage
 import com.amplayer.navidrome.ui.settings.SettingsAudioActions
+import com.amplayer.navidrome.ui.settings.SettingsAudioOutputSubPage
+import com.amplayer.navidrome.ui.settings.SettingsBackupSubPage
 import com.amplayer.navidrome.ui.settings.SettingsConfirmationDialogState
+import com.amplayer.navidrome.ui.settings.SettingsLocalScannerSubPage
 import com.amplayer.navidrome.ui.settings.SettingsLyricsActions
+import com.amplayer.navidrome.ui.settings.SettingsLyricsSubPage
 import com.amplayer.navidrome.ui.settings.SettingsNavigationActions
+import com.amplayer.navidrome.ui.settings.SettingsOfflineStorageSubPage
 import com.amplayer.navidrome.ui.settings.SettingsPersonalizationActions
 import com.amplayer.navidrome.ui.settings.SettingsPersonalizationState
+import com.amplayer.navidrome.ui.settings.SettingsPlaybackAudioSubPage
 import com.amplayer.navidrome.ui.settings.SettingsPluginDiagnosticsActions
 import com.amplayer.navidrome.ui.settings.SettingsPopoverBackdropTracker
 import com.amplayer.navidrome.ui.settings.SettingsSourceState
@@ -113,12 +118,13 @@ import com.amplayer.navidrome.ui.settings.SettingsStorageRefreshEffect
 import com.amplayer.navidrome.ui.settings.SettingsStorageState
 import com.amplayer.navidrome.ui.settings.SettingsSubPage
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
-import com.amplayer.navidrome.ui.settings.SettingsSystemSection
+import com.amplayer.navidrome.ui.settings.SettingsSystemCompatSubPage
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
 import com.amplayer.navidrome.ui.settings.rememberSettingsSheetController
 import com.amplayer.navidrome.ui.settings.rememberSettingsStorageClearFeedbackState
 import com.amplayer.navidrome.ui.settings.rememberSettingsStorageDisplayState
 import com.amplayer.navidrome.ui.settings.resolveAppLanguageSelectionHandler
+import com.amplayer.navidrome.ui.settings.settingsHomeItems
 import com.amplayer.navidrome.update.UpdateCheckStatus
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -127,7 +133,6 @@ import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
-import ui.feice.mochi.list.MochiListStatusChip
 
 @Composable
 fun SettingsCenterScreen(
@@ -160,7 +165,6 @@ fun SettingsCenterScreen(
     val density = LocalDensity.current
     val colors = AmTheme.colors
     val toastController = LocalWeiloToastController.current
-    // G2 continuous top-corner clip backed by MochiContinuity convex fast path.
     val sheetShape = AmHardwareShapes.SheetTop
     var showPluginDiagnosticsDialog by remember { mutableStateOf(false) }
     var allPluginLogCount by remember { mutableIntStateOf(0) }
@@ -191,18 +195,30 @@ fun SettingsCenterScreen(
         activeServerId = activeServer?.id,
         onSourceSwitched = resolvedStorageActions.clearScopedStorageFeedback,
     )
+    val storageDisplayState = rememberSettingsStorageDisplayState(
+        activeServer,
+        sourceState.serverCount,
+        playbackSettings,
+        storageState.storageStats,
+        storageState.perSourceStorageStats,
+        storageClearFeedbackState,
+        storageState.otherCacheLimitMb,
+        storageState.cacheRefreshPreset,
+    )
     val storageOwnerKey = resolvedStorageActions.refreshPerSourceStorageStats
         .takeIf { resolvedStorageActions.hasPerSourceStorageOwner }
     LaunchedEffect(storageOwnerKey, resolvedStorageActions.clearScopedStorageFeedback) {
-        if (storageOwnerKey != null) {
-            resolvedStorageActions.clearScopedStorageFeedback()
-        }
+        if (storageOwnerKey != null) resolvedStorageActions.clearScopedStorageFeedback()
     }
     SettingsStorageRefreshEffect(storageOwnerKey, storageState.storageStats.statsGeneration, activeServer?.id) {
         resolvedStorageActions.refreshPerSourceStorageStats()
     }
     val sheetController = LocalSettingsSheetController.current
         ?: rememberSettingsSheetController(rootListState = listState)
+    remember(sheetController) { sheetController.consumePendingResetOnOpen() }
+    val dismissSettings: () -> Unit = remember(sheetController, onBack) {
+        { sheetController.markDismissed(); onBack() }
+    }
     val rootListState = sheetController.rootListState
     val settingsContextMenuState = sheetController.settingsContextMenuState
     val settingsMenuBackdrop = rememberLiquidBackdrop()
@@ -239,25 +255,20 @@ fun SettingsCenterScreen(
     LaunchedEffect(dragOffsetPx.value, onDismissDragProgress, maxScrimFadePx) {
         onDismissDragProgress?.invoke((dragOffsetPx.value / maxScrimFadePx).coerceIn(0f, 1f))
     }
-    val sheetPullToDismissConnection = remember(rootListState, dragOffsetPx, dismissThresholdPx, dragScope, onBack) {
+    val sheetPullToDismissConnection = remember(rootListState, dragOffsetPx, dismissThresholdPx, dragScope, dismissSettings) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
                 val currentDrag = dragOffsetPx.value
                 if (currentDrag > 0f && available.y < 0f) {
                     val next = (currentDrag + available.y).coerceAtLeast(0f)
-                    val consumedY = next - currentDrag
                     dragScope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffsetPx.snapTo(next) }
-                    return Offset(0f, consumedY)
+                    return Offset(0f, next - currentDrag)
                 }
                 return Offset.Zero
             }
 
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource,
-            ): Offset {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
                 val atTop = rootListState.firstVisibleItemIndex == 0 && rootListState.firstVisibleItemScrollOffset == 0
                 if (available.y > 0f && (atTop || dragOffsetPx.value > 0f)) {
@@ -272,7 +283,7 @@ fun SettingsCenterScreen(
                 val currentDrag = dragOffsetPx.value
                 if (currentDrag > 0f) {
                     if (currentDrag >= dismissThresholdPx || available.y > 1400f) {
-                        onBack()
+                        dismissSettings()
                     } else {
                         dragOffsetPx.animateTo(0f, AmMotion.SoftFadeSpring)
                     }
@@ -283,23 +294,31 @@ fun SettingsCenterScreen(
         }
     }
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val sheetRimColor = if (colors.isDark) {
-        Color.White.copy(alpha = 0.14f)
-    } else {
-        Color.White.copy(alpha = 0.72f)
-    }
-
+    val sheetRimColor = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.72f)
     DisposableEffect(settingsContextMenuState) {
         onDispose { settingsContextMenuState.dismissImmediately() }
     }
-
-    BackHandler {
-        sheetController.handleBack(onBack)
-    }
+    BackHandler { sheetController.handleBack(dismissSettings) }
 
     val hasSettingsOverlay = settingsContextMenuState.isOverlayActive ||
         settingsPopoverBackdropTracker.isActive ||
         settingsDialogTracker.isActive
+    val parentSubPage = sheetController.parentSubPage
+    val allowSubPageBack = parentSubPage != null &&
+        !hasSettingsOverlay &&
+        !showPluginDiagnosticsDialog &&
+        !rebuildIndexConfirmation.isVisible
+    val navSlideConfig = remember(parentSubPage, allowSubPageBack, sheetController) {
+        parentSubPage?.let { parent ->
+            IosParallaxSlideConfig(
+                retainKey = parent.name,
+                retainState = parent,
+                enableInteractiveSlideBack = allowSubPageBack,
+                enablePredictiveBack = allowSubPageBack,
+                onInteractiveSlideBackPop = { sheetController.popBack() },
+            )
+        }
+    }
     val isRootTopBarScrolled by remember(rootListState) {
         derivedStateOf {
             rootListState.firstVisibleItemIndex > 0 || rootListState.firstVisibleItemScrollOffset > 0
@@ -314,6 +333,10 @@ fun SettingsCenterScreen(
                 else -> (rootListState.firstVisibleItemScrollOffset.toFloat() / topBlurFadeDistancePx).coerceIn(0f, 1f)
             }
         }
+    }
+    val openSubPage: (SettingsSubPage) -> Unit = { target ->
+        dragScope.launch { dragOffsetPx.snapTo(0f) }
+        sheetController.openSubPage(target)
     }
 
     CompositionLocalProvider(
@@ -342,7 +365,6 @@ fun SettingsCenterScreen(
                             },
                         ),
                 ) {
-                    // Tapping the top revealed scrim band dismisses the sheet.
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -351,25 +373,19 @@ fun SettingsCenterScreen(
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                                onClick = onBack,
+                                onClick = dismissSettings,
                             ),
                     )
-
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .statusBarsPadding()
                             .padding(top = 12.dp)
-                            .graphicsLayer {
-                                translationY = dragOffsetPx.value.coerceAtLeast(0f)
-                            }
+                            .graphicsLayer { translationY = dragOffsetPx.value.coerceAtLeast(0f) }
                             .clip(sheetShape)
                             .background(colors.bgGroupedPrimary, sheetShape)
                             .border(width = 0.6.dp, color = sheetRimColor, shape = sheetShape)
-                            .liquidGlassSource(
-                                backdrop = settingsMenuBackdrop,
-                                enabled = hasSettingsOverlay,
-                            )
+                            .liquidGlassSource(backdrop = settingsMenuBackdrop, enabled = hasSettingsOverlay)
                             .testTag("settings_center_screen"),
                     ) {
                         IosParallaxNavHost(
@@ -378,6 +394,7 @@ fun SettingsCenterScreen(
                             isForward = sheetController.subPageNavForward,
                             contentKey = { it.name },
                             containerColor = colors.bgGroupedPrimary,
+                            slideConfig = navSlideConfig,
                             modifier = Modifier.fillMaxSize(),
                         ) { page ->
                             val isInnerNavTransitioning = LocalIsNavTransitioning.current
@@ -385,23 +402,16 @@ fun SettingsCenterScreen(
                                 isInnerNavTransitioning ||
                                 hasSettingsOverlay
                             val freezeTopBlur = {
-                                isOuterNavTransitioning ||
-                                    isInnerNavTransitioning ||
-                                    hasSettingsOverlay
+                                isOuterNavTransitioning || isInnerNavTransitioning || hasSettingsOverlay
                             }
                             val canSampleRootTopBar = {
-                                !isOuterNavTransitioning &&
-                                    !isInnerNavTransitioning &&
-                                    rootTopBarBackdropEnabled
+                                !isOuterNavTransitioning && !isInnerNavTransitioning && rootTopBarBackdropEnabled
                             }
                             when (page) {
                                 SettingsSubPage.ROOT -> {
                                     val rootTopBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(colors.bgGroupedPrimary),
-                                    ) {
+                                    RegisterAutomationScrollContainer(containerId = "settings", listState = rootListState)
+                                    Box(modifier = Modifier.fillMaxSize().background(colors.bgGroupedPrimary)) {
                                         LazyColumn(
                                             state = rootListState,
                                             overscrollEffect = sheetOverscroll,
@@ -423,153 +433,20 @@ fun SettingsCenterScreen(
                                             ),
                                             verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
                                         ) {
-                                            item(key = "settings_account") {
-                                                SettingsMusicSources(
-                                                    activeServer = activeServer,
-                                                    activeRouteRuntime = sourceState.activeRouteRuntime,
-                                                    serverCount = sourceState.serverCount,
-                                                    onOpenServerManager = navigationActions.onOpenServerManager,
-                                                    onSetBackgroundCatalogSyncEnabled = navigationActions.onSetBackgroundCatalogSyncEnabled,
-                                                )
-                                            }
-                                            item(key = "settings_backup") { backup() }
-
-                                            if (activeServer != null && activeServer.isLocalFolder) {
-                                                item(key = "settings_local_scanner_${activeServer.id.value}") {
-                                                    val hasEnabledFolders = remember(activeServer.primaryUrl) {
-                                                        LocalFolderManifestCodec.enabledFolders(activeServer.primaryUrl).isNotEmpty()
-                                                    }
-                                                    LocalScannerSettingsSection(
-                                                        canRescan = hasEnabledFolders && !sourceState.isLocalScanning,
-                                                        onRescan = navigationActions.onRescanActiveLocalFolder,
-                                                    )
-                                                }
-                                            }
-
-                                            // Appearance: Theme Mode, App Launcher Icon & Language
-                                            item(key = "settings_appearance") {
-                                                SettingsAppearanceSection(
-                                                    themeMode = appearanceState.themeMode,
-                                                    onSelectThemeMode = appearanceActions.onSelectThemeMode,
-                                                    resolvedAppLanguage = resolvedAppLanguage,
-                                                    onSelectAppLanguage = resolvedOnSelectAppLanguage,
-                                                    glassTier = appearanceState.glassTier,
-                                                    onSelectGlassTier = appearanceActions.onSelectGlassTier,
-                                                    glassBlurStrength = appearanceState.glassBlurStrength,
-                                                    onSetGlassBlurStrength = appearanceActions.onSetGlassBlurStrength,
-                                                    onOpenPersonalization = {
-                                                        dragScope.launch { dragOffsetPx.snapTo(0f) }
-                                                        sheetController.openSubPage(SettingsSubPage.CUSTOMIZATION)
-                                                    },
-                                                )
-                                            }
-
-                                            item(key = "settings_custom_avatar") {
-                                                avatarSection()
-                                            }
-
-                                            // Custom Font (TTF / OTF with system fallback for missing glyphs)
-                                            item(key = "settings_custom_font") {
-                                                fontSection()
-                                            }
-
-                                            item(key = "settings_network_quality") {
-                                                NetworkQualitySection(
-                                                    settings = playbackSettings,
-                                                    onWifi = audioActions.onUpdateWifiProfile,
-                                                    onCellular = audioActions.onUpdateCellularProfile,
-                                                    onStreamingQualityCeiling = audioActions.onUpdateStreamingQualityCeiling,
-                                                )
-                                            }
-                                            item(key = "settings_hifi_output") {
-                                                HifiOutputSection(
-                                                    settings = playbackSettings,
-                                                    onOutputBackend = audioActions.onUpdateOutputBackendPreference,
-                                                    onBufferProfile = audioActions.onUpdateBufferProfile,
-                                                    onDsdOutputMode = audioActions.onUpdateDsdOutputMode,
-                                                )
-                                            }
-                                            item(key = "settings_audio_engine") {
-                                                PlaybackSettingsSection(
-                                                    settings = playbackSettings,
-                                                    onMode = audioActions.onUpdateReplayGainMode,
-                                                    onGain = audioActions.onUpdateReplayGainPreAmpDb,
-                                                    onCrossfade = audioActions.onUpdateCrossfadeDurationSec,
-                                                    onCrossfadeMode = audioActions.onUpdateCrossfadeMode,
-                                                    onDirectBypass = audioActions.onDirectBypass,
-                                                    onOpenHifiDsp = {
-                                                        dragScope.launch { dragOffsetPx.snapTo(0f) }
-                                                        sheetController.openSubPage(SettingsSubPage.HIFI_DSP)
-                                                    },
-                                                )
-                                            }
-
-                                            // Lyrics
-                                            item(key = "settings_lyrics") {
-                                                SettingsLyricsSection(
-                                                    lyricsPreferences = lyricsPreferences,
-                                                    statusBarLyricsEnabled = playbackSettings.statusBarLyricsEnabled,
-                                                    lockscreenLyricsEnabled = playbackSettings.lockscreenLyricsEnabled,
-                                                    actions = lyricsActions,
-                                                )
-                                            }
-
-                                            // Storage & Cache (animateHeight = false avoids competing with nested WeiloMochiListDisclosure)
-                                            item(key = "settings_offline") {
-                                                SettingsStorageAndCacheSection(
-                                                    displayState = rememberSettingsStorageDisplayState(
-                                                        activeServer, sourceState.serverCount, playbackSettings,
-                                                        storageState.storageStats, storageState.perSourceStorageStats,
-                                                        storageClearFeedbackState, storageState.otherCacheLimitMb,
-                                                        storageState.cacheRefreshPreset,
-                                                    ),
-                                                    clearFeedbackState = storageClearFeedbackState,
-                                                    actions = resolvedStorageActions,
-                                                )
-                                            }
-
-                                            // System Integration
-                                            item(key = "settings_system_compat") {
-                                                SettingsSystemSection(
-                                                    pluginDiagnosticsAvailable = pluginDiagnostics.isAvailable,
-                                                    allPluginLogCount = allPluginLogCount,
-                                                    onOpenPluginDiagnostics = { showPluginDiagnosticsDialog = true },
-                                                    onOpenAdbTestSession = {
-                                                        dragScope.launch { dragOffsetPx.snapTo(0f) }
-                                                        sheetController.openSubPage(SettingsSubPage.ADB_TEST_SESSION)
-                                                    },
-                                                )
-                                            }
-
-                                            // About
-                                            item(key = "settings_about") {
-                                                WeiloMochiListSection(header = stringResource(R.string.settings_section_about)) {
-                                                    SettingsAboutUpdateRows(
-                                                        checkStatus = updateCheckStatus,
-                                                        onCheckForUpdatesManually = onCheckForUpdatesManually,
-                                                        includePrereleaseUpdates = personalizationState.includePrereleaseUpdates,
-                                                        onSetIncludePrereleaseUpdates = personalizationActions.onSetIncludePrereleaseUpdates,
-                                                    )
-                                                    SettingsNavigationRow(
-                                                        title = stringResource(R.string.settings_about_licenses),
-                                                        titleColor = colors.labelPrimary,
-                                                        testTag = "settings_open_licenses",
-                                                        onClick = navigationActions.onOpenLicenses,
-                                                    )
-                                                    WeiloMochiListRow(
-                                                        title = stringResource(R.string.settings_about_version),
-                                                        value = "v${BuildConfig.VERSION_NAME}",
-                                                    )
-                                                }
-                                            }
+                                            settingsHomeItems(
+                                                sourceState = sourceState,
+                                                appearanceState = appearanceState,
+                                                playbackSettings = playbackSettings,
+                                                lyricsPreferences = lyricsPreferences,
+                                                storageDisplayState = storageDisplayState,
+                                                pluginDiagnosticsAvailable = pluginDiagnostics.isAvailable,
+                                                allPluginLogCount = allPluginLogCount,
+                                                updateCheckStatus = updateCheckStatus,
+                                                onOpenServerManager = navigationActions.onOpenServerManager,
+                                                onOpenSubPage = openSubPage,
+                                            )
                                         }
-
-                                        // Top edge-free progressive scrim + iOS sheet grabber + floating Liquid Glass close button
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopCenter)
-                                                .fillMaxWidth(),
-                                        ) {
+                                        Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                                             AmTopProgressiveScrim(
                                                 modifier = Modifier
                                                     .align(Alignment.TopCenter)
@@ -584,11 +461,11 @@ fun SettingsCenterScreen(
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .pointerInput(dismissThresholdPx, onBack) {
+                                                    .pointerInput(dismissThresholdPx, dismissSettings) {
                                                         detectVerticalDragGestures(
                                                             onDragEnd = {
                                                                 if (dragOffsetPx.value >= dismissThresholdPx) {
-                                                                    onBack()
+                                                                    dismissSettings()
                                                                 } else {
                                                                     dragScope.launch {
                                                                         dragOffsetPx.animateTo(0f, AmMotion.SoftFadeSpring)
@@ -604,7 +481,9 @@ fun SettingsCenterScreen(
                                                                 val next = (dragOffsetPx.value + dragAmount).coerceAtLeast(0f)
                                                                 if (next > 0f || dragOffsetPx.value > 0f) {
                                                                     change.consume()
-                                                                    dragScope.launch(start = CoroutineStart.UNDISPATCHED) { dragOffsetPx.snapTo(next) }
+                                                                    dragScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                                        dragOffsetPx.snapTo(next)
+                                                                    }
                                                                 }
                                                             },
                                                         )
@@ -636,7 +515,7 @@ fun SettingsCenterScreen(
                                                         resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
                                                     }
                                                     DetailCornerCircleButton(
-                                                        onClick = onBack,
+                                                        onClick = dismissSettings,
                                                         spec = settingsCornerGlassSpec,
                                                         backdrop = rootTopBarBackdrop,
                                                         contentDescription = stringResource(R.string.settings_done),
@@ -657,40 +536,136 @@ fun SettingsCenterScreen(
                                         }
                                     }
                                 }
-
-                                SettingsSubPage.HIFI_DSP -> {
-                                    HifiDspSettingsPage(
-                                        dspSettings = playbackSettings.dspSettings,
-                                        directBypass = playbackSettings.directBypass,
-                                        perDeviceProfilesEnabled = playbackSettings.perDeviceProfilesEnabled,
-                                        perDeviceProfiles = playbackSettings.perDeviceProfiles,
-                                        onDirectBypassChange = audioActions.onDirectBypass,
-                                        onUpdateDspSettings = audioActions.onUpdateDspSettings,
-                                        onSetPerDeviceProfilesEnabled = audioActions.onSetPerDeviceProfilesEnabled,
-                                        onUpdatePerDeviceProfile = audioActions.onUpdatePerDeviceProfile,
-                                        onBack = sheetController::popToRoot,
-                                        onCloseSettings = onBack,
-                                        listState = sheetController.hifiDspListState,
-                                    )
-                                }
-
-                                SettingsSubPage.CUSTOMIZATION -> {
-                                    PersonalizationSettingsPage(
-                                        personalizationState = personalizationState,
-                                        personalizationActions = personalizationActions,
-                                        onBack = sheetController::popToRoot,
-                                        onCloseSettings = onBack,
-                                        listState = sheetController.personalizationListState,
-                                    )
-                                }
-
-                                SettingsSubPage.ADB_TEST_SESSION -> {
-                                    AdbTestSessionSettingsPage(
-                                        onBack = sheetController::popToRoot,
-                                        onCloseSettings = onBack,
-                                        listState = sheetController.adbTestSessionListState,
-                                    )
-                                }
+                                SettingsSubPage.BACKUP_RESTORE -> SettingsBackupSubPage(
+                                    backup = backup,
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.LOCAL_SCANNER -> SettingsLocalScannerSubPage(
+                                    sourceState = sourceState,
+                                    onRescan = navigationActions.onRescanActiveLocalFolder,
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.APPEARANCE -> SettingsAppearanceSubPage(
+                                    appearanceState = appearanceState,
+                                    appearanceActions = appearanceActions,
+                                    resolvedAppLanguage = resolvedAppLanguage,
+                                    onSelectAppLanguage = resolvedOnSelectAppLanguage,
+                                    onOpenPersonalization = { openSubPage(SettingsSubPage.CUSTOMIZATION) },
+                                    onOpenAppearanceAssets = { openSubPage(SettingsSubPage.APPEARANCE_ASSETS) },
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.CUSTOMIZATION -> PersonalizationSettingsPage(
+                                    personalizationState = personalizationState,
+                                    personalizationActions = personalizationActions,
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                    listState = sheetController.listStateFor(page),
+                                )
+                                SettingsSubPage.APPEARANCE_ASSETS -> SettingsAppearanceAssetsSubPage(
+                                    avatarSection = avatarSection,
+                                    fontSection = fontSection,
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.PLAYBACK_AUDIO -> SettingsPlaybackAudioSubPage(
+                                    playbackSettings = playbackSettings,
+                                    audioActions = audioActions,
+                                    personalizationState = personalizationState,
+                                    personalizationActions = personalizationActions,
+                                    onOpenHifiDsp = { openSubPage(SettingsSubPage.HIFI_DSP) },
+                                    onOpenAudioOutput = { openSubPage(SettingsSubPage.AUDIO_OUTPUT) },
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.HIFI_DSP -> HifiDspSettingsPage(
+                                    dspSettings = playbackSettings.dspSettings,
+                                    directBypass = playbackSettings.directBypass,
+                                    perDeviceProfilesEnabled = playbackSettings.perDeviceProfilesEnabled,
+                                    perDeviceProfiles = playbackSettings.perDeviceProfiles,
+                                    onDirectBypassChange = audioActions.onDirectBypass,
+                                    onUpdateDspSettings = audioActions.onUpdateDspSettings,
+                                    onSetPerDeviceProfilesEnabled = audioActions.onSetPerDeviceProfilesEnabled,
+                                    onUpdatePerDeviceProfile = audioActions.onUpdatePerDeviceProfile,
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                    listState = sheetController.listStateFor(page),
+                                )
+                                SettingsSubPage.AUDIO_OUTPUT -> SettingsAudioOutputSubPage(
+                                    playbackSettings = playbackSettings,
+                                    audioActions = audioActions,
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.LYRICS -> SettingsLyricsSubPage(
+                                    lyricsPreferences = lyricsPreferences,
+                                    statusBarLyricsEnabled = playbackSettings.statusBarLyricsEnabled,
+                                    lockscreenLyricsEnabled = playbackSettings.lockscreenLyricsEnabled,
+                                    lyricsActions = lyricsActions,
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.OFFLINE_STORAGE -> SettingsOfflineStorageSubPage(
+                                    displayState = storageDisplayState,
+                                    clearFeedbackState = storageClearFeedbackState,
+                                    actions = resolvedStorageActions,
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.SYSTEM_COMPAT -> SettingsSystemCompatSubPage(
+                                    pluginDiagnosticsAvailable = pluginDiagnostics.isAvailable,
+                                    allPluginLogCount = allPluginLogCount,
+                                    onOpenPluginDiagnostics = { showPluginDiagnosticsDialog = true },
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.ADB_TEST_SESSION -> AdbTestSessionSettingsPage(
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                    onOpenChildPage = openSubPage,
+                                    listState = sheetController.listStateFor(page),
+                                )
+                                SettingsSubPage.ADB_PREAUTH_PERMISSIONS -> AdbPreAuthPermissionsSubPage(
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.ADB_PLUGIN_TEST_SCOPE -> AdbPluginTestScopeSubPage(
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.ADB_MCP_BRIDGE -> AdbMcpBridgeSubPage(
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.ADB_PLAYLIST_GRANTS -> AdbPlaylistGrantsSubPage(
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
+                                SettingsSubPage.ABOUT_UPDATES -> SettingsAboutUpdatesSubPage(
+                                    updateCheckStatus = updateCheckStatus,
+                                    onCheckForUpdatesManually = onCheckForUpdatesManually,
+                                    includePrereleaseUpdates = personalizationState.includePrereleaseUpdates,
+                                    onSetIncludePrereleaseUpdates = personalizationActions.onSetIncludePrereleaseUpdates,
+                                    onOpenLicenses = navigationActions.onOpenLicenses,
+                                    listState = sheetController.listStateFor(page),
+                                    onBack = { sheetController.popBack() },
+                                    onCloseSettings = dismissSettings,
+                                )
                             }
                         }
                     }
@@ -785,72 +760,4 @@ fun SettingsCenterScreen(
             }
         }
     }
-}
-
-@Composable
-private fun SettingsAboutUpdateRows(
-    checkStatus: UpdateCheckStatus,
-    onCheckForUpdatesManually: () -> Unit,
-    includePrereleaseUpdates: Boolean,
-    onSetIncludePrereleaseUpdates: (Boolean) -> Unit,
-) {
-    val colors = AmTheme.colors
-    val isChecking = checkStatus is UpdateCheckStatus.Checking
-
-    val valueText = when (checkStatus) {
-        UpdateCheckStatus.Checking -> stringResource(R.string.update_status_checking)
-        is UpdateCheckStatus.UpToDate -> stringResource(R.string.update_status_up_to_date)
-        is UpdateCheckStatus.UpdateAvailable -> null
-        UpdateCheckStatus.Idle,
-        is UpdateCheckStatus.Failed,
-        -> "v${BuildConfig.VERSION_NAME}"
-    }
-
-    val trailingContent: (@Composable () -> Unit)? = when (checkStatus) {
-        UpdateCheckStatus.Checking -> {
-            {
-                WeiloMochiActivityIndicator(
-                    size = 16.dp,
-                    color = colors.brandPrimary,
-                )
-            }
-        }
-
-        is UpdateCheckStatus.UpdateAvailable -> {
-            {
-                MochiListStatusChip(
-                    text = "v${checkStatus.release.version.rawNormalized}",
-                    containerColor = colors.brandPrimary.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
-                    contentColor = colors.brandPrimary,
-                    modifier = Modifier.testTag("settings_update_available_badge"),
-                )
-            }
-        }
-
-        else -> null
-    }
-
-    WeiloMochiListRow(
-        title = stringResource(R.string.update_settings_check_title),
-        value = valueText,
-        trailing = trailingContent,
-        chevron = !isChecking,
-        enabled = !isChecking,
-        onClick = {
-            DebugEventRecorder.log("SETTINGS", "Manual check for updates")
-            onCheckForUpdatesManually()
-        },
-        modifier = Modifier.testTag("settings_check_for_updates"),
-    )
-
-    SettingsToggleRow(
-        title = stringResource(R.string.update_settings_receive_beta_title),
-        subtitle = stringResource(R.string.update_settings_receive_beta_subtitle),
-        checked = includePrereleaseUpdates,
-        testTag = "settings_receive_beta_updates",
-        onCheckedChange = { enabled ->
-            DebugEventRecorder.log("SETTINGS", "IncludePrereleaseUpdates -> $enabled")
-            onSetIncludePrereleaseUpdates(enabled)
-        },
-    )
 }
