@@ -783,11 +783,13 @@ class OfflineFirstLibraryRepository internal constructor(
             .distinctUntilChanged()
     }
 
+    override suspend fun isFullSongSyncComplete(serverId: ServerId, musicFolderId: String?): Boolean {
+        if (serverId.isLocalFolderId || !canMirrorRemoteCatalog(serverId)) return true
+        return remoteKeyDao.getKey(serverId.value, FULL_SONG_SYNC_LIST_TYPE, effectiveFolder(serverId, musicFolderId).orEmpty())?.endOfPaginationReached == true
+    }
+
     override suspend fun refreshAllSongs(
-        serverId: ServerId,
-        musicFolderId: String?,
-        maxSongs: Int,
-        resetProgress: Boolean,
+        serverId: ServerId, musicFolderId: String?, maxSongs: Int, resetProgress: Boolean,
     ): Result<Int> = runSuspendCatching {
         if (!canMirrorRemoteCatalog(serverId) || sourceRegistry == null) {
             return@runSuspendCatching if (serverId.isLocalFolderId) songDao.countByServer(serverId.value) else 0
@@ -807,9 +809,7 @@ class OfflineFirstLibraryRepository internal constructor(
                         }
                     }
                 }
-            } else {
-                null
-            }
+            } else null
         catalogFullSyncRunner.paginatedFullSync(
             serverId = serverId, listType = FULL_SONG_SYNC_LIST_TYPE, filterKey = folder.orEmpty(),
             maxItems = maxSongs, resetProgress = resetProgress,

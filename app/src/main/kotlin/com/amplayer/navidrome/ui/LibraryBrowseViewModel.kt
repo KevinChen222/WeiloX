@@ -593,9 +593,9 @@ class LibraryBrowseViewModel internal constructor(
                         server.isPlugin -> {
                             pluginCoordinator.launchPluginHomeRefresh(server, epoch)
                             val plState = pluginLibraryState.value.takeIf { it.serverId == server.id }
-                            if (server.supportsRemoteFullCatalogSync(sourceRegistry, plState?.capabilities)) {
+                            val authReady = (sourceRegistry?.capabilitiesFor(server.id) ?: plState?.capabilities)?.supportsUserAuth != true || plState?.isLoggedIn == true
+                            if (authReady && server.supportsRemoteFullCatalogSync(sourceRegistry, plState?.capabilities))
                                 syncAndLocalCoordinator.launchPluginCatalogSync(server, epoch, plState?.authRevision ?: 0L)
-                            }
                         }
                         else -> {
                             quickPlayCoordinator.restoreRecentPlayedItemsForServer(server.id)

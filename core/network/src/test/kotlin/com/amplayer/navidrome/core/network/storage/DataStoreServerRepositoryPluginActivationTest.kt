@@ -76,6 +76,22 @@ class DataStoreServerRepositoryPluginActivationTest {
         ).getOrThrow()
         assertTrue(renamed.isActive)
         assertEquals("Home Lab Renamed", repo.activeServer.first()?.name)
+        assertTrue(
+            "Newly created plugin instances must default backgroundCatalogSyncEnabled=true so full-sync plugins auto-sync",
+            renamed.backgroundCatalogSyncEnabled,
+        )
+
+        // Explicit user disable must be preserved across subsequent plugin renames / saves.
+        repo.updateBackgroundCatalogSyncEnabled(homeLabId, enabled = false)
+        val renamedAgain = repo.savePluginServer(
+            serverId = homeLabId,
+            name = "Home Lab Final",
+            activateImmediately = false,
+        ).getOrThrow()
+        assertFalse(
+            "Explicit backgroundCatalogSyncEnabled=false must survive subsequent savePluginServer calls",
+            renamedAgain.backgroundCatalogSyncEnabled,
+        )
     }
 
     @Test
