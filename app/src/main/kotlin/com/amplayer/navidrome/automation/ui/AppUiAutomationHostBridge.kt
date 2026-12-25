@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.automation.spi.UiSourceKind
 import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
 import com.amplayer.navidrome.core.automation.spi.UiStickyMetrics
 import com.amplayer.navidrome.core.automation.spi.UiTargetInspection
+import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
@@ -42,6 +43,7 @@ class AppUiAutomationHostBridge internal constructor(
     private val pluginManager: PluginManager? = null,
     private val sourceRegistry: SourceRegistry? = null,
     private val legacyMigrationBridge: LegacyMigrationUiBridge? = null,
+    private val libraryRepository: LibraryRepository? = null,
 ) : UiAutomationHostBridge {
 
     @Inject
@@ -53,28 +55,17 @@ class AppUiAutomationHostBridge internal constructor(
         optionalPluginManager: Optional<PluginManager>,
         optionalSourceRegistry: Optional<SourceRegistry>,
         optionalLegacyMigrationBridge: Optional<LegacyMigrationUiBridge>,
+        libraryRepository: LibraryRepository,
     ) : this(
-        registry = registry,
-        playbackController = playbackController,
-        targetRegistry = targetRegistry,
-        stepHandlers = stepHandlers,
-        uiDispatcher = AndroidUiDispatcher.Main,
-        pluginManager = optionalPluginManager.orElse(null),
-        sourceRegistry = optionalSourceRegistry.orElse(null),
-        legacyMigrationBridge = optionalLegacyMigrationBridge.orElse(null),
+        registry, playbackController, targetRegistry, stepHandlers, AndroidUiDispatcher.Main,
+        optionalPluginManager.orElse(null), optionalSourceRegistry.orElse(null),
+        optionalLegacyMigrationBridge.orElse(null), libraryRepository,
     )
 
-    private val stepExecutor = AppUiAutomationStepExecutor(registry, playbackController, stepHandlers, uiDispatcher)
+    private val stepExecutor = AppUiAutomationStepExecutor(registry, playbackController, stepHandlers, uiDispatcher, sourceRegistry, libraryRepository)
     private val scrollExecutor = AppUiAutomationScrollExecutor(registry, playbackController)
-    private val actionExecutor = AppUiAutomationActionExecutor(
-        registry = registry,
-        targetRegistry = targetRegistry,
-        playbackController = playbackController,
-        stepExecutor = stepExecutor,
-        scrollExecutor = scrollExecutor,
-        uiDispatcher = uiDispatcher,
-    )
-    private val childrenProvider = AppUiAutomationChildrenProvider(playbackController, registry)
+    private val actionExecutor = AppUiAutomationActionExecutor(registry, targetRegistry, playbackController, stepExecutor, scrollExecutor, uiDispatcher)
+    private val childrenProvider = AppUiAutomationChildrenProvider(playbackController, registry, libraryRepository, sourceRegistry)
 
     override fun currentSnapshot(): UiHostSnapshot {
         val bindings = registry.bindings ?: return UiHostSnapshot(
@@ -96,7 +87,7 @@ class AppUiAutomationHostBridge internal constructor(
             .takeIf { it.serverId == activeServerId }
         val activeCaps = activeServerId?.let { sourceRegistry?.capabilitiesFor(it) } ?: pluginState?.capabilities
         val supportsFullCatalogSync = activeCaps?.supportsFullCatalogSync
-            ?: (sourceKind == UiSourceKind.LOCAL || sourceKind == UiSourceKind.SUBSONIC)
+            ?: (sourceKind == UiSourceKind.LOCAL)
         val supportsMusicFolders = activeCaps?.supportsMusicFolders ?: (sourceKind == UiSourceKind.SUBSONIC)
         val supportsPodcasts = activeCaps?.supportsPodcasts ?: (sourceKind == UiSourceKind.SUBSONIC)
         val supportsShareManagement = activeCaps?.supportsShareManagement ?: (sourceKind == UiSourceKind.SUBSONIC)
@@ -325,24 +316,25 @@ class AppUiAutomationHostBridge internal constructor(
             )
         }
 
+        if (activeOverlay == normalizedId) {
+            val sheetRect = registry.findTargetsById("$normalizedId.sheet").firstOrNull()?.boundsPx
+            return UiTargetInspection(
+                found = true, visible = true, enabled = true, settled = settledNow,
+                settleReason = settleReasonNow, activeOverlay = activeOverlay,
+                boundsDp = sheetRect?.toUiRectDp(density),
+            )
+        }
         val pageInfo = resolveHostPage(bindings)
-        if (pageInfo.currentPage == normalizedId ||
-            (normalizedId == "player" && pageInfo.isPlayerExpanded)
-        ) {
+        if (pageInfo.currentPage == normalizedId || (normalizedId == "player" && pageInfo.isPlayerExpanded)) {
             val pageProps = if (normalizedId == "library.artist.detail") {
                 mapOf("artistPageStyle" to bindings.uiSettingsViewModel.artistPageStyle.value.wireKey)
             } else {
                 emptyMap()
             }
             return UiTargetInspection(
-                found = true,
-                visible = true,
-                enabled = true,
-                settled = settledNow,
-                settleReason = settleReasonNow,
-                activeOverlay = activeOverlay,
-                entryId = pageInfo.currentEntityId ?: pageInfo.currentSectionId,
-                properties = pageProps,
+                found = true, visible = true, enabled = true, settled = settledNow,
+                settleReason = settleReasonNow, activeOverlay = activeOverlay,
+                entryId = pageInfo.currentEntityId ?: pageInfo.currentSectionId, properties = pageProps,
             )
         }
         return UiTargetInspection(

@@ -39,6 +39,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
@@ -67,6 +68,7 @@ internal interface AdbTestSessionEntryPoint {
     fun adbPreAuthStore(): AdbPreAuthStore
     fun adbPreAuthSessionController(): AdbPreAuthSessionController
     fun optionalPluginManager(): Optional<PluginManager>
+    fun serverRepository(): ServerRepository
     fun serverSessionCoordinator(): ServerSessionCoordinator
     fun loopbackMcpServer(): LoopbackMcpServer
 }

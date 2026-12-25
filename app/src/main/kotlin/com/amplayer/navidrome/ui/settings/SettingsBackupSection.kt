@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.LocalUiAutomationRegistry
 import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.automationTarget
@@ -74,6 +75,20 @@ import ui.feice.mochi.basic.Text
 import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.utils.rememberMochiHaptics
 
+internal fun resolveBackupRestoreOccludedPrefix(
+    currentRoute: String?,
+    fallbackPrefix: String = "settings",
+): String {
+    val route = currentRoute?.trim().orEmpty()
+    return when {
+        route == "onboarding" || route.startsWith("onboarding.") -> "onboarding"
+        route == "servers" || route.startsWith("servers.") -> "servers"
+        route == "settings" || route.startsWith("settings.") -> "settings"
+        route.isNotEmpty() -> route.substringBefore('.')
+        else -> fallbackPrefix
+    }
+}
+
 /** Register SAF callbacks at screen level so scrolling the entry off-screen cannot unregister them. */
 @Composable
 internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Composable () -> Unit {
@@ -81,24 +96,19 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
     val state by model.state.collectAsStateWithLifecycle()
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json"), model::exportTo)
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::readFrom)
-    val launchImport = {
-        model.chooseFile { importPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
-    }
+    val launchImport = { model.chooseFile { importPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) } }
 
     BackupExportOptionsSheet(
         selecting = state as? BackupState.SelectingExport,
         onSelectionChange = model::updateExportSelection,
-        onConfirmExport = {
-            model.confirmExportSelection { suggestedFileName ->
-                exportPicker.launch(suggestedFileName)
-            }
-        },
+        onConfirmExport = { model.confirmExportSelection { exportPicker.launch(it) } },
         onDismiss = model::dismiss,
     )
 
     BackupRestoreOptionsSheet(
         pending = state as? BackupState.ConfirmImport,
         includeEndpointSummary = true,
+        fallbackOccludedPrefix = if (onboarding) "onboarding" else "settings",
         onSelectionChange = model::updateRestoreSelection,
         onConfirm = model::confirmRestore,
         onDismiss = model::dismiss,
@@ -106,36 +116,30 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
 
     val pendingDowngrade = state as? BackupState.ConfirmV2Downgrade
     var lastDowngrade by remember { mutableStateOf<BackupState.ConfirmV2Downgrade?>(null) }
-    if (pendingDowngrade != null) {
-        lastDowngrade = pendingDowngrade
-    }
+    if (pendingDowngrade != null) { lastDowngrade = pendingDowngrade }
     val context = androidx.compose.ui.platform.LocalContext.current
     val downgradeExportV5Label = stringResource(R.string.settings_backup_downgrade_export_v5)
     val downgradeExportV2Label = stringResource(R.string.settings_backup_downgrade_export_v2)
+    if (pendingDowngrade != null) {
+        RegisterAutomationOverlay("settings.backup.v2_downgrade.dialog", "settings", model::dismiss, listOf("settings.backup.v2_downgrade."))
+    }
     lastDowngrade?.let { downgrade ->
         WeiloMochiDialog(
             visible = pendingDowngrade != null,
             onDismissRequest = model::dismiss,
             title = stringResource(R.string.settings_backup_v2_downgrade_title),
             message = formatV2DowngradeWarningMessage(downgrade.issues, context),
+            modifier = Modifier.automationTarget("settings.backup.v2_downgrade.dialog", AutomationTargetType.DIALOG, interactive = false),
             actions = listOf(
                 weiloDialogAction(
                     label = downgradeExportV5Label,
                     role = MochiDialogActionRole.Primary,
-                    onClick = {
-                        model.confirmV2DowngradeChoice(exportAsFull = true) { fileName ->
-                            exportPicker.launch(fileName)
-                        }
-                    },
+                    onClick = { model.confirmV2DowngradeChoice(exportAsFull = true) { exportPicker.launch(it) } },
                 ),
                 weiloDialogAction(
                     label = downgradeExportV2Label,
                     role = MochiDialogActionRole.Default,
-                    onClick = {
-                        model.confirmV2DowngradeChoice(exportAsFull = false) { fileName ->
-                            exportPicker.launch(fileName)
-                        }
-                    },
+                    onClick = { model.confirmV2DowngradeChoice(exportAsFull = false) { exportPicker.launch(it) } },
                 ),
                 weiloDialogAction(
                     label = stringResource(R.string.backup_export_sheet_cancel),
@@ -245,6 +249,7 @@ internal fun rememberBackupImportTrigger(
     BackupRestoreOptionsSheet(
         pending = state as? BackupState.ConfirmImport,
         includeEndpointSummary = includeEndpointSummary,
+        fallbackOccludedPrefix = if (key.contains("onboarding", ignoreCase = true)) "onboarding" else "servers",
         onSelectionChange = model::updateRestoreSelection,
         onConfirm = model::confirmRestore,
         onDismiss = model::dismiss,
@@ -396,6 +401,7 @@ internal fun BackupExportOptionsSheet(
                         onCheckedChange = { onSelectionChange(selection.copy(servers = it)) },
                         testTag = "backup_export_section_servers",
                         automationTargetId = "settings.backup.export.section_servers",
+                        protectedFromMutation = true,
                     )
                     BackupChecklistRow(
                         title = stringResource(R.string.backup_section_local_folders_title),
@@ -444,6 +450,7 @@ internal fun BackupExportOptionsSheet(
                             enabled = selection.plugins,
                             testTag = "backup_export_include_self_hosted_credentials",
                             automationTargetId = "settings.backup.export.include_self_hosted_credentials",
+                            protectedFromMutation = true,
                             warningText = stringResource(R.string.backup_section_servers_credential_warning),
                             onCheckedChange = { onSelectionChange(selection.copy(includeSelfHostedPluginCredentials = it)) },
                         )
@@ -486,11 +493,10 @@ internal fun BackupRestoreOptionsSheet(
     onSelectionChange: (BackupSectionSelection) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    fallbackOccludedPrefix: String = "settings",
 ) {
     var lastPending by remember { mutableStateOf<BackupState.ConfirmImport?>(null) }
-    if (pending != null) {
-        lastPending = pending
-    }
+    if (pending != null) { lastPending = pending }
     val active = pending ?: lastPending ?: return
     val payload = active.payload
     val availability = active.availability
@@ -499,11 +505,7 @@ internal fun BackupRestoreOptionsSheet(
     val colors = AmTheme.colors
 
     val serverCountLabel = if (includeEndpointSummary && availability.totalRemoteEndpointCount > availability.remoteServerCount) {
-        stringResource(
-            R.string.backup_section_count_servers_endpoints,
-            availability.remoteServerCount,
-            availability.totalRemoteEndpointCount,
-        )
+        stringResource(R.string.backup_section_count_servers_endpoints, availability.remoteServerCount, availability.totalRemoteEndpointCount)
     } else {
         stringResource(R.string.backup_section_count_servers, availability.remoteServerCount)
     }
@@ -524,8 +526,10 @@ internal fun BackupRestoreOptionsSheet(
         available.localFolders, available.plugins,
     ).count { it }
     val restoreScrollState = rememberScrollState()
+    val currentRoute = LocalUiAutomationRegistry.current?.currentRouteOrNull()
+    val occludedPrefix = resolveBackupRestoreOccludedPrefix(currentRoute, fallbackOccludedPrefix)
     if (pending != null) {
-        RegisterAutomationOverlay("settings.backup.restore.sheet", "settings", onDismiss, listOf("settings.backup.restore."))
+        RegisterAutomationOverlay("settings.backup.restore.sheet", occludedPrefix, onDismiss, listOf("settings.backup.restore."))
         RegisterAutomationScrollContainer(containerId = "settings.backup.restore.sheet", scrollState = restoreScrollState)
     }
 
@@ -538,78 +542,51 @@ internal fun BackupRestoreOptionsSheet(
         navigationIcon = {
             MochiBarIconButton(
                 onClick = onDismiss,
-                modifier = Modifier
-                    .automationTarget("settings.backup.restore.close", AutomationTargetType.BUTTON, onClick = onDismiss)
-                    .testTag("backup_restore_close_btn"),
+                modifier = Modifier.automationTarget("settings.backup.restore.close", AutomationTargetType.BUTTON, onClick = onDismiss).testTag("backup_restore_close_btn"),
             ) {
-                WeiloMochiIcon(
-                    spec = WeiloMochiIcons.Close, size = 18.dp, tint = colors.labelPrimary,
-                    contentDescription = stringResource(R.string.backup_export_sheet_cancel),
-                )
+                WeiloMochiIcon(WeiloMochiIcons.Close, size = 18.dp, tint = colors.labelPrimary, contentDescription = stringResource(R.string.backup_export_sheet_cancel))
             }
         },
     ) {
         Column(modifier = Modifier.fillMaxSize().testTag("backup_restore_options_sheet")) {
             Column(
-                modifier = Modifier.weight(1f).verticalScroll(restoreScrollState)
-                    .padding(horizontal = SettingsSubPageMetrics.HorizontalPadding, vertical = 14.dp),
+                modifier = Modifier.weight(1f).verticalScroll(restoreScrollState).padding(horizontal = SettingsSubPageMetrics.HorizontalPadding, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = stringResource(R.string.backup_restore_sheet_header),
                             style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.labelSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 8.dp),
+                            color = colors.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
                         )
                         if (availableSectionCount > 1) {
+                            val toggleAllAction = { onSelectionChange(if (allAvailableSelected) BackupSectionSelection.None else available) }
+                            val toggleAllLabel = stringResource(if (allAvailableSelected) R.string.backup_export_sheet_clear_all else R.string.backup_export_sheet_select_all)
                             WeiloMochiButton(
-                                onClick = {
-                                    onSelectionChange(if (allAvailableSelected) BackupSectionSelection.None else available)
-                                },
-                                style = MochiButtonStyle.Tonal,
-                                minHeight = 30.dp,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                yieldToScroll = true,
-                                modifier = Modifier.testTag("backup_restore_toggle_all_btn"),
+                                onClick = toggleAllAction, style = MochiButtonStyle.Tonal, minHeight = 30.dp,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), yieldToScroll = true,
+                                modifier = Modifier
+                                    .automationTarget("settings.backup.restore.toggle_all", AutomationTargetType.BUTTON, label = toggleAllLabel, onClick = toggleAllAction)
+                                    .testTag("backup_restore_toggle_all_btn"),
                             ) {
-                                Text(
-                                    text = if (allAvailableSelected) {
-                                        stringResource(R.string.backup_export_sheet_clear_all)
-                                    } else {
-                                        stringResource(R.string.backup_export_sheet_select_all)
-                                    },
-                                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.brandText,
-                                    maxLines = 1,
-                                )
+                                Text(text = toggleAllLabel, style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold), color = colors.brandText, maxLines = 1)
                             }
                         }
                     }
                     Text(
                         text = stringResource(R.string.backup_restore_sheet_subtitle),
-                        style = AmTheme.typography.subhead,
-                        color = colors.labelSecondary,
+                        style = AmTheme.typography.subhead, color = colors.labelSecondary,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                 }
 
                 if (payload.schemaVersion == 1) {
-                    WeiloMochiTipBanner(
-                        title = stringResource(R.string.backup_restore_sheet_v1_note),
-                        tone = WeiloTipBannerTone.Info,
-                    )
+                    WeiloMochiTipBanner(title = stringResource(R.string.backup_restore_sheet_v1_note), tone = WeiloTipBannerTone.Info)
                 }
 
                 WeiloMochiListCard(modifier = Modifier.fillMaxWidth()) {
@@ -620,6 +597,7 @@ internal fun BackupRestoreOptionsSheet(
                             checked = selection.appearanceAndPrefs,
                             onCheckedChange = { onSelectionChange(selection.copy(appearanceAndPrefs = it)) },
                             testTag = "backup_restore_section_appearance",
+                            automationTargetId = "settings.backup.restore.section_appearance",
                         )
                     }
                     if (available.audioAndHiFi) {
@@ -629,6 +607,7 @@ internal fun BackupRestoreOptionsSheet(
                             checked = selection.audioAndHiFi,
                             onCheckedChange = { onSelectionChange(selection.copy(audioAndHiFi = it)) },
                             testTag = "backup_restore_section_audio",
+                            automationTargetId = "settings.backup.restore.section_audio",
                         )
                     }
                     if (available.servers) {
@@ -639,6 +618,7 @@ internal fun BackupRestoreOptionsSheet(
                             checked = selection.servers,
                             onCheckedChange = { onSelectionChange(selection.copy(servers = it)) },
                             testTag = "backup_restore_section_servers",
+                            automationTargetId = "settings.backup.restore.section_servers",
                         )
                     }
                     if (available.localFolders) {
@@ -649,6 +629,7 @@ internal fun BackupRestoreOptionsSheet(
                             checked = selection.localFolders,
                             onCheckedChange = { onSelectionChange(selection.copy(localFolders = it)) },
                             testTag = "backup_restore_section_local_folders",
+                            automationTargetId = "settings.backup.restore.section_local_folders",
                         )
                     }
                     if (available.plugins) {
@@ -659,6 +640,7 @@ internal fun BackupRestoreOptionsSheet(
                             checked = selection.plugins,
                             onCheckedChange = { onSelectionChange(selection.copy(plugins = it)) },
                             testTag = "backup_restore_section_plugins",
+                            automationTargetId = "settings.backup.restore.section_plugins",
                         )
                     }
                 }
@@ -666,8 +648,7 @@ internal fun BackupRestoreOptionsSheet(
 
             AmHairlineDivider()
             Column(
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding()
-                    .padding(horizontal = SettingsSubPageMetrics.HorizontalPadding, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = SettingsSubPageMetrics.HorizontalPadding, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!selection.hasAnySelected) {
@@ -677,21 +658,40 @@ internal fun BackupRestoreOptionsSheet(
                         modifier = Modifier.testTag("backup_restore_empty_hint"),
                     )
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val cancelLabel = stringResource(R.string.backup_export_sheet_cancel)
                     WeiloMochiButton(
-                        onClick = onDismiss, style = MochiButtonStyle.Tonal,
-                        modifier = Modifier.weight(1f).testTag("backup_restore_cancel_button"),
+                        onClick = onDismiss,
+                        style = MochiButtonStyle.Tonal,
+                        modifier = Modifier
+                            .weight(1f)
+                            .automationTarget("settings.backup.restore.cancel", AutomationTargetType.BUTTON, label = cancelLabel, onClick = onDismiss)
+                            .testTag("backup_restore_cancel_button"),
                     ) {
-                        Text(text = stringResource(R.string.backup_export_sheet_cancel), style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium), maxLines = 1)
+                        Text(
+                            text = cancelLabel,
+                            style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                            maxLines = 1,
+                        )
                     }
                     WeiloMochiButton(
-                        onClick = onConfirm, enabled = selection.hasAnySelected,
-                        style = MochiButtonStyle.Filled, hapticOnClick = true,
-                        modifier = Modifier.weight(1.4f)
+                        onClick = onConfirm,
+                        enabled = selection.hasAnySelected,
+                        style = MochiButtonStyle.Filled,
+                        hapticOnClick = true,
+                        modifier = Modifier
+                            .weight(1.4f)
                             .automationTarget("settings.backup.restore.confirm", AutomationTargetType.BUTTON, enabled = selection.hasAnySelected, onClick = onConfirm)
                             .testTag("backup_restore_confirm_button"),
                     ) {
-                        Text(text = stringResource(R.string.backup_restore_sheet_action), style = AmTheme.typography.body.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+                        Text(
+                            text = stringResource(R.string.backup_restore_sheet_action),
+                            style = AmTheme.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                        )
                     }
                 }
             }
@@ -710,6 +710,7 @@ private fun BackupChecklistRow(
     warningText: String? = null,
     enabled: Boolean = true,
     automationTargetId: String? = null,
+    protectedFromMutation: Boolean = false,
 ) {
     val colors = AmTheme.colors
     val haptics = rememberMochiHaptics()
@@ -720,7 +721,8 @@ private fun BackupChecklistRow(
     val autoModifier = if (automationTargetId != null) {
         Modifier.automationTarget(
             id = automationTargetId, type = AutomationTargetType.SWITCH, label = title,
-            enabled = enabled, checked = checked, onClick = { onCheckedChange(!checked) },
+            enabled = enabled, checked = checked,
+            onClick = if (protectedFromMutation) null else { { onCheckedChange(!checked) } },
         )
     } else {
         Modifier
@@ -818,18 +820,16 @@ private fun BackupNestedPluginToggleRow(
     testTag: String,
     onCheckedChange: (Boolean) -> Unit,
     automationTargetId: String? = null,
+    protectedFromMutation: Boolean = false,
     warningText: String? = null,
 ) {
     val colors = AmTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val targetModifier = if (automationTargetId != null) {
         Modifier.automationTarget(
-            id = automationTargetId,
-            type = AutomationTargetType.SWITCH,
-            label = title,
-            enabled = enabled,
-            checked = checked,
-            onClick = { onCheckedChange(!checked) },
+            id = automationTargetId, type = AutomationTargetType.SWITCH, label = title,
+            enabled = enabled, checked = checked,
+            onClick = if (protectedFromMutation) null else { { onCheckedChange(!checked) } },
         )
     } else {
         Modifier

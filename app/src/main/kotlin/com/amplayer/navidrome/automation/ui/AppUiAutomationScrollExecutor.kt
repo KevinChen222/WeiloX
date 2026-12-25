@@ -55,17 +55,19 @@ internal class AppUiAutomationScrollExecutor(
         var container = awaitOwningScrollContainer(bindings, targetId, currentPage, findBounds)
         var listState = container?.listState
             ?: bindings.settingsSheetController.activeListState().takeIf { currentPage == "settings" || currentPage.startsWith("settings.") }
+        var gridState = container?.gridState
         var scrollState = container?.scrollState
 
-        if (listState == null && scrollState == null) {
+        if (listState == null && gridState == null && scrollState == null) {
             awaitLayoutSettleFrames()
             container = resolveOwningScrollContainer(targetId, currentPage, registry.snapshotScrollContainers())
             listState = container?.listState
                 ?: bindings.settingsSheetController.activeListState().takeIf { currentPage == "settings" || currentPage.startsWith("settings.") }
+            gridState = container?.gridState
             scrollState = container?.scrollState
         }
 
-        if (listState == null && scrollState == null) {
+        if (listState == null && gridState == null && scrollState == null) {
             val located = findBounds()
             val registered = registry.findTargetsById(targetId).firstOrNull()
             return if (located != null || registered != null) {
@@ -86,17 +88,20 @@ internal class AppUiAutomationScrollExecutor(
                 density = density,
                 align = align,
                 offsetPx = offsetPx,
-                canScrollForward = { listState?.canScrollForward ?: scrollState?.canScrollForward ?: false },
+                canScrollForward = {
+                    listState?.canScrollForward ?: gridState?.canScrollForward ?: scrollState?.canScrollForward ?: false
+                },
                 isAtTop = {
-                    if (listState != null) {
-                        listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-                    } else {
-                        (scrollState?.value ?: 0) == 0
+                    when {
+                        listState != null -> listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                        gridState != null -> gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
+                        else -> (scrollState?.value ?: 0) == 0
                     }
                 },
                 scrollByPx = { delta ->
                     when {
                         listState != null -> listState.scrollBy(delta)
+                        gridState != null -> gridState.scrollBy(delta)
                         scrollState != null -> scrollState.scrollBy(delta)
                         else -> 0f
                     }
@@ -104,17 +109,18 @@ internal class AppUiAutomationScrollExecutor(
                 scrollToTop = {
                     when {
                         listState != null -> listState.scrollToItem(0, 0)
+                        gridState != null -> gridState.scrollToItem(0, 0)
                         scrollState != null -> scrollState.scrollTo(0)
                     }
                 },
                 awaitFrame = ::awaitLayoutSettleFrames,
             )
         } finally {
-            if (listState != null && anchor != null) {
-                anchor.commitExplicitPositioning(
-                    actualIndex = listState.firstVisibleItemIndex,
-                    actualOffsetPx = listState.firstVisibleItemScrollOffset,
-                )
+            if (anchor != null) {
+                when {
+                    listState != null -> anchor.commitExplicitPositioning(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+                    gridState != null -> anchor.commitExplicitPositioning(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
+                }
             }
         }
         if (!scanOutcome.found) {
@@ -173,11 +179,26 @@ internal class AppUiAutomationScrollExecutor(
             withFrameNanos { }
             return ok(bindings, entryId = spec.id)
         }
-        val homeContainer = registry.findScrollContainer("home")
-        val listState = homeContainer?.listState
+        var homeContainer = registry.findScrollContainer("home") ?: registry.findScrollContainer("home.section")
+        if (homeContainer == null) {
+            repeat(CONTAINER_MOUNT_SETTLE_FRAMES) {
+                withFrameNanos { }
+                homeContainer = registry.findScrollContainer("home") ?: registry.findScrollContainer("home.section")
+                if (homeContainer != null) return@repeat
+            }
+        }
+        val activeHome = homeContainer
             ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Home scroll container is not registered")
+        val hasSectionFilter = !step.params["sectionId"].isNullOrBlank() || !step.params["sectionTitle"].isNullOrBlank()
+        if (hasSectionFilter && step.params["index"].isNullOrBlank()) {
+            return executeScrollToTarget(bindings, step.copy(targetId = step.targetId ?: "home.section"))
+        }
         val idx = step.params["index"]?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
-        val alignErr = scrollLazyListWithAlignment(listState, homeContainer.scrollAnchor, idx, bindings, step.params)
+        val alignErr = when {
+            activeHome.listState != null -> scrollLazyListWithAlignment(activeHome.listState, activeHome.scrollAnchor, idx, bindings, step.params)
+            activeHome.gridState != null -> scrollLazyGridWithAlignment(activeHome.gridState, activeHome.scrollAnchor, idx, bindings, step.params)
+            else -> return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Home scroll container has no list or grid state")
+        }
         return ok(bindings, actualAlignErrorDp = alignErr)
     }
 

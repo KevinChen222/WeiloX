@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
@@ -262,10 +263,15 @@ internal fun ArtistBiographyDialog(
     val dialogTitle = cleanName?.let { name ->
         stringResource(R.string.artist_biography_title_format, name)
     } ?: stringResource(R.string.artist_about_section)
+    val isDialogVisible = visible && cleanBio.isNotEmpty()
+    if (isDialogVisible) {
+        RegisterAutomationOverlay("library.artist.detail.bio.dialog", "*", onDismiss, listOf("library.artist.detail.bio.dialog"))
+    }
     WeiloMochiDialog(
-        visible = visible && cleanBio.isNotEmpty(),
+        visible = isDialogVisible,
         onDismissRequest = onDismiss,
         title = dialogTitle,
+        modifier = Modifier.automationTarget("library.artist.detail.bio.dialog", AutomationTargetType.DIALOG, label = dialogTitle, interactive = false),
         actions = listOf(
             MochiDialogAction(
                 label = stringResource(R.string.artist_about_close),

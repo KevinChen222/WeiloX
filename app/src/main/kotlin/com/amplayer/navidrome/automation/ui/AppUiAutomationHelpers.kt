@@ -17,6 +17,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
@@ -76,12 +77,7 @@ internal fun mapMenuActionIdForHost(rawActionId: String?): String = when (rawAct
 
 internal fun Rect.toUiRectDp(density: Float): UiRectDp {
     val safeDensity = if (density.isFinite() && density > 0f) density else 1f
-    return UiRectDp(
-        left = left / safeDensity,
-        top = top / safeDensity,
-        right = right / safeDensity,
-        bottom = bottom / safeDensity,
-    )
+    return UiRectDp(left / safeDensity, top / safeDensity, right / safeDensity, bottom / safeDensity)
 }
 
 internal fun resolveActiveContextMenu(bindings: AppShellAutomationBindings): AmContextMenuState? = when {
@@ -222,20 +218,50 @@ internal fun mapLibrarySubPage(subPage: LibrarySubPage): String = when (subPage)
 
 internal fun mapSettingsSubPage(subPage: SettingsSubPage): String? = subPage.routeId
 
-internal fun collectAllPlaylists(bindings: AppShellAutomationBindings): List<Playlist> {
+internal fun supportsFullCatalogSyncForActiveServer(
+    bindings: AppShellAutomationBindings,
+    sourceRegistry: SourceRegistry? = null,
+): Boolean {
+    val activeServer = bindings.serverSessionViewModel.activeServer.value ?: return false
+    if (activeServer.isLocalFolder) return true
+    if (activeServer.isPlugin) {
+        val caps = sourceRegistry?.capabilitiesFor(activeServer.id)
+            ?: bindings.libraryBrowseViewModel.pluginLibraryState.value
+                .takeIf { it.serverId == activeServer.id }?.capabilities
+        return caps?.supportsFullCatalogSync == true
+    }
+    return false
+}
+
+internal fun collectAllPlaylists(
+    bindings: AppShellAutomationBindings,
+    sourceRegistry: SourceRegistry? = null,
+): List<Playlist> {
     val vm = bindings.libraryBrowseViewModel
     val activeServer = bindings.serverSessionViewModel.activeServer.value
-    if (activeServer?.isPlugin == true) {
-        val pluginState = vm.pluginLibraryState.value
-        val scoped = pluginState.takeIf { it.serverId == activeServer.id }
-        val result = ArrayList<Playlist>()
-        scoped?.likedPlaylist?.let(result::add)
-        scoped?.createdPlaylists?.let(result::addAll)
-        scoped?.subscribedPlaylists?.let(result::addAll)
-        result.addAll(vm.devicePlaylists.value)
-        return result.distinctBy { "${it.serverId.value}:${it.id}" }
+    val isFullSync = supportsFullCatalogSyncForActiveServer(bindings, sourceRegistry)
+    if (activeServer?.isPlugin == true && !isFullSync) {
+        return collectPluginMemoryPlaylists(vm, activeServer.id)
     }
-    return vm.libraryPlaylists.value
+    val roomPlaylists = vm.libraryPlaylists.value
+    return if (roomPlaylists.isNotEmpty() || activeServer?.isPlugin != true) {
+        roomPlaylists
+    } else {
+        collectPluginMemoryPlaylists(vm, activeServer.id)
+    }
+}
+
+private fun collectPluginMemoryPlaylists(
+    vm: com.amplayer.navidrome.ui.LibraryBrowseViewModel,
+    serverId: ServerId,
+): List<Playlist> {
+    val scoped = vm.pluginLibraryState.value.takeIf { it.serverId == serverId }
+    return buildList {
+        scoped?.likedPlaylist?.let(::add)
+        scoped?.createdPlaylists?.let(::addAll)
+        scoped?.subscribedPlaylists?.let(::addAll)
+        addAll(vm.devicePlaylists.value)
+    }.distinctBy { "${it.serverId.value}:${it.id}" }
 }
 
 internal fun resolveCurrentPlaylistSongs(

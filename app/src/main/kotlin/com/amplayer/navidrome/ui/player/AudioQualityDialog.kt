@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
@@ -416,12 +417,11 @@ internal fun NowPlayingMediaInfoDialog(
 
         val scrollState = rememberScrollState()
         val overscroll = rememberMochiOverscrollEffect()
-        val qualitySelectorMode = remember(playbackState.currentSong, playbackState.isMeteredNetwork) {
-            resolveSignalPathQualitySelectorMode(
-                song = playbackState.currentSong,
-                isMeteredNetwork = playbackState.isMeteredNetwork,
-            )
+        if (visible) {
+            RegisterAutomationScrollContainer(containerId = "player.signal_path.sheet", scrollState = scrollState)
         }
+        val qualitySelectorMode = remember(playbackState.currentSong, playbackState.isMeteredNetwork) {
+            resolveSignalPathQualitySelectorMode(playbackState.currentSong, playbackState.isMeteredNetwork) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()

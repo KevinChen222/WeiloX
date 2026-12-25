@@ -209,7 +209,7 @@ class ServersAndOnboardingAutomationContributor @Inject constructor() :
         NavigationNodeEdge(
             nodeId = "servers.shares.sheet",
             parentId = "servers",
-            entryAction = UiNavigationPlanner.STEP_OPEN_SERVERS,
+            entryAction = UiNavigationPlanner.STEP_OPEN_SHARES,
         ),
         NavigationNodeEdge(
             nodeId = "servers.plugin.detail.screen",
