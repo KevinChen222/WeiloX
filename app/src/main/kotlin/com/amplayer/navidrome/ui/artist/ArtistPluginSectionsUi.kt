@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -285,7 +286,7 @@ internal fun ArtistPlaylistCard(
             overflow = TextOverflow.Ellipsis,
         )
         val subtitle = playlist.owner?.trim()?.takeIf { it.isNotEmpty() }
-            ?: playlist.songCount.takeIf { it > 0 }?.let { stringResource(R.string.bm_tracks_count, it) }
+            ?: playlist.songCount.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.bm_tracks_count_plural, it, it) }
         if (!subtitle.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(2.dp))
             Text(

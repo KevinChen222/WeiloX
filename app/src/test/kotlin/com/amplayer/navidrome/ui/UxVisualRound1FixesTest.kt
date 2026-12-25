@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui
 
 import androidx.compose.ui.graphics.Color
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackSettings
@@ -145,6 +146,36 @@ class UxVisualRound1FixesTest {
         assertTrue(
             "Expected default cache limit $defaultLimitMb MB in $CacheQuotaPresetsMb",
             defaultLimitMb in CacheQuotaPresetsMb,
+        )
+    }
+
+    @Test
+    fun `artist album card fallback subtitle uses singular Track for count 1`() {
+        val singleTrackAlbum = Album(
+            id = "a_single",
+            serverId = ServerId("local:music"),
+            title = "Single",
+            displayArtist = "Artist",
+            songCount = 1,
+            year = null,
+        )
+        val multiTrackAlbum = singleTrackAlbum.copy(id = "a_multi", songCount = 3)
+
+        assertEquals(
+            "1 Track",
+            formatArtistAlbumCardSubtitle(singleTrackAlbum, ArtistAlbumSortOrder.SONG_COUNT_DESC, context = null),
+        )
+        assertEquals(
+            "3 Tracks",
+            formatArtistAlbumCardSubtitle(multiTrackAlbum, ArtistAlbumSortOrder.SONG_COUNT_DESC, context = null),
+        )
+        assertEquals(
+            "1 Track",
+            formatArtistAlbumCardDisplaySubtitle(singleTrackAlbum, ArtistAlbumSortOrder.SONG_COUNT_DESC, context = null),
+        )
+        assertEquals(
+            "3 Tracks",
+            formatArtistAlbumCardDisplaySubtitle(multiTrackAlbum, ArtistAlbumSortOrder.SONG_COUNT_DESC, context = null),
         )
     }
 }

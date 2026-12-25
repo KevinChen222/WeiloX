@@ -342,6 +342,10 @@
     <string name="plugin_multi_instance_badge">Multi-Instance</string>
     <string name="plugin_multi_instance_package_header">Multi-Instance Packages</string>
     <string name="plugin_multi_instance_count">%1$d instances</string>
+    <plurals name="plugin_multi_instance_count_plural">
+        <item quantity="one">%1$d instance</item>
+        <item quantity="other">%1$d instances</item>
+    </plurals>
     <string name="plugin_multi_instance_rename_action">Rename Instance</string>
     <string name="plugin_multi_instance_rename_title">Rename Instance</string>
     <string name="plugin_multi_instance_rename_save">Save Name</string>

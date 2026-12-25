@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +32,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -248,7 +248,7 @@ internal fun PlaylistEditorDialog(
                     },
                 )
                 WeiloMochiSheetContent(
-                    modifier = Modifier.imePadding(),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (creating) {
@@ -597,7 +597,7 @@ private fun PlaylistEditorRow(
     onClick: () -> Unit,
 ) {
     val colors = AmTheme.colors
-    val trackCount = stringResource(R.string.playlist_track_count, playlist.songCount)
+    val trackCount = pluralStringResource(R.plurals.playlist_track_count_plural, playlist.songCount, playlist.songCount)
     val baseSubtitle = if (playlist.isDevicePlaylist) {
         stringResource(R.string.playlist_track_count_device, trackCount)
     } else {

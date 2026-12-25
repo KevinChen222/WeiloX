@@ -150,6 +150,10 @@
     <string name="playlist_dialog_create">Create</string>
     <string name="playlist_dialog_save_device_fallback">Save as Device-Only Playlist</string>
     <string name="playlist_track_count">%1$d tracks</string>
+    <plurals name="playlist_track_count_plural">
+        <item quantity="one">%1$d track</item>
+        <item quantity="other">%1$d tracks</item>
+    </plurals>
     <string name="playlist_track_count_device">%1$s · Device Only</string>
     <string name="playlist_editor_no_songs">No tracks available to add</string>
     <string name="playlist_editor_same_library_required">Please select tracks from the same music library</string>
