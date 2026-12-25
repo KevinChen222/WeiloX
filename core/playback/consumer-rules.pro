@@ -1,5 +1,8 @@
-# Keep WeiloX native AAudio JNI bridge methods intact under R8 full mode
+# Keep WeiloX native AAudio and USB Audio JNI bridge methods intact under R8 full mode
 -keep,includedescriptorclasses class com.amplayer.navidrome.core.playback.output.AaudioNativeBridge {
+    native <methods>;
+}
+-keep,includedescriptorclasses class com.amplayer.navidrome.core.playback.usb.UsbAudioNativeBridge {
     native <methods>;
 }
 

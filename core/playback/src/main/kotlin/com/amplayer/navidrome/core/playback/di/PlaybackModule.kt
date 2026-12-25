@@ -64,6 +64,7 @@ import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.sync.WorkManagerOfflineSyncScheduler
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
+import com.amplayer.navidrome.core.playback.usb.UsbExclusiveEngineCoordinator
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
@@ -641,6 +642,7 @@ internal object PlaybackModule {
             playbackPersistenceDao.getQueueState(serverId.value)?.updatedAtEpochMs ?: 0L
         },
         automixAnalyzer = automixAnalysisCoordinator,
+        usbHostGateway = UsbExclusiveEngineCoordinator.createAndroidGateway(context),
     )
 
     @Provides
@@ -679,7 +681,5 @@ internal object PlaybackModule {
     ): PlaybackLyricsBridgeController = controller
 
     @Provides
-    fun providePlaybackRemoteQueueSyncController(
-        controller: PlaybackController,
-    ): PlaybackRemoteQueueSyncController = controller
+    fun providePlaybackRemoteQueueSyncController(controller: PlaybackController): PlaybackRemoteQueueSyncController = controller
 }

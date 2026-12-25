@@ -117,4 +117,42 @@ class BackupPlaybackSettingsTest {
         assertNull(v2.payload.playPauseFadeEnabled)
         assertNull(v2.payload.playPauseFadeDurationMs)
     }
+
+    @Test
+    fun backupV6RoundTripsDsdOutputModeAndPauseOnDirectFailureWhileKeepingUsbDeviceLocal() {
+        val current = PlaybackSettings(
+            usbExclusiveEnabled = true,
+            selectedUsbDeviceKey = "usb:20b1:3008:uac2",
+            dsdOutputMode = com.amplayer.navidrome.core.model.DsdOutputMode.AUTO,
+            pauseOnDirectOutputFailure = false,
+        )
+
+        val v6 = AmPlayerBackupPayload(
+            dsdOutputModeName = "PREFER_NATIVE_DSD",
+            pauseOnDirectOutputFailure = true,
+        )
+        val decoded = BackupManager.decode(BackupManager.encode(v6)).getOrThrow()
+        val restored = restoredPlaybackSettings(current, decoded)
+        assertEquals(com.amplayer.navidrome.core.model.DsdOutputMode.PREFER_NATIVE_DSD, restored.dsdOutputMode)
+        assertEquals(true, restored.pauseOnDirectOutputFailure)
+        // USB exclusive device binding stays strictly device-local
+        assertEquals(true, restored.usbExclusiveEnabled)
+        assertEquals("usb:20b1:3008:uac2", restored.selectedUsbDeviceKey)
+
+        // Legacy v5 names still decode cleanly
+        val legacyDop = AmPlayerBackupPayload(dsdOutputModeName = "DOP_WHEN_VERIFIED_BIT_PERFECT")
+        assertEquals(
+            com.amplayer.navidrome.core.model.DsdOutputMode.PREFER_DOP,
+            restoredPlaybackSettings(current, legacyDop).dsdOutputMode,
+        )
+        val legacyPcm = AmPlayerBackupPayload(dsdOutputModeName = "PCM_CONVERSION")
+        assertEquals(
+            com.amplayer.navidrome.core.model.DsdOutputMode.ALWAYS_PCM,
+            restoredPlaybackSettings(current, legacyPcm).dsdOutputMode,
+        )
+
+        val v2 = BackupManager.assessV2Export(v6) as V2ExportAssessment.Lossless
+        assertNull(v2.payload.dsdOutputModeName)
+        assertNull(v2.payload.pauseOnDirectOutputFailure)
+    }
 }

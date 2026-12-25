@@ -372,26 +372,21 @@ internal fun NowPlayingModalOverlays(
         )
     }
 
-    NowPlayingMediaInfoDialog(
-        mediaInfo = mediaInfo,
-        playbackState = playbackState,
-        onDismiss = quality.actions.onDismiss,
-        badgeMode = quality.state.badgeMode,
-        onSelectBadgeMode = audioActions.onSetNowPlayingBadgeMode,
-        playbackSettings = playbackSettings,
-        onUpdateStreamingQualityCeiling = audioActions.onUpdateStreamingQualityCeiling,
-        onUpdateWifiProfile = audioActions.onUpdateWifiProfile,
-        onUpdateCellularProfile = audioActions.onUpdateCellularProfile,
-        visible = resolveNowPlayingQualityDialogVisible(
-            isExpanded = isExpanded,
-            showDialog = quality.state.showDialog,
-            hasCurrentSong = currentSong != null,
-        ),
-        anchorBoundsInRoot = quality.state.anchorRect,
-        backdrop = nowPlayingMenuBackdrop,
-        interceptBack = isExpanded && contextMenu?.isVisible != true,
-        onMountedChanged = quality.actions.onMountedChanged,
-    )
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalSignalPathUsbActions provides remember(audioActions) {
+            SignalPathUsbActions(audioActions.onRetryUsbDeviceConnection, audioActions.onUpdateDsdOutputMode) { audioActions.onReleaseUsbDevice(false) }
+        },
+    ) {
+        NowPlayingMediaInfoDialog(
+            mediaInfo = mediaInfo, playbackState = playbackState, onDismiss = quality.actions.onDismiss,
+            badgeMode = quality.state.badgeMode, onSelectBadgeMode = audioActions.onSetNowPlayingBadgeMode,
+            playbackSettings = playbackSettings, onUpdateStreamingQualityCeiling = audioActions.onUpdateStreamingQualityCeiling,
+            onUpdateWifiProfile = audioActions.onUpdateWifiProfile, onUpdateCellularProfile = audioActions.onUpdateCellularProfile,
+            visible = resolveNowPlayingQualityDialogVisible(isExpanded, quality.state.showDialog, currentSong != null),
+            anchorBoundsInRoot = quality.state.anchorRect, backdrop = nowPlayingMenuBackdrop,
+            interceptBack = isExpanded && contextMenu?.isVisible != true, onMountedChanged = quality.actions.onMountedChanged,
+        )
+    }
 
     val ratingStep = resolveNowPlayingRatingOverlayStep(
         session = ratingSession,
@@ -451,13 +446,18 @@ internal fun NowPlayingModalOverlays(
         onMountedChanged = extras.actions.onExtrasOverlayMountedChanged,
     )
 
+    val guardedDspUpdater = rememberDirectDsdConflictGuardedDspUpdater(
+        currentDsp = playbackSettings.dspSettings,
+        onUpdateDspSettings = audioActions.onUpdateDspSettings,
+        onSwitchDsdToPcm = { audioActions.onUpdateDsdOutputMode(com.amplayer.navidrome.core.model.DsdOutputMode.ALWAYS_PCM) },
+    )
     HifiDspSheet(
         dspSettings = playbackSettings.dspSettings,
         directBypass = playbackSettings.directBypass,
         perDeviceProfilesEnabled = playbackSettings.perDeviceProfilesEnabled,
         perDeviceProfiles = playbackSettings.perDeviceProfiles,
         activeDeviceCategory = playbackState.activeDeviceCategory,
-        onUpdateDspSettings = audioActions.onUpdateDspSettings,
+        onUpdateDspSettings = guardedDspUpdater,
         onSetPerDeviceProfilesEnabled = audioActions.onSetPerDeviceProfilesEnabled,
         onUpdatePerDeviceProfile = audioActions.onUpdatePerDeviceProfile,
         onDismiss = extras.actions.onDismissHifiDspSheet,

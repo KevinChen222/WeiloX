@@ -161,7 +161,7 @@ internal fun decodeBackupBufferProfile(raw: String): AudioBufferProfile =
 internal fun encodeBackupDsdOutputMode(mode: DsdOutputMode): String = mode.name
 
 internal fun decodeBackupDsdOutputMode(raw: String): DsdOutputMode =
-    requireNotNull(DsdOutputMode.entries.find { it.name == raw }) {
+    requireNotNull(DsdOutputMode.fromWireOrLegacy(raw)) {
         "Unsupported backup dsdOutputModeName"
     }
 

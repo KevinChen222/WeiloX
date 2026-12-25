@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- DSD Output Modes & USB Device Modes -->
+    <string name="model_dsd_output_auto">自动</string>
+    <string name="model_dsd_output_prefer_native">优先 Native DSD</string>
+    <string name="model_dsd_output_prefer_dop">优先 DoP</string>
+    <string name="model_dsd_output_always_pcm">始终转为 PCM</string>
+
+    <string name="model_output_device_system">系统输出</string>
+    <string name="model_output_device_usb_exclusive">USB DAC 独占</string>
+
+    <!-- USB Exclusive Connection States -->
+    <string name="usb_state_disabled">未连接</string>
+    <string name="usb_state_permission_required">需要权限</string>
+    <string name="usb_state_authorized">已授权</string>
+    <string name="usb_state_connected">已连接</string>
+    <string name="usb_state_playing">USB 独占播放中</string>
+    <string name="usb_state_busy">被占用</string>
+    <string name="usb_state_error">连接失败</string>
+    <string name="usb_state_released">已释放</string>
+
+    <!-- USB DAC Exclusive Settings Section -->
+    <string name="usb_dac_section_title">输出设备</string>
+    <string name="usb_dac_exclusive_toggle_title">USB DAC 独占模式</string>
+    <string name="usb_dac_exclusive_toggle_subtitle">绕过 Android 系统混音，直接向外部 USB DAC 输出音频流</string>
+    <string name="usb_dac_status_label">USB DAC 状态</string>
+    <string name="usb_dac_device_picker_title">USB DAC 设备</string>
+    <string name="usb_dac_device_none">未检测到 USB DAC</string>
+    <string name="usb_dac_connect_action">连接</string>
+    <string name="usb_dac_retry_action">重试</string>
+    <string name="usb_dac_release_action">释放设备</string>
+    <string name="usb_dac_release_subtitle">将 USB DAC 控制权交还给系统音频或其他应用</string>
+    <string name="usb_dac_picker_dialog_title">选择 USB DAC</string>
+    <string name="usb_dac_picker_empty_body">请通过 USB-C/OTG 连接支持 USB Audio Class 的解码耳放，然后点击刷新。</string>
+    <string name="usb_dac_refresh_action">刷新</string>
+    <string name="usb_dac_cancel_action">取消</string>
+    <string name="usb_dac_capability_native_dsd">Native DSD</string>
+    <string name="usb_dac_capability_verified_dop">已验证 DoP</string>
+    <string name="usb_dac_capability_pcm_only">仅 PCM</string>
+
+    <!-- DSD Output Policy Settings -->
+    <string name="usb_dsd_section_title">DSD 输出策略</string>
+    <string name="usb_dsd_mode_auto_desc">支持时优先使用已验证的 Native DSD 或 DoP；未验证的 DAC 默认安全转为 PCM。</string>
+    <string name="usb_dsd_mode_native_desc">当 DAC 提供原生 DSD 接口时，优先通过 USB 独占直出 1-bit Native DSD。</string>
+    <string name="usb_dsd_mode_dop_desc">在已验证的 DAC 上通过 24/32-bit PCM 封装 DoP v1.1 标记直出 DSD。</string>
+    <string name="usb_dsd_mode_pcm_desc">始终将 DSD 转为高精度 PCM，以正常使用 EQ、回放增益与软件音量。</string>
+    <string name="usb_pause_on_direct_fail_title">直出失败时暂停播放</string>
+    <string name="usb_pause_on_direct_fail_subtitle">当 Native DSD 或 DoP 无法激活时暂停播放，不自动降级为 PCM</string>
+
+    <!-- Hardware Volume & EQ/DSP Conflict Warnings -->
+    <string name="usb_volume_warning_title">硬件音量提醒</string>
+    <string name="usb_volume_warning_body">USB DAC 独占与 DSD/DoP 直出会绕过软件音量衰减。请在播放前调低外接解码器或耳放的硬件音量，以免音量过大损伤听力。</string>
+    <string name="usb_volume_warning_confirm">我已知晓</string>
+
+    <string name="usb_dsp_conflict_title">当前正处于 DSD / DoP 直出</string>
+    <string name="usb_dsp_conflict_body">参数均衡器与软件 DSP 无法在 Native DSD 或 DoP 直出期间生效。是否将 DSD 输出切换为 PCM 以应用音效？</string>
+    <string name="usb_dsp_conflict_switch_pcm">切换为 PCM</string>
+
+    <!-- Signal Path USB Exclusive Modes & Reasons -->
+    <string name="signal_backend_usb_exclusive">USB DAC 独占</string>
+    <string name="signal_badge_native_dsd">Native DSD</string>
+    <string name="signal_badge_usb_exclusive">USB 独占</string>
+    <string name="signal_dsd_delivery_native">Native DSD (1-bit 直出)</string>
+    <string name="signal_dsd_processing_native">Native DSD · %1$s</string>
+    <string name="signal_dsd_backend_usb_native">USB 独占 · Native DSD</string>
+    <string name="signal_dsd_backend_usb_dop">USB 独占 · DoP</string>
+    <string name="signal_dsd_backend_usb_pcm">USB 独占 · PCM</string>
+    <string name="signal_dsd_downstream_usb_native">USB 独占直出（软件 DSP 与音量已旁路）</string>
+    <string name="signal_dsd_downstream_usb_dop_unknown">已发送 DoP；DAC 锁定状态未知</string>
+    <string name="signal_dsd_downstream_usb_pcm_bitperfect">USB 独占 PCM（源码无损）</string>
+    <string name="signal_dsd_downstream_usb_pcm">USB 独占 PCM</string>
+
+    <string name="signal_dsd_reason_dac_unverified_dop">DAC 未验证 DoP 支持，已安全在 USB DAC 上转为 PCM</string>
+    <string name="signal_dsd_reason_usb_busy">USB 接口被其他应用占用，请关闭其他播放器后重试</string>
+    <string name="signal_dsd_reason_usb_rate_unsupported">设备不支持 %1$s，已转为 PCM</string>
+    <string name="signal_dsd_reason_usb_eq_pcm">已启用 EQ，已转为 PCM</string>
+    <string name="signal_dsd_reason_usb_source_restricted">当前音源不允许源码直出，已转为 PCM</string>
+    <string name="signal_dsd_reason_usb_dop_sent_unknown">已发送 DoP；DAC 锁定状态未知</string>
+
+    <string name="signal_usb_action_retry">重试</string>
+    <string name="signal_usb_action_switch_mode">切换模式</string>
+    <string name="signal_usb_action_release">释放设备</string>
+</resources>

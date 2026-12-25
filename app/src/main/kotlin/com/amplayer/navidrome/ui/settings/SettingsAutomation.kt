@@ -88,6 +88,55 @@ class SettingsAutomationContributor @Inject constructor() :
         pageTarget("settings.playback_audio", "Playback and audio quality subpage", via = listOf("settings")),
         pageTarget("settings.hifi_dsp", "Hi-Fi audio and DSP settings subpage", via = listOf("settings", "settings.playback_audio")),
         pageTarget("settings.audio_output", "Audio output backend, buffer and DSD subpage", via = listOf("settings", "settings.playback_audio")),
+        UiTargetDescriptor(
+            id = TARGET_USB_EXCLUSIVE_TOGGLE,
+            category = "settings",
+            description = "Toggle USB DAC Exclusive direct output mode (default OFF)",
+            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.playback_audio", "settings.audio_output"),
+            type = AutomationTargetType.SWITCH.wireName,
+        ),
+        UiTargetDescriptor(
+            id = TARGET_USB_DEVICE_PICKER,
+            category = "settings",
+            description = "Select or connect an attached USB Audio Class DAC (triggers system USB permission prompt)",
+            supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.playback_audio", "settings.audio_output"),
+            protectedFromMutation = true,
+            type = AutomationTargetType.BUTTON.wireName,
+        ),
+        UiTargetDescriptor(
+            id = TARGET_USB_RELEASE,
+            category = "settings",
+            description = "Release exclusive ownership of the connected USB DAC back to Android system audio",
+            supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.playback_audio", "settings.audio_output"),
+            type = AutomationTargetType.BUTTON.wireName,
+        ),
+        UiTargetDescriptor(
+            id = TARGET_DSD_MODE,
+            category = "settings",
+            description = "DSD output mode preference (auto, prefer_native_dsd, prefer_dop, always_pcm)",
+            params = listOf(
+                UiTargetParamSpec(
+                    name = "option",
+                    type = "enum",
+                    description = "DSD output mode wire key",
+                    allowedValues = listOf("auto", "prefer_native_dsd", "prefer_dop", "always_pcm"),
+                ),
+            ),
+            supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SET_OPTION, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.playback_audio", "settings.audio_output"),
+            type = AutomationTargetType.BUTTON.wireName,
+        ),
+        UiTargetDescriptor(
+            id = TARGET_PAUSE_ON_DIRECT_FAIL,
+            category = "settings",
+            description = "Pause playback instead of converting to PCM when direct DSD or DoP output fails",
+            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.playback_audio", "settings.audio_output"),
+            type = AutomationTargetType.SWITCH.wireName,
+        ),
         pageTarget("settings.lyrics", "Lyrics display, system and online sources subpage", via = listOf("settings")),
         pageTarget("settings.storage", "Offline downloads and cache storage subpage", via = listOf("settings")),
         pageTarget("settings.system", "System compatibility and plugin diagnostics subpage", via = listOf("settings")),
@@ -242,6 +291,31 @@ class SettingsAutomationContributor @Inject constructor() :
                 parentId = "settings.personalization",
                 entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
             ),
+            NavigationNodeEdge(
+                nodeId = TARGET_USB_EXCLUSIVE_TOGGLE,
+                parentId = "settings.audio_output",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = TARGET_USB_DEVICE_PICKER,
+                parentId = "settings.audio_output",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = TARGET_USB_RELEASE,
+                parentId = "settings.audio_output",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = TARGET_DSD_MODE,
+                parentId = "settings.audio_output",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = TARGET_PAUSE_ON_DIRECT_FAIL,
+                parentId = "settings.audio_output",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
         )
 
     private fun pageTarget(id: String, description: String, via: List<String> = emptyList()) =
@@ -292,4 +366,12 @@ class SettingsAutomationContributor @Inject constructor() :
         actions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK),
         protectedFromMutation = protectedFromMutation,
     )
+
+    companion object {
+        const val TARGET_USB_EXCLUSIVE_TOGGLE: String = "settings.audio_output.usb_exclusive_toggle"
+        const val TARGET_USB_DEVICE_PICKER: String = "settings.audio_output.usb_device_picker"
+        const val TARGET_USB_RELEASE: String = "settings.audio_output.usb_release"
+        const val TARGET_DSD_MODE: String = "settings.audio_output.dsd_mode"
+        const val TARGET_PAUSE_ON_DIRECT_FAIL: String = "settings.audio_output.pause_on_direct_fail"
+    }
 }

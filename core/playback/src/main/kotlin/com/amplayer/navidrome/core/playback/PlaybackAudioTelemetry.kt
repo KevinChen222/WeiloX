@@ -45,6 +45,14 @@ data class PlaybackAudioTelemetry(
     val resolvedQualityTier: AudioQualityTier? = null,
     /** Whether the active stream is a preview clip (e.g. guest 30s sample). */
     val isPreview: Boolean = false,
+    /** True when audio is actively routed through direct USB DAC exclusive ownership. */
+    val usbExclusiveActive: Boolean = false,
+    /** True when the USB exclusive output is bit-perfect (native rate, unity volume, no DSP). */
+    val usbBitPerfect: Boolean? = null,
+    /** False when DoP is sent over USB without readable hardware DAC lock status. */
+    val usbDacLockStatusKnown: Boolean? = null,
+    /** Privacy-safe display name of the active USB DAC, when USB exclusive is active. */
+    val usbDeviceName: String? = null,
 )
 
 enum class PlaybackAudioSourceKind { LOCAL_FILE, OFFLINE_DOWNLOAD, STREAM_OR_CACHE }
