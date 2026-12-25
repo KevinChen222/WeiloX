@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="settings_personalization_artist_page_header">歌手页</string>
-    <string name="settings_personalization_artist_page_footer">默认采用 iOS 26 风格，可随时在 iOS 26 与 iOS 27 歌手页布局之间切换，不影响播放与曲库数据。</string>
+    <string name="settings_personalization_artist_page_footer">默认采用 iOS 26 风格，可随时切换 iOS 26 与 iOS 27 布局，不影响播放与曲库数据。</string>
     <string name="settings_artist_page_style_title">歌手页风格</string>
     <string name="settings_artist_page_style_ios26">iOS 26</string>
     <string name="settings_artist_page_style_ios27">iOS 27</string>

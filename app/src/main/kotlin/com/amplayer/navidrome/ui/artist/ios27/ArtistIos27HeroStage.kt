@@ -10,12 +10,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -254,6 +257,14 @@ internal fun ArtistIos27HeroBackgroundLayer(
                     ),
             )
         }
+
+        // Subtle top dark gradient behind the status-bar inset keeps white status icons readable over bright hero artwork.
+        val statusBarScrimHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding().coerceAtLeast(24.dp) + 40.dp
+        Box(
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(statusBarScrimHeight).background(
+                Brush.verticalGradient(0.00f to Color.Black.copy(alpha = 0.36f), 0.48f to Color.Black.copy(alpha = 0.16f), 1.00f to Color.Transparent),
+            ),
+        )
 
         // Keep an unscaled bottom-edge safety melt anchored to the outer clip boundary so
         // overscroll pull-to-zoom (scaleY > 1f) never slices the inner gradient into a hard seam.

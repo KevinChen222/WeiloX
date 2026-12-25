@@ -130,6 +130,7 @@
     <string name="signal_status_direct">Direct</string>
     <string name="signal_status_dsp_enhanced">DSP Enhanced</string>
     <string name="signal_status_lossless_path">Lossless Path</string>
+    <string name="signal_status_lossless_dsp_path">Lossless DSP Path</string>
     <string name="signal_status_unobserved">Pending</string>
     <string name="signal_badge_transcoded_input">Transcoded</string>
     <string name="signal_badge_original_decode">Original</string>

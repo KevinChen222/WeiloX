@@ -405,8 +405,10 @@ internal fun resolveSignalPathOverallStatus(
             R.string.signal_status_direct to SignalPathTone.BIT_PERFECT
         hasActiveDsp ->
             R.string.signal_status_dsp_enhanced to SignalPathTone.ENHANCED
-        output != null ->
+        output != null && sourceIsLossless ->
             R.string.signal_status_lossless_path to SignalPathTone.BIT_PERFECT
+        output != null ->
+            R.string.signal_status_lossless_dsp_path to SignalPathTone.NEUTRAL
         else ->
             R.string.signal_status_unobserved to SignalPathTone.NEUTRAL
     }

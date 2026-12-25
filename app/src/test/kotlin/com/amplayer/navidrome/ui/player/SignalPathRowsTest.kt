@@ -447,6 +447,30 @@ class SignalPathRowsTest {
         )
         assertEquals(SignalPathTone.BIT_PERFECT, localizedStatus.stageTones[0])
         assertEquals(R.string.signal_status_lossless_path, localizedStatus.label.resource)
+        assertEquals(SignalPathTone.BIT_PERFECT, localizedStatus.tone)
+
+        // Lossy source (e.g. MP3) on a clean pass-through path must label the DSP path without a green lossless badge.
+        val lossyMp3Media = PlayerMediaInfo(
+            badgeLabel = "MP3",
+            isAtmos = false,
+            isLosslessBadge = false,
+            isSourceLossless = false,
+        )
+        val lossyStatus = resolveSignalPathOverallStatus(
+            mediaInfo = lossyMp3Media,
+            playbackState = PlaybackUiState(directBypass = false),
+            appliedGainDb = null,
+            output = PlaybackAudioOutput(44_100, 2, PlaybackPcmEncoding.PCM_16_BIT),
+            changes = PlaybackPcmChanges.between(
+                PlaybackAudioOutput(44_100, 2, PlaybackPcmEncoding.PCM_16_BIT),
+                PlaybackAudioOutput(44_100, 2, PlaybackPcmEncoding.PCM_16_BIT),
+            ),
+            device = null,
+            telemetry = null,
+        )
+        assertEquals(SignalPathTone.NEUTRAL, lossyStatus.stageTones[0])
+        assertEquals(R.string.signal_status_lossless_dsp_path, lossyStatus.label.resource)
+        assertEquals(SignalPathTone.NEUTRAL, lossyStatus.tone)
     }
 
     @Test

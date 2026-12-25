@@ -10,7 +10,7 @@
     <string name="hifi_dsp_peq_title">32 段参数均衡器 (PEQ)</string>
     <string name="hifi_dsp_peq_preamp">全局 Pre-amp</string>
     <string name="hifi_dsp_peq_add_band">+ 添加频段</string>
-    <string name="hifi_dsp_peq_autoeq_toggle">粘贴 / 导入 AutoEQ 文本</string>
+    <string name="hifi_dsp_peq_autoeq_toggle">导入 AutoEQ 文本</string>
     <string name="hifi_dsp_peq_autoeq_hint">粘贴 AutoEQ Filter 行或 频率-增益 两列文本…</string>
     <string name="hifi_dsp_peq_autoeq_preview">已解析 %1$d 段 · 推荐防削波 Pre-amp %2$+.1f dB</string>
     <string name="hifi_dsp_peq_autoeq_empty">暂未识别到有效 PEQ 频段</string>
