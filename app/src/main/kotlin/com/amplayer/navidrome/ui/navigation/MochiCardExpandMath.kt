@@ -39,6 +39,8 @@ object MochiCardExpandMath {
     const val NARROW_PAGE_FADE_FROM: Float = 0.12f
     const val NARROW_PAGE_FADE_TO: Float = 0.50f
     const val CLOSE_COVER_TO: Float = 0.50f
+    const val WIDE_CLOSE_NO_SHARED_COVER_FROM: Float = 0.60f
+    const val WIDE_CLOSE_NO_SHARED_COVER_TO: Float = 0.14f
     const val CLOSE_CARD_FROM: Float = 0.45f
     const val OCCLUDER_FADE_TO: Float = 0.50f
     const val SHARED_CROSSFADE_FROM: Float = 0.30f
@@ -85,6 +87,14 @@ object MochiCardExpandMath {
 
     fun closeCoverAlpha(fadeClock: Float): Float =
         smoothstep(0f, CLOSE_COVER_TO, safeUnit(fadeClock))
+
+    /**
+     * Deferred close cover curve for wide cards without an active shared flight (e.g., ArtistDetail,
+     * Downloads): keeps the receding page visible while peeling off screen edges, then dissolves
+     * into the card surface before [wideCardAlpha] restores the crisp source row.
+     */
+    fun closeCoverAlphaWithoutShared(progress: Float): Float =
+        1f - smoothstep(WIDE_CLOSE_NO_SHARED_COVER_TO, WIDE_CLOSE_NO_SHARED_COVER_FROM, safeUnit(progress))
 
     fun openNarrowCardAlpha(progress: Float): Float =
         1f - smoothstep(NARROW_CARD_FADE_FROM, NARROW_CARD_FADE_TO, safeUnit(progress))
@@ -170,6 +180,7 @@ object MochiCardExpandMath {
         predictiveFallbackCornerPx: Float,
         isDarkTheme: Boolean,
         spec: MochiNavSpec? = null,
+        hasActiveSharedFlight: Boolean = true,
     ): MochiCardExpandFrame {
         val pRaw = if (progress.isFinite()) progress else 0f
         val p = pRaw.coerceIn(0f, 1f)
@@ -232,7 +243,11 @@ object MochiCardExpandMath {
         val tFade = safeUnit(fadeClock)
         val coverAlpha = if (sourceRect != null) {
             if (fadeClosing) {
-                lerp(safeUnit(fadeFromCover), 1f, closeCoverAlpha(tFade))
+                if (isWide && !hasActiveSharedFlight) {
+                    lerp(safeUnit(fadeFromCover), closeCoverAlphaWithoutShared(p), tFade)
+                } else {
+                    lerp(safeUnit(fadeFromCover), 1f, closeCoverAlpha(tFade))
+                }
             } else {
                 lerp(safeUnit(fadeFromCover), openCoverAlpha(p, isWide), tFade)
             }

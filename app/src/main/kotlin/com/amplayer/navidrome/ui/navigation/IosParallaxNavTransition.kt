@@ -342,7 +342,7 @@ fun <T> IosParallaxNavHost(
                         screenCorners = mochiScreenCorners,
                         predictiveFallbackCornerPx = predictiveFallbackCornerPx,
                         isDarkTheme = isDarkTheme,
-                        spec = mochiNavSpec,
+                        spec = mochiNavSpec, hasActiveSharedFlight = mochiCardRegistry?.hasActiveSharedFlight == true,
                     )
                 } else {
                     null
@@ -669,7 +669,7 @@ fun <T> IosParallaxNavHost(
             predictiveFallbackCornerPx = predictiveFallbackCornerPx,
             isDarkTheme = isDarkTheme,
             spec = mochiNavSpec,
-            dissolveAlpha = dissolve,
+            dissolveAlpha = dissolve, hasActiveSharedFlight = mochiCardRegistry?.hasActiveSharedFlight == true,
         )
     }
     val closingCommitStart = activeCommitStart?.takeIf {

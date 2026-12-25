@@ -73,7 +73,6 @@ import com.amplayer.navidrome.ui.navigation.MochiCardExpandFrame
 import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
 import com.amplayer.navidrome.ui.navigation.MochiCardExpandMath
 import com.amplayer.navidrome.ui.navigation.MochiCardExpandOutlineShape
-import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedFlightOverlay
 import com.amplayer.navidrome.ui.navigation.MochiCardExpandSourceHostGeometry
 import com.amplayer.navidrome.ui.navigation.MochiCardPredictiveBackHandler
 import com.amplayer.navidrome.ui.navigation.MochiCardPredictiveBackState
@@ -183,7 +182,7 @@ internal fun AppShellModalOverlayHost(
             return downloadsDriver.computeFrame(
                 prevVersion, sampleSize, live, with(density) { live.cornerRadiusDp.dp.toPx() },
                 live.containerColor, amColors.bgGroupedPrimary, mochiScreenCorners,
-                predictiveFallbackCornerPx, amColors.isDark, mochiNavSpec,
+                predictiveFallbackCornerPx, amColors.isDark, mochiNavSpec, hasActiveSharedFlight = false,
             )
         }
         if (navState.modalOverlay != AppShellModalOverlay.NONE) {
@@ -383,6 +382,7 @@ internal fun AppShellModalOverlayHost(
                     predictiveFallbackCornerPx = predictiveFallbackCornerPx,
                     isDarkTheme = amColors.isDark,
                     spec = mochiNavSpec,
+                    hasActiveSharedFlight = false,
                 )
             }
 
@@ -560,18 +560,6 @@ internal fun AppShellModalOverlayHost(
                             }
                         }
                     }
-                }
-
-                if (activeDownloadsMochi != null) {
-                    MochiCardExpandSharedFlightOverlay(
-                        registry = mochiCardRegistry,
-                        statusBarTopPx = statusBarTopPx,
-                        readFrame = { size -> computeDownloadsFrame(size, activeDownloadsMochi) },
-                        liveSourceProvider = {
-                            mochiCardRegistry?.resolveLiveSourceGeometry(activeDownloadsMochi)
-                                ?: activeDownloadsMochi
-                        },
-                    )
                 }
             }
         }
