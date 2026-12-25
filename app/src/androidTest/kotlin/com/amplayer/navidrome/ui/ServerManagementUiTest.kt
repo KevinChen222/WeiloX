@@ -2,10 +2,13 @@ package com.amplayer.navidrome.ui
 
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -31,7 +34,7 @@ class ServerManagementUiTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun addServerEntryStaysAtTopAndBackRestoresListPosition() {
+    fun addSourceEntryStaysAtTopAndBackRestoresListPosition() {
         val listState = LazyListState()
         var exits = 0
         val servers = List(25) { index ->
@@ -62,7 +65,12 @@ class ServerManagementUiTest {
         val savedPosition = composeRule.runOnIdle {
             listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
         }
-        composeRule.onNodeWithTag("add_server_button").assertIsDisplayed().performClick()
+
+        // Top floating Add Source action stays pinned above the scrolled list.
+        composeRule.onNodeWithTag("add_source_button").assertIsDisplayed()
+
+        // Opening a source detail sub-page and navigating back preserves list scroll position.
+        composeRule.onNodeWithTag("server_row_server-12").performClick()
         composeRule.onNodeWithTag("add_server_screen").assertIsDisplayed()
         list.assertDoesNotExist()
 
@@ -77,7 +85,7 @@ class ServerManagementUiTest {
     }
 
     @Test
-    fun tapSwitchesAndLongPressOpensReadOnlyLegacyViewWithoutSelecting() {
+    fun tapRowOpensReadOnlyLegacyViewAndSwitchButtonSelectsServer() {
         val server = sampleServer()
         val selected = mutableListOf<ServerId>()
         composeRule.setContent {
@@ -93,13 +101,13 @@ class ServerManagementUiTest {
                 onDeleteServer = {},
             )
         }
-        val row = composeRule.onNodeWithTag("server_row_${server.id.value}")
-        row.performSemanticsAction(SemanticsActions.OnLongClick)
+        composeRule.onNodeWithTag("server_row_${server.id.value}").performClick()
         composeRule.onNodeWithTag("add_server_screen").assertIsDisplayed()
         composeRule.onNodeWithTag("server_edit_delete_button").performScrollTo().assertIsDisplayed()
         composeRule.runOnIdle { assertEquals(emptyList<ServerId>(), selected) }
+
         composeRule.onNodeWithTag("add_server_back_button").performClick()
-        row.performClick()
+        composeRule.onNodeWithTag("server_switch_${server.id.value}").performClick()
         composeRule.runOnIdle { assertEquals(listOf(server.id), selected) }
     }
 
@@ -128,23 +136,42 @@ class ServerManagementUiTest {
             )
         }
         for (server in listOf(remote, local)) {
-            val delete = composeRule.onNodeWithTag("server_delete_${server.id.value}")
+            composeRule.onNodeWithTag("server_row_${server.id.value}").performClick()
+            val delete = composeRule.onNodeWithTag("server_edit_delete_button").performScrollTo()
             delete.performClick()
-            composeRule.onNodeWithTag("server_delete_confirmation").assertIsDisplayed()
-            composeRule.onNodeWithTag("server_delete_warning").assertTextContains(server.name, substring = true)
-            composeRule.onNodeWithTag("server_delete_warning").assert(
-                hasText("不可恢复", substring = true) or hasText("cannot be undone", substring = true),
+            val dialog = composeRule.onNodeWithTag("server_delete_confirmation").assertIsDisplayed()
+            dialog.assert(hasAnyDescendant(hasText(server.name, substring = true)))
+            dialog.assert(
+                hasAnyDescendant(hasText("不可恢复", substring = true)) or
+                    hasAnyDescendant(hasText("cannot be undone", substring = true)),
             )
-            composeRule.onNodeWithTag("server_delete_confirm").assert(
-                hasText("确认删除") or hasText("Confirm Delete"),
-            )
+            val confirmButton = composeRule.onNode(
+                hasAnyDescendant(hasText("确认删除") or hasText("Confirm Delete")) and
+                    SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick),
+            ).assertIsDisplayed()
+            val cancelButton = composeRule.onNode(
+                hasText("取消") or hasText("Cancel"),
+            ).assertIsDisplayed()
             composeRule.runOnIdle { assertEquals(false, server.id in deleted) }
-            composeRule.onNodeWithTag("server_delete_cancel").performClick()
+
+            cancelButton.performClick()
             composeRule.onNodeWithTag("server_delete_confirmation").assertDoesNotExist()
             composeRule.runOnIdle { assertEquals(false, server.id in deleted) }
+
             delete.performClick()
-            composeRule.onNodeWithTag("server_delete_confirm").performClick()
+            composeRule.onNodeWithTag("server_delete_confirmation").assertIsDisplayed()
+            composeRule.onNode(
+                hasAnyDescendant(hasText("确认删除") or hasText("Confirm Delete")) and
+                    SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick),
+            ).performSemanticsAction(SemanticsActions.OnLongClick)
+            composeRule.waitForIdle()
             composeRule.runOnIdle { assertEquals(true, server.id in deleted) }
+
+            // Return to list after confirming deletion in detail view.
+            val backTag = if (server.isLocalFolder) "local_source_back_button" else "add_server_back_button"
+            if (composeRule.onAllNodes(hasTestTag(backTag)).fetchSemanticsNodes().isNotEmpty()) {
+                composeRule.onNodeWithTag(backTag).performClick()
+            }
         }
     }
 
@@ -198,13 +225,19 @@ class ServerManagementUiTest {
             )
         }
 
-        composeRule.onNodeWithTag("server_edit_delete_button").performScrollTo().performClick()
+        val delete = composeRule.onNodeWithTag("server_edit_delete_button").performScrollTo()
+        delete.performClick()
         composeRule.onNodeWithTag("server_delete_confirmation").assertIsDisplayed()
-        composeRule.onNodeWithTag("server_delete_cancel").performClick()
+        composeRule.onNode(hasText("取消") or hasText("Cancel")).performClick()
         composeRule.runOnIdle { assertEquals(0, deleted) }
 
-        composeRule.onNodeWithTag("server_edit_delete_button").performScrollTo().performClick()
-        composeRule.onNodeWithTag("server_delete_confirm").performClick()
+        delete.performClick()
+        composeRule.onNodeWithTag("server_delete_confirmation").assertIsDisplayed()
+        composeRule.onNode(
+            hasAnyDescendant(hasText("确认删除") or hasText("Confirm Delete")) and
+                SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick),
+        ).performSemanticsAction(SemanticsActions.OnLongClick)
+        composeRule.waitForIdle()
         composeRule.runOnIdle { assertEquals(1, deleted) }
     }
 
