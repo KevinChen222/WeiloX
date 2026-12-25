@@ -87,6 +87,7 @@ internal class HalfResLiquidBackdropElement(
         node.onDrawSurface = onDrawSurface
         node.onDrawFront = onDrawFront
         if (backdropChanged) {
+            node.invalidateStandaloneRecordCache()
             node.invalidateDraw()
         }
     }
@@ -141,8 +142,9 @@ internal class HalfResLiquidBackdropNode(
     var onDrawFront: (DrawScope.() -> Unit)?,
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
 
-    private var backdropLayer: GraphicsLayer? = null
+    private val bakedBackdropLayers = BakedOffscreenLayerPair()
     private var halfBlurLayer: GraphicsLayer? = null
+    private val standaloneRecordCache = BackdropLayerRecordCache()
     private var targetCoordinates: LayoutCoordinates? = null
     private var lastPosInWindow: Offset = Offset.Unspecified
     private var lastCoordSize: IntSize = IntSize.Zero
@@ -217,9 +219,8 @@ internal class HalfResLiquidBackdropNode(
     override fun onDetach() {
         sharedBlurredBackdrop?.unregisterCapsule(this)
         val graphicsContext = requireGraphicsContext()
-        backdropLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        bakedBackdropLayers.release(graphicsContext)
         halfBlurLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
-        backdropLayer = null
         halfBlurLayer = null
         targetCoordinates = null
         lastPosInWindow = Offset.Unspecified
@@ -245,13 +246,11 @@ internal class HalfResLiquidBackdropNode(
         planarFaceShader = null
         pyramidMask1 = null
         pyramidMask2 = null
+        standaloneRecordCache.invalidate()
     }
 
-    private fun obtainOrCreateBackdropLayer(): GraphicsLayer? {
-        val existing = backdropLayer
-        if (existing != null && !existing.isReleased) return existing
-        if (!isAttached) return null
-        return requireGraphicsContext().createGraphicsLayer().also { backdropLayer = it }
+    internal fun invalidateStandaloneRecordCache() {
+        standaloneRecordCache.invalidate()
     }
 
     private fun obtainOrCreateHalfBlurLayer(): GraphicsLayer? {
@@ -482,8 +481,10 @@ internal class HalfResLiquidBackdropNode(
                         }
 
                         if (!usedSharedStrip) {
-                            val safeLayer = obtainOrCreateBackdropLayer()
-                            if (safeLayer != null) {
+                            val graphicsContext = requireGraphicsContext()
+                            val safeLayer = bakedBackdropLayers.obtainSource(isAttached, graphicsContext)
+                            val bakedLayer = bakedBackdropLayers.obtainBaked(isAttached, graphicsContext)
+                            if (safeLayer != null && bakedLayer != null) {
                                 // Keep L0 (sharp clear rim) & lens at 1.0x while running L1/L2
                                 // Gaussian pyramid levels at 0.5x whenever blur >= 8px.
                                 val samplingScale = 1f
@@ -544,71 +545,34 @@ internal class HalfResLiquidBackdropNode(
                                     layerH = layerH,
                                     includePyramidBlur = !useTwoTierHalfBlur,
                                 )
-                                if (safeLayer.renderEffect !== renderEffect) {
-                                    safeLayer.renderEffect = renderEffect
-                                }
-                                if (safeLayer.alpha != alpha) {
-                                    safeLayer.alpha = alpha
-                                }
-
-                                val topLeft = try {
-                                    safeSourceCoords.localPositionOf(safeTargetCoords, Offset.Zero)
-                                } catch (_: Exception) {
-                                    safeTargetCoords.positionInWindow() - safeSourceCoords.positionInWindow()
-                                }
-                                val bottomRight = try {
-                                    safeSourceCoords.localPositionOf(safeTargetCoords, Offset(width, height))
-                                } catch (_: Exception) {
-                                    topLeft + Offset(width, height)
-                                }
-                                val spanX = bottomRight.x - topLeft.x
-                                val spanY = bottomRight.y - topLeft.y
-                                val liveScaleX = if (spanX.isFinite() && abs(spanX) > 1f) spanX / width else 1f
-                                val liveScaleY = if (spanY.isFinite() && abs(spanY) > 1f) spanY / height else 1f
-                                val invSx = samplingScale / liveScaleX
-                                val invSy = samplingScale / liveScaleY
-
-                                if (useTwoTierHalfBlur) {
-                                    val safeHalfLayer = halfLayer
-                                    if (safeHalfLayer.renderEffect !== halfOverlayEffect) {
-                                        safeHalfLayer.renderEffect = halfOverlayEffect
-                                    }
-                                    val halfPad = scaledPad * blurScale
-                                    safeHalfLayer.record(size = IntSize(halfW, halfH)) {
-                                        withTransform({
-                                            translate(left = halfPad, top = halfPad)
-                                            scale(scaleX = invSx * blurScale, scaleY = invSy * blurScale, pivot = Offset.Zero)
-                                            translate(left = -topLeft.x, top = -topLeft.y)
-                                        }) {
-                                            drawLayer(rawBackdrop.graphicsLayer)
-                                        }
-                                    }
-                                }
-
-                                safeLayer.record(size = IntSize(layerW, layerH)) {
-                                    withTransform({
-                                        translate(left = scaledPad.toFloat(), top = scaledPad.toFloat())
-                                        scale(scaleX = invSx, scaleY = invSy, pivot = Offset.Zero)
-                                        translate(left = -topLeft.x, top = -topLeft.y)
-                                    }) {
-                                        drawLayer(rawBackdrop.graphicsLayer)
-                                    }
-                                    if (useTwoTierHalfBlur) {
-                                        val invBlurScale = 1f / blurScale
-                                        withTransform({
-                                            scale(scaleX = invBlurScale, scaleY = invBlurScale, pivot = Offset.Zero)
-                                        }) {
-                                            drawLayer(halfLayer)
-                                        }
-                                    }
-                                }
+                                recordCachedBackdropLayers(
+                                    cache = standaloneRecordCache,
+                                    bakedLayer = bakedLayer,
+                                    sourceLayer = safeLayer,
+                                    backdrop = backdrop,
+                                    sourceCoords = safeSourceCoords,
+                                    targetCoords = safeTargetCoords,
+                                    width = width,
+                                    height = height,
+                                    samplingScale = samplingScale,
+                                    layerW = layerW,
+                                    layerH = layerH,
+                                    scaledPad = scaledPad,
+                                    alpha = alpha,
+                                    primaryEffect = renderEffect,
+                                    halfLayer = if (useTwoTierHalfBlur) halfLayer else null,
+                                    halfOverlayEffect = if (useTwoTierHalfBlur) halfOverlayEffect else null,
+                                    halfW = halfW,
+                                    halfH = halfH,
+                                    blurScale = blurScale,
+                                )
 
                                 val invScale = 1f / samplingScale
                                 withTransform({
                                     scale(scaleX = invScale, scaleY = invScale, pivot = Offset.Zero)
                                     translate(left = -scaledPad.toFloat(), top = -scaledPad.toFloat())
                                 }) {
-                                    drawLayer(safeLayer)
+                                    drawLayer(bakedLayer)
                                 }
                             }
                         }

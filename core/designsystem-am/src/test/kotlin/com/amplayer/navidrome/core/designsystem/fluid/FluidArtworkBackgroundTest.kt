@@ -891,6 +891,25 @@ class FluidArtworkBackgroundTest {
     }
 
     @Test
+    fun `shouldCacheFluidOffscreenFrame caches continuously across 120Hz playback while staying zero-offscreen on 60Hz or collapsed`() {
+        // Collapsed or backgrounded releases offscreen VRAM immediately even on 120Hz / burst.
+        assertFalse(shouldCacheFluidOffscreenFrame(isExpanded = false, isPlaying = true, isLifecycleStarted = true, displayRefreshRateHz = 120f, cacheFramesAcrossHighRefresh = true))
+        assertFalse(shouldCacheFluidOffscreenFrame(isExpanded = true, isPlaying = true, isLifecycleStarted = false, displayRefreshRateHz = 120f, cacheFramesAcrossHighRefresh = true))
+
+        // 60Hz steady playback keeps zero permanent offscreen layer.
+        assertFalse(shouldCacheFluidOffscreenFrame(isExpanded = true, isPlaying = true, isLifecycleStarted = true, displayRefreshRateHz = 60f, cacheFramesAcrossHighRefresh = false))
+        assertFalse(shouldCacheFluidOffscreenFrame(isExpanded = true, isPlaying = true, isLifecycleStarted = true, displayRefreshRateHz = Float.NaN, cacheFramesAcrossHighRefresh = false))
+
+        // 90Hz / 120Hz active expanded playback maintains one stable offscreen layer across odd frames & line transitions.
+        assertTrue(shouldCacheFluidOffscreenFrame(isExpanded = true, isPlaying = true, isLifecycleStarted = true, displayRefreshRateHz = 90f, cacheFramesAcrossHighRefresh = false))
+        assertTrue(shouldCacheFluidOffscreenFrame(isExpanded = true, isPlaying = true, isLifecycleStarted = true, displayRefreshRateHz = 120f, cacheFramesAcrossHighRefresh = false))
+
+        // Paused on 120Hz releases offscreen layer when idle, but honors explicit burst (e.g. manual lyrics scroll).
+        assertFalse(shouldCacheFluidOffscreenFrame(isExpanded = true, isPlaying = false, isLifecycleStarted = true, displayRefreshRateHz = 120f, cacheFramesAcrossHighRefresh = false))
+        assertTrue(shouldCacheFluidOffscreenFrame(isExpanded = true, isPlaying = false, isLifecycleStarted = true, displayRefreshRateHz = 120f, cacheFramesAcrossHighRefresh = true))
+    }
+
+    @Test
     fun `two-row scanline bilinear synthesizer matches full-array createCoverFluidFloats bit for bit`() {
         val palette = ArtworkPalette.DefaultStandard
         for ((w, h) in listOf(16 to 16, 64 to 64, 192 to 128)) {

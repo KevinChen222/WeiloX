@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
-import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import com.amplayer.navidrome.core.designsystem.diagnostics.ArtworkDiagnosticsBridge
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
@@ -245,6 +244,17 @@ fun FluidArtworkBackground(
         if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID)) ArtworkDiagnosticsBridge.recordFluidPipelineState(pipeline.name.lowercase(), crossfade.value, (palette.fluidAnchors.firstOrNull() ?: Color.Transparent).toArgb(), coverArtId)
     }
 
+    val displayRefreshRateHz = remember(view, isExpanded, isLifecycleStarted) {
+        try { view.display?.refreshRate ?: 60f } catch (_: Exception) { 60f }
+    }
+    val effectiveCacheHighRefresh = shouldCacheFluidOffscreenFrame(
+        isExpanded = isExpanded,
+        isPlaying = isPlaying,
+        isLifecycleStarted = isLifecycleStarted,
+        displayRefreshRateHz = displayRefreshRateHz,
+        cacheFramesAcrossHighRefresh = cacheFramesAcrossHighRefresh,
+    )
+
     // Smooth 60fps fluid clock with zero-idle gating (pauses automatically behind modals/menus).
     // Intentionally excludes darkenBoost from keys so Controls <-> Lyrics spring transitions
     // never cancel/restart the clock mid-motion.
@@ -255,6 +265,7 @@ fun FluidArtworkBackground(
         isPausedByModal,
         systemAnimatorScale,
         isPowerSaveMode,
+        displayRefreshRateHz,
     ) {
         val motionScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
         if (!FluidArtworkProcessor.shouldRunFluidClock(
@@ -269,7 +280,6 @@ fun FluidArtworkBackground(
         ) return@LaunchedEffect
 
         val frameIntervalNanos = FluidArtworkProcessor.computeFrameIntervalNanos()
-        val displayRefreshRateHz = runSuspendCatching { view.display?.refreshRate ?: 60f }.getOrDefault(60f)
         val postStepSleepMs = FluidArtworkProcessor.computePostStepSleepMillis(displayRefreshRateHz)
         var lastStepNanos = 0L
         while (true) {
@@ -316,7 +326,7 @@ fun FluidArtworkBackground(
                     timeProvider = { timeSeconds.floatValue },
                     crossfadeProvider = { crossfade.value },
                     darkenFactor = effectiveDarken,
-                    cacheFramesAcrossHighRefresh = cacheFramesAcrossHighRefresh,
+                    cacheFramesAcrossHighRefresh = effectiveCacheHighRefresh,
                     modifier = modifier,
                 )
             }
@@ -723,53 +733,6 @@ private class AgslFluidShaderUniformCache {
         this.hiBaseGreen = hiBaseGreen
         this.hiBaseBlue = hiBaseBlue
         this.hiLuma = hiLuma
-    }
-}
-
-internal class AgslFluidOffscreenCacheState {
-    private var initialized: Boolean = false
-    private var lastTimeBits: Int = 0
-    private var lastCrossfadeBits: Int = 0
-    private var lastWidthPx: Int = 0
-    private var lastHeightPx: Int = 0
-    private var lastSourceSignature: Int = 0
-    private var lastRecordedLayer: Any? = null
-
-    fun needsUpdate(
-        timeBits: Int,
-        crossfadeBits: Int,
-        widthPx: Int,
-        heightPx: Int,
-        sourceSignature: Int,
-        layerIdentity: Any? = null,
-    ): Boolean = !initialized ||
-        lastRecordedLayer !== layerIdentity ||
-        lastTimeBits != timeBits ||
-        lastCrossfadeBits != crossfadeBits ||
-        lastWidthPx != widthPx ||
-        lastHeightPx != heightPx ||
-        lastSourceSignature != sourceSignature
-
-    fun markUpdated(
-        timeBits: Int,
-        crossfadeBits: Int,
-        widthPx: Int,
-        heightPx: Int,
-        sourceSignature: Int,
-        layerIdentity: Any? = null,
-    ) {
-        initialized = true
-        lastTimeBits = timeBits
-        lastCrossfadeBits = crossfadeBits
-        lastWidthPx = widthPx
-        lastHeightPx = heightPx
-        lastSourceSignature = sourceSignature
-        lastRecordedLayer = layerIdentity
-    }
-
-    fun invalidate() {
-        initialized = false
-        lastRecordedLayer = null
     }
 }
 
