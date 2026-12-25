@@ -45,7 +45,11 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.StarredItems
 import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
+import com.amplayer.navidrome.core.source.CatalogSyncScope
+import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
+import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
+import com.amplayer.navidrome.core.source.SourceRegistry
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -65,7 +69,7 @@ import javax.inject.Singleton
 @Singleton
 class OfflineFirstLibraryRepository internal constructor(
     private val database: AmPlayerDatabase,
-    private val apiClient: SubsonicApiClient,
+    private val sourceRegistry: SourceRegistry?,
     private val servers: Flow<ImmutableList<ServerConfig>>,
     private val otherCacheRepository: OtherCacheRepository = RoomOtherCacheRepository(database),
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block ->
@@ -76,15 +80,21 @@ class OfflineFirstLibraryRepository internal constructor(
     @Inject
     constructor(
         database: AmPlayerDatabase,
-        apiClient: SubsonicApiClient,
+        sourceRegistry: SourceRegistry,
         serverRepository: ServerRepository,
         otherCacheRepository: OtherCacheRepository,
     ) : this(
         database = database,
-        apiClient = apiClient,
+        sourceRegistry = sourceRegistry,
         servers = serverRepository.servers,
         otherCacheRepository = otherCacheRepository,
     )
+
+    internal fun supportsCatalogMirror(serverId: ServerId): Boolean =
+        serverId.isLocalFolderId || sourceRegistry?.capabilitiesFor(serverId)?.supportsFullCatalogSync == true
+
+    internal fun canMirrorRemoteCatalog(serverId: ServerId): Boolean =
+        !serverId.isLocalFolderId && sourceRegistry?.capabilitiesFor(serverId)?.supportsFullCatalogSync == true
 
     private val albumDao = database.albumDao()
     private val songDao = database.songDao()
@@ -112,81 +122,72 @@ class OfflineFirstLibraryRepository internal constructor(
     )
     private val recommendations = DailyRecommendationStore(database)
     private val playlistStore = RoomPlaylistStore(database)
-    private val playlistAuthorization = PlaylistAuthorization(servers, apiClient::getPlaylistUsername)
+    private val playlistAuthorization = PlaylistAuthorization(servers, ::canMirrorRemoteCatalog) { null }
     private val recommendationSignalSync = RecommendationSignalSyncDelegate(
-        database = database,
-        apiClient = apiClient,
-        catalogGeneration = ::catalogGeneration,
-        runInTransaction = runInTransaction,
-        nowMsProvider = nowMsProvider,
-        persistAlbums = ::persistAlbums,
-        persistSongs = ::persistSongs,
+        database = database, sourceRegistry = sourceRegistry, canMirrorRemoteCatalog = ::canMirrorRemoteCatalog,
+        catalogGeneration = ::catalogGeneration, runInTransaction = runInTransaction, nowMsProvider = nowMsProvider,
+        persistAlbums = ::persistAlbums, persistSongs = ::persistSongs,
     )
     private val localFolderCatalogStore = LocalFolderCatalogStore(
-        database = database,
-        persistAlbums = ::persistAlbums,
-        persistSongs = ::persistSongs,
+        database = database, persistAlbums = ::persistAlbums, persistSongs = ::persistSongs,
     )
     private val offlineCatalogSearch = OfflineCatalogSearchDelegate(
-        database = database,
-        searchDao = searchDao,
-        artistDao = artistDao,
-        apiClient = apiClient,
-        otherCacheRepository = otherCacheRepository,
-        catalogGeneration = ::catalogGeneration,
-        persistAlbums = ::persistAlbums,
-        persistSongs = ::persistSongs,
+        database = database, searchDao = searchDao, artistDao = artistDao, sourceRegistry = sourceRegistry,
+        canMirrorRemoteCatalog = ::canMirrorRemoteCatalog, otherCacheRepository = otherCacheRepository,
+        catalogGeneration = ::catalogGeneration, persistAlbums = ::persistAlbums, persistSongs = ::persistSongs,
         persistRecommendationMembership = recommendationSignalSync::persistRecommendationMembership,
     )
     private val starredCoordinator = StarredReconciliationCoordinator(
-        songDao = songDao,
-        albumDao = albumDao,
-        artistDao = artistDao,
-        syncMutationDao = syncMutationDao,
-        apiClient = apiClient,
-        otherCacheRepository = otherCacheRepository,
-        effectiveFolder = ::effectiveFolder,
-        catalogGeneration = ::catalogGeneration,
-        runInTransaction = runInTransaction,
-        persistAlbums = ::persistAlbums,
-        persistSongs = ::persistSongs,
+        songDao = songDao, albumDao = albumDao, artistDao = artistDao, syncMutationDao = syncMutationDao,
+        sourceRegistry = sourceRegistry, canMirrorRemoteCatalog = ::canMirrorRemoteCatalog,
+        otherCacheRepository = otherCacheRepository, effectiveFolder = ::effectiveFolder,
+        catalogGeneration = ::catalogGeneration, runInTransaction = runInTransaction,
+        persistAlbums = ::persistAlbums, persistSongs = ::persistSongs,
         persistRecommendationMembership = recommendationSignalSync::persistRecommendationMembership,
     )
     private val remoteCatalogSync = RemoteCatalogSyncDelegate(
-        database = database,
-        albumDao = albumDao,
-        songDao = songDao,
-        artistDao = artistDao,
-        genreDao = genreDao,
-        musicFolderDao = musicFolderDao,
-        ledgerDao = ledgerDao,
-        apiClient = apiClient,
-        otherCacheRepository = otherCacheRepository,
-        effectiveFolder = ::effectiveFolder,
-        catalogGeneration = ::catalogGeneration,
-        runInTransaction = runInTransaction,
-        persistAlbums = ::persistAlbums,
-        persistSongs = ::persistSongs,
+        database = database, albumDao = albumDao, songDao = songDao, artistDao = artistDao, genreDao = genreDao,
+        musicFolderDao = musicFolderDao, ledgerDao = ledgerDao, sourceRegistry = sourceRegistry,
+        canMirrorRemoteCatalog = ::canMirrorRemoteCatalog, otherCacheRepository = otherCacheRepository,
+        effectiveFolder = ::effectiveFolder, catalogGeneration = ::catalogGeneration,
+        runInTransaction = runInTransaction, persistAlbums = ::persistAlbums, persistSongs = ::persistSongs,
         persistRecommendationMembership = recommendationSignalSync::persistRecommendationMembership,
     )
     private val onlinePlaylistSync = OnlinePlaylistSync(
-        loadPlaylists = { apiClient.getPlaylists(it) },
-        loadPlaylist = apiClient::getPlaylist,
-        createPlaylist = apiClient::createPlaylist,
-        appendMissingSongs = apiClient::appendMissingPlaylistSongs,
-        removePlaylistSongIndex = { serverId, playlistId, songIndex ->
-            apiClient.updatePlaylist(
-                serverId = serverId,
-                playlistId = playlistId,
-                songIndexesToRemove = listOf(songIndex),
-            )
+        loadPlaylists = { id ->
+            requireSourceRegistry(id).syncCatalogPage(id, CatalogSyncPageRequest(scope = CatalogSyncScope.PLAYLISTS)).getOrThrow().playlists
         },
-        removePlaylistSongIndexes = { serverId, playlistId, songIndexes ->
-            apiClient.updatePlaylist(
-                serverId = serverId,
-                playlistId = playlistId,
-                songIndexesToRemove = songIndexes,
-            )
+        loadPlaylist = { id, playlistId ->
+            requireSourceRegistry(id).getPlaylistDetail(id, Playlist(id = playlistId, serverId = id, name = playlistId), page = 1)
+                .getOrThrow().toPlaylistWithSongs()
+        },
+        createPlaylist = { id, name, songIds ->
+            val registry = requireSourceRegistry(id)
+            val created = registry.createPlaylist(
+                id, PluginPlaylistCreateRequest(title = name, isPrivate = true, initialSongs = songIds.map { Song(id = it, serverId = id, title = it, displayArtist = "") }),
+            ).getOrThrow()
+            registry.getPlaylistDetail(id, created, page = 1).getOrNull()?.toPlaylistWithSongs() ?: PlaylistWithSongs(created)
+        },
+        appendMissingSongs = { id, playlistId, songIds ->
+            val registry = requireSourceRegistry(id)
+            val current = registry.getPlaylistDetail(id, Playlist(id = playlistId, serverId = id, name = playlistId), page = 1)
+                .getOrThrow().toPlaylistWithSongs()
+            val existingIds = current.songs.mapTo(HashSet()) { it.id }
+            val missing = songIds.filter(existingIds::add)
+            if (missing.isNotEmpty()) {
+                registry.addSongsToPlaylist(id, current.playlist, missing.map { Song(id = it, serverId = id, title = it, displayArtist = "") }).getOrThrow()
+            }
+            PlaylistAppendSnapshot(current, missing)
+        },
+        removePlaylistSongIndex = { id, playlistId, songIndex ->
+            requireSourceRegistry(id).removeSongsFromPlaylist(
+                id, Playlist(id = playlistId, serverId = id, name = playlistId), emptyList(), listOf(songIndex),
+            ).getOrThrow()
+        },
+        removePlaylistSongIndexes = { id, playlistId, songIndexes ->
+            requireSourceRegistry(id).removeSongsFromPlaylist(
+                id, Playlist(id = playlistId, serverId = id, name = playlistId), emptyList(), songIndexes,
+            ).getOrThrow()
         },
         replaceList = { serverId, playlists ->
             commitRemotePlaylistList(serverId, playlists, expectedGeneration = null, expectedCatalogGeneration = null)
@@ -197,21 +198,16 @@ class OfflineFirstLibraryRepository internal constructor(
         currentGeneration = otherCacheRepository::currentGeneration,
         currentCatalogGeneration = ::catalogGeneration,
         commitListWithGeneration = { serverId, playlists, startGen, startCatalogGen ->
-            commitRemotePlaylistList(
-                serverId = serverId,
-                playlists = playlists,
-                expectedGeneration = startGen,
-                expectedCatalogGeneration = startCatalogGen,
-            )
+            commitRemotePlaylistList(serverId, playlists, startGen, startCatalogGen)
         },
         commitDetailWithGeneration = { detail, startGen, startCatalogGen ->
-            commitRemotePlaylistDetail(
-                detail = detail,
-                expectedGeneration = startGen,
-                expectedCatalogGeneration = startCatalogGen,
-            )
+            commitRemotePlaylistDetail(detail, startGen, startCatalogGen)
         },
+        canSyncRemote = ::canMirrorRemoteCatalog,
     )
+
+    private fun requireSourceRegistry(serverId: ServerId): SourceRegistry =
+        checkNotNull(sourceRegistry) { "SourceRegistry unavailable for ${serverId.value}" }
 
     private suspend fun commitRemotePlaylistList(
         serverId: ServerId,
@@ -399,7 +395,7 @@ class OfflineFirstLibraryRepository internal constructor(
             .map { it.toImmutableList() }
 
     override suspend fun refreshPlaylists(serverId: ServerId): Result<Unit> = runSuspendCatching {
-        if (serverId.isSubsonicServerId) onlinePlaylistSync.refreshList(serverId)
+        if (canMirrorRemoteCatalog(serverId) && sourceRegistry != null) onlinePlaylistSync.refreshList(serverId)
     }
 
     override fun observePlaylistDetail(
@@ -416,7 +412,7 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         playlistId: String,
     ): Boolean {
-        if (!serverId.isSubsonicServerId || playlistId.isDevicePlaylistId()) return true
+        if (!canMirrorRemoteCatalog(serverId) || playlistId.isDevicePlaylistId()) return true
         val fresh = otherCacheRepository.isFresh(
             serverId = serverId,
             kind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
@@ -436,7 +432,7 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         playlistId: String,
     ): Result<PlaylistWithSongs> = runSuspendCatching {
-        if (!serverId.isSubsonicServerId || playlistId.isDevicePlaylistId()) {
+        if (!canMirrorRemoteCatalog(serverId) || sourceRegistry == null || playlistId.isDevicePlaylistId()) {
             playlistStore.getDetail(serverId, playlistId)
                 ?: throw NoSuchElementException("Playlist not found: $playlistId")
         } else {
@@ -562,7 +558,7 @@ class OfflineFirstLibraryRepository internal constructor(
         remoteCatalogSync.invalidate(serverId)
         starredCoordinator.invalidate(serverId)
         recommendationSignalSync.invalidate(serverId)
-        if (serverId.isSubsonicServerId) {
+        if (canMirrorRemoteCatalog(serverId)) {
             onlinePlaylistSync.withServerLock(serverId) { clearServerDataInRoom(serverId) }
         } else {
             clearServerDataInRoom(serverId)
@@ -570,7 +566,7 @@ class OfflineFirstLibraryRepository internal constructor(
     }
 
     override suspend fun rebuildServerCatalogIndex(serverId: ServerId): Result<Unit> = runSuspendCatching {
-        if (!serverId.isSubsonicServerId) return@runSuspendCatching
+        if (!canMirrorRemoteCatalog(serverId)) return@runSuspendCatching
         bumpCatalogGeneration(serverId)
         offlineCatalogSearch.invalidateSearch(serverId)
         remoteCatalogSync.invalidate(serverId)
@@ -775,9 +771,10 @@ class OfflineFirstLibraryRepository internal constructor(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeAlbumCount(serverId: ServerId, musicFolderId: String?): Flow<Int> {
-        if (!serverId.isSubsonicServerId) {
+        if (serverId.isLocalFolderId) {
             return albumDao.observeCountByServer(serverId.value, null).distinctUntilChanged()
         }
+        if (!canMirrorRemoteCatalog(serverId)) return flowOf(0)
         val folder = musicFolderId?.takeIf { it.isNotBlank() }.orEmpty()
         return remoteKeyDao.observeKey(
             serverId = serverId.value,
@@ -802,27 +799,40 @@ class OfflineFirstLibraryRepository internal constructor(
         maxSongs: Int,
         resetProgress: Boolean,
     ): Result<Int> = runSuspendCatching {
-        if (!serverId.isSubsonicServerId) {
-            return@runSuspendCatching songDao.countByServer(serverId.value)
+        if (!canMirrorRemoteCatalog(serverId) || sourceRegistry == null) {
+            return@runSuspendCatching if (serverId.isLocalFolderId) songDao.countByServer(serverId.value) else 0
         }
         val folder = effectiveFolder(serverId, musicFolderId)
+        val registry = sourceRegistry
+        val fallbackLoader: (suspend (Int) -> FallbackPage)? =
+            if (registry.capabilitiesFor(serverId)?.supportsRandomSongs == true) {
+                { limit ->
+                    val fallback = registry.getRandomSongs(
+                        serverId, PluginRandomSongsRequest(size = limit, musicFolderId = folder),
+                    ).getOrThrow()
+                    check(fallback.all { it.serverId == serverId }) { "Fallback random songs belong to a different server" }
+                    FallbackPage(fallback.size) {
+                        if (fallback.isNotEmpty()) {
+                            persistSongs(serverId, normalizeSongsFolder(fallback, folder), preserveExistingMetadata = true)
+                            recommendationSignalSync.persistRecommendationMembership(serverId, fallback)
+                        }
+                    }
+                }
+            } else {
+                null
+            }
         catalogFullSyncRunner.paginatedFullSync(
-            serverId = serverId,
-            listType = FULL_SONG_SYNC_LIST_TYPE,
-            filterKey = folder.orEmpty(),
-            maxItems = maxSongs,
-            resetProgress = resetProgress,
+            serverId = serverId, listType = FULL_SONG_SYNC_LIST_TYPE, filterKey = folder.orEmpty(),
+            maxItems = maxSongs, resetProgress = resetProgress,
             countPersisted = { songDao.countByServer(serverId.value) },
             fetchPage = { offset, limit ->
-                apiClient.search3Background(
-                    serverId = serverId,
-                    query = "",
-                    artistCount = 0,
-                    albumCount = 0,
-                    songCount = limit,
-                    songOffset = offset,
-                    musicFolderId = folder,
-                )
+                registry.syncCatalogPage(
+                    serverId,
+                    CatalogSyncPageRequest(
+                        scope = CatalogSyncScope.SONGS, cursor = offset.toString(),
+                        limit = limit, musicFolderId = folder, background = true,
+                    ),
+                ).getOrThrow()
             },
             validatePage = { result ->
                 check(
@@ -836,38 +846,12 @@ class OfflineFirstLibraryRepository internal constructor(
                 val batch = result.songs
                 val normalizedSongs = normalizeSongsFolder(batch, folder)
                 val normalizedAlbums = normalizeAlbumsFolder(result.albums.distinctBy { it.id }, folder)
-                if (result.artists.isNotEmpty()) {
-                    artistDao.upsertArtists(result.artists.map { it.toEntity() })
-                }
-                if (normalizedAlbums.isNotEmpty()) {
-                    persistAlbums(serverId, normalizedAlbums, preserveMissingCopyright = true)
-                }
+                if (result.artists.isNotEmpty()) artistDao.upsertArtists(result.artists.map { it.toEntity() })
+                if (normalizedAlbums.isNotEmpty()) persistAlbums(serverId, normalizedAlbums, preserveMissingCopyright = true)
                 persistSongs(serverId, normalizedSongs, preserveExistingMetadata = true)
                 recommendationSignalSync.persistRecommendationMembership(serverId, batch)
             },
-            onFirstPageFallback = { limit ->
-                val fallback = apiClient.getRandomSongs(
-                    serverId = serverId,
-                    size = limit,
-                    musicFolderId = folder,
-                )
-                check(fallback.all { it.serverId == serverId }) {
-                    "Fallback random songs belong to a different server"
-                }
-                FallbackPage(
-                    itemCount = fallback.size,
-                    persistInTx = {
-                        if (fallback.isNotEmpty()) {
-                            persistSongs(
-                                serverId = serverId,
-                                songs = normalizeSongsFolder(fallback, folder),
-                                preserveExistingMetadata = true,
-                            )
-                            recommendationSignalSync.persistRecommendationMembership(serverId, fallback)
-                        }
-                    },
-                )
-            },
+            onFirstPageFallback = fallbackLoader,
         )
     }
 
@@ -876,34 +860,28 @@ class OfflineFirstLibraryRepository internal constructor(
         musicFolderId: String?,
         maxAlbums: Int,
     ): Result<Int> = runSuspendCatching {
-        if (!serverId.isSubsonicServerId) {
-            return@runSuspendCatching albumDao.countByServer(serverId.value)
+        if (!canMirrorRemoteCatalog(serverId) || sourceRegistry == null) {
+            return@runSuspendCatching if (serverId.isLocalFolderId) albumDao.countByServer(serverId.value) else 0
         }
         val folder = effectiveFolder(serverId, musicFolderId)
         catalogFullSyncRunner.paginatedFullSync(
-            serverId = serverId,
-            listType = FULL_ALBUM_SYNC_LIST_TYPE,
-            filterKey = folder.orEmpty(),
-            maxItems = maxAlbums,
-            countPersisted = { albumDao.countByServer(serverId.value) },
+            serverId = serverId, listType = FULL_ALBUM_SYNC_LIST_TYPE, filterKey = folder.orEmpty(),
+            maxItems = maxAlbums, countPersisted = { albumDao.countByServer(serverId.value) },
             fetchPage = { offset, limit ->
-                apiClient.getAlbumList2Background(
-                    serverId = serverId,
-                    type = AlbumListType.ALPHABETICAL_BY_NAME,
-                    size = limit,
-                    offset = offset,
-                    musicFolderId = folder,
-                )
+                sourceRegistry.syncCatalogPage(
+                    serverId,
+                    CatalogSyncPageRequest(
+                        scope = CatalogSyncScope.ALBUM_LIST, cursor = offset.toString(), limit = limit,
+                        musicFolderId = folder, albumListType = AlbumListType.ALPHABETICAL_BY_NAME, background = true,
+                    ),
+                ).getOrThrow().albums
             },
             validatePage = { batch ->
-                check(batch.all { it.serverId == serverId }) {
-                    "Full album results belong to a different server"
-                }
+                check(batch.all { it.serverId == serverId }) { "Full album results belong to a different server" }
             },
             extractPageItemIds = { batch -> batch.map { it.id } },
             persistPageInTx = { batch ->
-                val normalizedAlbums = normalizeAlbumsFolder(batch.distinctBy { it.id }, folder)
-                persistAlbums(serverId, normalizedAlbums, preserveMissingCopyright = true)
+                persistAlbums(serverId, normalizeAlbumsFolder(batch.distinctBy { it.id }, folder), preserveMissingCopyright = true)
             },
         )
     }
@@ -1018,7 +996,7 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         musicFolderId: String?,
     ): Map<String, String> {
-        val folder = if (serverId.isSubsonicServerId) effectiveFolder(serverId, musicFolderId) else null
+        val folder = if (canMirrorRemoteCatalog(serverId)) effectiveFolder(serverId, musicFolderId) else null
         val byGenreRows = albumDao.getByGenreListCoverSamples(
             serverId = serverId.value,
             listType = AlbumListType.BY_GENRE.name,
@@ -1045,18 +1023,19 @@ class OfflineFirstLibraryRepository internal constructor(
         musicFolderId: String?,
     ): String? {
         val trimmedGenre = genre.trim()
-        if (!serverId.isSubsonicServerId || trimmedGenre.isEmpty()) return null
+        val registry = sourceRegistry ?: return null
+        if (!canMirrorRemoteCatalog(serverId) || trimmedGenre.isEmpty()) return null
         val folder = effectiveFolder(serverId, musicFolderId)
         val startCatalogGen = catalogGeneration(serverId)
         val albumCover = runSuspendCatching {
-            apiClient.getAlbumList2Background(
-                serverId = serverId,
-                type = AlbumListType.BY_GENRE,
-                size = 1,
-                offset = 0,
-                genre = trimmedGenre,
-                musicFolderId = folder,
-            )
+            registry.syncCatalogPage(
+                serverId,
+                CatalogSyncPageRequest(
+                    scope = CatalogSyncScope.ALBUM_LIST, cursor = "0", limit = 1,
+                    musicFolderId = folder, albumListType = AlbumListType.BY_GENRE,
+                    genre = trimmedGenre, background = true,
+                ),
+            ).getOrThrow().albums
         }.getOrNull()
             ?.firstOrNull { it.serverId == serverId && !it.coverArtId.isNullOrBlank() }
         if (albumCover != null) {
@@ -1069,20 +1048,16 @@ class OfflineFirstLibraryRepository internal constructor(
             val normalized = normalizeAlbumsFolder(listOf(albumWithGenre), folder)
             runSuspendCatching {
                 runInTransaction {
-                    if (catalogGeneration(serverId) == startCatalogGen) {
-                        persistAlbums(serverId, normalized, true)
-                    }
+                    if (catalogGeneration(serverId) == startCatalogGen) persistAlbums(serverId, normalized, true)
                 }
             }
             return coverArtId
         }
+        if (registry.capabilitiesFor(serverId)?.supportsRandomSongs != true) return null
         val songCover = runSuspendCatching {
-            apiClient.getRandomSongsBackground(
-                serverId = serverId,
-                size = 1,
-                genre = trimmedGenre,
-                musicFolderId = folder,
-            )
+            registry.getRandomSongs(
+                serverId, PluginRandomSongsRequest(size = 1, genre = trimmedGenre, musicFolderId = folder),
+            ).getOrThrow()
         }.getOrNull()
             ?.firstOrNull { it.serverId == serverId && !it.coverArtId.isNullOrBlank() }
         return songCover?.coverArtId?.trim()?.takeIf { it.isNotEmpty() }

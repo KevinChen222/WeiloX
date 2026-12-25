@@ -21,6 +21,7 @@ import com.amplayer.navidrome.core.database.dao.RemoteTrackProbeDao
 import com.amplayer.navidrome.core.database.dao.SearchDao
 import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.database.dao.SongLyricsUserOffsetDao
+import com.amplayer.navidrome.core.database.dao.SourceMigrationLedgerDao
 import com.amplayer.navidrome.core.database.dao.SyncMutationDao
 import com.amplayer.navidrome.core.database.entity.AlbumArtistCrossRef
 import com.amplayer.navidrome.core.database.entity.AlbumEntity
@@ -57,6 +58,7 @@ import com.amplayer.navidrome.core.database.entity.SongFtsEntity
 import com.amplayer.navidrome.core.database.entity.SongGenreCrossRef
 import com.amplayer.navidrome.core.database.entity.SongLyricsCacheEntity
 import com.amplayer.navidrome.core.database.entity.SongLyricsUserOffsetEntity
+import com.amplayer.navidrome.core.database.entity.SourceMigrationLedgerEntity
 
 /**
  * Offline-first Room SSOT database for multi-server Navidrome / OpenSubsonic metadata,
@@ -101,8 +103,9 @@ import com.amplayer.navidrome.core.database.entity.SongLyricsUserOffsetEntity
         DailyRecommendationScopeStateEntity::class,
         DailyRecommendationSnapshotEntity::class,
         DailyRecommendationSourceEntity::class,
+        SourceMigrationLedgerEntity::class,
     ],
-    version = 15,
+    version = 16,
     exportSchema = true,
 )
 @TypeConverters(DatabaseConverters::class)
@@ -125,4 +128,5 @@ abstract class AmPlayerDatabase : RoomDatabase() {
     abstract fun localRootDao(): LocalRootDao
     abstract fun localFolderBrowseDao(): LocalFolderBrowseDao
     abstract fun dailyRecommendationDao(): DailyRecommendationDao
+    abstract fun sourceMigrationLedgerDao(): SourceMigrationLedgerDao
 }

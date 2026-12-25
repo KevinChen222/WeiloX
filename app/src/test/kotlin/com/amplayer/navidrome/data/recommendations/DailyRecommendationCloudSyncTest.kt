@@ -2,26 +2,24 @@ package com.amplayer.navidrome.data.recommendations
 
 import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.database.recommendations.RecommendationSnapshot
-import com.amplayer.navidrome.core.model.Album
-import com.amplayer.navidrome.core.model.Artist
-import com.amplayer.navidrome.core.model.Genre
-import com.amplayer.navidrome.core.model.MusicFolder
-import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.PlaylistPrivacyException
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.model.AlbumListType
-import com.amplayer.navidrome.core.model.AlbumWithSongs
-import com.amplayer.navidrome.core.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
-import com.amplayer.navidrome.core.model.PlaylistWithSongs
-import com.amplayer.navidrome.core.model.SearchResults
 import com.amplayer.navidrome.core.model.StarredItems
+import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.MusicSource
+import com.amplayer.navidrome.core.source.PluginCatalogPage
+import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
+import com.amplayer.navidrome.core.source.PluginPlaylistDetail
+import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
+import com.amplayer.navidrome.core.source.PluginPlaylistReplaceRequest
+import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
+import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.buildLibraryOverviewState
 import java.io.IOException
 import java.time.LocalDate
@@ -29,6 +27,9 @@ import java.time.ZoneId
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -320,7 +321,7 @@ class DailyRecommendationCloudSyncTest {
         val store = FakeSyncStore(initialDislikes = mutableSetOf("local-bad", "shared-bad"))
         var signalRefreshCalls = 0
         val sync = DailyRecommendationCloudSync(
-            api = api,
+            sourceRegistry = api,
             syncStore = store,
             signalRefresher = RecommendationServerSignalRefresher { _, _ ->
                 signalRefreshCalls++
@@ -382,7 +383,7 @@ class DailyRecommendationCloudSyncTest {
         val failingApi = FakeCloudApi().apply { throwOnAllCalls = IOException("offline") }
         val store = FakeSyncStore(initialDislikes = mutableSetOf("local-bad"))
         val sync = DailyRecommendationCloudSync(
-            api = failingApi,
+            sourceRegistry = failingApi,
             syncStore = store,
             signalRefresher = RecommendationServerSignalRefresher { _, _ -> throw IOException("offline") },
             deviceTagProvider = { "dev-a" },
@@ -1077,13 +1078,145 @@ class DailyRecommendationCloudSyncTest {
         )
     }
 
+    @Test
+    fun `privacy lock-back re-locks playlist inside NonCancellable when server flips created or replaced playlist public`() = runTest {
+        val api = FakeCloudApi().apply { flipPublicOnCreate = true }
+        val store = FakeSyncStore()
+        val pendingStore = InMemoryDailyRecommendationPendingSyncStore()
+        val sync = createSync(api, store, deviceTag = "dev-lock", pendingStore = pendingStore)
+
+        val outcome = sync.publishAndVerifyDailySnapshot(
+            server = server,
+            scope = scope,
+            day = todayEpochDay,
+            manualOrdinal = 0,
+            algorithmVersion = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
+            songs = listOf(song("s1")),
+            nowMs = 1_733_550_000_000L,
+            zoneId = zone,
+        )
+
+        assertEquals(PublishVerifyOutcome.Skipped, outcome)
+        assertNull(pendingStore.getPendingPublish(serverId, todayEpochDay))
+        assertTrue(
+            "Expected privacy lock-back call with isPublic=false",
+            api.updateCalls.any { it.isPublic == false },
+        )
+        val created = api.getPlaylists(serverId).single()
+        assertFalse("Created playlist must be locked back to private", created.isPublic)
+    }
+
+    @Test
+    fun `cloud sync skips gracefully with zero calls for local folders or sources lacking playlist write capabilities`() = runTest {
+        val localServer = ServerConfig(
+            id = ServerId("local:music"),
+            name = "Local",
+            primaryUrl = "content://local",
+            username = "local",
+            kind = ServerKind.LOCAL_FOLDER,
+        )
+        val ordinaryPluginId = ServerId("plugin:ordinary.stream")
+        val ordinaryPluginServer = ServerConfig(
+            id = ordinaryPluginId,
+            name = "Ordinary Plugin",
+            primaryUrl = "plugin://ordinary.stream",
+            username = "alice",
+            kind = ServerKind.PLUGIN,
+        )
+        val noReplaceApi = FakeCloudApi(
+            serverId = ordinaryPluginId,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsUserPlaylists = true,
+                supportsPlaylistCreate = true,
+                supportsPlaylistEditTracks = true,
+                supportsPlaylistMetadataUpdate = true,
+                supportsPlaylistTrackReplacement = false,
+            ),
+        )
+        val store = FakeSyncStore()
+        val sync = createSync(noReplaceApi, store, deviceTag = "dev-skip")
+
+        assertFalse(sync.canSync(localServer))
+        assertFalse(sync.canSync(ordinaryPluginServer))
+        assertNull(sync.fetchAccountPlaylists(localServer))
+        assertNull(sync.fetchAccountPlaylists(ordinaryPluginServer))
+
+        sync.syncSignalsAndDislikes(ordinaryPluginServer, nowMs = 1_733_550_000_000L)
+        val adopt = sync.tryAdoptRemoteDailySnapshot(
+            server = ordinaryPluginServer,
+            scope = DailyScope.from(ordinaryPluginServer),
+            day = todayEpochDay,
+            localOrdinal = 0,
+            nowMs = 1_733_550_000_000L,
+        )
+        val publish = sync.publishAndVerifyDailySnapshot(
+            server = ordinaryPluginServer,
+            scope = DailyScope.from(ordinaryPluginServer),
+            day = todayEpochDay,
+            manualOrdinal = 0,
+            algorithmVersion = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
+            songs = listOf(Song(id = "p1", serverId = ordinaryPluginId, title = "P1", displayArtist = "A")),
+            nowMs = 1_733_550_000_000L,
+            zoneId = zone,
+        )
+        sync.syncDislike(ordinaryPluginServer, songId = "p1")
+
+        assertNull(adopt.adoptedSnapshot)
+        assertEquals(PublishVerifyOutcome.Skipped, publish)
+        assertEquals(0, noReplaceApi.totalCalls)
+    }
+
+    @Test
+    fun `plugin source supports cloud recommendation publish and adopt even when ServerConfig username is blank`() = runTest {
+        val pluginServerId = ServerId("plugin:weilox.navidrome@home")
+        val pluginServer = ServerConfig(
+            id = pluginServerId,
+            name = "Navidrome Plugin",
+            primaryUrl = "https://music.example.com",
+            username = "",
+            kind = ServerKind.PLUGIN,
+        )
+        val pluginScope = DailyScope.from(pluginServer)
+        val api = FakeCloudApi(serverId = pluginServerId)
+        val store = FakeSyncStore()
+        val sync = createSync(api, store, deviceTag = "dev-plugin")
+
+        assertTrue(sync.canSync(pluginServer))
+        val track = Song(id = "ps-1", serverId = pluginServerId, title = "Plugin Song", displayArtist = "Artist")
+        val published = sync.publishAndVerifyDailySnapshot(
+            server = pluginServer,
+            scope = pluginScope,
+            day = todayEpochDay,
+            manualOrdinal = 0,
+            algorithmVersion = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
+            songs = listOf(track),
+            nowMs = 1_733_550_000_000L,
+            zoneId = zone,
+        )
+        assertTrue(published is PublishVerifyOutcome.Published)
+        val playlistId = (published as PublishVerifyOutcome.Published).playlistId
+        assertFalse(api.getPlaylist(pluginServerId, playlistId).playlist.isPublic)
+
+        val peerSync = createSync(api, FakeSyncStore(), deviceTag = "dev-plugin-peer")
+        val adopted = peerSync.tryAdoptRemoteDailySnapshot(
+            server = pluginServer,
+            scope = pluginScope,
+            day = todayEpochDay,
+            localOrdinal = 0,
+            nowMs = 1_733_550_050_000L,
+        )
+        assertNotNull(adopted.adoptedSnapshot)
+        assertEquals(playlistId, adopted.existingPlaylistId)
+        assertEquals(listOf("ps-1"), adopted.adoptedSnapshot?.songs?.map(Song::id))
+    }
+
     private fun createSync(
-        api: SubsonicApiClient,
+        api: SourceRegistry,
         store: DailyRecommendationSyncStore,
         deviceTag: String,
         pendingStore: DailyRecommendationPendingSyncStore = InMemoryDailyRecommendationPendingSyncStore(),
     ): DailyRecommendationCloudSync = DailyRecommendationCloudSync(
-        api = api,
+        sourceRegistry = api,
         syncStore = store,
         signalRefresher = RecommendationServerSignalRefresher { _, _ -> 0 },
         deviceTagProvider = { deviceTag },
@@ -1155,7 +1288,10 @@ class DailyRecommendationCloudSyncTest {
         val songIndexesToRemove: List<Int>,
     )
 
-    private class FakeCloudApi : SubsonicApiClient {
+    private class FakeCloudApi(
+        private val serverId: ServerId = ServerId("srv-device-a"),
+        private val capabilities: SourceCapabilities = CLOUD_RECO_CAPABILITIES,
+    ) : SourceRegistry {
         private val playlists = LinkedHashMap<String, Playlist>()
         private val playlistSongs = LinkedHashMap<String, MutableList<Song>>()
         private var nextId = 1
@@ -1163,8 +1299,11 @@ class DailyRecommendationCloudSyncTest {
         val getPlaylistOverrides = LinkedHashMap<String, PlaylistWithSongs>()
         var failCreateWithPlaylistId = false
         var throwPrivacyOnCreateWithPlaylistId = false
+        var flipPublicOnCreate = false
         var readBackOverride: PlaylistWithSongs? = null
         var throwOnAllCalls: Exception? = null
+        var totalCalls: Int = 0
+            private set
 
         fun putPlaylist(playlist: Playlist, songs: List<Song>) {
             playlists[playlist.id] = playlist
@@ -1172,130 +1311,164 @@ class DailyRecommendationCloudSyncTest {
         }
 
         private fun checkFailure() {
+            totalCalls++
             throwOnAllCalls?.let { throw it }
         }
 
-        override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> {
-            checkFailure()
-            return playlists.values.toImmutableList()
-        }
+        fun getPlaylists(serverId: ServerId, username: String? = null): ImmutableList<Playlist> =
+            playlists.values.toImmutableList()
 
-        override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs {
-            checkFailure()
-            getPlaylistOverrides[playlistId]?.let { return it }
-            readBackOverride?.let { override ->
-                if (override.playlist.id == playlistId) return override
-            }
+        fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs {
             val pl = checkNotNull(playlists[playlistId]) { "Missing playlist $playlistId" }
             val tracks = playlistSongs[playlistId].orEmpty()
             return PlaylistWithSongs(pl.copy(songCount = tracks.size), tracks.toImmutableList())
         }
 
-        override suspend fun createPlaylist(
-            serverId: ServerId,
-            name: String,
-            songIds: List<String>,
-            playlistId: String?,
-        ): PlaylistWithSongs {
-            checkFailure()
-            if (playlistId != null && throwPrivacyOnCreateWithPlaylistId) {
-                throw PlaylistPrivacyException(playlistId, "Refusing to overwrite a public playlist.")
-            }
-            if (playlistId != null && failCreateWithPlaylistId) {
-                throw UnsupportedOperationException("createPlaylist replace unsupported")
-            }
-            val id = playlistId ?: "pl-created-${nextId++}"
-            val existing = playlists[id]
-            val pl = existing?.copy(name = name, songCount = songIds.size) ?: Playlist(
-                id = id,
-                serverId = serverId,
-                name = name,
-                owner = "alice",
-                songCount = songIds.size,
-            )
-            val tracks = songIds.map { Song(id = it, serverId = serverId, title = "Track $it", displayArtist = "Artist") }
-            putPlaylist(pl, tracks)
-            return PlaylistWithSongs(pl, tracks.toImmutableList())
-        }
+        private val musicSource = object : MusicSource {
+            override val serverId: ServerId = this@FakeCloudApi.serverId
+            override val displayName: String = "Fake Cloud Source"
+            override val capabilities: SourceCapabilities = this@FakeCloudApi.capabilities
 
-        override suspend fun updatePlaylist(
-            serverId: ServerId,
-            playlistId: String,
-            name: String?,
-            comment: String?,
-            isPublic: Boolean?,
-            songIdsToAdd: List<String>,
-            songIndexesToRemove: List<Int>,
-        ) {
-            checkFailure()
-            updateCalls += UpdateCall(
-                playlistId = playlistId,
-                name = name,
-                comment = comment,
-                isPublic = isPublic,
-                songIdsToAdd = songIdsToAdd,
-                songIndexesToRemove = songIndexesToRemove,
-            )
-            val pl = checkNotNull(playlists[playlistId]) { "Missing playlist $playlistId" }
-            val tracks = playlistSongs.getOrPut(playlistId) { mutableListOf() }
-            if (songIndexesToRemove.isNotEmpty()) {
-                songIndexesToRemove.sortedDescending().forEach { idx ->
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia? = null
+
+            override suspend fun getUserPlaylists(page: Int): Result<PluginUserPlaylistsPage> = runCatching {
+                checkFailure()
+                PluginUserPlaylistsPage(created = playlists.values.toImmutableList(), isEnd = true)
+            }
+
+            override suspend fun getPlaylistDetail(playlist: Playlist, page: Int): Result<PluginPlaylistDetail> = runCatching {
+                checkFailure()
+                val detail = getPlaylistOverrides[playlist.id]
+                    ?: readBackOverride?.takeIf { it.playlist.id == playlist.id }
+                    ?: getPlaylist(serverId, playlist.id)
+                PluginPlaylistDetail(
+                    playlist = detail.playlist,
+                    page = PluginCatalogPage(items = detail.songs, isEnd = true),
+                )
+            }
+
+            override suspend fun createPlaylist(request: PluginPlaylistCreateRequest): Result<Playlist> = runCatching {
+                checkFailure()
+                val id = "pl-created-${nextId++}"
+                val pl = Playlist(
+                    id = id,
+                    serverId = serverId,
+                    name = request.title,
+                    owner = "alice",
+                    isPublic = if (flipPublicOnCreate) true else !request.isPrivate,
+                    songCount = request.initialSongs.size,
+                )
+                val tracks = request.initialSongs.map {
+                    Song(id = it.id, serverId = serverId, title = "Track ${it.id}", displayArtist = "Artist")
+                }
+                putPlaylist(pl, tracks)
+                pl
+            }
+
+            override suspend fun replacePlaylistTracks(
+                playlist: Playlist,
+                songs: List<Song>,
+                request: PluginPlaylistReplaceRequest,
+            ): Result<PlaylistWithSongs> = runCatching {
+                checkFailure()
+                if (throwPrivacyOnCreateWithPlaylistId) {
+                    throw PlaylistPrivacyException(playlist.id, "Refusing to overwrite a public playlist.")
+                }
+                if (failCreateWithPlaylistId) {
+                    throw UnsupportedOperationException("replacePlaylistTracks unsupported")
+                }
+                val existing = playlists[playlist.id]
+                val isPublic = request.isPrivate?.let { !it } ?: existing?.isPublic ?: false
+                val pl = existing?.copy(
+                    name = request.name ?: existing.name,
+                    songCount = songs.size,
+                    isPublic = isPublic,
+                ) ?: Playlist(
+                    id = playlist.id,
+                    serverId = serverId,
+                    name = request.name ?: playlist.name,
+                    owner = "alice",
+                    isPublic = isPublic,
+                    songCount = songs.size,
+                )
+                val tracks = songs.map {
+                    Song(id = it.id, serverId = serverId, title = "Track ${it.id}", displayArtist = "Artist")
+                }
+                putPlaylist(pl, tracks)
+                PlaylistWithSongs(pl, tracks.toImmutableList())
+            }
+
+            override suspend fun updatePlaylistMetadata(
+                playlist: Playlist,
+                patch: PluginPlaylistMetadataPatch,
+            ): Result<Playlist> = runCatching {
+                checkFailure()
+                val isPublic = patch.isPrivate?.let { !it }
+                updateCalls += UpdateCall(
+                    playlistId = playlist.id,
+                    name = patch.title,
+                    comment = patch.description,
+                    isPublic = isPublic,
+                    songIdsToAdd = emptyList(),
+                    songIndexesToRemove = emptyList(),
+                )
+                val current = checkNotNull(playlists[playlist.id]) { "Missing playlist ${playlist.id}" }
+                val updated = current.copy(
+                    name = patch.title ?: current.name,
+                    comment = patch.description ?: current.comment,
+                    isPublic = isPublic ?: current.isPublic,
+                )
+                playlists[playlist.id] = updated
+                updated
+            }
+
+            override suspend fun addSongsToPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> = runCatching {
+                checkFailure()
+                val tracks = playlistSongs.getOrPut(playlist.id) { mutableListOf() }
+                songs.forEach { song ->
+                    tracks += Song(id = song.id, serverId = serverId, title = "Track ${song.id}", displayArtist = "Artist")
+                }
+                playlists[playlist.id]?.let { playlists[playlist.id] = it.copy(songCount = tracks.size) }
+            }
+
+            override suspend fun removeSongsFromPlaylist(
+                playlist: Playlist,
+                songs: List<Song>,
+                songIndexes: List<Int>,
+            ): Result<Unit> = runCatching {
+                checkFailure()
+                val tracks = playlistSongs.getOrPut(playlist.id) { mutableListOf() }
+                songIndexes.sortedDescending().forEach { idx ->
                     if (idx in tracks.indices) tracks.removeAt(idx)
                 }
+                playlists[playlist.id]?.let { playlists[playlist.id] = it.copy(songCount = tracks.size) }
             }
-            if (songIdsToAdd.isNotEmpty()) {
-                songIdsToAdd.forEach { id ->
-                    tracks += Song(id = id, serverId = serverId, title = "Track $id", displayArtist = "Artist")
-                }
-            }
-            playlists[playlistId] = pl.copy(
-                name = name ?: pl.name,
-                comment = comment ?: pl.comment,
-                isPublic = isPublic ?: pl.isPublic,
-                songCount = tracks.size,
-            )
         }
 
-        override suspend fun getOpenSubsonicExtensions(
-            baseUrl: String,
-            fallbackUrl: String?,
-            allowInsecureHttp: Boolean,
-            pinnedCertSha256: String?,
-        ): OpenSubsonicCapabilities = OpenSubsonicCapabilities()
+        private val _sources = MutableStateFlow<ImmutableList<MusicSource>>(persistentListOf(musicSource))
+        override val sources: StateFlow<ImmutableList<MusicSource>> = _sources.asStateFlow()
 
-        override suspend fun ping(server: ServerConfig, secret: String): PingResult = PingResult(isOpenSubsonic = true)
-        override suspend fun ping(serverId: ServerId): PingResult = PingResult(isOpenSubsonic = true)
-        override suspend fun getAlbumList2(
-            serverId: ServerId,
-            type: AlbumListType,
-            size: Int,
-            offset: Int,
-            genre: String?,
-            musicFolderId: String?,
-            fromYear: Int?,
-            toYear: Int?,
-        ): ImmutableList<Album> = persistentListOf()
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs = throw UnsupportedOperationException()
-        override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = persistentListOf()
-        override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = throw UnsupportedOperationException()
-        override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = persistentListOf()
-        override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?): StarredItems = StarredItems()
-        override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = persistentListOf()
-        override suspend fun getIndexes(serverId: ServerId, musicFolderId: String?, ifModifiedSince: Long?): IndexesResult = IndexesResult()
-        override suspend fun search3(
-            serverId: ServerId,
-            query: String,
-            artistCount: Int,
-            artistOffset: Int,
-            albumCount: Int,
-            albumOffset: Int,
-            songCount: Int,
-            songOffset: Int,
-            musicFolderId: String?,
-        ): SearchResults = SearchResults()
-        override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> = persistentListOf()
-        override suspend fun getRandomSongs(serverId: ServerId, size: Int, genre: String?, musicFolderId: String?): ImmutableList<Song> = persistentListOf()
-        override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
-        override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
+        override fun getSource(serverId: ServerId): MusicSource? =
+            musicSource.takeIf { it.serverId == serverId }
+
+        override fun capabilitiesFor(serverId: ServerId): SourceCapabilities? =
+            getSource(serverId)?.capabilities ?: super.capabilitiesFor(serverId)
+
+        override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
+    }
+
+    private companion object {
+        val CLOUD_RECO_CAPABILITIES: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+            supportsFullCatalogSync = true,
+            supportsUserPlaylists = true,
+            supportsPlaylistCreate = true,
+            supportsPlaylistEditTracks = true,
+            supportsPlaylistMetadataUpdate = true,
+            supportsPlaylistTrackReplacement = true,
+        )
     }
 }

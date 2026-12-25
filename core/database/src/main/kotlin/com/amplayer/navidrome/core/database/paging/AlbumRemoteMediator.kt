@@ -13,11 +13,13 @@ import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
 import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
 import com.amplayer.navidrome.core.database.mapper.toArtistCrossRefs
 import com.amplayer.navidrome.core.database.mapper.toEntity
+import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.model.AlbumListType
+import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
+import com.amplayer.navidrome.core.source.CatalogSyncScope
+import com.amplayer.navidrome.core.source.SourceRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -37,7 +39,7 @@ class AlbumRemoteMediator internal constructor(
     private val albumDao: AlbumDao,
     private val remoteKeyDao: RemoteKeyDao,
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit,
-    private val apiClient: SubsonicApiClient,
+    private val sourceRegistry: SourceRegistry,
     private val pageSize: Int = DEFAULT_PAGE_SIZE,
     private val cacheTimeoutMs: Long? = null,
     private val clockMs: () -> Long = System::currentTimeMillis,
@@ -52,7 +54,7 @@ class AlbumRemoteMediator internal constructor(
         genre: String?,
         musicFolderId: String?,
         database: AmPlayerDatabase,
-        apiClient: SubsonicApiClient,
+        sourceRegistry: SourceRegistry,
         pageSize: Int = DEFAULT_PAGE_SIZE,
         cacheTimeoutMs: Long? = null,
         clockMs: () -> Long = System::currentTimeMillis,
@@ -67,7 +69,7 @@ class AlbumRemoteMediator internal constructor(
         albumDao = database.albumDao(),
         remoteKeyDao = database.remoteKeyDao(),
         runInTransaction = { block -> database.withTransaction { block() } },
-        apiClient = apiClient,
+        sourceRegistry = sourceRegistry,
         pageSize = pageSize,
         cacheTimeoutMs = cacheTimeoutMs,
         clockMs = clockMs,
@@ -83,10 +85,13 @@ class AlbumRemoteMediator internal constructor(
     private fun effectiveCacheTimeoutMs(): Long =
         cacheTimeoutMs ?: CacheRuntimePolicy.ttlMs(listType.cacheResourceKind())
 
-    override suspend fun initialize(): InitializeAction = if (freshKey() == null) {
-        InitializeAction.LAUNCH_INITIAL_REFRESH
-    } else {
-        InitializeAction.SKIP_INITIAL_REFRESH
+    private fun canMirrorCatalog(): Boolean =
+        !serverId.isLocalFolderId && sourceRegistry.capabilitiesFor(serverId)?.supportsFullCatalogSync == true
+
+    override suspend fun initialize(): InitializeAction = when {
+        !canMirrorCatalog() -> InitializeAction.SKIP_INITIAL_REFRESH
+        freshKey() == null -> InitializeAction.LAUNCH_INITIAL_REFRESH
+        else -> InitializeAction.SKIP_INITIAL_REFRESH
     }
 
     private suspend fun freshKey(): RemoteKeyEntity? =
@@ -133,6 +138,9 @@ class AlbumRemoteMediator internal constructor(
     ): MediatorResult = loadLock.withLock { loadPage(loadType, reuseFreshHead = false) }
 
     private suspend fun loadPage(loadType: LoadType, reuseFreshHead: Boolean): MediatorResult {
+        if (serverId.isLocalFolderId || sourceRegistry.capabilitiesFor(serverId)?.supportsFullCatalogSync != true) {
+            return MediatorResult.Success(endOfPaginationReached = true)
+        }
         if (loadType == LoadType.REFRESH && reuseFreshHead) {
             freshKey()?.let { return MediatorResult.Success(it.endOfPaginationReached) }
         }
@@ -160,21 +168,30 @@ class AlbumRemoteMediator internal constructor(
         val startGen = currentGeneration()
         val startCatalogGen = currentCatalogGeneration()
         return try {
-            val remoteAlbums = apiClient.getAlbumList2(
+            val pageResult = sourceRegistry.syncCatalogPage(
                 serverId = serverId,
-                type = listType,
-                size = pageSize,
-                offset = offset,
-                genre = genre,
-                musicFolderId = musicFolderId,
-            )
+                request = CatalogSyncPageRequest(
+                    scope = CatalogSyncScope.ALBUM_LIST,
+                    cursor = offset.toString(),
+                    limit = pageSize,
+                    musicFolderId = musicFolderId,
+                    albumListType = listType,
+                    genre = genre,
+                    background = false,
+                ),
+            ).getOrThrow()
+            val remoteAlbums = pageResult.albums
 
             currentCoroutineContext().ensureActive()
             check(remoteAlbums.all { it.serverId == serverId }) { "Album page belongs to a different server" }
             val uniqueAlbums = remoteAlbums.distinctBy { it.id }
-            val endOfPaginationReached = remoteAlbums.size < pageSize ||
+            val endOfPaginationReached = pageResult.isEnd || remoteAlbums.size < pageSize ||
                 (listType == AlbumListType.RANDOM && loadType == LoadType.REFRESH)
-            val nextOffset = if (endOfPaginationReached) null else offset + remoteAlbums.size
+            val nextOffset = if (endOfPaginationReached) {
+                null
+            } else {
+                pageResult.nextCursor?.toIntOrNull() ?: (offset + remoteAlbums.size)
+            }
 
             val normalizedAlbums = if (musicFolderId != null) {
                 uniqueAlbums.map { album ->

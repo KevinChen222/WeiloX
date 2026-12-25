@@ -24,32 +24,17 @@ import com.amplayer.navidrome.core.database.dao.SearchDao
 import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.database.dao.SongGenreCoverRow
 import com.amplayer.navidrome.core.database.dao.SongLyricsUserOffsetDao
+import com.amplayer.navidrome.core.database.dao.SourceMigrationLedgerDao
 import com.amplayer.navidrome.core.database.dao.SyncMutationDao
 import com.amplayer.navidrome.core.database.entity.SongArtistCrossRef
 import com.amplayer.navidrome.core.database.entity.SongEntity
 import com.amplayer.navidrome.core.database.entity.SongGenreCrossRef
 import com.amplayer.navidrome.core.database.entity.SongWithRelations
-import com.amplayer.navidrome.core.model.Album
-import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.database.testing.FakeCatalogSourceRegistry
 import com.amplayer.navidrome.core.model.CacheCompleteness
 import com.amplayer.navidrome.core.model.CacheResourceKind
-import com.amplayer.navidrome.core.model.Genre
-import com.amplayer.navidrome.core.model.MusicFolder
-import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
 import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
-import com.amplayer.navidrome.core.model.Playlist
-import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.model.AlbumListType
-import com.amplayer.navidrome.core.model.AlbumWithSongs
-import com.amplayer.navidrome.core.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
-import com.amplayer.navidrome.core.model.PlaylistWithSongs
-import com.amplayer.navidrome.core.model.SearchResults
-import com.amplayer.navidrome.core.model.StarredItems
 import java.lang.reflect.Proxy
 import java.sql.DriverManager
 import kotlinx.collections.immutable.ImmutableList
@@ -174,7 +159,7 @@ class SongRatingRepositoryAndDaoTest {
 
         val repo = OfflineFirstLibraryRepository(
             database = db,
-            apiClient = NoOpSubsonicApiClient(),
+            sourceRegistry = FakeCatalogSourceRegistry(),
             servers = flowOf(persistentListOf()),
             otherCacheRepository = NoOpOtherCacheRepository(),
             runInTransaction = { it() },
@@ -309,6 +294,7 @@ class SongRatingRepositoryAndDaoTest {
         override fun cacheFreshnessLedgerDao(): CacheFreshnessLedgerDao = unusedDao()
         override fun remoteTrackProbeDao(): RemoteTrackProbeDao = unusedDao()
         override fun dailyRecommendationDao(): DailyRecommendationDao = unusedDao()
+        override fun sourceMigrationLedgerDao(): SourceMigrationLedgerDao = unusedDao()
         override fun clearAllTables() = Unit
         override fun createInvalidationTracker(): InvalidationTracker =
             InvalidationTracker(this, emptyMap(), emptyMap(), "songs")
@@ -320,27 +306,6 @@ class SongRatingRepositoryAndDaoTest {
             T::class.java.classLoader,
             arrayOf(T::class.java),
         ) { _, _, _ -> error("unused ${T::class.simpleName}") } as T
-    }
-
-    private class NoOpSubsonicApiClient : SubsonicApiClient {
-        override suspend fun getOpenSubsonicExtensions(baseUrl: String, fallbackUrl: String?, allowInsecureHttp: Boolean, pinnedCertSha256: String?) = OpenSubsonicCapabilities()
-        override suspend fun ping(server: ServerConfig, secret: String) = PingResult()
-        override suspend fun ping(serverId: ServerId) = PingResult()
-        override suspend fun getAlbumList2(serverId: ServerId, type: AlbumListType, size: Int, offset: Int, genre: String?, musicFolderId: String?, fromYear: Int?, toYear: Int?): ImmutableList<Album> = persistentListOf()
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs = error("unused")
-        override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = persistentListOf()
-        override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = error("unused")
-        override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = persistentListOf()
-        override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs = error("unused")
-        override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = persistentListOf()
-        override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?): StarredItems = StarredItems()
-        override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = persistentListOf()
-        override suspend fun getIndexes(serverId: ServerId, musicFolderId: String?, ifModifiedSince: Long?) = IndexesResult()
-        override suspend fun search3(serverId: ServerId, query: String, artistCount: Int, artistOffset: Int, albumCount: Int, albumOffset: Int, songCount: Int, songOffset: Int, musicFolderId: String?) = SearchResults()
-        override suspend fun getRandomSongs(serverId: ServerId, size: Int, genre: String?, musicFolderId: String?): ImmutableList<Song> = persistentListOf()
-        override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> = persistentListOf()
-        override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
-        override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
     }
 
     private class NoOpOtherCacheRepository : OtherCacheRepository {

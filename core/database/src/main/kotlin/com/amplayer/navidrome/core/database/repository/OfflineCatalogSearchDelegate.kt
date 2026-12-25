@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.database.repository
 
 import androidx.room.withTransaction
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
 import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.SearchUiResult
@@ -15,19 +16,23 @@ import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.SearchResults
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.core.source.SourceRegistry
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Orchestrates debounced `search3` online search, Room FTS4 + LIKE offline catalog fallback, and
- * generation-fenced persistence of online search hits.
+ * Orchestrates debounced online search via [SourceRegistry], Room FTS4 + LIKE offline catalog
+ * fallback, and generation-fenced persistence of online search hits for mirror-eligible sources.
  */
 internal class OfflineCatalogSearchDelegate(
     private val database: AmPlayerDatabase,
     private val searchDao: SearchDao,
     private val artistDao: ArtistDao,
-    private val apiClient: SubsonicApiClient,
+    private val sourceRegistry: SourceRegistry?,
+    private val canMirrorRemoteCatalog: (ServerId) -> Boolean,
     private val otherCacheRepository: OtherCacheRepository,
     private val catalogGeneration: (ServerId) -> Long,
     private val persistAlbums: suspend (ServerId, List<Album>, Boolean) -> Unit,
@@ -43,46 +48,69 @@ internal class OfflineCatalogSearchDelegate(
         queryFlow: Flow<String>,
         offlineOnly: Boolean,
         musicFolderId: String?,
-    ): Flow<SearchUiResult> = searchCoordinator.search(
-        queryFlow = queryFlow,
-        scope = SearchCoordinator.Scope(serverId, musicFolderId),
-        offlineOnly = offlineOnly || !serverId.isSubsonicServerId,
-        onlineSearch = { query ->
-            apiClient.search3(
-                serverId = serverId,
-                query = query,
-                artistCount = SEARCH_ARTIST_LIMIT,
-                albumCount = SEARCH_ALBUM_LIMIT,
-                songCount = SEARCH_SONG_LIMIT,
-                musicFolderId = musicFolderId,
-            ).also { results ->
-                check(
-                    results.artists.all { it.serverId == serverId } &&
-                        results.albums.all { it.serverId == serverId } &&
-                        results.songs.all { it.serverId == serverId },
-                ) { "Search results belong to a different server" }
-            }
-        },
-        offlineSearch = { query ->
-            searchOfflineLocal(
-                serverId = serverId,
-                rawQuery = query,
-                musicFolderId = if (!serverId.isSubsonicServerId) null else musicFolderId,
-                allowLikeFallback = true,
-            )
-        },
-        onlineFusionSearch = { query ->
-            searchOfflineLocal(
-                serverId = serverId,
-                rawQuery = query,
-                musicFolderId = if (!serverId.isSubsonicServerId) null else musicFolderId,
-                allowLikeFallback = false,
-            )
-        },
-        onOnlineResultsPersisted = { onlineResults ->
-            persistSearchResults(serverId = serverId, results = onlineResults)
-        },
-    )
+    ): Flow<SearchUiResult> {
+        val remoteAllowed = canMirrorRemoteCatalog(serverId) &&
+            sourceRegistry?.capabilitiesFor(serverId)?.supportsSearch == true
+        return searchCoordinator.search(
+            queryFlow = queryFlow,
+            scope = SearchCoordinator.Scope(serverId, musicFolderId),
+            offlineOnly = offlineOnly || !remoteAllowed,
+            onlineSearch = { query ->
+                val registry = checkNotNull(sourceRegistry) { "SourceRegistry unavailable for ${serverId.value}" }
+                searchViaSourceRegistry(registry, serverId, query)
+            },
+            offlineSearch = { query ->
+                searchOfflineLocal(
+                    serverId = serverId,
+                    rawQuery = query,
+                    musicFolderId = if (!canMirrorRemoteCatalog(serverId)) null else musicFolderId,
+                    allowLikeFallback = true,
+                )
+            },
+            onlineFusionSearch = { query ->
+                searchOfflineLocal(
+                    serverId = serverId,
+                    rawQuery = query,
+                    musicFolderId = if (!canMirrorRemoteCatalog(serverId)) null else musicFolderId,
+                    allowLikeFallback = false,
+                )
+            },
+            onOnlineResultsPersisted = { onlineResults ->
+                persistSearchResults(serverId = serverId, results = onlineResults)
+            },
+        )
+    }
+
+    private suspend fun searchViaSourceRegistry(
+        registry: SourceRegistry,
+        serverId: ServerId,
+        query: String,
+    ): SearchResults = coroutineScope {
+        val artistsDeferred = async {
+            runSuspendCatching { registry.search(serverId, query, PluginSearchType.ARTIST, page = 1).getOrThrow().artists }
+        }
+        val albumsDeferred = async {
+            runSuspendCatching { registry.search(serverId, query, PluginSearchType.ALBUM, page = 1).getOrThrow().albums }
+        }
+        val songsDeferred = async {
+            runSuspendCatching { registry.search(serverId, query, PluginSearchType.SONG, page = 1).getOrThrow().songs }
+        }
+        val artistsRes = artistsDeferred.await()
+        val albumsRes = albumsDeferred.await()
+        val songsRes = songsDeferred.await()
+        if (artistsRes.isFailure && albumsRes.isFailure && songsRes.isFailure) {
+            throw (songsRes.exceptionOrNull() ?: albumsRes.exceptionOrNull() ?: artistsRes.exceptionOrNull()!!)
+        }
+        val artists = artistsRes.getOrNull().orEmpty().take(SEARCH_ARTIST_LIMIT).toImmutableList()
+        val albums = albumsRes.getOrNull().orEmpty().take(SEARCH_ALBUM_LIMIT).toImmutableList()
+        val songs = songsRes.getOrNull().orEmpty().take(SEARCH_SONG_LIMIT).toImmutableList()
+        check(
+            artists.all { it.serverId == serverId } &&
+                albums.all { it.serverId == serverId } &&
+                songs.all { it.serverId == serverId },
+        ) { "Search results belong to a different server" }
+        SearchResults(artists = artists, albums = albums, songs = songs)
+    }
 
     fun invalidateSearch(serverId: ServerId) = searchCoordinator.invalidate(serverId)
 
@@ -172,7 +200,7 @@ internal class OfflineCatalogSearchDelegate(
     }
 
     private suspend fun persistSearchResults(serverId: ServerId, results: SearchResults) {
-        if (results.isEmpty) return
+        if (results.isEmpty || !canMirrorRemoteCatalog(serverId)) return
         val startGen = otherCacheRepository.currentGeneration()
         val startCatalogGen = catalogGeneration(serverId)
         database.withTransaction {

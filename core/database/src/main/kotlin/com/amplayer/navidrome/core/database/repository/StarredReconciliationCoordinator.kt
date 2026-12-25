@@ -16,7 +16,9 @@ import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.StarredItems
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
+import com.amplayer.navidrome.core.source.CatalogSyncScope
+import com.amplayer.navidrome.core.source.SourceRegistry
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.currentCoroutineContext
@@ -35,7 +37,8 @@ internal class StarredReconciliationCoordinator(
     private val albumDao: AlbumDao,
     private val artistDao: ArtistDao,
     private val syncMutationDao: SyncMutationDao,
-    private val apiClient: SubsonicApiClient,
+    private val sourceRegistry: SourceRegistry?,
+    private val canMirrorRemoteCatalog: (ServerId) -> Boolean,
     private val otherCacheRepository: OtherCacheRepository,
     private val effectiveFolder: suspend (ServerId, String?) -> String?,
     private val catalogGeneration: (ServerId) -> Long,
@@ -112,7 +115,7 @@ internal class StarredReconciliationCoordinator(
         force: Boolean,
         afterQueueDrain: Boolean,
     ): Result<Unit> = runSuspendCatching {
-        if (!serverId.isSubsonicServerId) return@runSuspendCatching
+        if (!canMirrorRemoteCatalog(serverId) || sourceRegistry == null) return@runSuspendCatching
         val folder = effectiveFolder(serverId, musicFolderId)
         val folderScope = folder.orEmpty()
         val scope = LibraryBrowseScope(serverId, folder)
@@ -158,8 +161,14 @@ internal class StarredReconciliationCoordinator(
         }
         val startGen = otherCacheRepository.currentGeneration()
         val startCatalogGen = catalogGeneration(serverId)
-        // The HTTP client treats null as “use the configured folder”. Pin the already resolved scope.
-        val starred = apiClient.getStarred2(serverId = serverId, musicFolderId = musicFolderId.orEmpty())
+        val registry = checkNotNull(sourceRegistry)
+        val starred = registry.syncCatalogPage(
+            serverId = serverId,
+            request = CatalogSyncPageRequest(
+                scope = CatalogSyncScope.STARRED,
+                musicFolderId = musicFolderId.orEmpty(),
+            ),
+        ).getOrThrow().starred ?: StarredItems()
         currentCoroutineContext().ensureActive()
         check(
             starred.artists.all { it.serverId == serverId } &&

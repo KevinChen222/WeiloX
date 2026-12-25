@@ -23,6 +23,7 @@ import com.amplayer.navidrome.core.database.dao.RemoteTrackProbeDao
 import com.amplayer.navidrome.core.database.dao.SearchDao
 import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.database.dao.SongLyricsUserOffsetDao
+import com.amplayer.navidrome.core.database.dao.SourceMigrationLedgerDao
 import com.amplayer.navidrome.core.database.dao.SyncMutationDao
 import com.amplayer.navidrome.core.database.entity.AlbumArtistCrossRef
 import com.amplayer.navidrome.core.database.entity.AlbumEntity
@@ -35,27 +36,22 @@ import com.amplayer.navidrome.core.database.entity.SongArtistCrossRef
 import com.amplayer.navidrome.core.database.entity.SongEntity
 import com.amplayer.navidrome.core.database.entity.SongGenreCrossRef
 import com.amplayer.navidrome.core.database.entity.SongWithRelations
+import com.amplayer.navidrome.core.database.testing.FakeCatalogMusicSource
+import com.amplayer.navidrome.core.database.testing.FakeCatalogSourceRegistry
 import com.amplayer.navidrome.core.model.Album
-import com.amplayer.navidrome.core.model.Artist
-import com.amplayer.navidrome.core.model.CacheCompleteness
-import com.amplayer.navidrome.core.model.CacheResourceKind
-import com.amplayer.navidrome.core.model.Genre
-import com.amplayer.navidrome.core.model.MusicFolder
-import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
-import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
-import com.amplayer.navidrome.core.model.Playlist
-import com.amplayer.navidrome.core.model.ServerConfig
-import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.AlbumWithSongs
-import com.amplayer.navidrome.core.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
-import com.amplayer.navidrome.core.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.CacheCompleteness
+import com.amplayer.navidrome.core.model.CacheResourceKind
+import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
 import com.amplayer.navidrome.core.model.SearchResults
-import com.amplayer.navidrome.core.model.StarredItems
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.CatalogSyncPageResult
+import com.amplayer.navidrome.core.source.CatalogSyncScope
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginSourceException
+import com.amplayer.navidrome.core.source.SourceRegistry
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -452,10 +448,10 @@ class OfflineFirstLibraryFullSyncTest {
             onSearch3Bg = { _, _, _, _, _, offset, _ ->
                 attempts++
                 if (attempts == 1) {
-                    throw com.amplayer.navidrome.core.subsonic.SubsonicApiException(
-                        code = 0,
+                    throw PluginSourceException(
+                        code = PluginErrorCode.RATE_LIMITED,
                         message = "Too Many Requests",
-                        httpStatusCode = 429,
+                        httpStatus = 429,
                         retryAfterMs = 500L,
                     )
                 }
@@ -612,12 +608,12 @@ class OfflineFirstLibraryFullSyncTest {
 
     private fun createRepo(
         db: FakeAmPlayerDatabase,
-        api: SubsonicApiClient,
+        api: SourceRegistry,
         otherCache: OtherCacheRepository = FakeOtherCacheRepository(),
         nowMsProvider: () -> Long = System::currentTimeMillis,
     ): OfflineFirstLibraryRepository = OfflineFirstLibraryRepository(
         database = db,
-        apiClient = api,
+        sourceRegistry = api,
         servers = flowOf(persistentListOf()),
         otherCacheRepository = otherCache,
         runInTransaction = { block -> block() },
@@ -671,82 +667,70 @@ class OfflineFirstLibraryFullSyncTest {
         override suspend fun evictToQuota(allocation: OtherCacheQuotaAllocation) = 0L
     }
 
-    private class RecordingSubsonicApiClient(
+    private inner class RecordingSubsonicApiClient(
         private val onSearch3Bg: (suspend (ServerId, String, Int, Int, Int, Int, String?) -> SearchResults)? = null,
         private val onAlbumList2Bg: (suspend (ServerId, AlbumListType, Int, Int, String?) -> ImmutableList<Album>)? = null,
         private val onAlbumList2: (suspend (ServerId, AlbumListType, Int, Int, String?) -> ImmutableList<Album>)? = null,
         private val onRandomSongs: (suspend (ServerId, Int, String?) -> ImmutableList<Song>)? = null,
         private val onGetAlbum: (suspend (ServerId, String) -> AlbumWithSongs)? = null,
-    ) : SubsonicApiClient {
+    ) : SourceRegistry {
         val search3BgOffsets = mutableListOf<Int>()
         val albumList2BgOffsets = mutableListOf<Int>()
         val albumList2Types = mutableListOf<AlbumListType>()
         val getAlbumIds = mutableListOf<String>()
         var randomSongsCalls = 0
 
-        override suspend fun search3Background(
-            serverId: ServerId,
-            query: String,
-            artistCount: Int,
-            artistOffset: Int,
-            albumCount: Int,
-            albumOffset: Int,
-            songCount: Int,
-            songOffset: Int,
-            musicFolderId: String?,
-        ): SearchResults {
-            search3BgOffsets += songOffset
-            return onSearch3Bg?.invoke(serverId, query, artistCount, albumCount, songCount, songOffset, musicFolderId)
-                ?: SearchResults()
-        }
+        private val source = FakeCatalogMusicSource(
+            serverId = srv,
+            onSyncCatalogPage = { request ->
+                val offset = request.cursor?.toIntOrNull() ?: 0
+                when (request.scope) {
+                    CatalogSyncScope.SONGS -> {
+                        search3BgOffsets += offset
+                        val res = onSearch3Bg?.invoke(srv, "", 0, 0, request.limit, offset, request.musicFolderId)
+                            ?: SearchResults()
+                        CatalogSyncPageResult(
+                            scope = CatalogSyncScope.SONGS,
+                            songs = res.songs,
+                            albums = res.albums,
+                            artists = res.artists,
+                            isEnd = res.songs.isEmpty(),
+                        )
+                    }
+                    CatalogSyncScope.ALBUM_LIST -> {
+                        val type = request.albumListType ?: AlbumListType.ALPHABETICAL_BY_NAME
+                        val albums = if (request.background && onAlbumList2Bg != null) {
+                            albumList2BgOffsets += offset
+                            onAlbumList2Bg.invoke(srv, type, request.limit, offset, request.musicFolderId)
+                        } else {
+                            albumList2Types += type
+                            onAlbumList2?.invoke(srv, type, request.limit, offset, request.musicFolderId)
+                                ?: persistentListOf()
+                        }
+                        CatalogSyncPageResult(
+                            scope = CatalogSyncScope.ALBUM_LIST,
+                            albums = albums,
+                            isEnd = albums.isEmpty(),
+                        )
+                    }
+                    else -> CatalogSyncPageResult(scope = request.scope, isEnd = true)
+                }
+            },
+            onGetRandomSongs = { request ->
+                randomSongsCalls++
+                onRandomSongs?.invoke(srv, request.size, request.musicFolderId) ?: persistentListOf()
+            },
+            onGetAlbumDetail = { album, _ ->
+                getAlbumIds += album.id
+                onGetAlbum?.invoke(srv, album.id) ?: error("unused")
+            },
+        )
+        private val delegate = FakeCatalogSourceRegistry(source)
 
-        override suspend fun getAlbumList2Background(
-            serverId: ServerId,
-            type: AlbumListType,
-            size: Int,
-            offset: Int,
-            genre: String?,
-            musicFolderId: String?,
-            fromYear: Int?,
-            toYear: Int?,
-        ): ImmutableList<Album> {
-            albumList2BgOffsets += offset
-            return onAlbumList2Bg?.invoke(serverId, type, size, offset, musicFolderId) ?: persistentListOf()
-        }
-
-        override suspend fun getRandomSongs(
-            serverId: ServerId,
-            size: Int,
-            genre: String?,
-            musicFolderId: String?,
-        ): ImmutableList<Song> {
-            randomSongsCalls++
-            return onRandomSongs?.invoke(serverId, size, musicFolderId) ?: persistentListOf()
-        }
-
-        override suspend fun getOpenSubsonicExtensions(baseUrl: String, fallbackUrl: String?, allowInsecureHttp: Boolean, pinnedCertSha256: String?) = OpenSubsonicCapabilities()
-        override suspend fun ping(server: ServerConfig, secret: String) = PingResult()
-        override suspend fun ping(serverId: ServerId) = PingResult()
-        override suspend fun getAlbumList2(serverId: ServerId, type: AlbumListType, size: Int, offset: Int, genre: String?, musicFolderId: String?, fromYear: Int?, toYear: Int?): ImmutableList<Album> {
-            albumList2Types += type
-            return onAlbumList2?.invoke(serverId, type, size, offset, musicFolderId) ?: persistentListOf()
-        }
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs {
-            getAlbumIds += albumId
-            return onGetAlbum?.invoke(serverId, albumId) ?: error("unused")
-        }
-        override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> = persistentListOf()
-        override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums = error("unused")
-        override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = persistentListOf()
-        override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs = error("unused")
-        override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = persistentListOf()
-        override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?) = StarredItems()
-        override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = persistentListOf()
-        override suspend fun getIndexes(serverId: ServerId, musicFolderId: String?, ifModifiedSince: Long?) = IndexesResult()
-        override suspend fun search3(serverId: ServerId, query: String, artistCount: Int, artistOffset: Int, albumCount: Int, albumOffset: Int, songCount: Int, songOffset: Int, musicFolderId: String?) = SearchResults()
-        override suspend fun getSimilarSongs2(serverId: ServerId, songId: String, count: Int): ImmutableList<Song> = persistentListOf()
-        override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
-        override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
+        override val sources = delegate.sources
+        override fun getSource(serverId: ServerId) = delegate.getSource(serverId)
+        override fun capabilitiesFor(serverId: ServerId) = delegate.capabilitiesFor(serverId)
+        override fun onActiveSourceSwitched(nextServerId: ServerId?) = delegate.onActiveSourceSwitched(nextServerId)
     }
 
     private class FakeAmPlayerDatabase : AmPlayerDatabase() {
@@ -839,6 +823,7 @@ class OfflineFirstLibraryFullSyncTest {
         } as DailyRecommendationDao
 
         override fun dailyRecommendationDao(): DailyRecommendationDao = dailyDao
+        override fun sourceMigrationLedgerDao(): SourceMigrationLedgerDao = noOpDao()
 
         override fun clearAllTables() = Unit
         override fun createInvalidationTracker(): InvalidationTracker = error("unused")

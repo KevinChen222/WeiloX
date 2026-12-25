@@ -45,15 +45,29 @@ import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.SearchResults
 import com.amplayer.navidrome.core.model.StarredItems
+import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
+import com.amplayer.navidrome.core.source.CatalogSyncPageResult
+import com.amplayer.navidrome.core.source.CatalogSyncScope
+import com.amplayer.navidrome.core.source.MusicSource
+import com.amplayer.navidrome.core.source.PluginAlbumDetail
+import com.amplayer.navidrome.core.source.PluginArtistDetail
+import com.amplayer.navidrome.core.source.PluginCatalogPage
+import com.amplayer.navidrome.core.source.PluginPlaylistDetail
+import com.amplayer.navidrome.core.source.PluginSearchResult
+import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
+import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.SourceRegistry
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -103,7 +117,7 @@ class AmPlayerDatabaseInstrumentedTest {
             .allowMainThreadQueries()
             .build()
         fakeApi = FakeSubsonicApiClient()
-        repository = OfflineFirstLibraryRepository(database = database, apiClient = fakeApi, servers = flowOf(persistentListOf()))
+        repository = OfflineFirstLibraryRepository(database = database, sourceRegistry = fakeApi, servers = flowOf(persistentListOf()))
         playbackPersistence = RoomPlaybackPersistenceRepository(database = database)
         lyricsCacheRepository = RoomLyricsCacheRepository(
             lyricsCacheDao = database.lyricsCacheDao(),
@@ -837,7 +851,7 @@ class AmPlayerDatabaseInstrumentedTest {
             try {
                 val migratedRepo = OfflineFirstLibraryRepository(
                     database = migratedDb,
-                    apiClient = fakeApi,
+                    sourceRegistry = fakeApi,
                     servers = flowOf(persistentListOf()),
                 )
                 val album = migratedDb.albumDao().getAlbum("server-a", "alb-v6-prod")?.toDomain()
@@ -1439,7 +1453,7 @@ class AmPlayerDatabaseInstrumentedTest {
             genre = null,
             musicFolderId = null,
             database = database,
-            apiClient = fakeApi,
+            sourceRegistry = fakeApi,
             pageSize = 50,
         )
 
@@ -1488,111 +1502,100 @@ class AmPlayerDatabaseInstrumentedTest {
         assertEquals("Artist #75", loadedAlbums.last().albumArtists.single().name)
     }
 
-    private class FakeSubsonicApiClient : SubsonicApiClient {
+    private class FakeSubsonicApiClient : SourceRegistry {
         var albumCatalog: List<Album> = emptyList()
         var playlists: ImmutableList<Playlist> = persistentListOf()
         var playlistDetail: PlaylistWithSongs? = null
         var playlistDetailRequests = 0
         var shouldFailSearch: Boolean = false
 
-        override suspend fun getOpenSubsonicExtensions(
-            baseUrl: String,
-            fallbackUrl: String?,
-            allowInsecureHttp: Boolean,
-            pinnedCertSha256: String?,
-        ): OpenSubsonicCapabilities = OpenSubsonicCapabilities()
+        private val caps = SourceCapabilities.PLUGIN_DEFAULT.copy(
+            supportsFullCatalogSync = true,
+            supportsSearch = true,
+            supportsUserPlaylists = true,
+            supportsMusicFolders = true,
+            supportsGenres = true,
+        )
 
-        override suspend fun ping(server: ServerConfig, secret: String): PingResult = PingResult()
+        private fun sourceFor(targetId: ServerId): MusicSource = object : MusicSource {
+            override val serverId: ServerId = targetId
+            override val displayName: String = targetId.value
+            override val capabilities: SourceCapabilities = caps
 
-        override suspend fun ping(serverId: ServerId): PingResult = PingResult()
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia? = null
 
-        override suspend fun getAlbumList2(
-            serverId: ServerId,
-            type: AlbumListType,
-            size: Int,
-            offset: Int,
-            genre: String?,
-            musicFolderId: String?,
-            fromYear: Int?,
-            toYear: Int?,
-        ): ImmutableList<Album> {
-            if (offset >= albumCatalog.size) return persistentListOf()
-            val end = minOf(offset + size, albumCatalog.size)
-            return albumCatalog.subList(offset, end).toImmutableList()
+            override suspend fun syncCatalogPage(request: CatalogSyncPageRequest): Result<CatalogSyncPageResult> =
+                runCatching {
+                    val offset = request.cursor?.toIntOrNull() ?: 0
+                    val size = request.limit
+                    when (request.scope) {
+                        CatalogSyncScope.ALBUM_LIST, CatalogSyncScope.ALBUMS -> {
+                            val page = if (offset >= albumCatalog.size) {
+                                persistentListOf()
+                            } else {
+                                albumCatalog.subList(offset, minOf(offset + size, albumCatalog.size)).toImmutableList()
+                            }
+                            CatalogSyncPageResult(scope = request.scope, albums = page, isEnd = page.size < size)
+                        }
+                        CatalogSyncScope.PLAYLISTS -> {
+                            CatalogSyncPageResult(scope = request.scope, playlists = playlists, isEnd = true)
+                        }
+                        CatalogSyncScope.STARRED -> {
+                            CatalogSyncPageResult(scope = request.scope, starred = StarredItems(), isEnd = true)
+                        }
+                        else -> CatalogSyncPageResult(scope = request.scope, isEnd = true)
+                    }
+                }
+
+            override suspend fun getAlbumDetail(album: Album, page: Int): Result<PluginAlbumDetail> = runCatching {
+                val found = albumCatalog.first { it.id == album.id }
+                PluginAlbumDetail(album = found, page = PluginCatalogPage(items = persistentListOf(), isEnd = true))
+            }
+
+            override suspend fun getArtistDetail(artist: Artist, page: Int): Result<PluginArtistDetail> =
+                Result.success(
+                    PluginArtistDetail(
+                        artist = Artist(id = artist.id, serverId = targetId, name = "Artist"),
+                        albums = PluginCatalogPage(items = persistentListOf(), isEnd = true),
+                    ),
+                )
+
+            override suspend fun getUserPlaylists(page: Int): Result<PluginUserPlaylistsPage> =
+                Result.success(PluginUserPlaylistsPage(created = playlists, isEnd = true))
+
+            override suspend fun getPlaylistDetail(playlist: Playlist, page: Int): Result<PluginPlaylistDetail> =
+                runCatching {
+                    playlistDetailRequests++
+                    val detail = requireNotNull(playlistDetail) { "No fake playlist configured" }
+                    PluginPlaylistDetail(
+                        playlist = detail.playlist,
+                        page = PluginCatalogPage(items = detail.songs, isEnd = true),
+                    )
+                }
+
+            override suspend fun search(
+                query: String,
+                type: PluginSearchType,
+                page: Int,
+            ): Result<PluginSearchResult> = runCatching {
+                if (shouldFailSearch) throw IOException("Simulated network offline")
+                PluginSearchResult(query = query, type = type, page = page, isEnd = true)
+            }
         }
 
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs {
-            val album = albumCatalog.first { it.id == albumId }
-            return AlbumWithSongs(album = album)
-        }
+        private val _sources = MutableStateFlow<ImmutableList<MusicSource>>(persistentListOf())
+        override val sources: StateFlow<ImmutableList<MusicSource>> = _sources.asStateFlow()
 
-        override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> =
-            persistentListOf()
+        override fun getSource(serverId: ServerId): MusicSource? =
+            if (serverId.isLocalFolderId) null else sourceFor(serverId)
 
-        override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums =
-            ArtistWithAlbums(Artist(id = artistId, serverId = serverId, name = "Artist"))
+        override fun capabilitiesFor(serverId: ServerId): SourceCapabilities? =
+            if (serverId.isLocalFolderId) SourceCapabilities.LOCAL_FOLDER_DEFAULT else caps
 
-        override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> = playlists
-
-        override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs {
-            playlistDetailRequests++
-            return requireNotNull(playlistDetail) { "No fake playlist configured" }
-        }
-
-        override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = persistentListOf()
-
-        override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?): StarredItems =
-            StarredItems()
-
-        override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> =
-            persistentListOf()
-
-        override suspend fun getIndexes(
-            serverId: ServerId,
-            musicFolderId: String?,
-            ifModifiedSince: Long?,
-        ): IndexesResult = IndexesResult()
-
-        override suspend fun search3(
-            serverId: ServerId,
-            query: String,
-            artistCount: Int,
-            artistOffset: Int,
-            albumCount: Int,
-            albumOffset: Int,
-            songCount: Int,
-            songOffset: Int,
-            musicFolderId: String?,
-        ): SearchResults {
-            if (shouldFailSearch) throw IOException("Simulated network offline")
-            return SearchResults()
-        }
-
-        override suspend fun getSimilarSongs2(
-            serverId: ServerId,
-            songId: String,
-            count: Int,
-        ): ImmutableList<Song> = persistentListOf()
-
-        override suspend fun getRandomSongs(
-            serverId: ServerId,
-            size: Int,
-            genre: String?,
-            musicFolderId: String?,
-        ): ImmutableList<Song> = persistentListOf()
-
-        override suspend fun star(
-            serverId: ServerId,
-            songId: String?,
-            albumId: String?,
-            artistId: String?,
-        ) = Unit
-
-        override suspend fun unstar(
-            serverId: ServerId,
-            songId: String?,
-            albumId: String?,
-            artistId: String?,
-        ) = Unit
+        override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
     }
 }

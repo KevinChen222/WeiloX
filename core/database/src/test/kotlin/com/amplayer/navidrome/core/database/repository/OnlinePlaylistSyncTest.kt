@@ -9,9 +9,9 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.PlaylistAppendSnapshot
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginSourceException
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -208,7 +208,7 @@ class OnlinePlaylistSyncTest {
         val f = Fixture()
         val original = detail(playlist("p"), "a")
         f.seed(original)
-        f.beforeAppend = { throw SubsonicApiException(50, "Server refused") }
+        f.beforeAppend = { throw PluginSourceException(PluginErrorCode.AUTH_REQUIRED, "Server refused") }
         assertDenied { f.sync.add(serverId, "p", listOf(song("b"))) }
         assertEquals(original, f.cached[serverId to "p"])
 
@@ -258,8 +258,8 @@ class OnlinePlaylistSyncTest {
     }
 
     private suspend fun assertDenied(block: suspend () -> Unit) {
-        val failure = runCatching { block() }.exceptionOrNull() as? SubsonicApiException
-        assertEquals(SubsonicApiException.ERROR_NOT_AUTHORIZED, failure?.code)
+        val failure = runCatching { block() }.exceptionOrNull() as? PluginSourceException
+        assertEquals(PluginErrorCode.AUTH_REQUIRED, failure?.code)
     }
 
     private inner class Fixture {
@@ -301,9 +301,9 @@ class OnlinePlaylistSyncTest {
                 }
             },
             appendMissingSongs = { id, playlistId, requestedIds ->
-                val username = authorization.currentUsername(id) ?: throw SubsonicApiException(50, "Unknown user")
+                val username = authorization.currentUsername(id) ?: throw PluginSourceException(PluginErrorCode.AUTH_REQUIRED, "Unknown user")
                 val current = loadPlaylist(id, playlistId)
-                if (!current.playlist.isWritableBy(id, username)) throw SubsonicApiException(50, "Not writable")
+                if (!current.playlist.isWritableBy(id, username)) throw PluginSourceException(PluginErrorCode.AUTH_REQUIRED, "Not writable")
                 val existing = current.songs.mapTo(HashSet()) { it.id }
                 val missing = requestedIds.filter(existing::add)
                 if (missing.isNotEmpty()) {

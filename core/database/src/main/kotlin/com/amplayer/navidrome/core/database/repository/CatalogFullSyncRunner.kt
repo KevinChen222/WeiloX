@@ -3,8 +3,8 @@ package com.amplayer.navidrome.core.database.repository
 import com.amplayer.navidrome.core.database.dao.RemoteKeyDao
 import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
-import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginSourceException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -243,17 +243,10 @@ internal class CatalogFullSyncRunner(
     private fun extractRateLimitRetryAfterMs(error: Throwable): Long? {
         var current: Throwable? = error
         while (current != null) {
-            when (current) {
-                is SubsonicApiException -> {
-                    if (current.httpStatusCode == 429) {
-                        return current.retryAfterMs ?: DEFAULT_RATE_LIMIT_BACKOFF_MS
-                    }
-                }
-                is SubsonicHttpStatusException -> {
-                    if (current.statusCode == 429) {
-                        return current.retryAfterMs ?: DEFAULT_RATE_LIMIT_BACKOFF_MS
-                    }
-                }
+            if (current is PluginSourceException &&
+                (current.code == PluginErrorCode.RATE_LIMITED || current.httpStatus == 429)
+            ) {
+                return current.retryAfterMs ?: DEFAULT_RATE_LIMIT_BACKOFF_MS
             }
             current = current.cause
         }

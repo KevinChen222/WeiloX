@@ -7,7 +7,9 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
+import com.amplayer.navidrome.core.source.CatalogSyncScope
+import com.amplayer.navidrome.core.source.SourceRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -22,7 +24,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal class RecommendationSignalSyncDelegate(
     private val database: AmPlayerDatabase,
-    private val apiClient: SubsonicApiClient,
+    private val sourceRegistry: SourceRegistry?,
+    private val canMirrorRemoteCatalog: (ServerId) -> Boolean,
     private val catalogGeneration: (ServerId) -> Long,
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit,
     private val nowMsProvider: () -> Long,
@@ -37,7 +40,7 @@ internal class RecommendationSignalSyncDelegate(
     }
 
     suspend fun persistRecommendationMembership(serverId: ServerId, rawSongs: List<Song>) {
-        if (!serverId.isSubsonicServerId) return
+        if (!canMirrorRemoteCatalog(serverId)) return
         // Use the raw response, never the catalog copy with a synthesized request folder.
         val membership = rawSongs.asSequence().filter { it.serverId == serverId }.mapNotNull { song ->
             song.musicFolderId?.takeIf(String::isNotBlank)?.let {
@@ -51,7 +54,8 @@ internal class RecommendationSignalSyncDelegate(
         serverId: ServerId,
         force: Boolean,
     ): Int {
-        if (!serverId.isSubsonicServerId) return 0
+        val registry = sourceRegistry ?: return 0
+        if (!canMirrorRemoteCatalog(serverId)) return 0
         val lock = recoSignalRefreshLocks.computeIfAbsent(serverId) { Mutex() }
         return lock.withLock {
             val nowMs = nowMsProvider()
@@ -61,18 +65,28 @@ internal class RecommendationSignalSyncDelegate(
             }
             val startCatalogGen = catalogGeneration(serverId)
             val recentResult = runSuspendCatching {
-                apiClient.getAlbumList2(
+                registry.syncCatalogPage(
                     serverId = serverId,
-                    type = AlbumListType.RECENT,
-                    size = RECO_SIGNAL_ALBUM_LIST_SIZE,
-                )
+                    request = CatalogSyncPageRequest(
+                        scope = CatalogSyncScope.ALBUM_LIST,
+                        cursor = "0",
+                        limit = RECO_SIGNAL_ALBUM_LIST_SIZE,
+                        albumListType = AlbumListType.RECENT,
+                        background = true,
+                    ),
+                ).getOrThrow().albums
             }
             val frequentResult = runSuspendCatching {
-                apiClient.getAlbumList2(
+                registry.syncCatalogPage(
                     serverId = serverId,
-                    type = AlbumListType.FREQUENT,
-                    size = RECO_SIGNAL_ALBUM_LIST_SIZE,
-                )
+                    request = CatalogSyncPageRequest(
+                        scope = CatalogSyncScope.ALBUM_LIST,
+                        cursor = "0",
+                        limit = RECO_SIGNAL_ALBUM_LIST_SIZE,
+                        albumListType = AlbumListType.FREQUENT,
+                        background = true,
+                    ),
+                ).getOrThrow().albums
             }
             if (recentResult.isFailure && frequentResult.isFailure) {
                 return@withLock 0
@@ -99,7 +113,11 @@ internal class RecommendationSignalSyncDelegate(
             for (albumId in targetAlbumIds) {
                 currentCoroutineContext().ensureActive()
                 val detail = try {
-                    apiClient.getAlbum(serverId = serverId, albumId = albumId)
+                    registry.getAlbumDetail(
+                        serverId = serverId,
+                        album = Album(id = albumId, serverId = serverId, title = albumId, displayArtist = ""),
+                        page = 1,
+                    ).getOrThrow().toAlbumWithSongs()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {

@@ -17,11 +17,12 @@ import com.amplayer.navidrome.core.database.recommendations.PublishedDailyItem
 import com.amplayer.navidrome.core.database.recommendations.RecommendationInputs
 import com.amplayer.navidrome.core.database.recommendations.TargetedWindowRequest
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.DailyRecommendationRollover
-import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import com.amplayer.navidrome.core.playback.download.StreamCacheController
@@ -35,12 +36,11 @@ import com.amplayer.navidrome.core.recommendations.ListenSignal
 import com.amplayer.navidrome.core.recommendations.RankInput
 import com.amplayer.navidrome.core.recommendations.SongServerSignal
 import com.amplayer.navidrome.core.recommendations.TargetedRecallPlanner
-import com.amplayer.navidrome.core.network.ServerRepository
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
-import com.amplayer.navidrome.core.subsonic.SubsonicRouteResult
-import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpStatusException
-import com.amplayer.navidrome.core.subsonic.unsupportedSubsonicRouteId
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
+import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.core.source.PluginSourceException
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -179,7 +179,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
     private val streamCache: StreamCacheController,
     private val networkPolicy: NetworkStreamPolicy,
     private val servers: ServerRepository,
-    private val api: SubsonicApiClient,
+    private val sourceRegistry: SourceRegistry,
     private val cloudSync: DailyRecommendationCloudSync,
 ) : DailyRecommendationsData {
     private val network get() = context.getSystemService(ConnectivityManager::class.java)
@@ -284,10 +284,10 @@ internal class RoomDailyRecommendationsData @Inject constructor(
             songId = songId,
             occurredAtMs = nowMs,
         )
-        if (updated && !scope.local && scope.serverId.isSubsonicServerId) {
+        if (updated && !scope.local && !scope.serverId.isLocalFolderId) {
             cloudAsyncScope.launch {
                 runSuspendCatching {
-                    val config = servers.activeServer.first()?.takeIf { DailyScope.from(it) == scope }
+                    val config = servers.activeServer.first()?.takeIf { DailyScope.from(it) == scope && cloudSync.canSync(it) }
                         ?: return@launch
                     if (offline.first() || !hasNetwork()) {
                         cloudSync.enqueueOfflineDislike(config, songId)
@@ -311,8 +311,8 @@ internal class RoomDailyRecommendationsData @Inject constructor(
     )
 
     override suspend fun flushPendingCloudSync(scope: DailyScope, day: Long, clock: DailyClock) {
-        if (scope.local || !scope.serverId.isSubsonicServerId || offline.first() || !hasNetwork()) return
-        val config = servers.activeServer.first()?.takeIf { DailyScope.from(it) == scope } ?: return
+        if (scope.local || scope.serverId.isLocalFolderId || offline.first() || !hasNetwork()) return
+        val config = servers.activeServer.first()?.takeIf { DailyScope.from(it) == scope && cloudSync.canSync(it) } ?: return
         runSuspendCatching {
             cloudSync.flushPendingOfflineSync(
                 server = config,
@@ -337,8 +337,9 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         if (latest?.revision != previous?.revision || !valid()) return false
         val activeConfig = servers.activeServer.first()?.takeIf { DailyScope.from(it) == scope }
         val accountScopeKey = activeConfig?.let(DailyRecommendationCloudSync::computeAccountScopeKey)
-        val remoteOnline = !scope.local && scope.serverId.isSubsonicServerId &&
-            allowRemote && activeConfig != null && activeConfig.isSubsonic && remoteValid() && !offline.first()
+        val canCloudSync = activeConfig != null && cloudSync.canSync(activeConfig)
+        val remoteOnline = !scope.local && !scope.serverId.isLocalFolderId &&
+            allowRemote && canCloudSync && remoteValid() && !offline.first()
 
         // Stage 2: Sync server signals/dislikes and adopt an existing peer snapshot when available.
         val cloudPreSync = if (remoteOnline && activeConfig != null) {
@@ -423,7 +424,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         // Stage 4: Regular server discovery recall (similar songs + similar artists/top songs + genres).
         val eligibleForDiscovery = !upgrade && !repair &&
             (manual || previous == null || initialRanked.songs.size < MINIMUM_LIST_SIZE || previous.coldUpgradeUsed != true)
-        if (!scope.local && scope.serverId.isSubsonicServerId && allowRemote && eligibleForDiscovery && remoteValid()) {
+        if (!scope.local && !scope.serverId.isLocalFolderId && allowRemote && eligibleForDiscovery && remoteValid()) {
             val baseline = if (localFirst) initialRanked.songs.size else previous?.songs?.size ?: 0
             val discovered = discoverRemoteCandidates(
                 scope = scope,
@@ -523,8 +524,8 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         // Stage 6: Publish to cloud playlist and read back for concurrent-writer convergence, or
         // enqueue an offline publish marker when disconnected so the next online sync replays it.
         // Decoupled from discovery `allowRemote` so online UPGRADE/REPAIR publishes immediately.
-        if (committed && shouldSyncCloud && activeConfig != null && activeConfig.isSubsonic &&
-            !scope.local && scope.serverId.isSubsonicServerId && publishedSongs.isNotEmpty()
+        if (committed && shouldSyncCloud && activeConfig != null && canCloudSync &&
+            !scope.local && !scope.serverId.isLocalFolderId && publishedSongs.isNotEmpty()
         ) {
             val canPublishCloud = remoteValid() && !offline.first()
             if (canPublishCloud) {
@@ -578,9 +579,9 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         )
         if (!valid() || kind == DailyBuildKind.MANUAL) {
             val existingId = playlists?.let {
-                DailyRecommendationCloudSync.findOwnedSystemPlaylist(
+                cloudSync.findOwnedSystemPlaylistFor(
                     playlists = it,
-                    username = server.username,
+                    server = server,
                     name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
                 )?.id
             }
@@ -723,7 +724,11 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         bypassMemoryCooldown: Boolean,
         current: () -> Boolean,
     ): DiscoveryResult {
-        if (scope.local || !scope.serverId.isSubsonicServerId) return DiscoveryResult.EMPTY
+        if (scope.local || scope.serverId.isLocalFolderId) return DiscoveryResult.EMPTY
+        val sourceCaps = sourceRegistry.capabilitiesFor(scope.serverId) ?: return DiscoveryResult.EMPTY
+        if (!sourceCaps.supportsSimilarSongs && !sourceCaps.supportsRandomSongs &&
+            !sourceCaps.supportsSearch && !sourceCaps.supportsArtistInfo
+        ) return DiscoveryResult.EMPTY
         return withTimeoutOrNull(REMOTE_TIMEOUT_MS) {
             remoteLane.withLock {
                 val now = clock.nowMs()
@@ -733,51 +738,36 @@ internal class RoomDailyRecommendationsData @Inject constructor(
                     (store.remoteNotBefore(scope.serverId) ?: 0) > now
                 ) return@withLock DiscoveryResult.EMPTY
                 val config = servers.activeServer.first() ?: return@withLock DiscoveryResult.EMPTY
-                if (!config.isSubsonic || DailyScope.from(config) != scope || !current()) return@withLock DiscoveryResult.EMPTY
-                val routes = config.resolvedEndpoints().filter { it.enabled }
-                val revision = listOf(
-                    routes,
-                    config.routeMode,
-                    config.preferredEndpointId,
-                    config.username,
-                    config.authMode,
-                    config.capabilities,
-                ).hashCode()
-                val guaranteedRoute = if (config.routeMode == EndpointRouteMode.LOCK_PINNED) {
-                    routes.firstOrNull { it.id == config.preferredEndpointId }?.id
-                } else {
-                    routes.singleOrNull()?.id
-                }
-                val selectedRoute = guaranteedRoute ?: servers.routeRuntimeStates.value[scope.serverId]?.selectedEndpointId
-                fun key(route: String?, method: Method) = route?.takeIf { id -> routes.any { it.id == id } }
-                    ?.let { EndpointCapabilityKey(scope.serverId, token, it, revision, method) }
-                fun capability(route: String?, method: Method) = key(route, method)?.let(capabilities::get)
-                    ?.takeIf { now < it.expiresAtMs }?.supported
-                fun mark(route: String?, method: Method, supported: Boolean) {
-                    key(route, method)?.let {
-                        capabilities[it] = EndpointCapability(
-                            supported,
-                            now + if (supported) CAPABILITY_TTL_MS else UNSUPPORTED_TTL_MS,
-                        )
-                    }
+                if (config.isLocalFolder || DailyScope.from(config) != scope || !current()) return@withLock DiscoveryResult.EMPTY
+                val selectedRoute = servers.routeRuntimeStates.value[scope.serverId]?.selectedEndpointId ?: "default"
+                val revision = listOf(config.username, config.authMode, config.capabilities, sourceCaps).hashCode()
+                fun key(method: Method) = EndpointCapabilityKey(scope.serverId, token, selectedRoute, revision, method)
+                fun capability(method: Method) = capabilities[key(method)]?.takeIf { now < it.expiresAtMs }?.supported
+                fun mark(method: Method, supported: Boolean) {
+                    capabilities[key(method)] = EndpointCapability(
+                        supported,
+                        now + if (supported) CAPABILITY_TTL_MS else UNSUPPORTED_TTL_MS,
+                    )
                 }
                 suspend fun defer(delayMs: Long) {
                     val cooldown = delayMs.coerceAtLeast(REMOTE_COOLDOWN_MS)
                     val notBefore = runSuspendCatching { Math.addExact(clock.nowMs(), cooldown) }.getOrDefault(Long.MAX_VALUE)
                     if (current()) store.deferRemote(scope.serverId, token, notBefore)
                 }
-                suspend fun call(method: Method, fetch: suspend () -> SubsonicRouteResult<List<Song>>) = try {
-                    fetch().also { result ->
-                        if (result.retryAfterMs != null) defer(checkNotNull(result.retryAfterMs))
-                        if (current()) mark(result.routeId, method, true)
-                    }
+                suspend fun call(method: Method, fetch: suspend () -> List<Song>): List<Song>? = try {
+                    fetch().also { if (current()) mark(method, true) }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    val route = failure.unsupportedSubsonicRouteId()
-                    if (route != null && current()) mark(route, method, false)
-                    if (route == null && !(method == Method.SIMILAR && missingSeed(failure))) throw failure
-                    null
+                    val pluginError = failure as? PluginSourceException
+                    when {
+                        pluginError?.code == PluginErrorCode.UNSUPPORTED -> {
+                            if (current()) mark(method, false)
+                            null
+                        }
+                        method == Method.SIMILAR && missingSeed(failure) -> null
+                        else -> throw failure
+                    }
                 }
                 fun filterScoped(items: List<Song>): List<Song> = items.asSequence().filter { song ->
                     song.serverId == scope.serverId && song.id.isNotBlank() &&
@@ -785,63 +775,60 @@ internal class RoomDailyRecommendationsData @Inject constructor(
                         song.contentType?.let { !it.startsWith("video/", ignoreCase = true) } != false
                 }.distinctBy(Song::id).toList()
                 val seed = songs.firstOrNull { it.isStarred } ?: songs.firstOrNull { it.playCount > 0 }
-                val trySimilar = scope.folderId == null && seed != null &&
-                    capability(guaranteedRoute, Method.SIMILAR) != false &&
-                    (config.capabilities.serverType.equals("navidrome", ignoreCase = true) ||
-                        capability(selectedRoute, Method.SIMILAR) == true)
+                val trySimilar = sourceCaps.supportsSimilarSongs && scope.folderId == null && seed != null &&
+                    capability(Method.SIMILAR) != false
                 suspend fun random(size: Int = SUPPLEMENT_MAX_SONGS, genre: String? = null) = call(Method.RANDOM) {
-                    api.getRandomSongsBackgroundWithRoute(scope.serverId, size = size, genre = genre, musicFolderId = scope.folderId)
+                    sourceRegistry.getRandomSongs(
+                        scope.serverId,
+                        PluginRandomSongsRequest(size = size, genre = genre, musicFolderId = scope.folderId),
+                    ).getOrThrow()
                 }
                 suspend fun search() = call(Method.SEARCH) {
                     val query = (sequenceOf(seed) + songs.asSequence()).filterNotNull()
                         .map { it.displayArtist.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
-                    api.searchSongsBackgroundWithRoute(scope.serverId, query, SUPPLEMENT_MAX_SONGS, scope.folderId)
+                    sourceRegistry.search(scope.serverId, query, PluginSearchType.SONG, page = 1).getOrThrow().songs
                 }
                 if (!current() || offline.first()) return@withLock DiscoveryResult.EMPTY
                 remoteRetry[scope.serverId] = clock.elapsedMs() + REMOTE_COOLDOWN_MS
                 try {
                     val collected = LinkedHashMap<String, Song>()
                     val similarIds = LinkedHashSet<String>()
-                    var rateLimited = false
-                    var randomSupported = capability(guaranteedRoute, Method.RANDOM) != false
-                    val canSearch = capability(guaranteedRoute, Method.SEARCH) != false
+                    var randomSupported = sourceCaps.supportsRandomSongs && capability(Method.RANDOM) != false
+                    val canSearch = sourceCaps.supportsSearch && capability(Method.SEARCH) != false
 
-                    // Channel 1: getSimilarSongs2 (regular daily discovery when not folder-restricted).
                     if (trySimilar && seed != null) {
-                        val similar = call(Method.SIMILAR) {
-                            api.getSimilarSongs2BackgroundWithRoute(scope.serverId, seed.id, SIMILAR_SONGS_PAGE_SIZE)
-                        }
-                        if (similar?.retryAfterMs != null) rateLimited = true
-                        filterScoped(similar?.value.orEmpty()).forEach { song ->
+                        filterScoped(
+                            call(Method.SIMILAR) {
+                                sourceRegistry.getSimilarSongs(scope.serverId, seed, SIMILAR_SONGS_PAGE_SIZE).getOrThrow()
+                            }.orEmpty(),
+                        ).forEach { song ->
                             collected.putIfAbsent(song.id, song)
                             similarIds += song.id
                         }
                     }
 
-                    // Channel 2: getArtistInfo2 (similar artists) + getTopSongs (regular daily discovery).
-                    if (!rateLimited && scope.folderId == null && collected.size < SUPPLEMENT_MAX_SONGS &&
+                    if (sourceCaps.supportsArtistInfo && scope.folderId == null && collected.size < SUPPLEMENT_MAX_SONGS &&
                         current() && !offline.first()
                     ) {
                         val (seedArtistId, seedArtistName) = resolveSeedArtist(songs, artistAffinity)
-                        val artistNames = LinkedHashSet<String>()
+                        val seedArtists = LinkedHashSet<Artist>()
                         if (seedArtistId != null) {
                             val artistInfo = runSuspendCatching {
-                                api.getArtistInfo2(scope.serverId, seedArtistId, count = MAX_SIMILAR_ARTISTS)
+                                sourceRegistry.getArtistInfo(
+                                    scope.serverId,
+                                    Artist(id = seedArtistId, serverId = scope.serverId, name = seedArtistName ?: seedArtistId),
+                                ).getOrThrow()
                             }.getOrNull()
-                            artistInfo?.similarArtists
-                                ?.asSequence()
-                                ?.map { it.name.trim() }
-                                ?.filter(String::isNotEmpty)
-                                ?.take(MAX_TOP_SONGS_ARTISTS)
-                                ?.forEach(artistNames::add)
+                            artistInfo?.similarArtists?.take(MAX_TOP_SONGS_ARTISTS)?.forEach(seedArtists::add)
                         }
-                        if (artistNames.isEmpty() && !seedArtistName.isNullOrBlank()) {
-                            artistNames += seedArtistName
+                        if (seedArtists.isEmpty() && !seedArtistName.isNullOrBlank()) {
+                            seedArtists += Artist(id = seedArtistId ?: seedArtistName, serverId = scope.serverId, name = seedArtistName)
                         }
-                        for (artistName in artistNames) {
+                        for (artist in seedArtists) {
                             if (collected.size >= SUPPLEMENT_MAX_SONGS || !current() || offline.first()) break
                             val topSongs = runSuspendCatching {
-                                api.getTopSongs(scope.serverId, artistName, count = TOP_SONGS_PER_ARTIST)
+                                sourceRegistry.getArtistWorks(scope.serverId, artist, PluginSearchType.SONG, page = 1)
+                                    .getOrThrow().songs.take(TOP_SONGS_PER_ARTIST)
                             }.getOrNull().orEmpty()
                             filterScoped(topSongs).forEach { song ->
                                 collected.putIfAbsent(song.id, song)
@@ -850,44 +837,31 @@ internal class RoomDailyRecommendationsData @Inject constructor(
                         }
                     }
 
-                    // Channel 3: Top affinity genres via getRandomSongs(genre).
-                    if (!rateLimited && randomSupported && collected.size < SUPPLEMENT_MAX_SONGS &&
-                        current() && !offline.first()
-                    ) {
+                    if (randomSupported && collected.size < SUPPLEMENT_MAX_SONGS && current() && !offline.first()) {
                         val topGenres = resolveTopGenres(scope, songs, genreAffinity, MAX_GENRE_RECALL_CALLS)
                         for (topGenre in topGenres) {
-                            if (rateLimited || collected.size >= SUPPLEMENT_MAX_SONGS || !current() || offline.first()) break
-                            val genreResult = random(size = TARGETED_GENRE_PAGE_SIZE, genre = topGenre)
-                            if (genreResult == null) {
-                                randomSupported = capability(guaranteedRoute, Method.RANDOM) != false
+                            if (collected.size >= SUPPLEMENT_MAX_SONGS || !current() || offline.first()) break
+                            val genreSongs = random(size = TARGETED_GENRE_PAGE_SIZE, genre = topGenre)
+                            if (genreSongs == null) {
+                                randomSupported = capability(Method.RANDOM) != false
                                 if (!randomSupported) break
                                 continue
                             }
-                            if (genreResult.retryAfterMs != null) rateLimited = true
-                            filterScoped(genreResult.value).forEach { song ->
-                                collected.putIfAbsent(song.id, song)
-                            }
+                            filterScoped(genreSongs).forEach { song -> collected.putIfAbsent(song.id, song) }
                         }
                     }
 
-                    // Channel 4: Safe fallback when pool is still below minimum size.
                     val poolStillSmall = collected.isEmpty() || (songs.size + collected.size) < MINIMUM_LIST_SIZE
-                    if (!rateLimited && poolStillSmall && current() && !offline.first()) {
-                        if (randomSupported && capability(guaranteedRoute, Method.RANDOM) != false) {
+                    if (poolStillSmall && current() && !offline.first()) {
+                        if (randomSupported && capability(Method.RANDOM) != false) {
                             val fallback = random(size = SUPPLEMENT_MAX_SONGS, genre = null)
                             if (fallback != null) {
-                                filterScoped(fallback.value).forEach { song ->
-                                    collected.putIfAbsent(song.id, song)
-                                }
+                                filterScoped(fallback).forEach { song -> collected.putIfAbsent(song.id, song) }
                             } else if (canSearch && current() && !offline.first()) {
-                                search()?.value?.let(::filterScoped)?.forEach { song ->
-                                    collected.putIfAbsent(song.id, song)
-                                }
+                                search()?.let(::filterScoped)?.forEach { song -> collected.putIfAbsent(song.id, song) }
                             }
                         } else if (canSearch) {
-                            search()?.value?.let(::filterScoped)?.forEach { song ->
-                                collected.putIfAbsent(song.id, song)
-                            }
+                            search()?.let(::filterScoped)?.forEach { song -> collected.putIfAbsent(song.id, song) }
                         }
                     }
 
@@ -902,8 +876,13 @@ internal class RoomDailyRecommendationsData @Inject constructor(
                     throw cancelled
                 } catch (failure: Exception) {
                     val delayMs = when (failure) {
-                        is SubsonicApiException -> failure.retryAfterMs ?: REMOTE_COOLDOWN_MS.takeIf { failure.httpStatusCode == 429 }
-                        is SubsonicHttpStatusException -> failure.retryAfterMs ?: REMOTE_COOLDOWN_MS.takeIf { failure.statusCode == 429 }
+                        is PluginSourceException -> when {
+                            failure.code == PluginErrorCode.RATE_LIMITED || failure.httpStatus == 429 ->
+                                failure.retryAfterMs ?: REMOTE_COOLDOWN_MS
+                            failure.code == PluginErrorCode.AUTH_REQUIRED || failure.code == PluginErrorCode.AUTH_EXPIRED ->
+                                AUTH_COOLDOWN_MS
+                            else -> null
+                        }
                         is SSLException -> AUTH_COOLDOWN_MS
                         else -> null
                     }
@@ -1000,8 +979,8 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         else -> if (earlySkip) ListenOutcome.EARLY_SKIP else ListenOutcome.QUALIFIED
     }
 
-    private fun missingSeed(failure: Exception): Boolean = failure is SubsonicApiException &&
-        failure.retryAfterMs == null && failure.httpStatusCode == null && failure.code == SubsonicApiException.ERROR_NOT_FOUND
+    private fun missingSeed(failure: Exception): Boolean = failure is PluginSourceException &&
+        failure.retryAfterMs == null && failure.code == PluginErrorCode.UNAVAILABLE
 
     override suspend fun readPlayable(scope: DailyScope, token: String, day: Long, revision: Long): List<Song> {
         if (store.tokenFor(scope.serverId) != token) return emptyList()

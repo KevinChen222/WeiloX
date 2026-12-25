@@ -4,14 +4,18 @@ import android.content.Context
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.database.recommendations.RecommendationSnapshot
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.PlaylistPrivacyException
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
-import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.network.ServerUrlNormalizer
+import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
+import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
+import com.amplayer.navidrome.core.source.PluginPlaylistReplaceRequest
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.SourceRegistry
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.LocalDate
 import java.time.ZoneId
@@ -21,6 +25,7 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -289,7 +294,7 @@ internal sealed interface PublishVerifyOutcome {
 
 @Singleton
 internal class DailyRecommendationCloudSync internal constructor(
-    private val api: SubsonicApiClient,
+    private val sourceRegistry: SourceRegistry,
     private val syncStore: DailyRecommendationSyncStore,
     private val signalRefresher: RecommendationServerSignalRefresher,
     private val deviceTagProvider: suspend () -> String,
@@ -298,38 +303,21 @@ internal class DailyRecommendationCloudSync internal constructor(
     @Inject
     constructor(
         @ApplicationContext context: Context,
-        api: SubsonicApiClient,
+        sourceRegistry: SourceRegistry,
         store: DailyRecommendationStore,
         libraryRepository: LibraryRepository,
     ) : this(
-        api = api,
+        sourceRegistry = sourceRegistry,
         syncStore = object : DailyRecommendationSyncStore {
             override suspend fun adoptRemoteSnapshot(
-                serverId: ServerId,
-                folderKey: String,
-                calendarDay: Int,
-                manualOrdinal: Int,
-                algorithmVersion: Int,
-                songs: List<Song>,
-                nowMs: Long,
+                serverId: ServerId, folderKey: String, calendarDay: Int, manualOrdinal: Int,
+                algorithmVersion: Int, songs: List<Song>, nowMs: Long,
             ): RecommendationSnapshot? = store.adoptRemoteSnapshot(
-                serverId = serverId,
-                folderKey = folderKey,
-                calendarDay = calendarDay,
-                manualOrdinal = manualOrdinal,
-                algorithmVersion = algorithmVersion,
-                songs = songs,
-                nowMs = nowMs,
+                serverId, folderKey, calendarDay, manualOrdinal, algorithmVersion, songs, nowMs,
             )
-
-            override suspend fun mergeRemoteDislikes(
-                serverId: ServerId,
-                songIds: Collection<String>,
-                nowMs: Long,
-            ): Int = store.mergeRemoteDislikes(serverId, songIds, nowMs)
-
-            override suspend fun listDislikedSongIds(serverId: ServerId): Set<String> =
-                store.listDislikedSongIds(serverId)
+            override suspend fun mergeRemoteDislikes(serverId: ServerId, songIds: Collection<String>, nowMs: Long): Int =
+                store.mergeRemoteDislikes(serverId, songIds, nowMs)
+            override suspend fun listDislikedSongIds(serverId: ServerId): Set<String> = store.listDislikedSongIds(serverId)
         },
         signalRefresher = RecommendationServerSignalRefresher { serverId, force ->
             libraryRepository.refreshRecommendationServerSignals(serverId, force)
@@ -338,11 +326,69 @@ internal class DailyRecommendationCloudSync internal constructor(
         pendingStore = SharedPrefsDailyRecommendationPendingSyncStore(context, commentJson),
     )
 
+    fun canSync(server: ServerConfig): Boolean {
+        if (server.isLocalFolder || server.id.isLocalFolderId) return false
+        val caps = sourceRegistry.capabilitiesFor(server.id) ?: return false
+        return caps.supportsCloudRecoSync()
+    }
+
+    private fun ServerConfig.hasCloudSyncAccount(): Boolean =
+        canSync(this) && (isPlugin || username.isNotBlank())
+
     suspend fun fetchAccountPlaylists(server: ServerConfig): List<Playlist>? {
-        if (!server.supportsSubsonicCloudSync() || server.username.isBlank()) return null
+        if (!server.hasCloudSyncAccount()) return null
         return withTimeoutOrNull(PLAYLIST_LIST_TIMEOUT_MS) {
-            runSuspendCatching { api.getPlaylists(server.id, server.username) }.getOrNull()
+            runSuspendCatching { loadAccountPlaylists(server) }.getOrNull()
         }
+    }
+
+    private suspend fun loadAccountPlaylists(server: ServerConfig): List<Playlist> {
+        val page = sourceRegistry.getUserPlaylists(server.id, page = 1).getOrThrow()
+        return if (server.username.isBlank()) page.created else page.created + page.subscribed
+    }
+
+    internal fun findOwnedSystemPlaylistFor(playlists: List<Playlist>, server: ServerConfig, name: String): Playlist? =
+        if (server.username.isNotBlank()) {
+            findOwnedSystemPlaylist(playlists, server.username, name)
+        } else {
+            playlists.firstOrNull { it.name == name && !it.isPublic }
+        }
+
+    private suspend fun lockBackAndThrowPrivacy(serverId: ServerId, playlist: Playlist, message: String): Nothing {
+        withContext(NonCancellable) {
+            runSuspendCatching {
+                sourceRegistry.updatePlaylistMetadata(serverId, playlist, PluginPlaylistMetadataPatch(isPrivate = true))
+            }
+        }
+        throw PlaylistPrivacyException(playlist.id, message)
+    }
+
+    private suspend fun loadPrivatePlaylistDetail(serverId: ServerId, playlistId: String): PlaylistWithSongs =
+        sourceRegistry.getPlaylistDetail(serverId, playlistStub(serverId, playlistId), page = 1)
+            .getOrThrow().toPlaylistWithSongs()
+
+    private fun playlistStub(serverId: ServerId, playlistId: String, name: String = playlistId): Playlist =
+        Playlist(id = playlistId, serverId = serverId, name = name, isPublic = false)
+
+    private fun songStubs(serverId: ServerId, songIds: List<String>): List<Song> =
+        songIds.map { Song(id = it, serverId = serverId, title = it, displayArtist = "") }
+
+    private suspend fun updatePrivateMetadata(
+        serverId: ServerId,
+        playlist: Playlist,
+        comment: String?,
+    ): Playlist {
+        val caps = sourceRegistry.capabilitiesFor(serverId) ?: return playlist
+        if (!caps.supportsPlaylistMetadataUpdate) return playlist
+        val updated = sourceRegistry.updatePlaylistMetadata(
+            serverId = serverId,
+            playlist = playlist,
+            patch = PluginPlaylistMetadataPatch(description = comment, isPrivate = true),
+        ).getOrThrow()
+        if (updated.isPublic) {
+            lockBackAndThrowPrivacy(serverId, updated, "Playlist became public after metadata update.")
+        }
+        return updated
     }
 
     /**
@@ -350,7 +396,7 @@ internal class DailyRecommendationCloudSync internal constructor(
      * `WeiloX·每日推荐` and appends it to `WeiloX·不推荐`.
      */
     suspend fun enqueueOfflineDislike(server: ServerConfig, songId: String) {
-        if (!server.supportsSubsonicCloudSync() || server.username.isBlank() || songId.isBlank()) return
+        if (!server.hasCloudSyncAccount() || songId.isBlank()) return
         pendingStore.addPendingDislike(server.id, songId)
     }
 
@@ -359,33 +405,15 @@ internal class DailyRecommendationCloudSync internal constructor(
      * snapshot per `(serverId, day)`.
      */
     suspend fun enqueueOfflinePublish(
-        server: ServerConfig,
-        scope: DailyScope,
-        day: Long,
-        manualOrdinal: Int,
-        algorithmVersion: Int,
-        songs: List<Song>,
-        nowMs: Long,
-        zoneId: ZoneId,
+        server: ServerConfig, scope: DailyScope, day: Long, manualOrdinal: Int,
+        algorithmVersion: Int, songs: List<Song>, nowMs: Long, zoneId: ZoneId,
     ) {
-        if (!server.supportsSubsonicCloudSync() || scope.local || server.username.isBlank()) return
-        val songIds = songs.asSequence()
-            .filter { it.serverId == server.id && it.id.isNotBlank() }
-            .map(Song::id)
-            .distinct()
-            .toList()
+        if (!server.hasCloudSyncAccount() || scope.local) return
+        val songIds = songs.asSequence().filter { it.serverId == server.id && it.id.isNotBlank() }
+            .map(Song::id).distinct().toList()
         if (songIds.isEmpty()) return
         pendingStore.savePendingPublish(
-            PendingDailyPublishRecord(
-                serverId = server.id.value,
-                folderKey = scope.folderKey,
-                day = day,
-                manualOrdinal = manualOrdinal,
-                algorithmVersion = algorithmVersion,
-                songIds = songIds,
-                generatedAtMs = nowMs,
-                zoneId = zoneId.id,
-            ),
+            PendingDailyPublishRecord(server.id.value, scope.folderKey, day, manualOrdinal, algorithmVersion, songIds, nowMs, zoneId.id),
         )
     }
 
@@ -393,35 +421,18 @@ internal class DailyRecommendationCloudSync internal constructor(
      * Replays any persisted offline dislikes and pending daily publish markers as soon as the
      * device regains connectivity. Returns immediately with zero network calls when nothing is queued.
      */
-    suspend fun flushPendingOfflineSync(
-        server: ServerConfig,
-        scope: DailyScope,
-        day: Long,
-        nowMs: Long,
-    ): Boolean {
-        if (!server.supportsSubsonicCloudSync() || scope.local || server.username.isBlank()) return false
+    suspend fun flushPendingOfflineSync(server: ServerConfig, scope: DailyScope, day: Long, nowMs: Long): Boolean {
+        if (!server.hasCloudSyncAccount() || scope.local) return false
         val hasDislikes = pendingStore.getPendingDislikes(server.id).isNotEmpty()
         val hasPublish = pendingStore.getPendingPublish(server.id, day)?.folderKey == scope.folderKey
         if (!hasDislikes && !hasPublish) return false
 
         val playlists = fetchAccountPlaylists(server) ?: return false
         if (hasDislikes) {
-            syncSignalsAndDislikes(
-                server = server,
-                nowMs = nowMs,
-                forceSignalRefresh = false,
-                preloadedPlaylists = playlists,
-            )
+            syncSignalsAndDislikes(server, nowMs, forceSignalRefresh = false, preloadedPlaylists = playlists)
         }
         if (hasPublish) {
-            tryAdoptRemoteDailySnapshot(
-                server = server,
-                scope = scope,
-                day = day,
-                localOrdinal = 0,
-                nowMs = nowMs,
-                preloadedPlaylists = playlists,
-            )
+            tryAdoptRemoteDailySnapshot(server, scope, day, localOrdinal = 0, nowMs = nowMs, preloadedPlaylists = playlists)
         }
         return true
     }
@@ -438,69 +449,48 @@ internal class DailyRecommendationCloudSync internal constructor(
         forceSignalRefresh: Boolean = false,
         preloadedPlaylists: List<Playlist>? = null,
     ) {
-        if (!server.supportsSubsonicCloudSync() || server.username.isBlank()) return
+        if (!server.hasCloudSyncAccount()) return
         withTimeoutOrNull(SIGNAL_SYNC_TIMEOUT_MS) {
-            runSuspendCatching {
-                signalRefresher.refresh(server.id, forceSignalRefresh)
-            }
+            runSuspendCatching { signalRefresher.refresh(server.id, forceSignalRefresh) }
         }
         withTimeoutOrNull(DISLIKE_SYNC_TIMEOUT_MS) {
             runSuspendCatching {
                 val pendingDislikes = pendingStore.getPendingDislikes(server.id)
-                val playlists = preloadedPlaylists ?: api.getPlaylists(server.id, server.username)
+                val playlists = preloadedPlaylists ?: loadAccountPlaylists(server)
 
                 if (pendingDislikes.isNotEmpty()) {
-                    val recoPlaylist = findOwnedSystemPlaylist(
-                        playlists = playlists,
-                        username = server.username,
-                        name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
-                    )
+                    val recoPlaylist = findOwnedSystemPlaylistFor(playlists, server, DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME)
                     if (recoPlaylist != null) {
-                        val recoDetail = api.getPlaylist(server.id, recoPlaylist.id)
+                        val recoDetail = loadPrivatePlaylistDetail(server.id, recoPlaylist.id)
                         if (!recoDetail.playlist.isPublic) {
-                            val indexesToRemove = recoDetail.songs.mapIndexedNotNull { index, song ->
-                                index.takeIf { song.id in pendingDislikes }
+                            val pairs = recoDetail.songs.mapIndexedNotNull { idx, song ->
+                                if (song.id in pendingDislikes) idx to song else null
                             }
-                            if (indexesToRemove.isNotEmpty()) {
-                                api.updatePlaylist(
-                                    serverId = server.id,
-                                    playlistId = recoPlaylist.id,
-                                    isPublic = false,
-                                    songIndexesToRemove = indexesToRemove,
-                                )
+                            if (pairs.isNotEmpty()) {
+                                sourceRegistry.removeSongsFromPlaylist(
+                                    server.id, recoDetail.playlist, pairs.map { it.second }, pairs.map { it.first },
+                                ).getOrThrow()
+                                updatePrivateMetadata(server.id, recoDetail.playlist, comment = null)
                             }
                         }
                     }
                 }
 
-                val dislikePlaylist = findOwnedSystemPlaylist(
-                    playlists = playlists,
-                    username = server.username,
-                    name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
-                )
+                val dislikePlaylist = findOwnedSystemPlaylistFor(playlists, server, DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME)
                 if (dislikePlaylist != null) {
-                    val detail = api.getPlaylist(server.id, dislikePlaylist.id)
+                    val detail = loadPrivatePlaylistDetail(server.id, dislikePlaylist.id)
                     if (detail.playlist.isPublic) return@runSuspendCatching
-                    val remoteIds = detail.songs
-                        .asSequence()
-                        .filter { it.serverId == server.id && it.id.isNotBlank() }
-                        .map(Song::id)
-                        .toCollection(LinkedHashSet())
-                    if (remoteIds.isNotEmpty()) {
-                        syncStore.mergeRemoteDislikes(server.id, remoteIds, nowMs)
-                    }
+                    val remoteIds = detail.songs.asSequence().filter { it.serverId == server.id && it.id.isNotBlank() }
+                        .map(Song::id).toCollection(LinkedHashSet())
+                    if (remoteIds.isNotEmpty()) syncStore.mergeRemoteDislikes(server.id, remoteIds, nowMs)
                     val localIds = LinkedHashSet<String>().apply {
                         addAll(syncStore.listDislikedSongIds(server.id))
                         addAll(pendingDislikes)
                     }
                     val missingOnRemote = localIds.filter { it.isNotBlank() && it !in remoteIds }
                     if (missingOnRemote.isNotEmpty()) {
-                        api.updatePlaylist(
-                            serverId = server.id,
-                            playlistId = dislikePlaylist.id,
-                            isPublic = false,
-                            songIdsToAdd = missingOnRemote,
-                        )
+                        sourceRegistry.addSongsToPlaylist(server.id, detail.playlist, songStubs(server.id, missingOnRemote)).getOrThrow()
+                        updatePrivateMetadata(server.id, detail.playlist, comment = null)
                     }
                 } else {
                     val localIds = LinkedHashSet<String>().apply {
@@ -508,17 +498,20 @@ internal class DailyRecommendationCloudSync internal constructor(
                         addAll(pendingDislikes)
                     }.filter(String::isNotBlank)
                     if (localIds.isNotEmpty()) {
-                        val created = api.createPlaylist(
-                            serverId = server.id,
-                            name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
-                            songIds = localIds,
-                        )
-                        if (created.playlist.isPublic) return@runSuspendCatching
+                        val created = sourceRegistry.createPlaylist(
+                            server.id,
+                            PluginPlaylistCreateRequest(
+                                title = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
+                                isPrivate = true,
+                                initialSongs = songStubs(server.id, localIds),
+                            ),
+                        ).getOrThrow()
+                        if (created.isPublic) {
+                            lockBackAndThrowPrivacy(server.id, created, "Created dislike playlist became public.")
+                        }
                     }
                 }
-                if (pendingDislikes.isNotEmpty()) {
-                    pendingStore.removePendingDislikes(server.id, pendingDislikes)
-                }
+                if (pendingDislikes.isNotEmpty()) pendingStore.removePendingDislikes(server.id, pendingDislikes)
             }
         }
     }
@@ -539,21 +532,17 @@ internal class DailyRecommendationCloudSync internal constructor(
         preloadedPlaylists: List<Playlist>? = null,
         minAlgorithmVersion: Int = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
     ): RemoteAdoptOutcome {
-        if (!server.supportsSubsonicCloudSync() || scope.local || server.username.isBlank()) return RemoteAdoptOutcome()
+        if (!server.hasCloudSyncAccount() || scope.local) return RemoteAdoptOutcome()
         return withTimeoutOrNull(ADOPT_TIMEOUT_MS) {
             runSuspendCatching {
-                val playlists = preloadedPlaylists ?: api.getPlaylists(server.id, server.username)
-                val recoPlaylist = findOwnedSystemPlaylist(
-                    playlists = playlists,
-                    username = server.username,
-                    name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
-                )
+                val playlists = preloadedPlaylists ?: loadAccountPlaylists(server)
+                val recoPlaylist = findOwnedSystemPlaylistFor(playlists, server, DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME)
                 val pending = pendingStore.getPendingPublish(server.id, day)
                     ?.takeIf { it.folderKey == scope.folderKey && it.songIds.isNotEmpty() }
 
                 val todayYyyyMmDd = epochDayToYyyyMmDd(day)
                 val (remoteMeta, scopedSongs) = if (recoPlaylist != null) {
-                    val detail = api.getPlaylist(server.id, recoPlaylist.id)
+                    val detail = loadPrivatePlaylistDetail(server.id, recoPlaylist.id)
                     if (detail.playlist.isPublic) return@runSuspendCatching RemoteAdoptOutcome()
                     val parsedMeta = parseComment(detail.playlist.comment)
                     val filteredSongs = detail.songs.filter { song ->
@@ -692,7 +681,7 @@ internal class DailyRecommendationCloudSync internal constructor(
         zoneId: ZoneId,
         existingPlaylistId: String? = null,
     ): PublishVerifyOutcome {
-        if (!server.supportsSubsonicCloudSync() || scope.local || server.username.isBlank()) return PublishVerifyOutcome.Skipped
+        if (!server.hasCloudSyncAccount() || scope.local) return PublishVerifyOutcome.Skipped
         val songIds = songs.asSequence()
             .filter { it.serverId == server.id && it.id.isNotBlank() }
             .map(Song::id)
@@ -739,43 +728,34 @@ internal class DailyRecommendationCloudSync internal constructor(
                     at = nowMs,
                 )
                 val comment = formatComment(localMeta)
-                val resolvedExistingId = existingPlaylistId ?: findOwnedSystemPlaylist(
-                    playlists = api.getPlaylists(server.id, server.username),
-                    username = server.username,
+                val resolvedExistingId = existingPlaylistId ?: findOwnedSystemPlaylistFor(
+                    playlists = loadAccountPlaylists(server),
+                    server = server,
                     name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
                 )?.id
 
                 val targetPlaylistId = if (resolvedExistingId != null) {
-                    overwriteExistingPlaylist(
-                        serverId = server.id,
-                        playlistId = resolvedExistingId,
-                        songIds = songIds,
-                        comment = comment,
-                    )
+                    overwriteExistingPlaylist(server.id, resolvedExistingId, songIds, comment)
                 } else {
-                    val created = api.createPlaylist(
-                        serverId = server.id,
-                        name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
-                        songIds = songIds,
-                    )
-                    if (created.playlist.isPublic) {
-                        privacyRefused = true
-                        return@runSuspendCatching PublishVerifyOutcome.Skipped
+                    val created = sourceRegistry.createPlaylist(
+                        server.id,
+                        PluginPlaylistCreateRequest(
+                            title = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+                            isPrivate = true,
+                            initialSongs = songStubs(server.id, songIds),
+                        ),
+                    ).getOrThrow()
+                    if (created.isPublic) {
+                        lockBackAndThrowPrivacy(server.id, created, "Created playlist became public.")
                     }
-                    api.updatePlaylist(
-                        serverId = server.id,
-                        playlistId = created.playlist.id,
-                        comment = comment,
-                        isPublic = false,
-                    )
-                    created.playlist.id
+                    updatePrivateMetadata(server.id, created, comment)
+                    created.id
                 }
 
                 // Immediate read-back to converge concurrent multi-device writers.
-                val readBack = api.getPlaylist(server.id, targetPlaylistId)
+                val readBack = loadPrivatePlaylistDetail(server.id, targetPlaylistId)
                 if (readBack.playlist.isPublic) {
-                    privacyRefused = true
-                    return@runSuspendCatching PublishVerifyOutcome.Skipped
+                    lockBackAndThrowPrivacy(server.id, readBack.playlist, "Published playlist became public.")
                 }
                 val remoteMeta = parseComment(readBack.playlist.comment)
                 val readBackSongs = readBack.songs.filter { it.serverId == server.id && it.id.isNotBlank() }
@@ -835,72 +815,57 @@ internal class DailyRecommendationCloudSync internal constructor(
         server: ServerConfig,
         songId: String,
     ) {
-        if (!server.supportsSubsonicCloudSync() || server.username.isBlank() || songId.isBlank()) return
+        if (!server.hasCloudSyncAccount() || songId.isBlank()) return
         var privacyRefused = false
         val synced = withTimeoutOrNull(DISLIKE_SYNC_TIMEOUT_MS) {
             val attempt = runSuspendCatching {
-                val playlists = api.getPlaylists(server.id, server.username)
-                val recoPlaylist = findOwnedSystemPlaylist(
-                    playlists = playlists,
-                    username = server.username,
-                    name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
-                )
+                val playlists = loadAccountPlaylists(server)
+                val recoPlaylist = findOwnedSystemPlaylistFor(playlists, server, DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME)
                 if (recoPlaylist != null) {
                     val recoAttempt = runSuspendCatching {
-                        val detail = api.getPlaylist(server.id, recoPlaylist.id)
-                        if (detail.playlist.isPublic) return@runSuspendCatching
-                        val indexesToRemove = detail.songs.mapIndexedNotNull { index, song ->
-                            index.takeIf { song.id == songId }
+                        val detail = loadPrivatePlaylistDetail(server.id, recoPlaylist.id)
+                        if (detail.playlist.isPublic) {
+                            throw PlaylistPrivacyException(detail.playlist.id, "Refusing to modify a public daily recommendation playlist.")
                         }
-                        if (indexesToRemove.isNotEmpty()) {
-                            api.updatePlaylist(
-                                serverId = server.id,
-                                playlistId = recoPlaylist.id,
-                                isPublic = false,
-                                songIndexesToRemove = indexesToRemove,
-                            )
+                        val pairs = detail.songs.mapIndexedNotNull { index, song ->
+                            if (song.id == songId) index to song else null
+                        }
+                        if (pairs.isNotEmpty()) {
+                            sourceRegistry.removeSongsFromPlaylist(
+                                server.id, detail.playlist, pairs.map { it.second }, pairs.map { it.first },
+                            ).getOrThrow()
+                            updatePrivateMetadata(server.id, detail.playlist, comment = null)
                         }
                     }
-                    if (recoAttempt.exceptionOrNull() is PlaylistPrivacyException) {
-                        privacyRefused = true
-                    }
+                    if (recoAttempt.exceptionOrNull() is PlaylistPrivacyException) privacyRefused = true
                 }
 
-                val dislikePlaylist = findOwnedSystemPlaylist(
-                    playlists = playlists,
-                    username = server.username,
-                    name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
-                )
+                val dislikePlaylist = findOwnedSystemPlaylistFor(playlists, server, DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME)
                 if (dislikePlaylist != null) {
-                    val detail = api.getPlaylist(server.id, dislikePlaylist.id)
+                    val detail = loadPrivatePlaylistDetail(server.id, dislikePlaylist.id)
                     if (detail.playlist.isPublic) {
-                        privacyRefused = true
-                        return@runSuspendCatching false
+                        throw PlaylistPrivacyException(detail.playlist.id, "Refusing to modify a public dislike playlist.")
                     }
                     if (detail.songs.none { it.id == songId }) {
-                        api.updatePlaylist(
-                            serverId = server.id,
-                            playlistId = dislikePlaylist.id,
-                            isPublic = false,
-                            songIdsToAdd = listOf(songId),
-                        )
+                        sourceRegistry.addSongsToPlaylist(server.id, detail.playlist, songStubs(server.id, listOf(songId))).getOrThrow()
+                        updatePrivateMetadata(server.id, detail.playlist, comment = null)
                     }
                 } else {
-                    val created = api.createPlaylist(
-                        serverId = server.id,
-                        name = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
-                        songIds = listOf(songId),
-                    )
-                    if (created.playlist.isPublic) {
-                        privacyRefused = true
-                        return@runSuspendCatching false
+                    val created = sourceRegistry.createPlaylist(
+                        server.id,
+                        PluginPlaylistCreateRequest(
+                            title = DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME,
+                            isPrivate = true,
+                            initialSongs = songStubs(server.id, listOf(songId)),
+                        ),
+                    ).getOrThrow()
+                    if (created.isPublic) {
+                        lockBackAndThrowPrivacy(server.id, created, "Created dislike playlist became public.")
                     }
                 }
                 true
             }
-            if (attempt.exceptionOrNull() is PlaylistPrivacyException) {
-                privacyRefused = true
-            }
+            if (attempt.exceptionOrNull() is PlaylistPrivacyException) privacyRefused = true
             attempt.getOrDefault(false)
         } ?: false
 
@@ -917,43 +882,55 @@ internal class DailyRecommendationCloudSync internal constructor(
         songIds: List<String>,
         comment: String,
     ): String {
-        val replacedByCreate = runSuspendCatching {
-            val replaced = api.createPlaylist(
-                serverId = serverId,
-                name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
-                songIds = songIds,
-                playlistId = playlistId,
-            )
-            val resolvedId = replaced.playlist.id.ifBlank { playlistId }
-            if (replaced.playlist.isPublic) {
-                throw PlaylistPrivacyException(resolvedId, "Refusing to update a public playlist.")
+        val caps = sourceRegistry.capabilitiesFor(serverId)
+        val stub = playlistStub(serverId, playlistId, DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME)
+        val incomingSongs = songStubs(serverId, songIds)
+        if (caps?.supportsPlaylistTrackReplacement == true) {
+            val replacedByCreate = runSuspendCatching {
+                val replaced = sourceRegistry.replacePlaylistTracks(
+                    serverId = serverId,
+                    playlist = stub,
+                    songs = incomingSongs,
+                    request = PluginPlaylistReplaceRequest(
+                        name = DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME,
+                        isPrivate = true,
+                        enforcePrivateLock = true,
+                    ),
+                ).getOrThrow()
+                val resolvedId = replaced.playlist.id.ifBlank { playlistId }
+                if (replaced.playlist.isPublic) {
+                    lockBackAndThrowPrivacy(serverId, replaced.playlist.copy(id = resolvedId), "Refusing to update a public playlist.")
+                }
+                updatePrivateMetadata(serverId, replaced.playlist.copy(id = resolvedId), comment)
+                resolvedId
             }
-            api.updatePlaylist(
-                serverId = serverId,
-                playlistId = resolvedId,
-                comment = comment,
-                isPublic = false,
-            )
-            resolvedId
+            replacedByCreate.getOrNull()?.let { return it }
+            val err = replacedByCreate.exceptionOrNull()
+            if (err is PlaylistPrivacyException) throw err
+            if (err != null && err.isPrivacyRefusalMessage()) {
+                throw PlaylistPrivacyException(playlistId, err.message ?: "Refusing to overwrite a public playlist.", err)
+            }
         }
-        replacedByCreate.getOrNull()?.let { return it }
-        (replacedByCreate.exceptionOrNull() as? PlaylistPrivacyException)?.let { throw it }
 
-        // Fallback for servers that reject createPlaylist(playlistId=...): remove old + add new.
-        val current = api.getPlaylist(serverId, playlistId)
+        // Fallback when replacePlaylistTracks is unsupported or rejected for non-privacy reasons.
+        val current = loadPrivatePlaylistDetail(serverId, playlistId)
         if (current.playlist.isPublic) {
             throw PlaylistPrivacyException(playlistId, "Refusing to overwrite a public playlist.")
         }
         val removeIndexes = current.songs.indices.toList()
-        api.updatePlaylist(
-            serverId = serverId,
-            playlistId = playlistId,
-            comment = comment,
-            isPublic = false,
-            songIdsToAdd = songIds,
-            songIndexesToRemove = removeIndexes,
-        )
+        if (incomingSongs.isNotEmpty()) {
+            sourceRegistry.addSongsToPlaylist(serverId, current.playlist, incomingSongs).getOrThrow()
+        }
+        if (removeIndexes.isNotEmpty()) {
+            sourceRegistry.removeSongsFromPlaylist(serverId, current.playlist, current.songs, removeIndexes).getOrThrow()
+        }
+        updatePrivateMetadata(serverId, current.playlist, comment)
         return playlistId
+    }
+
+    private fun Throwable.isPrivacyRefusalMessage(): Boolean {
+        val msg = message?.lowercase(Locale.ROOT) ?: return false
+        return msg.contains("public playlist") || msg.contains("privacy")
     }
 
     companion object {
@@ -974,8 +951,12 @@ internal class DailyRecommendationCloudSync internal constructor(
             encodeDefaults = true
         }
 
-        private fun ServerConfig.supportsSubsonicCloudSync(): Boolean =
-            isSubsonic && id.isSubsonicServerId
+        private fun SourceCapabilities.supportsCloudRecoSync(): Boolean =
+            supportsUserPlaylists &&
+                supportsPlaylistCreate &&
+                supportsPlaylistMetadataUpdate &&
+                supportsPlaylistTrackReplacement &&
+                supportsPlaylistEditTracks
 
         /**
          * Computes a cross-device stable account scope key from the server's normalized primary URL
@@ -983,13 +964,13 @@ internal class DailyRecommendationCloudSync internal constructor(
          * UUID (`server.id`).
          */
         fun computeAccountScopeKey(server: ServerConfig): String? {
-            if (!server.supportsSubsonicCloudSync()) return null
+            if (server.isLocalFolder || server.id.isLocalFolderId) return null
             val username = server.username.trim().lowercase(Locale.ROOT)
             if (username.isEmpty()) return null
             val rawUrl = server.primaryUrl.trim()
             if (rawUrl.isEmpty()) return null
             val normalizedUrl = runCatching {
-                SubsonicUrlNormalizer.canonicalEndpointKey(rawUrl, allowInsecureHttp = true)
+                ServerUrlNormalizer.canonicalEndpointKey(rawUrl, allowInsecureHttp = true)
             }.getOrElse {
                 rawUrl.lowercase(Locale.ROOT).trimEnd('/')
             }

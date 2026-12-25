@@ -29,6 +29,7 @@ import com.amplayer.navidrome.core.database.dao.RemoteTrackProbeDao
 import com.amplayer.navidrome.core.database.dao.SearchDao
 import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.database.dao.SongLyricsUserOffsetDao
+import com.amplayer.navidrome.core.database.dao.SourceMigrationLedgerDao
 import com.amplayer.navidrome.core.database.dao.SyncMutationDao
 import com.amplayer.navidrome.core.database.migration.DatabaseMigrations
 import com.amplayer.navidrome.core.database.repository.OfflineFirstLibraryRepository
@@ -132,6 +133,10 @@ object DatabaseModule {
     @Provides
     fun provideLocalFolderBrowseDao(database: AmPlayerDatabase): LocalFolderBrowseDao =
         database.localFolderBrowseDao()
+
+    @Provides
+    fun provideSourceMigrationLedgerDao(database: AmPlayerDatabase): SourceMigrationLedgerDao =
+        database.sourceMigrationLedgerDao()
 }
 
 @Module

@@ -437,6 +437,35 @@ object DatabaseMigrations {
         }
     }
 
+    /**
+     * Adds `source_migration_ledger` with a unique index on `newServerId` to track lossless
+     * `serverId` remapping and crash-recoverable offline file relocation.
+     */
+    val MIGRATION_15_16: Migration = object : Migration(15, 16) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `source_migration_ledger` (
+                    `oldServerId` TEXT NOT NULL,
+                    `newServerId` TEXT NOT NULL,
+                    `status` TEXT NOT NULL,
+                    `startedAtEpochMs` INTEGER NOT NULL,
+                    `completedAtEpochMs` INTEGER,
+                    `offlineFilesRelocated` INTEGER NOT NULL,
+                    `errorMessage` TEXT,
+                    PRIMARY KEY(`oldServerId`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS `index_source_migration_ledger_newServerId`
+                ON `source_migration_ledger` (`newServerId`)
+                """.trimIndent(),
+            )
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
@@ -452,5 +481,6 @@ object DatabaseMigrations {
         MIGRATION_12_13,
         MIGRATION_13_14,
         MIGRATION_14_15,
+        MIGRATION_15_16,
     )
 }

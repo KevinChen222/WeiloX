@@ -53,7 +53,7 @@ fun Album.toEntity(): AlbumEntity = AlbumEntity(
     releaseVersion = releaseVersion,
     originalReleaseDate = originalReleaseDate,
     musicBrainzId = musicBrainzId,
-    sourcePayloadJson = sourcePayloadJson,
+    sourcePayloadJson = if (serverId.isPluginId) PluginPayloadSanitizer.sanitize(sourcePayloadJson) else sourcePayloadJson,
     releaseTypes = releaseTypes.toList(),
 )
 
@@ -499,7 +499,7 @@ fun Artist.toEntity(): ArtistEntity = ArtistEntity(
     isStarred = isStarred,
     starredAtEpochMs = starredAtEpochMs,
     roles = roles.toList(),
-    sourcePayloadJson = sourcePayloadJson,
+    sourcePayloadJson = if (serverId.isPluginId) PluginPayloadSanitizer.sanitize(sourcePayloadJson) else sourcePayloadJson,
 )
 
 fun ArtistEntity.toDomain(): Artist = Artist(
@@ -530,7 +530,7 @@ fun Playlist.toEntity(): PlaylistEntity = PlaylistEntity(
     changedAtEpochMs = changedAtEpochMs,
     isSmart = isSmart,
     isReadOnly = isReadOnly,
-    sourcePayloadJson = sourcePayloadJson,
+    sourcePayloadJson = if (serverId.isPluginId) PluginPayloadSanitizer.sanitize(sourcePayloadJson) else sourcePayloadJson,
 )
 
 fun PlaylistEntity.toDomain(): Playlist = Playlist(

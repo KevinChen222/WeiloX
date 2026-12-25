@@ -3,7 +3,8 @@ package com.amplayer.navidrome.core.database.repository
 import com.amplayer.navidrome.core.database.dao.RemoteKeyDao
 import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.SubsonicApiException
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginSourceException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -48,12 +49,12 @@ class CatalogFullSyncRunnerTest {
                 } else {
                     attempts++
                     when (attempts) {
-                        1 -> throw SubsonicApiException(0, "429 low", httpStatusCode = 429, retryAfterMs = 100L) // clamped to 500ms
+                        1 -> throw PluginSourceException(PluginErrorCode.RATE_LIMITED, "429 low", httpStatus = 429, retryAfterMs = 100L) // clamped to 500ms
                         2 -> throw IOException(
                             "wrapped 429",
-                            SubsonicApiException(0, "429 default", httpStatusCode = 429, retryAfterMs = null), // default 2_000ms
+                            PluginSourceException(PluginErrorCode.RATE_LIMITED, "429 default", httpStatus = 429, retryAfterMs = null), // default 2_000ms
                         )
-                        3 -> throw SubsonicApiException(0, "429 high", httpStatusCode = 429, retryAfterMs = 120_000L) // clamped to 60_000ms
+                        3 -> throw PluginSourceException(PluginErrorCode.RATE_LIMITED, "429 high", httpStatus = 429, retryAfterMs = 120_000L) // clamped to 60_000ms
                         else -> listOf("id-1", "id-2")
                     }
                 }
@@ -79,14 +80,14 @@ class CatalogFullSyncRunnerTest {
                 countPersisted = { 0 },
                 fetchPage = { _, _ ->
                     failAttempts++
-                    throw SubsonicApiException(0, "429 always", httpStatusCode = 429, retryAfterMs = 500L)
+                    throw PluginSourceException(PluginErrorCode.RATE_LIMITED, "429 always", httpStatus = 429, retryAfterMs = 500L)
                 },
                 extractPageItemIds = { it },
                 persistPageInTx = {},
             )
-            fail("Expected SubsonicApiException after exhausting 429 retries")
-        } catch (expected: SubsonicApiException) {
-            assertEquals(429, expected.httpStatusCode)
+            fail("Expected PluginSourceException after exhausting 429 retries")
+        } catch (expected: PluginSourceException) {
+            assertEquals(429, expected.httpStatus)
             assertEquals(CatalogFullSyncRunner.MAX_RATE_LIMIT_RETRIES + 1, failAttempts)
         }
     }

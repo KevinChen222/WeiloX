@@ -19,11 +19,12 @@ import kotlinx.coroutines.flow.transformLatest
 
 internal class PlaylistAuthorization(
     private val servers: Flow<List<ServerConfig>>,
+    private val canWriteRemote: (ServerId) -> Boolean = { !it.isLocalFolderId },
     private val getPlaylistUsername: suspend (ServerId) -> String?,
 ) {
     fun observeWritablePlaylists(serverId: ServerId, playlists: Flow<List<Playlist>>): Flow<List<Playlist>> =
         combine(playlists, observeUsername(serverId)) { rows, username ->
-            filterWritablePlaylists(rows, serverId, username)
+            filterWritablePlaylists(rows, serverId, username, allowRemote = canWriteRemote(serverId))
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -44,8 +45,8 @@ internal class PlaylistAuthorization(
     }
 
     private fun observeServer(serverId: ServerId): Flow<ServerConfig?> {
-        if (!serverId.isSubsonicServerId) return flowOf(null)
-        return servers.map { configs -> configs.firstOrNull { it.id == serverId && it.isSubsonic } }
+        if (!canWriteRemote(serverId)) return flowOf(null)
+        return servers.map { configs -> configs.firstOrNull { it.id == serverId && !it.isLocalFolder } }
             .distinctUntilChanged()
             .catch { error ->
                 if (error !is Exception || error is CancellationException) throw error
@@ -66,9 +67,20 @@ internal class PlaylistAuthorization(
     }
 }
 
-internal fun Playlist.isWritableBy(serverId: ServerId, username: String?): Boolean =
-    this.serverId == serverId && serverId.isSubsonicServerId && !id.isDevicePlaylistId() &&
+internal fun Playlist.isWritableBy(
+    serverId: ServerId,
+    username: String?,
+    allowRemote: Boolean = !serverId.isLocalFolderId,
+): Boolean =
+    this.serverId == serverId && allowRemote && !id.isDevicePlaylistId() &&
         !username.isNullOrBlank() && owner == username && !isSmart && !isReadOnly
 
-internal fun filterWritablePlaylists(playlists: List<Playlist>, serverId: ServerId, username: String?): List<Playlist> =
-    playlists.filter { it.serverId == serverId && (it.id.isDevicePlaylistId() || it.isWritableBy(serverId, username)) }
+internal fun filterWritablePlaylists(
+    playlists: List<Playlist>,
+    serverId: ServerId,
+    username: String?,
+    allowRemote: Boolean = !serverId.isLocalFolderId,
+): List<Playlist> =
+    playlists.filter {
+        it.serverId == serverId && (it.id.isDevicePlaylistId() || it.isWritableBy(serverId, username, allowRemote))
+    }

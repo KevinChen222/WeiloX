@@ -34,7 +34,9 @@ import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
+import com.amplayer.navidrome.core.source.CatalogSyncScope
+import com.amplayer.navidrome.core.source.SourceRegistry
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -58,7 +60,8 @@ internal class RemoteCatalogSyncDelegate(
     private val genreDao: GenreDao,
     private val musicFolderDao: MusicFolderDao,
     private val ledgerDao: CacheFreshnessLedgerDao,
-    private val apiClient: SubsonicApiClient,
+    private val sourceRegistry: SourceRegistry?,
+    private val canMirrorRemoteCatalog: (ServerId) -> Boolean,
     private val otherCacheRepository: OtherCacheRepository,
     private val effectiveFolder: suspend (ServerId, String?) -> String?,
     private val catalogGeneration: (ServerId) -> Long,
@@ -83,21 +86,16 @@ internal class RemoteCatalogSyncDelegate(
 
     @OptIn(ExperimentalPagingApi::class)
     private fun newestMediator(scope: LibraryBrowseScope): AlbumRemoteMediator = newestMediators.computeIfAbsent(scope) {
+        val registry = checkNotNull(sourceRegistry) { "SourceRegistry unavailable for ${scope.serverId.value}" }
         AlbumRemoteMediator(
-            serverId = scope.serverId,
-            listType = AlbumListType.NEWEST,
-            genre = null,
-            musicFolderId = scope.musicFolderId,
-            database = database,
-            apiClient = apiClient,
+            serverId = scope.serverId, listType = AlbumListType.NEWEST, genre = null,
+            musicFolderId = scope.musicFolderId, database = database, sourceRegistry = registry,
             currentGeneration = otherCacheRepository::currentGeneration,
             currentCatalogGeneration = { catalogGeneration(scope.serverId) },
             onRefreshCommitted = { startGen, isEmpty ->
                 otherCacheRepository.markValidated(
-                    serverId = scope.serverId,
-                    kind = CacheResourceKind.HOME_DYNAMIC_FEED,
-                    resourceId = homeListResourceId(AlbumListType.NEWEST),
-                    folderScope = scope.musicFolderId.orEmpty(),
+                    serverId = scope.serverId, kind = CacheResourceKind.HOME_DYNAMIC_FEED,
+                    resourceId = homeListResourceId(AlbumListType.NEWEST), folderScope = scope.musicFolderId.orEmpty(),
                     completeness = if (isEmpty) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
                     expectedGeneration = startGen,
                 )
@@ -124,7 +122,7 @@ internal class RemoteCatalogSyncDelegate(
         limit: Int,
     ): ImmutableList<Album> {
         if (limit <= 0) return persistentListOf()
-        val folder = if (!serverId.isSubsonicServerId) null else musicFolderId?.takeIf { it.isNotBlank() }
+        val folder = if (!canMirrorRemoteCatalog(serverId)) null else musicFolderId?.takeIf { it.isNotBlank() }
         return albumDao.getAlbumsForList(
             serverId = serverId.value,
             listType = type.name,
@@ -142,9 +140,9 @@ internal class RemoteCatalogSyncDelegate(
         force: Boolean,
     ): Result<ImmutableList<Album>> = runSuspendCatching {
         if (limit <= 0) return@runSuspendCatching persistentListOf()
-        val folder = if (!serverId.isSubsonicServerId) null else musicFolderId?.takeIf { it.isNotBlank() }
+        val folder = if (!canMirrorRemoteCatalog(serverId)) null else musicFolderId?.takeIf { it.isNotBlank() }
         val cachedBefore = loadCachedHomeAlbums(serverId, type, folder, limit)
-        if (!serverId.isSubsonicServerId) return@runSuspendCatching cachedBefore
+        if (!canMirrorRemoteCatalog(serverId) || sourceRegistry == null) return@runSuspendCatching cachedBefore
 
         val kind = type.cacheResourceKind()
         val resourceId = homeListResourceId(type)
@@ -176,13 +174,14 @@ internal class RemoteCatalogSyncDelegate(
                 homeListRefreshes.load(HomeListKey(serverId, type, folder), force = true) {
                     val startGen = otherCacheRepository.currentGeneration()
                     val startCatalogGen = catalogGeneration(serverId)
-                    val remoteAlbums = apiClient.getAlbumList2(
+                    val remoteAlbums = sourceRegistry.syncCatalogPage(
                         serverId = serverId,
-                        type = type,
-                        size = maxOf(limit, HOME_SECTION_FETCH_MIN_SIZE),
-                        offset = 0,
-                        musicFolderId = folder,
-                    )
+                        request = CatalogSyncPageRequest(
+                            scope = CatalogSyncScope.ALBUM_LIST, cursor = "0",
+                            limit = maxOf(limit, HOME_SECTION_FETCH_MIN_SIZE),
+                            musicFolderId = folder, albumListType = type,
+                        ),
+                    ).getOrThrow().albums
                     currentCoroutineContext().ensureActive()
                     check(remoteAlbums.all { it.serverId == serverId }) {
                         "Album list belongs to a different server"
@@ -248,7 +247,7 @@ internal class RemoteCatalogSyncDelegate(
         musicFolderId: String?,
         executeRefresh: suspend (ServerId, LibraryDirectorySection, String?) -> Result<Unit>,
     ): Result<Unit> = runSuspendCatching {
-        if (!serverId.isSubsonicServerId) return@runSuspendCatching
+        if (!canMirrorRemoteCatalog(serverId)) return@runSuspendCatching
         val folder = if (section == LibraryDirectorySection.ARTISTS) {
             effectiveFolder(serverId, musicFolderId)
         } else {
@@ -302,37 +301,26 @@ internal class RemoteCatalogSyncDelegate(
         genre: String?,
         musicFolderId: String?,
     ): Flow<PagingData<Album>> {
-        val isSubsonic = serverId.isSubsonicServerId
-        val normalizedFolder = if (!isSubsonic) null else musicFolderId?.takeIf { it.isNotBlank() }
-        val filterKey = AlbumRemoteMediator.buildFilterKey(
-            genre = genre,
-            musicFolderId = normalizedFolder,
-        )
+        val remoteAllowed = canMirrorRemoteCatalog(serverId) && sourceRegistry != null
+        val normalizedFolder = if (!remoteAllowed) null else musicFolderId?.takeIf { it.isNotBlank() }
+        val filterKey = AlbumRemoteMediator.buildFilterKey(genre = genre, musicFolderId = normalizedFolder)
         return Pager(
             config = albumCatalogPagingConfig(),
-            remoteMediator = if (!isSubsonic) {
-                null
-            } else if (type == AlbumListType.NEWEST && genre == null) {
+            remoteMediator = if (!remoteAllowed) null
+            else if (type == AlbumListType.NEWEST && genre == null) {
                 newestMediator(LibraryBrowseScope(serverId, normalizedFolder)).forNewestPager()
             } else {
                 AlbumRemoteMediator(
-                    serverId = serverId,
-                    listType = type,
-                    genre = genre,
-                    musicFolderId = normalizedFolder,
-                    database = database,
-                    apiClient = apiClient,
+                    serverId = serverId, listType = type, genre = genre, musicFolderId = normalizedFolder,
+                    database = database, sourceRegistry = sourceRegistry!!,
                     currentGeneration = otherCacheRepository::currentGeneration,
                     currentCatalogGeneration = { catalogGeneration(serverId) },
                     onRefreshCommitted = { startGen, isEmpty ->
-                        val completeness = if (isEmpty) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL
-                        val kind = type.cacheResourceKind()
                         otherCacheRepository.markValidated(
-                            serverId = serverId,
-                            kind = kind,
+                            serverId = serverId, kind = type.cacheResourceKind(),
                             resourceId = if (genre == null) homeListResourceId(type) else "paged:${type.name}:$genre",
                             folderScope = normalizedFolder.orEmpty(),
-                            completeness = completeness,
+                            completeness = if (isEmpty) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
                             expectedGeneration = startGen,
                         )
                     },
@@ -356,32 +344,24 @@ internal class RemoteCatalogSyncDelegate(
         descending: Boolean,
         musicFolderId: String?,
     ): Flow<PagingData<Album>> {
-        val isSubsonic = serverId.isSubsonicServerId
-        val effectiveFolderId = if (!isSubsonic) null else musicFolderId?.takeIf { it.isNotBlank() }
+        val remoteAllowed = canMirrorRemoteCatalog(serverId) && sourceRegistry != null
+        val effectiveFolderId = if (!remoteAllowed) null else musicFolderId?.takeIf { it.isNotBlank() }
         return Pager(
             config = albumCatalogPagingConfig(),
-            remoteMediator = if (!isSubsonic) {
-                null
-            } else {
-                AlbumReleaseYearRemoteMediator(
-                    serverId = serverId,
-                    musicFolderId = effectiveFolderId,
-                    database = database,
-                    apiClient = apiClient,
-                    currentGeneration = otherCacheRepository::currentGeneration,
-                    currentCatalogGeneration = { catalogGeneration(serverId) },
-                    onRefreshCommitted = { startGen, isEmpty ->
-                        otherCacheRepository.markValidated(
-                            serverId = serverId,
-                            kind = CacheResourceKind.CATALOG_PAGED_LIST,
-                            resourceId = "paged:${AlbumReleaseYearRemoteMediator.RELEASE_YEAR_SYNC_KEY}",
-                            folderScope = effectiveFolderId.orEmpty(),
-                            completeness = if (isEmpty) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
-                            expectedGeneration = startGen,
-                        )
-                    },
-                )
-            },
+            remoteMediator = if (!remoteAllowed) null else AlbumReleaseYearRemoteMediator(
+                serverId = serverId, musicFolderId = effectiveFolderId, database = database,
+                sourceRegistry = sourceRegistry!!, currentGeneration = otherCacheRepository::currentGeneration,
+                currentCatalogGeneration = { catalogGeneration(serverId) },
+                onRefreshCommitted = { startGen, isEmpty ->
+                    otherCacheRepository.markValidated(
+                        serverId = serverId, kind = CacheResourceKind.CATALOG_PAGED_LIST,
+                        resourceId = "paged:${AlbumReleaseYearRemoteMediator.RELEASE_YEAR_SYNC_KEY}",
+                        folderScope = effectiveFolderId.orEmpty(),
+                        completeness = if (isEmpty) CacheCompleteness.EMPTY_CONFIRMED else CacheCompleteness.FULL,
+                        expectedGeneration = startGen,
+                    )
+                },
+            ),
             pagingSourceFactory = {
                 if (descending) {
                     albumDao.pagingSourceByReleaseYearDesc(
@@ -431,7 +411,7 @@ internal class RemoteCatalogSyncDelegate(
         serverId: ServerId,
         albumId: String,
     ): Boolean {
-        if (!serverId.isSubsonicServerId) return true
+        if (!canMirrorRemoteCatalog(serverId)) return true
         // Never treat a remote album with 0 cached tracks as fresh so opening it always fetches.
         if (songDao.getSongsByAlbum(serverId = serverId.value, albumId = albumId).isEmpty()) {
             return false
@@ -455,17 +435,18 @@ internal class RemoteCatalogSyncDelegate(
         serverId: ServerId,
         albumId: String,
     ): Result<AlbumWithSongs> = runSuspendCatching {
-        if (!serverId.isSubsonicServerId) {
+        if (!canMirrorRemoteCatalog(serverId) || sourceRegistry == null) {
             val album = albumDao.getAlbum(serverId = serverId.value, albumId = albumId)?.toDomain()
                 ?: throw NoSuchElementException("Local album not found: $albumId")
             val songs = songDao.getSongsByAlbum(serverId = serverId.value, albumId = albumId)
-                .map { it.toDomain() }
-                .toImmutableList()
+                .map { it.toDomain() }.toImmutableList()
             return@runSuspendCatching AlbumWithSongs(album = album, songs = songs)
         }
         val startGen = otherCacheRepository.currentGeneration()
         val startCatalogGen = catalogGeneration(serverId)
-        val rawDetail = apiClient.getAlbum(serverId = serverId, albumId = albumId)
+        val rawDetail = sourceRegistry.getAlbumDetail(
+            serverId, Album(id = albumId, serverId = serverId, title = albumId, displayArtist = ""), page = 1,
+        ).getOrThrow().toAlbumWithSongs()
         currentCoroutineContext().ensureActive()
         check(rawDetail.album.serverId == serverId && rawDetail.songs.all { it.serverId == serverId }) {
             "Album detail does not match the requested server"
@@ -524,11 +505,13 @@ internal class RemoteCatalogSyncDelegate(
         serverId: ServerId,
         musicFolderId: String?,
     ): Result<Unit> = runSuspendCatching {
-        if (!serverId.isSubsonicServerId) return@runSuspendCatching
+        if (!canMirrorRemoteCatalog(serverId) || sourceRegistry == null) return@runSuspendCatching
         val normalizedFolder = musicFolderId?.takeIf { it.isNotBlank() }
         val startGen = otherCacheRepository.currentGeneration()
         val startCatalogGen = catalogGeneration(serverId)
-        val artists = apiClient.getArtists(serverId = serverId, musicFolderId = normalizedFolder)
+        val artists = sourceRegistry.syncCatalogPage(
+            serverId, CatalogSyncPageRequest(scope = CatalogSyncScope.ARTISTS, musicFolderId = normalizedFolder),
+        ).getOrThrow().artists
         currentCoroutineContext().ensureActive()
         check(artists.all { it.serverId == serverId }) { "Artists belong to a different server" }
         database.withTransaction {
@@ -582,11 +565,9 @@ internal class RemoteCatalogSyncDelegate(
         serverId: ServerId,
         artistId: String,
     ): Boolean {
-        if (!serverId.isSubsonicServerId) return true
+        if (!canMirrorRemoteCatalog(serverId)) return true
         val fresh = otherCacheRepository.isFresh(
-            serverId = serverId,
-            kind = CacheResourceKind.ARTIST_ALBUMS,
-            resourceId = artistId,
+            serverId = serverId, kind = CacheResourceKind.ARTIST_ALBUMS, resourceId = artistId,
         )
         if (fresh) {
             otherCacheRepository.touchAccessed(
@@ -602,17 +583,19 @@ internal class RemoteCatalogSyncDelegate(
         serverId: ServerId,
         artistId: String,
     ): Result<ArtistWithAlbums> = runSuspendCatching {
-        if (!serverId.isSubsonicServerId) {
+        if (!canMirrorRemoteCatalog(serverId) || sourceRegistry == null) {
             val artist = artistDao.getArtist(serverId = serverId.value, artistId = artistId)?.toDomain()
                 ?: throw NoSuchElementException("Local artist not found: $artistId")
             val albums = albumDao.getAlbumsByArtist(serverId = serverId.value, artistId = artistId)
-                .map { it.toDomain() }
-                .toImmutableList()
+                .map { it.toDomain() }.toImmutableList()
             return@runSuspendCatching ArtistWithAlbums(artist = artist, albums = albums)
         }
         val startGen = otherCacheRepository.currentGeneration()
         val startCatalogGen = catalogGeneration(serverId)
-        val rawDetail = apiClient.getArtist(serverId = serverId, artistId = artistId)
+        val artistDetail = sourceRegistry.getArtistDetail(
+            serverId, Artist(id = artistId, serverId = serverId, name = artistId), page = 1,
+        ).getOrThrow()
+        val rawDetail = ArtistWithAlbums(artist = artistDetail.artist, albums = artistDetail.albums.items)
         currentCoroutineContext().ensureActive()
         check(rawDetail.artist.serverId == serverId && rawDetail.albums.all { it.serverId == serverId }) {
             "Artist detail does not match the requested server"
@@ -660,10 +643,13 @@ internal class RemoteCatalogSyncDelegate(
     }
 
     suspend fun refreshGenres(serverId: ServerId): Result<Unit> = runSuspendCatching {
-        if (!serverId.isSubsonicServerId) return@runSuspendCatching
+        val registry = sourceRegistry ?: return@runSuspendCatching
+        if (!canMirrorRemoteCatalog(serverId) || registry.capabilitiesFor(serverId)?.supportsGenres != true) {
+            return@runSuspendCatching
+        }
         val startGen = otherCacheRepository.currentGeneration()
         val startCatalogGen = catalogGeneration(serverId)
-        val genres = apiClient.getGenres(serverId = serverId)
+        val genres = registry.getGenres(serverId).getOrThrow()
         currentCoroutineContext().ensureActive()
         check(genres.all { it.serverId == serverId }) { "Genres belong to a different server" }
         database.withTransaction {
@@ -687,10 +673,13 @@ internal class RemoteCatalogSyncDelegate(
     }
 
     suspend fun refreshMusicFolders(serverId: ServerId): Result<Unit> = runSuspendCatching {
-        if (!serverId.isSubsonicServerId) return@runSuspendCatching
+        val registry = sourceRegistry ?: return@runSuspendCatching
+        if (!canMirrorRemoteCatalog(serverId) || registry.capabilitiesFor(serverId)?.supportsMusicFolders != true) {
+            return@runSuspendCatching
+        }
         val startGen = otherCacheRepository.currentGeneration()
         val startCatalogGen = catalogGeneration(serverId)
-        val folders = apiClient.getMusicFolders(serverId = serverId)
+        val folders = registry.getMusicFolders(serverId).getOrThrow()
         currentCoroutineContext().ensureActive()
         check(folders.all { it.serverId == serverId }) { "Music folders belong to a different server" }
         database.withTransaction {

@@ -14,28 +14,18 @@ import com.amplayer.navidrome.core.database.entity.AlbumEntity
 import com.amplayer.navidrome.core.database.entity.AlbumListEntryEntity
 import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
 import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
+import com.amplayer.navidrome.core.database.testing.FakeCatalogMusicSource
+import com.amplayer.navidrome.core.database.testing.FakeCatalogSourceRegistry
 import com.amplayer.navidrome.core.model.Album
-import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
-import com.amplayer.navidrome.core.model.Genre
-import com.amplayer.navidrome.core.model.MusicFolder
-import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
-import com.amplayer.navidrome.core.model.Playlist
-import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.model.AlbumListType
-import com.amplayer.navidrome.core.model.AlbumWithSongs
-import com.amplayer.navidrome.core.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.IndexesResult
-import com.amplayer.navidrome.core.subsonic.model.PingResult
-import com.amplayer.navidrome.core.model.PlaylistWithSongs
-import com.amplayer.navidrome.core.model.SearchResults
-import com.amplayer.navidrome.core.model.StarredItems
+import com.amplayer.navidrome.core.source.CatalogSyncPageResult
+import com.amplayer.navidrome.core.source.CatalogSyncScope
+import com.amplayer.navidrome.core.source.SourceRegistry
 import java.io.IOException
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -97,7 +87,7 @@ class AlbumPagingMediatorTtlTest {
                 albumDao = albumDao,
                 remoteKeyDao = remoteKeyDao,
                 runInTransaction = { it() },
-                apiClient = api,
+                sourceRegistry = api,
                 pageSize = 2,
                 clockMs = { nowMs },
             )
@@ -142,7 +132,7 @@ class AlbumPagingMediatorTtlTest {
                 albumDao = albumDao,
                 remoteKeyDao = remoteKeyDao,
                 runInTransaction = { it() },
-                apiClient = api,
+                sourceRegistry = api,
                 pageSize = 2,
                 cacheTimeoutMs = FIVE_MINUTES_MS,
                 clockMs = { nowMs },
@@ -203,7 +193,7 @@ class AlbumPagingMediatorTtlTest {
             albumDao = albumDao,
             remoteKeyDao = remoteKeyDao,
             runInTransaction = { it() },
-            apiClient = api,
+            sourceRegistry = api,
             pageSize = 3,
             cacheTimeoutMs = FIVE_MINUTES_MS,
             clockMs = { nowMs },
@@ -246,7 +236,7 @@ class AlbumPagingMediatorTtlTest {
             albumDao = albumDao,
             remoteKeyDao = remoteKeyDao,
             runInTransaction = { it() },
-            apiClient = api,
+            sourceRegistry = api,
             pageSize = 60,
             cacheTimeoutMs = FIVE_MINUTES_MS,
             clockMs = { nowMs },
@@ -288,7 +278,7 @@ class AlbumPagingMediatorTtlTest {
             albumDao = albumDao,
             remoteKeyDao = remoteKeyDao,
             runInTransaction = { it() },
-            apiClient = blockedApi,
+            sourceRegistry = blockedApi,
             pageSize = 2,
             clockMs = { nowMs },
             currentGeneration = { generation },
@@ -319,7 +309,7 @@ class AlbumPagingMediatorTtlTest {
                 albumTxCount++
                 it()
             },
-            apiClient = api,
+            sourceRegistry = api,
             pageSize = 3,
             cacheTimeoutMs = FIVE_MINUTES_MS,
             clockMs = { nowMs },
@@ -333,7 +323,7 @@ class AlbumPagingMediatorTtlTest {
                 yearTxCount++
                 it()
             },
-            apiClient = api,
+            sourceRegistry = api,
             pageSize = 3,
             cacheTimeoutMs = FIVE_MINUTES_MS,
             clockMs = { nowMs },
@@ -392,7 +382,7 @@ class AlbumPagingMediatorTtlTest {
             albumDao = albumDao,
             remoteKeyDao = remoteKeyDao,
             runInTransaction = { it() },
-            apiClient = api,
+            sourceRegistry = api,
             pageSize = 2,
             cacheTimeoutMs = FIVE_MINUTES_MS,
             clockMs = { nowMs },
@@ -403,7 +393,7 @@ class AlbumPagingMediatorTtlTest {
             albumDao = albumDao,
             remoteKeyDao = remoteKeyDao,
             runInTransaction = { it() },
-            apiClient = api,
+            sourceRegistry = api,
             pageSize = 2,
             cacheTimeoutMs = FIVE_MINUTES_MS,
             clockMs = { nowMs },
@@ -442,7 +432,7 @@ class AlbumPagingMediatorTtlTest {
                 txCount++
                 it()
             },
-            apiClient = api,
+            sourceRegistry = api,
             pageSize = 2,
             cacheTimeoutMs = FIVE_MINUTES_MS,
             clockMs = { nowMs },
@@ -509,7 +499,7 @@ class AlbumPagingMediatorTtlTest {
             albumDao = albumDao,
             remoteKeyDao = remoteKeyDao,
             runInTransaction = { it() },
-            apiClient = api,
+            sourceRegistry = api,
             pageSize = 4,
             cacheTimeoutMs = FIVE_MINUTES_MS,
             clockMs = { nowMs },
@@ -564,7 +554,7 @@ class AlbumPagingMediatorTtlTest {
             albumDao = albumDao,
             remoteKeyDao = remoteKeyDao,
             runInTransaction = { it() },
-            apiClient = api,
+            sourceRegistry = api,
             pageSize = 4,
         )
 
@@ -833,97 +823,43 @@ class AlbumPagingMediatorTtlTest {
         }
     }
 
-    private class FakeSubsonicApiClient(
-        private val onGetAlbumList2: (
-            suspend (ServerId, AlbumListType, Int, Int) -> ImmutableList<Album>
-        )? = null,
-    ) : SubsonicApiClient {
+    private fun FakeSubsonicApiClient(
+        onGetAlbumList2: (suspend (ServerId, AlbumListType, Int, Int) -> ImmutableList<Album>)? = null,
+    ): FakeAlbumCatalogRegistry = FakeAlbumCatalogRegistry(serverA, onGetAlbumList2)
+
+    private class FakeAlbumCatalogRegistry(
+        private val targetServerId: ServerId,
+        private val onGetAlbumList2: (suspend (ServerId, AlbumListType, Int, Int) -> ImmutableList<Album>)? = null,
+    ) : SourceRegistry {
         var catalog: List<Album> = emptyList()
         var failure: Exception? = null
 
-        override suspend fun getOpenSubsonicExtensions(
-            baseUrl: String,
-            fallbackUrl: String?,
-            allowInsecureHttp: Boolean,
-            pinnedCertSha256: String?,
-        ): OpenSubsonicCapabilities = OpenSubsonicCapabilities()
+        private val source = FakeCatalogMusicSource(
+            serverId = targetServerId,
+            onSyncCatalogPage = { request ->
+                failure?.let { throw it }
+                val offset = request.cursor?.toIntOrNull() ?: 0
+                val size = request.limit
+                val type = request.albumListType ?: AlbumListType.ALPHABETICAL_BY_NAME
+                val albums = onGetAlbumList2?.invoke(targetServerId, type, size, offset)
+                    ?: if (offset >= catalog.size) {
+                        persistentListOf()
+                    } else {
+                        catalog.subList(offset, minOf(offset + size, catalog.size)).toImmutableList()
+                    }
+                CatalogSyncPageResult(
+                    scope = CatalogSyncScope.ALBUM_LIST,
+                    albums = albums,
+                    isEnd = albums.size < size,
+                )
+            },
+        )
+        private val delegate = FakeCatalogSourceRegistry(source)
 
-        override suspend fun ping(server: ServerConfig, secret: String): PingResult = PingResult()
-
-        override suspend fun ping(serverId: ServerId): PingResult = PingResult()
-
-        override suspend fun getAlbumList2(
-            serverId: ServerId,
-            type: AlbumListType,
-            size: Int,
-            offset: Int,
-            genre: String?,
-            musicFolderId: String?,
-            fromYear: Int?,
-            toYear: Int?,
-        ): ImmutableList<Album> {
-            failure?.let { throw it }
-            onGetAlbumList2?.let { return it(serverId, type, size, offset) }
-            if (offset >= catalog.size) return persistentListOf()
-            val end = minOf(offset + size, catalog.size)
-            return catalog.subList(offset, end).toImmutableList()
-        }
-
-        override suspend fun getAlbum(serverId: ServerId, albumId: String): AlbumWithSongs =
-            throw UnsupportedOperationException()
-
-        override suspend fun getArtists(serverId: ServerId, musicFolderId: String?): ImmutableList<Artist> =
-            persistentListOf()
-
-        override suspend fun getArtist(serverId: ServerId, artistId: String): ArtistWithAlbums =
-            throw UnsupportedOperationException()
-
-        override suspend fun getPlaylists(serverId: ServerId, username: String?): ImmutableList<Playlist> =
-            persistentListOf()
-
-        override suspend fun getPlaylist(serverId: ServerId, playlistId: String): PlaylistWithSongs =
-            throw UnsupportedOperationException()
-
-        override suspend fun getGenres(serverId: ServerId): ImmutableList<Genre> = persistentListOf()
-
-        override suspend fun getStarred2(serverId: ServerId, musicFolderId: String?): StarredItems = StarredItems()
-
-        override suspend fun getMusicFolders(serverId: ServerId): ImmutableList<MusicFolder> = persistentListOf()
-
-        override suspend fun getIndexes(
-            serverId: ServerId,
-            musicFolderId: String?,
-            ifModifiedSince: Long?,
-        ): IndexesResult = IndexesResult()
-
-        override suspend fun search3(
-            serverId: ServerId,
-            query: String,
-            artistCount: Int,
-            artistOffset: Int,
-            albumCount: Int,
-            albumOffset: Int,
-            songCount: Int,
-            songOffset: Int,
-            musicFolderId: String?,
-        ): SearchResults = SearchResults()
-
-        override suspend fun getSimilarSongs2(
-            serverId: ServerId,
-            songId: String,
-            count: Int,
-        ): ImmutableList<Song> = persistentListOf()
-
-        override suspend fun getRandomSongs(
-            serverId: ServerId,
-            size: Int,
-            genre: String?,
-            musicFolderId: String?,
-        ): ImmutableList<Song> = persistentListOf()
-
-        override suspend fun star(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
-
-        override suspend fun unstar(serverId: ServerId, songId: String?, albumId: String?, artistId: String?) = Unit
+        override val sources = delegate.sources
+        override fun getSource(serverId: ServerId) = delegate.getSource(serverId)
+        override fun capabilitiesFor(serverId: ServerId) = delegate.capabilitiesFor(serverId)
+        override fun onActiveSourceSwitched(nextServerId: ServerId?) = delegate.onActiveSourceSwitched(nextServerId)
     }
 
     private companion object {
