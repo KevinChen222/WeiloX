@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_top_picks_title">专属精选推荐</string>
+    <string name="home_explicit_badge_label">E</string>
+    <string name="home_explicit_badge_a11y">儿童不宜内容</string>
+    <string name="home_section_see_all_a11y">查看全部%1$s</string>
+</resources>

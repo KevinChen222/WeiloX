@@ -27,10 +27,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
-import kotlin.math.roundToInt
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.asPainter
@@ -68,6 +67,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.kyant.capsule.ContinuousRoundedRectangle
 import java.io.File
+import kotlin.math.roundToInt
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
 internal const val AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP: Float = 12f
@@ -152,212 +152,6 @@ internal fun computePreviewArtworkMorphState(
     )
 }
 
-internal class PreviewArtworkMorphMemo {
-    private var slot0Valid: Boolean = false
-    private var slot0ArtSizeBits: Int = 0
-    private var slot0SourceWBits: Int = 0
-    private var slot0SourceHBits: Int = 0
-    private var slot0ProgressBits: Int = 0
-    private var slot0ProgressInvariant: Boolean = false
-    private var slot0State: PreviewArtworkMorphState? = null
-
-    private var slot1Valid: Boolean = false
-    private var slot1ArtSizeBits: Int = 0
-    private var slot1SourceWBits: Int = 0
-    private var slot1SourceHBits: Int = 0
-    private var slot1ProgressBits: Int = 0
-    private var slot1ProgressInvariant: Boolean = false
-    private var slot1State: PreviewArtworkMorphState? = null
-
-    private var nextEvictSlot: Int = 0
-
-    fun resolve(
-        localArtSizePx: Float,
-        sourceWidthPx: Float,
-        sourceHeightPx: Float,
-        flightProgress: Float,
-    ): PreviewArtworkMorphState {
-        val artBits = localArtSizePx.toRawBits()
-        val srcWBits = sourceWidthPx.toRawBits()
-        val srcHBits = sourceHeightPx.toRawBits()
-        val progBits = flightProgress.toRawBits()
-
-        val s0 = slot0State
-        if (slot0Valid &&
-            s0 != null &&
-            slot0ArtSizeBits == artBits &&
-            slot0SourceWBits == srcWBits &&
-            slot0SourceHBits == srcHBits &&
-            (slot0ProgressInvariant || slot0ProgressBits == progBits)
-        ) {
-            return s0
-        }
-        val s1 = slot1State
-        if (slot1Valid &&
-            s1 != null &&
-            slot1ArtSizeBits == artBits &&
-            slot1SourceWBits == srcWBits &&
-            slot1SourceHBits == srcHBits &&
-            (slot1ProgressInvariant || slot1ProgressBits == progBits)
-        ) {
-            return s1
-        }
-
-        val validSource = sourceWidthPx.isFinite() &&
-            sourceHeightPx.isFinite() &&
-            sourceWidthPx > 1f &&
-            sourceHeightPx > 1f
-        val sourceAspect = if (validSource) (sourceWidthPx / sourceHeightPx).coerceIn(0.4f, 2.5f) else 1f
-        val isProgressInvariant = sourceAspect >= 0.99f
-        val computed = computePreviewArtworkMorphState(
-            localArtSizePx = localArtSizePx,
-            sourceWidthPx = sourceWidthPx,
-            sourceHeightPx = sourceHeightPx,
-            flightProgress = flightProgress,
-        )
-
-        val targetSlot = when {
-            slot0Valid && slot0ArtSizeBits == artBits -> 0
-            slot1Valid && slot1ArtSizeBits == artBits -> 1
-            !slot0Valid -> 0
-            !slot1Valid -> 1
-            else -> nextEvictSlot.also { nextEvictSlot = it xor 1 }
-        }
-        if (targetSlot == 0) {
-            slot0Valid = true
-            slot0ArtSizeBits = artBits
-            slot0SourceWBits = srcWBits
-            slot0SourceHBits = srcHBits
-            slot0ProgressBits = progBits
-            slot0ProgressInvariant = isProgressInvariant
-            slot0State = computed
-        } else {
-            slot1Valid = true
-            slot1ArtSizeBits = artBits
-            slot1SourceWBits = srcWBits
-            slot1SourceHBits = srcHBits
-            slot1ProgressBits = progBits
-            slot1ProgressInvariant = isProgressInvariant
-            slot1State = computed
-        }
-        return computed
-    }
-}
-
-/**
- * Mutable per-slot rounded-rect [Shape] paired exclusively with [PreviewRoundedRectShapePingPong].
- *
- * Intentionally omits `@Immutable` and uses reference identity (`===`) so toggling between the
- * two ping-pong instances in a dedicated `graphicsLayer` slot guarantees `oldShape != newShape`
- * whenever geometry changes, while returning the same instance when geometry is unchanged lets
- * Compose `OutlineResolver` reuse the cached clip outline with zero per-frame allocation.
- */
-internal class MutablePreviewRoundedRectShape : Shape {
-    private var left: Float = 0f
-    private var top: Float = 0f
-    private var right: Float = 1f
-    private var bottom: Float = 1f
-    private var cornerRadiusPx: Float = 0f
-
-    internal fun update(
-        left: Float,
-        top: Float,
-        right: Float,
-        bottom: Float,
-        cornerRadiusPx: Float,
-    ) {
-        this.left = left
-        this.top = top
-        this.right = right
-        this.bottom = bottom
-        this.cornerRadiusPx = cornerRadiusPx
-    }
-
-    override fun createOutline(
-        size: Size,
-        layoutDirection: LayoutDirection,
-        density: Density,
-    ): Outline {
-        val w = (right - left).coerceAtLeast(1f)
-        val h = (bottom - top).coerceAtLeast(1f)
-        val r = cornerRadiusPx.coerceIn(0f, minOf(w, h) * 0.5f)
-        return if (r <= 0.5f) {
-            Outline.Rectangle(Rect(left, top, left + w, top + h))
-        } else {
-            Outline.Rounded(
-                RoundRect(
-                    left = left,
-                    top = top,
-                    right = left + w,
-                    bottom = top + h,
-                    cornerRadius = CornerRadius(r, r),
-                ),
-            )
-        }
-    }
-}
-
-internal class PreviewRoundedRectShapePingPong {
-    private val slot0 = MutablePreviewRoundedRectShape()
-    private val slot1 = MutablePreviewRoundedRectShape()
-    private var activeIndex: Int = 0
-    private var initialized: Boolean = false
-    private var cachedLeftBits: Int = 0
-    private var cachedTopBits: Int = 0
-    private var cachedRightBits: Int = 0
-    private var cachedBottomBits: Int = 0
-    private var cachedRadiusBits: Int = 0
-
-    fun obtain(
-        left: Float,
-        top: Float,
-        right: Float,
-        bottom: Float,
-        cornerRadiusPx: Float,
-    ): Shape {
-        val leftBits = left.toRawBits()
-        val topBits = top.toRawBits()
-        val rightBits = right.toRawBits()
-        val bottomBits = bottom.toRawBits()
-        val radiusBits = cornerRadiusPx.toRawBits()
-        if (initialized &&
-            cachedLeftBits == leftBits &&
-            cachedTopBits == topBits &&
-            cachedRightBits == rightBits &&
-            cachedBottomBits == bottomBits &&
-            cachedRadiusBits == radiusBits
-        ) {
-            return if (activeIndex == 0) slot0 else slot1
-        }
-        val nextIndex = if (!initialized) 0 else activeIndex xor 1
-        val target = if (nextIndex == 0) slot0 else slot1
-        target.update(
-            left = left,
-            top = top,
-            right = right,
-            bottom = bottom,
-            cornerRadiusPx = cornerRadiusPx,
-        )
-        activeIndex = nextIndex
-        initialized = true
-        cachedLeftBits = leftBits
-        cachedTopBits = topBits
-        cachedRightBits = rightBits
-        cachedBottomBits = bottomBits
-        cachedRadiusBits = radiusBits
-        return target
-    }
-}
-
-private class HalfDpRoundedShapeCache {
-    private val cache = HashMap<Int, ContinuousRoundedRectangle>(32)
-
-    fun get(radiusDp: Float): ContinuousRoundedRectangle {
-        val bucket = (radiusDp.coerceAtLeast(0f) * 2f).roundToInt()
-        return cache.getOrPut(bucket) { MochiRoundedRectangle((bucket * 0.5f).dp) }
-    }
-}
-
 /**
  * Floating elevated album preview card rendered above the detached Mochi Liquid Glass context menu.
  *
@@ -376,6 +170,7 @@ internal fun ContextMenuAlbumPreviewCard(
     useDarkCards: Boolean = AmTheme.colors.isDark,
     chromeDissolveAlpha: () -> Float = { 1f },
     isArtworkHandedOff: () -> Boolean = { false },
+    isOpeningProvider: () -> Boolean = { true },
 ) {
     val context = LocalContext.current
     val amColors = AmTheme.colors
@@ -450,6 +245,18 @@ internal fun ContextMenuAlbumPreviewCard(
     }
 
     val density = LocalDensity.current
+    val effectiveOpenStartScale = remember(
+        preview.sourceArtworkBoundsInRoot,
+        preview.liftedSourceBoundsInRoot,
+        preview.openStartPressScale,
+    ) {
+        resolveHomePreviewOpenStartScale(
+            restingBounds = preview.sourceArtworkBoundsInRoot,
+            liftedBounds = preview.liftedSourceBoundsInRoot,
+            explicitOpenStartScale = preview.openStartPressScale,
+        )
+    }
+    val isHomeProminent = preview.style == AmContextMenuAlbumPreviewStyle.HOME_PROMINENT_SQUARE
     if (preview.style == AmContextMenuAlbumPreviewStyle.FULL_BLEED_HERO) {
         ContextMenuFullBleedHeroPreviewCard(
             preview = preview,
@@ -459,25 +266,35 @@ internal fun ContextMenuAlbumPreviewCard(
             cardBorderColor = cardBorderColor,
             syncPainter = syncPainter,
             upgradeCoilRequest = upgradeCoilRequest,
-            modifier = modifier,
+            modifier = modifier.graphicsLayer {
+                val delta = computeHomePreviewLaunchMotionDelta(
+                    flightProgress = previewProgress(),
+                    isOpening = isOpeningProvider(),
+                    openStartScale = effectiveOpenStartScale,
+                    enableProminentOvershoot = false,
+                )
+                scaleX = delta.scaleMultiplier
+                scaleY = delta.scaleMultiplier
+                transformOrigin = TransformOrigin.Center
+            },
             chromeDissolveAlpha = chromeDissolveAlpha,
             isArtworkHandedOff = isArtworkHandedOff,
         )
         return
     }
+    val artworkInsetDp = if (isHomeProminent) HOME_PREVIEW_ARTWORK_INSET_DP else AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP
     val sourceBounds = preview.sourceArtworkBoundsInRoot?.takeIf { !it.isEmpty && it.width > 1f && it.height > 1f }
     val sourceWidthPx = sourceBounds?.width ?: 0f
     val sourceHeightPx = sourceBounds?.height ?: 0f
     val hasHeroOverlay = preview.heroOverlayContent != null
-    val startScale = remember(targetWidthDp, sourceWidthPx, density.density) {
+    val startScale = remember(targetWidthDp, sourceWidthPx, density.density, artworkInsetDp) {
         val targetW = with(density) { targetWidthDp.toPx() }
-        val insetPx = with(density) { AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp.toPx() }
+        val insetPx = with(density) { artworkInsetDp.dp.toPx() }
         val localArtSize = (targetW - 2f * insetPx).coerceAtLeast(1f)
         if (sourceWidthPx > 1f) (sourceWidthPx / localArtSize).coerceIn(0.20f, 1.80f) else 1f
     }
-    val sourceRadiusCompensatedDp = remember(preview.sourceCornerRadiusDp, startScale, targetWidthDp) {
-        val maxLocalRadiusDp = ((targetWidthDp.value - 2f * AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP) * 0.5f)
-            .coerceAtLeast(0f)
+    val sourceRadiusCompensatedDp = remember(preview.sourceCornerRadiusDp, startScale, targetWidthDp, artworkInsetDp) {
+        val maxLocalRadiusDp = ((targetWidthDp.value - 2f * artworkInsetDp) * 0.5f).coerceAtLeast(0f)
         (preview.sourceCornerRadiusDp / startScale).coerceIn(0f, maxLocalRadiusDp)
     }
     val artworkShapeCache = remember { HalfDpRoundedShapeCache() }
@@ -490,6 +307,20 @@ internal fun ContextMenuAlbumPreviewCard(
             .width(targetWidthDp)
             .wrapContentHeight()
             .testTag(AM_CONTEXT_MENU_PREVIEW_TEST_TAG)
+            .graphicsLayer {
+                if (isHomeProminent || effectiveOpenStartScale > 1.001f) {
+                    val delta = computeHomePreviewLaunchMotionDelta(
+                        flightProgress = previewProgress(),
+                        isOpening = isOpeningProvider(),
+                        openStartScale = effectiveOpenStartScale,
+                        enableProminentOvershoot = isHomeProminent,
+                    )
+                    scaleX = delta.scaleMultiplier
+                    scaleY = delta.scaleMultiplier
+                    translationY = delta.extraTranslationYDp.dp.toPx()
+                    transformOrigin = TransformOrigin(0.5f, 0.42f)
+                }
+            }
             .drawWithCache {
                 val strokePx = 0.5.dp.toPx()
                 val halfStroke = strokePx * 0.5f
@@ -499,25 +330,13 @@ internal fun ContextMenuAlbumPreviewCard(
                 val borderRadiusPx = (outerRadiusPx - halfStroke).coerceIn(0f, size.minDimension * 0.5f)
                 val borderCorner = CornerRadius(borderRadiusPx, borderRadiusPx)
                 val insetTopLeft = Offset(halfStroke, halfStroke)
-                val insetSize = Size(
-                    width = (size.width - strokePx).coerceAtLeast(0f),
-                    height = (size.height - strokePx).coerceAtLeast(0f),
-                )
-                val artInsetPx = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp.toPx()
+                val insetSize = Size((size.width - strokePx).coerceAtLeast(0f), (size.height - strokePx).coerceAtLeast(0f))
+                val artInsetPx = artworkInsetDp.dp.toPx()
                 val localArtSize = (size.width - 2f * artInsetPx).coerceAtLeast(0f)
-                val artCornerPx = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP.dp.toPx()
-                    .coerceIn(0f, localArtSize * 0.5f)
+                val artCornerPx = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP.dp.toPx().coerceIn(0f, localArtSize * 0.5f)
                 val artworkHolePath = Path().apply {
                     if (localArtSize > 0.5f) {
-                        addRoundRect(
-                            RoundRect(
-                                left = artInsetPx,
-                                top = artInsetPx,
-                                right = artInsetPx + localArtSize,
-                                bottom = artInsetPx + localArtSize,
-                                cornerRadius = CornerRadius(artCornerPx, artCornerPx),
-                            ),
-                        )
+                        addRoundRect(RoundRect(artInsetPx, artInsetPx, artInsetPx + localArtSize, artInsetPx + localArtSize, CornerRadius(artCornerPx, artCornerPx)))
                     }
                 }
                 onDrawWithContent {
@@ -558,11 +377,7 @@ internal fun ContextMenuAlbumPreviewCard(
         Box(
             modifier = Modifier
                 .zIndex(1f)
-                .padding(
-                    start = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
-                    top = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
-                    end = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
-                )
+                .padding(start = artworkInsetDp.dp, top = artworkInsetDp.dp, end = artworkInsetDp.dp)
                 .fillMaxWidth()
                 .aspectRatio(1f),
         ) {
@@ -698,8 +513,7 @@ internal fun ContextMenuAlbumPreviewCard(
                     val sourceWidthDp = with(density) { sourceWidthPx.toDp() }
                     val sourceHeightDp = with(density) { sourceHeightPx.toDp() }
                     val localArtSizePx = with(density) {
-                        (targetWidthDp.toPx() - 2f * AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp.toPx())
-                            .coerceAtLeast(1f)
+                        (targetWidthDp.toPx() - 2f * artworkInsetDp.dp.toPx()).coerceAtLeast(1f)
                     }
                     // Render hero overlay at exact resting source dimensions so font scale, padding,
                     // ellipsis cutoff, bottom blur strip, and play button match the resting card 1:1
@@ -767,31 +581,34 @@ internal fun ContextMenuAlbumPreviewCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    alpha = computePreviewCardFooterAlpha(
-                        flightProgress = previewProgress(),
-                        hasHeroOverlay = hasHeroOverlay,
-                    ) * chromeDissolveAlpha().coerceIn(0f, 1f)
+                    alpha = computePreviewCardFooterAlpha(previewProgress(), hasHeroOverlay) *
+                        chromeDissolveAlpha().coerceIn(0f, 1f)
                 }
-                .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 12.dp),
+                .padding(
+                    start = artworkInsetDp.dp,
+                    top = if (isHomeProminent) 12.dp else 8.dp,
+                    end = artworkInsetDp.dp,
+                    bottom = if (isHomeProminent) 16.dp else 12.dp,
+                ),
         ) {
             BasicText(
                 text = preview.title,
                 style = AmTheme.typography.headline.copy(
-                    fontSize = 15.sp,
-                    lineHeight = 19.sp,
+                    fontSize = if (isHomeProminent) 16.sp else 15.sp,
+                    lineHeight = if (isHomeProminent) 21.sp else 19.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.labelPrimary,
                 ),
-                maxLines = 2,
+                maxLines = if (isHomeProminent) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (preview.subtitle.isNotBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(if (isHomeProminent) 3.dp else 2.dp))
                 BasicText(
                     text = preview.subtitle,
                     style = AmTheme.typography.subhead.copy(
-                        fontSize = 13.sp,
-                        lineHeight = 17.sp,
+                        fontSize = if (isHomeProminent) 14.sp else 13.sp,
+                        lineHeight = if (isHomeProminent) 18.sp else 17.sp,
                         fontWeight = FontWeight.Normal,
                         color = palette.labelSecondary,
                     ),
@@ -927,5 +744,188 @@ private fun ContextMenuFullBleedHeroPreviewCard(
                 overlayContent(syncPainter, previewProgress, chromeDissolveAlpha)
             }
         }
+    }
+}
+
+internal class PreviewArtworkMorphMemo {
+    private var slot0Valid: Boolean = false
+    private var slot0ArtSizeBits: Int = 0
+    private var slot0SourceWBits: Int = 0
+    private var slot0SourceHBits: Int = 0
+    private var slot0ProgressBits: Int = 0
+    private var slot0ProgressInvariant: Boolean = false
+    private var slot0State: PreviewArtworkMorphState? = null
+
+    private var slot1Valid: Boolean = false
+    private var slot1ArtSizeBits: Int = 0
+    private var slot1SourceWBits: Int = 0
+    private var slot1SourceHBits: Int = 0
+    private var slot1ProgressBits: Int = 0
+    private var slot1ProgressInvariant: Boolean = false
+    private var slot1State: PreviewArtworkMorphState? = null
+
+    private var nextEvictSlot: Int = 0
+
+    fun resolve(
+        localArtSizePx: Float,
+        sourceWidthPx: Float,
+        sourceHeightPx: Float,
+        flightProgress: Float,
+    ): PreviewArtworkMorphState {
+        val artBits = localArtSizePx.toRawBits()
+        val srcWBits = sourceWidthPx.toRawBits()
+        val srcHBits = sourceHeightPx.toRawBits()
+        val progBits = flightProgress.toRawBits()
+
+        val s0 = slot0State
+        if (slot0Valid &&
+            s0 != null &&
+            slot0ArtSizeBits == artBits &&
+            slot0SourceWBits == srcWBits &&
+            slot0SourceHBits == srcHBits &&
+            (slot0ProgressInvariant || slot0ProgressBits == progBits)
+        ) {
+            return s0
+        }
+        val s1 = slot1State
+        if (slot1Valid &&
+            s1 != null &&
+            slot1ArtSizeBits == artBits &&
+            slot1SourceWBits == srcWBits &&
+            slot1SourceHBits == srcHBits &&
+            (slot1ProgressInvariant || slot1ProgressBits == progBits)
+        ) {
+            return s1
+        }
+
+        val validSource = sourceWidthPx.isFinite() &&
+            sourceHeightPx.isFinite() &&
+            sourceWidthPx > 1f &&
+            sourceHeightPx > 1f
+        val sourceAspect = if (validSource) (sourceWidthPx / sourceHeightPx).coerceIn(0.4f, 2.5f) else 1f
+        val isProgressInvariant = sourceAspect >= 0.99f
+        val computed = computePreviewArtworkMorphState(
+            localArtSizePx = localArtSizePx,
+            sourceWidthPx = sourceWidthPx,
+            sourceHeightPx = sourceHeightPx,
+            flightProgress = flightProgress,
+        )
+
+        val targetSlot = when {
+            slot0Valid && slot0ArtSizeBits == artBits -> 0
+            slot1Valid && slot1ArtSizeBits == artBits -> 1
+            !slot0Valid -> 0
+            !slot1Valid -> 1
+            else -> nextEvictSlot.also { nextEvictSlot = it xor 1 }
+        }
+        if (targetSlot == 0) {
+            slot0Valid = true
+            slot0ArtSizeBits = artBits
+            slot0SourceWBits = srcWBits
+            slot0SourceHBits = srcHBits
+            slot0ProgressBits = progBits
+            slot0ProgressInvariant = isProgressInvariant
+            slot0State = computed
+        } else {
+            slot1Valid = true
+            slot1ArtSizeBits = artBits
+            slot1SourceWBits = srcWBits
+            slot1SourceHBits = srcHBits
+            slot1ProgressBits = progBits
+            slot1ProgressInvariant = isProgressInvariant
+            slot1State = computed
+        }
+        return computed
+    }
+}
+
+/**
+ * Mutable per-slot rounded-rect [Shape] paired exclusively with [PreviewRoundedRectShapePingPong].
+ *
+ * Intentionally omits `@Immutable` and uses reference identity (`===`) so toggling between the
+ * two ping-pong instances guarantees `oldShape != newShape` whenever geometry changes, while
+ * unchanged frames reuse the cached clip outline with zero per-frame allocation.
+ */
+internal class MutablePreviewRoundedRectShape : Shape {
+    private var left: Float = 0f
+    private var top: Float = 0f
+    private var right: Float = 1f
+    private var bottom: Float = 1f
+    private var cornerRadiusPx: Float = 0f
+
+    fun update(left: Float, top: Float, right: Float, bottom: Float, cornerRadiusPx: Float) {
+        this.left = left
+        this.top = top
+        this.right = right
+        this.bottom = bottom
+        this.cornerRadiusPx = cornerRadiusPx
+    }
+
+    override fun createOutline(
+        size: Size, layoutDirection: LayoutDirection, density: Density,
+    ): Outline {
+        val w = (right - left).coerceAtLeast(1f)
+        val h = (bottom - top).coerceAtLeast(1f)
+        val r = cornerRadiusPx.coerceIn(0f, minOf(w, h) * 0.5f)
+        return if (r <= 0.5f) {
+            Outline.Rectangle(Rect(left, top, left + w, top + h))
+        } else {
+            Outline.Rounded(RoundRect(left, top, left + w, top + h, CornerRadius(r, r)))
+        }
+    }
+}
+
+internal class PreviewRoundedRectShapePingPong {
+    private val slot0 = MutablePreviewRoundedRectShape()
+    private val slot1 = MutablePreviewRoundedRectShape()
+    private var activeIndex: Int = 0
+    private var initialized: Boolean = false
+    private var cachedLeftBits: Int = 0
+    private var cachedTopBits: Int = 0
+    private var cachedRightBits: Int = 0
+    private var cachedBottomBits: Int = 0
+    private var cachedRadiusBits: Int = 0
+
+    fun obtain(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        cornerRadiusPx: Float,
+    ): Shape {
+        val leftBits = left.toRawBits()
+        val topBits = top.toRawBits()
+        val rightBits = right.toRawBits()
+        val bottomBits = bottom.toRawBits()
+        val radiusBits = cornerRadiusPx.toRawBits()
+        if (initialized &&
+            cachedLeftBits == leftBits &&
+            cachedTopBits == topBits &&
+            cachedRightBits == rightBits &&
+            cachedBottomBits == bottomBits &&
+            cachedRadiusBits == radiusBits
+        ) {
+            return if (activeIndex == 0) slot0 else slot1
+        }
+        val nextIndex = if (!initialized) 0 else activeIndex xor 1
+        val target = if (nextIndex == 0) slot0 else slot1
+        target.update(left, top, right, bottom, cornerRadiusPx)
+        activeIndex = nextIndex
+        initialized = true
+        cachedLeftBits = leftBits
+        cachedTopBits = topBits
+        cachedRightBits = rightBits
+        cachedBottomBits = bottomBits
+        cachedRadiusBits = radiusBits
+        return target
+    }
+}
+
+internal class HalfDpRoundedShapeCache {
+    private val cache = HashMap<Int, ContinuousRoundedRectangle>(32)
+
+    fun get(radiusDp: Float): ContinuousRoundedRectangle {
+        val bucket = (radiusDp.coerceAtLeast(0f) * 2f).roundToInt()
+        return cache.getOrPut(bucket) { MochiRoundedRectangle((bucket * 0.5f).dp) }
     }
 }

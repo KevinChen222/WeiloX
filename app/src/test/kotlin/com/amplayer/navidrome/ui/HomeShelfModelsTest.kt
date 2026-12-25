@@ -74,7 +74,7 @@ class HomeShelfModelsTest {
         val rockOverlay = rockItem.toHeroEditorialOverlay()
         assertEquals("ELECTRONIC", rockOverlay.genreLabel)
         assertEquals("Discovery", rockOverlay.title)
-        assertEquals("Daft Punk · 2001", rockOverlay.subtitle)
+        assertEquals("Daft Punk", rockOverlay.subtitle)
 
         val untaggedAlbum = sampleAlbum(id = "a2", title = "Untitled", artist = "Unknown")
         val untaggedItem = HomeShelfItem.Album(untaggedAlbum)

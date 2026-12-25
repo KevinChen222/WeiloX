@@ -9,10 +9,10 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.stringResource
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreviewStyle
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
-import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
@@ -21,8 +21,10 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.PluginSectionAttribution
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
+import com.amplayer.navidrome.ui.HomeSectionSpec
 import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import com.amplayer.navidrome.ui.ListenNowSectionsState
@@ -45,7 +47,6 @@ import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
-import ui.feice.mochi.effect.elastic.MochiPressDefaults
 
 @Immutable
 data class ListenNowContentState(
@@ -95,6 +96,9 @@ data class ListenNowActions(
     val onOpenCustomizeHome: (() -> Unit)? = null,
     val onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
     val onOpenSettings: (() -> Unit)? = null,
+    val canOpenSectionSeeAll: (HomeSectionSpec) -> Boolean = { false },
+    val onOpenSectionSeeAll: ((HomeSectionSpec) -> Unit)? = null,
+    val onOpenSectionAttribution: ((PluginSectionAttribution) -> Unit)? = null,
 )
 
 internal fun bindListenNowActions(
@@ -156,32 +160,52 @@ internal fun bindListenNowActions(
     onOpenCustomizeHome = onOpenCustomizeHome,
     onOpenPluginAuth = onOpenPluginAuth,
     onOpenSettings = onOpenSettings,
+    canOpenSectionSeeAll = { section ->
+        resolveHomeSectionSeeAllSubPage(section, activeServer, scopedPluginLibrary) != null
+    },
+    onOpenSectionSeeAll = { section ->
+        resolveHomeSectionSeeAllSubPage(section, activeServer, scopedPluginLibrary)?.let(navigator::openLibrarySub)
+    },
+    onOpenSectionAttribution = { attribution ->
+        navigateHomeSectionAttribution(attribution, activeServer.id, navigator)
+    },
+)
+
+/**
+ * Bundled resting and pre-launch lifted bounds passed from Home card long-press triggers into the
+ * floating preview host so opening starts at the lifted scale while closing returns to resting slot.
+ */
+@Immutable
+internal data class HomePreviewTriggerBounds(
+    val anchorY: Float,
+    val restingAnchorBounds: Rect,
+    val restingArtworkBounds: Rect,
+    val liftedArtworkBounds: Rect,
+    val liftedScale: Float,
 )
 
 @Immutable
 internal data class ListenNowContextMenuHandlers(
-    val openCarouselAlbumMenu: (Album, Float, Rect, Rect, (Rect) -> Boolean) -> Unit,
+    val openCarouselAlbumMenu: (Album, String, HomePreviewTriggerBounds, (Rect) -> Boolean) -> Unit,
     val openPlaylistMenu: (
         Playlist,
         String,
         String,
-        Float,
-        Rect,
-        Rect,
+        HomePreviewTriggerBounds,
         CoverArtTier,
         Float,
+        AmContextMenuAlbumPreviewStyle,
         (@Composable BoxScope.(Painter?, () -> Float, () -> Float) -> Unit)?,
     ) -> Unit,
-    val openCarouselPlaylistMenu: (Playlist, String, String, Float, Rect, Rect) -> Unit,
+    val openCarouselPlaylistMenu: (Playlist, String, String, HomePreviewTriggerBounds) -> Unit,
     val openPodcastMenu: (
         Podcast,
         String,
         String,
-        Float,
-        Rect,
-        Rect,
+        HomePreviewTriggerBounds,
         CoverArtTier,
         Float,
+        AmContextMenuAlbumPreviewStyle,
         (Podcast) -> Unit,
         (Rect) -> Boolean,
         (@Composable BoxScope.(Painter?, () -> Float, () -> Float) -> Unit)?,
@@ -190,9 +214,7 @@ internal data class ListenNowContextMenuHandlers(
         Podcast,
         String,
         String,
-        Float,
-        Rect,
-        Rect,
+        HomePreviewTriggerBounds,
         (Podcast) -> Unit,
         (Rect) -> Boolean,
     ) -> Unit,
@@ -211,24 +233,28 @@ internal fun rememberListenNowContextMenuHandlers(
     val subscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_subscribe)
     val unsubscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_unsubscribe)
 
-    val openAlbumMenu: (Album, Float, Rect, Rect, CoverArtTier, Float, (Rect) -> Boolean) -> Unit = remember(
+    val openCarouselAlbumMenu: (Album, String, HomePreviewTriggerBounds, (Rect) -> Boolean) -> Unit = remember(
         contextMenu,
         actions.onPlayAlbumQuick,
         actions.onOpenAlbum,
         playlistActions,
         songActions,
     ) {
-        { album, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp, onPreviewClick ->
+        { album, sourceKey, bounds, onPreviewClick ->
             contextMenu?.showAlbumMenu(
                 album = album,
-                anchorYFraction = anchorY,
-                anchorBoundsInRoot = anchorBounds,
+                anchorYFraction = bounds.anchorY,
+                anchorBoundsInRoot = bounds.restingAnchorBounds,
+                anchorId = sourceKey,
                 previewCard = AmContextMenuAlbumPreview(
                     title = album.title,
                     subtitle = album.displayArtist,
-                    coverRequest = SubsonicCoverRequest.from(album, coverArtTier),
-                    sourceArtworkBoundsInRoot = artworkBounds,
-                    sourceCornerRadiusDp = sourceCornerRadiusDp,
+                    coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
+                    sourceArtworkBoundsInRoot = bounds.restingArtworkBounds,
+                    liftedSourceBoundsInRoot = bounds.liftedArtworkBounds,
+                    sourceCornerRadiusDp = HomeResponsiveMetrics.SQUARE_CORNER_RADIUS_DP,
+                    style = AmContextMenuAlbumPreviewStyle.HOME_PROMINENT_SQUARE,
+                    openStartPressScale = bounds.liftedScale,
                     onPreviewClick = onPreviewClick,
                 ),
                 onPlayNext = { actions.onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
@@ -241,28 +267,14 @@ internal fun rememberListenNowContextMenuHandlers(
             )
         }
     }
-    val openCarouselAlbumMenu: (Album, Float, Rect, Rect, (Rect) -> Boolean) -> Unit = remember(openAlbumMenu) {
-        { album, anchorY, anchorBounds, artworkBounds, onPreviewClick ->
-            openAlbumMenu(
-                album,
-                anchorY,
-                anchorBounds,
-                artworkBounds,
-                CoverArtTier.GRID_400,
-                AmArtworkRadii.GridCardDp,
-                onPreviewClick,
-            )
-        }
-    }
     val openPlaylistMenu: (
         Playlist,
         String,
         String,
-        Float,
-        Rect,
-        Rect,
+        HomePreviewTriggerBounds,
         CoverArtTier,
         Float,
+        AmContextMenuAlbumPreviewStyle,
         (@Composable BoxScope.(Painter?, () -> Float, () -> Float) -> Unit)?,
     ) -> Unit = remember(
         contextMenu,
@@ -281,12 +293,13 @@ internal fun rememberListenNowContextMenuHandlers(
         actions.onToggleSubscribePlaylist,
         songActions,
     ) {
-        { playlist, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp, heroOverlay ->
+        { playlist, sourceKey, previewSubtitle, bounds, coverArtTier, sourceCornerRadiusDp, previewStyle, heroOverlay ->
             val supportsSubscribe = actions.canToggleSubscribePlaylist(playlist) && actions.onToggleSubscribePlaylist != null
+            val isPortrait = previewStyle == AmContextMenuAlbumPreviewStyle.FULL_BLEED_HERO
             contextMenu?.showPlaylistMenu(
                 playlist = playlist,
-                anchorYFraction = anchorY,
-                anchorBoundsInRoot = anchorBounds,
+                anchorYFraction = bounds.anchorY,
+                anchorBoundsInRoot = bounds.restingAnchorBounds,
                 anchorId = sourceKey,
                 isDarkSurface = colors.isDark,
                 accentColor = colors.brandPrimary,
@@ -295,9 +308,12 @@ internal fun rememberListenNowContextMenuHandlers(
                     subtitle = previewSubtitle,
                     coverRequest = SubsonicCoverRequest.from(playlist, coverArtTier),
                     customCoverFilePath = customArtworkState.playlistCoverPath(playlist.serverId, playlist.id),
-                    sourceArtworkBoundsInRoot = artworkBounds,
+                    sourceArtworkBoundsInRoot = bounds.restingArtworkBounds,
+                    liftedSourceBoundsInRoot = bounds.liftedArtworkBounds,
                     sourceCornerRadiusDp = sourceCornerRadiusDp,
-                    openStartPressScale = if (heroOverlay != null) MochiPressDefaults.Scale else 1f,
+                    style = previewStyle,
+                    artworkAspectRatio = if (isPortrait) HomeResponsiveMetrics.PORTRAIT_ASPECT_RATIO else 1f,
+                    openStartPressScale = bounds.liftedScale,
                     heroOverlayContent = heroOverlay,
                     onPreviewClick = { _ ->
                         actions.onOpenPlaylist(playlist)
@@ -318,17 +334,16 @@ internal fun rememberListenNowContextMenuHandlers(
             )
         }
     }
-    val openCarouselPlaylistMenu: (Playlist, String, String, Float, Rect, Rect) -> Unit = remember(openPlaylistMenu) {
-        { playlist, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds ->
+    val openCarouselPlaylistMenu: (Playlist, String, String, HomePreviewTriggerBounds) -> Unit = remember(openPlaylistMenu) {
+        { playlist, sourceKey, previewSubtitle, bounds ->
             openPlaylistMenu(
                 playlist,
                 sourceKey,
                 previewSubtitle,
-                anchorY,
-                anchorBounds,
-                artworkBounds,
+                bounds,
                 CoverArtTier.GRID_400,
-                AmArtworkRadii.GridCardDp,
+                HomeResponsiveMetrics.SQUARE_CORNER_RADIUS_DP,
+                AmContextMenuAlbumPreviewStyle.HOME_PROMINENT_SQUARE,
                 null,
             )
         }
@@ -337,11 +352,10 @@ internal fun rememberListenNowContextMenuHandlers(
         Podcast,
         String,
         String,
-        Float,
-        Rect,
-        Rect,
+        HomePreviewTriggerBounds,
         CoverArtTier,
         Float,
+        AmContextMenuAlbumPreviewStyle,
         (Podcast) -> Unit,
         (Rect) -> Boolean,
         (@Composable BoxScope.(Painter?, () -> Float, () -> Float) -> Unit)?,
@@ -354,12 +368,13 @@ internal fun rememberListenNowContextMenuHandlers(
         actions.isPodcastSubscribed,
         actions.onToggleSubscribePodcast,
     ) {
-        { podcast, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp, onOpenDetail, onPreviewClick, heroOverlay ->
+        { podcast, sourceKey, previewSubtitle, bounds, coverArtTier, sourceCornerRadiusDp, previewStyle, onOpenDetail, onPreviewClick, heroOverlay ->
             val supportsSubscribe = actions.canToggleSubscribePodcast(podcast) && actions.onToggleSubscribePodcast != null
+            val isPortrait = previewStyle == AmContextMenuAlbumPreviewStyle.FULL_BLEED_HERO
             contextMenu?.showPodcastMenu(
                 podcast = podcast,
-                anchorYFraction = anchorY,
-                anchorBoundsInRoot = anchorBounds,
+                anchorYFraction = bounds.anchorY,
+                anchorBoundsInRoot = bounds.restingAnchorBounds,
                 anchorId = sourceKey,
                 isDarkSurface = colors.isDark,
                 accentColor = colors.brandPrimary,
@@ -367,9 +382,12 @@ internal fun rememberListenNowContextMenuHandlers(
                     title = podcast.title,
                     subtitle = previewSubtitle,
                     coverRequest = SubsonicCoverRequest.fromPodcast(podcast, coverArtTier),
-                    sourceArtworkBoundsInRoot = artworkBounds,
+                    sourceArtworkBoundsInRoot = bounds.restingArtworkBounds,
+                    liftedSourceBoundsInRoot = bounds.liftedArtworkBounds,
                     sourceCornerRadiusDp = sourceCornerRadiusDp,
-                    openStartPressScale = if (heroOverlay != null) MochiPressDefaults.Scale else 1f,
+                    style = previewStyle,
+                    artworkAspectRatio = if (isPortrait) HomeResponsiveMetrics.PORTRAIT_ASPECT_RATIO else 1f,
+                    openStartPressScale = bounds.liftedScale,
                     heroOverlayContent = heroOverlay,
                     onPreviewClick = onPreviewClick,
                 ),
@@ -385,22 +403,19 @@ internal fun rememberListenNowContextMenuHandlers(
         Podcast,
         String,
         String,
-        Float,
-        Rect,
-        Rect,
+        HomePreviewTriggerBounds,
         (Podcast) -> Unit,
         (Rect) -> Boolean,
     ) -> Unit = remember(openPodcastMenu) {
-        { podcast, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds, onOpenDetail, onPreviewClick ->
+        { podcast, sourceKey, previewSubtitle, bounds, onOpenDetail, onPreviewClick ->
             openPodcastMenu(
                 podcast,
                 sourceKey,
                 previewSubtitle,
-                anchorY,
-                anchorBounds,
-                artworkBounds,
+                bounds,
                 CoverArtTier.GRID_400,
-                AmArtworkRadii.GridCardDp,
+                HomeResponsiveMetrics.SQUARE_CORNER_RADIUS_DP,
+                AmContextMenuAlbumPreviewStyle.HOME_PROMINENT_SQUARE,
                 onOpenDetail,
                 onPreviewClick,
                 null,

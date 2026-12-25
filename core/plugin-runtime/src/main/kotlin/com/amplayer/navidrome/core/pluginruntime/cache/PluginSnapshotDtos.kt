@@ -239,6 +239,7 @@ internal data class SnapshotShelfItemDto(
     val kind: String,
     val eyebrow: String? = null,
     val subtitleOverride: String? = null,
+    val isExplicit: Boolean = false,
     val album: SnapshotAlbumDto? = null,
     val playlist: SnapshotPlaylistDto? = null,
     val podcast: SnapshotPodcastDto? = null,
@@ -247,19 +248,19 @@ internal data class SnapshotShelfItemDto(
 ) {
     fun toDomain(serverId: ServerId): PluginShelfItem? = when (kind) {
         KIND_ALBUM -> album?.toDomain(serverId)?.let {
-            PluginShelfItem.AlbumItem(album = it, eyebrow = eyebrow)
+            PluginShelfItem.AlbumItem(album = it, eyebrow = eyebrow, isExplicit = isExplicit)
         }
         KIND_PLAYLIST -> playlist?.toDomain(serverId)?.let {
-            PluginShelfItem.PlaylistItem(playlist = it, eyebrow = eyebrow, subtitleOverride = subtitleOverride)
+            PluginShelfItem.PlaylistItem(playlist = it, eyebrow = eyebrow, subtitleOverride = subtitleOverride, isExplicit = isExplicit)
         }
         KIND_PODCAST -> podcast?.toDomain(serverId)?.let {
-            PluginShelfItem.PodcastItem(podcast = it, eyebrow = eyebrow, subtitleOverride = subtitleOverride)
+            PluginShelfItem.PodcastItem(podcast = it, eyebrow = eyebrow, subtitleOverride = subtitleOverride, isExplicit = isExplicit)
         }
         KIND_SONG -> song?.toDomain(serverId)?.let {
-            PluginShelfItem.SongItem(song = it, eyebrow = eyebrow, subtitleOverride = subtitleOverride)
+            PluginShelfItem.SongItem(song = it, eyebrow = eyebrow, subtitleOverride = subtitleOverride, isExplicit = isExplicit || it.isExplicit)
         }
         KIND_ARTIST -> artist?.toDomain(serverId)?.let {
-            PluginShelfItem.ArtistItem(artist = it, eyebrow = eyebrow, subtitleOverride = subtitleOverride)
+            PluginShelfItem.ArtistItem(artist = it, eyebrow = eyebrow, subtitleOverride = subtitleOverride, isExplicit = isExplicit)
         }
         else -> null
     }
@@ -279,6 +280,10 @@ internal data class SnapshotHomeSectionDto(
     val title: String,
     val items: List<SnapshotShelfItemDto> = emptyList(),
     val subtitle: String? = null,
+    val displayStyle: String? = null,
+    val attribution: SnapshotSectionAttributionDto? = null,
+    val hasMore: Boolean = false,
+    val seeAllTargetId: String? = null,
 )
 
 @Serializable
@@ -296,6 +301,10 @@ internal data class SnapshotHomeFeedDto(
                 title = sec.title,
                 items = sec.items.mapNotNull { it.toDomain(serverId) }.toImmutableList(),
                 subtitle = sec.subtitle,
+                displayStyle = parseSnapshotDisplayStyle(sec.displayStyle),
+                attribution = sec.attribution?.toDomain(),
+                hasMore = sec.hasMore,
+                seeAllTargetId = sec.seeAllTargetId?.trim()?.takeIf { it.isNotEmpty() },
             )
         }.toImmutableList(),
         dailyRecommendPlaylists = dailyRecommendPlaylists.mapNotNull { it.toDomain(serverId) }.toImmutableList(),
@@ -418,35 +427,11 @@ internal fun EpisodeResumeProgress.toDto(): SnapshotEpisodeResumeDto = SnapshotE
 )
 
 internal fun PluginShelfItem.toDto(sanitize: (String?) -> String?): SnapshotShelfItemDto = when (this) {
-    is PluginShelfItem.AlbumItem -> SnapshotShelfItemDto(
-        kind = SnapshotShelfItemDto.KIND_ALBUM,
-        eyebrow = eyebrow,
-        album = album.toDto(sanitize),
-    )
-    is PluginShelfItem.PlaylistItem -> SnapshotShelfItemDto(
-        kind = SnapshotShelfItemDto.KIND_PLAYLIST,
-        eyebrow = eyebrow,
-        subtitleOverride = subtitleOverride,
-        playlist = playlist.toDto(sanitize),
-    )
-    is PluginShelfItem.PodcastItem -> SnapshotShelfItemDto(
-        kind = SnapshotShelfItemDto.KIND_PODCAST,
-        eyebrow = eyebrow,
-        subtitleOverride = subtitleOverride,
-        podcast = podcast.toDto(sanitize),
-    )
-    is PluginShelfItem.SongItem -> SnapshotShelfItemDto(
-        kind = SnapshotShelfItemDto.KIND_SONG,
-        eyebrow = eyebrow,
-        subtitleOverride = subtitleOverride,
-        song = song.toDto(sanitize),
-    )
-    is PluginShelfItem.ArtistItem -> SnapshotShelfItemDto(
-        kind = SnapshotShelfItemDto.KIND_ARTIST,
-        eyebrow = eyebrow,
-        subtitleOverride = subtitleOverride,
-        artist = artist.toDto(sanitize),
-    )
+    is PluginShelfItem.AlbumItem -> SnapshotShelfItemDto(kind = SnapshotShelfItemDto.KIND_ALBUM, eyebrow = eyebrow, isExplicit = isExplicit, album = album.toDto(sanitize))
+    is PluginShelfItem.PlaylistItem -> SnapshotShelfItemDto(kind = SnapshotShelfItemDto.KIND_PLAYLIST, eyebrow = eyebrow, subtitleOverride = subtitleOverride, isExplicit = isExplicit, playlist = playlist.toDto(sanitize))
+    is PluginShelfItem.PodcastItem -> SnapshotShelfItemDto(kind = SnapshotShelfItemDto.KIND_PODCAST, eyebrow = eyebrow, subtitleOverride = subtitleOverride, isExplicit = isExplicit, podcast = podcast.toDto(sanitize))
+    is PluginShelfItem.SongItem -> SnapshotShelfItemDto(kind = SnapshotShelfItemDto.KIND_SONG, eyebrow = eyebrow, subtitleOverride = subtitleOverride, isExplicit = isExplicit, song = song.toDto(sanitize))
+    is PluginShelfItem.ArtistItem -> SnapshotShelfItemDto(kind = SnapshotShelfItemDto.KIND_ARTIST, eyebrow = eyebrow, subtitleOverride = subtitleOverride, isExplicit = isExplicit, artist = artist.toDto(sanitize))
 }
 
 internal fun PluginHomeShelfFeed.toDto(sanitize: (String?) -> String?): SnapshotHomeFeedDto = SnapshotHomeFeedDto(
@@ -457,6 +442,10 @@ internal fun PluginHomeShelfFeed.toDto(sanitize: (String?) -> String?): Snapshot
             title = sec.title,
             items = sec.items.map { it.toDto(sanitize) },
             subtitle = sec.subtitle,
+            displayStyle = sec.displayStyle.wireValue,
+            attribution = sec.attribution?.toDto(),
+            hasMore = sec.hasMore,
+            seeAllTargetId = sec.seeAllTargetId,
         )
     },
     dailyRecommendPlaylists = dailyRecommendPlaylists.map { it.toDto(sanitize) },

@@ -42,13 +42,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.ScaleFactor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
-import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.cachedMochiRoundedRectangle
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.components.resolveDynamicButtonTints
@@ -63,12 +65,12 @@ import com.amplayer.navidrome.ui.navigation.computeHeroBottomBlurStripLayout
 import kotlin.math.roundToInt
 import ui.feice.mochi.effect.mask.MochiSmoothGradient
 
-internal const val HOME_HERO_CARD_WIDTH_DP: Float = 272f
-internal const val HOME_HERO_CARD_HEIGHT_DP: Float = 320f
+internal const val HOME_HERO_CARD_WIDTH_DP: Float = 261f
+internal const val HOME_HERO_CARD_HEIGHT_DP: Float = 348f
 internal const val HOME_HERO_CARD_ASPECT_RATIO: Float = HOME_HERO_CARD_WIDTH_DP / HOME_HERO_CARD_HEIGHT_DP
 
-internal val HomeHeroCardShape get() = AmHardwareShapes.HeroCard
-internal val HomeArtworkCardShape get() = AmHardwareShapes.GridCard
+internal val HomeHeroCardShape get() = cachedMochiRoundedRectangle(HomeResponsiveMetrics.PORTRAIT_CORNER_RADIUS_DP.dp)
+internal val HomeArtworkCardShape get() = cachedMochiRoundedRectangle(HomeResponsiveMetrics.SQUARE_CORNER_RADIUS_DP.dp)
 
 internal val HomeHeroEditorialBottomBlurMaskBrush: Brush = run {
     val rampStart = HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION
@@ -222,18 +224,33 @@ internal fun HomeHeroAlbumCardEditorialOverlay(
     modifier: Modifier = Modifier,
     onPlayClick: (() -> Unit)? = null,
     hasBlurBackdrop: Boolean = false,
-    showPlayButton: Boolean = true,
+    showPlayButton: Boolean = false,
     playContentDescription: String = stringResource(R.string.bm_home_play_album_a11y),
 ) {
     val typography = AmTheme.typography
     val genreStyle = remember(typography) {
-        typography.badgeMicro.copy(color = Color.White.copy(alpha = 0.72f))
+        typography.subhead.copy(
+            fontSize = 13.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White.copy(alpha = 0.80f),
+        )
     }
     val titleStyle = remember(typography) {
-        typography.title3.copy(color = Color.White)
+        typography.headline.copy(
+            fontSize = 16.sp,
+            lineHeight = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+        )
     }
     val subtitleStyle = remember(typography) {
-        typography.subhead.copy(color = Color.White.copy(alpha = 0.78f))
+        typography.subhead.copy(
+            fontSize = 13.sp,
+            lineHeight = 17.sp,
+            fontWeight = FontWeight.Normal,
+            color = Color.White.copy(alpha = 0.82f),
+        )
     }
     val scrimBrush = if (hasBlurBackdrop) {
         HeroEditorialScrimBrushWithBlur
@@ -244,7 +261,7 @@ internal fun HomeHeroAlbumCardEditorialOverlay(
         modifier = modifier
             .fillMaxWidth()
             .background(scrimBrush)
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 19.dp),
     ) {
         Row(
             verticalAlignment = Alignment.Bottom,
@@ -255,26 +272,30 @@ internal fun HomeHeroAlbumCardEditorialOverlay(
                 modifier = Modifier
                     .weight(1f)
                     .semantics(mergeDescendants = true) {},
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (overlay.genreLabel.isNotBlank()) {
                     BasicText(
                         text = overlay.genreLabel,
                         style = genreStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
                 }
                 BasicText(
                     text = overlay.title,
                     style = titleStyle,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                BasicText(
-                    text = overlay.subtitle,
-                    style = subtitleStyle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (overlay.subtitle.isNotBlank()) {
+                    BasicText(
+                        text = overlay.subtitle,
+                        style = subtitleStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (showPlayButton) {
                 Spacer(modifier = Modifier.width(10.dp))

@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
+import com.amplayer.navidrome.ui.home.HomeAutomationSnapshotStore
 import com.amplayer.navidrome.ui.server.LegacyMigrationUiBridge
 import com.amplayer.navidrome.update.AppUpdateAutomationState
 import java.util.Locale
@@ -38,6 +39,8 @@ class AppAutomationStateProvider internal constructor(
     private val lyricsTelemetryProvider: () -> AutomationLyricsTelemetry = { AutomationLyricsTelemetry() },
     private val updateDialogKindProvider: () -> String = { AppUpdateAutomationState.KIND_NONE },
     private val outputBackendKindProvider: () -> OutputBackendKind? = { null },
+    private val homeHeroCountProvider: () -> Int = { HomeAutomationSnapshotStore.heroCount },
+    private val homeSectionCountProvider: () -> Int = { HomeAutomationSnapshotStore.sectionCount },
 ) : AutomationHostStateProvider {
 
     @Inject
@@ -125,6 +128,8 @@ class AppAutomationStateProvider internal constructor(
             dsdSampleRateHz?.let { put(EXTRA_DSD_SAMPLE_RATE_HZ, it.toString()) }
             val outputBackend = currentTelemetry?.backendKind ?: outputBackendKindProvider()
             outputBackend?.let { put(EXTRA_OUTPUT_BACKEND_KIND, it.name.lowercase(Locale.ROOT)) }
+            put(EXTRA_HOME_HERO_COUNT, homeHeroCountProvider().toString())
+            put(EXTRA_HOME_SECTION_COUNT, homeSectionCountProvider().toString())
         }
         val details = AutomationPlaybackStateDetails(
             positionMs = playback.positionMs,
@@ -202,6 +207,8 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_DSD_DELIVERY_MODE: String = "dsdDeliveryMode"
         const val EXTRA_DSD_SAMPLE_RATE_HZ: String = "dsdSampleRateHz"
         const val EXTRA_OUTPUT_BACKEND_KIND: String = "outputBackendKind"
+        const val EXTRA_HOME_HERO_COUNT: String = "homeHeroCount"
+        const val EXTRA_HOME_SECTION_COUNT: String = "homeSectionCount"
 
         const val DSD_DELIVERY_MODE_NONE: String = "none"
         const val DSD_DELIVERY_MODE_DSD_TO_PCM: String = "dsd_to_pcm"

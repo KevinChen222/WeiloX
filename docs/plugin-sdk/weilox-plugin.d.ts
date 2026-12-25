@@ -714,7 +714,35 @@ export type PluginHomeShelfItemInput = (
   type?: PluginItemType;
   eyebrow?: string;
   subtitleOverride?: string;
+  /** Optional explicit-content marker rendered as an inline `E` badge on Home cards. */
+  isExplicit?: boolean;
+  explicit?: boolean;
 };
+
+/**
+ * Advisory Home shelf presentation hint for `PluginHomeSectionSpec.displayStyle`.
+ * Unknown values fall back to `"auto"`.
+ */
+export type PluginHomeSectionDisplayStyle = "auto" | "square_rail" | "portrait_editorial";
+
+/**
+ * Optional source-attribution header metadata rendered above a Home rail (e.g. "More Like / Album")
+ * with a 40x40 rounded thumbnail and clickable destination when `targetType` + `targetId` are present.
+ */
+export interface PluginSectionAttribution {
+  /** Grey eyebrow label above the title (e.g. "More Like"). */
+  label: string;
+  /** Bold target title (e.g. album or artist name). */
+  title: string;
+  /** Optional artwork URL or opaque coverArtId for the 40x40 thumbnail. */
+  coverArtId?: string;
+  artwork?: string;
+  coverImg?: string;
+  /** Target item type opened when tapping the attributed header. */
+  targetType?: PluginItemType;
+  /** Target entity ID paired with `targetType`. */
+  targetId?: string;
+}
 
 /**
  * Declarative Home shelf section returned by `getHomeSections()` (v2.0.36+).
@@ -726,6 +754,14 @@ export interface PluginHomeSectionSpec {
   subtitle?: string;
   /** Default item schema for items inside `items` / `data` (defaults to `"playlist"`). */
   itemType?: PluginItemType;
+  /** Advisory layout hint (`"auto"` | `"square_rail"` | `"portrait_editorial"`). */
+  displayStyle?: PluginHomeSectionDisplayStyle;
+  /** Optional two-line source-attributed header with thumbnail and destination. */
+  attribution?: PluginSectionAttribution;
+  /** Indicates a "See All" destination exists (shows trailing chevron only when host resolves a route). */
+  hasMore?: boolean;
+  /** Optional custom library section ID (`getLibrarySections()`) opened by the header chevron. */
+  seeAllTargetId?: string;
   items?: PluginHomeShelfItemInput[];
   data?: PluginHomeShelfItemInput[];
 }
