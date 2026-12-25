@@ -82,11 +82,11 @@ object UiNavigationPlanner {
         if (normalizedVia != null && descriptor.supportedVia.isNotEmpty() && normalizedVia !in descriptor.supportedVia) {
             return blocked(snapshot, from, target, UiNavErrorCodes.INVALID_ARGUMENT, "Unsupported via '$normalizedVia' for '$target'; supported: ${descriptor.supportedVia.joinToString()}")
         }
-        val s = normalizeSnapshotFlags(snapshot)
+        val s = UiNavigationPlannerOverlays.normalizeSnapshotFlags(snapshot)
         if (!UiTargetCatalogSpec.isKnownTarget(target) || navigationRegistry.hasEdge(target)) {
             return planDynamicTarget(snapshot, s, from, target, args, normalizedVia, navigationRegistry)
         }
-        val missing = findMissingRequiredParams(target, snapshot, args)
+        val missing = UiNavigationPlannerOverlays.findMissingRequiredParams(target, snapshot, args)
         if (missing.isNotEmpty()) {
             return UiPlanResponse(ok = false, revision = snapshot.revision, from = from, targetId = target, reachable = false, missingParams = missing,
                 blockerCode = UiNavErrorCodes.MISSING_REQUIRED_PARAM, blockerReason = "Missing required parameter(s) for '$target': ${missing.joinToString()}")
@@ -105,7 +105,11 @@ object UiNavigationPlanner {
     ) {
         when {
             target == "navigation.back" -> b.add(STEP_NAVIGATE_BACK, "previous", "navigation.back")
-            target in PLAYER_TARGETS -> planPlayerTarget(b, s, target, args)
+            target in PLAYER_TARGETS || UiNavigationPlannerOverlays.isPlayerOverlayOrControl(target) -> planPlayerTarget(b, s, target, args)
+            UiNavigationPlannerOverlays.isLicensesTarget(target) -> {
+                exitPlayerAndMenu(b, s)
+                UiNavigationPlannerOverlays.planLicensesTarget(s, target, args, b::add)
+            }
             target == "settings" || target.startsWith("settings.") -> planSettingsTarget(b, s, target, args)
             target == "servers" || target.startsWith("servers.") -> planServersTarget(b, s, target, args)
             else -> planShellTarget(b, s, target, args, via)
@@ -182,19 +186,23 @@ object UiNavigationPlanner {
                     b.add(STEP_SCROLL_TO_ITEM, target, target, itemSubset(args))
                 }
             }
+            else -> UiNavigationPlannerOverlays.planExtendedPlayerTarget(s, target, b::add)
         }
     }
 
     private fun planSettingsTarget(b: StepBuilder, s: UiHostSnapshot, target: String, args: Map<String, String>) {
         exitPlayerAndMenu(b, s)
+        UiNavigationPlannerOverlays.closeShellModalsIfNeeded(s, target, b::add)
         if (s.isServersOpen) b.add(STEP_CLOSE_SERVERS, s.currentTab)
         val isPersonalizationChild = target == "settings.gestures.predictive_back" ||
             target == "settings.personalization.artist_page_style"
         val isBackupChild = target.startsWith("settings.backup.")
+        val extendedSubpage = UiNavigationPlannerOverlays.resolveExtendedSettingsSubpage(target)
         val desiredSubpage = when {
             target == "settings" -> null
             isPersonalizationChild -> "settings.personalization"
             isBackupChild -> "settings.backup"
+            extendedSubpage != null -> extendedSubpage
             else -> target
         }
         if (!s.isSettingsOpen) {
@@ -210,13 +218,14 @@ object UiNavigationPlanner {
                 mapOf("subPage" to desiredSubpage.removePrefix("settings.")),
             )
         }
-        if ((isPersonalizationChild || isBackupChild) && (s.currentPage != target || alignSubset(args).isNotEmpty())) {
+        if ((isPersonalizationChild || isBackupChild || extendedSubpage != null) && (s.currentPage != target || alignSubset(args).isNotEmpty())) {
             b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args))
         }
     }
 
     private fun planServersTarget(b: StepBuilder, s: UiHostSnapshot, target: String, args: Map<String, String>) {
         exitPlayerAndMenu(b, s)
+        UiNavigationPlannerOverlays.closeShellModalsIfNeeded(s, target, b::add)
         if (s.isSettingsOpen) b.add(STEP_CLOSE_SETTINGS, s.currentTab)
         if (!s.isServersOpen) {
             b.add(STEP_OPEN_SERVERS, "servers", "servers")
@@ -243,12 +252,14 @@ object UiNavigationPlanner {
         args: Map<String, String>,
         via: String?,
     ) {
-        val expectedOwner = if (target == "library.playlist.track.more.cache") firstParam(args, "entryId", "trackId") else null
-        val keepMenu = target == "library.playlist.track.more.cache" && s.openMenuOwner != null &&
+        val isTrackMenuItem = target.startsWith("library.playlist.track.more.")
+        val expectedOwner = if (isTrackMenuItem) firstParam(args, "entryId", "trackId") else null
+        val keepMenu = isTrackMenuItem && s.openMenuOwner != null &&
             (expectedOwner == null || s.openMenuOwner == expectedOwner) &&
-            !s.isPlayerExpanded && !s.isSettingsOpen && !s.isServersOpen
+            !s.isPlayerExpanded && !s.isSettingsOpen && !s.isServersOpen && !s.isLicensesOpen && !s.isDownloadsOpen
         if (!keepMenu) {
             exitPlayerAndMenu(b, s)
+            UiNavigationPlannerOverlays.closeShellModalsIfNeeded(s, target, b::add)
             if (s.isSettingsOpen) b.add(STEP_CLOSE_SETTINGS, s.currentTab)
             if (s.isServersOpen) b.add(STEP_CLOSE_SERVERS, s.currentTab)
         }
@@ -295,11 +306,15 @@ object UiNavigationPlanner {
                 }
             }
             target in LIBRARY_SIMPLE_SUBPAGES -> ensureLibrarySubpage(b, s, target)
+            target.startsWith("library.downloads.") -> { ensureLibrarySubpage(b, s, "library.downloads"); b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args)) }
+            target == "library.starred.tab" -> { ensureLibrarySubpage(b, s, "library.starred"); b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args)) }
+            target == "library.edit" || target.startsWith("library.row.") -> { ensureTabRoot(b, s, "library"); b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args)) }
+            target.startsWith("tab.") || target.startsWith("mini_player.") -> Unit
             target.startsWith("library.playlist.") -> planPlaylistTarget(b, s, target, args, via, keepMenu)
             target == "library.album.detail" -> planDetailVia(b, s, target, "library.albums", "albumId", args, via)
             target == "library.artist.detail" || target.startsWith("library.artist.detail.") -> {
                 planDetailVia(b, s, "library.artist.detail", "library.artists", "artistId", args, via?.takeUnless { it == "library.artist.detail" })
-                if (target != "library.artist.detail") b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args))
+                if (target != "library.artist.detail") UiNavigationPlannerOverlays.planArtistSubTarget(s, target, args, b::add)
             }
             target == "library.genre.detail" -> planDetailVia(b, s, target, "library.genres", "genreId", args, via)
             target == "library.podcast.detail" -> planDetailVia(b, s, target, "library.podcasts", "podcastId", args, via)
@@ -315,6 +330,7 @@ object UiNavigationPlanner {
         via: String?,
         keepMenu: Boolean,
     ) {
+        val isMenuItem = target.startsWith("library.playlist.track.more.")
         if (!keepMenu) {
             val playlistId = firstParam(args, "playlistId", "id")
             if (!isOnEntity(s, "library.playlist.detail", playlistId)) {
@@ -323,12 +339,13 @@ object UiNavigationPlanner {
             if (target != "library.playlist.detail") {
                 b.add(STEP_SCROLL_TO_ITEM, "library.playlist.track", "library.playlist.track", itemSubset(args))
             }
-            if (target == "library.playlist.track.more" || target == "library.playlist.track.more.cache") {
+            if (target == "library.playlist.track.more" || isMenuItem) {
                 b.add(STEP_OPEN_MORE_MENU, "library.playlist.track.more", "library.playlist.track.more", itemSubset(args))
             }
         }
-        if (target == "library.playlist.track.more.cache") {
-            b.add(STEP_LOCATE_MENU_ITEM, target, target, mapOf("actionId" to "cache") + itemSubset(args))
+        if (isMenuItem) {
+            val actionKey = target.removePrefix("library.playlist.track.more.")
+            b.add(STEP_LOCATE_MENU_ITEM, target, target, mapOf("actionId" to actionKey) + itemSubset(args))
         }
     }
 
@@ -389,7 +406,7 @@ object UiNavigationPlanner {
     }
 
     private fun ensureLibrarySubpage(b: StepBuilder, s: UiHostSnapshot, subpage: String) {
-        val cleanShell = !s.isPlayerExpanded && !s.isSettingsOpen && !s.isServersOpen
+        val cleanShell = !s.isPlayerExpanded && !s.isSettingsOpen && !s.isServersOpen && !s.isLicensesOpen
         if (cleanShell && s.currentPage == subpage) return
         if (s.currentTab != "library") {
             b.add(STEP_SELECT_TAB, "library", "library", mapOf("tab" to "library"))
@@ -402,7 +419,7 @@ object UiNavigationPlanner {
     private fun ensureTabRoot(b: StepBuilder, s: UiHostSnapshot, tab: String) {
         if (s.currentTab != tab) {
             b.add(STEP_SELECT_TAB, tab, tab, mapOf("tab" to tab))
-        } else if (s.currentPage != tab && !s.isSettingsOpen && !s.isServersOpen && !s.isPlayerExpanded) {
+        } else if (s.currentPage != tab && !s.isSettingsOpen && !s.isServersOpen && !s.isPlayerExpanded && !s.isLicensesOpen && !s.isDownloadsOpen) {
             b.add(STEP_NAVIGATE_BACK, tab, "navigation.back")
         }
     }
@@ -420,51 +437,9 @@ object UiNavigationPlanner {
         if (!openOwner.isNullOrBlank() && openOwner != expectedOwner) b.add(STEP_DISMISS_MENU, b.currentPage)
     }
 
-    private fun normalizeSnapshotFlags(s: UiHostSnapshot): UiHostSnapshot {
-        val p = s.currentPage
-        val lyricsShare = s.isLyricsShareOpen || p == "player.lyrics.share"
-        val lyrics = s.isLyricsOpen || lyricsShare || p == "player.lyrics"
-        val queue = s.isQueueOpen || p == "player.queue" || p.startsWith("player.queue.")
-        val player = s.isPlayerExpanded || lyrics || queue || p == "player" || p.startsWith("player.")
-        val settingsSub = s.settingsSubPage ?: when {
-            p == "settings.gestures.predictive_back" || p == "settings.personalization.artist_page_style" -> "settings.personalization"
-            p.startsWith("settings.") -> p
-            else -> null
-        }
-        return s.copy(
-            isPlayerExpanded = player, isQueueOpen = queue, isLyricsOpen = lyrics, isLyricsShareOpen = lyricsShare,
-            isSettingsOpen = s.isSettingsOpen || p == "settings" || p.startsWith("settings."),
-            settingsSubPage = settingsSub,
-            isServersOpen = s.isServersOpen || p == "servers" || p.startsWith("servers."),
-        )
-    }
-
     private fun isOnEntity(s: UiHostSnapshot, page: String, requestedId: String?): Boolean =
-        !s.isPlayerExpanded && !s.isSettingsOpen && !s.isServersOpen &&
+        !s.isPlayerExpanded && !s.isSettingsOpen && !s.isServersOpen && !s.isLicensesOpen && !s.isDownloadsOpen &&
             s.currentPage == page && (requestedId == null || s.currentEntityId == requestedId)
-
-    private fun findMissingRequiredParams(target: String, s: UiHostSnapshot, args: Map<String, String>): List<String> =
-        when (target) {
-            "search.tab", "plugin.search.tab" -> if (hasAny(args, "tabId", "tab")) emptyList() else listOf("tabId")
-            "servers.plugin.detail" -> if (hasAny(args, "pluginId", "serverId", "packageId")) emptyList() else listOf("pluginId")
-            "library.album.detail" -> if (s.currentPage == target || hasAny(args, "albumId", "id", "title", "index")) emptyList() else listOf("albumId")
-            "library.artist.detail" -> if (s.currentPage == target || hasAny(args, "artistId", "id", "name", "title", "index")) emptyList() else listOf("artistId")
-            "library.genre.detail" -> if (s.currentPage == target || hasAny(args, "genreId", "genre", "title", "index")) emptyList() else listOf("genreId")
-            "library.podcast.detail" -> if (s.currentPage == target || hasAny(args, "podcastId", "id", "title", "index")) emptyList() else listOf("podcastId")
-            "library.playlist.detail" -> if (s.currentPage == target || hasAny(args, "playlistId", "id", "title", "playlistTitle", "index")) emptyList() else listOf("playlistId")
-            "library.playlist.track", "library.playlist.track.more", "library.playlist.track.more.cache" -> buildList {
-                if (s.currentPage != "library.playlist.detail" && !hasAny(args, "playlistId", "id", "playlistTitle")) add("playlistId")
-                if (!hasAny(args, "trackId", "entryId", "title", "index")) add("trackId")
-            }
-            "home.section", "plugin.home.section", "plugin.library.section" ->
-                if (hasAny(args, "sectionId", "title", "index")) emptyList() else listOf("sectionId")
-            "home.section.item", "plugin.library.section.item", "plugin.library.section.item.more", "search.result.item" ->
-                if (hasAny(args, "itemId", "entryId", "title", "index")) emptyList() else listOf("itemId")
-            "player.queue.item" -> if (hasAny(args, "entryId", "trackId", "title", "index")) emptyList() else listOf("trackId")
-            else -> if (target.startsWith("library.artist.detail.") &&
-                s.currentPage != "library.artist.detail" && !hasAny(args, "artistId", "id", "name", "title", "index")
-            ) listOf("artistId") else emptyList()
-        }
 
     private fun hasAny(args: Map<String, String>, vararg keys: String): Boolean = keys.any { !args[it].isNullOrBlank() }
 

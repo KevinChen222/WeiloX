@@ -6,6 +6,28 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
+ * Typed live playback, overlay, and lyrics telemetry surfaced directly in `/v1/state`.
+ */
+data class AutomationPlaybackStateDetails(
+    val positionMs: Long? = null,
+    val durationMs: Long? = null,
+    val bufferedPositionMs: Long? = null,
+    val playbackSpeed: Float? = null,
+    val currentTrackTitle: String? = null,
+    val currentTrackArtist: String? = null,
+    val currentAlbumTitle: String? = null,
+    val shuffleEnabled: Boolean? = null,
+    val repeatMode: String? = null,
+    val autoplayEnabled: Boolean? = null,
+    val isFavorite: Boolean? = null,
+    val activeOverlay: String? = null,
+    val lyricsOffsetMs: Long? = null,
+    val lyricsBlurEnabled: Boolean? = null,
+    val lyricsImmersive: Boolean? = null,
+    val activeAudioFocus: Boolean? = null,
+)
+
+/**
  * Redacted host state snapshot supplied by the application shell without exposing concrete
  * UI, ViewModel, or navigation implementation types to `:core:automation`.
  */
@@ -15,6 +37,7 @@ data class AutomationHostStateSnapshot(
     val activeAccountRef: String? = null,
     val playbackState: String? = null,
     val extras: Map<String, String> = emptyMap(),
+    val details: AutomationPlaybackStateDetails? = null,
 )
 
 /**

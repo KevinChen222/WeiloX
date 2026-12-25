@@ -56,6 +56,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -282,14 +285,11 @@ internal fun NowPlayingMediaInfoDialog(
     interceptBack: Boolean = true,
     onMountedChanged: ((Boolean) -> Unit)? = null,
 ) {
+    if (visible) RegisterAutomationOverlay("player.signal_path.sheet", "*", onDismiss, listOf("player.signal_path."))
     NowPlayingAnchoredGlassOverlay(
-        visible = visible,
-        onDismiss = onDismiss,
-        anchorBoundsInRoot = anchorBoundsInRoot,
-        backdrop = backdrop,
-        interceptBack = interceptBack,
-        dismissOnCardTap = false,
-        onMountedChanged = onMountedChanged,
+        visible = visible, onDismiss = onDismiss, anchorBoundsInRoot = anchorBoundsInRoot,
+        backdrop = backdrop, interceptBack = interceptBack, dismissOnCardTap = false, onMountedChanged = onMountedChanged,
+        modifier = Modifier.automationTarget("player.signal_path.sheet", AutomationTargetType.DIALOG, interactive = false),
     ) {
         val device = rememberSignalPathDevice(devices)
         val telemetry = playbackState.currentAudioTelemetry()
@@ -328,10 +328,8 @@ internal fun NowPlayingMediaInfoDialog(
         }
 
         NowPlayingGlassOverlayHeader(
-            title = stringResource(R.string.signal_title),
-            doneLabel = stringResource(R.string.signal_done),
-            onDismiss = onDismiss,
-            titleTestTag = "audio_quality_dialog",
+            title = stringResource(R.string.signal_title), doneLabel = stringResource(R.string.signal_done),
+            onDismiss = onDismiss, titleTestTag = "audio_quality_dialog", doneTestTag = "player.signal_path.done",
             subtitleContent = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -638,8 +636,7 @@ private fun SignalPathQualityCeilingCard(
     val triggerContentDesc = stringResource(R.string.player_signal_trigger_a11y, title, currentValueLabel)
 
     WeiloMochiListCard(
-        onDarkGlass = true,
-        animateHeight = false,
+        onDarkGlass = true, animateHeight = false,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("signal_path_quality_ceiling_card"),
@@ -675,13 +672,9 @@ private fun SignalPathQualityCeilingCard(
             }
 
             Box(
-                modifier = Modifier
-                    .heightIn(min = 38.dp)
-                    .testTag("signal_path_quality_ceiling_trigger")
-                    .semantics(mergeDescendants = true) {
-                        role = Role.Button
-                        contentDescription = triggerContentDesc
-                    }
+                modifier = Modifier.heightIn(min = 38.dp).testTag("signal_path_quality_ceiling_trigger")
+                    .automationTarget("player.signal_path.quality_cap", AutomationTargetType.BUTTON, label = title, value = currentValueLabel, enabled = interactive)
+                    .semantics(mergeDescendants = true) { role = Role.Button; contentDescription = triggerContentDesc }
                     .liquidMenuTrigger(
                         enabled = interactive,
                         isInScrollableContainer = true,
@@ -781,9 +774,12 @@ private fun SignalPathBadgeModeCard(
     val selectedIndex = if (badgeMode == NowPlayingBadgeMode.QUALITY_LABEL) 0 else 1
 
     WeiloMochiListCard(
-        onDarkGlass = true,
-        animateHeight = false,
-        modifier = Modifier.fillMaxWidth(),
+        onDarkGlass = true, animateHeight = false,
+        modifier = Modifier.fillMaxWidth().automationTarget(
+            "player.signal_path.badge_mode", AutomationTargetType.BUTTON,
+            value = badgeMode.name.lowercase(),
+            onClick = { onSelectBadgeMode(if (badgeMode == NowPlayingBadgeMode.QUALITY_LABEL) NowPlayingBadgeMode.CODEC_FORMAT else NowPlayingBadgeMode.QUALITY_LABEL) },
+        ),
     ) {
         Column(
             modifier = Modifier

@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.automation.registry
 import com.amplayer.navidrome.core.automation.navigation.UiNavActions
 import com.amplayer.navidrome.core.automation.navigation.UiNavErrorCodes
 import com.amplayer.navidrome.core.automation.navigation.UiNavStepSpec
+import com.amplayer.navidrome.core.automation.navigation.UiTargetCatalogExtendedTargets
 import com.amplayer.navidrome.core.automation.navigation.UiTargetCatalogSpec
 import com.amplayer.navidrome.core.automation.navigation.UiTargetDescriptor
 import com.amplayer.navidrome.core.automation.navigation.UiTargetPage
@@ -83,11 +84,12 @@ class TargetRegistry @Inject constructor(
     private fun enrich(descriptor: UiTargetDescriptor, snapshot: UiHostSnapshot): UiTargetDescriptor {
         val blocker = UiTargetCatalogSpec.evaluateAvailability(descriptor, snapshot)
         return if (blocker == null) {
-            descriptor.copy(reachable = true, unavailableReason = null)
+            descriptor.copy(reachable = true, unavailableReason = null, unreachableReason = null)
         } else {
             descriptor.copy(
                 reachable = false,
                 unavailableReason = blocker.first,
+                unreachableReason = UiTargetCatalogExtendedTargets.resolveUnreachableReason(descriptor, snapshot, blocker.first),
                 requiresLogin = descriptor.requiresLogin || blocker.first == UiNavErrorCodes.REQUIRES_LOGIN,
             )
         }

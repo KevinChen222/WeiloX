@@ -186,6 +186,7 @@ internal fun ArtistPluginSectionRail(
             horizontalPadding = horizontalPadding,
             topPadding = headerTopPadding,
             bottomPadding = headerBottomPadding,
+            sectionId = section.id,
         )
         LazyRow(
             modifier = Modifier.fillMaxWidth().testTag("artist_plugin_rail_${section.id}"),

@@ -20,7 +20,7 @@ ADB 自动化（`WeiloDebugContentProvider`，Authority `com.amplayer.navidrome.
 | 端点 | 所需权限范围 | 行为说明 |
 | :--- | :--- | :--- |
 | `/v1/capabilities` | 无（合法 UID 即可） | 上报 `sessionActive`、`sessionId`、`remainingDurationMs`、`grantedScopes`、支持的端点/方法、`mcpBridgeEnabled`、`diagnosticsGateMask` 以及已注册的诊断源/扩展。 |
-| `/v1/state` | `ui_read_nav` | 上报会话状态、生命周期标志（`isForeground`、`hasWindowFocus`、`isKeyguardLocked`、`isInteractive`、`sensitiveScreenActive`、`awaitingUserConfirmationCount`）、`navigationStatus`、`captureStatus`、`mutationStatus`、`currentRoute`、`activeServerId`、`playbackState`、`activeRequestCount` 与宿主 `extras`（含 `serverKind`=`none`\|`local_folder`\|`plugin`\|`legacy_subsonic`、`pluginPackageId`、`pluginInstanceId`、`installedPluginCount`、`hasPendingLegacyMigration`、`supportsFullCatalogSync`、`playbackConnected`、`queueSize`、`offlineMode`、`uiRevision`、`artistPageStyle`）。 |
+| `/v1/state` | `ui_read_nav` | 上报会话状态、生命周期标志、导航/采集/变更状态、`currentRoute`、`activeServerId`、`playbackState`、16 项播放/歌词/弹层实时字段（`positionMs`、`durationMs`、`bufferedPositionMs`、`playbackSpeed`、`currentTrackTitle`、`currentTrackArtist`、`currentAlbumTitle`、`shuffleEnabled`、`repeatMode`、`autoplayEnabled`、`isFavorite`、`activeOverlay`、`lyricsOffsetMs`、`lyricsBlurEnabled`、`lyricsImmersive`、`activeAudioFocus`）与宿主 `extras`（含 `serverKind`、`installedPluginCount`、`queueSize`、`offlineMode`、`uiRevision`、`artistPageStyle`、`activeOverlay`）。 |
 | `/v1/requests` | 活跃会话 + 任意范围 | 列出近期追踪的自动化请求（可选 `?limit=<n>`）。 |
 | `/v1/result/<id>` | 活跃会话 + 任意范围 | 返回 `<id>` 的已完成 JSON 结果（可选 `?waitMs=<ms>`）。进行中返回 `202`（`result_not_ready`），不存在返回 `404`（`request_not_found`）。 |
 | `/v1/diagnostics/sources` | `diagnostics` | 返回 `activeGateMask` 与所有已注册 `@IntoSet DiagnosticsSource` 的元数据。 |
@@ -30,10 +30,10 @@ ADB 自动化（`WeiloDebugContentProvider`，Authority `com.amplayer.navidrome.
 | `/v1/artifacts/<requestId>` | `diagnostics`、`screenshots` 或 `screenrecord` | 通过 Provider 管道流式输出已落定的二进制 ZIP（`application/zip`）（`adb -s <SERIAL> exec-out ... > diag.zip`）。 |
 | `/v1/shots/<requestId>/<node>`（`content write`，`w`） | `screenshots` | 接收对应正整数 `<node>` 的原始 PNG 截图流（`screencap -p`）。 |
 | `/v1/recording/<id>`（`content write`，`w`） | `screenrecord` | 一次性二进制 MP4 上传流（`<= 100 MiB`；绝不接受本地文件路径）。 |
-| `/v1/targets` | `ui_read_nav` | 列出规范 UI 目标及其当前可达性（`?q=<filter>&cursor=<c>&limit=<n>`），涵盖资料库、播放页、设置、本地优先引导（`onboarding.*`）、音源管理与公开分享（`servers.manage.*`、`servers.shares.*`、`servers.legacy_migration.*`）以及多实例插件详情与端点变量编辑器（`servers.plugin.detail.*`、`servers.plugin.variables.*`）。 |
-| `/v1/targets/<targetId>` | `ui_read_nav` | 返回单个目标的完整参数规范、支持的动作以及实时可用状态。 |
-| `/v1/visible` | `ui_read_nav` | 返回当前可见目标及已打开的上下文菜单项，含 dp 边界框、`entryId`、`occurrence` 与 `menuOwner`。 |
-| `/v1/children/<parentId>` | `ui_read_nav` | 动态子项的分页只读列表（`plugin.library.section`、`plugin.library.section.item`、`library.playlists`、`library.playlist.track`、`library.albums`、`library.artists`、`library.songs`、`player.queue.item`）。 |
+| `/v1/targets` | `ui_read_nav` | 列出规范 UI 目标及其当前可达性（不可达时返回 `unreachableReason`），支持 `?q=<filter>&cursor=<c>&limit=<n>`，涵盖首页/资料库/搜索/设置/开源许可/播放页/迷你播放器/队列/歌词与 `LyricsControlsSheet`/信号路径/工具箱/本地优先引导/音源管理与多实例插件详情。 |
+| `/v1/targets/<targetId>` | `ui_read_nav` | 返回单个目标的完整参数规范、支持的动作以及实时可用状态（含 `unreachableReason` 与 `activeOverlay`）。 |
+| `/v1/visible` | `ui_read_nav` | 返回当前可见目标（含 `home`/`search`/`library`/弹层内元素）与已打开的上下文菜单项，附带 `boundsDp`、`occluded`（弹层覆盖时底层标为 `true`）、`activeOverlay`、`entryId`、`occurrence` 与 `menuOwner`。 |
+| `/v1/children/<parentId>` | `ui_read_nav` | 动态子项的分页只读列表（含 `totalCount`、`cachedCount`、`isPartial` 远端未全量加载提示），支持 `plugin.library.section(.item)`、`library.{playlists,playlist.track,albums,artists,songs}`、`player.queue.item`（含 `index`/`isCurrent`）与 `settings.licenses`。 |
 | `/v1/actions` | `ui_read_nav` | 返回内置 `AutomationTargetType` 默认动作集及已注册的 `@IntoSet AutomationActionAdapter`。 |
 | `/v1/tools` | 活跃会话 + 任意范围 | 列出自描述业务工具（`id`、`description`、`parametersSchema`、`returnSchema`、`requiredScopes`、`sideEffectLevel`、`sourcePluginId`）。 |
 
@@ -43,9 +43,9 @@ ADB 自动化（`WeiloDebugContentProvider`，Authority `com.amplayer.navidrome.
 | :--- | :--- | :--- |
 | `session_status` | Shell UID `2000` | 返回脱敏后的 `AdbSessionStatusSnapshot`（即使当前无活跃会话也可调用）。 |
 | `start_session` | 已开启预授权 + 已解锁 + 前台 | 可选 `--extra durationMin:s:<N>` 与 `--extra scopes:s:<csv>`（必须是预授权范围的子集）。 |
-| `renew_session` | 活跃会话 + 预授权 + `allowAutoRenew` + 已解锁 + 前台 | 可选 `--extra durationMin:s:<N>`，用于延长当前活跃会话的 TTL。 |
+| `renew_session` | 活跃会话 + 预授权 + `allowAutoRenew` + 已解锁 + 前台 | 可选 `--extra durationMin:s:<N>`。采用**累加 TTL 语义**（例如剩余 18m 时续期 30m，总剩余时长变为 48m，受单次/总上限约束）。 |
 | `stop_session` | Shell UID `2000` | 可选 `--arg <reason>` 或 `--extra reason:s:<text>`。结束当前活跃会话，但保留预授权配置。 |
-| `act` | `ui_act`（+ 扩展所需范围） | 对可见且非受保护的目标分发 `click`、`long_click`、`scroll`、`back`、`input_text` 或 `set_slider`（`--arg <targetId>`、`--extra action:s:<verb>`，可选 `inputMode:s:coords_only`、`entryId`、`occurrence`）。 |
+| `act` | `ui_act`（+ 扩展/采集所需范围） | 对可见、未被遮挡且非受保护的目标分发 `click`、`long_click`、`toggle`/`enable`/`disable`（等待异步 DataStore 提交后返回真实 `checked`）、`set_option`（幂等选项设置，如 `ios26`/`ios27`、`theme_mode`）、`set_slider`（`0.0..1.0` 或 `positionMs`）、`input_text`（支持 `submit:s:true`）、`submit`、`scroll`（支持 `direction` + `distanceDp`）、`dismiss`（支持 `mode:s:scrim\|back\|button`）与 `back`；亦支持直接附加 `capture:s:trace\|shots\|video`、`preRollMs`、`postRollMs` 进行单步诊断采集。所有 `call` 方法均支持 `--extra argsJsonB64:s:<base64>` 传入含冒号（如 `plugin:<id>`）的结构化 JSON 参数。 |
 | `plan` | `ui_read_nav` | 计算到达 `--arg <targetId>` 的确定性正常路径步骤序列，不修改 UI 状态。 |
 | `goto` | `ui_read_nav`（若开启采集则需对应采集范围） | 按规划的正常路径导航至 `--arg <targetId>` 并等待稳定（`actionExecuted = false`）。支持 `align`、`offsetDp`、`stickyState`、`entryId`、`occurrence` 及单次诊断附加参数（`diagnose`、`capture`、`syncMarker`、`checkpoints`、`preRollMs`、`postRollMs`、`requestId`）。 |
 | `prepare` | 对应采集范围（若指定目标还需 `ui_read_nav`） | 准备诊断采集会话（`--extra capture:s:trace\|shots\|video`，可选 `sources`、`checkpoints`、`preRollMs`、`postRollMs`、`syncMarker`、`requestId`）。 |
@@ -112,16 +112,17 @@ adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/diagnostics/sources
 
 # 5. 列出已追踪的请求并获取指定请求结果
-adb -s <SERIAL> shell content read --uri "content://com.amplayer.navidrome.debug/v1/requests?limit=20"
-adb -s <SERIAL> shell content read --uri "content://com.amplayer.navidrome.debug/v1/result/<REQUEST_ID>?waitMs=2000"
+# 注意：adb shell 外层引号会被宿主 shell 剥离，URI 含 `&` 时必须双层引用（"'content://...?a=1&b=2'"），否则设备端 /system/bin/sh 会将 `&` 截断为后台命令！
+adb -s <SERIAL> shell content read --uri "'content://com.amplayer.navidrome.debug/v1/requests?limit=20'"
+adb -s <SERIAL> shell content read --uri "'content://com.amplayer.navidrome.debug/v1/result/<REQUEST_ID>?waitMs=2000'"
 
 # 6. 发现 UI 目标、默认动作、业务工具、当前可见元素与动态子项
-adb -s <SERIAL> shell content read --uri "content://com.amplayer.navidrome.debug/v1/targets?q=playlist&limit=20"
+adb -s <SERIAL> shell content read --uri "'content://com.amplayer.navidrome.debug/v1/targets?q=playlist&limit=20'"
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/targets/library.playlist.track.more.cache
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/actions
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/tools
 adb -s <SERIAL> shell content read --uri content://com.amplayer.navidrome.debug/v1/visible
-adb -s <SERIAL> shell content read --uri "content://com.amplayer.navidrome.debug/v1/children/library.playlist.track?playlistId=<PLAYLIST_ID>&limit=50"
+adb -s <SERIAL> shell content read --uri "'content://com.amplayer.navidrome.debug/v1/children/library.playlist.track?playlistId=<PLAYLIST_ID>&limit=50'"
 
 # 7. 对规范 UI 目标执行路径规划（plan）、导航（goto）、等待（wait）与断言（assert）（需 ui_read_nav）
 adb -s <SERIAL> shell content call \
@@ -187,10 +188,11 @@ adb -s <SERIAL> forward tcp:<LOCAL_PORT> tcp:<DEVICE_LOCALHOST_PORT>
 
 可通过 `/v1/tools` 发现全部六项歌单工具及其参数 Schema。`AppAgentPlaylistBackend` 原生遵循 **Local-First 纯宿主壳**模型，同时支持**本地文件夹曲库歌单**（`sourceKind = "local_folder"`，直连 `LibraryRepository`）与**已启用的一级插件实例**（`sourceKind = "plugin"`，`serverId = "plugin:<packageId>"` 或多实例 `"plugin:<packageId>@<instanceId>"`），不再假定存在内置 Subsonic 服务器。按 `(serverId, accountRef)` 维度的内存态授权、幂等账本（`adb_mutation_ledger.json`）与 `Retry-After` 冷却规则详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#6-歌单工具授权幂等账本与-retry-after-解耦)。
 
+> [!IMPORTANT]
+> **冒号参数与 `argsJsonB64` 规范**：Android `adb shell content call --extra key:s:value` 按冒号分割绑定，直接传 `--extra serverId:s:plugin:<id>` 会触发 `[ERROR] Binding not well formed`。凡参数值含冒号（如 `plugin:<id>` 或 `plugin:<pkg>@<inst>`），**务必**将 JSON 对象做 Base64（标准或 URL-safe 均可）编码后经 `--extra argsJsonB64:s:<base64>` 传入；显式 `--extra` 优先级高于 `argsJsonB64`。
+
 ```bash
 SERIAL="<DEVICE_IP>:<DEBUG_PORT>"
-# 本地源示例：SERVER_ID="local_folder"（或通过 list_sources 查询实际 ID）
-# 多实例插件示例：SERVER_ID="plugin:<PACKAGE_ID>@<INSTANCE_ID>"
 SERVER_ID="plugin:<PLUGIN_ID>"
 ACCOUNT_REF="<ACCOUNT_REF>"
 
@@ -204,66 +206,45 @@ adb -s "$SERIAL" shell content call \
   --arg list_sources \
   --extra requestId:s:pl-sources-001
 
-# 2. search_catalog（需 playlist_read + 逐账号读取授权）
+# 2. search_catalog（使用 argsJsonB64 传入含冒号的 serverId）
+ARGS_B64=$(printf '{"requestId":"pl-search-001","serverId":"%s","accountRef":"%s","query":"Nocturne","page":1,"limit":10}' "$SERVER_ID" "$ACCOUNT_REF" | base64 | tr -d '\n')
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method invoke \
   --arg search_catalog \
-  --extra requestId:s:pl-search-001 \
-  --extra serverId:s:"$SERVER_ID" \
-  --extra accountRef:s:"$ACCOUNT_REF" \
-  --extra query:s:"Nocturne" \
-  --extra page:s:1 \
-  --extra limit:s:10
+  --extra argsJsonB64:s:"$ARGS_B64"
 
 # 3. list_user_playlists（需 playlist_read + 逐账号读取授权）
+ARGS_B64=$(printf '{"requestId":"pl-list-001","serverId":"%s","accountRef":"%s","page":1,"limit":20}' "$SERVER_ID" "$ACCOUNT_REF" | base64 | tr -d '\n')
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method invoke \
   --arg list_user_playlists \
-  --extra requestId:s:pl-list-001 \
-  --extra serverId:s:"$SERVER_ID" \
-  --extra accountRef:s:"$ACCOUNT_REF" \
-  --extra page:s:1 \
-  --extra limit:s:20
+  --extra argsJsonB64:s:"$ARGS_B64"
 
 # 4. get_playlist_tracks（需 playlist_read + 逐账号读取授权）
+ARGS_B64=$(printf '{"requestId":"pl-tracks-001","serverId":"%s","accountRef":"%s","playlistId":"<PLAYLIST_ID>","page":1,"limit":50}' "$SERVER_ID" "$ACCOUNT_REF" | base64 | tr -d '\n')
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method invoke \
   --arg get_playlist_tracks \
-  --extra requestId:s:pl-tracks-001 \
-  --extra serverId:s:"$SERVER_ID" \
-  --extra accountRef:s:"$ACCOUNT_REF" \
-  --extra playlistId:s:"<PLAYLIST_ID>" \
-  --extra page:s:1 \
-  --extra limit:s:50
+  --extra argsJsonB64:s:"$ARGS_B64"
 
 # 5. create_playlist（需 playlist_write + 逐账号写入授权；songIds 必须来自当前会话缓存）
+ARGS_B64=$(printf '{"requestId":"pl-create-001","serverId":"%s","accountRef":"%s","name":"Late Night Mix","songIds":"<SONG_ID_1>,<SONG_ID_2>","openAfterWrite":true,"allowServerSwitch":false}' "$SERVER_ID" "$ACCOUNT_REF" | base64 | tr -d '\n')
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method invoke \
   --arg create_playlist \
-  --extra requestId:s:pl-create-001 \
-  --extra serverId:s:"$SERVER_ID" \
-  --extra accountRef:s:"$ACCOUNT_REF" \
-  --extra name:s:"Late Night Mix" \
-  --extra songIds:s:"<SONG_ID_1>,<SONG_ID_2>" \
-  --extra openAfterWrite:s:true \
-  --extra allowServerSwitch:s:false
+  --extra argsJsonB64:s:"$ARGS_B64"
 
 # 6. modify_playlist_tracks（需 playlist_write + 逐账号写入授权）
+ARGS_B64=$(printf '{"requestId":"pl-modify-001","serverId":"%s","accountRef":"%s","playlistId":"<PLAYLIST_ID>","addSongIds":"<SONG_ID_3>","removeSongIds":"<SONG_ID_1>","openAfterWrite":false}' "$SERVER_ID" "$ACCOUNT_REF" | base64 | tr -d '\n')
 adb -s "$SERIAL" shell content call \
   --uri content://com.amplayer.navidrome.debug \
   --method invoke \
   --arg modify_playlist_tracks \
-  --extra requestId:s:pl-modify-001 \
-  --extra serverId:s:"$SERVER_ID" \
-  --extra accountRef:s:"$ACCOUNT_REF" \
-  --extra playlistId:s:"<PLAYLIST_ID>" \
-  --extra addSongIds:s:"<SONG_ID_3>" \
-  --extra removeSongIds:s:"<SONG_ID_1>" \
-  --extra openAfterWrite:s:false
+  --extra argsJsonB64:s:"$ARGS_B64"
 ```
 
 ---
@@ -282,6 +263,8 @@ adb -s "$SERIAL" shell content call \
 | **音源管理与迁移** | `servers.manage.list`、`servers.manage.{add_source,source_row,switch_source,shares}`、`servers.quick_switcher.{trigger,panel}`、`servers.legacy_migration.{banner,action}` | `servers.legacy_migration.action`、`servers.legacy.delete` 与确认框标记 `protectedFromMutation = true` |
 | **公开分享管理** | `servers.shares.{sheet,refresh,item,copy,send,delete}` | 支持刷新与复制/发送远端分享链接；`servers.shares.delete` 为受保护操作 |
 | **多实例插件详情与端点** | `servers.plugin.{section,add_instance,item}`、`servers.plugin.detail.{screen,activate,variables,rename_instance,enabled,share_logs,export_logs}`、`servers.plugin.variables.{pane,endpoints,toggle,field}` | 鉴权面板（`servers.plugin.auth.*`）、敏感密码项（`secret_field`）、保存/清空变量与删除实例/卸载均标记 `protectedFromMutation = true` |
+| **播放器、迷你播放器与歌词** | `player.{play_pause,previous,next,seek_bar,favorite,more,signal_path,toolbox,lyrics_button,queue_button}`、`mini_player.{root,artwork,play_pause,next}`、`player.lyrics.{canvas,more,controls_sheet,offset_minus,offset_value,offset_plus,blur_toggle,keep_screen_on_toggle,refetch,share_button,controls_close}` | `player.controls`/`player.seek_bar` `set_slider` 支持 `value`（`0.0..1.0`）或 `positionMs`；弹层打开时底层标 `occluded: true` 并上报 `activeOverlay` |
+| **队列、菜单、弹层与设置** | `player.queue.{shuffle,repeat,autoplay,history,item}`、`player.menu.*`、`library.playlist.track.more.*`、`player.signal_path.{sheet,quality_cap,badge_mode,done}`、`player.toolbox.{sheet,sleep_timer.*,crossfade.*,done}`、`settings.{about.licenses,licenses,licenses.dialog,licenses.dialog.close,appearance.theme_mode,personalization.artist_page_style,system.export_plugin_logs,system.background_keepalive}`、`library.{row.*,edit,starred.tab,downloads.offline_mode,downloads.wifi_only,downloads.clear_cache,artist.detail.section_header}`、`tab.{home,library,search}` | `settings.personalization.artist_page_style` 与 `settings.appearance.theme_mode` 支持幂等 `set_option`；弹层/菜单支持 `dismiss`（`mode: scrim\|back\|button`）；实况着色器/歌词页切勿依赖 `uiautomator dump`（常因连续动画报 `could not get idle state`），一律优先使用 `/v1/visible` + `/v1/state` |
 
 ---
 
@@ -290,7 +273,9 @@ adb -s "$SERIAL" shell content call \
 诊断采集按需开启，空闲时保持零开销（`DiagnosticsGate`）。9 项内置诊断数据源、ZIP 归档结构以及 `coarse_window` 与 `syncMarker` 对齐细节详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#7-诊断门控9-项内置诊断源与-zip-归档结构)。
 
 > [!IMPORTANT]
-> **转场动效 / 共享元素 / 预测性返回验证铁律**：验证页面展开与收起动画、共享元素形变（shared-element morph / Mochi card-expand）或系统预测性返回（predictive back）时，**必须走真实用户交互路径**（通过 `act` 点击可见入口行与返回按钮，或直接注入真机触控 / 系统返回手势），**禁止使用 `goto` 状态直达捷径**（例如 `goto library.downloads` 会直接切换导航状态而跳过源行待点锚点登记与 `prepareExpand`，导致展开与返回均退化为无锚点的普通淡入淡出）。`goto` 仅适用于静态落地页巡检、滚动状态定位或准备前置页面状态。
+> **转场动效 / 共享元素 / 预测性返回验证铁律**：验证页面展开与收起动画、共享元素形变（shared-element morph / Mochi card-expand）或系统预测性返回（predictive back）时，**必须走真实用户交互路径**（通过 `act` 点击可见入口行与返回按钮，或直接注入真机触控 / 系统返回手势；`goto library.downloads` 在资料库行可见时亦优先走真实 `library.row.downloads` 点击以触发 `mochiCardExpandRegistry` 锚点捕获，而非直接跳过转场）。`goto` 主要用于静态落地页巡检、滚动状态定位或准备前置页面状态；实时着色器/歌词页不建议依赖 `uiautomator dump`。
+>
+> **采集增强说明**：`capture:trace|shots|video` 同时支持 `goto` 与任意 `act` 命令并在 `steps.jsonl` 中记录 `preRollMs`/`postRollMs`；`shots` 模式在 `summary.json` 中单独统计宿主截图等待期（`hostWaitDurationMs`、`hostWaitDroppedFrames`、`hostWaitGapEvents`）与真实 UI 掉帧（`uiDroppedFrames`）；`logs.jsonl` 以原生 JSON 对象输出 `snapshot` 字段（不再双重转义）。
 
 | 模式 | 所需权限范围 | 摘要说明 |
 | :--- | :--- | :--- |

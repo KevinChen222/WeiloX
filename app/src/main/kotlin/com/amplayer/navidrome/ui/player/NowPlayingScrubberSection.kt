@@ -51,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.AmElasticSlider
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -300,9 +302,8 @@ internal fun NowPlayingProgressSection(
                     isScrubbingState.value = false
                 }
             },
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("${testTagPrefix}_scrubber"),
+            modifier = Modifier.fillMaxWidth().testTag("${testTagPrefix}_scrubber")
+                .automationTarget("player.seek_bar", AutomationTargetType.SLIDER, enabled = canScrub, value = positionMsState.value.toString(), onSetSlider = { f -> if (canScrub && durationMs > 0L) onSeekTo((f.coerceIn(0f, 1f) * durationMs).roundToLong()) }),
         )
 
         Box(
@@ -342,26 +343,13 @@ internal fun NowPlayingProgressSection(
                         ),
                     )
                 }
-                val badgeModifier = Modifier
-                    .fillMaxWidth(0.64f)
-                    .wrapContentWidth()
-                    .heightIn(min = 20.dp)
-                    .onGloballyPositioned { coords ->
-                        if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
-                            onQualityBadgeBoundsChanged?.invoke(coords.boundsInRoot())
-                        }
-                    }
+                val badgeModifier = Modifier.fillMaxWidth(0.64f).wrapContentWidth().heightIn(min = 20.dp)
+                    .onGloballyPositioned { coords -> if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) onQualityBadgeBoundsChanged?.invoke(coords.boundsInRoot()) }
                     .testTag("${testTagPrefix}_quality_badge")
+                    .automationTarget("player.signal_path", AutomationTargetType.BUTTON, label = badgeSnapshot.label.text, onClick = onQualityBadgeClick)
                     .liquidInteractiveGlass(
-                        onClick = {
-                            haptics.tick()
-                            onQualityBadgeClick()
-                        },
-                        shape = badgeShape,
-                        allowVerticalScrollYield = false,
-                        role = Role.Button,
-                        highlightColor = Color.White,
-                        isLightSurface = false,
+                        onClick = { haptics.tick(); onQualityBadgeClick() }, shape = badgeShape,
+                        allowVerticalScrollYield = false, role = Role.Button, highlightColor = Color.White, isLightSurface = false,
                     )
                 Box(
                     modifier = badgeModifier,

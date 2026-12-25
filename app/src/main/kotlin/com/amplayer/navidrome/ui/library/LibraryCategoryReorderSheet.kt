@@ -77,6 +77,8 @@ import ui.feice.mochi.list.MochiListColors
 import ui.feice.mochi.list.MochiReorderState
 import ui.feice.mochi.list.mochiListDivider
 import ui.feice.mochi.list.mochiReorderable
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import ui.feice.mochi.shape.MochiContinuity
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
@@ -218,62 +220,42 @@ internal fun LibraryCategoryReorderCard(
                 } else {
                     16.dp
                 }
-                LibraryCategoryRow(
-                    icon = rowIcon,
-                    reorderIcon = hoistedReorderIcon,
-                    chevronIcon = hoistedChevronForward,
-                    label = rowLabel,
-                    labelStyle = categoryLabelStyle,
-                    countLabel = countLabel,
-                    showCountAsBadge = category == LibraryCategoryKey.DOWNLOADS,
-                    editMode = editMode,
-                    editProgress = { editProgressState.value },
-                    isVisible = isVisible,
-                    canToggleVisibility = canToggleVisibility,
-                    checkColors = categoryCheckColors,
-                    rowShape = rowShape,
-                    isDragging = isDraggingThis,
-                    expandKey = expandKey,
-                    expandSourceId = rowSourceId,
-                    testTag = "library_cat_${category.name.lowercase()}",
-                    dragHandleTestTag = "library_cat_drag_${category.name.lowercase()}",
-                    // 保持 mochiReorderable 常驻并切换 enabled，避免进入编辑态时动态插入 LayoutModifierNode
-                    // 导致原有外层 coordinator 残留旧行偏移（造成行 Y 坐标翻倍溢出卡片）
-                    modifier = rowDividerModifier.mochiReorderable(
-                        state = reorderState,
-                        key = category,
-                        index = index,
-                        liftedColor = draggedRowContainerColor,
-                        enabled = editMode,
-                    ).mochiCardExpandSource(
-                        key = expandKey,
-                        sourceId = rowSourceId,
-                        cornerRadius = rowExpandCorner,
-                        containerColor = cardContainerColor,
-                    ),
-                    onClick = {
-                        if (reorderState.isDragging) return@LibraryCategoryRow
+                val rowClick: () -> Unit = {
+                    if (!reorderState.isDragging) {
                         if (editMode) {
-                            if (canToggleVisibility) {
-                                onHapticTick()
-                                onToggleCategoryVisible(category)
-                            }
+                            if (canToggleVisibility) { onHapticTick(); onToggleCategoryVisible(category) }
                         } else {
                             onHapticTick()
-                            if (expandKey != null) {
-                                mochiCardRegistry?.selectSourceForNextTransition(
-                                    key = expandKey,
-                                    parentRoute = parentRoute,
-                                    sourceId = rowSourceId,
-                                )
-                            }
-                            if (category == LibraryCategoryKey.DOWNLOADS) {
-                                onOpenDownloads?.invoke()
-                            } else {
-                                onOpenCategory(category)
-                            }
+                            if (expandKey != null) mochiCardRegistry?.selectSourceForNextTransition(key = expandKey, parentRoute = parentRoute, sourceId = rowSourceId)
+                            if (category == LibraryCategoryKey.DOWNLOADS) onOpenDownloads?.invoke() else onOpenCategory(category)
                         }
-                    },
+                    }
+                }
+                val rowTargetId = when (category) {
+                    LibraryCategoryKey.PLAYLISTS -> "library.row.playlists"
+                    LibraryCategoryKey.ALBUMS -> "library.row.albums"
+                    LibraryCategoryKey.ARTISTS -> "library.row.artists"
+                    LibraryCategoryKey.SONGS -> "library.row.songs"
+                    LibraryCategoryKey.GENRES -> "library.row.genres"
+                    LibraryCategoryKey.STARRED -> "library.row.starred"
+                    LibraryCategoryKey.DOWNLOADS -> "library.row.downloads"
+                    LibraryCategoryKey.MUSIC_FOLDERS -> "library.row.folders"
+                    LibraryCategoryKey.PODCASTS -> "library.row.podcasts"
+                }
+                LibraryCategoryRow(
+                    icon = rowIcon, reorderIcon = hoistedReorderIcon, chevronIcon = hoistedChevronForward,
+                    label = rowLabel, labelStyle = categoryLabelStyle, countLabel = countLabel,
+                    showCountAsBadge = category == LibraryCategoryKey.DOWNLOADS, editMode = editMode,
+                    editProgress = { editProgressState.value }, isVisible = isVisible,
+                    canToggleVisibility = canToggleVisibility, checkColors = categoryCheckColors,
+                    rowShape = rowShape, isDragging = isDraggingThis, expandKey = expandKey, expandSourceId = rowSourceId,
+                    testTag = "library_cat_${category.name.lowercase()}",
+                    dragHandleTestTag = "library_cat_drag_${category.name.lowercase()}",
+                    modifier = rowDividerModifier
+                        .automationTarget(rowTargetId, AutomationTargetType.BUTTON, label = rowLabel, value = countLabel, onClick = rowClick)
+                        .mochiReorderable(state = reorderState, key = category, index = index, liftedColor = draggedRowContainerColor, enabled = editMode)
+                        .mochiCardExpandSource(key = expandKey, sourceId = rowSourceId, cornerRadius = rowExpandCorner, containerColor = cardContainerColor),
+                    onClick = rowClick,
                 )
             }
         }

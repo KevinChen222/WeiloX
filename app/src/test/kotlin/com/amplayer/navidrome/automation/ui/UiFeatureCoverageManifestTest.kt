@@ -71,7 +71,7 @@ class UiFeatureCoverageManifestTest {
                 AppShellModalOverlay.SETTINGS -> "settings"
                 AppShellModalOverlay.SERVERS -> "servers"
                 AppShellModalOverlay.DOWNLOADS -> "library.downloads"
-                AppShellModalOverlay.LICENSES -> "settings"
+                AppShellModalOverlay.LICENSES -> "settings.licenses"
             }
             assertNotNull(mappedTarget)
             assertTrue("Missing catalog target '$mappedTarget' for AppShellModalOverlay.$overlay", UiTargetCatalogSpec.isKnownTarget(mappedTarget!!))

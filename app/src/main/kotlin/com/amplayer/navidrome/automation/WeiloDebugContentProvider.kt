@@ -95,6 +95,7 @@ class WeiloDebugContentProvider : ContentProvider() {
         return try {
             val dispatcher = resolveEntryPoint().debugProviderDispatcher()
             val normalizedPath = DebugProviderDispatcher.normalizePath(uri.path)
+            // Extension hook: streaming backup and single-plugin transfer endpoints plug in here before standard mode dispatch.
             when (mode) {
                 MODE_READ_ONLY -> if (dispatcher.isArtifactStreamPath(normalizedPath)) {
                     openAsyncArtifactZipReadPipe(
@@ -133,7 +134,8 @@ class WeiloDebugContentProvider : ContentProvider() {
             val safeExtras = WeiloDebugBundleMapper.toExtrasMap(extras)
             val timeoutMs = if (
                 method.equals(DebugDiagnosticsRouteHandler.METHOD_START, ignoreCase = true) ||
-                method.equals(METHOD_GOTO, ignoreCase = true)
+                method.equals(METHOD_GOTO, ignoreCase = true) ||
+                (method.equals(METHOD_ACT, ignoreCase = true) && !safeExtras["capture"].isNullOrBlank())
             ) {
                 LONG_CALL_DISPATCH_TIMEOUT_MS
             } else {
@@ -375,6 +377,7 @@ class WeiloDebugContentProvider : ContentProvider() {
         const val MODE_READ_ONLY: String = "r"
         const val MODE_WRITE_ONLY: String = "w"
         private const val METHOD_GOTO: String = "goto"
+        private const val METHOD_ACT: String = "act"
         private const val READ_DISPATCH_TIMEOUT_MS: Long = 15_000L
         private const val NEXT_SHOT_READ_TIMEOUT_MS: Long = 65_000L
         private const val ARTIFACT_STREAM_TIMEOUT_MS: Long = 60_000L

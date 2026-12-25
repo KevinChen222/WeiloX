@@ -77,6 +77,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -1029,13 +1031,11 @@ internal fun NowPlayingGlassOverlayHeader(
                 subtitleContent?.invoke()
             }
 
+            val doneAutoMod = when { doneTestTag == "player_extras_close" -> "player.toolbox.done"; titleTestTag == "audio_quality_dialog" -> "player.signal_path.done"; doneTestTag?.startsWith("player.") == true -> doneTestTag; else -> null }?.let { Modifier.automationTarget(it, AutomationTargetType.BUTTON, label = doneLabel, onClick = onDismiss) } ?: Modifier
             WeiloMochiButton(
-                onClick = onDismiss,
-                style = MochiButtonStyle.Tonal,
-                onDarkGlass = true,
-                minHeight = 32.dp,
+                onClick = onDismiss, style = MochiButtonStyle.Tonal, onDarkGlass = true, minHeight = 32.dp,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                modifier = if (doneTestTag != null) Modifier.testTag(doneTestTag) else Modifier,
+                modifier = (if (doneTestTag != null) Modifier.testTag(doneTestTag) else Modifier).then(doneAutoMod),
             ) {
                 Text(
                     text = doneLabel,

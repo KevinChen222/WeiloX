@@ -35,6 +35,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationOverlay
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -167,13 +170,11 @@ internal fun PlayerExtrasSheet(
     interceptBack: Boolean = true,
     onMountedChanged: ((Boolean) -> Unit)? = null,
 ) {
+    if (visible) RegisterAutomationOverlay("player.toolbox.sheet", "*", onDismiss, listOf("player.toolbox."))
     NowPlayingAnchoredGlassOverlay(
-        visible = visible,
-        onDismiss = onDismiss,
-        anchorBoundsInRoot = anchorBoundsInRoot,
-        backdrop = backdrop,
-        interceptBack = interceptBack,
-        onMountedChanged = onMountedChanged,
+        visible = visible, onDismiss = onDismiss, anchorBoundsInRoot = anchorBoundsInRoot,
+        backdrop = backdrop, interceptBack = interceptBack, onMountedChanged = onMountedChanged,
+        modifier = Modifier.automationTarget("player.toolbox.sheet", AutomationTargetType.DIALOG, interactive = false),
     ) {
         val context = LocalContext.current
         val accentRed = AmTheme.colors.brandPrimary
@@ -194,8 +195,7 @@ internal fun PlayerExtrasSheet(
             ?: sleepTimerState
 
         NowPlayingGlassOverlayHeader(
-            title = stringResource(R.string.player_extras_title),
-            doneLabel = stringResource(R.string.player_extras_done),
+            title = stringResource(R.string.player_extras_title), doneLabel = stringResource(R.string.player_extras_done),
             onDismiss = onDismiss,
             titleTestTag = "player_extras_sheet",
             doneTestTag = "player_extras_close",
@@ -252,10 +252,9 @@ internal fun PlayerExtrasSheet(
                                     text = stringResource(R.string.player_extras_sleep_cancel),
                                     style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                                     color = Color(0xFFFF6961),
-                                    modifier = Modifier
-                                        .testTag("sleep_timer_cancel")
-                                        .clickable(onClick = onCancelSleepTimer)
-                                        .padding(vertical = 2.dp),
+                                    modifier = Modifier.testTag("sleep_timer_cancel")
+                                        .automationTarget("player.toolbox.sleep_timer.off", AutomationTargetType.BUTTON, onClick = onCancelSleepTimer)
+                                        .clickable(onClick = onCancelSleepTimer).padding(vertical = 2.dp),
                                 )
                             }
                         }
@@ -269,20 +268,17 @@ internal fun PlayerExtrasSheet(
                                     label = stringResource(R.string.player_extras_sleep_minutes_chip, mins),
                                     selected = liveSleepTimerState.mode == SleepTimerMode.FIXED_DURATION &&
                                         liveSleepTimerState.totalDurationMs == mins * 60_000L,
-                                    onDarkGlass = true,
-                                    onClick = {
-                                        customMinutes = mins
-                                        onStartSleepTimer(mins)
-                                    },
-                                    modifier = Modifier.testTag("sleep_timer_${mins}m"),
+                                    onDarkGlass = true, onClick = { customMinutes = mins; onStartSleepTimer(mins) },
+                                    modifier = Modifier.testTag("sleep_timer_${mins}m")
+                                        .automationTarget("player.toolbox.sleep_timer.preset", AutomationTargetType.BUTTON, dataId = mins.toString(), entryId = "${mins}m", onClick = { customMinutes = mins; onStartSleepTimer(mins) }),
                                 )
                             }
                             WeiloMochiChip(
                                 label = stringResource(R.string.player_extras_sleep_end_of_track_chip),
                                 selected = liveSleepTimerState.mode == SleepTimerMode.END_OF_CURRENT_TRACK,
-                                onDarkGlass = true,
-                                onClick = onStartSleepTimerEndOfTrack,
-                                modifier = Modifier.testTag("sleep_timer_end_of_track"),
+                                onDarkGlass = true, onClick = onStartSleepTimerEndOfTrack,
+                                modifier = Modifier.testTag("sleep_timer_end_of_track")
+                                    .automationTarget("player.toolbox.sleep_timer.end_of_track", AutomationTargetType.BUTTON, selected = liveSleepTimerState.mode == SleepTimerMode.END_OF_CURRENT_TRACK, onClick = onStartSleepTimerEndOfTrack),
                             )
                         }
 
@@ -479,17 +475,9 @@ internal fun PlayerExtrasSheet(
                             spacing = 6.dp,
                         ) {
                             WeiloMochiChip(
-                                label = stringResource(R.string.crossfade_mode_off),
-                                selected = effectiveCrossfadeMode == CrossfadeMode.OFF,
-                                onDarkGlass = true,
-                                onClick = {
-                                    val (mode, sec) = resolveSelectedCrossfadeTransition(
-                                        mode = CrossfadeMode.OFF,
-                                        lastEnabledDurationSec = lastEnabledCrossfadeSec,
-                                    )
-                                    onUpdateCrossfadeMode(mode, sec)
-                                },
-                                modifier = Modifier.testTag("crossfade_mode_off"),
+                                label = stringResource(R.string.crossfade_mode_off), selected = effectiveCrossfadeMode == CrossfadeMode.OFF, onDarkGlass = true,
+                                onClick = { val (m, s) = resolveSelectedCrossfadeTransition(CrossfadeMode.OFF, lastEnabledCrossfadeSec); onUpdateCrossfadeMode(m, s) },
+                                modifier = Modifier.testTag("crossfade_mode_off").automationTarget("player.toolbox.crossfade.toggle", AutomationTargetType.SWITCH, checked = effectiveCrossfadeMode != CrossfadeMode.OFF, onClick = { val targetMode = if (effectiveCrossfadeMode == CrossfadeMode.OFF) CrossfadeMode.FIXED else CrossfadeMode.OFF; val (m, s) = resolveSelectedCrossfadeTransition(targetMode, lastEnabledCrossfadeSec); onUpdateCrossfadeMode(m, s) }),
                             )
                             WeiloMochiChip(
                                 label = stringResource(R.string.crossfade_mode_fixed),
@@ -551,19 +539,12 @@ internal fun PlayerExtrasSheet(
                                 )
                                 WeiloMochiSlider(
                                     value = clampedCrossfadeSec.toFloat(),
-                                    onValueChange = { raw ->
-                                        val sec = raw.roundToInt()
-                                            .coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)
-                                        if (sec != crossfadeDurationSec) {
-                                            onUpdateCrossfadeDurationSec(sec)
-                                        }
-                                    },
+                                    onValueChange = { raw -> val sec = raw.roundToInt().coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC); if (sec != crossfadeDurationSec) onUpdateCrossfadeDurationSec(sec) },
                                     valueRange = 1f..PlaybackSettings.MAX_CROSSFADE_DURATION_SEC.toFloat(),
                                     steps = PlaybackSettings.MAX_CROSSFADE_DURATION_SEC - 2,
                                     onDarkGlass = true,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("crossfade_duration_slider"),
+                                    modifier = Modifier.weight(1f).testTag("crossfade_duration_slider")
+                                        .automationTarget("player.toolbox.crossfade.slider", AutomationTargetType.SLIDER, value = clampedCrossfadeSec.toString(), onSetSlider = { v -> onUpdateCrossfadeDurationSec(v.roundToInt().coerceIn(1, PlaybackSettings.MAX_CROSSFADE_DURATION_SEC)) }),
                                 )
                                 WeiloMochiStepper(
                                     value = clampedCrossfadeSec,

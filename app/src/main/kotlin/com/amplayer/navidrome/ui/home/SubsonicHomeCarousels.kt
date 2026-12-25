@@ -39,6 +39,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
@@ -331,6 +333,14 @@ internal fun HomeShelfHorizontalCarousel(
                             modifier = Modifier
                                 .width(cardMetrics.coverSize)
                                 .height(cardMetrics.rowHeight)
+                                .automationTarget(
+                                    id = "home.section.item",
+                                    type = AutomationTargetType.ALBUM_CARD,
+                                    label = item.title,
+                                    dataId = album.id,
+                                    entryId = sourceKey,
+                                    onClick = onTapCard,
+                                )
                                 .testTag(sourceKey)
                                 .amContextMenuAnchorTrigger(
                                     onTap = onTapCard,
@@ -369,47 +379,63 @@ internal fun HomeShelfHorizontalCarousel(
                         }
                     }
 
-                    is HomeShelfItem.Playlist -> HomeShelfPlaylistCard(
-                        item = item,
-                        section = section,
-                        cardMetrics = cardMetrics,
-                        cardTitleStyle = cardTitleStyle,
-                        cardArtistStyle = cardArtistStyle,
-                        cardPlaceholder = cardPlaceholder,
-                        onOpenPlaylist = onOpenPlaylist,
-                        onPlaylistLongPress = onPlaylistLongPress,
-                    )
+                    is HomeShelfItem.Playlist -> Box(
+                        modifier = Modifier.automationTarget("home.section.item", AutomationTargetType.ALBUM_CARD, label = item.title, dataId = item.playlist.id, entryId = "${section.testTagPrefix}playlist_${item.playlist.id}", onClick = { onOpenPlaylist(item.playlist) }),
+                    ) {
+                        HomeShelfPlaylistCard(
+                            item = item,
+                            section = section,
+                            cardMetrics = cardMetrics,
+                            cardTitleStyle = cardTitleStyle,
+                            cardArtistStyle = cardArtistStyle,
+                            cardPlaceholder = cardPlaceholder,
+                            onOpenPlaylist = onOpenPlaylist,
+                            onPlaylistLongPress = onPlaylistLongPress,
+                        )
+                    }
 
-                    is HomeShelfItem.Podcast -> HomeShelfPodcastCard(
-                        item = item,
-                        section = section,
-                        cardMetrics = cardMetrics,
-                        cardTitleStyle = cardTitleStyle,
-                        cardArtistStyle = cardArtistStyle,
-                        podcastCardPlaceholder = podcastCardPlaceholder,
-                        onOpenPodcast = onOpenPodcast,
-                        onPodcastLongPress = onPodcastLongPress,
-                    )
+                    is HomeShelfItem.Podcast -> Box(
+                        modifier = Modifier.automationTarget("home.section.item", AutomationTargetType.ALBUM_CARD, label = item.title, dataId = item.podcast.id, entryId = "${section.testTagPrefix}podcast_${item.podcast.id}", onClick = { onOpenPodcast(item.podcast) }),
+                    ) {
+                        HomeShelfPodcastCard(
+                            item = item,
+                            section = section,
+                            cardMetrics = cardMetrics,
+                            cardTitleStyle = cardTitleStyle,
+                            cardArtistStyle = cardArtistStyle,
+                            podcastCardPlaceholder = podcastCardPlaceholder,
+                            onOpenPodcast = onOpenPodcast,
+                            onPodcastLongPress = onPodcastLongPress,
+                        )
+                    }
 
-                    is HomeShelfItem.SongItem -> HomeShelfSongCard(
-                        item = item,
-                        section = section,
-                        cardMetrics = cardMetrics,
-                        cardTitleStyle = cardTitleStyle,
-                        cardArtistStyle = cardArtistStyle,
-                        cardPlaceholder = cardPlaceholder,
-                        onPlaySong = onPlaySong,
-                        onSongLongPress = onSongLongPress,
-                    )
+                    is HomeShelfItem.SongItem -> Box(
+                        modifier = Modifier.automationTarget("home.section.item", AutomationTargetType.BUTTON, label = item.title, dataId = item.song.id, entryId = "${section.testTagPrefix}song_${item.song.id}", onClick = { onPlaySong(item.song) }),
+                    ) {
+                        HomeShelfSongCard(
+                            item = item,
+                            section = section,
+                            cardMetrics = cardMetrics,
+                            cardTitleStyle = cardTitleStyle,
+                            cardArtistStyle = cardArtistStyle,
+                            cardPlaceholder = cardPlaceholder,
+                            onPlaySong = onPlaySong,
+                            onSongLongPress = onSongLongPress,
+                        )
+                    }
 
-                    is HomeShelfItem.ArtistItem -> HomeShelfArtistCard(
-                        item = item,
-                        section = section,
-                        cardMetrics = cardMetrics,
-                        cardTitleStyle = cardTitleStyle,
-                        cardArtistStyle = cardArtistStyle,
-                        onOpenArtist = onOpenArtist,
-                    )
+                    is HomeShelfItem.ArtistItem -> Box(
+                        modifier = Modifier.automationTarget("home.section.item", AutomationTargetType.ALBUM_CARD, label = item.title, dataId = item.artist.id, entryId = "${section.testTagPrefix}artist_${item.artist.id}", onClick = { onOpenArtist(item.artist) }),
+                    ) {
+                        HomeShelfArtistCard(
+                            item = item,
+                            section = section,
+                            cardMetrics = cardMetrics,
+                            cardTitleStyle = cardTitleStyle,
+                            cardArtistStyle = cardArtistStyle,
+                            onOpenArtist = onOpenArtist,
+                        )
+                    }
 
                     is HomeShelfItem.GenreItem -> HomeShelfGenreCard(
                         item = item,

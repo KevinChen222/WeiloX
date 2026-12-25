@@ -4,6 +4,7 @@ import androidx.compose.ui.platform.AndroidUiDispatcher
 import com.amplayer.navidrome.core.automation.navigation.UiNavErrorCodes
 import com.amplayer.navidrome.core.automation.navigation.UiNavStepSpec
 import com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner
+import com.amplayer.navidrome.core.automation.navigation.UiNavigationPlannerOverlays
 import com.amplayer.navidrome.core.automation.registry.NavigationStepHandler
 import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
@@ -14,7 +15,6 @@ import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.player.NowPlayingSubView
-import com.amplayer.navidrome.ui.settings.SettingsSubPage
 import java.util.Locale
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.withContext
@@ -94,7 +94,8 @@ internal class AppUiAutomationStepExecutor(
                     )
                     ok(bindings)
                 }
-                UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE -> executeOpenSettingsSubPage(bindings, step.params)
+                UiNavigationPlanner.STEP_OPEN_SETTINGS_SUBPAGE ->
+                    AppUiAutomationOverlaySteps.executeOpenSettingsSubPage(registry, bindings, step.params)
                 UiNavigationPlanner.STEP_CLOSE_SETTINGS -> {
                     bindings.settingsSheetController.settingsContextMenuState.dismiss()
                     bindings.settingsSheetController.markDismissed()
@@ -112,6 +113,22 @@ internal class AppUiAutomationStepExecutor(
                     bindings.navState.closeModal()
                     ok(bindings)
                 }
+                UiNavigationPlannerOverlays.STEP_OPEN_LICENSES ->
+                    AppUiAutomationOverlaySteps.executeOpenLicenses(registry, bindings)
+                UiNavigationPlannerOverlays.STEP_CLOSE_LICENSES,
+                UiNavigationPlannerOverlays.STEP_CLOSE_DOWNLOADS,
+                -> {
+                    bindings.navState.closeModal()
+                    ok(bindings)
+                }
+                UiNavigationPlannerOverlays.STEP_OPEN_SECTION_ALL ->
+                    AppUiAutomationOverlaySteps.executeOpenSectionAll(registry, scrollExecutor, bindings, step.params)
+                UiNavigationPlannerOverlays.STEP_OPEN_LYRICS_CONTROLS ->
+                    AppUiAutomationOverlaySteps.executeOpenOverlayTrigger(registry, bindings, "player.lyrics.more", "lyrics_controls", "player.lyrics.controls_sheet")
+                UiNavigationPlannerOverlays.STEP_OPEN_SIGNAL_PATH ->
+                    AppUiAutomationOverlaySteps.executeOpenDirectPlayerOverlay(registry, bindings, "player.signal_path", "player.signal_path.sheet")
+                UiNavigationPlannerOverlays.STEP_OPEN_TOOLBOX ->
+                    AppUiAutomationOverlaySteps.executeOpenDirectPlayerOverlay(registry, bindings, "player.toolbox", "player.toolbox.sheet")
                 UiNavigationPlanner.STEP_SELECT_TAB -> executeSelectTab(bindings, step.params)
                 UiNavigationPlanner.STEP_OPEN_SUBPAGE -> executeOpenSubPage(bindings, step.params)
                 UiNavigationPlanner.STEP_OPEN_ITEM -> executeOpenItem(bindings, step)
@@ -136,17 +153,6 @@ internal class AppUiAutomationStepExecutor(
             return fail(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, "No active track in playback queue")
         }
         bindings.playerSheetState.expand()
-        return ok(bindings)
-    }
-
-    private fun executeOpenSettingsSubPage(
-        bindings: AppShellAutomationBindings,
-        params: Map<String, String>,
-    ): UiStepExecutionOutcome {
-        val raw = params["subPage"]?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        val target = SettingsSubPage.fromSubPageParam(raw)
-            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Unknown settings subpage '$raw'")
-        bindings.settingsSheetController.openSubPage(target)
         return ok(bindings)
     }
 
@@ -192,7 +198,7 @@ internal class AppUiAutomationStepExecutor(
         return ok(bindings)
     }
 
-    private fun executeOpenSubPage(
+    private suspend fun executeOpenSubPage(
         bindings: AppShellAutomationBindings,
         params: Map<String, String>,
     ): UiStepExecutionOutcome {
@@ -208,10 +214,7 @@ internal class AppUiAutomationStepExecutor(
             "library.starred" -> nav.openLibrarySub(LibrarySubPage.STARRED)
             "library.folders" -> nav.openLibrarySub(LibrarySubPage.MUSIC_FOLDERS)
             "library.podcasts" -> nav.openLibrarySub(LibrarySubPage.ALL_PODCASTS)
-            "library.downloads" -> bindings.navState.openDownloadsFrom(
-                returnTarget = AppShellModalOverlay.NONE,
-                onRefreshStorageStats = bindings.downloadsViewModel::refreshStorageStats,
-            )
+            "library.downloads" -> return AppUiAutomationOverlaySteps.executeOpenDownloads(registry, scrollExecutor, bindings)
             "library.local_folder" -> {
                 val root = bindings.serverSessionViewModel.activeLocalFolders.value.firstOrNull()
                 nav.openLocalFolder(root?.uri.orEmpty(), "", root?.displayName.orEmpty())
@@ -309,10 +312,10 @@ internal class AppUiAutomationStepExecutor(
         val localOverlay = registry.topLocalOverlay()
         when {
             activeMenu != null -> activeMenu.dismiss()
+            localOverlay != null -> localOverlay.onBack.invoke()
             bindings.playerSheetState.isExpanded && np.showLyricsShareSheet -> np.dismissLyricsShareSheet()
             bindings.playerSheetState.isExpanded && np.subView != NowPlayingSubView.CONTROLS -> np.openControls()
             bindings.playerSheetState.isExpanded -> bindings.playerSheetState.collapse()
-            localOverlay != null -> localOverlay.onBack.invoke()
             bindings.navState.modalOverlay == AppShellModalOverlay.SETTINGS ->
                 bindings.settingsSheetController.handleBack { bindings.settingsSheetController.markDismissed(); bindings.navState.closeModal() }
             bindings.navState.modalOverlay == AppShellModalOverlay.SERVERS -> {

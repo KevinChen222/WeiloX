@@ -6,6 +6,7 @@ import java.util.Locale
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 
 const val DIAGNOSTICS_SCHEMA_VERSION: Int = 1
 
@@ -146,6 +147,8 @@ data class DiagnosticsStepEntry(
     val ok: Boolean = true,
     val checkpoint: String? = null,
     val errorCode: String? = null,
+    val preRollMs: Long? = null,
+    val postRollMs: Long? = null,
 )
 
 @Serializable
@@ -172,6 +175,7 @@ data class DiagnosticsLogLine(
     val correlationId: String? = null,
     val message: String,
     val fields: Map<String, String> = emptyMap(),
+    val snapshot: JsonElement? = null,
 )
 
 @Serializable
@@ -212,6 +216,10 @@ data class DiagnosticsSummary(
     val metricsCallbacksDropped: Int,
     val jankyFrameCount: Int,
     val shotCount: Int,
+    val hostWaitDurationMs: Long = 0L,
+    val hostWaitDroppedFrames: Int = 0,
+    val hostWaitGapEvents: Int = 0,
+    val uiDroppedFrames: Int = droppedFrames,
     val observations: List<DiagnosticsObservation> = emptyList(),
     val inferences: List<DiagnosticsInference> = emptyList(),
     val suggestedNextCaptureMode: DiagnosticsCaptureMode? = null,

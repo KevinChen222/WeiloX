@@ -16,6 +16,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
@@ -155,37 +157,23 @@ internal fun LazyListScope.pluginActiveSearchItems(
                 is PluginSearchTopTab.Custom -> onSelectPluginCustomSearchTab(tab.tab.id)
             }
         }
+        val tabsAutoMod = topTabs.indices.fold(Modifier as Modifier) { acc, idx ->
+            val tab = topTabs[idx]
+            acc.automationTarget("plugin.search.tab", AutomationTargetType.BUTTON, label = tabLabels[idx], dataId = tab.testTagSuffix, entryId = tab.testTagSuffix, selected = idx == selectedTopTabIndex, onClick = { handleSelectTopTab(tab) })
+        }
         if (topTabs.size <= 5) {
             WeiloMochiSegmentedControl(
-                items = tabLabels,
-                selectedIndex = selectedTopTabIndex,
-                onSelect = { idx ->
-                    topTabs.getOrNull(idx)?.let(handleSelectTopTab)
-                },
-                height = 34.dp,
-                optionTestTag = { idx ->
-                    "plugin_search_tab_${topTabs[idx].testTagSuffix}"
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
+                items = tabLabels, selectedIndex = selectedTopTabIndex, onSelect = { idx -> topTabs.getOrNull(idx)?.let(handleSelectTopTab) },
+                height = 34.dp, optionTestTag = { idx -> "plugin_search_tab_${topTabs[idx].testTagSuffix}" },
+                modifier = Modifier.fillMaxWidth().then(tabsAutoMod).padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
             )
         } else {
-            WeiloMochiChipGroup(
-                wrap = false,
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                spacing = 8.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 4.dp)
-                    .testTag("plugin_search_scrollable_tabs"),
-            ) {
+            WeiloMochiChipGroup(wrap = false, contentPadding = PaddingValues(horizontal = 20.dp), spacing = 8.dp, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).testTag("plugin_search_scrollable_tabs")) {
                 topTabs.forEachIndexed { idx, tab ->
                     WeiloMochiChip(
-                        label = tabLabels[idx],
-                        selected = idx == selectedTopTabIndex,
-                        onClick = { handleSelectTopTab(tab) },
-                        modifier = Modifier.testTag("plugin_search_tab_${tab.testTagSuffix}"),
+                        label = tabLabels[idx], selected = idx == selectedTopTabIndex, onClick = { handleSelectTopTab(tab) },
+                        modifier = Modifier.testTag("plugin_search_tab_${tab.testTagSuffix}")
+                            .automationTarget("plugin.search.tab", AutomationTargetType.BUTTON, label = tabLabels[idx], dataId = tab.testTagSuffix, entryId = tab.testTagSuffix, selected = idx == selectedTopTabIndex, onClick = { handleSelectTopTab(tab) }),
                     )
                 }
             }

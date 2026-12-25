@@ -44,6 +44,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.core.designsystem.automation.AutomationTargetHookSpec
+import com.amplayer.navidrome.core.designsystem.automation.RegisterAutomationOverlayHook
+import com.amplayer.navidrome.core.designsystem.automation.automationTargetHook
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
@@ -130,90 +133,39 @@ fun LyricsControlsSheet(
 
     val motion = rememberLyricsControlsSheetMotion(visible = visible)
     if (!motion.isMountedProvider()) return
+    if (visible) RegisterAutomationOverlayHook("player.lyrics.controls_sheet", "*", listOf("player.lyrics."), onDismiss)
 
     val scrimInteraction = remember { MutableInteractionSource() }
     val cardInteraction = remember { MutableInteractionSource() }
     val liveFill = remember { LyricsControlsSheetColors.resolveFillColor(isLiveGlass = true) }
     val fallbackFill = remember { LyricsControlsSheetColors.resolveFillColor(isLiveGlass = false) }
+    val sheetTitle = androidx.compose.ui.res.stringResource(R.string.lyrics_controls_title)
+    val closeDesc = androidx.compose.ui.res.stringResource(R.string.lyrics_controls_close)
 
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .drawBehind {
-                val a = computeLyricsControlsSheetAlpha(motion.progress.value)
-                if (a > 0.001f) {
-                    drawRect(LyricsControlsSheetColors.ScrimColor, alpha = a)
-                }
-            }
-            .then(
-                if (visible) {
-                    Modifier.clickable(
-                        interactionSource = scrimInteraction,
-                        indication = null,
-                        onClick = onDismiss,
-                    )
-                } else {
-                    Modifier
-                },
-            ),
+        modifier = modifier.fillMaxSize()
+            .drawBehind { val a = computeLyricsControlsSheetAlpha(motion.progress.value); if (a > 0.001f) drawRect(LyricsControlsSheetColors.ScrimColor, alpha = a) }
+            .then(if (visible) Modifier.clickable(interactionSource = scrimInteraction, indication = null, onClick = onDismiss) else Modifier),
         contentAlignment = Alignment.TopEnd,
     ) {
         Box(
             modifier = Modifier
-                .statusBarsPadding()
-                .padding(top = 74.dp, start = 16.dp, end = 16.dp)
-                .widthIn(min = 268.dp, max = 312.dp)
+                .statusBarsPadding().padding(top = 74.dp, start = 16.dp, end = 16.dp).widthIn(min = 268.dp, max = 312.dp)
                 .testTag("lyrics_controls_sheet")
-                .lyricsControlsGlassCard(
-                    motion = motion,
-                    backdrop = liquidBackdrop,
-                    shape = SheetCardShape,
-                    glassTier = glassTier,
-                    surfaceOptics = surfaceOptics,
-                    liveFill = liveFill,
-                    fallbackFill = fallbackFill,
-                )
-                .clickable(
-                    interactionSource = cardInteraction,
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(
-                    horizontal = LyricsControlsSheetTokens.ContentPaddingHorizontal,
-                    vertical = LyricsControlsSheetTokens.ContentPaddingVertical,
-                ),
+                .automationTargetHook(AutomationTargetHookSpec("player.lyrics.controls_sheet", role = "dialog", label = sheetTitle, interactive = false))
+                .lyricsControlsGlassCard(motion = motion, backdrop = liquidBackdrop, shape = SheetCardShape, glassTier = glassTier, surfaceOptics = surfaceOptics, liveFill = liveFill, fallbackFill = fallbackFill)
+                .clickable(interactionSource = cardInteraction, indication = null, onClick = {})
+                .padding(horizontal = LyricsControlsSheetTokens.ContentPaddingHorizontal, vertical = LyricsControlsSheetTokens.ContentPaddingVertical),
         ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    // Header
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = androidx.compose.ui.res.stringResource(R.string.lyrics_controls_title),
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(text = sheetTitle, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         WeiloMochiIconButton(
-                            onClick = onDismiss,
-                            contentDescription = androidx.compose.ui.res.stringResource(R.string.lyrics_controls_close),
-                            size = 30.dp,
-                            style = MochiButtonStyle.Tonal,
-                            onDarkGlass = true,
-                            yieldToScroll = false,
+                            onClick = onDismiss, contentDescription = closeDesc, size = 30.dp,
+                            style = MochiButtonStyle.Tonal, onDarkGlass = true, yieldToScroll = false,
+                            modifier = Modifier.automationTargetHook(AutomationTargetHookSpec("player.lyrics.controls_close", label = closeDesc, onClick = onDismiss)),
                         ) {
-                            Image(
-                                painter = rememberVectorPainter(AmIcons.Close),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.88f)),
-                                modifier = Modifier.size(13.dp),
-                            )
+                            Image(painter = rememberVectorPainter(AmIcons.Close), contentDescription = null, colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.88f)), modifier = Modifier.size(13.dp))
                         }
                     }
 
@@ -395,10 +347,8 @@ private fun SheetTimingOffsetRow(
             behavior = stepperBehavior,
             contentPadding = PaddingValues(horizontal = 8.dp),
             minHeight = 36.dp,
-            modifier = Modifier
-                .weight(1f)
-                .height(36.dp)
-                .testTag("lyrics_offset_minus")
+            modifier = Modifier.weight(1f).height(36.dp).testTag("lyrics_offset_minus")
+                .automationTargetHook(AutomationTargetHookSpec("player.lyrics.offset_minus", label = earlierCd, enabled = canDecrement, onClick = { if (latestOffsetMs > LyricsUiContract.MIN_USER_OFFSET_MS) latestOnAdjust(-LyricsUiContract.OFFSET_STEP_MS) }))
                 .semantics { contentDescription = earlierCd },
         ) {
             val contentTint = LocalContentColor.current
@@ -430,10 +380,8 @@ private fun SheetTimingOffsetRow(
             behavior = stepperBehavior,
             contentPadding = PaddingValues(horizontal = 8.dp),
             minHeight = 36.dp,
-            modifier = Modifier
-                .weight(1f)
-                .height(36.dp)
-                .testTag("lyrics_offset_value")
+            modifier = Modifier.weight(1f).height(36.dp).testTag("lyrics_offset_value")
+                .automationTargetHook(AutomationTargetHookSpec("player.lyrics.offset_value", label = valueCd, enabled = hasOffset, value = clampedOffsetMs.toString(), onClick = onResetOffsetMs))
                 .semantics { contentDescription = valueCd },
         ) {
             MochiCounterText(
@@ -459,10 +407,8 @@ private fun SheetTimingOffsetRow(
             behavior = stepperBehavior,
             contentPadding = PaddingValues(horizontal = 8.dp),
             minHeight = 36.dp,
-            modifier = Modifier
-                .weight(1f)
-                .height(36.dp)
-                .testTag("lyrics_offset_plus")
+            modifier = Modifier.weight(1f).height(36.dp).testTag("lyrics_offset_plus")
+                .automationTargetHook(AutomationTargetHookSpec("player.lyrics.offset_plus", label = laterCd, enabled = canIncrement, onClick = { if (latestOffsetMs < LyricsUiContract.MAX_USER_OFFSET_MS) latestOnAdjust(LyricsUiContract.OFFSET_STEP_MS) }))
                 .semantics { contentDescription = laterCd },
         ) {
             val contentTint = LocalContentColor.current
@@ -492,19 +438,16 @@ private fun SheetToggleRow(
 ) {
     val rowShape = remember { MochiRoundedRectangle(LyricsControlsSheetTokens.ActionButtonCornerRadius) }
     val interactionSource = remember { MutableInteractionSource() }
+    val autoId = when (testTag) {
+        "lyrics_inactive_blur_toggle" -> "player.lyrics.blur_toggle"
+        "lyrics_keep_screen_on_toggle" -> "player.lyrics.keep_screen_on_toggle"
+        else -> null
+    }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(rowShape)
-            .toggleable(
-                value = checked,
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Switch,
-                onValueChange = { onToggle() },
-            )
-            .padding(horizontal = 2.dp, vertical = 4.dp)
-            .testTag(testTag),
+        modifier = Modifier.fillMaxWidth().clip(rowShape)
+            .then(if (autoId != null) Modifier.automationTargetHook(AutomationTargetHookSpec(autoId, role = "switch", label = label, checked = checked, onClick = onToggle)) else Modifier)
+            .toggleable(value = checked, interactionSource = interactionSource, indication = null, role = Role.Switch, onValueChange = { onToggle() })
+            .padding(horizontal = 2.dp, vertical = 4.dp).testTag(testTag),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -538,20 +481,18 @@ private fun SheetActionButton(
     onClick: () -> Unit,
 ) {
     val contentAlpha = if (enabled) 0.94f else 0.48f
+    val autoId = when (testTag) {
+        "lyrics_share_button" -> "player.lyrics.share_button"
+        "lyrics_refresh_button" -> "player.lyrics.refetch"
+        else -> null
+    }
     WeiloMochiButton(
-        onClick = onClick,
-        enabled = enabled,
-        loading = loading,
-        style = MochiButtonStyle.Tonal,
-        onDarkGlass = true,
-        yieldToScroll = false,
+        onClick = onClick, enabled = enabled, loading = loading,
+        style = MochiButtonStyle.Tonal, onDarkGlass = true, yieldToScroll = false,
         cornerRadius = LyricsControlsSheetTokens.ActionButtonCornerRadius,
-        contentPadding = PaddingValues(horizontal = 14.dp),
-        minHeight = 42.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(42.dp)
-            .testTag(testTag)
+        contentPadding = PaddingValues(horizontal = 14.dp), minHeight = 42.dp,
+        modifier = Modifier.fillMaxWidth().height(42.dp).testTag(testTag)
+            .then(if (autoId != null) Modifier.automationTargetHook(AutomationTargetHookSpec(autoId, label = label, enabled = enabled, onClick = onClick)) else Modifier)
             .semantics { contentDescription = label },
     ) {
         if (!loading) {

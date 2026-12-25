@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.automation.ui
 
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import com.amplayer.navidrome.core.automation.navigation.UiCandidateItem
 import com.amplayer.navidrome.core.automation.navigation.UiExecutionMode
@@ -12,8 +11,10 @@ import com.amplayer.navidrome.core.automation.navigation.UiRectDp
 import com.amplayer.navidrome.core.automation.navigation.UiTargetParamSpec
 import com.amplayer.navidrome.core.automation.registry.TargetRegistry
 import com.amplayer.navidrome.core.automation.spi.UiActionExecutionOutcome
+import com.amplayer.navidrome.core.playback.PlaybackController
 import java.util.Locale
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -21,6 +22,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class AppUiAutomationActionExecutor(
     private val registry: UiAutomationRegistry,
     private val targetRegistry: TargetRegistry,
+    private val playbackController: PlaybackController,
     private val stepExecutor: AppUiAutomationStepExecutor,
     private val scrollExecutor: AppUiAutomationScrollExecutor,
     private val uiDispatcher: CoroutineContext = AndroidUiDispatcher.Main,
@@ -43,11 +45,30 @@ internal class AppUiAutomationActionExecutor(
                 errorCode = res.errorCode, message = res.message,
             )
         }
-        if (normalizedId == "library.playlist.track.more.cache") {
-            return@withContext handleTrackCacheMenuAction(bindings, normalizedAction, density)
+        if (normalizedAction == UiNavActions.DISMISS) {
+            return@withContext AppUiAutomationActionHandlers.handleDismissAction(bindings, registry, normalizedId, params)
+        }
+        if (resolveHostMenuActionIdForTarget(normalizedId) != null) {
+            return@withContext AppUiAutomationActionHandlers.handleMenuAction(bindings, normalizedId, normalizedAction, density)
         }
         if (normalizedId == "search.input" && bindings != null && normalizedAction in SEARCH_INPUT_ACTIONS) {
-            return@withContext handleSearchInputAction(bindings, normalizedAction, params)
+            return@withContext AppUiAutomationActionHandlers.handleSearchInputAction(bindings, normalizedAction, params)
+        }
+        if ((normalizedId == "player.controls" || normalizedId == "player.seek_bar") &&
+            (normalizedAction == UiNavActions.SET_SLIDER || normalizedAction == ACTION_SET)
+        ) {
+            return@withContext AppUiAutomationActionHandlers.handlePlayerSeekAction(
+                bindings, playbackController, registry, normalizedId, params,
+            )
+        }
+        if (normalizedAction == UiNavActions.SET_OPTION) {
+            val registered = filterRegisteredTargets(registry.findTargetsById(normalizedId), params).firstOrNull()
+            val rect = registered?.boundsPx
+            val vis = rect != null && !rect.isEmpty &&
+                (viewportHeight <= 0f || (rect.bottom > 0f && rect.top < viewportHeight))
+            return@withContext AppUiAutomationActionHandlers.handleSetOptionAction(
+                bindings, registry, registered, normalizedId, params, vis, rect?.toUiRectDp(density),
+            )
         }
 
         val matches = filterRegisteredTargets(registry.findTargetsById(normalizedId), params)
@@ -82,11 +103,14 @@ internal class AppUiAutomationActionExecutor(
             return@withContext targetOutcome(target, visible, boundsDp, ok = true, executed = true, mutated = false)
         }
         val occludingOverlay = registry.occludingOverlayFor(normalizedId)
-        if (occludingOverlay != null) {
+        if (occludingOverlay != null || (bindings != null && isTargetOccludedByOverlay(normalizedId, bindings, registry))) {
+            val overlayName = occludingOverlay?.overlayId
+                ?: bindings?.let { resolveActiveOverlayId(it, registry) }
+                ?: "modal_overlay"
             return@withContext targetOutcome(
                 target, visible, boundsDp, ok = false, executed = false, mutated = false,
                 errorCode = UiNavErrorCodes.STEP_FAILED,
-                message = "Target '$normalizedId' is occluded by overlay '${occludingOverlay.overlayId}'",
+                message = "Target '$normalizedId' is occluded by overlay '$overlayName'",
             )
         }
         if (normalizedAction == ACTION_LOCATE) {
@@ -176,14 +200,15 @@ internal class AppUiAutomationActionExecutor(
         )
     }
 
-    private fun executeSwitchAction(
+    private suspend fun executeSwitchAction(
         target: RegisteredUiTarget,
         normalizedId: String,
         desired: Boolean?,
         visible: Boolean,
         boundsDp: UiRectDp?,
     ): UiActionExecutionOutcome {
-        if (desired != null && target.checked == desired) {
+        val initialChecked = target.checked
+        if (desired != null && initialChecked == desired) {
             return targetOutcome(target, visible, boundsDp, ok = true, executed = false, mutated = false)
         }
         val actionLabel = when (desired) {
@@ -192,9 +217,24 @@ internal class AppUiAutomationActionExecutor(
             null -> ACTION_TOGGLE
         }
         val cb = target.onClick ?: return unsupported(normalizedId, actionLabel, target, visible, boundsDp)
+        val expectedChecked = desired ?: initialChecked?.not()
         cb.invoke()
-        val updated = findCurrentTarget(normalizedId, target.token)
-        val resolvedChecked = updated?.checked ?: desired ?: target.checked?.not()
+        var updated = findCurrentTarget(normalizedId, target.token)
+        if (expectedChecked != null && updated?.checked != expectedChecked) {
+            // Wait for async DataStore / ViewModel state commit before snapshotting `checked`.
+            withTimeoutOrNull(STATE_UPDATE_TIMEOUT_MS) {
+                while (true) {
+                    val current = findCurrentTarget(normalizedId, target.token)
+                    if (current != null && current.checked == expectedChecked) {
+                        updated = current
+                        break
+                    }
+                    delay(SWITCH_POLL_INTERVAL_MS)
+                }
+            }
+            updated = findCurrentTarget(normalizedId, target.token) ?: updated
+        }
+        val resolvedChecked = updated?.checked ?: expectedChecked
         return targetOutcome(
             updated ?: target, visible, boundsDp, ok = true, executed = true, mutated = true,
             checkedOverride = resolvedChecked,
@@ -251,55 +291,6 @@ internal class AppUiAutomationActionExecutor(
         return null
     }
 
-    private fun handleTrackCacheMenuAction(
-        bindings: AppShellAutomationBindings?,
-        normalizedAction: String,
-        density: Float,
-    ): UiActionExecutionOutcome {
-        if (bindings == null) return fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "UI shell is not attached")
-        val menuState = resolveActiveContextMenu(bindings)
-        if (menuState == null || !menuState.isSettledOpen) {
-            return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Track context menu is not open")
-        }
-        val owner = menuState.activeAnchorId
-        if (normalizedAction == ACTION_READ) {
-            val item = menuState.visibleMenuItems.firstOrNull { it.id == MENU_ACTION_ID_DOWNLOAD }
-                ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Cache action '$MENU_ACTION_ID_DOWNLOAD' not found in open menu")
-            return UiActionExecutionOutcome(
-                ok = true, actionExecuted = true, visible = true, enabled = item.enabled,
-                boundsDp = item.boundsPx?.toUiRectDp(density), menuOwner = owner, mutationCommitted = false,
-            )
-        }
-        val invoked = menuState.invokeActionById(MENU_ACTION_ID_DOWNLOAD)
-        return UiActionExecutionOutcome(
-            ok = invoked, actionExecuted = invoked, menuOwner = owner, mutationCommitted = invoked,
-            committedTargetKind = if (invoked) "offline_download" else null,
-            errorCode = if (invoked) null else UiNavErrorCodes.TARGET_NOT_FOUND,
-            message = if (invoked) null else "Cache action '$MENU_ACTION_ID_DOWNLOAD' not found in open menu",
-        )
-    }
-
-    private fun handleSearchInputAction(
-        bindings: AppShellAutomationBindings,
-        normalizedAction: String,
-        params: Map<String, String>,
-    ): UiActionExecutionOutcome = when (normalizedAction) {
-        ACTION_READ -> UiActionExecutionOutcome(
-            ok = true, actionExecuted = true, visible = true, enabled = true,
-            value = bindings.libraryBrowseViewModel.searchQuery.value, mutationCommitted = false,
-        )
-        ACTION_CLEAR -> {
-            bindings.libraryBrowseViewModel.updateSearchQuery("")
-            UiActionExecutionOutcome(ok = true, actionExecuted = true, value = "", mutationCommitted = true)
-        }
-        else -> {
-            val text = params["text"] ?: params["query"] ?: params["value"] ?: ""
-            bindings.navState.activateSearchInput()
-            bindings.libraryBrowseViewModel.updateSearchQuery(text)
-            UiActionExecutionOutcome(ok = true, actionExecuted = true, value = text, mutationCommitted = true)
-        }
-    }
-
     private suspend fun handleScrollAction(
         bindings: AppShellAutomationBindings,
         normalizedId: String,
@@ -310,22 +301,7 @@ internal class AppUiAutomationActionExecutor(
         val container = registry.findScrollContainer(containerId)
             ?: registry.findScrollContainer(resolveHostPage(bindings).currentPage)
         if (container != null && (normalizedAction == UiNavActions.SCROLL || normalizedAction == ACTION_PAGINATE)) {
-            val density = bindings.densityProvider()
-            val deltaPx = when {
-                params["deltaDp"] != null -> (params["deltaDp"]?.trim()?.toFloatOrNull() ?: 0f) * density
-                normalizedAction == ACTION_PAGINATE -> {
-                    val viewport = bindings.viewportHeightPxProvider()
-                    if (viewport > 0f) viewport * 0.8f else DEFAULT_SCROLL_DP * density
-                }
-                else -> (params["offsetDp"]?.trim()?.toFloatOrNull() ?: DEFAULT_SCROLL_DP) * density
-            }
-            val scrolled = when {
-                container.listState != null -> { container.listState.scrollBy(deltaPx); true }
-                container.gridState != null -> { container.gridState.scrollBy(deltaPx); true }
-                container.scrollState != null -> { container.scrollState.scrollBy(deltaPx); true }
-                else -> false
-            }
-            if (scrolled) {
+            if (AppUiAutomationActionHandlers.handleDirectionalScroll(bindings, container, normalizedAction, params)) {
                 return UiActionExecutionOutcome(ok = true, actionExecuted = true, visible = true, enabled = true)
             }
         }
@@ -413,11 +389,11 @@ internal class AppUiAutomationActionExecutor(
         const val ACTION_CANCEL = "cancel"
         const val ACTION_LOCATE = "locate"
         const val ACTION_PAGINATE = "paginate"
-        const val DEFAULT_SCROLL_DP = 320f
         const val TARGET_ARTIST_PAGE_STYLE = "settings.personalization.artist_page_style"
         const val STATE_UPDATE_TIMEOUT_MS = 1_500L
+        const val SWITCH_POLL_INTERVAL_MS = 20L
 
-        val SEARCH_INPUT_ACTIONS = setOf(ACTION_READ, UiNavActions.INPUT_TEXT, ACTION_CLEAR)
+        val SEARCH_INPUT_ACTIONS = setOf(ACTION_READ, UiNavActions.INPUT_TEXT, ACTION_CLEAR, UiNavActions.SUBMIT)
         val SCROLL_FAMILY_ACTIONS = setOf(ACTION_LOCATE, UiNavActions.SCROLL, ACTION_PAGINATE)
         val NUMERIC_PARAM_TYPES = setOf("float", "double", "number", "int", "integer")
     }

@@ -45,6 +45,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
@@ -251,9 +254,8 @@ fun DownloadsScreen(
                         .background(colors.bgGroupedPrimary),
                 ) {
                     val downloadsListColors = weiloMochiListColors()
-                    val completedCount = remember(downloads) {
-                        downloads.count { it.record.status == DownloadStatus.COMPLETED }
-                    }
+                    RegisterAutomationScrollContainer("library.downloads", listState = listState)
+                    val completedCount = remember(downloads) { downloads.count { it.record.status == DownloadStatus.COMPLETED } }
                     val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
                     CompositionLocalProvider(LocalMochiListItemSpacing provides DownloadsListItemSpacing) {
                     LazyColumn(
@@ -319,25 +321,13 @@ fun DownloadsScreen(
                 item(key = "offline_mode_card") {
                     val offlineRowInteraction = remember { MutableInteractionSource() }
                     WeiloMochiListCard(animateHeight = false) {
+                        val offlineTitle = stringResource(R.string.downloads_pure_offline_title)
                         WeiloMochiListRow(
-                            title = stringResource(R.string.downloads_pure_offline_title),
-                            subtitle = stringResource(R.string.downloads_pure_offline_subtitle),
-                            trailing = {
-                                WeiloMochiSwitch(
-                                    checked = playbackSettings.offlineMode,
-                                    onCheckedChange = onSetOfflineMode,
-                                    modifier = Modifier.clearAndSetSemantics {},
-                                )
-                            },
-                            modifier = Modifier
-                                .testTag("downloads_offline_mode_switch")
-                                .toggleable(
-                                    value = playbackSettings.offlineMode,
-                                    interactionSource = offlineRowInteraction,
-                                    indication = null,
-                                    role = Role.Switch,
-                                    onValueChange = onSetOfflineMode,
-                                ),
+                            title = offlineTitle, subtitle = stringResource(R.string.downloads_pure_offline_subtitle),
+                            trailing = { WeiloMochiSwitch(checked = playbackSettings.offlineMode, onCheckedChange = onSetOfflineMode, modifier = Modifier.clearAndSetSemantics {}) },
+                            modifier = Modifier.testTag("downloads_offline_mode_switch")
+                                .automationTarget("library.downloads.offline_mode", AutomationTargetType.SWITCH, label = offlineTitle, checked = playbackSettings.offlineMode, onClick = { onSetOfflineMode(!playbackSettings.offlineMode) })
+                                .toggleable(value = playbackSettings.offlineMode, interactionSource = offlineRowInteraction, indication = null, role = Role.Switch, onValueChange = onSetOfflineMode),
                         )
                     }
                 }
@@ -370,25 +360,13 @@ fun DownloadsScreen(
                             )
                         }
                         val wifiRowInteraction = remember { MutableInteractionSource() }
+                        val wifiTitle = stringResource(R.string.downloads_wifi_only_title)
                         WeiloMochiListRow(
-                            title = stringResource(R.string.downloads_wifi_only_title),
-                            subtitle = stringResource(R.string.downloads_wifi_only_subtitle),
-                            trailing = {
-                                WeiloMochiSwitch(
-                                    checked = playbackSettings.wifiOnlyDownloads,
-                                    onCheckedChange = onSetWifiOnlyDownloads,
-                                    modifier = Modifier.clearAndSetSemantics {},
-                                )
-                            },
-                            modifier = Modifier
-                                .testTag("downloads_wifi_only_switch")
-                                .toggleable(
-                                    value = playbackSettings.wifiOnlyDownloads,
-                                    interactionSource = wifiRowInteraction,
-                                    indication = null,
-                                    role = Role.Switch,
-                                    onValueChange = onSetWifiOnlyDownloads,
-                                ),
+                            title = wifiTitle, subtitle = stringResource(R.string.downloads_wifi_only_subtitle),
+                            trailing = { WeiloMochiSwitch(checked = playbackSettings.wifiOnlyDownloads, onCheckedChange = onSetWifiOnlyDownloads, modifier = Modifier.clearAndSetSemantics {}) },
+                            modifier = Modifier.testTag("downloads_wifi_only_switch")
+                                .automationTarget("library.downloads.wifi_only", AutomationTargetType.SWITCH, label = wifiTitle, checked = playbackSettings.wifiOnlyDownloads, onClick = { onSetWifiOnlyDownloads(!playbackSettings.wifiOnlyDownloads) })
+                                .toggleable(value = playbackSettings.wifiOnlyDownloads, interactionSource = wifiRowInteraction, indication = null, role = Role.Switch, onValueChange = onSetWifiOnlyDownloads),
                         )
                     }
                 }
@@ -486,18 +464,27 @@ fun DownloadsScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
+                            val clearCacheLabel = stringResource(R.string.downloads_clear_stream_cache_button)
+                            val clearCacheAction = {
+                                onClearStreamCache()
+                                toastController.showInfo(
+                                    context.getString(R.string.downloads_stream_cache_cleared_toast),
+                                )
+                            }
                             WeiloMochiButton(
-                                onClick = {
-                                    onClearStreamCache()
-                                    toastController.showInfo(
-                                        context.getString(R.string.downloads_stream_cache_cleared_toast),
-                                    )
-                                },
+                                onClick = clearCacheAction,
                                 style = MochiButtonStyle.Text,
                                 minHeight = 36.dp,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                                 yieldToScroll = true,
-                                modifier = Modifier.testTag("clear_stream_cache_button"),
+                                modifier = Modifier
+                                    .testTag("clear_stream_cache_button")
+                                    .automationTarget(
+                                        id = "library.downloads.clear_cache",
+                                        type = AutomationTargetType.BUTTON,
+                                        label = clearCacheLabel,
+                                        onClick = clearCacheAction,
+                                    ),
                             ) {
                                 Text(
                                     text = stringResource(R.string.downloads_clear_stream_cache_button),

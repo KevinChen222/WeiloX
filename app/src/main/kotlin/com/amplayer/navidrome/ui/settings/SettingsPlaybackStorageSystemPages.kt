@@ -11,6 +11,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
@@ -210,6 +212,7 @@ internal fun SettingsSystemCompatSubPage(
                     title = stringResource(R.string.settings_system_keepalive_title),
                     titleColor = colors.labelPrimary,
                     testTag = "settings_coloros_keepalive",
+                    automationTargetId = "settings.system.background_keepalive",
                     onClick = {
                         DebugEventRecorder.log("SETTINGS", "Open ColorOS keep-alive guide")
                         if (!ColorOsKeepAliveHelper.openBatteryKeepAliveSettings(context)) {
@@ -220,13 +223,23 @@ internal fun SettingsSystemCompatSubPage(
                     },
                 )
                 if (pluginDiagnosticsAvailable) {
+                    val exportTitle = stringResource(R.string.plugin_diag_settings_row_title)
+                    val exportValue = stringResource(R.string.plugin_diag_entries_count, allPluginLogCount)
                     WeiloMochiListRow(
-                        title = stringResource(R.string.plugin_diag_settings_row_title),
+                        title = exportTitle,
                         subtitle = stringResource(R.string.plugin_diag_settings_row_subtitle),
-                        value = stringResource(R.string.plugin_diag_entries_count, allPluginLogCount),
+                        value = exportValue,
                         chevron = true,
                         onClick = onOpenPluginDiagnostics,
-                        modifier = Modifier.testTag("settings_export_plugin_logs"),
+                        modifier = Modifier
+                            .automationTarget(
+                                id = "settings.system.export_plugin_logs",
+                                type = AutomationTargetType.BUTTON,
+                                label = exportTitle,
+                                value = exportValue,
+                                onClick = onOpenPluginDiagnostics,
+                            )
+                            .testTag("settings_export_plugin_logs"),
                     )
                 }
             }
@@ -273,6 +286,7 @@ internal fun SettingsAboutUpdatesSubPage(
                     title = stringResource(R.string.settings_about_licenses),
                     titleColor = colors.labelPrimary,
                     testTag = "settings_open_licenses",
+                    automationTargetId = "settings.about.licenses",
                     onClick = onOpenLicenses,
                 )
                 WeiloMochiListRow(

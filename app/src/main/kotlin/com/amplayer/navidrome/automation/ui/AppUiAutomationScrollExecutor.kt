@@ -31,8 +31,16 @@ internal class AppUiAutomationScrollExecutor(
         val viewportHeight = bindings.viewportHeightPxProvider()
         val align = UiAlignMode.fromWireName(step.params["align"])
         val offsetPx = (step.params["offsetDp"]?.trim()?.toFloatOrNull() ?: 0f) * density
+        val sectionId = step.params["sectionId"]?.trim()?.takeIf { it.isNotEmpty() }
+        val entryId = step.params["entryId"]?.trim()?.takeIf { it.isNotEmpty() }
         val findBounds: () -> Rect? = {
-            registry.findTargetsById(targetId).firstNotNullOfOrNull { target ->
+            val all = registry.findTargetsById(targetId)
+            val filtered = when {
+                entryId != null -> all.filter { it.entryId == entryId }
+                sectionId != null -> all.filter { it.dataId == sectionId || it.entryId == sectionId }
+                else -> all
+            }
+            filtered.firstNotNullOfOrNull { target ->
                 target.boundsPx?.takeUnless { it.isEmpty }
             }
         }
@@ -180,7 +188,36 @@ internal class AppUiAutomationScrollExecutor(
         "library.playlist.track" -> scrollPlaylistTrack(bindings, step.params)
         "plugin.library.section.item" -> scrollPluginSectionItem(bindings, step.params)
         "player.queue.item" -> scrollQueueItem(bindings, step.params)
+        "settings.licenses.item" -> scrollLicenseItem(bindings, step.params)
         else -> ok(bindings)
+    }
+
+    private suspend fun scrollLicenseItem(
+        bindings: AppShellAutomationBindings,
+        params: Map<String, String>,
+    ): UiStepExecutionOutcome {
+        val entries = registry.openSourceLicenseItems
+        if (entries.isEmpty()) return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "No open-source licenses loaded")
+        val reqId = (params["itemId"] ?: params["entryId"])?.trim()?.takeIf { it.isNotEmpty() }
+        val reqTitle = params["title"]?.trim()?.takeIf { it.isNotEmpty() }
+        val reqIndex = params["index"]?.trim()?.toIntOrNull()
+        val idx = when {
+            reqId != null -> entries.indexOfFirst { it.id == reqId }
+            reqTitle != null -> entries.indexOfFirst { it.name.equals(reqTitle, ignoreCase = true) }
+                .takeIf { it >= 0 } ?: entries.indexOfFirst { it.name.contains(reqTitle, ignoreCase = true) }
+            reqIndex != null -> if (reqIndex in entries.indices) reqIndex else -1
+            else -> 0
+        }
+        if (idx < 0) return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "License entry not found for params=$params")
+        val container = registry.findScrollContainer("settings.licenses")
+        val listState = container?.listState
+            ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Licenses scroll container is not registered")
+        val alignErr = scrollLazyListWithAlignment(listState, container.scrollAnchor, idx, bindings, params)
+        val entry = entries[idx]
+        val bounds = registry.findTargetsById("settings.licenses.item")
+            .firstOrNull { it.entryId == entry.id }
+            ?.boundsPx?.toUiRectDp(bindings.densityProvider())
+        return ok(bindings, actualAlignErrorDp = alignErr, entryId = entry.id, boundsDp = bounds)
     }
 
     suspend fun scrollPlaylistTrack(

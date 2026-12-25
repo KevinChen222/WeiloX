@@ -48,6 +48,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.automation.ui.uiAutomationTarget
 import com.amplayer.navidrome.core.designsystem.components.AmFadingMarqueeText
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
@@ -270,32 +272,15 @@ internal fun CircularArtworkMenuTriggerButton(
     onOpenMenu: (Rect, String) -> Unit,
 ) {
     val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
+    val menuTargetId = if (testTag == "now_playing_compact_more") "player.lyrics.more" else "player.more"
+    var triggerBounds by remember { mutableStateOf(Rect.Zero) }
     Box(
-        modifier = Modifier
-            .size(NOW_PLAYING_CIRCLE_BUTTON_SIZE)
-            .testTag(testTag)
-            .semantics {
-                role = Role.Button
-                this.contentDescription = contentDescription
-            }
-            .liquidMenuTrigger(
-                enabled = enabled,
-                isInScrollableContainer = false,
-                bloomShape = CircleShape,
-                bloomLiftScale = 1.15f,
-                anchorId = anchorId,
-                onOpen = { bounds -> onOpenMenu(bounds, anchorId) },
-            )
-            .liquidGlassSurface(
-                shape = CircleShape,
-                blurRadius = onArtworkBlur,
-                tintColor = Color.White.copy(alpha = 0.14f),
-                showBorder = false,
-                refractionHeight = 6.dp,
-                refractionAmount = 12.dp,
-                dynamicRole = null,
-                faceRecipeOverride = NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE,
-            ),
+        modifier = Modifier.size(NOW_PLAYING_CIRCLE_BUTTON_SIZE).testTag(testTag)
+            .onGloballyPositioned { if (it.isAttached) triggerBounds = it.boundsInRoot() }
+            .automationTarget(menuTargetId, AutomationTargetType.BUTTON, label = contentDescription, enabled = enabled, onClick = { if (enabled) onOpenMenu(triggerBounds, anchorId) })
+            .semantics { role = Role.Button; this.contentDescription = contentDescription }
+            .liquidMenuTrigger(enabled = enabled, isInScrollableContainer = false, bloomShape = CircleShape, bloomLiftScale = 1.15f, anchorId = anchorId, onOpen = { bounds -> onOpenMenu(bounds, anchorId) })
+            .liquidGlassSurface(shape = CircleShape, blurRadius = onArtworkBlur, tintColor = Color.White.copy(alpha = 0.14f), showBorder = false, refractionHeight = 6.dp, refractionAmount = 12.dp, dynamicRole = null, faceRecipeOverride = NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE),
         contentAlignment = Alignment.Center,
     ) {
         Image(
@@ -366,22 +351,12 @@ internal fun CircularArtworkPillButton(
             contentDescription = contentDescription,
         )
     }
+    val favAutoMod = if (testTag == "now_playing_favorite" || testTag == "now_playing_compact_favorite") {
+        Modifier.automationTarget("player.favorite", AutomationTargetType.SWITCH, label = contentDescription, checked = activeBg, onClick = onClick, onLongClick = onLongPress)
+    } else Modifier
     Box(
-        modifier = Modifier
-            .size(NOW_PLAYING_CIRCLE_BUTTON_SIZE)
-            .then(boundsModifier)
-            .testTag(testTag)
-            .then(interactionModifier)
-            .liquidGlassSurface(
-                shape = CircleShape,
-                blurRadius = onArtworkBlur,
-                tintColor = if (activeBg) Color.White.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.14f),
-                showBorder = false,
-                refractionHeight = 6.dp,
-                refractionAmount = 12.dp,
-                dynamicRole = null,
-                faceRecipeOverride = NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE,
-            ),
+        modifier = Modifier.size(NOW_PLAYING_CIRCLE_BUTTON_SIZE).then(boundsModifier).then(favAutoMod).testTag(testTag).then(interactionModifier)
+            .liquidGlassSurface(shape = CircleShape, blurRadius = onArtworkBlur, tintColor = if (activeBg) Color.White.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.14f), showBorder = false, refractionHeight = 6.dp, refractionAmount = 12.dp, dynamicRole = null, faceRecipeOverride = NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE),
         contentAlignment = Alignment.Center,
     ) {
         Image(
@@ -417,20 +392,12 @@ internal fun LyricsBottomDockButton(
         label = "np_lyrics_dock_active",
     )
 
+    val lyricsCd = stringResource(R.string.player_a11y_lyrics)
     Box(
-        modifier = Modifier
-            .size(44.dp)
-            .testTag(testTag)
+        modifier = Modifier.size(44.dp).testTag(testTag)
+            .automationTarget("player.lyrics_button", AutomationTargetType.BUTTON, label = lyricsCd, selected = active, onClick = onClick)
             .semantics { selected = active }
-            .liquidInteractiveGlass(
-                onClick = onClick,
-                shape = CircleShape,
-                allowVerticalScrollYield = false,
-                role = Role.Button,
-                highlightColor = Color.White,
-                isLightSurface = false,
-                contentDescription = stringResource(R.string.player_a11y_lyrics),
-            )
+            .liquidInteractiveGlass(onClick = onClick, shape = CircleShape, allowVerticalScrollYield = false, role = Role.Button, highlightColor = Color.White, isLightSurface = false, contentDescription = lyricsCd)
             .clip(CircleShape),
         contentAlignment = Alignment.Center,
     ) {
@@ -481,20 +448,16 @@ internal fun BottomDockIconButton(
         label = "np_dock_tint",
     )
 
+    val dockAutoId = when (testTag) {
+        "now_playing_extras_btn" -> "player.toolbox"
+        "now_playing_queue_btn" -> "player.queue_button"
+        else -> null
+    }
     Box(
-        modifier = modifier
-            .size(44.dp)
-            .testTag(testTag)
+        modifier = modifier.size(44.dp).testTag(testTag)
+            .then(if (dockAutoId != null) Modifier.automationTarget(dockAutoId, AutomationTargetType.BUTTON, label = contentDescription, selected = active, onClick = onClick) else Modifier)
             .semantics { selected = active }
-            .liquidInteractiveGlass(
-                onClick = onClick,
-                shape = CircleShape,
-                allowVerticalScrollYield = false,
-                role = Role.Button,
-                highlightColor = Color.White,
-                isLightSurface = false,
-                contentDescription = contentDescription,
-            )
+            .liquidInteractiveGlass(onClick = onClick, shape = CircleShape, allowVerticalScrollYield = false, role = Role.Button, highlightColor = Color.White, isLightSurface = false, contentDescription = contentDescription)
             .clip(CircleShape),
         contentAlignment = Alignment.Center,
     ) {

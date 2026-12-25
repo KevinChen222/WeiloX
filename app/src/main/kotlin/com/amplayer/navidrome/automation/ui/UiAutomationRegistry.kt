@@ -61,8 +61,23 @@ internal class RegisteredUiTarget(
     val onInputText: ((String) -> Unit)?,
     initialBoundsPx: Rect? = null,
 ) {
-    @Volatile
-    var boundsPx: Rect? = initialBoundsPx
+    @Volatile var cachedBoundsPx: Rect? = initialBoundsPx
+    @Volatile var coordinates: LayoutCoordinates? = null
+    val boundsPx: Rect?
+        get() {
+            val live = coordinates?.let { c ->
+                try {
+                    if (c.isAttached) c.boundsInRoot() else null
+                } catch (_: IllegalStateException) {
+                    null
+                }
+            }?.takeIf { it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite() }
+            if (live != null) {
+                cachedBoundsPx = live
+                return live
+            }
+            return cachedBoundsPx
+        }
 }
 
 internal data class RegisteredScrollContainer(
@@ -153,6 +168,14 @@ class UiAutomationRegistry @Inject constructor() {
     internal var bindings: AppShellAutomationBindings? = null
         private set
 
+    @Volatile
+    internal var openSourceLicenseItems: List<AutomationLicenseEntry> = emptyList()
+
+    @Volatile
+    internal var lyricsTelemetry: AutomationLyricsTelemetry = AutomationLyricsTelemetry()
+
+    fun activeOverlayOrNull(): String? = bindings?.let { resolveActiveOverlayId(it, this) } ?: topLocalOverlay()?.overlayId
+
     val currentRevision: Long
         get() = revisionCounter.get()
 
@@ -223,11 +246,11 @@ class UiAutomationRegistry @Inject constructor() {
     internal fun occludingOverlayFor(targetId: String): RegisteredLocalOverlay? =
         localOverlays.lastOrNull { overlay ->
             val scope = overlay.occludedTargetPrefix.trimEnd('.')
-            val underScope = scope.isNotEmpty() && (targetId == scope || targetId.startsWith("$scope."))
+            val underScope = scope == "*" || (scope.isNotEmpty() && (targetId == scope || targetId.startsWith("$scope.")))
             val insideOverlay = targetId == overlay.overlayId ||
                 targetId.startsWith("${overlay.overlayId}.") ||
                 overlay.allowedTargetPrefixes.any { prefix ->
-                    if (prefix.endsWith(".")) targetId.startsWith(prefix)
+                    if (prefix.endsWith(".") || prefix.endsWith("_")) targetId.startsWith(prefix)
                     else targetId == prefix || targetId.startsWith("$prefix.")
                 }
             underScope && !insideOverlay
@@ -238,6 +261,8 @@ class UiAutomationRegistry @Inject constructor() {
         targets.clear()
         scrollContainers.clear()
         localOverlays.clear()
+        openSourceLicenseItems = emptyList()
+        lyricsTelemetry = AutomationLyricsTelemetry()
         revisionCounter.set(1L)
     }
 }
@@ -427,6 +452,7 @@ private class UiAutomationTargetNode(
     private var token: Long = 0L
     private var entry: RegisteredUiTarget? = null
     private var lastBoundsPx: Rect? = null
+    private var lastCoordinates: LayoutCoordinates? = null
 
     override fun onAttach() {
         val activeRegistry = currentValueOf(LocalUiAutomationRegistry) ?: return
@@ -436,53 +462,36 @@ private class UiAutomationTargetNode(
     }
 
     override fun onDetach() {
-        val activeRegistry = registry
-        if (activeRegistry != null && token != 0L) {
-            activeRegistry.unregisterTarget(token)
-        }
-        entry = null
-        registry = null
-        token = 0L
-        lastBoundsPx = null
+        entry?.coordinates = null
+        registry?.let { if (token != 0L) it.unregisterTarget(token) }
+        entry = null; registry = null; token = 0L; lastBoundsPx = null; lastCoordinates = null
     }
 
     fun updateSpec(next: UiAutomationTargetElement) {
         spec = next
         val activeRegistry = registry ?: return
-        if (token != 0L) {
-            publishEntry(activeRegistry)
-        }
+        if (token != 0L) publishEntry(activeRegistry)
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         if (!coordinates.isAttached) return
+        lastCoordinates = coordinates
+        entry?.coordinates = coordinates
         val rect = coordinates.boundsInRoot()
         if (rect.left.isFinite() && rect.top.isFinite() && rect.right.isFinite() && rect.bottom.isFinite()) {
             lastBoundsPx = rect
-            entry?.boundsPx = rect
+            entry?.cachedBoundsPx = rect
         }
     }
 
     private fun publishEntry(activeRegistry: UiAutomationRegistry) {
         val updated = RegisteredUiTarget(
-            token = token,
-            targetId = spec.targetId,
-            role = spec.role,
-            label = spec.label,
-            dataId = spec.dataId,
-            entryId = spec.entryId,
-            occurrence = spec.occurrence,
-            enabled = spec.enabled,
-            checked = spec.checked,
-            selected = spec.selected,
-            value = spec.value,
-            interactive = spec.interactive,
-            onClick = spec.onClick,
-            onLongClick = spec.onLongClick,
-            onSetSlider = spec.onSetSlider,
-            onInputText = spec.onInputText,
-            initialBoundsPx = lastBoundsPx,
-        )
+            token = token, targetId = spec.targetId, role = spec.role, label = spec.label,
+            dataId = spec.dataId, entryId = spec.entryId, occurrence = spec.occurrence,
+            enabled = spec.enabled, checked = spec.checked, selected = spec.selected, value = spec.value,
+            interactive = spec.interactive, onClick = spec.onClick, onLongClick = spec.onLongClick,
+            onSetSlider = spec.onSetSlider, onInputText = spec.onInputText, initialBoundsPx = lastBoundsPx,
+        ).also { it.coordinates = lastCoordinates }
         entry = updated
         activeRegistry.registerTarget(updated)
     }

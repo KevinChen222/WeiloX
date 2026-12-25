@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.AmPlayPauseMorphIcon
 import com.amplayer.navidrome.core.designsystem.components.AmSkipRibbonIcon
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
@@ -185,9 +187,11 @@ private fun PodcastSkipTransportButton(
     onLongClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val autoId = if (forward) "player.next" else "player.previous"
     Box(
         modifier = Modifier
             .size(NOW_PLAYING_TRANSPORT_BUTTON_SIZE)
+            .automationTarget(autoId, AutomationTargetType.BUTTON, label = contentDescription, onClick = onClick, onLongClick = onLongClick)
             .testTag(testTag)
             .semantics {
                 this.role = Role.Button
@@ -238,9 +242,16 @@ private fun TransportSpringContainer(
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
+    val autoId = when {
+        testTag.endsWith("_prev") -> "player.previous"
+        testTag.endsWith("_play_pause") -> "player.play_pause"
+        testTag.endsWith("_next") -> "player.next"
+        else -> null
+    }
     Box(
         modifier = Modifier
             .size(NOW_PLAYING_TRANSPORT_BUTTON_SIZE)
+            .then(if (autoId != null) Modifier.automationTarget(autoId, AutomationTargetType.BUTTON, label = contentDescription, onClick = onClick) else Modifier)
             .testTag(testTag)
             .liquidInteractiveGlass(
                 onClick = onClick,

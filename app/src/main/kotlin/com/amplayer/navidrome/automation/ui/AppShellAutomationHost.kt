@@ -11,11 +11,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
+import com.amplayer.navidrome.core.designsystem.automation.AutomationTargetHookSpec
+import com.amplayer.navidrome.core.designsystem.automation.LocalAutomationOverlayRegistrar
+import com.amplayer.navidrome.core.designsystem.automation.LocalAutomationScrollContainerRegistrar
+import com.amplayer.navidrome.core.designsystem.automation.LocalAutomationTargetDecorator
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import com.amplayer.navidrome.ui.PlayerSheetState
@@ -201,8 +206,46 @@ internal fun AppShellAutomationHost(
         }
     }
 
+    val targetHookDecorator: (AutomationTargetHookSpec) -> Modifier = remember {
+        { spec ->
+            Modifier.uiAutomationTarget(
+                targetId = spec.id,
+                role = spec.role,
+                label = spec.label,
+                dataId = spec.dataId,
+                entryId = spec.entryId,
+                occurrence = spec.occurrence,
+                enabled = spec.enabled,
+                checked = spec.checked,
+                selected = spec.selected,
+                value = spec.value,
+                interactive = spec.interactive,
+                onClick = spec.onClick,
+                onLongClick = spec.onLongClick,
+                onSetSlider = spec.onSetSlider,
+                onInputText = spec.onInputText,
+            )
+        }
+    }
+
     CompositionLocalProvider(
         LocalUiAutomationRegistry provides registry,
+        LocalAutomationTargetDecorator provides targetHookDecorator,
+        LocalAutomationOverlayRegistrar provides { overlayId, occludedPrefix, allowedPrefixes, onDismiss ->
+            RegisterAutomationOverlay(
+                overlayId = overlayId,
+                occludedTargetPrefix = occludedPrefix,
+                onBack = onDismiss,
+                allowedTargetPrefixes = allowedPrefixes,
+            )
+        },
+        LocalAutomationScrollContainerRegistrar provides { containerId, listState, scrollState ->
+            RegisterAutomationScrollContainer(
+                containerId = containerId,
+                listState = listState,
+                scrollState = scrollState,
+            )
+        },
         LocalSettingsSheetController provides settingsSheetController,
         LocalNowPlayingUiController provides nowPlayingUiController,
         LocalServersAutomationController provides serversController,

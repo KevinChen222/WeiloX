@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -283,11 +285,27 @@ internal fun ArtistSectionHeader(
     horizontalPadding: Dp = metrics.horizontalPadding,
     topPadding: Dp = metrics.sectionInterGroupGap,
     bottomPadding: Dp = metrics.sectionHeaderToContentGap,
+    sectionId: String? = null,
 ) {
     val canClick = showChevron && onClick != null
+    val resolvedSectionId = sectionId ?: title
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (canClick) {
+                    Modifier.automationTarget(
+                        id = "library.artist.detail.section_header",
+                        type = AutomationTargetType.SECTION,
+                        label = title,
+                        dataId = resolvedSectionId,
+                        entryId = resolvedSectionId,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .padding(
                 start = horizontalPadding,
                 end = horizontalPadding,

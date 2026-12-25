@@ -121,6 +121,18 @@ internal class PlaybackCrossfadeAndTicker(
         }
         val isPlayingNow = exo?.isPlaying == true
         val isBufferingNow = exo?.playbackState == Player.STATE_BUFFERING
+        val baseOffsetMs = if (host.seekController.activeQueueItemId == snapshot.currentItem?.queueItemId) {
+            host.seekController.seekBaseOffsetMs
+        } else {
+            0L
+        }
+        val bufferedPositionMs = exo?.bufferedPosition?.takeIf { it >= 0L }?.let { raw ->
+            (baseOffsetMs + raw).coerceAtLeast(positionMs)
+        } ?: 0L
+        val activeAudioFocusNow = exo != null && (
+            isPlayingNow ||
+                (exo.playWhenReady && exo.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+            )
         updateInterpolatorAnchor(
             positionMs = positionMs,
             nowNanos = nowNanos,
@@ -133,7 +145,15 @@ internal class PlaybackCrossfadeAndTicker(
         )
 
         if (progressOnly) {
-            uiState.update { it.copy(positionMs = positionMs, durationMs = durationMs, queueSnapshot = snapshot) }
+            uiState.update {
+                it.copy(
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    bufferedPositionMs = bufferedPositionMs,
+                    activeAudioFocus = activeAudioFocusNow,
+                    queueSnapshot = snapshot,
+                )
+            }
             return
         }
         lastTelemetryRefreshElapsedMs = elapsedRealtimeMsProvider()
@@ -149,6 +169,8 @@ internal class PlaybackCrossfadeAndTicker(
                 isBuffering = isBufferingNow,
                 positionMs = positionMs,
                 durationMs = durationMs,
+                bufferedPositionMs = bufferedPositionMs,
+                activeAudioFocus = activeAudioFocusNow,
                 queueSnapshot = snapshot,
                 activeStreamSpec = audioOutputFallbackCoordinator.buildActiveStreamSpec(currentSong, profile, audioTelemetry),
                 audioTelemetry = audioTelemetry,

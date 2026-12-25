@@ -135,7 +135,16 @@ class LibraryAutomationContributor @Inject constructor() :
             id = "library.artist.detail.section_all",
             category = "library",
             description = "Expanded section-all overlay on the artist detail page",
-            supportedActions = AutomationTargetType.DIALOG.defaultActions + listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            params = listOf(
+                UiTargetParamSpec("sectionId", "string", description = "Artist section ID"),
+                UiTargetParamSpec("title", "string", description = "Artist section title"),
+                UiTargetParamSpec("index", "int", description = "0-based artist section index"),
+            ),
+            supportedActions = AutomationTargetType.DIALOG.defaultActions + listOf(
+                UiNavActions.CLICK,
+                UiNavActions.SCROLL,
+                UiNavActions.DISMISS,
+            ),
             supportedVia = listOf("library.artist.detail"),
             type = AutomationTargetType.DIALOG.wireName,
         ),

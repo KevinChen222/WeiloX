@@ -85,6 +85,8 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.compose.asPainter
 import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHit
+import com.amplayer.navidrome.core.designsystem.automation.AutomationTargetHookSpec
+import com.amplayer.navidrome.core.designsystem.automation.automationTargetHook
 import com.amplayer.navidrome.core.designsystem.components.AmFadingMarqueeText
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmMiniPlayerChromeMath
@@ -553,16 +555,10 @@ fun MiniPlayerBar(
     val sharedDockBackdrop = LocalSharedBlurredBackdrop.current
 
     Row(
-        modifier = modifier
-            .testTag("mini_player_bar")
-            .fillMaxWidth()
-            .height(barHeight)
-            .previewChromeCapsuleOccluder(
-                zone = PreviewChromeOccluderZone.BOTTOM_CAPSULE,
-                alphaProvider = {
-                    if (currentHideMiniPlayer() || currentSheetExpandProgress() >= 0.58f) 0f else 1f
-                },
-            )
+        modifier = modifier.testTag("mini_player_bar")
+            .automationTargetHook(AutomationTargetHookSpec("mini_player.root", role = "custom", label = state.title, onClick = onClick))
+            .fillMaxWidth().height(barHeight)
+            .previewChromeCapsuleOccluder(zone = PreviewChromeOccluderZone.BOTTOM_CAPSULE, alphaProvider = { if (currentHideMiniPlayer() || currentSheetExpandProgress() >= 0.58f) 0f else 1f })
             .onGloballyPositioned { coords ->
                 barBoundsRef.coords = coords
                 if (
@@ -683,11 +679,9 @@ fun MiniPlayerBar(
             MochiRoundedRectangle(MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP.dp)
         }
         MiniPlayerZeroCrossfadeArtwork(
-            request = state.coverRequest,
-            contentDescription = state.title,
-            shape = miniArtworkShape,
-            modifier = Modifier
-                .size(MiniPlayerChromeSpec.ARTWORK_SIZE_DP.dp)
+            request = state.coverRequest, contentDescription = state.title, shape = miniArtworkShape,
+            modifier = Modifier.size(MiniPlayerChromeSpec.ARTWORK_SIZE_DP.dp)
+                .automationTargetHook(AutomationTargetHookSpec("mini_player.artwork", role = "custom", label = state.title, onClick = onClick))
                 .onGloballyPositioned { coords ->
                     artworkBoundsRef.coords = coords
                     if (
@@ -1010,12 +1004,11 @@ internal fun MiniPlayerChromeContent(
                     modifier = Modifier.size(width = actionButtonWidth, height = actionButtonHeight),
                 )
             } else if (interactive && onPlayPauseClick != null) {
+                val playPauseDesc = androidx.compose.ui.res.stringResource(if (state.isPlaying) R.string.mini_player_pause else R.string.mini_player_play)
                 MiniPlayerActionButton(
-                    contentDescription = androidx.compose.ui.res.stringResource(
-                        if (state.isPlaying) R.string.mini_player_pause else R.string.mini_player_play,
-                    ),
-                    onClick = onPlayPauseClick,
-                    modifier = Modifier.testTag("mini_player_play_pause"),
+                    contentDescription = playPauseDesc, onClick = onPlayPauseClick,
+                    modifier = Modifier.testTag("mini_player_play_pause")
+                        .automationTargetHook(AutomationTargetHookSpec("mini_player.play_pause", label = playPauseDesc, onClick = onPlayPauseClick)),
                 ) {
                     AmPlayPauseMorphIcon(
                         isPlaying = state.isPlaying,
@@ -1093,11 +1086,12 @@ internal fun MiniPlayerChromeContent(
                         )
                     }
                     if (interactive && onNextClick != null) {
+                        val nextDesc = androidx.compose.ui.res.stringResource(R.string.mini_player_next)
+                        val nextEnabled = isNextInteractive && MiniPlayerChromeSpec.isNextButtonEnabled(state.hasNext)
                         MiniPlayerActionButton(
-                            contentDescription = androidx.compose.ui.res.stringResource(R.string.mini_player_next),
-                            enabled = isNextInteractive && MiniPlayerChromeSpec.isNextButtonEnabled(state.hasNext),
-                            onClick = onNextClick,
-                            modifier = Modifier.testTag("mini_player_next"),
+                            contentDescription = nextDesc, enabled = nextEnabled, onClick = onNextClick,
+                            modifier = Modifier.testTag("mini_player_next")
+                                .automationTargetHook(AutomationTargetHookSpec("mini_player.next", label = nextDesc, enabled = nextEnabled, onClick = onNextClick)),
                         ) {
                             AmSkipRibbonIcon(
                                 forward = true,

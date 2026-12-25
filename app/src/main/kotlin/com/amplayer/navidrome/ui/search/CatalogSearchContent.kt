@@ -39,6 +39,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
@@ -320,19 +322,16 @@ internal fun LazyListScope.catalogActiveSearchItems(
     item(key = "search_filters_and_source", contentType = "search_filters") {
         val scopeLabels = SearchScopeFilter.entries.map { stringResource(it.labelRes) }
         val selectedScopeIndex = SearchScopeFilter.entries.indexOf(scopeFilter).coerceAtLeast(0)
+        val scopeAutoMod = SearchScopeFilter.entries.indices.fold(Modifier as Modifier) { acc, idx ->
+            val filter = SearchScopeFilter.entries[idx]
+            val key = filter.name.lowercase()
+            acc.automationTarget("search.tab", AutomationTargetType.BUTTON, label = scopeLabels[idx], dataId = key, entryId = key, selected = idx == selectedScopeIndex, onClick = { onScopeFilterChange(filter) })
+        }
         WeiloMochiSegmentedControl(
-            items = scopeLabels,
-            selectedIndex = selectedScopeIndex,
-            onSelect = { idx ->
-                SearchScopeFilter.entries.getOrNull(idx)?.let(onScopeFilterChange)
-            },
-            height = 34.dp,
-            optionTestTag = { idx ->
-                "search_filter_${SearchScopeFilter.entries[idx].name.lowercase()}"
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
+            items = scopeLabels, selectedIndex = selectedScopeIndex,
+            onSelect = { idx -> SearchScopeFilter.entries.getOrNull(idx)?.let(onScopeFilterChange) },
+            height = 34.dp, optionTestTag = { idx -> "search_filter_${SearchScopeFilter.entries[idx].name.lowercase()}" },
+            modifier = Modifier.fillMaxWidth().then(scopeAutoMod).padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
         )
     }
 

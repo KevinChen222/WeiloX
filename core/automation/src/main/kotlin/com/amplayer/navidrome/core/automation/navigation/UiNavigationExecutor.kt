@@ -96,6 +96,7 @@ internal object UiNavigationExecutor {
                 targetId = targetId, args = effectiveArgs,
                 visible = inspection.visible, enabled = inspection.enabled,
                 settled = inspection.settled && initialSnapshot.settled,
+                settleReason = inspection.settleReason ?: initialSnapshot.settleReason,
                 actionExecuted = false, executionMode = UiExecutionMode.SEMANTIC_CALLBACK,
                 actualAlignErrorDp = inspection.actualAlignErrorDp,
                 entryId = resolvedEntryId ?: inspection.entryId,
@@ -113,6 +114,7 @@ internal object UiNavigationExecutor {
         var lastMenuOwner: String? = null
         var lastBoundsDp: UiRectDp? = null
         var lastSettled = true
+        var lastSettleReason: String? = null
 
         stepObserver?.onBeforeNavigation(requestId, targetId, initialSnapshot)
         for (step in plan.steps) {
@@ -163,7 +165,9 @@ internal object UiNavigationExecutor {
                 ) to false
             }
 
-            lastSettled = bridge.waitForSettled(settleTimeoutMs)
+            val (stepSettled, stepSettleReason) = bridge.waitForSettledWithReason(settleTimeoutMs)
+            lastSettled = stepSettled
+            lastSettleReason = stepSettleReason
             val stepRecord = UiNavStepRecord(
                 step = step.step, action = step.action, from = step.from,
                 to = outcome.newPage ?: step.to,
@@ -196,6 +200,7 @@ internal object UiNavigationExecutor {
             targetId = targetId, args = effectiveArgs, steps = records,
             visible = inspection.visible, enabled = inspection.enabled,
             settled = inspection.settled && lastSettled && finalSnapshot.settled,
+            settleReason = lastSettleReason ?: inspection.settleReason ?: finalSnapshot.settleReason,
             actionExecuted = false,
             executionMode = records.lastOrNull()?.executionMode ?: UiExecutionMode.SEMANTIC_CALLBACK,
             actualAlignErrorDp = inspection.actualAlignErrorDp ?: lastAlignErrorDp,
@@ -250,6 +255,7 @@ internal object UiNavigationExecutor {
                 targetId = targetId, args = effectiveArgs,
                 visible = inspection.visible, enabled = inspection.enabled,
                 settled = inspection.settled && initialSnapshot.settled,
+                settleReason = inspection.settleReason ?: initialSnapshot.settleReason,
                 actionExecuted = false, executionMode = UiExecutionMode.COORDS_RETURNED,
                 entryId = resolvedEntryId ?: inspection.entryId,
                 menuOwner = inspection.menuOwner ?: initialSnapshot.openMenuOwner,
@@ -283,7 +289,7 @@ internal object UiNavigationExecutor {
             }
         }
 
-        val settled = if (outcome.ok) bridge.waitForSettled() else false
+        val (settled, settleReason) = if (outcome.ok) bridge.waitForSettledWithReason() else (false to null)
         val finalSnapshot = bridge.currentSnapshot()
         return UiNavigationResult(
             requestId = requestId, ok = outcome.ok,
@@ -296,7 +302,9 @@ internal object UiNavigationExecutor {
             checked = outcome.checked,
             selected = outcome.selected,
             value = outcome.value,
-            settled = settled && finalSnapshot.settled, actionExecuted = outcome.actionExecuted,
+            settled = settled && finalSnapshot.settled,
+            settleReason = settleReason ?: finalSnapshot.settleReason,
+            actionExecuted = outcome.actionExecuted,
             executionMode = outcome.executionMode, entryId = outcome.entryId ?: resolvedEntryId,
             menuOwner = outcome.menuOwner ?: finalSnapshot.openMenuOwner,
             candidates = outcome.candidates, boundsDp = outcome.boundsDp,

@@ -142,30 +142,31 @@ class DebugProviderDispatcher private constructor(
         arg: String? = null,
         extras: Map<String, String> = emptyMap(),
     ): DispatchResult {
+        val decoded = AutomationArgsDecoder.expandCallExtras(extras)
+        if (decoded is AutomationArgsDecoder.DecodeResult.Invalid) return badRequestError(decoded.errorCode, decoded.message)
+        val resolvedExtras = (decoded as AutomationArgsDecoder.DecodeResult.Expanded).extras
         val normalizedMethod = method.trim().lowercase(Locale.ROOT)
         if (normalizedMethod in SESSION_CALL_METHODS) {
             val handler = sessionCallHandler ?: return DebugProviderResponses.error(
-                DebugProviderResponses.HTTP_NOT_IMPLEMENTED,
-                AutomationErrorCodes.NOT_IMPLEMENTED,
-                "Session control handler is unavailable",
+                DebugProviderResponses.HTTP_NOT_IMPLEMENTED, AutomationErrorCodes.NOT_IMPLEMENTED, "Session control handler is unavailable",
             )
-            return handler.handle(normalizedMethod, arg, extras)
+            return handler.handle(normalizedMethod, arg, resolvedExtras)
         }
         val session = sessionManager.currentSnapshot()
         if (!session.isActive) {
             return forbiddenError(AutomationErrorCodes.SESSION_INACTIVE, "ADB automation session is inactive or expired")
         }
         return when {
-            normalizedMethod == METHOD_CANCEL -> handleCancelCall(arg, extras)
-            normalizedMethod == METHOD_ACT -> handleActCall(session, arg, extras)
-            normalizedMethod == METHOD_INVOKE -> toolInvokeHandler?.handleInvoke(session, arg, extras)
+            normalizedMethod == METHOD_CANCEL -> handleCancelCall(arg, resolvedExtras)
+            diagnosticsRouteHandler?.handlesCallMethod(normalizedMethod, resolvedExtras) == true ->
+                diagnosticsRouteHandler.handleCall(normalizedMethod, arg, resolvedExtras)
+            normalizedMethod == METHOD_ACT -> handleActCall(session, arg, resolvedExtras)
+            normalizedMethod == METHOD_INVOKE -> toolInvokeHandler?.handleInvoke(session, arg, resolvedExtras)
                 ?: DebugProviderResponses.error(
                     DebugProviderResponses.HTTP_NOT_IMPLEMENTED, AutomationErrorCodes.NOT_IMPLEMENTED, "Tool invoke handler is unavailable",
                 )
-            diagnosticsRouteHandler?.handlesCallMethod(normalizedMethod, extras) == true ->
-                diagnosticsRouteHandler.handleCall(normalizedMethod, arg, extras)
             navigationRouteHandler?.handlesCallMethod(normalizedMethod) == true ->
-                navigationRouteHandler.handleCall(normalizedMethod, arg, extras)
+                navigationRouteHandler.handleCall(normalizedMethod, arg, resolvedExtras)
             else -> DebugProviderResponses.error(
                 DebugProviderResponses.HTTP_NOT_IMPLEMENTED, AutomationErrorCodes.NOT_IMPLEMENTED,
                 "Unsupported automation call method: $method",

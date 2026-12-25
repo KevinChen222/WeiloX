@@ -74,6 +74,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import com.amplayer.navidrome.core.designsystem.automation.AutomationTargetHookSpec
+import com.amplayer.navidrome.core.designsystem.automation.RegisterAutomationScrollHook
+import com.amplayer.navidrome.core.designsystem.automation.automationTargetHook
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmCustomFontFamily
 import com.amplayer.navidrome.core.lyrics.physics.LyricsOptimisticSeekGuard
 import com.amplayer.navidrome.core.lyrics.physics.LyricsPhysicsMath
@@ -259,9 +262,8 @@ fun AppleMusicLyricsView(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("apple_music_lyrics_view"),
+        modifier = modifier.fillMaxSize().testTag("apple_music_lyrics_view")
+            .automationTargetHook(AutomationTargetHookSpec("player.lyrics.canvas", role = "custom", onClick = onLowerHalfTap)),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
         if (isLoading && (track == null || track.isEmpty)) {
@@ -326,9 +328,8 @@ fun AppleMusicLyricsView(
                 offsetMs = track.offsetMs,
             )
         }
-        val listState = remember(trackKey) {
-            LazyListState(firstVisibleItemIndex = initialFocus.firstIndex.coerceAtLeast(0))
-        }
+        val listState = remember(trackKey) { LazyListState(firstVisibleItemIndex = initialFocus.firstIndex.coerceAtLeast(0)) }
+        RegisterAutomationScrollHook("player.lyrics.canvas", listState = listState)
         val manualScroll = remember(trackKey) { LyricManualScrollState() }
         val waveChain = remember(trackKey) { LyricsWaveSpringChain() }
         val layoutCache = remember(trackKey) { LyricsLineLayoutCache(maxEntries = 192) }
@@ -912,13 +913,7 @@ fun AppleMusicLyricsView(
 
             val hasEdgeFadeConfigured = topFadeHeight > 0.5.dp || bottomFadeHeight > 0.5.dp
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clipToBounds()
-                    .onGloballyPositioned { coords ->
-                        viewportBoxCoords = coords
-                    }
-                    .then(lowerHalfTapModifier),
+                modifier = Modifier.fillMaxSize().clipToBounds().onGloballyPositioned { viewportBoxCoords = it }.then(lowerHalfTapModifier),
             ) {
                 val isBrowsingNow = manualScroll.isBrowsing
                 val isManualScrollingNow = isBrowsingNow && listState.isScrollInProgress

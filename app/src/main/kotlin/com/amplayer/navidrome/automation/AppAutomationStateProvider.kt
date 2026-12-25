@@ -1,8 +1,10 @@
 package com.amplayer.navidrome.automation
 
+import com.amplayer.navidrome.automation.ui.AutomationLyricsTelemetry
 import com.amplayer.navidrome.automation.ui.UiAutomationRegistry
 import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
 import com.amplayer.navidrome.core.automation.spi.AutomationHostStateSnapshot
+import com.amplayer.navidrome.core.automation.spi.AutomationPlaybackStateDetails
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
@@ -10,6 +12,7 @@ import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.server.LegacyMigrationUiBridge
+import java.util.Locale
 import java.util.Optional
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -27,6 +30,8 @@ class AppAutomationStateProvider internal constructor(
     private val supportsFullCatalogSyncProvider: (ServerId?) -> Boolean = { id ->
         id != null && id.isLocalFolderId
     },
+    private val activeOverlayProvider: () -> String? = { null },
+    private val lyricsTelemetryProvider: () -> AutomationLyricsTelemetry = { AutomationLyricsTelemetry() },
 ) : AutomationHostStateProvider {
 
     @Inject
@@ -64,12 +69,17 @@ class AppAutomationStateProvider internal constructor(
                 else -> optionalSourceRegistry.orElse(null)?.capabilitiesFor(serverId)?.supportsFullCatalogSync == true
             }
         },
+        activeOverlayProvider = uiAutomationRegistry::activeOverlayOrNull,
+        lyricsTelemetryProvider = { uiAutomationRegistry.lyricsTelemetry },
     )
 
     override fun currentHostState(): AutomationHostStateSnapshot {
         val serverId = activeServerIdProvider()
         val playback = playbackStateProvider()
         val currentSong = playback.currentSong
+        val activeOverlay = activeOverlayProvider()
+        val lyrics = lyricsTelemetryProvider()
+        val repeatModeWire = playback.repeatMode.name.lowercase(Locale.ROOT)
         val extras = buildMap {
             put(EXTRA_SESSION_EPOCH, sessionEpochProvider().toString())
             put(EXTRA_SERVER_KIND, classifyServerKind(serverId))
@@ -88,13 +98,33 @@ class AppAutomationStateProvider internal constructor(
             }
             uiRevisionProvider()?.let { put(EXTRA_UI_REVISION, it) }
             artistPageStyleProvider()?.let { put(EXTRA_ARTIST_PAGE_STYLE, it) }
+            activeOverlay?.let { put(EXTRA_ACTIVE_OVERLAY, it) }
         }
+        val details = AutomationPlaybackStateDetails(
+            positionMs = playback.positionMs,
+            durationMs = playback.durationMs,
+            bufferedPositionMs = playback.bufferedPositionMs,
+            playbackSpeed = playback.playbackSpeed,
+            currentTrackTitle = currentSong?.title,
+            currentTrackArtist = currentSong?.displayArtist?.takeIf { it.isNotBlank() },
+            currentAlbumTitle = currentSong?.albumTitle?.takeIf { it.isNotBlank() },
+            shuffleEnabled = playback.isShuffleEnabled,
+            repeatMode = repeatModeWire,
+            autoplayEnabled = playback.isAutoplayEnabled,
+            isFavorite = playback.isCurrentSongStarred,
+            activeOverlay = activeOverlay,
+            lyricsOffsetMs = lyrics.offsetMs,
+            lyricsBlurEnabled = lyrics.blurEnabled,
+            lyricsImmersive = lyrics.immersive,
+            activeAudioFocus = playback.activeAudioFocus,
+        )
         return AutomationHostStateSnapshot(
             currentRoute = currentRouteProvider(),
             activeServerId = serverId?.value,
             activeAccountRef = null,
             playbackState = resolvePlaybackState(playback),
             extras = extras,
+            details = details,
         )
     }
 
@@ -141,5 +171,6 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_CURRENT_SONG_ID: String = "currentSongId"
         const val EXTRA_UI_REVISION: String = "uiRevision"
         const val EXTRA_ARTIST_PAGE_STYLE: String = "artistPageStyle"
+        const val EXTRA_ACTIVE_OVERLAY: String = "activeOverlay"
     }
 }

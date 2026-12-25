@@ -33,6 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -106,6 +108,22 @@ internal fun StarredCategorySelectorHeader(
                 "favorites_tab_custom_${sec.id}"
             }
         }
+        val tabKeyForIndex: (Int) -> String = { idx ->
+            if (idx < visibleBuiltInCategories.size) visibleBuiltInCategories[idx].testTagSuffix
+            else favoriteCustomSections[idx - visibleBuiltInCategories.size].id
+        }
+        val segmentedAutoMod = allTabLabels.indices.fold(Modifier as Modifier) { acc, idx ->
+            val key = tabKeyForIndex(idx)
+            acc.automationTarget(
+                id = "library.starred.tab",
+                type = AutomationTargetType.BUTTON,
+                label = allTabLabels[idx],
+                dataId = key,
+                entryId = key,
+                selected = idx == selectedTabIndex,
+                onClick = { selectTabByIndex(idx) },
+            )
+        }
         if (totalTabCount <= 4) {
             WeiloMochiSegmentedControl(
                 items = allTabLabels,
@@ -113,6 +131,7 @@ internal fun StarredCategorySelectorHeader(
                 onSelect = selectTabByIndex,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(segmentedAutoMod)
                     .testTag("favorites_category_segmented"),
                 optionTestTag = tabTestTagForIndex,
             )
@@ -126,11 +145,22 @@ internal fun StarredCategorySelectorHeader(
                     .testTag("favorites_category_segmented"),
             ) {
                 allTabLabels.forEachIndexed { idx, label ->
+                    val key = tabKeyForIndex(idx)
                     WeiloMochiChip(
                         label = label,
                         selected = idx == selectedTabIndex,
                         onClick = { selectTabByIndex(idx) },
-                        modifier = Modifier.testTag(tabTestTagForIndex(idx)),
+                        modifier = Modifier
+                            .testTag(tabTestTagForIndex(idx))
+                            .automationTarget(
+                                id = "library.starred.tab",
+                                type = AutomationTargetType.BUTTON,
+                                label = label,
+                                dataId = key,
+                                entryId = key,
+                                selected = idx == selectedTabIndex,
+                                onClick = { selectTabByIndex(idx) },
+                            ),
                     )
                 }
             }
