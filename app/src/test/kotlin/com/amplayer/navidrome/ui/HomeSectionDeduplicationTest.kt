@@ -2,9 +2,17 @@ package com.amplayer.navidrome.ui
 
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.ServerKind
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.ui.home.resolveHomeSectionSeeAllSubPage
+import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomeSectionDeduplicationTest {
@@ -151,5 +159,120 @@ class HomeSectionDeduplicationTest {
         )
         assertEquals(listOf("album:al-1"), result.mergedRecentItems.map { it.stableKey })
         assertEquals(listOf("featured_playlists"), result.remainingCustomSections.map { it.id })
+    }
+
+    @Test
+    fun `navidrome full-sync home deduplicates recently added and promotes recently played first`() {
+        val roomUnknown = album("al-room-0", "[Unknown Album]")
+        val roomOther = album("al-room-1", "Room Album")
+        val navRecent = HomeShelfItem.Album(album("al-recent-1", "Just Played"))
+        val navNewest = HomeShelfItem.Album(album("al-new-1", "Brand New Release"))
+        val navFrequent = HomeShelfItem.Album(album("al-freq-1", "Heavy Rotation"))
+
+        val state = ListenNowSectionsState(
+            customSections = persistentListOf(
+                HomeSectionSpec(
+                    id = "plugin_navidrome_recent",
+                    title = "Recently Played",
+                    items = persistentListOf(navRecent),
+                ),
+                HomeSectionSpec(
+                    id = "plugin_navidrome_newest",
+                    title = "Recently Added",
+                    subtitle = "Latest additions to your library",
+                    items = persistentListOf(navNewest, HomeShelfItem.Album(roomOther)),
+                ),
+                HomeSectionSpec(
+                    id = "plugin_navidrome_frequent",
+                    title = "Most Played",
+                    items = persistentListOf(navFrequent),
+                ),
+            ),
+        )
+
+        val sections = resolveListenNowDisplaySections(
+            listenNow = state,
+            effectiveNewest = persistentListOf(roomUnknown, roomOther),
+            favoritesTitle = "Favorites",
+            recentTitle = "Recently Played",
+            newestTitle = "Recently Added",
+            applySectionCustomization = false,
+        )
+
+        val shelves = sections.filterIsInstance<ListenNowDisplaySection.Shelf>().map { it.spec }
+        assertEquals(1, shelves.count { it.title == "Recently Added" })
+        assertEquals(1, shelves.count { it.title == "Recently Played" })
+        assertEquals(
+            listOf("plugin_navidrome_recent", ListenNowSectionIds.NEWEST, "plugin_navidrome_frequent"),
+            shelves.map { it.id },
+        )
+        val newestShelf = shelves[1]
+        assertEquals("Latest additions to your library", newestShelf.subtitle)
+        assertEquals(
+            listOf("album:al-new-1", "album:al-room-1", "album:al-room-0"),
+            newestShelf.items.map { it.stableKey },
+        )
+    }
+
+    @Test
+    fun `explicit plugin section order normalizes aliased navidrome newest section id`() {
+        val navNewest = HomeShelfItem.Album(album("al-new-1", "Newest"))
+        val navFrequent = HomeShelfItem.Album(album("al-freq-1", "Frequent"))
+        val state = ListenNowSectionsState(
+            customSections = persistentListOf(
+                HomeSectionSpec("plugin_navidrome_newest", "Recently Added", persistentListOf(navNewest)),
+                HomeSectionSpec("plugin_navidrome_frequent", "Most Played", persistentListOf(navFrequent)),
+            ),
+        )
+
+        val sections = resolveListenNowDisplaySections(
+            listenNow = state,
+            effectiveNewest = persistentListOf(album("al-room-1", "Room")),
+            favoritesTitle = "Favorites",
+            newestTitle = "Recently Added",
+            applySectionCustomization = false,
+            pluginSectionOrder = listOf("plugin_navidrome_frequent", "plugin_navidrome_newest"),
+        )
+
+        val shelves = sections.filterIsInstance<ListenNowDisplaySection.Shelf>().map { it.spec }
+        assertEquals(listOf("plugin_navidrome_frequent", ListenNowSectionIds.NEWEST), shelves.map { it.id })
+    }
+
+    @Test
+    fun `recently added seeAll chevron is enabled for full-catalog-sync plugins and suppressed for streaming plugins`() {
+        val pluginServer = ServerConfig(id = serverId, name = "Navidrome", kind = ServerKind.PLUGIN)
+        val newestSpec = HomeSectionSpec(id = ListenNowSectionIds.NEWEST, title = "Recently Added")
+        val pluginNewestSpec = HomeSectionSpec(id = "plugin_navidrome_newest", title = "Recently Added")
+
+        val fullSyncState = PluginLibraryState(
+            serverId = serverId,
+            capabilities = SourceCapabilities(supportsFullCatalogSync = true),
+        )
+        assertEquals(LibrarySubPage.ALL_ALBUMS, resolveHomeSectionSeeAllSubPage(newestSpec, pluginServer, fullSyncState))
+        assertEquals(LibrarySubPage.ALL_ALBUMS, resolveHomeSectionSeeAllSubPage(pluginNewestSpec, pluginServer, fullSyncState))
+
+        val streamingOnlyState = PluginLibraryState(
+            serverId = serverId,
+            capabilities = SourceCapabilities(supportsFullCatalogSync = false),
+        )
+        assertNull(resolveHomeSectionSeeAllSubPage(newestSpec, pluginServer, streamingOnlyState))
+        assertNull(resolveHomeSectionSeeAllSubPage(pluginNewestSpec, pluginServer, streamingOnlyState))
+    }
+
+    @Test
+    fun `hero carousel auto-reset guard resets on head reorder or scan prepend without fighting user swipes`() {
+        val localId = ServerId("local:folder")
+        val navId = serverId
+
+        // Initial resting mount at index 0 -> no-op
+        assertFalse(shouldAutoResetHeroCarouselToHead(null, null, localId, "album:a1", isScrollInProgress = false, firstVisibleItemIndex = 0))
+        // Unchanged head key -> never fights manual swipe resting at index 3
+        assertFalse(shouldAutoResetHeroCarouselToHead(localId, "album:a1", localId, "album:a1", isScrollInProgress = false, firstVisibleItemIndex = 3))
+        // Active user drag -> never interrupts gesture even if head changes
+        assertFalse(shouldAutoResetHeroCarouselToHead(localId, "album:a1", localId, "album:a2", isScrollInProgress = true, firstVisibleItemIndex = 2))
+        // Async scan prepends new album or Top Picks reorders while idle -> resets to index 0
+        assertTrue(shouldAutoResetHeroCarouselToHead(localId, "album:a1", localId, "album:a_new", isScrollInProgress = false, firstVisibleItemIndex = 0))
+        // Server switch with stale non-zero scroll index -> resets to index 0
+        assertTrue(shouldAutoResetHeroCarouselToHead(localId, "album:a1", navId, "album:n1", isScrollInProgress = false, firstVisibleItemIndex = 4))
     }
 }

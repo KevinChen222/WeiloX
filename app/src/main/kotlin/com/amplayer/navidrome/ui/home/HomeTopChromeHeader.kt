@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -25,7 +27,10 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.ui.ListenNowScrollStates
 import com.amplayer.navidrome.ui.UserAvatarButton
+import com.amplayer.navidrome.ui.shouldAutoResetHeroCarouselToHead
 import ui.feice.mochi.basic.Text as MochiText
 
 @Immutable
@@ -141,6 +146,41 @@ internal fun HomeTopChromeHeader(
                         alpha = computeHomeHeaderScrollFade(readScrollYPx(), density).avatarAlpha
                     },
             )
+        }
+    }
+}
+
+@Composable
+internal fun HomeHeroCarouselHeadResetEffect(
+    activeServerId: ServerId,
+    heroHeadKey: String?,
+    scrollStates: ListenNowScrollStates,
+) {
+    LaunchedEffect(activeServerId, heroHeadKey) {
+        val shouldReset = shouldAutoResetHeroCarouselToHead(
+            previousServerId = scrollStates.lastHeroServerId,
+            previousHeadKey = scrollStates.lastHeroHeadKey,
+            currentServerId = activeServerId,
+            currentHeadKey = heroHeadKey,
+            isScrollInProgress = scrollStates.hero.isScrollInProgress,
+            firstVisibleItemIndex = scrollStates.hero.firstVisibleItemIndex,
+            firstVisibleItemScrollOffset = scrollStates.hero.firstVisibleItemScrollOffset,
+        )
+        if (scrollStates.lastHeroServerId != activeServerId) {
+            scrollStates.lastHeroServerId = activeServerId
+            scrollStates.lastHeroHeadKey = heroHeadKey
+        } else if (heroHeadKey != null) {
+            scrollStates.lastHeroHeadKey = heroHeadKey
+        }
+        if (shouldReset) {
+            scrollStates.hero.scrollToItem(0)
+            withFrameNanos { }
+            if (
+                !scrollStates.hero.isScrollInProgress &&
+                (scrollStates.hero.firstVisibleItemIndex > 0 || scrollStates.hero.firstVisibleItemScrollOffset > 0)
+            ) {
+                scrollStates.hero.scrollToItem(0)
+            }
         }
     }
 }

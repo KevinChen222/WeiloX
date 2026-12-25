@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.source.PluginSectionAttribution
 import com.amplayer.navidrome.ui.HomeSectionSpec
 import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.ListenNowSectionIds
+import com.amplayer.navidrome.ui.isNewestAddedCustomSection
 import com.amplayer.navidrome.ui.navigation.BrowseNavigator
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 
@@ -22,15 +23,17 @@ internal fun resolveHomeSectionSeeAllSubPage(
         val hasLibrarySection = scopedPluginLibrary?.librarySections?.any { it.id == customTargetId } == true
         if (hasLibrarySection) return LibrarySubPage.CUSTOM_SECTION(customTargetId)
     }
-    if (activeServer.isPlugin) return null
-    return when (section.id) {
-        ListenNowSectionIds.NEWEST -> LibrarySubPage.ALL_ALBUMS
-        ListenNowSectionIds.STARRED,
-        ListenNowSectionIds.STARRED_SONGS,
-        -> LibrarySubPage.STARRED
-        ListenNowSectionIds.PLAYLISTS -> LibrarySubPage.ALL_PLAYLISTS
-        ListenNowSectionIds.GENRES -> LibrarySubPage.ALL_GENRES
-        ListenNowSectionIds.RANDOM_ARTISTS -> LibrarySubPage.ALL_ARTISTS
+    val supportsFullSync = !activeServer.isPlugin ||
+        scopedPluginLibrary?.capabilities?.supportsFullCatalogSync == true
+    if (!supportsFullSync) return null
+    return when {
+        section.id == ListenNowSectionIds.NEWEST ||
+            isNewestAddedCustomSection(section, newestTitle = "") -> LibrarySubPage.ALL_ALBUMS
+        section.id == ListenNowSectionIds.STARRED ||
+            section.id == ListenNowSectionIds.STARRED_SONGS -> LibrarySubPage.STARRED
+        section.id == ListenNowSectionIds.PLAYLISTS -> LibrarySubPage.ALL_PLAYLISTS
+        section.id == ListenNowSectionIds.GENRES -> LibrarySubPage.ALL_GENRES
+        section.id == ListenNowSectionIds.RANDOM_ARTISTS -> LibrarySubPage.ALL_ARTISTS
         else -> null
     }
 }
