@@ -10,6 +10,9 @@
 
     <!-- Dialog titles & badges -->
     <string name="update_dialog_title_available">Update Available</string>
+    <string name="update_dialog_title_succeeded">Update Successful</string>
+    <string name="update_dialog_title_up_to_date_stable">Up to Date (Stable)</string>
+    <string name="update_dialog_title_up_to_date_prerelease">Up to Date (Beta)</string>
     <string name="update_dialog_title_downloading">Downloading Update</string>
     <string name="update_dialog_title_permission">Install Permission Required</string>
     <string name="update_dialog_title_ready">Ready to Install</string>
@@ -28,6 +31,7 @@
     <string name="update_action_cancel">Cancel</string>
     <string name="update_action_retry">Retry</string>
     <string name="update_action_close">Close</string>
+    <string name="update_action_got_it">Got It</string>
     <string name="update_action_install">Install</string>
     <string name="update_action_open_settings">Open Settings</string>
 

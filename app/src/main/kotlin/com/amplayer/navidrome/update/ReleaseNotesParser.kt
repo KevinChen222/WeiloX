@@ -21,13 +21,88 @@ object ReleaseNotesParser {
     private val BOLD_UNDERSCORE_REGEX = Regex("__([^_]+)__")
     private val ITALIC_ASTERISK_REGEX = Regex("(?<!\\*)\\*([^*]+)\\*(?!\\*)")
     private val HORIZONTAL_RULE_REGEX = Regex("^[-*_]{3,}$")
+    private val RELEASE_TITLE_BOILERPLATE_REGEX = Regex(
+        "^#{1,3}\\s+WeiloX\\s+v?[0-9A-Za-z._-]+(?:\\s*\\([^)]*\\))?\\s*$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val RELEASE_APK_BOILERPLATE_REGEX = Regex(
+        "^Release\\s+APKs\\s+only\\b.*$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CHECKSUMS_HEADING_REGEX = Regex(
+        "^(#{1,6})\\s+SHA-?256\\s+Checksums?\\b.*$",
+        RegexOption.IGNORE_CASE,
+    )
+    // CI template wraps release notes under "### 更新内容" which duplicates the dialog section header.
+    private val CI_CHANGELOG_HEADING_REGEX = Regex("^#{1,3}\\s+\u66F4\u65B0\u5185\u5BB9\\s*$")
+    private val FENCE_DELIMITER_REGEX = Regex("^(```|~~~).*$")
 
-    fun parse(rawMarkdown: String?): List<ReleaseNoteBlock> {
+    /**
+     * Strips CI-generated GitHub Release boilerplate (title banner, APK packaging note, duplicate
+     * changelog heading, and the SHA-256 Checksums section with its fenced block) so only
+     * user-facing release notes remain for in-app presentation.
+     */
+    fun extractUserFacingNotes(rawMarkdown: String?): String {
         val normalized = rawMarkdown
             ?.replace("\r\n", "\n")
             ?.replace('\r', '\n')
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
+            ?: return ""
+
+        val keptLines = mutableListOf<String>()
+        var checksumHeadingLevel: Int? = null
+        var inChecksumFence = false
+        var seenContentLine = false
+
+        for (rawLine in normalized.lineSequence()) {
+            val trimmed = rawLine.trim()
+
+            if (checksumHeadingLevel != null) {
+                if (FENCE_DELIMITER_REGEX.matches(trimmed)) {
+                    inChecksumFence = !inChecksumFence
+                    continue
+                }
+                if (inChecksumFence) continue
+                val headingPrefix = trimmed.takeWhile { it == '#' }
+                val isSectionEndHeading = headingPrefix.isNotEmpty() &&
+                    headingPrefix.length <= checksumHeadingLevel &&
+                    HEADING_REGEX.matches(trimmed) &&
+                    !CHECKSUMS_HEADING_REGEX.matches(trimmed)
+                if (!isSectionEndHeading) {
+                    continue
+                }
+                checksumHeadingLevel = null
+            }
+
+            val checksumHeadingMatch = CHECKSUMS_HEADING_REGEX.matchEntire(trimmed)
+            if (checksumHeadingMatch != null) {
+                checksumHeadingLevel = checksumHeadingMatch.groupValues[1].length
+                inChecksumFence = false
+                continue
+            }
+
+            if (RELEASE_TITLE_BOILERPLATE_REGEX.matches(trimmed) ||
+                RELEASE_APK_BOILERPLATE_REGEX.matches(trimmed)
+            ) {
+                continue
+            }
+
+            if (!seenContentLine && CI_CHANGELOG_HEADING_REGEX.matches(trimmed)) {
+                continue
+            }
+
+            if (trimmed.isNotEmpty()) {
+                seenContentLine = true
+            }
+            keptLines += rawLine.trimEnd()
+        }
+
+        return keptLines.joinToString("\n").trim()
+    }
+
+    fun parse(rawMarkdown: String?): List<ReleaseNoteBlock> {
+        val normalized = extractUserFacingNotes(rawMarkdown).takeIf { it.isNotEmpty() }
             ?: return emptyList()
 
         val blocks = mutableListOf<ReleaseNoteBlock>()

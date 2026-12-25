@@ -64,7 +64,7 @@ object GitHubReleaseSelector {
         supportedAbis: List<String>,
     ): ReleaseSelectionResult {
         val currentVersion = SemanticVersion.parse(currentVersionName)
-            ?: return ReleaseSelectionResult.UpToDate
+            ?: return ReleaseSelectionResult.UpToDate()
 
         data class ParsedRelease(
             val dto: GitHubReleaseDto,
@@ -72,22 +72,50 @@ object GitHubReleaseSelector {
             val isPrerelease: Boolean,
         )
 
-        val eligibleNewer = releases.asSequence()
+        val allParsed = releases.asSequence()
             .filter { !it.draft }
             .mapNotNull { dto ->
                 val version = SemanticVersion.parse(dto.tagName)
                     ?: SemanticVersion.parse(dto.name)
                     ?: return@mapNotNull null
                 val isPrerelease = dto.prerelease || version.isPrerelease
-                if (!includePrereleases && isPrerelease) return@mapNotNull null
-                if (!version.isNewerThan(currentVersion)) return@mapNotNull null
                 ParsedRelease(dto = dto, version = version, isPrerelease = isPrerelease)
             }
-            .sortedWith(compareByDescending<ParsedRelease> { it.version })
+            .sortedWith(
+                compareByDescending<ParsedRelease> { it.version }
+                    .thenBy { it.isPrerelease },
+            )
             .toList()
 
+        val channelEligible = allParsed.filter { includePrereleases || !it.isPrerelease }
+        val eligibleNewer = channelEligible.filter { it.version.isNewerThan(currentVersion) }
+
         if (eligibleNewer.isEmpty()) {
-            return ReleaseSelectionResult.UpToDate
+            val exactInChannel = channelEligible.firstOrNull { it.version == currentVersion }
+            val exactInAll = exactInChannel ?: allParsed.firstOrNull { it.version == currentVersion }
+            val highestInChannel = channelEligible.firstOrNull()
+            val resolvedIsPrerelease = when {
+                exactInChannel != null -> exactInChannel.isPrerelease
+                exactInAll != null -> exactInAll.isPrerelease
+                else -> currentVersion.isPrerelease || (includePrereleases && highestInChannel?.isPrerelease == true)
+            }
+            val resolvedChannelIsPrerelease = when {
+                exactInChannel != null -> exactInChannel.isPrerelease
+                else -> includePrereleases && resolvedIsPrerelease
+            }
+            val matchedRelease = exactInChannel ?: exactInAll
+            val resolvedTag = matchedRelease?.dto?.tagName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "v${currentVersion.rawNormalized}"
+            val resolvedNotes = matchedRelease?.dto?.body?.trim().orEmpty()
+            return ReleaseSelectionResult.UpToDate(
+                currentRelease = CurrentReleaseSummary(
+                    tagName = resolvedTag,
+                    versionName = currentVersion.rawNormalized,
+                    isPrerelease = resolvedIsPrerelease,
+                    releaseNotes = resolvedNotes,
+                    channelIsPrerelease = resolvedChannelIsPrerelease,
+                ),
+            )
         }
 
         for (candidate in eligibleNewer) {

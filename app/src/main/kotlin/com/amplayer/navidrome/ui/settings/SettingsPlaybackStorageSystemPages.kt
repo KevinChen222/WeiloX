@@ -333,23 +333,35 @@ private fun SettingsAboutUpdateControls(
         }
         else -> null
     }
+    val checkUpdatesTitle = stringResource(R.string.update_settings_check_title)
+    val onCheckUpdatesClick = {
+        DebugEventRecorder.log("SETTINGS", "Manual check for updates")
+        onCheckForUpdatesManually()
+    }
     WeiloMochiListRow(
-        title = stringResource(R.string.update_settings_check_title),
+        title = checkUpdatesTitle,
         value = valueText,
         trailing = trailingContent,
         chevron = !isChecking,
         enabled = !isChecking,
-        onClick = {
-            DebugEventRecorder.log("SETTINGS", "Manual check for updates")
-            onCheckForUpdatesManually()
-        },
-        modifier = Modifier.testTag("settings_check_for_updates"),
+        onClick = onCheckUpdatesClick,
+        modifier = Modifier
+            .automationTarget(
+                id = "settings.about.check_updates",
+                type = AutomationTargetType.BUTTON,
+                label = checkUpdatesTitle,
+                value = valueText,
+                enabled = !isChecking,
+                onClick = onCheckUpdatesClick,
+            )
+            .testTag("settings_check_for_updates"),
     )
     SettingsToggleRow(
         title = stringResource(R.string.update_settings_receive_beta_title),
         subtitle = stringResource(R.string.update_settings_receive_beta_subtitle),
         checked = includePrereleaseUpdates,
         testTag = "settings_receive_beta_updates",
+        automationTargetId = "settings.about.include_prereleases",
         onCheckedChange = { enabled ->
             DebugEventRecorder.log("SETTINGS", "IncludePrereleaseUpdates -> $enabled")
             onSetIncludePrereleaseUpdates(enabled)

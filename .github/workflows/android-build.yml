@@ -144,7 +144,7 @@ jobs:
                   existing_body,
               ).strip()
               if not updated:
-                  updated = f"## WeiloX {tag}\n\nRelease APKs only (ABI-split `arm64-v8a` & `x86_64`, R8 Full Mode)."
+                  updated = f"## WeiloX {tag}\n\n### 更新内容\n\n- 修复了已知问题\n\nRelease APKs only (ABI-split `arm64-v8a` & `x86_64`, R8 Full Mode)."
               content = updated + "\n"
 
           with open(notes_file, "w", encoding="utf-8") as f:
@@ -750,33 +750,19 @@ jobs:
             fi
           fi
 
-          # Generate changelog notes: custom input > commits since current Latest Stable tag > latest commit message.
-          SUMMARY="${INPUT_RELEASE_NOTES}"
-          if [ -z "${SUMMARY}" ]; then
-            LATEST_STABLE_TAG="$(printf '%s' "${PUBLISHED_RELEASES_JSON}" | jq -r '
-              map(select((.isDraft | not) and (.isPrerelease | not)))
-              | (map(select(.isLatest == true))[0].tagName)
-                // (sort_by(.publishedAt // .createdAt) | reverse | .[0].tagName)
-                // ""
-            ')"
-            if [ -n "${LATEST_STABLE_TAG}" ] && [ "${LATEST_STABLE_TAG}" != "${TAG}" ]; then
-              if ! git rev-parse --verify --quiet "refs/tags/${LATEST_STABLE_TAG}^{commit}" >/dev/null 2>&1; then
-                git fetch --tags origin --quiet || true
-              fi
-              if git rev-parse --verify --quiet "refs/tags/${LATEST_STABLE_TAG}^{commit}" >/dev/null 2>&1; then
-                CHANGELOG_LINES="$(git log -n 50 --no-merges --pretty='- %s (`%h`)' "${LATEST_STABLE_TAG}..${GITHUB_SHA}")"
-                if [ -z "${CHANGELOG_LINES}" ]; then
-                  CHANGELOG_LINES="$(git log -n 50 --pretty='- %s (`%h`)' "${LATEST_STABLE_TAG}..${GITHUB_SHA}")"
-                fi
-                if [ -n "${CHANGELOG_LINES}" ]; then
-                  SUMMARY="$(printf 'Changes since `%s`:\n\n%s' "${LATEST_STABLE_TAG}" "${CHANGELOG_LINES}")"
-                fi
-              fi
-            fi
-            if [ -z "${SUMMARY}" ]; then
-              SUMMARY="$(git log -1 --pretty=%B "${GITHUB_SHA}" | sed '/^[[:space:]]*$/d')"
-            fi
-          fi
+          # Resolve user-facing Chinese release notes: custom input > bundled assets/release_notes_current.md > concise fallback.
+          SUMMARY="$(INPUT_RELEASE_NOTES="${INPUT_RELEASE_NOTES}" python3 - <<'PY'
+          import os, pathlib
+
+          custom = os.environ.get("INPUT_RELEASE_NOTES", "").strip()
+          if custom:
+              print(custom)
+          else:
+              notes_path = pathlib.Path("app/src/main/assets/release_notes_current.md")
+              file_notes = notes_path.read_text(encoding="utf-8").strip() if notes_path.is_file() else ""
+              print(file_notes if file_notes else "- 修复了已知问题")
+          PY
+          )"
 
           if [ "${TARGET_CHANNEL}" = "prerelease" ]; then
             RELEASE_TITLE="WeiloX ${TAG} (Test)"

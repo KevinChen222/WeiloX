@@ -94,7 +94,10 @@ class GitHubUpdateRepository(
                         is ReleaseSelectionResult.UpdateAvailable ->
                             UpdateCheckResult.UpdateAvailable(selection.release)
                         is ReleaseSelectionResult.UpToDate ->
-                            UpdateCheckResult.UpToDate(currentVersionName)
+                            UpdateCheckResult.UpToDate(
+                                currentVersion = currentVersionName,
+                                currentRelease = selection.currentRelease,
+                            )
                         is ReleaseSelectionResult.NoCompatibleApk ->
                             UpdateCheckResult.Failed(
                                 UpdateError(
