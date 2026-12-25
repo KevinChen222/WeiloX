@@ -220,8 +220,7 @@ internal fun rememberNowPlayingMenuHandlers(
                     null
                 },
                 onOpenLyricsControls = {
-                    callbacks.onLyricsControlsInteraction()
-                    callbacks.onOpenLyricsControlsSheet()
+                    handoffContextMenuToLyricsControlsSheet(contextMenu, callbacks.onLyricsControlsInteraction, callbacks.onOpenLyricsControlsSheet)
                 },
                 onRateSong = if (callbacks.canRateSong(song)) callbacks.onOpenRatingPopover else null,
                 onShareLyrics = {

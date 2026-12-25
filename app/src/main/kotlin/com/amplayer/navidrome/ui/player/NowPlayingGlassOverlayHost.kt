@@ -227,22 +227,20 @@ internal object NowPlayingGlassOverlayMath {
         isHifiDspOverlayMounted: Boolean,
         showRatingPopover: Boolean = false,
         isRatingOverlayMounted: Boolean = false,
-    ): Boolean = isContextMenuActive ||
-        showGoToSheet ||
-        showQualityDialog ||
-        isQualityOverlayMounted ||
-        showExtrasSheet ||
-        isExtrasOverlayMounted ||
-        showHifiDspSheet ||
-        isHifiDspOverlayMounted ||
-        showRatingPopover ||
-        isRatingOverlayMounted
+        showLyricsControlsSheet: Boolean = false,
+        isLyricsControlsOverlayMounted: Boolean = false,
+    ): Boolean = isContextMenuActive || showGoToSheet || showQualityDialog || isQualityOverlayMounted ||
+        showExtrasSheet || isExtrasOverlayMounted || showHifiDspSheet || isHifiDspOverlayMounted ||
+        showRatingPopover || isRatingOverlayMounted || showLyricsControlsSheet || isLyricsControlsOverlayMounted
 
     fun shouldFreezeAnchoredOverlayBackdrop(
         isContextMenuActive: Boolean,
         showGoToSheet: Boolean,
         isAnchoredOverlayMounted: Boolean,
-    ): Boolean = isAnchoredOverlayMounted && !isContextMenuActive && !showGoToSheet
+        showLyricsControlsSheet: Boolean = false,
+        isLyricsControlsOverlayMounted: Boolean = false,
+    ): Boolean = isAnchoredOverlayMounted &&
+        !isContextMenuActive && !showGoToSheet && !showLyricsControlsSheet && !isLyricsControlsOverlayMounted
 
     fun shouldDismissOnScrimRelease(
         isVisible: Boolean,

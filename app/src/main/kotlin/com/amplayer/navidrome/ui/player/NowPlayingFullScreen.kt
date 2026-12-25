@@ -318,6 +318,12 @@ fun NowPlayingFullScreen(
         }
     }
 
+    LaunchedEffect(uiController.showLyricsControlsSheet) {
+        if (shouldDismissContextMenuForLyricsControlsSheet(uiController.showLyricsControlsSheet, contextMenu?.isOverlayActive == true)) {
+            contextMenu?.dismissImmediately()
+        }
+    }
+
     LaunchedEffect(uiController.showGoToSheet) {
         if (!uiController.showGoToSheet) {
             uiController.isNavigatingGoToCollapse = false
@@ -475,33 +481,24 @@ fun NowPlayingFullScreen(
     val glassPalette = remember(ambient.palette) { ambient.palette.toLiquidGlassPalette() }
     val isAnchoredOverlayMounted = uiController.isAnchoredOverlayMounted
     val isMenuBackdropActive = NowPlayingGlassOverlayMath.shouldKeepMenuBackdropActive(
-        isContextMenuActive = contextMenu?.isOverlayActive == true,
-        showGoToSheet = uiController.showGoToSheet,
-        showQualityDialog = uiController.showQualityDialog,
-        isQualityOverlayMounted = uiController.isQualityOverlayMounted,
-        showExtrasSheet = uiController.showExtrasSheet,
-        isExtrasOverlayMounted = uiController.isExtrasOverlayMounted,
-        showHifiDspSheet = uiController.showHifiDspSheet,
-        isHifiDspOverlayMounted = uiController.isHifiDspOverlayMounted,
-        showRatingPopover = uiController.showRatingPopover,
-        isRatingOverlayMounted = uiController.isRatingOverlayMounted,
+        isContextMenuActive = contextMenu?.isOverlayActive == true, showGoToSheet = uiController.showGoToSheet,
+        showQualityDialog = uiController.showQualityDialog, isQualityOverlayMounted = uiController.isQualityOverlayMounted,
+        showExtrasSheet = uiController.showExtrasSheet, isExtrasOverlayMounted = uiController.isExtrasOverlayMounted,
+        showHifiDspSheet = uiController.showHifiDspSheet, isHifiDspOverlayMounted = uiController.isHifiDspOverlayMounted,
+        showRatingPopover = uiController.showRatingPopover, isRatingOverlayMounted = uiController.isRatingOverlayMounted,
+        showLyricsControlsSheet = uiController.showLyricsControlsSheet, isLyricsControlsOverlayMounted = uiController.isLyricsControlsOverlayMounted,
     )
     val shouldFreezeMenuBackdrop = NowPlayingGlassOverlayMath.shouldFreezeAnchoredOverlayBackdrop(
-        isContextMenuActive = contextMenu?.isOverlayActive == true,
-        showGoToSheet = uiController.showGoToSheet,
+        isContextMenuActive = contextMenu?.isOverlayActive == true, showGoToSheet = uiController.showGoToSheet,
         isAnchoredOverlayMounted = isAnchoredOverlayMounted,
+        showLyricsControlsSheet = uiController.showLyricsControlsSheet, isLyricsControlsOverlayMounted = uiController.isLyricsControlsOverlayMounted,
     )
     val isInternalBackdropNeeded = isMorphSettled &&
         (uiController.subView != NowPlayingSubView.CONTROLS || isWideLayout || playbackState.errorMessage != null)
-    val allowLyricsBackdropThrottleStatic = isExpanded &&
-        isMorphSettled &&
-        !isWideLayout &&
-        uiController.subView == NowPlayingSubView.LYRICS &&
-        !uiController.showLyricsControlsSheet &&
-        !isLyricsAutoHideBlocked &&
-        !isAnchoredOverlayMounted &&
-        playbackState.errorMessage == null &&
-        lyricsState.track?.isEmpty != true
+    val allowLyricsBackdropThrottleStatic = isExpanded && isMorphSettled && !isWideLayout &&
+        uiController.subView == NowPlayingSubView.LYRICS && !uiController.showLyricsControlsSheet &&
+        !uiController.isLyricsControlsOverlayMounted && !isLyricsAutoHideBlocked && !isAnchoredOverlayMounted &&
+        playbackState.errorMessage == null && lyricsState.track?.isEmpty != true
     val isPortraitLyricsFocusFrozen = allowLyricsBackdropThrottleStatic && !lyricsControlsShown
     val lyricsBackdropEpochNanos = remember(
         ambient.palette,
@@ -805,46 +802,34 @@ fun NowPlayingFullScreen(
                                 )
                             }
                         }
-                        LyricsControlsSheet(
-                            visible = isExpanded && isLyricsMode && uiController.showLyricsControlsSheet,
-                            uiState = lyricsState,
-                            onDismiss = {
-                                lyricsControlsInteractionEpoch += 1
-                                uiController.dismissLyricsControlsSheet()
-                            },
-                            onToggleInactiveLineBlur = {
-                                lyricsControlsInteractionEpoch += 1
-                                lyricsActions.onToggleInactiveLineBlur()
-                            },
-                            onToggleKeepScreenOn = {
-                                lyricsControlsInteractionEpoch += 1
-                                lyricsActions.onToggleKeepScreenOn()
-                            },
-                            onAdjustOffsetMs = { deltaMs ->
-                                lyricsControlsInteractionEpoch += 1
-                                lyricsActions.onAdjustOffsetMs(deltaMs)
-                            },
-                            onResetOffsetMs = {
-                                lyricsControlsInteractionEpoch += 1
-                                lyricsActions.onResetOffsetMs()
-                            },
-                            onShareLyrics = {
-                                lyricsControlsInteractionEpoch += 1
-                                uiController.dismissLyricsControlsSheet()
-                                val hasShareableLyrics = lyricsState.track?.let { !it.isEmpty } == true
-                                if (hasShareableLyrics) {
-                                    uiController.openLyricsShareSheet(activeLyricsLineIndex.takeIf { it >= 0 })
-                                } else {
-                                    toastController.showInfo(context.getString(R.string.player_lyrics_share_unavailable))
-                                }
-                            },
-                            onRetryFetch = {
-                                lyricsControlsInteractionEpoch += 1
-                                lyricsActions.onRetryFetch()
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
                     }
+                }
+
+                // Mounted as a sibling outside nowPlayingMenuBackdrop so live glass samples and blurs
+                // both FluidArtworkBackground and foreground lyrics without self-recording recursion.
+                CompositionLocalProvider(LocalLiquidBackdrop provides nowPlayingMenuBackdrop) {
+                    LyricsControlsSheet(
+                        visible = isExpanded && isLyricsMode && uiController.showLyricsControlsSheet,
+                        uiState = lyricsState,
+                        onDismiss = { lyricsControlsInteractionEpoch += 1; uiController.dismissLyricsControlsSheet() },
+                        onToggleInactiveLineBlur = { lyricsControlsInteractionEpoch += 1; lyricsActions.onToggleInactiveLineBlur() },
+                        onToggleKeepScreenOn = { lyricsControlsInteractionEpoch += 1; lyricsActions.onToggleKeepScreenOn() },
+                        onAdjustOffsetMs = { deltaMs -> lyricsControlsInteractionEpoch += 1; lyricsActions.onAdjustOffsetMs(deltaMs) },
+                        onResetOffsetMs = { lyricsControlsInteractionEpoch += 1; lyricsActions.onResetOffsetMs() },
+                        onShareLyrics = {
+                            lyricsControlsInteractionEpoch += 1
+                            uiController.dismissLyricsControlsSheet()
+                            val hasShareableLyrics = lyricsState.track?.let { !it.isEmpty } == true
+                            if (hasShareableLyrics) {
+                                uiController.openLyricsShareSheet(activeLyricsLineIndex.takeIf { it >= 0 })
+                            } else {
+                                toastController.showInfo(context.getString(R.string.player_lyrics_share_unavailable))
+                            }
+                        },
+                        onRetryFetch = { lyricsControlsInteractionEpoch += 1; lyricsActions.onRetryFetch() },
+                        modifier = Modifier.fillMaxSize(),
+                        onMountedChanged = { uiController.isLyricsControlsOverlayMounted = it },
+                    )
                 }
 
                 NowPlayingModalOverlays(
