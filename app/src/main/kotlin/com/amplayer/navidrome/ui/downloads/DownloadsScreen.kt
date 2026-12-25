@@ -81,6 +81,7 @@ import com.amplayer.navidrome.ui.ServerConfirmation
 import com.amplayer.navidrome.ui.ServerConfirmationHost
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.LocalSuppressDownloadsPlainBackHandler
 import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
 import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedSlot
 import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedTarget
@@ -205,7 +206,7 @@ fun DownloadsScreen(
         }
     }
 
-    BackHandler(enabled = !isEmbeddedTab && pendingClearTarget == null, onBack = onBack)
+    BackHandler(enabled = !isEmbeddedTab && pendingClearTarget == null && !LocalSuppressDownloadsPlainBackHandler.current, onBack = onBack)
 
     CompositionLocalProvider(
         LocalLiquidBackdrop provides backdrop,
@@ -653,9 +654,7 @@ fun DownloadsScreen(
                 } else {
                     Modifier
                 },
-                titleAlphaProvider = {
-                    (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
-                },
+                titleAlphaProvider = { (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f) },
             )
         }
     }

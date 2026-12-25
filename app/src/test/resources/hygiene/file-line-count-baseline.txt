@@ -7,7 +7,7 @@ app/src/main/kotlin/com/amplayer/navidrome/data/recommendations/DailyRecommendat
 app/src/main/kotlin/com/amplayer/navidrome/ui/AlbumDetailScreen.kt=882
 app/src/main/kotlin/com/amplayer/navidrome/ui/AmbientArtworkLoader.kt=652
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellBrowseHost.kt=1296
-app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellModalSheetsHost.kt=884
+app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellModalSheetsHost.kt=877
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppleMusicAppShell.kt=1163
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppleMusicContextMenus.kt=626
 app/src/main/kotlin/com/amplayer/navidrome/ui/ContextMenuEntityMenus.kt=650
@@ -40,7 +40,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/browse/SearchBrowseCoordinator.kt=
 app/src/main/kotlin/com/amplayer/navidrome/ui/common/CustomArtworkComponents.kt=525
 app/src/main/kotlin/com/amplayer/navidrome/ui/common/NativeArtworkViewerOverlay.kt=545
 app/src/main/kotlin/com/amplayer/navidrome/ui/common/TrackSwipeActionRow.kt=1376
-app/src/main/kotlin/com/amplayer/navidrome/ui/downloads/DownloadsScreen.kt=1013
+app/src/main/kotlin/com/amplayer/navidrome/ui/downloads/DownloadsScreen.kt=1012
 app/src/main/kotlin/com/amplayer/navidrome/ui/home/DailyRecHeroCard.kt=1027
 app/src/main/kotlin/com/amplayer/navidrome/ui/home/HomeSectionEditorSheet.kt=607
 app/src/main/kotlin/com/amplayer/navidrome/ui/home/PluginHomeSectionShelves.kt=912
@@ -54,7 +54,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomTransitionHost
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AnchorCardTransition.kt=1838
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AppShellNavigationState.kt=702
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/DockScrollMinimization.kt=742
-app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/IosParallaxNavTransition.kt=2195
+app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/IosParallaxNavTransition.kt=2189
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/AudioQualityDialog.kt=1086
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/HifiDspPeqControls.kt=561
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/HifiDspSheet.kt=545

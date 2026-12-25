@@ -192,6 +192,7 @@ fun <T> IosParallaxNavHost(
     val mochiFlightMemory = mochiCardExpandConfig?.flightMemory ?: internalMochiFlightMemory
     val mochiDriver = remember(mochiFlightMemory) { MochiCardExpandDriverState(mochiFlightMemory) }
     val mochiOpenScratch = remember { MochiCardExpandDrawScratch() }
+    var activeMochiFlightVersion by remember { mutableIntStateOf(0) }
 
     val closingAnchorLayer = rememberGraphicsLayer().apply {
         compositingStrategy = CompositingStrategy.Offscreen
@@ -378,13 +379,14 @@ fun <T> IosParallaxNavHost(
                     readExpandFraction = readExpandFraction,
                     statusBarTopPx = statusBarTopPx,
                 )
+                activeMochiFlightVersion = mochiCardRegistry?.activeFlightVersion ?: 0
             } else if (!reduceMotion &&
                 (navState.mode == NavTransitionMode.ANCHOR_EXPAND ||
                     navState.mode == NavTransitionMode.ANCHOR_COLLAPSE) &&
                 flightKey != null
             ) {
                 mochiFlightMemory.clearCommitSeed()
-                mochiCardRegistry?.clearFlight(clearAllRetained = isRootSwitch)
+                mochiCardRegistry?.clearFlight(clearAllRetained = isRootSwitch, expectedFlightVersion = activeMochiFlightVersion)
                 val candidateKey = resolvedAnchor.topChromeKey
                 if (candidateKey != null) {
                     val liveChrome = albumZoomController?.resolveSourceTopChrome(candidateKey)
@@ -429,7 +431,7 @@ fun <T> IosParallaxNavHost(
                 predictiveBackState?.clearPendingCommitStart()
                 mochiFlightMemory.clearCommitSeed()
                 anchorRegistry?.clearFlight(clearRetained = isRootSwitch)
-                mochiCardRegistry?.clearFlight(clearAllRetained = isRootSwitch)
+                mochiCardRegistry?.clearFlight(clearAllRetained = isRootSwitch, expectedFlightVersion = activeMochiFlightVersion)
             }
         }
     }
@@ -443,6 +445,7 @@ fun <T> IosParallaxNavHost(
             (navState.mode == NavTransitionMode.MOCHI_CARD_EXPAND ||
                 navState.mode == NavTransitionMode.MOCHI_CARD_COLLAPSE)
         ) {
+            val launchedFlightVersion = activeMochiFlightVersion
             mochiDriver.runFlight(
                 version = currentVersion,
                 isClosing = navState.mode == NavTransitionMode.MOCHI_CARD_COLLAPSE,
@@ -450,9 +453,11 @@ fun <T> IosParallaxNavHost(
                 slowMotionFactor = slowMotionFactor,
                 framePeriodNanos = framePeriodNanos,
             )
-            navState.onTransitionFinished(currentVersion)
-            if (!navState.isTransitioning) {
-                mochiCardRegistry?.clearFlight()
+            if (navState.transitionVersion == currentVersion) {
+                navState.onTransitionFinished(currentVersion)
+                if (!navState.isTransitioning) {
+                    mochiCardRegistry?.clearFlight(expectedFlightVersion = launchedFlightVersion)
+                }
             }
             if (wasSuppressingThisVersion) {
                 currentOnSuppressedTransitionEnded?.invoke()
@@ -542,7 +547,7 @@ fun <T> IosParallaxNavHost(
         navState.onTransitionFinished(currentVersion)
         if (!navState.isTransitioning) {
             anchorRegistry?.clearFlight()
-            mochiCardRegistry?.clearFlight()
+            mochiCardRegistry?.clearFlight(expectedFlightVersion = activeMochiFlightVersion)
             activeCommitStart = null
         }
         if (wasSuppressingThisVersion) {
@@ -686,6 +691,10 @@ fun <T> IosParallaxNavHost(
         mochiPreviewUnderlay != null &&
         contentKey(mochiPreviewUnderlay) != activeKey
     val isPredictivePreview = isAnchorPredictivePreview || isMochiPredictivePreview
+    DisposableEffect(mochiCardRegistry, isMochiPredictivePreview) {
+        if (isMochiPredictivePreview) mochiCardRegistry?.setPredictiveBackActive(true)
+        onDispose { if (isMochiPredictivePreview) mochiCardRegistry?.setPredictiveBackActive(false) }
+    }
     fun computeActiveMochiPredictiveFrame(
         size: Size,
         state: MochiCardPredictiveBackState<T>,
@@ -841,6 +850,7 @@ fun <T> IosParallaxNavHost(
         collapseDissolveAlpha.snapTo(1f)
         collapseDissolveVersion = currentVersion
         if (isInterruptibleMochiCollapse && activeMochiSource != null && mochiCardRegistry != null) {
+            val dissolveFlightVersion = activeMochiFlightVersion
             withFrameNanos { }
             withFrameNanos { }
             if (!mochiCardRegistry.isActiveSourceAttached && mochiCardRegistry.isActiveFlightClosing) {
@@ -860,7 +870,7 @@ fun <T> IosParallaxNavHost(
                         collapseDissolveAlpha.snapTo(0f)
                         navState.onTransitionFinished(currentVersion)
                         if (!navState.isTransitioning) {
-                            mochiCardRegistry.clearFlight()
+                            mochiCardRegistry.clearFlight(expectedFlightVersion = dissolveFlightVersion)
                         }
                         return@collect
                     }
@@ -885,7 +895,7 @@ fun <T> IosParallaxNavHost(
                         }
                         navState.onTransitionFinished(currentVersion)
                         if (!navState.isTransitioning) {
-                            mochiCardRegistry.clearFlight()
+                            mochiCardRegistry.clearFlight(expectedFlightVersion = dissolveFlightVersion)
                         }
                     }
                 }
@@ -950,7 +960,7 @@ fun <T> IosParallaxNavHost(
     DisposableEffect(anchorRegistry, mochiCardRegistry) {
         onDispose {
             anchorRegistry?.clearFlight()
-            mochiCardRegistry?.clearFlight()
+            mochiCardRegistry?.clearFlight(expectedFlightVersion = activeMochiFlightVersion)
         }
     }
     val anchorFallbackMode = when (mode) {
@@ -2074,38 +2084,22 @@ fun <T> IosParallaxNavHost(
             if (isInterruptibleMochiCollapse && activeMochiSource != null) {
                 val src = activeMochiSource
                 MochiCardExpandClosingOverlay(
-                    registry = mochiCardRegistry,
-                    closingLayer = closingAnchorLayer,
+                    registry = mochiCardRegistry, closingLayer = closingAnchorLayer,
                     hasRecordedClosingLayer = { closingAnchorRecordState.hasRecorded },
-                    readFrame = { size ->
-                        computeActiveMochiFrame(
-                            size = size,
-                            src = src,
-                            dissolve = readDissolveAlpha(),
-                        )
-                    },
+                    readFrame = { size -> computeActiveMochiFrame(size, src, dissolve = readDissolveAlpha()) },
                     liveSourceProvider = { liveMochiSourceFor(src) },
                 )
             }
 
             // Shared-element flight overlay (zIndex = 1.5f, zero pointerInput): flies playlist
             // 48dp -> 220dp cover and library row -> large/inline titles inside the hardware clip.
-            if (
-                isMochiCardMode &&
-                isTransitioning &&
-                !reduceMotion &&
-                activeMochiSource != null
-            ) {
+            if (isMochiCardMode && isTransitioning && !reduceMotion && activeMochiSource != null) {
                 val src = activeMochiSource
                 MochiCardExpandSharedFlightOverlay(
                     registry = mochiCardRegistry,
                     statusBarTopPx = statusBarTopPx,
                     readFrame = { size ->
-                        computeActiveMochiFrame(
-                            size = size,
-                            src = src,
-                            dissolve = if (isInterruptibleMochiCollapse) readDissolveAlpha() else 1f,
-                        )
+                        computeActiveMochiFrame(size, src, dissolve = if (isInterruptibleMochiCollapse) readDissolveAlpha() else 1f)
                     },
                     liveSourceProvider = { liveMochiSourceFor(src) },
                 )

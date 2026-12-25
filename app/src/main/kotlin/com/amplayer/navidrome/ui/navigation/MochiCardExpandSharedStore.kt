@@ -52,6 +52,7 @@ internal class MochiCardExpandSharedStore {
 
     private val sources = HashMap<SharedSourceId, SharedSourceSlot>()
     private val targets = HashMap<SharedTargetId, SharedTargetSlot>()
+    internal var onTargetChanged: ((MochiCardExpandKey) -> Unit)? = null
 
     fun registerSource(
         key: MochiCardExpandKey,
@@ -106,7 +107,8 @@ internal class MochiCardExpandSharedStore {
     ): SharedTargetSlot {
         val id = SharedTargetId(key, slot, isInlineTopBarTitle)
         val existing = targets[id]
-        return if (existing != null) {
+        val wasAttached = existing?.coordinates?.isAttached == true
+        val target = if (existing != null) {
             existing.cornerRadiusDp = cornerRadiusDp
             existing.contentScale = contentScale
             if (coordinates != null) existing.coordinates = coordinates
@@ -125,6 +127,11 @@ internal class MochiCardExpandSharedStore {
                 alphaProvider = alphaProvider,
             ).also { targets[id] = it }
         }
+        val isNowAttached = target.coordinates?.isAttached == true
+        if (!wasAttached && isNowAttached) {
+            onTargetChanged?.invoke(key)
+        }
+        return target
     }
 
     fun unregisterTarget(
@@ -136,10 +143,14 @@ internal class MochiCardExpandSharedStore {
         val id = SharedTargetId(key, slot, isInlineTopBarTitle)
         val existing = targets[id] ?: return
         if (expectedCoords == null || existing.coordinates === expectedCoords) {
+            val wasAttached = existing.coordinates?.isAttached == true
             existing.coordinates = null
             existing.coordinateRoot = null
             existing.layer = null
             targets.remove(id)
+            if (wasAttached) {
+                onTargetChanged?.invoke(key)
+            }
         }
     }
 

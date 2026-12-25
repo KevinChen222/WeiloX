@@ -41,33 +41,25 @@ class MochiCardExpandRegistry {
 
     private val sourcesByKey = HashMap<MochiCardExpandKey, MutableList<SourceSlot>>()
     private val sourceById = HashMap<SourceSlotId, SourceSlot>()
-    internal val sharedStore = MochiCardExpandSharedStore()
+    internal val sharedStore = MochiCardExpandSharedStore().apply {
+        onTargetChanged = { key -> if (activeFlightKey == key) activeTargetRevision += 1 }
+    }
     private val retainedByLevel = LinkedHashMap<RetentionKey, MochiCardExpandSourceHostGeometry>()
     private val topChromeBottomMap = HashMap<AlbumZoomTopChromeKey, Float>()
     private val coverPainters = HashMap<MochiCardExpandKey, Painter>()
 
-    var activeFlightKey: MochiCardExpandKey? by mutableStateOf(null)
-        private set
-    var activeFlightParentRoute: BrowseRoute? by mutableStateOf(null)
-        private set
-    var activeFlightSourceId: String? by mutableStateOf(null)
-        private set
-    var activeFlightVersion: Int by mutableIntStateOf(0)
-        private set
-    var isActiveFlightClosing: Boolean by mutableStateOf(false)
-        private set
-    var isActivePredictiveBack: Boolean by mutableStateOf(false)
-        private set
-    var activeTopChromeKey: AlbumZoomTopChromeKey? by mutableStateOf(null)
-        private set
-    var liveSourceGeometry: MochiCardExpandSourceHostGeometry? by mutableStateOf(null)
-        private set
-    var isActiveSourceAttached: Boolean by mutableStateOf(false)
-        private set
-    var isOffscreenDissolving: Boolean by mutableStateOf(false)
-        private set
-    var shouldFinishCollapseImmediately: Boolean by mutableStateOf(false)
-        private set
+    var activeFlightKey: MochiCardExpandKey? by mutableStateOf(null); private set
+    var activeFlightParentRoute: BrowseRoute? by mutableStateOf(null); private set
+    var activeFlightSourceId: String? by mutableStateOf(null); private set
+    var activeFlightVersion: Int by mutableIntStateOf(0); private set
+    var activeTargetRevision: Int by mutableIntStateOf(0); private set
+    var isActiveFlightClosing: Boolean by mutableStateOf(false); private set
+    var isActivePredictiveBack: Boolean by mutableStateOf(false); private set
+    var activeTopChromeKey: AlbumZoomTopChromeKey? by mutableStateOf(null); private set
+    var liveSourceGeometry: MochiCardExpandSourceHostGeometry? by mutableStateOf(null); private set
+    var isActiveSourceAttached: Boolean by mutableStateOf(false); private set
+    var isOffscreenDissolving: Boolean by mutableStateOf(false); private set
+    var shouldFinishCollapseImmediately: Boolean by mutableStateOf(false); private set
 
     private var activeExpandFractionProvider: (() -> Float)? by mutableStateOf(null)
     private var initialFlightSource: MochiCardExpandSourceHostGeometry? = null
@@ -185,6 +177,8 @@ class MochiCardExpandRegistry {
 
     fun isSharedFlightActiveForSource(key: MochiCardExpandKey, sourceId: String, slot: MochiCardExpandSharedSlot): Boolean {
         if (!isActiveFlightSource(key, sourceId) || isOffscreenDissolving) return false
+        // Subscribe source draw nodes to late target mount/unmount during active flights only.
+        if (activeTargetRevision < 0) return false
         return sharedStore.hasActiveTarget(
             key, slot, activeTargetTitleIsInline, isActiveFlightClosing, activeFlightStatusBarTopPx, hostOriginInRoot, hostViewportSize,
         )
@@ -195,9 +189,7 @@ class MochiCardExpandRegistry {
         val sourceId = activeFlightSourceId ?: return false
         if (!sharedStore.hasSource(key, sourceId, slot)) return false
         if (slot == MochiCardExpandSharedSlot.TITLE) return activeTargetTitleIsInline == isInlineTopBarTitle
-        return sharedStore.hasActiveTarget(
-            key, slot, activeTargetTitleIsInline, isActiveFlightClosing, activeFlightStatusBarTopPx, hostOriginInRoot, hostViewportSize,
-        )
+        return sharedStore.hasActiveTarget(key, slot, activeTargetTitleIsInline, isActiveFlightClosing, activeFlightStatusBarTopPx, hostOriginInRoot, hostViewportSize)
     }
 
     fun hasSourceFor(key: MochiCardExpandKey, expectedParentRoute: BrowseRoute): Boolean {
@@ -267,7 +259,15 @@ class MochiCardExpandRegistry {
         isActivePredictiveBack = active
     }
 
-    fun clearFlight(clearAllRetained: Boolean = false) {
+    fun clearFlight(clearAllRetained: Boolean = false, expectedFlightVersion: Int? = null) {
+        if (expectedFlightVersion != null && activeFlightVersion != expectedFlightVersion) {
+            if (clearAllRetained) {
+                retainedByLevel.clear()
+                clearPendingTap()
+                suppressNextExpandFlag = false
+            }
+            return
+        }
         val finishedKey = activeFlightKey
         val finishedParent = activeFlightParentRoute
         val wasClosing = isActiveFlightClosing

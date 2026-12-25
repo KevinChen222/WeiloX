@@ -518,4 +518,161 @@ class MochiCardExpandTransitionTest {
         )
         assertTrue(unwind.changed && !unwind.isForward && backStack.size == 3)
     }
+
+    // -------------------------------------------------------------------------
+    // 4. Late-target revision invalidation, flight-version clear guard & driver reversal
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun lateTargetMountBumpsActiveTargetRevisionOnlyForMatchingActiveFlight() {
+        val registry = MochiCardExpandRegistry().apply {
+            hostOriginInRoot = Offset.Zero
+            hostViewportSize = hostSize
+        }
+        val root = MochiCardExpandCoordinateRootRef().apply {
+            coordinates = FakeLayoutCoordinates(Rect(0f, 0f, 1080f, 2400f))
+        }
+        val dlKey = MochiCardExpandKey.Downloads
+        val songsKey = MochiCardExpandKey.LibraryCategory(LibrarySubPage.ALL_SONGS)
+
+        // Idle target mount must NOT bump activeTargetRevision (zero idle invalidation)
+        val revBeforeIdle = registry.activeTargetRevision
+        registry.sharedStore.registerTarget(
+            songsKey, MochiCardExpandSharedSlot.TITLE, isInlineTopBarTitle = false, 0f, ContentScale.Fit,
+            FakeLayoutCoordinates(Rect(60f, 240f, 400f, 340f)), root, alphaProvider = { 1f },
+        )
+        assertEquals(revBeforeIdle, registry.activeTargetRevision)
+
+        // Start Downloads flight BEFORE Downloads target has mounted
+        val dlSource = MochiCardExpandSourceHostGeometry(
+            key = dlKey, parentRoute = BrowseRoute.TabRoot, sourceId = "cat_dl",
+            rowRectInHost = wideRowRect, cornerRadiusDp = 26f, containerColor = Color.White,
+        )
+        registry.beginFlight(dlSource, isClosing = false, readExpandFraction = { 0f }, statusBarTopPx = 96f)
+        assertFalse(registry.isSharedFlightActiveForSource(dlKey, "cat_dl", MochiCardExpandSharedSlot.TITLE))
+        val revBeforeLateMount = registry.activeTargetRevision
+
+        // Unrelated target mount does not bump Downloads revision
+        registry.sharedStore.registerTarget(
+            songsKey, MochiCardExpandSharedSlot.TITLE, isInlineTopBarTitle = true, 0f, ContentScale.Fit,
+            FakeLayoutCoordinates(Rect(420f, 120f, 660f, 180f)), root, alphaProvider = null,
+        )
+        assertEquals(revBeforeLateMount, registry.activeTargetRevision)
+
+        // Matching Downloads target attaches on Frame 1 -> bumps activeTargetRevision ONCE
+        val targetCoords = FakeLayoutCoordinates(Rect(60f, 240f, 420f, 340f))
+        registry.sharedStore.registerTarget(
+            dlKey, MochiCardExpandSharedSlot.TITLE, isInlineTopBarTitle = false, 0f, ContentScale.Fit,
+            targetCoords, root, alphaProvider = { 1f },
+        )
+        assertEquals(revBeforeLateMount + 1, registry.activeTargetRevision)
+        assertTrue(registry.isSharedFlightActiveForSource(dlKey, "cat_dl", MochiCardExpandSharedSlot.TITLE))
+
+        // Re-layout while already attached must NOT spuriously bump revision
+        registry.sharedStore.registerTarget(
+            dlKey, MochiCardExpandSharedSlot.TITLE, isInlineTopBarTitle = false, 0f, ContentScale.Fit,
+            targetCoords, root, alphaProvider = { 1f },
+        )
+        assertEquals(revBeforeLateMount + 1, registry.activeTargetRevision)
+    }
+
+    @Test
+    fun clearFlightWithStaleExpectedVersionNeverKillsNewerDownloadsFlight() {
+        val registry = MochiCardExpandRegistry()
+        val songsSource = MochiCardExpandSourceHostGeometry(
+            key = MochiCardExpandKey.LibraryCategory(LibrarySubPage.ALL_SONGS),
+            parentRoute = BrowseRoute.TabRoot,
+            sourceId = "cat_songs",
+            rowRectInHost = wideRowRect,
+            cornerRadiusDp = 16f,
+            containerColor = Color.White,
+        )
+        val downloadsSource = MochiCardExpandSourceHostGeometry(
+            key = MochiCardExpandKey.Downloads,
+            parentRoute = BrowseRoute.TabRoot,
+            sourceId = "cat_dl",
+            rowRectInHost = wideRowRect,
+            cornerRadiusDp = 26f,
+            containerColor = Color.White,
+        )
+
+        registry.beginFlight(songsSource, isClosing = true, readExpandFraction = { 0.4f })
+        val browseFlightVersion = registry.activeFlightVersion
+
+        // Browse dissolves offscreen and clears; user immediately opens Layer-1.5 Downloads
+        registry.clearFlight(expectedFlightVersion = browseFlightVersion)
+        registry.beginFlight(downloadsSource, isClosing = false, readExpandFraction = { 0.1f })
+        val downloadsFlightVersion = registry.activeFlightVersion
+        assertTrue(downloadsFlightVersion > browseFlightVersion)
+        assertEquals(MochiCardExpandKey.Downloads, registry.activeFlightKey)
+
+        // Orphaned browse coroutine finishing later MUST NOT clear the live Downloads flight
+        registry.clearFlight(expectedFlightVersion = browseFlightVersion)
+        assertTrue(registry.isFlightActive)
+        assertEquals(MochiCardExpandKey.Downloads, registry.activeFlightKey)
+
+        // Matching version clears cleanly
+        registry.clearFlight(expectedFlightVersion = downloadsFlightVersion)
+        assertFalse(registry.isFlightActive)
+        assertNull(registry.activeFlightKey)
+    }
+
+    @Test
+    fun driverMidFlightReversalPreservesLivePositionAndLatchedFadeInsteadOfJumpingToFullScreen() {
+        val memory = MochiCardExpandFlightMemory()
+        val driver = MochiCardExpandDriverState(memory)
+        val midOpenFrame = MochiCardExpandMath.computeFrame(
+            progress = 0.42f, move = 0.48f, fadeClock = 1f, fadeClosing = false,
+            fadeFromCover = 0f, fadeFromCard = 0f, fadeFromOccluder = 0f,
+            back = 0f, backEdge = 0, backDy = 0f, dissolveAlpha = 1f,
+            hostSize = hostSize, sourceRect = wideRowRect, sourceCornerPx = 42f,
+            sourceColor = Color.White, destinationBgColor = Color.LightGray,
+            screenCorners = screenCorners, predictiveFallbackCornerPx = 84f,
+            isDarkTheme = false,
+        )
+        memory.turnProgressVelocity = 2.4f
+        memory.turnMoveVelocity = 2.9f
+
+        driver.prepareStart(
+            isClosing = true,
+            isReversal = true,
+            curP = 0.42f,
+            curM = 0.48f,
+            curF = 1f,
+            curB = 0f,
+            reversalSampleFrame = midOpenFrame,
+            sourceKey = MochiCardExpandKey.Downloads,
+        )
+        assertEquals(0.42f, driver.pendingStartProgress, 1e-4f)
+        assertEquals(0.48f, driver.pendingStartMove, 1e-4f)
+        assertEquals(0f, driver.pendingStartFade, 1e-4f)
+        assertTrue(memory.fadeClosing)
+        assertEquals(midOpenFrame.coverAlpha, memory.fadeFromCover, 1e-4f)
+        assertEquals(2.4f, memory.turnProgressVelocity, 1e-4f)
+        assertEquals(2.9f, memory.turnMoveVelocity, 1e-4f)
+
+        // Predictive back commit seed consumed cleanly on fresh close
+        memory.latchCommitSeed(
+            MochiCardExpandFlightMemory.PredictiveCommitSeed(
+                key = MochiCardExpandKey.Downloads,
+                back = 0.55f,
+                backEdge = BackEventCompat.EDGE_LEFT,
+                backDy = 80f,
+            ),
+        )
+        driver.prepareStart(
+            isClosing = true,
+            isReversal = false,
+            curP = 1f,
+            curM = 1f,
+            curF = 1f,
+            curB = 0f,
+            reversalSampleFrame = null,
+            sourceKey = MochiCardExpandKey.Downloads,
+        )
+        assertEquals(0.55f, driver.pendingStartBack, 1e-4f)
+        assertEquals(BackEventCompat.EDGE_LEFT, driver.activeBackEdge)
+        assertEquals(80f, driver.activeBackDy, 1e-4f)
+        assertNull(memory.pendingCommitSeed)
+    }
 }

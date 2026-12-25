@@ -134,6 +134,7 @@ private class MochiCardExpandSourceNode(
     private var layer: GraphicsLayer? = null
     private var recordedVersion: Int = -1
     private var recordedPhase: Int = -1
+    private var recordedTargetRevision: Int = -1
     private var recordedSize: Size = Size.Unspecified
 
     override fun onAttach() {
@@ -185,6 +186,7 @@ private class MochiCardExpandSourceNode(
     private fun resetRecording() {
         recordedVersion = -1
         recordedPhase = -1
+        recordedTargetRevision = -1
         recordedSize = Size.Unspecified
     }
 
@@ -257,11 +259,14 @@ private class MochiCardExpandSourceNode(
             return
         }
         val version = reg.activeFlightVersion
+        val targetRev = reg.activeTargetRevision
         val sharedMask = (if (reg.isSharedFlightActiveForSource(key, sourceId, MochiCardExpandSharedSlot.COVER)) 4 else 0) or
             (if (reg.isSharedFlightActiveForSource(key, sourceId, MochiCardExpandSharedSlot.TITLE)) 8 else 0)
         val phase = (if (reg.isActiveFlightClosing) 1 else 0) or (if (reg.isActivePredictiveBack) 2 else 0) or sharedMask
         val existing = layer
-        if (existing != null && recordedVersion == version && recordedPhase == phase && recordedSize == size) {
+        if (existing != null && recordedVersion == version && recordedPhase == phase &&
+            recordedTargetRevision == targetRev && recordedSize == size
+        ) {
             return
         }
         val targetLayer = existing ?: requireGraphicsContext().createGraphicsLayer().also { layer = it }
@@ -269,6 +274,7 @@ private class MochiCardExpandSourceNode(
         targetLayer.record { this@draw.drawContent() }
         recordedVersion = version
         recordedPhase = phase
+        recordedTargetRevision = targetRev
         recordedSize = size
         slotRef?.layer = targetLayer
         slotRef?.recordedSize = size

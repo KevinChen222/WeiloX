@@ -37,6 +37,10 @@ val LocalMochiCardExpandActiveDestinationKey: ProvidableCompositionLocal<MochiCa
 val LocalMochiCardExpandCoordinateRoot: ProvidableCompositionLocal<MochiCardExpandCoordinateRootRef?> =
     staticCompositionLocalOf { null }
 
+/** True while [AppShellModalOverlayHost] owns Mochi predictive back for Library -> Downloads. */
+val LocalSuppressDownloadsPlainBackHandler: ProvidableCompositionLocal<Boolean> =
+    compositionLocalOf { false }
+
 /**
  * Semantic identity for a vertical list row participating in Mochi's wide-card expand transition.
  * Value-based keys survive lazy-list recycling, category reordering, and screen remounts.
