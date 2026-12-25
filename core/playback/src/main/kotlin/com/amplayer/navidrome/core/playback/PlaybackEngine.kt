@@ -43,6 +43,8 @@ import com.amplayer.navidrome.core.playback.download.StreamCacheController
 import com.amplayer.navidrome.core.playback.dsp.AudioEffectsManager
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
+import com.amplayer.navidrome.core.playback.dsp.PlayPauseFadeBypassPolicy
+import com.amplayer.navidrome.core.playback.dsp.PlayPauseFadeController
 import com.amplayer.navidrome.core.playback.dsp.PlaybackEffectsCoordinator
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
 import com.amplayer.navidrome.core.playback.lyrics.ExternalLyricsSource
@@ -187,6 +189,7 @@ internal class PlaybackEngine(
     private var primaryChain: PlayerAudioChain? = null
     private var attachGeneration: Long = 0L
     private var onPrimaryPlayerPromotedCallback: ((oldPrimary: PlayerAudioChain, newPrimary: PlayerAudioChain) -> Unit)? = null
+    internal var onSessionPlaybackIntentChanged: (() -> Unit)? = null
     private val effects = PlaybackEffectsCoordinator(
         scope = mainScope,
         sessionEffects = audioEffectsManager,
@@ -197,7 +200,17 @@ internal class PlaybackEngine(
         },
         isWeakOrMeteredNetworkProvider = { !hasNetwork || networkStreamPolicy.isMetered.value },
         onAutomixAnalysisReady = { mainScope.launch { crossfadeAndTicker.wake() } },
+        onPlayerVolumeApplied = ::updateCachedPlayerVolume,
+        isPlayPauseFadingOutProvider = { playPauseFadeController.isFadingOut },
     )
+    private val playPauseFadeController: PlayPauseFadeController = PlayPauseFadeController(
+        scope = mainScope, elapsedRealtimeMsProvider = elapsedRealtimeMsProvider,
+        settingsProvider = { currentSettings }, shouldBypassExternal = ::shouldBypassPlayPauseFade,
+        applyPlayPauseGain = effects::setPlayPauseFadeGain, onCancelCrossfadeForPause = effects::cancelCrossfadeForPause,
+        onIntentChanged = ::onPlayPauseFadeIntentChanged,
+        onFadingStateChanged = { fading -> _uiState.update { it.copy(isPlayPauseFading = fading) } },
+    )
+    internal val effectiveSessionPlayingOverride: Boolean? get() = playPauseFadeController.effectiveIsPlayingIntent
     private val initialSettingsApplied = CompletableDeferred<Unit>()
     private var attachJob: Job? = null
     private var audioAnalytics: PlaybackAudioAnalytics? = null
@@ -235,6 +248,7 @@ internal class PlaybackEngine(
         hasNetworkProvider = { hasNetwork },
         currentEffectivePositionMs = { exo, song -> audioOutputFallbackCoordinator.currentEffectivePositionMs(exo, song) },
         withInternalMutation = { block -> withInternalMutation(block) },
+        isPlayingProvider = { exo -> playPauseFadeController.isEffectivelyPlaying(exo) },
     )
 
     private val scrobblePlaybackSync: ScrobblePlaybackSync = ScrobblePlaybackSync(
@@ -261,6 +275,9 @@ internal class PlaybackEngine(
         override val isInternalMutation: Boolean get() = this@PlaybackEngine.isInternalMutation
         override val uiStateValue: PlaybackUiState get() = _uiState.value
         override val hasPendingServiceActions: Boolean get() = pendingServiceActions.isNotEmpty()
+        override val isPlayPauseFading: Boolean get() = playPauseFadeController.isFading
+        override fun isEffectivelyPlaying(exo: ExoPlayer?): Boolean = playPauseFadeController.isEffectivelyPlaying(exo)
+        override fun finalizePendingPauseForSeek() = playPauseFadeController.finalizePendingPauseImmediate(player, "seek")
         override fun activeTranscodeProfile(): TranscodeProfile = networkStreamPolicy.currentProfile(currentSettings)
         override fun withInternalMutation(block: () -> Unit) = this@PlaybackEngine.withInternalMutation(block)
         override fun refreshUiState(forceSnapClock: Boolean, progressOnly: Boolean) =
@@ -415,6 +432,7 @@ internal class PlaybackEngine(
         bindPromotedPrimary = { normalizedPromoted ->
             primaryChain = normalizedPromoted
             player = normalizedPromoted.player
+            playPauseFadeController.onPrimaryPlayerPromoted(normalizedPromoted.player)
             updateCachedPlayerVolume(normalizedPromoted.player.volume)
             audioAnalytics = normalizedPromoted.audioAnalytics
             audioAnalytics?.onTelemetryChanged = { refreshUiState() }
@@ -447,25 +465,30 @@ internal class PlaybackEngine(
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            player?.let { playPauseFadeController.onIsPlayingChanged(it, isPlaying) }
             if (!isPlaying) {
                 effects.onPlaybackInterrupted()
                 settlePlaybackInterruption()
             }
-            statusBarLyricsBridge.onPlaybackStateChanged(isPlaying)
+            val effectivePlaying = playPauseFadeController.isEffectivelyPlaying(player)
+            statusBarLyricsBridge.onPlaybackStateChanged(effectivePlaying)
             lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
             syncPluginSandboxKeepAlive()
             refreshUiState()
-            if (isPlaying) {
+            if (effectivePlaying) {
                 crossfadeAndTicker.start()
             } else {
                 crossfadeAndTicker.stop()
-                queueRestoreCoordinator.flushPositionAsync()
-                queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
+                if (!isPlaying) {
+                    queueRestoreCoordinator.flushPositionAsync()
+                    queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
+                }
             }
-            remotePlayQueueSyncCoordinator.onPlaybackStateChanged(isPlaying)
+            remotePlayQueueSyncCoordinator.onPlaybackStateChanged(effectivePlaying)
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            player?.let { playPauseFadeController.onPlayWhenReadyChanged(it, playWhenReady, reason) }
             if (!playWhenReady) settlePlaybackInterruption()
         }
 
@@ -506,6 +529,7 @@ internal class PlaybackEngine(
                 player?.currentTracks?.let(audioOutputFallbackCoordinator::evaluateUnsupportedAudioTracks)
                 lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
             }
+            player?.let { playPauseFadeController.onPlaybackStateChanged(it, playbackState) }
             syncPluginSandboxKeepAlive()
             refreshUiState()
         }
@@ -582,6 +606,7 @@ internal class PlaybackEngine(
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (isInternalMutation) return
+            playPauseFadeController.onMediaItemTransition(player, reason)
             queueRestoreCoordinator.handleMediaItemTransition(
                 mediaItem = mediaItem,
                 reason = reason,
@@ -620,7 +645,10 @@ internal class PlaybackEngine(
 
         override fun onTracksChanged(tracks: Tracks) = audioOutputFallbackCoordinator.onTracksChanged(tracks)
 
-        override fun onPlayerError(error: PlaybackException) = audioOutputFallbackCoordinator.handlePlayerError(error)
+        override fun onPlayerError(error: PlaybackException) {
+            playPauseFadeController.abortImmediate(player, "player_error")
+            audioOutputFallbackCoordinator.handlePlayerError(error)
+        }
     }
 
     init {
@@ -640,6 +668,7 @@ internal class PlaybackEngine(
                 val snapshot = queueManager.currentSnapshot
                 if (updated.offlineMode) autoplayQueueFeeder.cancel()
                 effects.updateSettings(updated, snapshot)
+                playPauseFadeController.onSettingsUpdated(updated, player)
                 crossfadeAndTicker.wake()
                 if (updated.offlineMode != previous.offlineMode) {
                     effects.cancelCrossfade()
@@ -782,7 +811,10 @@ internal class PlaybackEngine(
                 },
                 pausePlayback = {
                     mainScope.launch {
-                        if (attachGeneration == generation) player?.pause()
+                        if (attachGeneration == generation) {
+                            playPauseFadeController.abortImmediate(player, "sleep_timer")
+                            player?.pause()
+                        }
                     }
                 },
             )
@@ -815,6 +847,7 @@ internal class PlaybackEngine(
         lyricsMetadataPublisher.resetAll()
         autoplayQueueFeeder.cancel()
         sleepTimerController.unbindPlayerCallbacks()
+        playPauseFadeController.detach()
         effects.detach()
         statusBarLyricsBridge.onPlaybackStateChanged(false)
         player?.removeListener(playerListener)
@@ -875,7 +908,7 @@ internal class PlaybackEngine(
                 initialPositionMs = initialPositionMs,
             )
             seekController.onTrackChanged(snapshot.currentItem?.queueItemId)
-            queueRestoreCoordinator.loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = true, prepareImmediately = true)
+            prepareFadeInAndLoadSnapshot(snapshot = snapshot, autoPlay = true, prepareImmediately = true)
             onActiveTrackBecameCurrent(snapshot, recordHistory = true)
             queueRestoreCoordinator.persistSnapshotAsync(snapshot)
             refreshUiState()
@@ -924,7 +957,7 @@ internal class PlaybackEngine(
                 shuffle = false,
             )
             seekController.onTrackChanged(snapshot.currentItem?.queueItemId)
-            queueRestoreCoordinator.loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = true, prepareImmediately = true)
+            prepareFadeInAndLoadSnapshot(snapshot = snapshot, autoPlay = true, prepareImmediately = true)
             onActiveTrackBecameCurrent(snapshot, recordHistory = true)
             queueRestoreCoordinator.persistSnapshotAsync(snapshot)
             refreshUiState()
@@ -998,32 +1031,20 @@ internal class PlaybackEngine(
         }
     }
 
-    fun togglePlayPause() {
-        runWithPlayer {
-            val exo = player ?: return@runWithPlayer
-            if (exo.isPlaying) exo.pause() else queueRestoreCoordinator.playInternal(exo)
-        }
+    fun togglePlayPause() = runWithPlayer {
+        val exo = player ?: return@runWithPlayer
+        if (playPauseFadeController.shouldToggleToPause(exo)) playPauseFadeController.requestPause(exo)
+        else playPauseFadeController.requestPlay(exo) { queueRestoreCoordinator.playInternal(exo) }
     }
-
-    fun play() {
-        runWithPlayer {
-            val exo = player ?: return@runWithPlayer
-            queueRestoreCoordinator.playInternal(exo)
-        }
-    }
-
-    fun pause() {
-        runWithPlayer { player?.pause() }
-    }
-
-    fun stopAndClearQueue() {
-        mainScope.launch { stopAndClearQueueOnMain() }
-    }
+    fun play() = runWithPlayer { val exo = player ?: return@runWithPlayer; playPauseFadeController.requestPlay(exo) { queueRestoreCoordinator.playInternal(exo) } }
+    fun pause() = runWithPlayer { player?.let(playPauseFadeController::requestPause) }
+    fun stopAndClearQueue() { mainScope.launch { stopAndClearQueueOnMain() } }
 
     private fun stopAndClearQueueOnMain() {
         queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = true)
         scrobblePlaybackSync.onQueueCleared(player)
         autoplayQueueFeeder.cancelNextTrackPreload(clearPrefetch = true)
+        playPauseFadeController.abortImmediate(player, "stop_clear")
         effects.onPlaybackInterrupted()
         crossfadeAndTicker.stop()
         lyricsMetadataPublisher.resetAll()
@@ -1212,11 +1233,7 @@ internal class PlaybackEngine(
         effects.applyReplayGain(snapshot)
         syncActiveTrackSpeed(snapshot)
         if (player != null) {
-            queueRestoreCoordinator.loadSnapshotIntoPlayer(
-                snapshot = snapshot,
-                autoPlay = autoPlay,
-                prepareImmediately = autoPlay,
-            )
+            prepareFadeInAndLoadSnapshot(snapshot = snapshot, autoPlay = autoPlay, prepareImmediately = autoPlay)
             if (autoPlay) {
                 onActiveTrackBecameCurrent(snapshot, recordHistory = true)
             } else {
@@ -1386,25 +1403,19 @@ internal class PlaybackEngine(
 
     fun setEqBandLevel(bandIndex: Int, levelMb: Int) = audioEffectsManager.setBandLevel(bandIndex, levelMb)
 
-    fun createSystemEqualizerIntent(packageName: String): Intent =
-        audioEffectsManager.createSystemEqualizerIntent(packageName)
+    fun createSystemEqualizerIntent(packageName: String): Intent = audioEffectsManager.createSystemEqualizerIntent(packageName)
 
     fun setOfflineMode(enabled: Boolean) = ioCoordinator.setOfflineMode(enabled)
 
-    fun observeDownloads(serverId: ServerId): Flow<ImmutableList<OfflineDownloadRecord>> =
-        offlineDownloadManager.observeDownloads(serverId)
+    fun observeDownloads(serverId: ServerId): Flow<ImmutableList<OfflineDownloadRecord>> = offlineDownloadManager.observeDownloads(serverId)
 
-    fun observeDownloadedSongIds(serverId: ServerId): Flow<Set<String>> =
-        offlineDownloadManager.observeCompletedSongIds(serverId)
+    fun observeDownloadedSongIds(serverId: ServerId): Flow<Set<String>> = offlineDownloadManager.observeCompletedSongIds(serverId)
 
-    fun downloadSong(song: Song, quality: OfflineDownloadQuality? = null) =
-        offlineDownloadManager.enqueueSong(song, quality)
+    fun downloadSong(song: Song, quality: OfflineDownloadQuality? = null) = offlineDownloadManager.enqueueSong(song, quality)
 
-    fun downloadAlbum(album: Album, songs: List<Song>, quality: OfflineDownloadQuality? = null) =
-        offlineDownloadManager.enqueueAlbum(album, songs, quality)
+    fun downloadAlbum(album: Album, songs: List<Song>, quality: OfflineDownloadQuality? = null) = offlineDownloadManager.enqueueAlbum(album, songs, quality)
 
-    fun downloadPlaylist(playlist: Playlist, songs: List<Song>, quality: OfflineDownloadQuality? = null) =
-        offlineDownloadManager.enqueuePlaylist(playlist, songs, quality)
+    fun downloadPlaylist(playlist: Playlist, songs: List<Song>, quality: OfflineDownloadQuality? = null) = offlineDownloadManager.enqueuePlaylist(playlist, songs, quality)
 
     fun pauseDownload(serverId: ServerId, songId: String) = offlineDownloadManager.pause(serverId, songId)
 
@@ -1422,73 +1433,37 @@ internal class PlaybackEngine(
 
     fun getOfflineDownloadsUsedBytes(): Long = streamCacheController.getOfflineDownloadsUsedBytes()
 
-    fun clearStreamCache() {
-        autoplayQueueFeeder.cancelNextTrackPreload(clearPrefetch = true)
-        ioCoordinator.clearStreamCache()
-    }
+    fun clearStreamCache() { autoplayQueueFeeder.cancelNextTrackPreload(clearPrefetch = true); ioCoordinator.clearStreamCache() }
 
-    suspend fun clearStreamCacheForServer(serverId: ServerId): Long {
-        autoplayQueueFeeder.cancelNextTrackPreload(clearServerId = serverId)
-        return streamCacheController.clearStreamCacheForServer(serverId)
-    }
+    suspend fun clearStreamCacheForServer(serverId: ServerId): Long { autoplayQueueFeeder.cancelNextTrackPreload(clearServerId = serverId); return streamCacheController.clearStreamCacheForServer(serverId) }
 
-    fun updateStreamCacheQuotaMb(limitMb: Int) {
-        if (limitMb <= 0) autoplayQueueFeeder.cancelNextTrackPreload()
-        ioCoordinator.updateStreamCacheQuotaMb(limitMb)
-    }
+    fun updateStreamCacheQuotaMb(limitMb: Int) { if (limitMb <= 0) autoplayQueueFeeder.cancelNextTrackPreload(); ioCoordinator.updateStreamCacheQuotaMb(limitMb) }
 
     fun triggerOfflineSync() = syncScheduler.scheduleSync()
 
-    fun setStatusBarLyricsEnabled(enabled: Boolean) {
-        statusBarLyricsBridge.setEnabled(enabled)
-        ioCoordinator.setStatusBarLyricsEnabled(enabled)
-    }
+    fun setStatusBarLyricsEnabled(enabled: Boolean) { statusBarLyricsBridge.setEnabled(enabled); ioCoordinator.setStatusBarLyricsEnabled(enabled) }
 
     fun setLockscreenLyricsEnabled(enabled: Boolean) = ioCoordinator.setLockscreenLyricsEnabled(enabled)
 
-    fun updateLiveLyricLine(text: String?) {
-        val song = queueManager.currentSnapshot.currentItem?.song
-        statusBarLyricsBridge.updateLiveLyricLine(
-            lyricLine = text,
-            title = song?.title,
-            artist = song?.displayArtist,
-        )
-    }
+    fun updateLiveLyricLine(text: String?) { val song = queueManager.currentSnapshot.currentItem?.song; statusBarLyricsBridge.updateLiveLyricLine(text, song?.title, song?.displayArtist) }
 
-    fun clearError() {
-        _uiState.update { it.copy(errorMessage = null, errorPluginCode = null) }
-    }
+    fun clearError() { _uiState.update { it.copy(errorMessage = null, errorPluginCode = null) } }
 
-    fun retryCurrentPlayback() {
-        runWithPlayer {
-            audioOutputFallbackCoordinator.retryCurrentPlayback(autoPlay = true)
-        }
-    }
+    fun retryCurrentPlayback() = runWithPlayer { audioOutputFallbackCoordinator.retryCurrentPlayback(autoPlay = true) }
 
     fun setDirectBypass(enabled: Boolean) = ioCoordinator.setDirectBypass(enabled)
 
-    fun setOutputBackendPreference(preference: AudioOutputBackendPreference) =
-        ioCoordinator.setOutputBackendPreference(preference)
+    fun setOutputBackendPreference(preference: AudioOutputBackendPreference) = ioCoordinator.setOutputBackendPreference(preference)
 
     fun setDsdOutputMode(mode: DsdOutputMode) = ioCoordinator.setDsdOutputMode(mode)
 
     fun onDopInvalidatedMidStream() = audioOutputFallbackCoordinator.onDopInvalidatedMidStream()
-
-    internal fun onAudioOutputStallFallback(lostBufferedMs: Long, resumePositionMs: Long?) =
-        audioOutputFallbackCoordinator.onAudioOutputStallFallback(lostBufferedMs, resumePositionMs)
-
-    @MainThread
-    internal fun invalidatePluginPlaybackAfterAuthChange() =
-        audioOutputFallbackCoordinator.invalidatePluginPlaybackAfterAuthChange()
-
+    internal fun onAudioOutputStallFallback(lostBufferedMs: Long, resumePositionMs: Long?) = audioOutputFallbackCoordinator.onAudioOutputStallFallback(lostBufferedMs, resumePositionMs)
+    @MainThread internal fun invalidatePluginPlaybackAfterAuthChange() = audioOutputFallbackCoordinator.invalidatePluginPlaybackAfterAuthChange()
     fun setBufferProfile(profile: AudioBufferProfile) = ioCoordinator.setBufferProfile(profile)
-
     fun setDspSettings(dspSettings: DspSettings) = ioCoordinator.setDspSettings(dspSettings)
-
     fun setPerDeviceProfilesEnabled(enabled: Boolean) = ioCoordinator.setPerDeviceProfilesEnabled(enabled)
-
     fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) = ioCoordinator.updatePerDeviceProfile(profile)
-
     fun setStreamingQualityCeiling(tier: AudioQualityTier) = ioCoordinator.setStreamingQualityCeiling(tier)
 
     private fun onActiveTrackBecameCurrent(
@@ -1539,11 +1514,36 @@ internal class PlaybackEngine(
     private fun syncPluginSandboxKeepAlive() {
         val keepAlive = pluginSandboxKeepAlive ?: return
         val currentSong = queueManager.currentSnapshot.currentItem?.song
-        val active = player?.isPlaying == true && currentSong?.serverId?.isPluginId == true
+        val active = playPauseFadeController.isEffectivelyPlaying(player) && currentSong?.serverId?.isPluginId == true
         if (active != lastReportedPluginSandboxKeepAlive) {
             lastReportedPluginSandboxKeepAlive = active
             keepAlive.setPluginPlaybackActive(active)
         }
+    }
+
+    private fun prepareFadeInAndLoadSnapshot(snapshot: PlaybackQueueSnapshot, autoPlay: Boolean, prepareImmediately: Boolean) {
+        val exo = player
+        if (autoPlay && exo != null && snapshot.items.isNotEmpty()) playPauseFadeController.prepareFadeInForStart(exo)
+        queueRestoreCoordinator.loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = autoPlay, prepareImmediately = prepareImmediately)
+        if (autoPlay && exo != null) playPauseFadeController.onPlaybackStateChanged(exo, exo.playbackState)
+    }
+
+    private fun shouldBypassPlayPauseFade(): Boolean = PlayPauseFadeBypassPolicy.shouldBypass(
+        settings = currentSettings,
+        sourceCapabilities = queueManager.currentSnapshot.currentItem?.song?.serverId?.let { sourceRegistry?.capabilitiesFor(it) },
+        activeDsdDeliveryMode = _uiState.value.audioTelemetry?.dsdDeliveryMode,
+    )
+
+    private fun onPlayPauseFadeIntentChanged() {
+        val exo = player
+        val effectivePlaying = playPauseFadeController.isEffectivelyPlaying(exo)
+        statusBarLyricsBridge.onPlaybackStateChanged(effectivePlaying)
+        lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
+        syncPluginSandboxKeepAlive()
+        refreshUiState(forceSnapClock = true)
+        if (effectivePlaying && exo?.isPlaying == true) crossfadeAndTicker.start()
+        else if (playPauseFadeController.isFadingOut) crossfadeAndTicker.stop()
+        onSessionPlaybackIntentChanged?.invoke()
     }
 
     private fun refreshUiState(forceSnapClock: Boolean = false, progressOnly: Boolean = false) =

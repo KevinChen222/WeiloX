@@ -45,6 +45,8 @@ internal object BackupArchiveCodec {
         "replayGainPreAmpDb",
         "crossfadeDurationSec",
         "crossfadeModeName",
+        "playPauseFadeEnabled",
+        "playPauseFadeDurationMs",
         "lyricsShowTranslation",
         "lyricsShowRomanization",
         "lyricsEnableLrcLib",

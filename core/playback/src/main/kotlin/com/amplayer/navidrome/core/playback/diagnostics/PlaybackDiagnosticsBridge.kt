@@ -25,6 +25,10 @@ data class PlaybackDiagnosticSnapshot(
     val xRunCount: Int? = null,
     val resolvedQualityTier: String? = null,
     val errorCode: String? = null,
+    val playPauseFadePhase: String? = null,
+    val lastPlayPauseFadeEvent: String? = null,
+    val lastPlayPauseFadeDurationMs: Int? = null,
+    val lastPlayPauseFadeReason: String? = null,
     val updatedMonoNanos: Long = 0L,
 )
 
@@ -146,6 +150,26 @@ object PlaybackDiagnosticsBridge {
         lastFailureErrorCode = errorCode
         latestSnapshot = latestSnapshot.copy(
             errorCode = errorCode,
+            updatedMonoNanos = nowMonoNanos,
+        )
+    }
+
+    /**
+     * Records a sanitized play/pause fade transition event when [DiagnosticsGate.BIT_PLAYBACK] is active.
+     */
+    fun recordPlayPauseFade(
+        phase: String,
+        event: String,
+        durationMs: Int,
+        reason: String,
+        nowMonoNanos: Long = System.nanoTime(),
+    ) {
+        if (!DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_PLAYBACK)) return
+        latestSnapshot = latestSnapshot.copy(
+            playPauseFadePhase = phase,
+            lastPlayPauseFadeEvent = event,
+            lastPlayPauseFadeDurationMs = durationMs,
+            lastPlayPauseFadeReason = reason,
             updatedMonoNanos = nowMonoNanos,
         )
     }

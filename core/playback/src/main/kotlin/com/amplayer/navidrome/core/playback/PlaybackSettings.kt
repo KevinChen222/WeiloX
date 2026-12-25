@@ -53,6 +53,8 @@ data class PlaybackSettings(
     val perDeviceProfiles: Map<AudioDeviceCategory, PerDeviceAudioProfile> = emptyMap(),
     val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM_CONVERSION,
     val streamingQualityCeiling: AudioQualityTier = AudioQualityTier.HI_RES,
+    val playPauseFadeEnabled: Boolean = DEFAULT_PLAY_PAUSE_FADE_ENABLED,
+    val playPauseFadeDurationMs: Int = DEFAULT_PLAY_PAUSE_FADE_MS,
 ) {
     init {
         require(replayGainPreAmpDb.isFinite() && replayGainPreAmpDb in MIN_PRE_AMP_DB..MAX_PRE_AMP_DB) {
@@ -66,6 +68,9 @@ data class PlaybackSettings(
         }
         require(playbackSpeed.isFinite() && playbackSpeed in PlaybackSpeedConfig.MIN_SPEED..PlaybackSpeedConfig.MAX_SPEED) {
             "playbackSpeed must be in ${PlaybackSpeedConfig.MIN_SPEED}..${PlaybackSpeedConfig.MAX_SPEED}"
+        }
+        require(playPauseFadeDurationMs in MIN_PLAY_PAUSE_FADE_MS..MAX_PLAY_PAUSE_FADE_MS) {
+            "playPauseFadeDurationMs must be in $MIN_PLAY_PAUSE_FADE_MS..$MAX_PLAY_PAUSE_FADE_MS"
         }
         for ((podcastKey, speed) in perPodcastPlaybackSpeeds) {
             require(podcastKey.isNotBlank()) { "perPodcastPlaybackSpeeds key must not be blank" }
@@ -175,6 +180,19 @@ data class PlaybackSettings(
         const val MIN_CACHE_SIZE_LIMIT_MB: Int = 0
         const val MAX_CACHE_SIZE_LIMIT_MB: Int = 16_384
         const val DEFAULT_CACHE_SIZE_LIMIT_MB: Int = 1024
+
+        const val DEFAULT_PLAY_PAUSE_FADE_ENABLED: Boolean = true
+        const val MIN_PLAY_PAUSE_FADE_MS: Int = 50
+        const val MAX_PLAY_PAUSE_FADE_MS: Int = 1_000
+        const val DEFAULT_PLAY_PAUSE_FADE_MS: Int = 200
+        const val PLAY_PAUSE_FADE_STEP_MS: Int = 50
+
+        fun sanitizePlayPauseFadeDurationMs(durationMs: Int): Int {
+            val clamped = durationMs.coerceIn(MIN_PLAY_PAUSE_FADE_MS, MAX_PLAY_PAUSE_FADE_MS)
+            val steps = ((clamped - MIN_PLAY_PAUSE_FADE_MS) + PLAY_PAUSE_FADE_STEP_MS / 2) / PLAY_PAUSE_FADE_STEP_MS
+            return (MIN_PLAY_PAUSE_FADE_MS + steps * PLAY_PAUSE_FADE_STEP_MS)
+                .coerceIn(MIN_PLAY_PAUSE_FADE_MS, MAX_PLAY_PAUSE_FADE_MS)
+        }
     }
 }
 
@@ -257,6 +275,12 @@ interface PlaybackSettingsRepository {
 
     suspend fun updateStreamingQualityCeiling(tier: AudioQualityTier) =
         updateSettings { it.copy(streamingQualityCeiling = tier) }
+
+    suspend fun updatePlayPauseFadeEnabled(enabled: Boolean) =
+        updateSettings { it.copy(playPauseFadeEnabled = enabled) }
+
+    suspend fun updatePlayPauseFadeDurationMs(durationMs: Int) =
+        updateSettings { it.copy(playPauseFadeDurationMs = PlaybackSettings.sanitizePlayPauseFadeDurationMs(durationMs)) }
 
     suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings)
 }

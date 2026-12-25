@@ -245,10 +245,10 @@ internal class AudioOutputFallbackCoordinator(
         host.mainScope.launch {
             val exo = host.player ?: return@launch
             if (!exo.playWhenReady ||
+                !host.isEffectivelyPlaying(exo) ||
                 exo.playbackState == Player.STATE_IDLE ||
                 exo.playbackState == Player.STATE_ENDED ||
-                exo.playerError != null ||
-                !exo.isCurrentMediaItemSeekable
+                exo.playerError != null || !exo.isCurrentMediaItemSeekable
             ) {
                 return@launch
             }
@@ -586,10 +586,10 @@ internal class AudioOutputFallbackCoordinator(
         val song = currentItem.song
         val exo = host.player
 
+        host.finalizePendingPauseForSeek()
         host.effects.cancelCrossfade()
         host.effects.resetCrossfadeAttempt()
         host.seekController.cancelPendingSeek()
-
         val totalDurationMs = resolveDurationMs(exo, song)
         val targetMs = positionMs.coerceIn(0L, totalDurationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
 

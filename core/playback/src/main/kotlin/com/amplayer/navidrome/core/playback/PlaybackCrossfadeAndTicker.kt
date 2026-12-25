@@ -119,7 +119,7 @@ internal class PlaybackCrossfadeAndTicker(
         } else {
             snapshot.positionMs
         }
-        val isPlayingNow = exo?.isPlaying == true
+        val isPlayingNow = host.isEffectivelyPlaying(exo)
         val isBufferingNow = exo?.playbackState == Player.STATE_BUFFERING
         val baseOffsetMs = if (host.seekController.activeQueueItemId == snapshot.currentItem?.queueItemId) {
             host.seekController.seekBaseOffsetMs
@@ -189,6 +189,9 @@ internal class PlaybackCrossfadeAndTicker(
                 dsdOutputMode = currentSettings.dsdOutputMode,
                 streamingQualityCeiling = currentSettings.streamingQualityCeiling,
                 isCurrentItemSeekable = isSeekableNow,
+                playPauseFadeEnabled = currentSettings.playPauseFadeEnabled,
+                playPauseFadeDurationMs = currentSettings.playPauseFadeDurationMs,
+                isPlayPauseFading = host.isPlayPauseFading,
                 bufferProfile = currentSettings.bufferProfile,
                 dspSettings = currentSettings.dspSettings,
                 perDeviceProfilesEnabled = currentSettings.perDeviceProfilesEnabled,

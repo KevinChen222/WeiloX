@@ -56,6 +56,9 @@ data class PlaybackUiState(
     val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM_CONVERSION,
     val streamingQualityCeiling: AudioQualityTier = AudioQualityTier.HI_RES,
     val isCurrentItemSeekable: Boolean = true,
+    val playPauseFadeEnabled: Boolean = PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_ENABLED,
+    val playPauseFadeDurationMs: Int = PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS,
+    val isPlayPauseFading: Boolean = false,
 ) {
     val hasQueue: Boolean
         get() = queueSnapshot.items.isNotEmpty()

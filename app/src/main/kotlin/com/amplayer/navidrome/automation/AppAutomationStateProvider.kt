@@ -125,6 +125,9 @@ class AppAutomationStateProvider internal constructor(
             dsdSampleRateHz?.let { put(EXTRA_DSD_SAMPLE_RATE_HZ, it.toString()) }
             val outputBackend = currentTelemetry?.backendKind ?: outputBackendKindProvider()
             outputBackend?.let { put(EXTRA_OUTPUT_BACKEND_KIND, it.name.lowercase(Locale.ROOT)) }
+            put(EXTRA_PLAY_PAUSE_FADE_ENABLED, playback.playPauseFadeEnabled.toString())
+            put(EXTRA_PLAY_PAUSE_FADE_DURATION_MS, playback.playPauseFadeDurationMs.toString())
+            put(EXTRA_PLAY_PAUSE_FADING, playback.isPlayPauseFading.toString())
         }
         val details = AutomationPlaybackStateDetails(
             positionMs = playback.positionMs,
@@ -202,6 +205,9 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_DSD_DELIVERY_MODE: String = "dsdDeliveryMode"
         const val EXTRA_DSD_SAMPLE_RATE_HZ: String = "dsdSampleRateHz"
         const val EXTRA_OUTPUT_BACKEND_KIND: String = "outputBackendKind"
+        const val EXTRA_PLAY_PAUSE_FADE_ENABLED: String = "playPauseFadeEnabled"
+        const val EXTRA_PLAY_PAUSE_FADE_DURATION_MS: String = "playPauseFadeDurationMs"
+        const val EXTRA_PLAY_PAUSE_FADING: String = "playPauseFading"
 
         const val DSD_DELIVERY_MODE_NONE: String = "none"
         const val DSD_DELIVERY_MODE_DSD_TO_PCM: String = "dsd_to_pcm"

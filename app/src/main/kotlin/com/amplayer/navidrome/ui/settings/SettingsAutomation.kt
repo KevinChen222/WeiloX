@@ -52,6 +52,39 @@ class SettingsAutomationContributor @Inject constructor() :
             supportedVia = listOf("settings", "settings.appearance", "settings.personalization"),
             type = AutomationTargetType.BUTTON.wireName,
         ),
+        UiTargetDescriptor(
+            id = TARGET_PLAY_PAUSE_FADE_ENABLED,
+            category = "settings",
+            description = "Play and pause fade-in/fade-out toggle inside personalization settings",
+            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.appearance", "settings.personalization"),
+            type = AutomationTargetType.SWITCH.wireName,
+        ),
+        UiTargetDescriptor(
+            id = TARGET_PLAY_PAUSE_FADE_DURATION_MS,
+            category = "settings",
+            description = "Play and pause fade duration slider (50..1000 ms, step 50 ms) inside personalization settings",
+            params = listOf(
+                UiTargetParamSpec(
+                    name = "value",
+                    type = "float",
+                    description = "Fade duration in milliseconds (50..1000, step 50) or normalized fraction (0.0..1.0)",
+                    min = 0.0,
+                    max = 1000.0,
+                ),
+            ),
+            supportedActions = listOf("read", UiNavActions.SET_SLIDER, "set", UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.appearance", "settings.personalization"),
+            type = AutomationTargetType.SLIDER.wireName,
+        ),
+        UiTargetDescriptor(
+            id = TARGET_PLAY_PAUSE_FADE_RESET,
+            category = "settings",
+            description = "Reset play and pause fade duration to default 200 ms inside personalization settings",
+            supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.appearance", "settings.personalization"),
+            type = AutomationTargetType.BUTTON.wireName,
+        ),
         pageTarget("settings.playback_audio", "Playback and audio quality subpage", via = listOf("settings")),
         pageTarget("settings.hifi_dsp", "Hi-Fi audio and DSP settings subpage", via = listOf("settings", "settings.playback_audio")),
         pageTarget("settings.audio_output", "Audio output backend, buffer and DSD subpage", via = listOf("settings", "settings.playback_audio")),
@@ -192,6 +225,21 @@ class SettingsAutomationContributor @Inject constructor() :
             NavigationNodeEdge(
                 nodeId = "settings.about.include_prereleases",
                 parentId = "settings.about",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = TARGET_PLAY_PAUSE_FADE_ENABLED,
+                parentId = "settings.personalization",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = TARGET_PLAY_PAUSE_FADE_DURATION_MS,
+                parentId = "settings.personalization",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = TARGET_PLAY_PAUSE_FADE_RESET,
+                parentId = "settings.personalization",
                 entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
             ),
         )

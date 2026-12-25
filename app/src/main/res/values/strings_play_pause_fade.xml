@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_play_pause_fade_section_header">Play &amp; Pause Transition</string>
+    <string name="settings_play_pause_fade_section_footer">Applies the same duration to both play fade-in and pause fade-out without changing system volume. Gapless track changes and immediate pauses on headphone disconnect are unaffected.</string>
+    <string name="settings_play_pause_fade_toggle_title">Play &amp; Pause Fade</string>
+    <string name="settings_play_pause_fade_toggle_subtitle">Smoothly fade volume in on play and out on pause</string>
+    <string name="settings_play_pause_fade_duration_title">Fade Duration</string>
+    <string name="settings_play_pause_fade_duration_ms">%1$d ms</string>
+    <string name="settings_play_pause_fade_reset">Reset</string>
+</resources>

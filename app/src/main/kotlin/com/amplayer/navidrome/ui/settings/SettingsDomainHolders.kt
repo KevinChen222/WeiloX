@@ -205,6 +205,8 @@ data class SettingsAudioActions(
     val onUpdateDspSettings: (DspSettings) -> Unit = {},
     val onSetPerDeviceProfilesEnabled: (Boolean) -> Unit = {},
     val onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
+    val onUpdatePlayPauseFadeEnabled: (Boolean) -> Unit = {},
+    val onUpdatePlayPauseFadeDurationMs: (Int) -> Unit = {},
 )
 
 @Immutable
@@ -251,6 +253,8 @@ internal fun bindSettingsAudioActions(
     onUpdateDspSettings = uiSettingsViewModel::updateDspSettings,
     onSetPerDeviceProfilesEnabled = uiSettingsViewModel::setPerDeviceProfilesEnabled,
     onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
+    onUpdatePlayPauseFadeEnabled = uiSettingsViewModel::updatePlayPauseFadeEnabled,
+    onUpdatePlayPauseFadeDurationMs = uiSettingsViewModel::updatePlayPauseFadeDurationMs,
 )
 
 internal fun bindSettingsNavigationActions(

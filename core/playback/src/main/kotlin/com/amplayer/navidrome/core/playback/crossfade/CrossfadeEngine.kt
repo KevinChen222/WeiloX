@@ -45,7 +45,12 @@ internal class CrossfadeEngine(
     private val createSecondaryPlayer: () -> PlayerAudioChain,
     private val onSecondaryPlayerReleased: () -> Unit = {},
     private val elapsedRealtimeMsProvider: (() -> Long)? = null,
+    private val applyPrimaryGain: ((Player?, Float) -> Unit)? = null,
 ) {
+    private fun writePrimaryGain(player: Player?, gain: Float) {
+        val writer = applyPrimaryGain
+        if (writer != null) writer(player, gain) else player?.volume = gain
+    }
     private var fadeJob: Job? = null
     private var focusFadeJob: Job? = null
     private var secondaryChain: PlayerAudioChain? = null
@@ -229,7 +234,7 @@ internal class CrossfadeEngine(
         } else {
             focusFadeJob?.cancel()
             focusFadeJob = null
-            focusVolumeBeforeFade?.let { primaryPlayer.volume = it }
+            focusVolumeBeforeFade?.let { writePrimaryGain(primaryPlayer, it) }
             focusVolumeBeforeFade = null
         }
 
@@ -312,7 +317,7 @@ internal class CrossfadeEngine(
                 } else {
                     maxAvailableFadeMediaMs
                 }
-                val fullVolume = primaryPlayer.volume
+                val fullVolume = if (applyPrimaryGain != null) 1f else primaryPlayer.volume
                 restoredFullVolume = fullVolume
                 primaryVolumeBeforeFade = fullVolume
                 while (isActive) {
@@ -325,12 +330,10 @@ internal class CrossfadeEngine(
                     val wallElapsedMediaMs = if (fadeStartElapsedMs != null) {
                         ((elapsedRealtimeMsProvider.invoke() - fadeStartElapsedMs).coerceAtLeast(0L)).toFloat() *
                             primaryPlayer.playbackParameters.speed
-                    } else {
-                        0f
-                    }
+                    } else 0f
                     val elapsedMs = maxOf(mediaElapsedMs, wallElapsedMediaMs)
                     val progress = (elapsedMs / fadeDurationMs).coerceIn(0f, 1f)
-                    primaryPlayer.volume = fullVolume * AutomixGainCurves.fadeOutGain(gainCurve, progress)
+                    writePrimaryGain(primaryPlayer, fullVolume * AutomixGainCurves.fadeOutGain(gainCurve, progress))
                     secondary.volume = fullVolume * AutomixGainCurves.fadeInGain(gainCurve, progress)
                     if (bassSwap.enabled) {
                         val (primaryDb, secondaryDb) = bassSwap.gainsAt(progress)
@@ -378,7 +381,7 @@ internal class CrossfadeEngine(
             val promotedChain = promoted ?: return@launch
             val accepted = isActive && isStillCurrent() && onCrossfadeComplete(promotedChain)
             if (!accepted) {
-                primaryPlayer.volume = restoredFullVolume
+                writePrimaryGain(primaryPlayer, restoredFullVolume)
                 releaseSecondaryPlayerInstance(promotedChain.player)
             }
         }
@@ -481,22 +484,21 @@ internal class CrossfadeEngine(
 
     fun fadeInAfterTransientFocusLoss(player: Player, durationMs: Long = TRANSIENT_FOCUS_FADE_IN_MS) {
         cancelFades(player)
-        val fullVolume = player.volume
+        val fullVolume = if (applyPrimaryGain != null) 1f else player.volume
         focusVolumeBeforeFade = fullVolume
         focusFadeJob = scope.launch {
             val safeDuration = durationMs.coerceAtLeast(50L)
             val startTime = kotlin.time.TimeSource.Monotonic.markNow()
-            player.volume = fullVolume * FOCUS_FADE_MIN_VOLUME
+            writePrimaryGain(player, fullVolume * FOCUS_FADE_MIN_VOLUME)
             while (isActive) {
                 val elapsedMs = startTime.elapsedNow().inWholeMilliseconds
                 val progress = (elapsedMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-                val gain = FOCUS_FADE_MIN_VOLUME +
-                    (1.0f - FOCUS_FADE_MIN_VOLUME) * CrossfadePolicy.logarithmicFadeInGain(progress)
-                player.volume = fullVolume * gain.coerceIn(0f, 1f)
+                val gain = FOCUS_FADE_MIN_VOLUME + (1.0f - FOCUS_FADE_MIN_VOLUME) * CrossfadePolicy.logarithmicFadeInGain(progress)
+                writePrimaryGain(player, fullVolume * gain.coerceIn(0f, 1f))
                 if (progress >= 1f) break
                 delay(RAMP_STEP_MS)
             }
-            player.volume = fullVolume
+            writePrimaryGain(player, fullVolume)
             focusVolumeBeforeFade = null
         }
     }
@@ -524,14 +526,14 @@ internal class CrossfadeEngine(
         cancelCrossfade(primaryPlayer)
         focusFadeJob?.cancel()
         focusFadeJob = null
-        focusVolumeBeforeFade?.let { primaryPlayer?.volume = it }
+        focusVolumeBeforeFade?.let { writePrimaryGain(primaryPlayer, it) }
         focusVolumeBeforeFade = null
     }
 
     private fun finishCrossfade(primaryPlayer: Player?) {
         activePrimaryDspChain?.clearTransientAutomixDsp()
         activePrimaryDspChain = null
-        primaryVolumeBeforeFade?.let { primaryPlayer?.volume = it }
+        primaryVolumeBeforeFade?.let { writePrimaryGain(primaryPlayer, it) }
         primaryVolumeBeforeFade = null
         val chain = secondaryChain
         chain?.dspChain?.clearTransientAutomixDsp()
@@ -543,9 +545,7 @@ internal class CrossfadeEngine(
         configureSecondaryGain = null
         removeSecondaryListener?.invoke()
         removeSecondaryListener = null
-        if (secondary != null) {
-            releaseSecondaryPlayerInstance(secondary)
-        }
+        if (secondary != null) releaseSecondaryPlayerInstance(secondary)
     }
 
     private fun releaseSecondaryPlayerInstance(player: ExoPlayer) {

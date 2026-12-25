@@ -48,6 +48,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
+import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.debug.DebugEventRecorder
@@ -78,6 +79,8 @@ internal fun PersonalizationSettingsPage(
     onCloseSettings: () -> Unit,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
+    playbackSettings: PlaybackSettings = PlaybackSettings(),
+    audioActions: SettingsAudioActions = SettingsAudioActions(),
 ) {
     val colors = AmTheme.colors
     val density = LocalDensity.current
@@ -176,6 +179,15 @@ internal fun PersonalizationSettingsPage(
                 ArtistPageStyleSettingsSection(
                     artistPageStyle = personalizationState.artistPageStyle,
                     onSetArtistPageStyle = personalizationActions.onSetArtistPageStyle,
+                )
+            }
+
+            item(key = "personalization_play_pause_fade") {
+                PlayPauseFadeSettingsSection(
+                    playPauseFadeEnabled = playbackSettings.playPauseFadeEnabled,
+                    playPauseFadeDurationMs = playbackSettings.playPauseFadeDurationMs,
+                    onSetPlayPauseFadeEnabled = audioActions.onUpdatePlayPauseFadeEnabled,
+                    onSetPlayPauseFadeDurationMs = audioActions.onUpdatePlayPauseFadeDurationMs,
                 )
             }
 

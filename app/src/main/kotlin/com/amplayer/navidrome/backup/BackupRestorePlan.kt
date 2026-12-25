@@ -30,6 +30,8 @@ internal data class ValidatedBackupRestorePlan(
     val replayGainPreAmpDb: Double,
     val crossfadeDurationSec: Int,
     val crossfadeMode: CrossfadeMode? = null,
+    val playPauseFadeEnabled: Boolean? = null,
+    val playPauseFadeDurationMs: Int? = null,
     val directBypass: Boolean?,
     val audioCacheLimitMb: Int? = null,
     val outputBackendPreference: AudioOutputBackendPreference? = null,

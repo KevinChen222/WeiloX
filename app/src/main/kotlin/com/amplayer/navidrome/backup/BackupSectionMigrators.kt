@@ -108,6 +108,8 @@ internal object BackupSectionMigrators {
             schemaVersion = AmPlayerBackupPayload.V2_SCHEMA_VERSION,
             streamingQualityCeilingKey = null,
             crossfadeModeName = null,
+            playPauseFadeEnabled = null,
+            playPauseFadeDurationMs = null,
             otherCacheLimitMb = null,
             cacheRefreshPresetName = null,
             imageCacheLimitMb = null,
@@ -181,6 +183,12 @@ internal object BackupSectionMigrators {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.let(::decodeBackupCrossfadeMode)
+        val playPauseFadeDurationMs = payload.playPauseFadeDurationMs?.let { durationMs ->
+            require(durationMs in PlaybackSettings.MIN_PLAY_PAUSE_FADE_MS..PlaybackSettings.MAX_PLAY_PAUSE_FADE_MS) {
+                "Backup playPauseFadeDurationMs is out of range"
+            }
+            PlaybackSettings.sanitizePlayPauseFadeDurationMs(durationMs)
+        }
         val audioCacheLimitMb = payload.audioCacheLimitMb?.also { limit ->
             require(limit in PlaybackSettings.MIN_CACHE_SIZE_LIMIT_MB..PlaybackSettings.MAX_CACHE_SIZE_LIMIT_MB) {
                 "Backup audioCacheLimitMb is out of range"
@@ -242,6 +250,8 @@ internal object BackupSectionMigrators {
             replayGainPreAmpDb = payload.replayGainPreAmpDb,
             crossfadeDurationSec = payload.crossfadeDurationSec,
             crossfadeMode = crossfadeMode,
+            playPauseFadeEnabled = payload.playPauseFadeEnabled,
+            playPauseFadeDurationMs = playPauseFadeDurationMs,
             directBypass = payload.directBypass,
             audioCacheLimitMb = audioCacheLimitMb,
             outputBackendPreference = outputBackendPreference,
