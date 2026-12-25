@@ -25,7 +25,7 @@
     <string name="settings_theme_mode_light">Light</string>
     <string name="settings_theme_mode_dark">Dark</string>
     <string name="settings_theme_mode_oled">OLED Black</string>
-    <string name="settings_theme_preview_listen_now">Listen Now</string>
+    <string name="settings_theme_preview_listen_now">Home</string>
     <string name="settings_app_icon_title">App Icon</string>
     <string name="settings_app_icon_default">Default Icon</string>
     <string name="settings_app_icon_alternate">Alternate Icon</string>
@@ -87,10 +87,10 @@
     <string name="settings_cache_status_cleared_used">Cleared · Used %1$s</string>
     <string name="settings_cache_status_used_with_suffix">Used %1$s · %2$s</string>
     <string name="settings_cache_status_used">Used %1$s</string>
-    <string name="settings_cache_prefix_freed">Freed </string>
-    <string name="settings_cache_prefix_remaining"> · Remaining </string>
-    <string name="settings_cache_prefix_cleared_used">Cleared · Used </string>
-    <string name="settings_cache_prefix_used">Used </string>
+    <string name="settings_cache_prefix_freed">"Freed "</string>
+    <string name="settings_cache_prefix_remaining">" · Remaining "</string>
+    <string name="settings_cache_prefix_cleared_used">"Cleared · Used "</string>
+    <string name="settings_cache_prefix_used">"Used "</string>
     <string name="settings_cache_protected_note">Synced library index, permanent offline downloads (used %1$s), local library, device playlists, and manual lyric offsets are unaffected by cache cleanup.</string>
     <string name="settings_cache_cleared_scoped_toast">Cleared %1$s (%2$s)</string>
     <string name="settings_cache_cleared_toast">Cleared %1$s</string>

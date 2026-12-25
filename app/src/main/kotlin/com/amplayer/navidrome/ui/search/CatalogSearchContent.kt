@@ -34,11 +34,13 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
@@ -120,6 +122,7 @@ internal fun SearchBrowseContent(
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
     val collapseState = rememberLargeTitleCollapseState(listState)
+    RegisterAutomationScrollContainer("search.browse", listState = listState, collapseState = collapseState)
     BindDockBackdropScrollState(listState)
     val density = LocalDensity.current
     val statusBarInsets = WindowInsets.statusBars
@@ -275,13 +278,10 @@ internal fun SearchBrowseContent(
         }
 
         AmPinnedGlassTopBar(
-            title = stringResource(R.string.bm_search_title),
-            visible = collapseState.isPinned,
+            title = stringResource(R.string.bm_search_title), visible = collapseState.isPinned,
             backdrop = topBarBackdrop,
-            canSampleBackdrop = { topBarBackdropEnabled },
-            onGlassVisibleChanged = { isTopBarGlassVisible = it },
-            useProgressiveScrim = true,
-            showCollapsedTitle = false,
+            canSampleBackdrop = { topBarBackdropEnabled }, onGlassVisibleChanged = { isTopBarGlassVisible = it },
+            useProgressiveScrim = true, showCollapsedTitle = false,
         )
     }
 }
@@ -405,7 +405,7 @@ internal fun LazyListScope.catalogActiveSearchItems(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = artist.name, style = AmTheme.typography.body, color = colors.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(text = stringResource(R.string.bm_search_artist_albums_subtitle, artist.albumCount), style = AmTheme.typography.caption1, color = colors.labelSecondary)
+                        Text(text = pluralStringResource(R.plurals.bm_search_artist_albums_subtitle_plural, artist.albumCount, artist.albumCount), style = AmTheme.typography.caption1, color = colors.labelSecondary)
                     }
                 }
                 if (index < searchState.results.artists.lastIndex) { AmHairlineDivider(startIndent = 76.dp) }

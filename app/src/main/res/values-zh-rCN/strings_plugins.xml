@@ -129,7 +129,7 @@
     <string name="search_no_more_results">已加载全部结果</string>
     <string name="plugin_home_empty_title">开始探索</string>
     <string name="plugin_home_empty_body">下拉刷新加载推荐内容，或前往搜索页检索单曲、专辑、艺人及歌单。</string>
-    <string name="plugin_search_empty_body">输入关键词检索单曲、专辑、艺人及歌单。</string>
+    <string name="plugin_search_empty_body">在下方输入关键词检索单曲、专辑、艺人及歌单。</string>
     <string name="plugin_home_retry">刷新</string>
     <string name="plugin_home_setup_required_title">请先配置服务器或登录</string>
     <string name="plugin_home_setup_required_body">请先配置服务器连接线路与账号凭据，或登录账号以加载此音源的内容。</string>

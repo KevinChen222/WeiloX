@@ -104,6 +104,7 @@ import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
 import com.amplayer.navidrome.ui.navigation.AlbumDockBackdropCoordinator
 import com.amplayer.navidrome.ui.navigation.AlbumDockBackdropSnapshot
+import com.amplayer.navidrome.ui.library.OfflinePlaybackErrorNoticeHost
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.DockBackdropTransitionSink
@@ -529,10 +530,9 @@ fun AppleMusicAppShell(
                             CustomArtworkFeedbackHost(uiSettingsViewModel)
                             AlbumPlaybackNoticeHost(libraryBrowseViewModel)
                             PluginMutationNoticeHost(libraryBrowseViewModel)
-                            PluginDeepLinkImportHost(
-                                pendingDeepLink = pendingPluginDeepLink,
-                                onConsumeDeepLink = onConsumePluginDeepLink,
-                            )
+                            OfflinePlaybackErrorNoticeHost(libraryBrowseViewModel) { playerSheetState.isExpanded }
+                            PluginDeepLinkImportHost(pendingDeepLink = pendingPluginDeepLink,
+                                onConsumeDeepLink = onConsumePluginDeepLink)
                             playerPluginAuthTargetServerId?.let { targetPluginServerId ->
                                 val playerPluginViewModel: PluginSourceViewModel = viewModel()
                                 LaunchedEffect(navState.isModalOpen) { if (navState.isModalOpen && playerPluginAuthVisible) playerPluginAuthVisible = false }

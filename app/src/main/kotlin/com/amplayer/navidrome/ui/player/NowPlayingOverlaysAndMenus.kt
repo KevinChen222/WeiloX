@@ -170,7 +170,7 @@ internal fun rememberNowPlayingMenuHandlers(
                 onPlayNext = queueActions.onPlayNextSong,
                 onPlayLater = queueActions.onPlayLaterSong,
                 onToggleStar = queueActions.onToggleFavoriteSong,
-                onDownload = { target ->
+                onDownload = if (song.serverId.isLocalFolderId) null else { target ->
                     val outcome = resolveSongDownloadActionOutcome(
                         isLocalFolder = target.serverId.isLocalFolderId,
                         isDownloaded = target.id in contextState.downloadedSongIds,
@@ -181,7 +181,7 @@ internal fun rememberNowPlayingMenuHandlers(
                     }
                     outcome.showNotice(toastController)
                 },
-                onShare = { target ->
+                onShare = if (song.serverId.isLocalFolderId) null else { target ->
                     songActions.shareSong(target)
                 },
                 onAddToPlaylist = { playlistActions.add(listOf(it)) },

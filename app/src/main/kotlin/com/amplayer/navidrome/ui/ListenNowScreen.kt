@@ -64,6 +64,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHitForCandidates
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
@@ -215,6 +216,7 @@ fun ListenNowScreen(
         songActions = songActions,
     )
     val collapseState = rememberLargeTitleCollapseState(listState)
+    RegisterAutomationScrollContainer("home", listState = listState, collapseState = collapseState)
     val scrollToTopActiveRef = remember { BooleanArray(1) }
     val latestIsRefreshing by rememberUpdatedState(isRefreshing)
     val latestOnRefresh by rememberUpdatedState(onRefresh)
@@ -240,10 +242,8 @@ fun ListenNowScreen(
     )
 
     BindDockScrollMinimization(
-        listState = listState,
-        onScrollMinimizedChanged = onScrollMinimizedChanged,
-        suppressMinimizationProvider = { scrollToTopActiveRef[0] },
-    )
+        listState = listState, onScrollMinimizedChanged = onScrollMinimizedChanged,
+        suppressMinimizationProvider = { scrollToTopActiveRef[0] })
 
     LaunchedEffect(reselectEvents, listState, viewportHeightFallbackPx) {
         if (reselectEvents == null) return@LaunchedEffect

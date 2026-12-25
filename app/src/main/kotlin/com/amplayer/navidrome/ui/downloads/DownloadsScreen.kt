@@ -7,6 +7,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -59,7 +61,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDownloadButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
@@ -108,7 +109,7 @@ import ui.feice.mochi.list.MochiSwipeRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.list.rows
 
-private val CacheQuotaPresetsMb = listOf(0, 512, 2048, 5120, 10240)
+internal val CacheQuotaPresetsMb = listOf(0, 512, 1024, 2048, 5120, 10240)
 private val DownloadsListItemSpacing = 16.dp
 
 /**
@@ -339,12 +340,10 @@ fun DownloadsScreen(
                         footer = stringResource(R.string.downloads_policy_section_footer),
                         animateHeight = false,
                     ) {
-                        WeiloMochiChipGroup(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            contentPadding = PaddingValues(0.dp),
-                            spacing = 8.dp,
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             DownloadPill(
                                 label = stringResource(R.string.downloads_quality_raw),
@@ -439,10 +438,11 @@ fun DownloadsScreen(
                                         .testTag("downloads_stream_cache_gauge"),
                                 )
                             }
-                            WeiloMochiChipGroup(
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(0.dp),
-                                spacing = 6.dp,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 CacheQuotaPresetsMb.forEach { mb ->
                                     val label = when (mb) {

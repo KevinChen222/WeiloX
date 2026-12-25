@@ -1,8 +1,7 @@
 package com.amplayer.navidrome.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,19 +32,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
-import com.amplayer.navidrome.automation.ui.automationTarget
-import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.automation.ui.uiAutomationTarget
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
@@ -58,8 +55,6 @@ import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdrop
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
-import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
-import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
@@ -77,6 +72,7 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.library.LibraryCategoryReorderCard
+import com.amplayer.navidrome.ui.library.LibraryEditToggleButton
 import com.amplayer.navidrome.ui.library.LibraryHeaderCollapseMetrics
 import com.amplayer.navidrome.ui.library.PluginCustomLibrarySectionsCard
 import com.amplayer.navidrome.ui.library.computeLibraryLargeHeaderSafeTranslationYPx
@@ -357,6 +353,7 @@ fun LibraryRootScreen(
         { if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else headerCollapseEndPx + headerPinThresholdPx + 1f }
     }
     var editMode by remember { mutableStateOf(false) }
+    BackHandler(enabled = editMode) { editMode = false }
 
     val normalizedOrder = remember(categoryOrder) {
         LibraryCategoryKey.normalizeOrder(categoryOrder.map { it.name })
@@ -425,7 +422,8 @@ fun LibraryRootScreen(
     } else {
         null
     }
-    val libraryAlbumRowCountHint = if (isPluginSource) {
+    val usePluginLibraryPreviews = isPluginSource && scopedPluginLibrary?.capabilities?.supportsFullCatalogSync != true
+    val libraryAlbumRowCountHint = if (usePluginLibraryPreviews) {
         ((scopedPluginLibrary?.savedAlbums?.size ?: 0) + 1) / 2
     } else {
         ((pagedAlbums?.itemCount ?: 0) + 1) / 2
@@ -518,6 +516,13 @@ fun LibraryRootScreen(
     val migrationBridge = rememberLegacyMigrationUiBridge()
     val pendingLegacyCount by migrationBridge.pendingLegacyCount.collectAsStateWithLifecycle()
     val showLegacyUpgradeNotice = shouldShowLegacyUpgradeNotice(activeServer?.isSubsonic == true, pendingLegacyCount)
+    val libraryTitle = stringResource(R.string.bm_library_title)
+    val editLabel = stringResource(if (editMode) R.string.bm_done else R.string.bm_edit)
+    val onToggleEdit: () -> Unit = {
+        haptics.tick()
+        if (!editMode) workingCategoryOrder = (pendingCommittedOrder ?: normalizedOrder).toList()
+        editMode = !editMode
+    }
 
     CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides rootTopChromeKey) {
         Box(
@@ -573,7 +578,6 @@ fun LibraryRootScreen(
                     contentPadding = PaddingValues(bottom = bottomClearance + 16.dp),
                 ) {
                     item(key = "library_large_header", contentType = "library_large_header") {
-                        val libraryTitle = stringResource(R.string.bm_library_title)
                         Box(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
                             AmLargeTitleHeader(
                                 title = libraryTitle,
@@ -599,25 +603,17 @@ fun LibraryRootScreen(
                                                     modifier = Modifier.widthIn(max = 124.dp),
                                                 )
                                             }
-                                            val editToggleInteraction = remember { MutableInteractionSource() }
-                                            val editLabel = stringResource(if (editMode) R.string.bm_done else R.string.bm_edit)
-                                            val onToggleEdit: () -> Unit = {
-                                                haptics.tick()
-                                                if (!editMode) workingCategoryOrder = (pendingCommittedOrder ?: normalizedOrder).toList()
-                                                editMode = !editMode
-                                            }
-                                            Text(
-                                                text = editLabel, style = AmTheme.typography.headline, color = colors.brandText,
-                                                modifier = Modifier.testTag("library_edit_toggle")
-                                                    .automationTarget("library.edit", AutomationTargetType.BUTTON, label = editLabel, selected = editMode, onClick = onToggleEdit)
-                                                    .clip(AmHardwareShapes.SearchField)
-                                                    .weiloTrackRowPressFeedback(shape = AmHardwareShapes.SearchField, interactionSource = editToggleInteraction, tint = colors.brandPrimary)
-                                                    .clickable(interactionSource = editToggleInteraction, indication = null, onClick = onToggleEdit)
-                                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                            LibraryEditToggleButton(
+                                                label = editLabel,
+                                                editMode = editMode,
+                                                onToggle = onToggleEdit,
                                             )
                                             if (activeServer != null && onOpenSettings != null) {
-                                                UserAvatarButton(initial = activeServer.avatarInitial(),
-                                                    onClick = onOpenSettings, isCompact = true)
+                                                UserAvatarButton(
+                                                    initial = activeServer.avatarInitial(),
+                                                    onClick = onOpenSettings,
+                                                    isCompact = true,
+                                                )
                                             }
                                         }
                                     }
@@ -710,7 +706,7 @@ fun LibraryRootScreen(
                             }
                         }
 
-                        if (isPluginSource) {
+                        if (usePluginLibraryPreviews) {
                             libraryRootPluginPreviewGridItems(
                                 colors = colors,
                                 scopedPluginLibrary = scopedPluginLibrary,
@@ -747,34 +743,38 @@ fun LibraryRootScreen(
                 }
 
                 AmPinnedGlassTopBar(
-                    title = stringResource(R.string.bm_library_title),
+                    title = libraryTitle,
                     visible = collapseState.isPinned,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .albumZoomSourceTopChrome(rootTopChromeKey),
+                    modifier = Modifier.align(Alignment.TopCenter).albumZoomSourceTopChrome(rootTopChromeKey),
                     backdrop = topBarBackdrop,
                     canSampleBackdrop = { topBarBackdropEnabled },
                     onGlassVisibleChanged = { isTopBarGlassVisible = it },
                     useProgressiveScrim = true,
                     showCollapsedTitle = false,
                     actions = {
-                        if (collapseState.isPinned && activeServer != null) {
+                        if (collapseState.isPinned) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.graphicsLayer {
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth().padding(start = 8.dp).graphicsLayer {
                                     alpha = computeLibraryPinnedActionsAlpha(readHeaderScrollPx(), headerPinThresholdPx, headerCollapseEndPx)
                                 },
                             ) {
-                                SourceSwitcherTriggerPill(
-                                    activeServer = activeServer,
-                                    runtimeState = routeRuntimeStates[activeServer.id],
-                                    pluginMeta = activePluginMeta,
-                                    onClick = { showSourceSwitcher = true },
-                                    isCompact = true,
+                                Text(
+                                    text = libraryTitle, style = AmTheme.typography.navInlineTitle, color = colors.labelPrimary,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).testTag("library_collapsed_title"),
                                 )
-                                if (onOpenSettings != null) {
-                                    UserAvatarButton(initial = activeServer.avatarInitial(), onClick = onOpenSettings, isCompact = true)
+                                if (activeServer != null) {
+                                    SourceSwitcherTriggerPill(
+                                        activeServer = activeServer, runtimeState = routeRuntimeStates[activeServer.id],
+                                        pluginMeta = activePluginMeta, onClick = { showSourceSwitcher = true },
+                                        isCompact = true, modifier = Modifier.widthIn(max = 124.dp),
+                                    )
+                                    LibraryEditToggleButton(label = editLabel, editMode = editMode, onToggle = onToggleEdit, horizontalPadding = 4.dp, verticalPadding = 4.dp)
+                                    if (onOpenSettings != null) {
+                                        UserAvatarButton(initial = activeServer.avatarInitial(), onClick = onOpenSettings, isCompact = true)
+                                    }
                                 }
                             }
                         }

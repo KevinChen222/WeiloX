@@ -131,6 +131,12 @@ fun SearchScreen(
     val colors = AmTheme.colors
     val activeSearchListState = rememberLazyListState()
     var scopeFilter by rememberSaveable { mutableStateOf(SearchScopeFilter.ALL) }
+    val latestOnSearchQueryChange by rememberUpdatedState(onSearchQueryChange)
+    LaunchedEffect(isSearchActive) {
+        if (!isSearchActive && searchQuery.isNotEmpty()) {
+            latestOnSearchQueryChange("")
+        }
+    }
     RegisterAutomationScrollContainer(
         containerId = "search",
         listState = if (isSearchActive) activeSearchListState else listState,
@@ -351,7 +357,7 @@ private fun SearchActiveContent(
                 }
             }
             .testTag("search_active_list"),
-        contentPadding = PaddingValues(top = statusBarTop + 12.dp, bottom = listBottomPadding),
+        contentPadding = PaddingValues(top = statusBarTop + 36.dp, bottom = listBottomPadding),
     ) {
         if (activeServer == null) {
             item(key = "search_active_no_server", contentType = "search_status") {

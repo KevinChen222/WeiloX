@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
@@ -99,6 +100,12 @@ internal fun LibraryMusicFoldersScreen(
     )
     RequestDockBackdropResampleOnChange(localFolderLocation, localDirectorySortMode)
     val collapseState = rememberLargeTitleCollapseState(listState)
+    RegisterAutomationScrollContainer(
+        containerId = if (isLocalFolder) "library.local_folder" else "library.folders",
+        aliasId = if (isLocalFolder) "library.folders" else "library.local_folder",
+        listState = listState,
+        collapseState = collapseState,
+    )
 
     val mergedLocalFolders = remember(isLocalFolder, activeServer?.primaryUrl, localFolders) {
         if (isLocalFolder && activeServer != null) {
