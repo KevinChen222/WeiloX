@@ -17,8 +17,6 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
-import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -37,7 +35,6 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.min
@@ -243,6 +240,7 @@ private class ProgressiveTopBlurElement(
         node.canSampleBackdrop = canSampleBackdrop
         node.onDrawOverlay = onDrawOverlay
         if (changed) {
+            node.invalidateRecordCache()
             node.invalidateDraw()
         }
     }
@@ -283,11 +281,11 @@ private class ProgressiveTopBlurNode(
     var onDrawOverlay: (DrawScope.(isBlurActive: Boolean, alpha: Float) -> Unit)?,
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
 
-    private var blurLayer: GraphicsLayer? = null
+    private val bakedBlurLayers = BakedOffscreenLayerPair()
+    private val blurRecordCache = BackdropLayerRecordCache()
     private var targetCoordinates: LayoutCoordinates? = null
     private var lastPosInWindow: Offset = Offset.Unspecified
     private var lastCoordSize: IntSize = IntSize.Zero
-
     private var cachedEffect: RenderEffect? = null
     private var cachedEffectValid: Boolean = false
     private var cachedLayerW: Int = -1
@@ -295,15 +293,13 @@ private class ProgressiveTopBlurNode(
     private var cachedActiveH: Int = -1
     private var cachedSigmaKey: Int = -1
     private var cachedFastKernel: Boolean = false
-
     private var cachedDefaultScrimColor: Color = Color.Unspecified
     private var cachedDefaultScrimHeight: Float = Float.NaN
     private var cachedDefaultBlurredBrush: Brush? = null
     private var cachedDefaultFallbackBrush: Brush? = null
 
     override fun onDetach() {
-        blurLayer?.let { requireGraphicsContext().releaseGraphicsLayer(it) }
-        blurLayer = null
+        bakedBlurLayers.release(requireGraphicsContext())
         targetCoordinates = null
         lastPosInWindow = Offset.Unspecified
         lastCoordSize = IntSize.Zero
@@ -311,15 +307,11 @@ private class ProgressiveTopBlurNode(
         cachedEffectValid = false
         cachedDefaultBlurredBrush = null
         cachedDefaultFallbackBrush = null
+        blurRecordCache.invalidate()
     }
 
-    private fun obtainOrCreateBlurLayer(): GraphicsLayer? {
-        val existing = blurLayer
-        if (existing != null && !existing.isReleased) return existing
-        if (!isAttached) return null
-        return requireGraphicsContext().createGraphicsLayer().apply {
-            compositingStrategy = LayerCompositingStrategy.Auto
-        }.also { blurLayer = it }
+    internal fun invalidateRecordCache() {
+        blurRecordCache.invalidate()
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
@@ -371,48 +363,34 @@ private class ProgressiveTopBlurNode(
                 maxBlurRadiusPx = maxBlurRadius.toPx(),
             )
             if (spec.active) {
-                val layer = obtainOrCreateBlurLayer()
+                val graphicsContext = requireGraphicsContext()
+                val layer = bakedBlurLayers.obtainSource(isAttached, graphicsContext)
+                val bakedLayer = bakedBlurLayers.obtainBaked(isAttached, graphicsContext)
                 val effect = obtainCachedProgressiveBlurEffect(spec)
-                if (layer != null && effect != null) {
-                    if (layer.renderEffect !== effect) {
-                        layer.renderEffect = effect
-                    }
-                    if (layer.alpha != a) {
-                        layer.alpha = a
-                    }
-
-                    val topLeft = try {
-                        sourceCoords.localPositionOf(targetCoords, Offset.Zero)
-                    } catch (_: Exception) {
-                        targetCoords.positionInWindow() - sourceCoords.positionInWindow()
-                    }
-                    val bottomRight = try {
-                        sourceCoords.localPositionOf(targetCoords, Offset(width, height))
-                    } catch (_: Exception) {
-                        topLeft + Offset(width, height)
-                    }
-                    val spanX = bottomRight.x - topLeft.x
-                    val spanY = bottomRight.y - topLeft.y
-                    val liveScaleX = if (spanX.isFinite() && abs(spanX) > 1f) spanX / width else 1f
-                    val liveScaleY = if (spanY.isFinite() && abs(spanY) > 1f) spanY / height else 1f
-                    val invSx = spec.samplingScale / liveScaleX
-                    val invSy = spec.samplingScale / liveScaleY
-
-                    layer.record(size = IntSize(spec.scaledWidth, spec.layerHeight)) {
-                        withTransform({
-                            scale(scaleX = invSx, scaleY = invSy, pivot = Offset.Zero)
-                            translate(left = -topLeft.x, top = -topLeft.y)
-                        }) {
-                            drawLayer(rawBackdrop.graphicsLayer)
-                        }
-                    }
+                if (layer != null && bakedLayer != null && effect != null) {
+                    recordCachedBackdropLayers(
+                        cache = blurRecordCache,
+                        bakedLayer = bakedLayer,
+                        sourceLayer = layer,
+                        backdrop = backdrop,
+                        sourceCoords = sourceCoords,
+                        targetCoords = targetCoords,
+                        width = width,
+                        height = height,
+                        samplingScale = spec.samplingScale,
+                        layerW = spec.scaledWidth,
+                        layerH = spec.layerHeight,
+                        scaledPad = 0,
+                        alpha = a,
+                        primaryEffect = effect,
+                    )
 
                     val invScale = 1f / spec.samplingScale
                     clipRect(left = 0f, top = 0f, right = width, bottom = height) {
                         withTransform({
                             scale(scaleX = invScale, scaleY = invScale, pivot = Offset.Zero)
                         }) {
-                            drawLayer(layer)
+                            drawLayer(bakedLayer)
                         }
                     }
                     didDrawBlur = true

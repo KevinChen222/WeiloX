@@ -147,6 +147,7 @@ internal class FreezableLayerBackdrop(
     internal var layerCoordinates: LayoutCoordinates? by mutableStateOf(null)
     internal var hasRecorded: Boolean by mutableStateOf(false)
     internal var isSourceEnabled: Boolean by mutableStateOf(true)
+    internal var isRecordingFrozen: Boolean = false
     internal var layer0DrawEpoch: Long = 0L
     internal var layer0ActiveUntilNs: Long = 0L
     private var inverseLayerScope: BackdropInverseLayerScope? = null
@@ -311,13 +312,10 @@ internal class FreezableLayerBackdropElement(
         node.maxRecordHeightPxProvider = maxRecordHeightPxProvider
         node.lastFreezeState = nextFrozen
         if (backdrop != null) {
-            if (backdrop.isSourceEnabled != enabled) {
-                backdrop.isSourceEnabled = enabled
-            }
+            if (backdrop.isSourceEnabled != enabled) backdrop.isSourceEnabled = enabled
+            backdrop.isRecordingFrozen = nextFrozen
             val coords = node.latestCoordinates
-            if (backdropChanged && coords != null && coords.isAttached) {
-                backdrop.layerCoordinates = coords
-            }
+            if (backdropChanged && coords != null && coords.isAttached) backdrop.layerCoordinates = coords
             if (enabled && (enabledChanged || backdropChanged || unfroze || heightCapChanged)) {
                 backdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
             }
@@ -446,6 +444,7 @@ internal class FreezableLayerBackdropNode(
         }
         val isFrozen = freezeRecording?.invoke() == true
         lastFreezeState = isFrozen
+        activeBackdrop.isRecordingFrozen = isFrozen
         if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordFreezeState(LiquidGlassDiagnosticsBridge.backdropIdFor(activeBackdrop.recordingToken), isFrozen)
         if (
             shouldSkipBackdropRecord(

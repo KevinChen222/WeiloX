@@ -5,6 +5,8 @@ package ui.feice.mochi.effect.content
 
 import android.graphics.BlendMode
 import android.graphics.Color
+import android.graphics.ColorSpace
+import android.graphics.HardwareBufferRenderer
 import android.graphics.HardwareRenderer
 import android.graphics.Paint
 import android.graphics.PixelFormat
@@ -13,10 +15,13 @@ import android.graphics.RenderNode
 import android.graphics.Shader
 import android.hardware.HardwareBuffer
 import android.media.ImageReader
+import android.os.Build
 import android.os.Looper
 import android.os.MessageQueue
 import androidx.annotation.RequiresApi
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -49,41 +54,10 @@ internal object MochiBlurWarmup {
             delay(InitialDelayMs)
             waitUntilIdleAndNotScrolling()
             val size = 64
-            val reader = ImageReader.newInstance(
-                size,
-                size,
-                PixelFormat.RGBA_8888,
-                3,
-                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT,
-            )
-            val renderer = HardwareRenderer()
-            try {
-                renderer.setSurface(reader.surface)
-                val root = RenderNode("mochi-blur-warmup").apply { setPosition(0, 0, size, size) }
-                val content = RenderNode("mochi-blur-warmup-content").apply { setPosition(0, 0, size, size) }
-                val paint = Paint().apply { color = Color.BLACK }
-                renderer.setContentRoot(root)
-                for (i in RepresentativeRadii.indices) {
-                    if (i > 0) {
-                        delay(StepIntervalMs)
-                        waitUntilIdleAndNotScrolling()
-                    }
-                    val r = RepresentativeRadii[i]
-                    content.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.DECAL))
-                    content.beginRecording().apply { drawCircle(size / 2f, size / 2f, size / 4f, paint) }
-                    content.endRecording()
-                    root.beginRecording().apply {
-                        drawColor(Color.TRANSPARENT, BlendMode.CLEAR)
-                        drawRenderNode(content)
-                    }
-                    root.endRecording()
-                    renderer.createRenderRequest().syncAndDraw()
-                    reader.acquireLatestImage()?.close()
-                }
-                reader.acquireLatestImage()?.close()
-            } finally {
-                renderer.destroy()
-                reader.close()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                runWithHardwareBufferRenderer(size)
+            } else {
+                runWithHardwareRenderer(size)
             }
         } catch (e: CancellationException) {
             started.set(false)
@@ -91,6 +65,178 @@ internal object MochiBlurWarmup {
         } catch (_: Throwable) {
             // 预热失败不影响任何功能，只是第一次过渡可能多编一次着色器
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private suspend fun runWithHardwareBufferRenderer(size: Int) {
+        val buffer = HardwareBuffer.create(
+            size,
+            size,
+            HardwareBuffer.RGBA_8888,
+            1,
+            HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT,
+        )
+        val renderer = HardwareBufferRenderer(buffer)
+        val root = RenderNode("mochi-blur-warmup").apply { setPosition(0, 0, size, size) }
+        val content = RenderNode("mochi-blur-warmup-content").apply { setPosition(0, 0, size, size) }
+        val paint = Paint().apply { color = Color.BLACK }
+        val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
+        try {
+            renderer.setContentRoot(root)
+            for (i in RepresentativeRadii.indices) {
+                if (i > 0) {
+                    delay(StepIntervalMs)
+                    waitUntilIdleAndNotScrolling()
+                }
+                recordBlurStep(root, content, paint, size, RepresentativeRadii[i])
+                val pendingResult = AtomicReference<HardwareBufferRenderer.RenderResult?>(null)
+                try {
+                    withTimeoutOrNull(300L) {
+                        suspendCancellableCoroutine<HardwareBufferRenderer.RenderResult> { cont ->
+                            val completed = AtomicBoolean(false)
+                            renderer.obtainRenderRequest()
+                                .setColorSpace(srgb)
+                                .draw({ it.run() }) { result ->
+                                    if (completed.compareAndSet(false, true) && cont.isActive) {
+                                        pendingResult.set(result)
+                                        cont.resume(result)
+                                    } else {
+                                        closeFenceQuietly(result)
+                                    }
+                                }
+                        }
+                    }
+                    pendingResult.getAndSet(null)?.let(::awaitAndCloseWarmupFence)
+                } finally {
+                    pendingResult.getAndSet(null)?.let(::closeFenceQuietly)
+                }
+            }
+        } finally {
+            closeApi34Resources(renderer, buffer, root, content)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun awaitAndCloseWarmupFence(result: HardwareBufferRenderer.RenderResult) {
+        val fence = result.fence
+        try {
+            if (result.status == HardwareBufferRenderer.RenderResult.SUCCESS && fence.isValid) {
+                fence.await(Duration.ofMillis(250L))
+            }
+        } catch (_: Throwable) {
+        } finally {
+            try {
+                fence.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun closeFenceQuietly(result: HardwareBufferRenderer.RenderResult) {
+        try {
+            result.fence.close()
+        } catch (_: Throwable) {
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun closeApi34Resources(
+        renderer: HardwareBufferRenderer,
+        buffer: HardwareBuffer,
+        root: RenderNode,
+        content: RenderNode,
+    ) {
+        try {
+            if (!renderer.isClosed) renderer.close()
+        } catch (_: Throwable) {
+        }
+        root.discardDisplayList()
+        content.discardDisplayList()
+        try {
+            if (!buffer.isClosed) buffer.close()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private suspend fun runWithHardwareRenderer(size: Int) {
+        val reader = ImageReader.newInstance(
+            size,
+            size,
+            PixelFormat.RGBA_8888,
+            3,
+            HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT,
+        )
+        val renderer = HardwareRenderer()
+        val root = RenderNode("mochi-blur-warmup").apply { setPosition(0, 0, size, size) }
+        val content = RenderNode("mochi-blur-warmup-content").apply { setPosition(0, 0, size, size) }
+        val paint = Paint().apply { color = Color.BLACK }
+        try {
+            renderer.setSurface(reader.surface)
+            renderer.setContentRoot(root)
+            for (i in RepresentativeRadii.indices) {
+                if (i > 0) {
+                    delay(StepIntervalMs)
+                    waitUntilIdleAndNotScrolling()
+                }
+                recordBlurStep(root, content, paint, size, RepresentativeRadii[i])
+                renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+                reader.acquireLatestImage()?.close()
+            }
+            reader.acquireLatestImage()?.close()
+        } finally {
+            closeApi33Resources(renderer, reader, root, content)
+        }
+    }
+
+    private fun closeApi33Resources(
+        renderer: HardwareRenderer,
+        reader: ImageReader,
+        root: RenderNode,
+        content: RenderNode,
+    ) {
+        try {
+            renderer.stop()
+        } catch (_: Throwable) {
+        }
+        try {
+            renderer.setSurface(null)
+        } catch (_: Throwable) {
+        }
+        try {
+            renderer.destroy()
+        } catch (_: Throwable) {
+        }
+        root.discardDisplayList()
+        content.discardDisplayList()
+        try {
+            while (true) {
+                val img = reader.acquireNextImage() ?: break
+                img.close()
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            reader.close()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun recordBlurStep(
+        root: RenderNode,
+        content: RenderNode,
+        paint: Paint,
+        size: Int,
+        radius: Float,
+    ) {
+        content.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL))
+        content.beginRecording().apply { drawCircle(size / 2f, size / 2f, size / 4f, paint) }
+        content.endRecording()
+        root.beginRecording().apply {
+            drawColor(Color.TRANSPARENT, BlendMode.CLEAR)
+            drawRenderNode(content)
+        }
+        root.endRecording()
     }
 
     private suspend fun waitUntilIdleAndNotScrolling() {

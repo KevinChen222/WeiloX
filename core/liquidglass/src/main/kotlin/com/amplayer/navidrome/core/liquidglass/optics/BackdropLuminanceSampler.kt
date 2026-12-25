@@ -1,11 +1,8 @@
 package com.amplayer.navidrome.core.liquidglass.optics
 
-import android.graphics.Bitmap
 import android.graphics.Rect as AndroidRect
 import android.os.Build
-import android.os.HandlerThread
 import android.os.SystemClock
-import android.view.PixelCopy
 import android.view.View
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -25,15 +22,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
@@ -44,7 +34,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
@@ -53,12 +42,9 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Live adaptive behind-dock state consumed jointly by the bottom gradient shadow and the dock's
@@ -334,7 +320,6 @@ fun rememberAdaptiveDockBackdropState(
     val view = LocalView.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
-    val probeLayer = rememberGraphicsLayer()
 
     val currentSheetExpandProgress by rememberUpdatedState(sheetExpandProgress)
     val currentBackdrop by rememberUpdatedState(backdrop)
@@ -458,15 +443,21 @@ fun rememberAdaptiveDockBackdropState(
         }
     }
 
-    // Reusable background HandlerThread + tiny 24x6 PixelCopy buffer (allocated lazily, freed on dispose).
+    // Reusable async hardware probe (API 34+ HardwareBufferRenderer, API 33 persistent ImageReader)
+    // and background PixelCopy fallback, freed with producer-before-consumer ordering on dispose.
+    val layerProbeRenderer = remember {
+        BackdropLayerProbeRenderer(width = LAYER_PROBE_WIDTH, height = LAYER_PROBE_HEIGHT)
+    }
     val pixelCopyResources = remember {
         PixelCopyProbeResources(width = PIXEL_COPY_PROBE_WIDTH, height = PIXEL_COPY_PROBE_HEIGHT)
     }
-    DisposableEffect(pixelCopyResources) {
-        onDispose { pixelCopyResources.release() }
+    DisposableEffect(layerProbeRenderer, pixelCopyResources) {
+        onDispose {
+            layerProbeRenderer.release()
+            pixelCopyResources.release()
+        }
     }
 
-    val layerProbeBuffer = remember { IntArray(LAYER_PROBE_WIDTH * LAYER_PROBE_HEIGHT) }
     val probeBandHeightPx = with(density) { PIXEL_COPY_PROBE_BAND_DP.dp.toPx() }
 
     // Event-driven one-shot settled sampler: runs strictly after scroll stops or discrete triggers.
@@ -532,8 +523,7 @@ fun rememberAdaptiveDockBackdropState(
             view = view,
             activeBackdrop = currentBackdrop,
             probeBounds = probeBounds,
-            probeLayer = probeLayer,
-            layerProbeBuffer = layerProbeBuffer,
+            layerProbeRenderer = layerProbeRenderer,
             pixelCopyResources = pixelCopyResources,
             probeBandHeightPx = probeBandHeightPx,
             density = density,
@@ -650,8 +640,7 @@ private suspend fun captureSettledBackdropSample(
     view: View,
     activeBackdrop: LiquidBackdrop?,
     probeBounds: DockBackdropProbeBounds,
-    probeLayer: GraphicsLayer,
-    layerProbeBuffer: IntArray,
+    layerProbeRenderer: BackdropLayerProbeRenderer,
     pixelCopyResources: PixelCopyProbeResources,
     probeBandHeightPx: Float,
     density: Density,
@@ -661,78 +650,32 @@ private suspend fun captureSettledBackdropSample(
     config: BackdropLuminanceConfig,
     isScrollingProvider: () -> Boolean = { false },
 ): BackdropLuminanceSample? {
-    // 1. Primary path (API 33+): bounded retry (max 3 frames) in case layer is mid-recording or first-paint
+    // 1. Primary path (API 33+): async reused HardwareBufferRenderer (API 34+) or persistent
+    // HardwareRenderer+ImageReader (API 33) with bounded retry while layer settles first-paint.
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && activeBackdrop != null) {
         repeat(MAX_LAYER_CAPTURE_ATTEMPTS) { attempt ->
             withFrameNanos { }
             if (isScrollingProvider()) return null
             val rootRect = probeBounds.resolveRootRect()
+            val sourceLayer = activeBackdrop.raw.graphicsLayer
             if (
                 rootRect.width >= 8f &&
                 rootRect.height >= 8f &&
-                !activeBackdrop.raw.graphicsLayer.isReleased &&
+                !sourceLayer.isReleased &&
                 !LiquidBackdropRecordingGuard.isRecording()
             ) {
-                val layerSize = activeBackdrop.raw.graphicsLayer.size
+                val layerSize = sourceLayer.size
                 if (layerSize.width > 0 && layerSize.height > 0) {
-                    val sample = try {
-                        val sampleWidth = rootRect.width.coerceAtLeast(8f)
-                        val sampleHeight = rootRect.height.coerceAtLeast(8f)
-                        probeLayer.record(
-                            density = density,
-                            layoutDirection = layoutDirection,
-                            size = IntSize(LAYER_PROBE_WIDTH, LAYER_PROBE_HEIGHT),
-                        ) {
-                            scale(
-                                scaleX = LAYER_PROBE_WIDTH.toFloat() / sampleWidth,
-                                scaleY = LAYER_PROBE_HEIGHT.toFloat() / sampleHeight,
-                                pivot = Offset.Zero,
-                            ) {
-                                translate(left = -rootRect.left, top = -rootRect.top) {
-                                    drawLayer(activeBackdrop.raw.graphicsLayer)
-                                }
-                            }
-                        }
-                        if (isScrollingProvider()) {
-                            null
-                        } else {
-                            val hwOrSw = probeLayer.toImageBitmap().asAndroidBitmap()
-                            withContext(Dispatchers.Default) {
-                                val readable = if (
-                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                                    hwOrSw.config == Bitmap.Config.HARDWARE
-                                ) {
-                                    val copied = hwOrSw.copy(Bitmap.Config.ARGB_8888, false)
-                                    hwOrSw.recycle()
-                                    copied
-                                } else {
-                                    hwOrSw
-                                }
-                                if (readable == null) return@withContext null
-                                try {
-                                    if (readable.width == LAYER_PROBE_WIDTH && readable.height == LAYER_PROBE_HEIGHT) {
-                                        readable.getPixels(layerProbeBuffer, 0, LAYER_PROBE_WIDTH, 0, 0, LAYER_PROBE_WIDTH, LAYER_PROBE_HEIGHT)
-                                        analyzeBackdropPixels(
-                                            argbPixels = layerProbeBuffer,
-                                            width = LAYER_PROBE_WIDTH,
-                                            height = LAYER_PROBE_HEIGHT,
-                                            sampleRegions = sampleRegions,
-                                            surfaceVeil = surfaceVeil,
-                                            config = config,
-                                        )
-                                    } else {
-                                        null
-                                    }
-                                } finally {
-                                    readable.recycle()
-                                }
-                            }
-                        }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Throwable) {
-                        null
-                    }
+                    val sample = layerProbeRenderer.sampleBackdropRect(
+                        sourceLayer = sourceLayer,
+                        rootRect = rootRect,
+                        density = density,
+                        layoutDirection = layoutDirection,
+                        sampleRegions = sampleRegions,
+                        surfaceVeil = surfaceVeil,
+                        config = config,
+                    )
+                    if (isScrollingProvider()) return null
                     if (sample != null) return sample
                 }
             }
