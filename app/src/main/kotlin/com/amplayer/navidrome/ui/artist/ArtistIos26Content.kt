@@ -344,7 +344,10 @@ internal fun ArtistIos26Content(
                         artworkBorder = artworkBorder,
                         secondaryCircleFill = secondaryCircleFill,
                         onOpenSimilarArtist = shellActions.onOpenSimilarArtist,
-                        horizontalPadding = metrics.horizontalPadding,
+                        style = ArtistSimilarArtistsStyle(
+                            horizontalPadding = metrics.horizontalPadding,
+                            secondaryInk = secondaryInk,
+                        ),
                         titleOverride = resolvedPage.similarArtistsPluginSection?.title,
                     )
                 }

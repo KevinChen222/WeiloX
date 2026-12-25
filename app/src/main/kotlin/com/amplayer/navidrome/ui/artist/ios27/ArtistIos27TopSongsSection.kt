@@ -93,7 +93,8 @@ internal fun ArtistIos27TopSongsSection(
                 .padding(
                     start = metrics.horizontalPadding,
                     end = metrics.horizontalPadding,
-                    bottom = metrics.sectionHeaderToContentGap,
+                    // Song rows include 4.dp vertical padding, so 11.dp here yields 15.dp to Row 1 cover top.
+                    bottom = (metrics.sectionHeaderToContentGap - 4.dp).coerceAtLeast(8.dp),
                 )
                 .then(
                     if (showChevron) {

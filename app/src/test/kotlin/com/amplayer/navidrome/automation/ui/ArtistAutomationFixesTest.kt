@@ -399,6 +399,10 @@ class ArtistAutomationFixesTest {
         assertTrue("click" in styleDescriptor.supportedActions)
         assertTrue("scroll" in styleDescriptor.supportedActions)
 
+        assertEquals(ArtistPageStyle.IOS_27, ArtistPageStyle.Default)
+        val defaultUnavailable = AppUiAutomationHostBridge.resolveUnavailableArtistStyleTargets(ArtistPageStyle.Default)
+        assertTrue(defaultUnavailable.isEmpty())
+
         val ios26Unavailable = AppUiAutomationHostBridge.resolveUnavailableArtistStyleTargets(ArtistPageStyle.IOS_26)
         assertEquals(
             setOf("library.artist.detail.share", "library.artist.detail.info", "library.artist.detail.latest_release"),

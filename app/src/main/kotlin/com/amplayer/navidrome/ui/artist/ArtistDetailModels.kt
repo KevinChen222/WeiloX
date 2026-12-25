@@ -169,7 +169,7 @@ internal fun selectBestArtistHeroImage(
 }
 
 internal fun resolveHeroImageAlignment(focalPoint: PluginNormalizedPoint?): Alignment {
-    if (focalPoint == null) return Alignment.Center
+    if (focalPoint == null || !focalPoint.x.isFinite() || !focalPoint.y.isFinite()) return Alignment.Center
     val horizontalBias = (focalPoint.x * 2f - 1f).coerceIn(-1f, 1f)
     val verticalBias = (focalPoint.y * 2f - 1f).coerceIn(-1f, 1f)
     return BiasAlignment(horizontalBias = horizontalBias, verticalBias = verticalBias)

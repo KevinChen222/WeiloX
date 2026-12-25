@@ -80,6 +80,14 @@ class ArtistIos27MathTest {
         assertEquals(6.dp, metrics.cardCornerRadius)
         assertEquals(36.dp, metrics.sectionInterGroupGap)
         assertEquals(15.dp, metrics.sectionHeaderToContentGap)
+
+        // F0 vertical anchors on 402x874 canvas: title center ~378, play center ~445.5, latest top ~505.5
+        val titleCenterY = metrics.heroTitleTopOffset.value + 34f * 0.5f
+        val playCenterY = metrics.heroTitleTopOffset.value + 34f + 15f + 72f * 0.5f
+        val latestTopY = metrics.heroTitleTopOffset.value + 34f + 15f + 72f + 24f
+        assertEquals(378f, titleCenterY, 1.0f)
+        assertEquals(445.5f, playCenterY, 1.0f)
+        assertEquals(505.5f, latestTopY, 1.0f)
     }
 
     @Test
@@ -198,6 +206,17 @@ class ArtistIos27MathTest {
         val boxAlign = resolveIos27HeroAlignment(safeBoxOnly) as BiasAlignment
         assertEquals(0.4f, boxAlign.horizontalBias, 0.001f)
         assertEquals(-0.4f, boxAlign.verticalBias, 0.001f)
+
+        val wideGroupShot = PluginArtistHeroImage(
+            url = "https://img/group",
+            safeBox = PluginNormalizedRect(0.05f, 0.15f, 0.95f, 0.65f),
+        )
+        val groupAlign = resolveIos27HeroAlignment(wideGroupShot) as BiasAlignment
+        assertEquals(0f, groupAlign.horizontalBias, 0.001f)
+        assertEquals(-0.2f, groupAlign.verticalBias, 0.001f)
+
+        val noFramingMetadata = PluginArtistHeroImage(url = "https://img/default")
+        assertEquals(Alignment.Center, resolveIos27HeroAlignment(noFramingMetadata))
     }
 
     @Test

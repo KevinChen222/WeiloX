@@ -252,6 +252,42 @@ function isFatalCatalogError(err) {
   );
 }
 
+const NON_STUDIO_RELEASE_TYPES = {
+  live: true,
+  "live album": true,
+  compilation: true,
+  remix: true,
+  remixes: true,
+  mixtape: true,
+  "mixtape/street": true,
+  "mixtape / street": true,
+  ep: true,
+  "e.p.": true,
+  single: true,
+  singles: true
+};
+
+function isPrimaryStudioAlbum(album, artistId) {
+  if (!album || typeof album !== "object") return false;
+  if (album.isCompilation === true) return false;
+  if (artistId) {
+    const hasAlbumArtists = Array.isArray(album.albumArtists) && album.albumArtists.length > 0;
+    if (hasAlbumArtists) {
+      const matchesAlbumArtist = album.albumArtists.some(function (a) { return a && a.id === artistId; });
+      if (!matchesAlbumArtist && album.artistId !== artistId) return false;
+    } else if (album.artistId && album.artistId !== artistId) {
+      const matchesArtist = Array.isArray(album.artists) && album.artists.some(function (a) { return a && a.id === artistId; });
+      if (!matchesArtist) return false;
+    }
+  }
+  const types = Array.isArray(album.releaseTypes) ? album.releaseTypes : [];
+  for (let i = 0; i < types.length; i++) {
+    const token = String(types[i] || "").trim().toLowerCase();
+    if (NON_STUDIO_RELEASE_TYPES[token]) return false;
+  }
+  return true;
+}
+
 async function getArtistSections(artistItem) {
   const artistId = mappers.idString(artistItem && artistItem.id);
   let artistName = mappers.nonBlankString(artistItem && (artistItem.name || artistItem.title));
@@ -288,7 +324,7 @@ async function getArtistSections(artistItem) {
         endpoint: "getTopSongs",
         params: [
           ["artist", artistName],
-          ["count", "20"]
+          ["count", "50"]
         ]
       });
       succeeded++;
@@ -304,6 +340,12 @@ async function getArtistSections(artistItem) {
     throw firstError;
   }
 
+  // Keep only primary studio albums in kind="albums" so singles, EPs, compilations, live albums,
+  // and guest appearances are not duplicated against the host's ArtistDiscographyGrouper rails.
+  const studioAlbums = albums.filter(function (album) {
+    return isPrimaryStudioAlbum(album, artistId);
+  });
+
   const sections = [];
   if (topSongs.length > 0) {
     sections.push({
@@ -315,13 +357,13 @@ async function getArtistSections(artistItem) {
       isEnd: true
     });
   }
-  if (albums.length > 0) {
+  if (studioAlbums.length > 0) {
     sections.push({
       id: "albums",
       kind: "albums",
       title: auth.safeTranslate("artist.section.albums.title", "Albums"),
       itemType: "album",
-      items: albums,
+      items: studioAlbums,
       isEnd: true
     });
   }

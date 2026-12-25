@@ -111,6 +111,7 @@ class ArtistExtrasCoordinatorTest {
             topSongsByArtist = persistentListOf(song("room-1")),
         )
         var infoCalls = 0
+        var resolvedAvatarCallback: String? = null
         val source = FakePluginMusicSource(
             serverId = subsonicServerId,
             capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
@@ -121,6 +122,10 @@ class ArtistExtrasCoordinatorTest {
                 infoCalls += 1
                 PluginArtistInfo(
                     biography = "<p>Indie band &amp; friends. <a href=\"https://last.fm\">Read more on Last.fm</a>.</p>",
+                    avatarUrl = "https://cdn.example.com/navidrome_artist.jpg",
+                    aliases = persistentListOf("Band Alpha"),
+                    region = "JP",
+                    genres = persistentListOf("Rock"),
                     topSongs = persistentListOf(song("srv-1"), song("srv-2"), song("srv-1")),
                     similarArtists = persistentListOf(
                         artist("ar-1", "Self"),
@@ -137,6 +142,7 @@ class ArtistExtrasCoordinatorTest {
             sessionCoordinator = newSessionCoordinator(subsonicServerId),
             sourceRegistry = SingleSourceRegistry(source),
             isOfflineMode = { false },
+            onPluginArtistAvatarResolved = { _, _, url -> resolvedAvatarCallback = url },
         )
 
         coordinator.ensureLoaded(subsonicServerId, artistId = "ar-1", artistName = "Band A")
@@ -145,6 +151,11 @@ class ArtistExtrasCoordinatorTest {
         val state = coordinator.observeArtistExtras(subsonicServerId, "ar-1").value
         assertEquals(listOf("srv-1", "srv-2"), state.topSongs.map { it.id })
         assertEquals("Indie band & friends.", state.biography)
+        assertEquals("https://cdn.example.com/navidrome_artist.jpg", state.artistAvatarUrl)
+        assertEquals("https://cdn.example.com/navidrome_artist.jpg", resolvedAvatarCallback)
+        assertEquals(listOf("Band Alpha"), state.aliases)
+        assertEquals("JP", state.region)
+        assertEquals(listOf("Rock"), state.genres)
         assertEquals(listOf("ar-2", "ar-3"), state.similarArtists.map { it.id })
         assertTrue(state.hasLoaded)
         assertFalse(state.isLoadingTopSongs)

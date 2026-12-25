@@ -21,6 +21,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -129,11 +130,17 @@ internal fun ArtistPluginSectionRail(
                 artworkBorder = discographyState.artworkBorder,
                 secondaryCircleFill = discographyState.primaryInk.copy(alpha = 0.10f),
                 onOpenSimilarArtist = onOpenArtist,
-                horizontalPadding = horizontalPadding,
+                style = ArtistSimilarArtistsStyle(
+                    horizontalPadding = horizontalPadding,
+                    itemSpacing = cardSpacing,
+                    headerTopPadding = headerTopPadding,
+                    secondaryInk = discographyState.secondaryInk,
+                ),
+                listState = listState,
                 showChevron = artists.size > 3 || section.hasMore,
                 onHeaderClick = { pluginActions.onOpenSectionAll(section.id, section.title) },
-                headerTopPadding = headerTopPadding,
                 titleOverride = section.title,
+                sectionId = section.id,
                 modifier = modifier,
             )
             return
@@ -382,4 +389,4 @@ internal fun ArtistPluginSectionsRetryBanner(
 
 @Composable
 internal fun rememberPluginSectionListState(sectionId: String, artistKey: String?): LazyListState =
-    remember(artistKey, sectionId) { LazyListState() }
+    rememberSaveable(artistKey, sectionId, saver = LazyListState.Saver) { LazyListState() }

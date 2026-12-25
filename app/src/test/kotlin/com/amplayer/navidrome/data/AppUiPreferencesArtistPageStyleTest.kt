@@ -22,13 +22,15 @@ class AppUiPreferencesArtistPageStyleTest {
     val folder = TemporaryFolder()
 
     @Test
-    fun `default snapshot and wire key parsing default to iOS 26`() {
-        assertEquals(ArtistPageStyle.IOS_26, AppUiPrefsSnapshot().artistPageStyle)
-        assertEquals(ArtistPageStyle.IOS_26, ArtistPageStyle.Default)
-        assertEquals(ArtistPageStyle.IOS_26, ArtistPageStyle.fromWireKey(null))
-        assertEquals(ArtistPageStyle.IOS_26, ArtistPageStyle.fromWireKey(""))
-        assertEquals(ArtistPageStyle.IOS_26, ArtistPageStyle.fromWireKey("unknown_style"))
+    fun `default snapshot and wire key parsing default to iOS 27`() {
+        assertEquals(ArtistPageStyle.IOS_27, AppUiPrefsSnapshot().artistPageStyle)
+        assertEquals(ArtistPageStyle.IOS_27, ArtistPageStyle.Default)
+        assertEquals(ArtistPageStyle.IOS_27, ArtistPageStyle.fromWireKey(null))
+        assertEquals(ArtistPageStyle.IOS_27, ArtistPageStyle.fromWireKey(""))
+        assertEquals(ArtistPageStyle.IOS_27, ArtistPageStyle.fromWireKey("unknown_style"))
         assertEquals(ArtistPageStyle.IOS_26, ArtistPageStyle.fromWireKey("ios26"))
+        assertEquals(ArtistPageStyle.IOS_26, ArtistPageStyle.fromWireKey(" IOS26 "))
+        assertEquals(ArtistPageStyle.IOS_26, ArtistPageStyle.fromWireKey("IOS_26"))
         assertEquals(ArtistPageStyle.IOS_27, ArtistPageStyle.fromWireKey("ios27"))
         assertEquals(ArtistPageStyle.IOS_27, ArtistPageStyle.fromWireKey(" IOS27 "))
         assertEquals(ArtistPageStyle.IOS_27, ArtistPageStyle.fromWireKey("IOS_27"))
@@ -38,27 +40,27 @@ class AppUiPreferencesArtistPageStyleTest {
     }
 
     @Test
-    fun `artist page style persists across DataStore reopen and falls back to iOS 26 on unknown wire key`() = runBlocking {
+    fun `artist page style persists explicit iOS 26 across DataStore reopen and falls back to iOS 27 on unknown wire key`() = runBlocking {
         val file = File(folder.root, "artist_page_style.preferences_pb")
         withDataStore(file) { store ->
             val repo = AppUiPreferencesRepository(dataStore = store, context = null)
-            assertEquals(ArtistPageStyle.IOS_26, repo.preferences.first().artistPageStyle)
-
-            repo.setArtistPageStyle(ArtistPageStyle.IOS_27)
             assertEquals(ArtistPageStyle.IOS_27, repo.preferences.first().artistPageStyle)
+
+            repo.setArtistPageStyle(ArtistPageStyle.IOS_26)
+            assertEquals(ArtistPageStyle.IOS_26, repo.preferences.first().artistPageStyle)
         }
 
         withDataStore(file) { store ->
             val repo = AppUiPreferencesRepository(dataStore = store, context = null)
-            assertEquals(ArtistPageStyle.IOS_27, repo.preferences.first().artistPageStyle)
+            assertEquals(ArtistPageStyle.IOS_26, repo.preferences.first().artistPageStyle)
 
             store.edit { prefs ->
                 prefs[AppUiPreferencesRepository.KEY_ARTIST_PAGE_STYLE] = "future_unknown_style"
             }
-            assertEquals(ArtistPageStyle.IOS_26, repo.preferences.first().artistPageStyle)
+            assertEquals(ArtistPageStyle.IOS_27, repo.preferences.first().artistPageStyle)
 
-            repo.setArtistPageStyle(ArtistPageStyle.IOS_26)
-            assertEquals(ArtistPageStyle.IOS_26, repo.preferences.first().artistPageStyle)
+            repo.setArtistPageStyle(ArtistPageStyle.IOS_27)
+            assertEquals(ArtistPageStyle.IOS_27, repo.preferences.first().artistPageStyle)
         }
     }
 
