@@ -39,6 +39,22 @@
     <string name="favorites_albums_count">%1$d Albums</string>
     <string name="favorites_artists_count">%1$d Artists</string>
     <string name="favorites_podcasts_count">%1$d Subscribed Podcasts</string>
+    <plurals name="favorites_songs_count_plural">
+        <item quantity="one">%1$d Song</item>
+        <item quantity="other">%1$d Songs</item>
+    </plurals>
+    <plurals name="favorites_albums_count_plural">
+        <item quantity="one">%1$d Album</item>
+        <item quantity="other">%1$d Albums</item>
+    </plurals>
+    <plurals name="favorites_artists_count_plural">
+        <item quantity="one">%1$d Artist</item>
+        <item quantity="other">%1$d Artists</item>
+    </plurals>
+    <plurals name="favorites_podcasts_count_plural">
+        <item quantity="one">%1$d Subscribed Podcast</item>
+        <item quantity="other">%1$d Subscribed Podcasts</item>
+    </plurals>
     <string name="favorites_empty_songs_title">No Favorite Songs</string>
     <string name="favorites_empty_songs_message">Tap the star on any song to keep it here.</string>
     <string name="favorites_empty_albums_title">No Favorite Albums</string>

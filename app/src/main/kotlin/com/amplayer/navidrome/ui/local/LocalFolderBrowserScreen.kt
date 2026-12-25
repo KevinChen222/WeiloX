@@ -8,7 +8,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -27,6 +28,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,7 +37,6 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
@@ -159,10 +160,11 @@ internal fun LazyListScope.localFolderBrowserItems(
             }
 
             // Action strip: Locate playing + Sort toggle + Play current / recursive
-            WeiloMochiChipGroup(
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(0.dp),
-                spacing = 8.dp,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 BrowserActionPill(
                     label = stringResource(R.string.local_browser_locate_playing),
@@ -314,16 +316,18 @@ internal fun LazyListScope.localFolderBrowserItems(
                     ),
                 )
                 val subfolderLabel = if (folder.subfolderCount > 0) {
-                    androidx.compose.ui.res.stringResource(
-                        com.amplayer.navidrome.R.string.local_browser_subfolder_count,
+                    pluralStringResource(
+                        R.plurals.local_browser_subfolder_count_plural,
+                        folder.subfolderCount,
                         folder.subfolderCount,
                     )
                 } else {
                     null
                 }
                 val songLabel = if (folder.songCount > 0 || folder.subfolderCount == 0) {
-                    androidx.compose.ui.res.stringResource(
-                        com.amplayer.navidrome.R.string.local_browser_song_count,
+                    pluralStringResource(
+                        R.plurals.local_browser_song_count_plural,
+                        folder.songCount,
                         folder.songCount,
                     )
                 } else {

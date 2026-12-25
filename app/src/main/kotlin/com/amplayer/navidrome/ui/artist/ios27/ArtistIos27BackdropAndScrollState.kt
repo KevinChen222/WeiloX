@@ -12,6 +12,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +40,7 @@ import com.amplayer.navidrome.ui.artist.ArtistHeroLuminanceGrid
 import com.amplayer.navidrome.ui.artist.ArtistResolvedPageData
 import com.amplayer.navidrome.ui.artist.ArtistSharedShellState
 import com.amplayer.navidrome.ui.artist.extractHeroLuminanceGrid
+import com.amplayer.navidrome.ui.artist.resolveArtistStatusBarIsLight
 import com.amplayer.navidrome.ui.artist.selectBestArtistHeroImage
 import com.amplayer.navidrome.ui.computeAlbumTopScrimAlpha
 import com.amplayer.navidrome.ui.lerpDetailCornerGlassSpec
@@ -82,7 +84,6 @@ internal fun rememberArtistIos27PaletteTheme(
     shellState: ArtistSharedShellState,
 ): ArtistIos27PaletteTheme {
     val amColors = AmTheme.colors
-    val polarityRegistry = LocalAlbumBackdropPolarityRegistry.current
     val preferredHero = remember(resolvedPage.heroImages) {
         selectBestArtistHeroImage(resolvedPage.heroImages, targetAspectRatio = 1f)
     }
@@ -110,20 +111,6 @@ internal fun rememberArtistIos27PaletteTheme(
         animationSpec = tween(durationMillis = ARTIST_BACKDROP_CROSSFADE_MS),
         label = "artist_ios27_backdrop_color",
     )
-
-    val polarityToken = remember { Any() }
-    SideEffect {
-        polarityRegistry?.update(
-            token = polarityToken,
-            isLight = !amColors.isDark,
-            backgroundColor = backdropColor,
-            hasExtractedBackdrop = true,
-            isArtist = true,
-        )
-    }
-    DisposableEffect(polarityRegistry, polarityToken) {
-        onDispose { polarityRegistry?.clear(polarityToken) }
-    }
 
     val isDarkSurface = amColors.isDark
     val primaryInk = if (isDarkSurface) Color.White else amColors.labelPrimary
@@ -336,6 +323,34 @@ internal fun rememberArtistIos27ChromeGlassState(
             )
         }
     }
+    val statusBarBottomPx = with(density) { statusBarTopDp.toPx().coerceAtLeast(24.dp.toPx()) }
+    val statusBarIsLight by remember(
+        hasHeroImage, isDarkSurface, backdropLuminance, heroHeightPx, screenWidthPx, statusBarBottomPx, scrollOffsetProvider, heroGridReadyAnim,
+    ) {
+        derivedStateOf {
+            val scrollPx = scrollOffsetProvider()
+            val dissolveProgress = computeIos27HeroScrimProgress(scrollPx, screenWidthPx)
+            val heroWeight = computeIos27HeroLightWeight(
+                grid = heroLuminanceGrid, hasHeroImage = hasHeroImage, heroGridReadyFraction = heroGridReadyAnim.value,
+                isDarkSurface = isDarkSurface, backdropLuminance = backdropLuminance, scrollOffsetPx = scrollPx,
+                heroHeightPx = heroHeightPx, screenWidthPx = screenWidthPx,
+                topBarTopPx = 0f, topBarBottomPx = statusBarBottomPx, leftFraction = 0.05f, rightFraction = 0.95f,
+            )
+            resolveArtistStatusBarIsLight(heroWeight, dissolveProgress, isDarkSurface)
+        }
+    }
+    val polarityRegistry = LocalAlbumBackdropPolarityRegistry.current
+    val polarityToken = remember { Any() }
+    SideEffect {
+        polarityRegistry?.update(
+            token = polarityToken,
+            isLight = statusBarIsLight,
+            backgroundColor = backdropColor,
+            hasExtractedBackdrop = true,
+            isArtist = true,
+        )
+    }
+    DisposableEffect(polarityRegistry, polarityToken) { onDispose { polarityRegistry?.clear(polarityToken) } }
     return ArtistIos27ChromeGlassState(
         leftSpecProvider = leftSpecProvider,
         rightSpecProvider = rightSpecProvider,

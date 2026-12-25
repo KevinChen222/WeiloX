@@ -22,6 +22,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -232,7 +233,7 @@ internal fun LazyGridScope.starredArtistsGridItems(
                         )
                         if (artist.albumCount > 0) {
                             BasicText(
-                                text = stringResource(R.string.favorites_albums_count, artist.albumCount),
+                                text = pluralStringResource(R.plurals.favorites_albums_count_plural, artist.albumCount, artist.albumCount),
                                 style = ctx.artistCountStyle,
                                 maxLines = 1,
                             )

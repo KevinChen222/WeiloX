@@ -102,17 +102,6 @@ fun ArtistDetailScreen(
     val activeGlassBackdrop = rememberLiquidBackdrop()
     val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
     val artistTopChromeKey = remember { AlbumZoomTopChromeKey() }
-    val polarityToken = remember { Any() }
-    SideEffect {
-        polarityRegistry?.update(
-            token = polarityToken,
-            isLight = !amColors.isDark,
-            backgroundColor = amColors.bgCanvas,
-            hasExtractedBackdrop = true,
-            isArtist = true,
-        )
-    }
-    DisposableEffect(polarityRegistry, polarityToken) { onDispose { polarityRegistry?.clear(polarityToken) } }
 
     val artist = contentState.artistDetail?.artist ?: contentState.artistSummary
     val artistKey = artist?.id ?: contentState.artistSummary?.id
@@ -466,6 +455,21 @@ fun ArtistDetailScreen(
                 actions = topChromeActions,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
+            if (activeSectionRouteKeyState.value != null) {
+                val sectionPolarityToken = remember { Any() }
+                SideEffect {
+                    polarityRegistry?.update(
+                        token = sectionPolarityToken,
+                        isLight = !amColors.isDark,
+                        backgroundColor = amColors.bgCanvas,
+                        hasExtractedBackdrop = true,
+                        isArtist = true,
+                    )
+                }
+                DisposableEffect(polarityRegistry, sectionPolarityToken) {
+                    onDispose { polarityRegistry?.clear(sectionPolarityToken) }
+                }
+            }
             ArtistBiographyDialog(showFullBiographyDialog, artist?.name, contentState.biography) { showFullBiographyDialog = false }
         }
     }

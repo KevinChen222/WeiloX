@@ -26,15 +26,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -124,6 +127,12 @@ internal fun LibraryGenreAlbumsScreen(
         }
     }
     val collapseState = rememberLargeTitleCollapseState(gridState)
+    RegisterAutomationScrollContainer(
+        containerId = "library.genre.detail",
+        gridState = gridState,
+        scrollAnchor = scrollAnchor,
+        collapseState = collapseState,
+    )
 
     LaunchedEffect(selectedGenreName) {
         val previous = scrollStates.lastGenreName
@@ -200,6 +209,7 @@ internal fun LibraryGenresScreen(
         allowUpwardExpand = true,
     )
     val collapseState = rememberLargeTitleCollapseState(listState)
+    RegisterAutomationScrollContainer("library.genres", listState = listState, collapseState = collapseState)
 
     val genresTitle = stringResource(R.string.bm_library_genres_title)
     LibrarySubPageScaffold(
@@ -222,7 +232,16 @@ internal fun LibraryGenresScreen(
                     bottomPadding = 10.dp,
                 )
             }
-            itemsIndexed(items = genres, key = { _, g -> g.name }) { index, genre ->
+            if (genres.isEmpty()) {
+                item(key = "library_genres_empty") {
+                    LibraryEmptyStatePlaceholder(
+                        title = stringResource(R.string.bm_library_genres_empty_title),
+                        message = stringResource(R.string.bm_library_genres_empty_message),
+                        iconSpec = WeiloMochiIcons.MusicalNotes,
+                        testTag = "library_genres_empty",
+                    )
+                }
+            } else itemsIndexed(items = genres, key = { _, g -> g.name }) { index, genre ->
                 val rowInteractionSource = remember { MutableInteractionSource() }
                 val genreExpandKey = MochiCardExpandKey.Genre(genre.name)
                 val genreSourceId = "library_genre_${genre.name}"
@@ -273,8 +292,10 @@ internal fun LibraryGenresScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        val albumsText = pluralStringResource(R.plurals.bm_albums_count_plural, genre.albumCount, genre.albumCount)
+                        val songsText = pluralStringResource(R.plurals.bm_songs_count_plural, genre.songCount, genre.songCount)
                         Text(
-                            text = stringResource(R.string.bm_library_genre_meta, genre.albumCount, genre.songCount),
+                            text = "$albumsText · $songsText",
                             style = AmTheme.typography.caption1.tabularNumbers,
                             color = colors.labelSecondary,
                         )

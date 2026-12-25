@@ -472,7 +472,7 @@ object LocalAudioTagParser {
                 ?: stripAudioExtension(file.displayName).ifEmpty { file.displayName }
             val rawArtist = sanitizeTagText(file.artist)
             val rawAlbumArtist = sanitizeTagText(file.albumArtist)
-            val displayArtist = rawArtist ?: rawAlbumArtist ?: DEFAULT_ARTIST_NAME
+            val displayArtist = rawArtist ?: rawAlbumArtist ?: defaultArtistName()
             val realAlbumTag = sanitizeAlbumTag(file.album)
             val parentFolder = sanitizeTagText(file.parentFolderName)
             val dirKey = DirectoryKey(
@@ -789,7 +789,7 @@ object LocalAudioTagParser {
         }
 
         fun artistRefs(text: String): ImmutableList<ArtistRef> =
-            split(text).ifEmpty { listOf(DEFAULT_ARTIST_NAME) }.map { name ->
+            split(text).ifEmpty { listOf(defaultArtistName()) }.map { name ->
                 ArtistRef(id = stableId("ar", name.lowercase()), name = name)
             }.toImmutableList()
 
@@ -850,7 +850,7 @@ object LocalAudioTagParser {
             map.values.maxByOrNull { it.second }?.first
     }
 
-    private const val DEFAULT_ARTIST_NAME = "未知艺人"
+    internal fun defaultArtistName(locale: Locale = Locale.getDefault()): String = if (locale.language.equals("zh", ignoreCase = true)) "未知艺人" else "Unknown Artist"
     private const val COMPILATION_ARTIST_NAME = "群星"
     private const val HEX_CHARS = "0123456789abcdef"
     private val SHA256_THREAD_LOCAL: ThreadLocal<MessageDigest> =

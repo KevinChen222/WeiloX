@@ -376,7 +376,7 @@ class AlbumMetadataFormatterTest {
     fun `formatAlbumFooterSummary handles normal, short, zero duration, and empty album`() {
         assertEquals("", AlbumMetadataFormatter.formatAlbumFooterSummary(songCount = 0, totalDurationMs = 120_000L))
         assertEquals("10 Songs", AlbumMetadataFormatter.formatAlbumFooterSummary(songCount = 10, totalDurationMs = 0L))
-        assertEquals("1 Songs · About 1 min", AlbumMetadataFormatter.formatAlbumFooterSummary(songCount = 1, totalDurationMs = 35_000L))
+        assertEquals("1 Song · About 1 min", AlbumMetadataFormatter.formatAlbumFooterSummary(songCount = 1, totalDurationMs = 35_000L))
         assertEquals("10 Songs · About 42 min", AlbumMetadataFormatter.formatAlbumFooterSummary(songCount = 10, totalDurationMs = 42L * 60_000L))
     }
 

@@ -34,6 +34,8 @@ import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.NetworkOnlyCrossfadeTransitionFactory
@@ -186,6 +188,14 @@ internal fun HomeHeroPlaylistCard(
             .width(HOME_HERO_CARD_WIDTH_DP.dp)
             .height(HOME_HERO_CARD_HEIGHT_DP.dp)
             .testTag("hero_playlist_${playlist.id}")
+            .automationTarget(
+                id = "home.hero.card",
+                type = AutomationTargetType.ALBUM_CARD,
+                label = playlist.name,
+                dataId = playlist.id,
+                entryId = sourceKey,
+                onClick = onClick,
+            )
             .anchorCardSource(
                 key = anchorKey,
                 cornerRadiusDp = AmArtworkRadii.HeroCardDp.dp,

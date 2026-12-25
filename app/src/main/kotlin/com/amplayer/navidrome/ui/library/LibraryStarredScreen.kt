@@ -18,9 +18,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
@@ -158,6 +160,7 @@ internal fun LibraryStarredScreen(
     )
     RequestDockBackdropResampleOnChange(currentTabKey)
     val collapseState = rememberLargeTitleCollapseState(gridState)
+    RegisterAutomationScrollContainer("library.starred", gridState = gridState, collapseState = collapseState)
 
     val pageTitle = stringResource(R.string.favorites_title)
     val songsTabLabel = stringResource(R.string.favorites_tab_songs)
@@ -207,16 +210,16 @@ internal fun LibraryStarredScreen(
         )
     } else {
         when (effectiveSelectedCategory) {
-            FavoritesCategory.SONGS -> stringResource(
-                R.string.favorites_songs_count,
-                maxOf(pluginState?.effectiveLikedSongCount ?: content.songs.size, content.songs.size),
-            )
-            FavoritesCategory.ALBUMS -> stringResource(R.string.favorites_albums_count, content.albums.size)
-            FavoritesCategory.ARTISTS -> stringResource(R.string.favorites_artists_count, content.artists.size)
-            FavoritesCategory.PODCASTS -> stringResource(
-                R.string.favorites_podcasts_count,
-                pluginState?.podcastsSlice?.items?.size ?: 0,
-            )
+            FavoritesCategory.SONGS -> {
+                val count = maxOf(pluginState?.effectiveLikedSongCount ?: content.songs.size, content.songs.size)
+                pluralStringResource(R.plurals.favorites_songs_count_plural, count, count)
+            }
+            FavoritesCategory.ALBUMS -> pluralStringResource(R.plurals.favorites_albums_count_plural, content.albums.size, content.albums.size)
+            FavoritesCategory.ARTISTS -> pluralStringResource(R.plurals.favorites_artists_count_plural, content.artists.size, content.artists.size)
+            FavoritesCategory.PODCASTS -> {
+                val count = pluginState?.podcastsSlice?.items?.size ?: 0
+                pluralStringResource(R.plurals.favorites_podcasts_count_plural, count, count)
+            }
         }
     }
     val renderCtx = StarredGridRenderContext(

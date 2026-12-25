@@ -43,7 +43,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicato
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiConfirmationDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
@@ -75,7 +74,6 @@ import com.amplayer.navidrome.ui.showPlaylistMenu
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.distinctUntilChanged
 import ui.feice.mochi.basic.MochiDialogActionRole
-import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.Text
 
 @Composable
@@ -144,8 +142,7 @@ internal fun LibraryPlaylistsScreen(
     val likedHeartIcon = WeiloMochiIcons.heart(selected = true)
 
     BindDockScrollMinimization(
-        listState = listState,
-        onScrollMinimizedChanged = onScrollMinimizedChanged,
+        listState = listState, onScrollMinimizedChanged = onScrollMinimizedChanged,
         allowUpwardExpand = true,
     )
     val collapseState = rememberLargeTitleCollapseState(listState)
@@ -260,17 +257,11 @@ internal fun LibraryPlaylistsScreen(
 
                     !hasAccountPlaylists && deviceOnlyPlaylists.isEmpty() -> {
                         item(key = "plugin_playlists_empty") {
-                            MochiEmptyState(
+                            LibraryEmptyStatePlaceholder(
                                 title = stringResource(R.string.plugin_library_empty_title),
                                 message = stringResource(R.string.plugin_library_empty_body),
-                                icon = {
-                                    WeiloMochiIcon(
-                                        spec = WeiloMochiIcons.Heart,
-                                        selected = false,
-                                        size = 40.dp,
-                                    )
-                                },
-                                modifier = Modifier.padding(top = 24.dp),
+                                iconSpec = WeiloMochiIcons.Heart,
+                                testTag = "plugin_playlists_empty",
                             )
                         }
                     }
@@ -572,6 +563,15 @@ internal fun LibraryPlaylistsScreen(
                             AmHairlineDivider(startIndent = 60.dp)
                         }
                     }
+                }
+            } else if (playlists.isEmpty()) {
+                item(key = "library_playlists_empty") {
+                    LibraryEmptyStatePlaceholder(
+                        title = stringResource(R.string.bm_library_playlists_empty_title),
+                        message = stringResource(R.string.bm_library_playlists_empty_message),
+                        iconSpec = WeiloMochiIcons.ListView,
+                        testTag = "library_playlists_empty",
+                    )
                 }
             } else {
                 itemsIndexed(
