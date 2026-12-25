@@ -406,6 +406,41 @@ interface AlbumDao {
     @Query("DELETE FROM albums WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: String)
 
+    @Query(HomeTopPicksSql.SELECT_CANDIDATE_ALBUM_IDS_SQL)
+    suspend fun getTopPickCandidateAlbumIds(
+        serverId: String,
+        musicFolderId: String?,
+        since30dMs: Long,
+        dailySeed: Long,
+        maxCandidates: Int = 200,
+    ): List<String>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM albums
+        WHERE serverId = :serverId AND id IN (:albumIds)
+        """,
+    )
+    suspend fun getAlbumsWithRelationsByIds(
+        serverId: String,
+        albumIds: List<String>,
+    ): List<AlbumWithRelations>
+
+    @Query(HomeTopPicksSql.SELECT_SONG_AGGREGATES_BY_ALBUM_IDS_SQL)
+    suspend fun getTopPickSongAggregatesByAlbumIds(
+        serverId: String,
+        albumIds: List<String>,
+    ): List<TopPickAlbumSongAggregateRow>
+
+    @Query(HomeTopPicksSql.SELECT_HISTORY_AGGREGATES_BY_ALBUM_IDS_SQL)
+    suspend fun getTopPickHistoryAggregatesByAlbumIds(
+        serverId: String,
+        albumIds: List<String>,
+        since30dMs: Long,
+        since24hMs: Long,
+    ): List<TopPickAlbumHistoryAggregateRow>
+
     private companion object {
         const val SQLITE_BIND_CHUNK_SIZE = 500
     }

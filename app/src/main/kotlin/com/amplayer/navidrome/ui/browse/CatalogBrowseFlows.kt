@@ -18,7 +18,6 @@ import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.network.CoverArtworkAlbum
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.StarredItems
-import com.amplayer.navidrome.data.recommendations.isHiddenSystemRecommendationPlaylist
 import com.amplayer.navidrome.ui.ActiveTrackIndicator
 import com.amplayer.navidrome.ui.LibraryArtistsState
 import com.amplayer.navidrome.ui.LibraryCountsState
@@ -203,8 +202,6 @@ internal class CatalogBrowseFlows(
                     .map(::buildLibraryArtistsState)
                 val visiblePlaylistsFlow = libraryRepository.observePlaylists(serverId)
                     .distinctUntilChanged()
-                    .map { list -> list.filterNot(::isHiddenSystemRecommendationPlaylist).toImmutableList() }
-                    .distinctUntilChanged()
                 combine(
                     sortedArtistsFlow,
                     visiblePlaylistsFlow,
@@ -251,14 +248,7 @@ internal class CatalogBrowseFlows(
                         .distinctUntilChanged()
                 } else {
                     combine(
-                        combine(
-                            libraryRepository.observePlaylistCount(serverId),
-                            libraryRepository.observePlaylists(serverId)
-                                .map { list -> list.count(::isHiddenSystemRecommendationPlaylist) }
-                                .distinctUntilChanged(),
-                        ) { totalPlaylists, hiddenSystemPlaylists ->
-                            (totalPlaylists - hiddenSystemPlaylists).coerceAtLeast(0)
-                        },
+                        libraryRepository.observePlaylistCount(serverId),
                         libraryRepository.observeArtistCount(serverId),
                         libraryRepository.observeAlbumCount(serverId, musicFolderId),
                         libraryRepository.observeSongCount(serverId),
@@ -300,7 +290,6 @@ internal class CatalogBrowseFlows(
                 flowOf(persistentListOf())
             } else {
                 libraryRepository.observePlaylists(serverId)
-                    .map { list -> list.filterNot(::isHiddenSystemRecommendationPlaylist).toImmutableList() }
                     .distinctUntilChanged()
             }
         }

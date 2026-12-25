@@ -11,7 +11,6 @@ import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.database.isDevicePlaylist
-import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
@@ -54,7 +53,6 @@ import com.amplayer.navidrome.core.model.ArtistWithAlbums
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.StarredItems
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
-import com.amplayer.navidrome.data.recommendations.isHiddenSystemRecommendationPlaylist
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.ui.browse.ArtistExtrasState
 import com.amplayer.navidrome.ui.browse.BrowseRefreshSlot
@@ -192,12 +190,9 @@ internal fun buildLibraryOverviewState(
     musicFolders: ImmutableList<MusicFolder>,
 ): LibraryOverviewState {
     val artistsState = buildLibraryArtistsState(artists)
-    val visiblePlaylists = playlists
-        .filterNot(::isHiddenSystemRecommendationPlaylist)
-        .toImmutableList()
     return LibraryOverviewState(
         artists = artistsState.artists,
-        playlists = visiblePlaylists,
+        playlists = playlists,
         genres = genres,
         starred = starred,
         musicFolders = musicFolders,
@@ -270,7 +265,7 @@ data class PluginMutationNotice(
  * - [SearchBrowseCoordinator] (Room FTS / Subsonic search & plugin multi-tab/custom-tab search)
  * - [DetailRouteCoordinator] (route-scoped detail caches & bounded `<= 16` pagination/sort maps)
  * - [CatalogMutationCoordinator] (optimistic favorite/follow/subscribe/playlist mutations)
- * - [QuickPlayQueueCoordinator] (playback intents, bounded multi-page expansion, Daily Recs queue)
+ * - [QuickPlayQueueCoordinator] (playback intents, bounded multi-page expansion, recently-played shelf)
  * - [CatalogSyncAndLocalCoordinator] (Subsonic Listen Now/full sync & Local Folder browser)
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -286,7 +281,6 @@ class LibraryBrowseViewModel internal constructor(
     private val otherCacheRepository: OtherCacheRepository? = null,
     private val uiPreferencesRepository: AppUiPreferencesRepository? = null,
     fullCatalogSyncStartupDelayMs: Long = FULL_CATALOG_SYNC_STARTUP_DELAY_MS,
-    dailyRecommendationStore: DailyRecommendationStore? = null,
     getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
     sourceRegistry: SourceRegistry? = null,
     pluginManager: PluginManager? = null,
@@ -312,7 +306,6 @@ class LibraryBrowseViewModel internal constructor(
         sessionCoordinator: ServerSessionCoordinator,
         otherCacheRepository: OtherCacheRepository,
         uiPreferencesRepository: AppUiPreferencesRepository,
-        dailyRecommendationStore: DailyRecommendationStore,
         optionalSourceRegistry: Optional<SourceRegistry>,
         optionalPluginManager: Optional<PluginManager>,
         optionalPluginRateLimitInspector: Optional<PluginRateLimitInspector>,
@@ -325,7 +318,6 @@ class LibraryBrowseViewModel internal constructor(
         localFolderLibraryManager = DefaultLocalFolderSessionBridge(localFolderLibraryManager),
         sessionCoordinator = sessionCoordinator, scopeOverride = null,
         otherCacheRepository = otherCacheRepository, uiPreferencesRepository = uiPreferencesRepository,
-        dailyRecommendationStore = dailyRecommendationStore,
         getString = { id, args -> context.getString(id, *args) },
         sourceRegistry = optionalSourceRegistry.orElse(null), pluginManager = optionalPluginManager.orElse(null),
         pluginRatingCapabilityProvider = { srvId -> optionalSourceRegistry.orElse(null)?.getSource(srvId)?.capabilities?.supportsSongRating == true },
@@ -508,7 +500,6 @@ class LibraryBrowseViewModel internal constructor(
         pluginCoordinator = pluginCoordinator,
         sourceRegistry = sourceRegistry,
         snapshotStorage = effectiveSnapshotStorage,
-        dailyRecommendationStore = dailyRecommendationStore,
         clockMs = clockMs,
         emitMutationNotice = mutationCoordinator::emitNotice,
         getString = getString,
@@ -900,22 +891,6 @@ class LibraryBrowseViewModel internal constructor(
         artist: Artist,
         toastController: WeiloToastController? = AppToastBridge.current,
     ) = quickPlayCoordinator.playArtistRadio(artist, toastController)
-    internal fun playDailyRecommendations(
-        isCurrent: () -> Boolean,
-        sourceId: String,
-        sourceTitle: String,
-        shuffle: Boolean,
-        songId: String?,
-        fetch: suspend () -> List<Song>,
-        onUnavailable: () -> Unit,
-    ) = quickPlayCoordinator.playDailyRecommendations(isCurrent, sourceId, sourceTitle, shuffle, songId, fetch, onUnavailable)
-    internal fun enqueueDailyRecommendation(
-        isCurrent: () -> Boolean,
-        serverId: ServerId,
-        next: Boolean,
-        fetch: suspend () -> Song?,
-        onUnavailable: () -> Unit,
-    ) = quickPlayCoordinator.enqueueDailyRecommendation(isCurrent, serverId, next, fetch, onUnavailable)
     internal suspend fun awaitPendingPlayFetches() = quickPlayCoordinator.awaitPendingPlayFetches()
     fun playPodcastEpisodes(podcast: Podcast, episodes: List<Song>, startIndex: Int = 0) =
         quickPlayCoordinator.playPodcastEpisodes(podcast, episodes, startIndex)

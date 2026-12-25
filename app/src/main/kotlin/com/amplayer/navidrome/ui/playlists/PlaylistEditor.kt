@@ -1115,10 +1115,6 @@ internal class PlaylistEditor(
                             str(R.string.playlist_editor_reason_permission_denied, "The server restricts writes. ")
                         e.javaClass.simpleName == "PrivatePlaylistCreationUnsupportedException" ->
                             str(R.string.playlist_editor_reason_privacy_unsupported, "Could not confirm the server will keep the new playlist private. ")
-                        e.javaClass.simpleName == "PlaylistPrivacyException" && e.cause != null ->
-                            str(R.string.playlist_editor_reason_privacy_unknown, "Could not verify remote playlist visibility; please check on your server. ")
-                        e.javaClass.simpleName == "PlaylistPrivacyException" ->
-                            str(R.string.playlist_editor_reason_privacy_reverted, "The server did not confirm private visibility; the remote playlist was reverted. ")
                         else -> null
                     }
                     val baseFailed = current.copy(

@@ -150,7 +150,7 @@ class CancellableResultAndErrorMessagesTest {
             ErrorMessages.formatConnectionError(PluginSourceException(PluginErrorCode.UNSUPPORTED, "Denied"), resolver),
         )
         assertEquals(
-            "res:${R.string.daily_recommendations_new_source_required}",
+            "res:${R.string.server_settings_identity_conflict_error}",
             ErrorMessages.formatConnectionError(ServerIdentityConflictException(ServerId("s"), "conflict"), resolver),
         )
         assertEquals(
@@ -208,7 +208,7 @@ class CancellableResultAndErrorMessagesTest {
             ServerIdentityConflictException(ServerId("srv-x"), "mismatch"),
         )
         assertEquals(
-            "res:${R.string.daily_recommendations_new_source_required}",
+            "res:${R.string.server_settings_identity_conflict_error}",
             ErrorMessages.formatConnectionError(wrappedConflict, resolver),
         )
 

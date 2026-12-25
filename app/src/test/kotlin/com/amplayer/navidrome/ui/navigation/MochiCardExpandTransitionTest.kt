@@ -121,10 +121,9 @@ class MochiCardExpandTransitionTest {
             mochiCardExpandKeyForBrowseRoute(BrowseRoute.ArtistDetail(ServerId("s1"), "ar_1", "Artist")),
         )
 
-        // Kept transitions MUST return null (Albums, Podcasts, DailyRecommendations, TabRoot)
+        // Kept transitions MUST return null (Albums, Podcasts, TabRoot)
         assertNull(mochiCardExpandKeyForBrowseRoute(BrowseRoute.AlbumDetail(ServerId("s1"), "al_1")))
         assertNull(mochiCardExpandKeyForBrowseRoute(BrowseRoute.PodcastDetail(ServerId("s1"), "pc_1")))
-        assertNull(mochiCardExpandKeyForBrowseRoute(BrowseRoute.DailyRecommendations(ServerId("s1"), "folder")))
         assertNull(mochiCardExpandKeyForBrowseRoute(BrowseRoute.TabRoot))
         assertNull(mochiCardExpandKeyForBrowseRoute(BrowseRoute.LibrarySub(LibrarySubPage.GENRE_ALBUMS)))
     }

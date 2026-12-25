@@ -3,8 +3,6 @@ package com.amplayer.navidrome.ui.browse
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryRepository
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
-import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
@@ -54,7 +52,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlin.random.Random
 
 /**
- * Coordinates album, playlist, liked-songs, Daily Recommendations, and podcast playback intents,
+ * Coordinates album, playlist, liked-songs, and podcast playback intents,
  * bounded multi-page plugin playback expansion, and recently-played shelf recording.
  */
 internal class QuickPlayQueueCoordinator(
@@ -68,14 +66,10 @@ internal class QuickPlayQueueCoordinator(
     private val pluginCoordinator: PluginLibraryCoordinator,
     private val sourceRegistry: SourceRegistry?,
     private val snapshotStorage: PluginSnapshotStorageController?,
-    private val dailyRecommendationStore: DailyRecommendationStore?,
     private val clockMs: () -> Long,
     private val emitMutationNotice: (PluginMutationNotice) -> Unit,
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
     private val isOfflineMode: () -> Boolean = { false },
-    private val intentDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val recordPlayNextIntents: (suspend (ServerId, List<String>, String) -> Unit)? =
-        dailyRecommendationStore?.let { s -> { sid, ids, out -> s.recordIntents(sid, ids, out) } },
 ) {
     val playIntentCoordinator = LibraryPlayIntentCoordinator(scope)
     private val pluginPlaylistPlaybackExpander = PluginPlaylistPlaybackExpander(
@@ -593,88 +587,6 @@ internal class QuickPlayQueueCoordinator(
         )
     }
 
-    fun playDailyRecommendations(
-        isCurrent: () -> Boolean,
-        sourceId: String,
-        sourceTitle: String,
-        shuffle: Boolean,
-        songId: String?,
-        fetch: suspend () -> List<Song>,
-        onUnavailable: () -> Unit,
-    ) {
-        if (!isCurrent()) return
-        val epoch = sessionCoordinator.currentEpoch()
-        val serverId = sessionCoordinator.currentServerId() ?: return
-        val stillCurrent = { isCurrent() && sessionCoordinator.isSessionCurrent(epoch, serverId) }
-        playIntentCoordinator.launchGuardedReplaceFetch(
-            isSessionCurrent = stillCurrent,
-            fetch = {
-                try {
-                    fetch()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    emptyList()
-                }
-            },
-            onCommit = { songs, guard ->
-                val start = songId?.let { id -> songs.indexOfFirst { it.id == id } } ?: 0
-                if (songs.isEmpty() || start < 0 || songs.any { it.serverId != serverId }) {
-                    onUnavailable()
-                } else {
-                    playbackController.playSongsIfCurrent(
-                        songs = songs,
-                        startIndex = start,
-                        sourceContext = QueueSourceContext(
-                            title = sourceTitle,
-                            type = QueueSourceType.DAILY_RECOMMENDATIONS,
-                            sourceId = sourceId,
-                        ),
-                        shuffle = shuffle,
-                        isCurrent = guard,
-                    )
-                }
-            },
-        )
-    }
-
-    fun enqueueDailyRecommendation(
-        isCurrent: () -> Boolean,
-        serverId: ServerId,
-        next: Boolean,
-        fetch: suspend () -> Song?,
-        onUnavailable: () -> Unit,
-    ) {
-        if (!isCurrent()) return
-        val epoch = sessionCoordinator.currentEpoch()
-        val stillCurrent = { isCurrent() && sessionCoordinator.isSessionCurrent(epoch, serverId) }
-        val queueMatches = {
-            val state = playbackController.playbackState.value
-            (state.currentSong?.serverId?.let { it == serverId } ?: true) &&
-                state.queueSnapshot.items.all { it.song.serverId == serverId }
-        }
-        playIntentCoordinator.launchAdditiveFetch(
-            isSessionCurrent = stillCurrent,
-            fetch = {
-                try {
-                    fetch()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
-            },
-            onCommit = { song ->
-                if (song?.serverId != serverId || !queueMatches()) {
-                    onUnavailable()
-                } else {
-                    playbackController.enqueueSongIfCurrent(song, next) { stillCurrent() && queueMatches() }
-                    if (next) recordPlayNextIntent(listOf(song))
-                }
-            },
-        )
-    }
-
     private fun commitPlayAlbum(
         album: Album,
         songs: List<Song>,
@@ -738,7 +650,6 @@ internal class QuickPlayQueueCoordinator(
 
     fun playNext(song: Song) {
         playbackController.playNext(song)
-        recordPlayNextIntent(listOf(song))
     }
 
     fun playLater(song: Song) = playbackController.playLater(song)
@@ -746,7 +657,6 @@ internal class QuickPlayQueueCoordinator(
     fun playAlbumNext(songs: List<Song>) {
         if (songs.isEmpty()) return
         playbackController.playNext(songs)
-        recordPlayNextIntent(songs)
     }
 
     fun playAlbumLater(songs: List<Song>) {
@@ -847,24 +757,6 @@ internal class QuickPlayQueueCoordinator(
                 }
             },
         )
-    }
-
-    private fun recordPlayNextIntent(songs: List<Song>) {
-        val recorder = recordPlayNextIntents ?: return
-        val musicSongs = songs.filterNot { it.isPodcastEpisode }
-        if (musicSongs.isEmpty()) return
-        val targetsByServer = musicSongs.asSequence()
-            .distinctBy { it.serverId to it.id }
-            .take(12)
-            .groupBy({ it.serverId }, { it.id })
-        if (targetsByServer.isEmpty()) return
-        scope.launch(intentDispatcher) {
-            for ((serverId, songIds) in targetsByServer) {
-                runSuspendCatching {
-                    recorder(serverId, songIds, DailyRecommendationListenEventEntity.PLAY_NEXT)
-                }
-            }
-        }
     }
 
     private companion object {

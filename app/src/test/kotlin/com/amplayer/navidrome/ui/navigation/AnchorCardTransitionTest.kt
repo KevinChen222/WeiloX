@@ -445,20 +445,12 @@ class AnchorCardTransitionTest {
     }
 
     @Test
-    fun coverSignatureMatchingDistinguishesSameCoverDifferentCoverAndDailyRecs() {
+    fun coverSignatureMatchingDistinguishesSameCoverDifferentCoverAndCoverlessDetail() {
         val registry = AnchorCardRegistry()
         val sameKey = playlistKey("pl_same")
         val diffKey = playlistKey("pl_diff")
         val sameSource = "shelf_playlist_pl_same"
         val diffSource = "shelf_playlist_pl_diff"
-
-        // Daily Recommendations has no detail cover and must always use mismatched curves.
-        assertFalse(
-            registry.isCoverMatchedBridge(
-                AnchorCardKey.DailyRecommendations,
-                "home_daily_recommendations",
-            ),
-        )
 
         // Same-cover playlist stays on matched cover-bridge curves.
         registry.updateSourceCoverSignature(sameKey, "art:srv:cover_a", sourceId = sameSource)

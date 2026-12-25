@@ -45,7 +45,6 @@ internal class StarredReconciliationCoordinator(
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit,
     private val persistAlbums: suspend (ServerId, List<Album>, Boolean) -> Unit,
     private val persistSongs: suspend (ServerId, List<Song>, Boolean) -> Unit,
-    private val persistRecommendationMembership: suspend (ServerId, List<Song>) -> Unit,
 ) {
     private class StarReconciliationDeferred : Exception()
 
@@ -232,7 +231,6 @@ internal class StarredReconciliationCoordinator(
                     musicFolderId,
                 )
                 persistSongs(serverId, starredSongs, true)
-                persistRecommendationMembership(serverId, starred.songs)
             }
             if (!isCurrent()) throw StarReconciliationDeferred()
             otherCacheRepository.markValidated(

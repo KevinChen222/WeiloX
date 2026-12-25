@@ -250,7 +250,6 @@
     <string name="settings_backup_stage_lyrics">歌词偏好</string>
     <string name="settings_backup_stage_servers">服务器列表</string>
     <string name="settings_backup_stage_local_scanner">本地扫描规则</string>
-    <string name="settings_backup_stage_listening_profile">听歌偏好记录</string>
     <string name="settings_backup_stage_plugins">插件清单</string>
 
     <!-- Settings Hierarchy (L1 -> L2 -> L3) -->

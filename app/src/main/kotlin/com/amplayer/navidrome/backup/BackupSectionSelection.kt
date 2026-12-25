@@ -4,7 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.core.model.ServerKind
 
 /**
- * User-selectable 6-category checklist governing both Backup v6 export and partial restore.
+ * User-selectable 5-category checklist governing both Backup v6 export and partial restore.
  *
  * Unchecked sections are omitted/sanitized on export (zero credentials exported when [servers] is
  * `false`; zero local script bodies exported unless both [plugins] and [includeLocalPluginScripts]
@@ -20,26 +20,23 @@ data class BackupSectionSelection(
     val localFolders: Boolean = true,
     val plugins: Boolean = true,
     val includeLocalPluginScripts: Boolean = false,
-    val listeningProfiles: Boolean = true,
     val includeSelfHostedPluginCredentials: Boolean = false,
 ) {
-    /** True when at least one of the 6 top-level backup categories is selected. */
+    /** True when at least one of the 5 top-level backup categories is selected. */
     val hasAnySelected: Boolean
         get() = appearanceAndPrefs ||
             audioAndHiFi ||
             servers ||
             localFolders ||
-            plugins ||
-            listeningProfiles
+            plugins
 
-    /** True when all 6 top-level categories are selected. */
+    /** True when all 5 top-level categories are selected. */
     val allTopLevelSelected: Boolean
         get() = appearanceAndPrefs &&
             audioAndHiFi &&
             servers &&
             localFolders &&
-            plugins &&
-            listeningProfiles
+            plugins
 
     /** Local script export is strictly gated behind [plugins] being enabled. */
     val effectiveIncludeLocalPluginScripts: Boolean
@@ -56,7 +53,6 @@ data class BackupSectionSelection(
         if (servers) add(SECTION_SERVERS)
         if (localFolders) add(SECTION_LOCAL_FOLDERS)
         if (plugins) add(SECTION_PLUGINS)
-        if (listeningProfiles) add(SECTION_LISTENING_PROFILES)
     }
 
     /** Intersects this selection with [available], preserving [includeLocalPluginScripts] only when plugins remain selected. */
@@ -69,7 +65,6 @@ data class BackupSectionSelection(
             localFolders = localFolders && available.localFolders,
             plugins = nextPlugins,
             includeLocalPluginScripts = nextPlugins && includeLocalPluginScripts,
-            listeningProfiles = listeningProfiles && available.listeningProfiles,
             includeSelfHostedPluginCredentials = nextPlugins && includeSelfHostedPluginCredentials,
         )
     }
@@ -80,7 +75,6 @@ data class BackupSectionSelection(
         const val SECTION_SERVERS: String = "servers"
         const val SECTION_LOCAL_FOLDERS: String = "local_folders"
         const val SECTION_PLUGINS: String = "plugins"
-        const val SECTION_LISTENING_PROFILES: String = "listening_profiles"
 
         val ALL_SECTION_KEYS: Set<String> = setOf(
             SECTION_APPEARANCE_AND_PREFS,
@@ -88,7 +82,6 @@ data class BackupSectionSelection(
             SECTION_SERVERS,
             SECTION_LOCAL_FOLDERS,
             SECTION_PLUGINS,
-            SECTION_LISTENING_PROFILES,
         )
 
         val All: BackupSectionSelection = BackupSectionSelection()
@@ -100,7 +93,6 @@ data class BackupSectionSelection(
             localFolders = false,
             plugins = false,
             includeLocalPluginScripts = false,
-            listeningProfiles = false,
         )
     }
 }
@@ -115,7 +107,6 @@ data class BackupExportCounts(
     val localFolderCount: Int = 0,
     val pluginCount: Int = 0,
     val localOnlyPluginCount: Int = 0,
-    val listeningEventCount: Int = 0,
     val selfHostedPluginCount: Int = 0,
 ) {
     val hasLocalOnlyPlugins: Boolean
@@ -141,7 +132,6 @@ data class BackupRestoreAvailability(
     val hasLocalScannerConfig: Boolean = false,
     val pluginCount: Int = 0,
     val embeddedLocalScriptCount: Int = 0,
-    val listeningEventCount: Int = 0,
     val pluginInstanceConfigCount: Int = 0,
 ) {
     val hasAnyRestorableSection: Boolean
@@ -176,11 +166,6 @@ internal fun AmPlayerBackupPayload.computeRestoreAvailability(): BackupRestoreAv
     } else {
         emptyList()
     }
-    val totalListeningEvents = if (schemaVersion >= AmPlayerBackupPayload.V4_SCHEMA_VERSION) {
-        listeningProfiles.sumOf { it.events.size }
-    } else {
-        0
-    }
     val hasScannerConfig = localScannerConfig != null
 
     val explicit = includedSections
@@ -192,8 +177,6 @@ internal fun AmPlayerBackupPayload.computeRestoreAvailability(): BackupRestoreAv
         (localFolderServers.isNotEmpty() || hasScannerConfig)
     val hasPlugins = (explicit == null || BackupSectionSelection.SECTION_PLUGINS in explicit) &&
         (validPlugins.isNotEmpty() || validInstanceConfigs.isNotEmpty())
-    val hasListening = (explicit == null || BackupSectionSelection.SECTION_LISTENING_PROFILES in explicit) &&
-        totalListeningEvents > 0
 
     return BackupRestoreAvailability(
         availableSelection = BackupSectionSelection(
@@ -203,7 +186,6 @@ internal fun AmPlayerBackupPayload.computeRestoreAvailability(): BackupRestoreAv
             localFolders = hasLocalFolders,
             plugins = hasPlugins,
             includeLocalPluginScripts = false,
-            listeningProfiles = hasListening,
         ),
         remoteServerCount = remoteServers.size,
         totalRemoteEndpointCount = totalEndpoints,
@@ -213,7 +195,6 @@ internal fun AmPlayerBackupPayload.computeRestoreAvailability(): BackupRestoreAv
         embeddedLocalScriptCount = validPlugins.count {
             !it.localScriptSource.isNullOrBlank() || !it.localPackageBase64.isNullOrBlank()
         },
-        listeningEventCount = totalListeningEvents,
         pluginInstanceConfigCount = validInstanceConfigs.size,
     )
 }

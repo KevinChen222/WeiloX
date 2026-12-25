@@ -526,14 +526,11 @@ interface LibraryRepository {
         maxAlbums: Int = 500,
     ): Result<Int> = Result.success(0)
 
-    /**
-     * Lightly refreshes server-side play signals (`playCount`, `playedAtEpochMs`, `userRating`)
-     * for recently/frequently played albums without triggering a full library rescan.
-     */
-    suspend fun refreshRecommendationServerSignals(
-        serverId: ServerId,
-        force: Boolean = false,
-    ): Int = 0
+    /** Loads up to [maxCandidates] albums and aggregated Room signals for Home "Top Picks for You". */
+    suspend fun loadTopPickAlbumCandidates(
+        serverId: ServerId, musicFolderId: String? = null, nowEpochMs: Long = System.currentTimeMillis(),
+        dailySeed: Long = 0L, maxCandidates: Int = 200,
+    ): ImmutableList<HomeTopPickAlbumCandidate> = persistentListOf()
 
     /**
      * Inserts missing on-demand song stubs (including `sourcePayloadJson` and cross-refs) without

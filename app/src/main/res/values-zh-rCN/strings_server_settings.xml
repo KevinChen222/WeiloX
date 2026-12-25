@@ -88,6 +88,7 @@
     <string name="server_settings_delete_folder_title">移除音乐目录？</string>
     <string name="server_settings_delete_folder_body">将从曲库移除「%1$s」。此操作不可恢复，原始音乐文件会保留。</string>
     <string name="server_settings_reset_body">将替换「%1$s」中现有的目录配置。确认新目录后无法恢复，原始音乐文件会保留。</string>
+    <string name="server_settings_identity_conflict_error">请将此账号或曲库添加为新服务器，以免混用原曲库。</string>
     <string name="server_onboarding_subtitle">选择音乐来源即可开始聆听，之后可随时在设置中添加或切换。</string>
     <string name="server_onboarding_choose_header">选择音乐来源</string>
     <string name="server_onboarding_connect_server_title">连接音乐服务器</string>

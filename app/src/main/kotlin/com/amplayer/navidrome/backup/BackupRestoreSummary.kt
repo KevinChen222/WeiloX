@@ -13,7 +13,6 @@ data class BackupRestoreSummary(
     val restoredLocalFolderCount: Int = 0,
     val restoredPluginCount: Int = 0,
     val restoredPluginInstanceConfigCount: Int = 0,
-    val restoredListeningEventCount: Int = 0,
     val migratedLegacySubsonicServerCount: Int = 0,
     val migratedLegacySubsonicServerNames: List<String> = emptyList(),
     val deferredLegacySubsonicServerCount: Int = 0,

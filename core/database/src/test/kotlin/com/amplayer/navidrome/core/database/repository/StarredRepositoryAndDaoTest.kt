@@ -8,7 +8,6 @@ import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
 import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
-import com.amplayer.navidrome.core.database.dao.DailyRecommendationDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
 import com.amplayer.navidrome.core.database.dao.LocalFolderBrowseDao
 import com.amplayer.navidrome.core.database.dao.LocalRootDao
@@ -289,16 +288,10 @@ class StarredRepositoryAndDaoTest {
             }
         } as SyncMutationDao
 
-        private val noOpDailyDao: DailyRecommendationDao = Proxy.newProxyInstance(
-            DailyRecommendationDao::class.java.classLoader,
-            arrayOf(DailyRecommendationDao::class.java),
-        ) { _, _, _ -> Unit } as DailyRecommendationDao
-
         override fun songDao(): SongDao = songs.proxy
         override fun albumDao(): AlbumDao = albums.proxy
         override fun artistDao(): ArtistDao = artists.proxy
         override fun syncMutationDao(): SyncMutationDao = emptySyncMutationDao
-        override fun dailyRecommendationDao(): DailyRecommendationDao = noOpDailyDao
         override fun playlistDao(): PlaylistDao = unusedDao()
         override fun genreDao(): GenreDao = unusedDao()
         override fun musicFolderDao(): MusicFolderDao = unusedDao()

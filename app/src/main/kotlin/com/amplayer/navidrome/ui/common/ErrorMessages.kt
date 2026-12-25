@@ -104,7 +104,7 @@ internal object ErrorMessages {
                 pluginError.message?.trim()?.takeIf { it.isNotEmpty() }
                     ?: getString(R.string.server_settings_connection_error, arrayOf(pluginError.code.name))
             error.findCause<ServerIdentityConflictException>() != null ->
-                getString(R.string.daily_recommendations_new_source_required, emptyArray())
+                getString(R.string.server_settings_identity_conflict_error, emptyArray())
             error.findCause<CertificatePinMismatchException>() != null ->
                 getString(R.string.server_settings_pin_error, emptyArray())
             error.findCause<ConflictingCertificatePinException>() != null ->

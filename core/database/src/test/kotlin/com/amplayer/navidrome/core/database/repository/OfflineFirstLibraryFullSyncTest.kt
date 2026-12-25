@@ -9,7 +9,6 @@ import com.amplayer.navidrome.core.database.dao.AlbumCopyrightRow
 import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
 import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
-import com.amplayer.navidrome.core.database.dao.DailyRecommendationDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
 import com.amplayer.navidrome.core.database.dao.LocalFolderBrowseDao
 import com.amplayer.navidrome.core.database.dao.LocalRootDao
@@ -30,7 +29,6 @@ import com.amplayer.navidrome.core.database.entity.AlbumEntity
 import com.amplayer.navidrome.core.database.entity.AlbumListEntryEntity
 import com.amplayer.navidrome.core.database.entity.AlbumWithRelations
 import com.amplayer.navidrome.core.database.entity.ArtistEntity
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationFolderMembershipEntity
 import com.amplayer.navidrome.core.database.entity.RemoteKeyEntity
 import com.amplayer.navidrome.core.database.entity.SongArtistCrossRef
 import com.amplayer.navidrome.core.database.entity.SongEntity
@@ -174,7 +172,6 @@ class OfflineFirstLibraryFullSyncTest {
         assertEquals(1, api1.randomSongsCalls)
         // Folder normalized on persisted fallback songs
         assertTrue(db1.songs.allFor(srv.value).all { it.musicFolderId == "f1" })
-        assertTrue(db1.trustedFolders.isEmpty()) // synthesized catalog field is not ownership proof
         // Fallback marks full sync completed so legacy servers do not repeat getRandomSongs on every launch
         assertEquals(true, db1.remoteKeys.getKey(srv.value, "FULL_LIBRARY_SEARCH3_SONGS", "f1")?.endOfPaginationReached)
 
@@ -192,7 +189,6 @@ class OfflineFirstLibraryFullSyncTest {
         val res2 = repo2.refreshAllSongs(serverId = srv, musicFolderId = "requested", maxSongs = Int.MAX_VALUE)
         assertEquals(7, res2.getOrThrow())
         assertEquals(1, api2.randomSongsCalls)
-        assertEquals(listOf(DailyRecommendationFolderMembershipEntity(srv.value, "song-0", "actual")), db2.trustedFolders)
     }
 
     @Test
@@ -525,87 +521,6 @@ class OfflineFirstLibraryFullSyncTest {
         assertEquals(123456L, stored.starredAtEpochMs)
     }
 
-    @Test
-    fun `refreshRecommendationServerSignals deduplicates RECENT and FREQUENT capped at 16, overwrites server values, and enforces 6h cooldown`() = runTest {
-        val db = FakeAmPlayerDatabase()
-        // Pre-seed song-0 with a HIGHER local optimistic playCount/playedAtEpochMs to confirm server overwrite (no max).
-        db.songs.upsertSongs(
-            listOf(
-                SongEntity(
-                    serverId = srv.value,
-                    id = "song-0",
-                    title = "Song 0",
-                    displayArtist = "Artist",
-                    playCount = 99L,
-                    playedAtEpochMs = 9_999_999L,
-                    userRating = 5,
-                    bpm = 128,
-                ),
-            ),
-        )
-        var nowMs = 1_000_000_000L
-        val recentAlbums = makeAlbums(srv, 0, 12) // alb-0..alb-11
-        val frequentAlbums = makeAlbums(srv, 6, 15) // alb-6..alb-20 (6 overlap, 21 unique -> capped at 16: alb-0..alb-15)
-        val api = RecordingSubsonicApiClient(
-            onAlbumList2 = { _, type, size, _, _ ->
-                assertEquals(20, size)
-                when (type) {
-                    AlbumListType.RECENT -> recentAlbums
-                    AlbumListType.FREQUENT -> frequentAlbums
-                    else -> persistentListOf()
-                }
-            },
-            onGetAlbum = { serverId, albumId ->
-                val idx = albumId.removePrefix("alb-").toInt()
-                AlbumWithSongs(
-                    album = Album(id = albumId, serverId = serverId, title = "Album $idx", displayArtist = "Artist"),
-                    songs = persistentListOf(
-                        Song(
-                            id = "song-$idx",
-                            serverId = serverId,
-                            title = "Song $idx",
-                            albumId = albumId,
-                            displayArtist = "Artist",
-                            playCount = (idx + 1).toLong(),
-                            playedAtEpochMs = 500_000L + idx,
-                            userRating = 4,
-                        ),
-                    ),
-                )
-            },
-        )
-        val repo = createRepo(db, api, nowMsProvider = { nowMs })
-
-        // Local server is always a no-op
-        assertEquals(0, repo.refreshRecommendationServerSignals(localSrv, force = true))
-
-        val updated = repo.refreshRecommendationServerSignals(srv)
-        assertEquals(16, updated)
-        assertEquals(listOf(AlbumListType.RECENT, AlbumListType.FREQUENT), api.albumList2Types)
-        assertEquals((0..15).map { "alb-$it" }, api.getAlbumIds)
-
-        // Verify song-0 was overwritten by server values (no max) while preserving bpm metadata.
-        val song0 = db.songs.getSongEntitiesByIds(srv.value, listOf("song-0")).single()
-        assertEquals(1L, song0.playCount)
-        assertEquals(500_000L, song0.playedAtEpochMs)
-        assertEquals(4, song0.userRating)
-        assertEquals(128, song0.bpm)
-
-        // Within 6h cooldown without force -> 0 network calls.
-        nowMs += 5L * 60L * 60L * 1_000L
-        assertEquals(0, repo.refreshRecommendationServerSignals(srv, force = false))
-        assertEquals(16, api.getAlbumIds.size)
-
-        // With force = true -> bypasses cooldown.
-        assertEquals(16, repo.refreshRecommendationServerSignals(srv, force = true))
-        assertEquals(32, api.getAlbumIds.size)
-
-        // After 6h elapsed -> runs again without force.
-        nowMs += 6L * 60L * 60L * 1_000L + 1L
-        assertEquals(16, repo.refreshRecommendationServerSignals(srv, force = false))
-        assertEquals(48, api.getAlbumIds.size)
-    }
-
     private fun createRepo(
         db: FakeAmPlayerDatabase,
         api: SourceRegistry,
@@ -807,22 +722,6 @@ class OfflineFirstLibraryFullSyncTest {
         override fun remoteTrackProbeDao(): RemoteTrackProbeDao = noOpDao()
         override fun localRootDao(): LocalRootDao = noOpDao()
         override fun localFolderBrowseDao(): LocalFolderBrowseDao = noOpDao()
-        val trustedFolders = mutableListOf<DailyRecommendationFolderMembershipEntity>()
-        private val dailyDao = Proxy.newProxyInstance(
-            DailyRecommendationDao::class.java.classLoader,
-            arrayOf(DailyRecommendationDao::class.java),
-        ) { _, method, args ->
-            when (method.name) {
-                "upsertFolderMembership" -> {
-                    trustedFolders += (args[0] as List<*>).filterIsInstance<DailyRecommendationFolderMembershipEntity>()
-                    Unit
-                }
-                "invalidateCatalog", "revokeSource" -> 0
-                else -> Unit
-            }
-        } as DailyRecommendationDao
-
-        override fun dailyRecommendationDao(): DailyRecommendationDao = dailyDao
         override fun sourceMigrationLedgerDao(): SourceMigrationLedgerDao = noOpDao()
 
         override fun clearAllTables() = Unit
@@ -924,6 +823,31 @@ class OfflineFirstLibraryFullSyncTest {
         override suspend fun deleteByServer(serverId: String) {
             state.value = state.value.filterKeys { it.first != serverId }
         }
+
+        override suspend fun getTopPickCandidateAlbumIds(
+            serverId: String,
+            musicFolderId: String?,
+            since30dMs: Long,
+            dailySeed: Long,
+            maxCandidates: Int,
+        ): List<String> = emptyList()
+
+        override suspend fun getAlbumsWithRelationsByIds(
+            serverId: String,
+            albumIds: List<String>,
+        ): List<AlbumWithRelations> = emptyList()
+
+        override suspend fun getTopPickSongAggregatesByAlbumIds(
+            serverId: String,
+            albumIds: List<String>,
+        ): List<com.amplayer.navidrome.core.database.dao.TopPickAlbumSongAggregateRow> = emptyList()
+
+        override suspend fun getTopPickHistoryAggregatesByAlbumIds(
+            serverId: String,
+            albumIds: List<String>,
+            since30dMs: Long,
+            since24hMs: Long,
+        ): List<com.amplayer.navidrome.core.database.dao.TopPickAlbumHistoryAggregateRow> = emptyList()
     }
 
     private class ReactiveInMemorySongDao : SongDao by noOpSongDao() {

@@ -89,7 +89,6 @@ internal object ModuleBoundaryRules {
         ":core:model",
         ":core:source",
         ":core:plugin-runtime",
-        ":core:recommendations",
         ":core:media-container",
         ":core:jelly",
         ":core:network",
@@ -135,13 +134,6 @@ internal object ModuleBoundaryRules {
             requiredPlugins = setOf("org.jetbrains.kotlin.jvm"),
             forbiddenPlugins = PURE_JVM_FORBIDDEN_PLUGINS,
             allowedProjectDeps = emptySet(),
-            forbiddenExternalPrefixes = PURE_JVM_FORBIDDEN_EXTERNAL,
-        ),
-        ModuleBoundaryRule(
-            modulePath = ":core:recommendations",
-            requiredPlugins = setOf("org.jetbrains.kotlin.jvm"),
-            forbiddenPlugins = PURE_JVM_FORBIDDEN_PLUGINS,
-            allowedProjectDeps = setOf(":core:model"),
             forbiddenExternalPrefixes = PURE_JVM_FORBIDDEN_EXTERNAL,
         ),
         ModuleBoundaryRule(

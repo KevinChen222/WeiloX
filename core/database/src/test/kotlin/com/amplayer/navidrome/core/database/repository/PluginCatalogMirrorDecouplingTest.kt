@@ -13,7 +13,6 @@ import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
 import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
-import com.amplayer.navidrome.core.database.dao.DailyRecommendationDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
 import com.amplayer.navidrome.core.database.dao.LocalFolderBrowseDao
 import com.amplayer.navidrome.core.database.dao.LocalRootDao
@@ -293,7 +292,6 @@ class PluginCatalogMirrorDecouplingTest {
         assertTrue(repo.refreshGenres(ordinaryPluginId).isSuccess)
         assertTrue(repo.refreshMusicFolders(ordinaryPluginId).isSuccess)
         assertTrue(repo.refreshStarred(ordinaryPluginId).isSuccess)
-        assertEquals(0, repo.refreshRecommendationServerSignals(ordinaryPluginId, force = true))
         repo.search(ordinaryPluginId, flowOf("Found")).first()
 
         // Mediators must also skip without writing to Room or invoking syncCatalogPage.
@@ -473,16 +471,6 @@ class PluginCatalogMirrorDecouplingTest {
             }
         } as SearchDao
 
-        private val dailyRecoProxy: DailyRecommendationDao = Proxy.newProxyInstance(
-            DailyRecommendationDao::class.java.classLoader,
-            arrayOf(DailyRecommendationDao::class.java),
-        ) { _, method, _ ->
-            when (method.name) {
-                "revokeSource", "invalidateCatalog" -> 0
-                else -> defaultReturn(method.returnType)
-            }
-        } as DailyRecommendationDao
-
         override fun albumDao(): AlbumDao = albumProxy
         override fun songDao(): SongDao = songProxy
         override fun artistDao(): ArtistDao = artistProxy
@@ -500,7 +488,6 @@ class PluginCatalogMirrorDecouplingTest {
         override fun remoteTrackProbeDao(): RemoteTrackProbeDao = trackingNoOpDao()
         override fun localRootDao(): LocalRootDao = trackingNoOpDao()
         override fun localFolderBrowseDao(): LocalFolderBrowseDao = trackingNoOpDao()
-        override fun dailyRecommendationDao(): DailyRecommendationDao = dailyRecoProxy
         override fun sourceMigrationLedgerDao(): SourceMigrationLedgerDao {
             ledgerDaoAccessCount++
             return trackingNoOpDao()

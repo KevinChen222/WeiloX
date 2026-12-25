@@ -14,7 +14,6 @@
         <item quantity="other">%1$d 个本地库</item>
     </plurals>
     <string name="backup_export_summary_plugins">%1$d 个插件</string>
-    <string name="backup_export_summary_listening">%1$d 条记录</string>
     <string name="backup_export_summary_empty_counts">仅包含设置偏好</string>
 
     <string name="backup_section_appearance_title">外观与界面偏好</string>
@@ -33,8 +32,6 @@
     <string name="backup_section_plugins_include_local_scripts_none">当前无本地导入的插件包或脚本。</string>
     <string name="backup_section_plugins_include_self_hosted_credentials_title">包含自建插件服务器凭据</string>
     <string name="backup_section_plugins_include_self_hosted_credentials_desc">明文导出自建多实例插件的线路地址、用户名及密码 / API Key，便于换机恢复；对外分享前请取消勾选。</string>
-    <string name="backup_section_listening_title">每日推荐与听歌画像</string>
-    <string name="backup_section_listening_desc">近 90 天听歌行为与全部永久不喜欢记录</string>
 
     <string name="backup_section_count_servers">%1$d 台服务器</string>
     <string name="backup_section_count_servers_endpoints">%1$d 台服务器 · %2$d 条线路</string>
@@ -44,7 +41,6 @@
     </plurals>
     <string name="backup_section_count_plugins">%1$d 个插件</string>
     <string name="backup_section_count_plugins_with_scripts">%1$d 个插件 · %2$d 份本地插件</string>
-    <string name="backup_section_count_listening">%1$d 条记录</string>
 
     <string name="backup_restore_sheet_title">恢复备份（v%1$d）</string>
     <string name="backup_restore_sheet_header">选择要恢复的内容</string>

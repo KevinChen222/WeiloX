@@ -192,7 +192,7 @@ internal class PlaybackCrossfadeAndTicker(
                 if (currentSong != null) {
                     queueRestoreCoordinator.onPodcastPlaybackTick(currentItem.queueItemId, currentSong, sampledPosMs, exo)
                 }
-                val scrobbleDelayMs = host.scrobbleRecommendationSync.onProgressTick(
+                val scrobbleDelayMs = host.scrobblePlaybackSync.onProgressTick(
                     exo = exo,
                     isInternalMutation = host.isInternalMutation,
                     song = snapshot.currentItem?.song,
@@ -336,7 +336,7 @@ internal class PlaybackCrossfadeAndTicker(
         val oldExo = host.player?.takeIf { it === oldChain.player } ?: return false
         val promotedExo = promotedChain.player
 
-        // 1. Settle outgoing podcast/scrobble/recommendation state before detaching old player.
+        // 1. Settle outgoing podcast/scrobble state before detaching old player.
         queueRestoreCoordinator.flushPodcastPauseOrStop(
             clearTracking = false,
             endedNaturally = !userSkip,
@@ -347,10 +347,9 @@ internal class PlaybackCrossfadeAndTicker(
                 oldExo.playbackState != Player.STATE_IDLE -> oldExo.currentPosition.coerceAtLeast(0L)
             else -> null
         }
-        host.scrobbleRecommendationSync.settleOutgoingTrackBeforeHandoff(
+        host.scrobblePlaybackSync.settleOutgoingTrackBeforeHandoff(
             outgoingQueueItemId = transition.currentId,
             outgoingFinalPositionMs = settledOutgoingPosMs,
-            userSkip = userSkip,
         )
 
         // 2. Detach listeners & analytics from the silent outgoing player.

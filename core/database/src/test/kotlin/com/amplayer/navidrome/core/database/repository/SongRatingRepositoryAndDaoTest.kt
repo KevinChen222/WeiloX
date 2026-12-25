@@ -9,7 +9,6 @@ import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
 import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
-import com.amplayer.navidrome.core.database.dao.DailyRecommendationDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
 import com.amplayer.navidrome.core.database.dao.LocalFolderBrowseDao
 import com.amplayer.navidrome.core.database.dao.LocalRootDao
@@ -293,7 +292,6 @@ class SongRatingRepositoryAndDaoTest {
         override fun localRootDao(): LocalRootDao = unusedDao()
         override fun cacheFreshnessLedgerDao(): CacheFreshnessLedgerDao = unusedDao()
         override fun remoteTrackProbeDao(): RemoteTrackProbeDao = unusedDao()
-        override fun dailyRecommendationDao(): DailyRecommendationDao = unusedDao()
         override fun sourceMigrationLedgerDao(): SourceMigrationLedgerDao = unusedDao()
         override fun clearAllTables() = Unit
         override fun createInvalidationTracker(): InvalidationTracker =

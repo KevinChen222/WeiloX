@@ -54,15 +54,14 @@ flowchart LR
 - **分体底栏 4 态**：常规 `[主页 | 最多 +2 自定义分类 | 资料库][🔍]`（主页恒居最左、资料库恒居最右）↔ 浏览 `[回原Tab][搜索框]`（MiniPlayer 原位、不强弹键盘）↔ 输入 `[搜索框][✕]`（隐藏左钮与 MiniPlayer，零重组 `offset` 跟键盘）↔ 收键盘 `[回原Tab][搜索框][✕]`（恢复 MiniPlayer）。
 - **页面与播放页容器转场**：
   - MiniPlayer ↔ 播放页经 `MiniPlayerSheetState` 与 `MiniPlayerMorphEngine` 做等比封面形变，并在同帧完成 `finalizeCollapseHandoff` 交接；
-  - 日推/歌单走 `AnchorCardTransition`（可打断追踪与预测性返回）；
+  - 歌单走 `AnchorCardTransition`（可打断追踪与预测性返回）；
   - 资料库分类/流派/多级本地文件夹/下载弹层走 `LibraryTitleZoom`（标题与图标锚定飞行、保留底衬与分隔线、按 `entryId` 重进归顶）；
   - 专辑与播客卡（含长按预览）共用 `AlbumZoom`（外置 `Offscreen` 快照、`effectiveVisualProgress` C0 连续交接、并行退场控数）。
 - **Liquid Glass 分层隔离**：Layer 0（全屏页或弹窗打开时停录）、`topBarBackdrop`（滚停门控 + 限高录制）、详情页、弹层/设置页与播放页各自维护独立 `LiquidBackdrop`，支持 Clear / Tinted 双模式与全局模糊强度，API 33+ 采用混合两级金字塔（全分辨率 `1.0x` 锐边 + 半分辨率 `0.5x` 模糊 + `SrcOver`）配 G2 连续曲率圆角与防递归守卫。
 
-### 1.6 每日推荐纯函数排序、04:00 跨日与云端隐私锁
-- 排序核位于纯 JVM `:core:recommendations`（无 Android/Room 依赖），融合播放事件、收藏/歌单及音源历史与评分信号（去重取大），永久 `DISLIKE` 硬过滤；按探索/熟悉/邻近配比与冷却窗口多样化选曲，并过滤未交互的 Remix/Live/伴奏/Demo 噪声变体。
-- 逻辑日按本地 **04:00** 由 `DailyRecommendationRollover` 切分，当日快照落 Room 避免反复重建。
-- `DailyRecommendationCloudSync` 通过支持远端歌单替换写入的插件能力维护隐藏私有歌单 **`WeiloX·每日推荐`**（幂等同步 + 离线待补报队列）与 **`WeiloX·不推荐`**（双向同步永久 `DISLIKE`），强制 `!isPublic` 与 `enforcePrivateLock`；**一旦检测到歌单被外部改为公开，必须在 `NonCancellable` 上下文中立即锁回私有并抛出 `PlaylistPrivacyException`**。
+### 1.6 主页「为你精选」多维实时精选
+- 插件源（含独立 Navidrome 与流媒体插件）主页顶部 Hero 轮播完全尊重插件 `getHomeSections()` 返回的 `heroItems` 与 Eyebrow，宿主按顺序去重渲染，不强占首卡。
+- 本地音乐及未自定义 `heroItems` 的 Room 全量同步源，在 `Dispatchers.IO` 通过单次上限 `<= 200` 张候选专辑的纯 Room 聚合查询 + 内存多维打分（贝叶斯平滑评分、收藏、对数阻尼播放热度、低分惩罚与 24h 冷却）与 5 策略桶多样性约束实时产出 6–8 张专辑 Hero 卡，零额外持久化表与后台定时任务；当日顺序经 `LocalDate + album.id` 确定性微扰保持稳定，下拉刷新可触发重排。
 
 ### 1.7 隔离插件音源、多实例运行、SABR 点播与一级播客
 - 导入的 `.zip` / `.wlxplugin` / `.js` 先在 `:source_sandbox`（`isolatedProcess="true"`）完成格式、体积、防 Zip Slip、禁二进制与钩子预检，落盘于 `noBackupFilesDir`；沙箱每次调用使用全新隔离 VM（复用包级 QuickJS 字节码缓存），内核无网络与文件权限。

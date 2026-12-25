@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.backup
 
-import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.network.ServerBackupEntry
 import com.amplayer.navidrome.core.network.ServerRepository
@@ -93,30 +92,5 @@ internal object BackupLegacySubsonicRestoreHelper {
             migratedServerNames = migratedNames,
             activatedPluginServerId = activatedId,
         )
-    }
-
-    /**
-     * Resolves the destination [ServerId] for a restored listening profile, supporting direct
-     * legacy-to-Navidrome-plugin remaps from this restore pass as well as cross-device canonical
-     * key matching against already-installed `ENDPOINT_LIST` plugin instances.
-     */
-    fun resolveListeningProfileTarget(
-        profile: ValidatedListeningProfile,
-        availableServers: List<ServerConfig>,
-        migratedLegacyServerIds: Map<ServerId, ServerId>,
-        pluginCanonicalKeysByServerId: Map<ServerId, Set<String>>,
-    ): ServerId? {
-        profile.serverId?.let { oldId ->
-            migratedLegacyServerIds[oldId]?.let { return it }
-        }
-        BackupManager.resolveListeningProfileTargetServerId(
-            profile = profile,
-            targetServers = availableServers,
-        )?.let { return it }
-
-        val key = profile.canonicalServerKey ?: return null
-        return pluginCanonicalKeysByServerId.entries
-            .firstOrNull { (_, keys) -> key in keys }
-            ?.key
     }
 }

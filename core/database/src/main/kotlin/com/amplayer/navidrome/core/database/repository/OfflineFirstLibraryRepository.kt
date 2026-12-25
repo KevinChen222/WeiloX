@@ -7,6 +7,7 @@ import androidx.paging.map
 import androidx.room.withTransaction
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
+import com.amplayer.navidrome.core.database.HomeTopPickAlbumCandidate
 import com.amplayer.navidrome.core.database.LibraryDirectorySection
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.LocalCatalogCounts
@@ -22,7 +23,6 @@ import com.amplayer.navidrome.core.database.mapper.toArtistCrossRefs
 import com.amplayer.navidrome.core.database.mapper.toDomain
 import com.amplayer.navidrome.core.database.mapper.toEntity
 import com.amplayer.navidrome.core.database.mapper.toGenreCrossRefs
-import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.AlbumWithSongs
@@ -120,22 +120,18 @@ class OfflineFirstLibraryRepository internal constructor(
         runInTransaction = runInTransaction,
         nowMsProvider = nowMsProvider,
     )
-    private val recommendations = DailyRecommendationStore(database)
     private val playlistStore = RoomPlaylistStore(database)
     private val playlistAuthorization = PlaylistAuthorization(servers, ::canMirrorRemoteCatalog) { null }
-    private val recommendationSignalSync = RecommendationSignalSyncDelegate(
-        database = database, sourceRegistry = sourceRegistry, canMirrorRemoteCatalog = ::canMirrorRemoteCatalog,
-        catalogGeneration = ::catalogGeneration, runInTransaction = runInTransaction, nowMsProvider = nowMsProvider,
-        persistAlbums = ::persistAlbums, persistSongs = ::persistSongs,
-    )
     private val localFolderCatalogStore = LocalFolderCatalogStore(
         database = database, persistAlbums = ::persistAlbums, persistSongs = ::persistSongs,
+    )
+    private val topPicksCandidateLoader = HomeTopPicksCandidateLoader(
+        albumDao = albumDao, supportsCatalogMirror = ::supportsCatalogMirror, effectiveFolder = ::effectiveFolder,
     )
     private val offlineCatalogSearch = OfflineCatalogSearchDelegate(
         database = database, searchDao = searchDao, artistDao = artistDao, sourceRegistry = sourceRegistry,
         canMirrorRemoteCatalog = ::canMirrorRemoteCatalog, otherCacheRepository = otherCacheRepository,
         catalogGeneration = ::catalogGeneration, persistAlbums = ::persistAlbums, persistSongs = ::persistSongs,
-        persistRecommendationMembership = recommendationSignalSync::persistRecommendationMembership,
     )
     private val starredCoordinator = StarredReconciliationCoordinator(
         songDao = songDao, albumDao = albumDao, artistDao = artistDao, syncMutationDao = syncMutationDao,
@@ -143,7 +139,6 @@ class OfflineFirstLibraryRepository internal constructor(
         otherCacheRepository = otherCacheRepository, effectiveFolder = ::effectiveFolder,
         catalogGeneration = ::catalogGeneration, runInTransaction = runInTransaction,
         persistAlbums = ::persistAlbums, persistSongs = ::persistSongs,
-        persistRecommendationMembership = recommendationSignalSync::persistRecommendationMembership,
     )
     private val remoteCatalogSync = RemoteCatalogSyncDelegate(
         database = database, albumDao = albumDao, songDao = songDao, artistDao = artistDao, genreDao = genreDao,
@@ -151,7 +146,6 @@ class OfflineFirstLibraryRepository internal constructor(
         canMirrorRemoteCatalog = ::canMirrorRemoteCatalog, otherCacheRepository = otherCacheRepository,
         effectiveFolder = ::effectiveFolder, catalogGeneration = ::catalogGeneration,
         runInTransaction = runInTransaction, persistAlbums = ::persistAlbums, persistSongs = ::persistSongs,
-        persistRecommendationMembership = recommendationSignalSync::persistRecommendationMembership,
     )
     private val onlinePlaylistSync = OnlinePlaylistSync(
         loadPlaylists = { id ->
@@ -557,7 +551,6 @@ class OfflineFirstLibraryRepository internal constructor(
         offlineCatalogSearch.invalidateSearch(serverId)
         remoteCatalogSync.invalidate(serverId)
         starredCoordinator.invalidate(serverId)
-        recommendationSignalSync.invalidate(serverId)
         if (canMirrorRemoteCatalog(serverId)) {
             onlinePlaylistSync.withServerLock(serverId) { clearServerDataInRoom(serverId) }
         } else {
@@ -571,11 +564,9 @@ class OfflineFirstLibraryRepository internal constructor(
         offlineCatalogSearch.invalidateSearch(serverId)
         remoteCatalogSync.invalidate(serverId)
         starredCoordinator.invalidate(serverId)
-        recommendationSignalSync.invalidate(serverId)
         onlinePlaylistSync.withServerLock(serverId) {
             val srv = serverId.value
             runInTransaction {
-                recommendations.invalidateCatalogInTransaction(serverId)
                 ledgerDao.deleteRemote(srv)
                 ledgerDao.deleteRemoteKeys(srv)
                 ledgerDao.deleteRemoteAlbumListEntries(srv)
@@ -621,7 +612,6 @@ class OfflineFirstLibraryRepository internal constructor(
     private suspend fun clearServerDataInRoom(serverId: ServerId) {
         val id = serverId.value
         runInTransaction {
-            recommendations.deleteSourceInTransaction(serverId)
             playbackPersistenceDao.deleteQueueItemsByServer(id)
             localFolderBrowseDao.deleteNodesByServer(id)
             database.localRootDao().deleteEntries(id)
@@ -814,7 +804,6 @@ class OfflineFirstLibraryRepository internal constructor(
                     FallbackPage(fallback.size) {
                         if (fallback.isNotEmpty()) {
                             persistSongs(serverId, normalizeSongsFolder(fallback, folder), preserveExistingMetadata = true)
-                            recommendationSignalSync.persistRecommendationMembership(serverId, fallback)
                         }
                     }
                 }
@@ -849,7 +838,6 @@ class OfflineFirstLibraryRepository internal constructor(
                 if (result.artists.isNotEmpty()) artistDao.upsertArtists(result.artists.map { it.toEntity() })
                 if (normalizedAlbums.isNotEmpty()) persistAlbums(serverId, normalizedAlbums, preserveMissingCopyright = true)
                 persistSongs(serverId, normalizedSongs, preserveExistingMetadata = true)
-                recommendationSignalSync.persistRecommendationMembership(serverId, batch)
             },
             onFirstPageFallback = fallbackLoader,
         )
@@ -924,10 +912,14 @@ class OfflineFirstLibraryRepository internal constructor(
         preserveExistingMetadata: Boolean = false,
     ) = songDao.persistSongs(serverId, songs, preserveExistingMetadata = preserveExistingMetadata)
 
-    override suspend fun refreshRecommendationServerSignals(
+    override suspend fun loadTopPickAlbumCandidates(
         serverId: ServerId,
-        force: Boolean,
-    ): Int = recommendationSignalSync.refreshRecommendationServerSignals(serverId, force)
+        musicFolderId: String?,
+        nowEpochMs: Long,
+        dailySeed: Long,
+        maxCandidates: Int,
+    ): ImmutableList<HomeTopPickAlbumCandidate> =
+        topPicksCandidateLoader.loadCandidates(serverId, musicFolderId, nowEpochMs, dailySeed, maxCandidates)
 
     override suspend fun ensureSongStubs(songs: List<Song>) {
         if (songs.isEmpty()) return

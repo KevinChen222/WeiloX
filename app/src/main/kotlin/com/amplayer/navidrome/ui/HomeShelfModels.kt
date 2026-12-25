@@ -12,7 +12,6 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song as DomainSong
 import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.data.HomeSectionKey
-import com.amplayer.navidrome.data.recommendations.isHiddenSystemRecommendationPlaylist
 import com.amplayer.navidrome.ui.common.formatPodcastCompactMeta
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
 import java.util.Locale
@@ -37,35 +36,6 @@ internal object ListenNowSectionIds {
     const val STARRED_SONGS: String = "starred_songs"
 }
 
-private const val HERO_LABEL_ZH_DAILY_REC = "\u6BCF\u65E5\u63A8\u8350"
-private const val HERO_LABEL_ZH_OFFICIAL_DAILY = "\u5B98\u65B9\u65E5\u63A8"
-private const val HERO_LABEL_ZH_SHORT_DAILY = "\u65E5\u63A8"
-
-/**
- * Returns `true` when [label] carries a Daily Recommendations badge/eyebrow.
- * Reserved strictly for Slot 0 (`DailyRecommendationsHeroCard`) and stripped from Hero slots `1..N`.
- */
-internal fun isDailyRecommendationHeroLabel(label: String?): Boolean {
-    val normalized = label?.trim()?.lowercase().orEmpty()
-    if (normalized.isEmpty()) return false
-    return normalized == HERO_LABEL_ZH_DAILY_REC ||
-        normalized.contains(HERO_LABEL_ZH_DAILY_REC) ||
-        normalized == HERO_LABEL_ZH_OFFICIAL_DAILY ||
-        normalized.contains(HERO_LABEL_ZH_SHORT_DAILY) ||
-        normalized == "daily recommendations" ||
-        normalized == "official daily"
-}
-
-/**
- * Strips any Daily Recommendations eyebrow from non-Slot-0 Hero items while preserving clean
- * genre/chart eyebrows.
- */
-internal fun sanitizeHeroCardEyebrow(rawEyebrow: String?): String {
-    val trimmed = rawEyebrow?.trim().orEmpty()
-    if (trimmed.isEmpty() || isDailyRecommendationHeroLabel(trimmed)) return ""
-    return trimmed
-}
-
 private fun localizeDefaultEyebrow(raw: String, context: Context? = AppContextMenuLocaleBridge.currentContext): String {
     if (context == null) return raw
     return when (raw) {
@@ -76,6 +46,12 @@ private fun localizeDefaultEyebrow(raw: String, context: Context? = AppContextMe
         HomeShelfItem.DEFAULT_ARTIST_EYEBROW -> context.getString(R.string.bm_home_eyebrow_artist)
         HomeShelfItem.DEFAULT_GENRE_EYEBROW -> context.getString(R.string.home_section_genres)
         HomeShelfItem.DEFAULT_ARTIST_RADIO_EYEBROW -> context.getString(R.string.home_section_artist_radio)
+        HomeShelfItem.EYEBROW_TOP_RATED -> context.getString(R.string.bm_home_eyebrow_top_rated)
+        HomeShelfItem.EYEBROW_FAVORITE -> context.getString(R.string.bm_home_eyebrow_favorite)
+        HomeShelfItem.EYEBROW_HEAVY_ROTATION -> context.getString(R.string.bm_home_eyebrow_heavy_rotation)
+        HomeShelfItem.EYEBROW_REDISCOVER -> context.getString(R.string.bm_home_eyebrow_rediscover)
+        HomeShelfItem.EYEBROW_NEWLY_ADDED -> context.getString(R.string.bm_home_eyebrow_newly_added)
+        HomeShelfItem.EYEBROW_DISCOVER -> context.getString(R.string.bm_home_eyebrow_discover)
         else -> raw
     }
 }
@@ -108,7 +84,7 @@ sealed interface HomeShelfItem {
         override val subtitle: String get() = album.displayArtist
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
-            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
+            genreLabel = localizeDefaultEyebrow(eyebrow.trim()),
             title = album.title,
             subtitle = buildString {
                 append(album.displayArtist)
@@ -132,7 +108,7 @@ sealed interface HomeShelfItem {
                 ?: formatPlaylistShelfSubtitle(playlist)
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
-            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
+            genreLabel = localizeDefaultEyebrow(eyebrow.trim()),
             title = playlist.name,
             subtitle = subtitle,
         )
@@ -153,7 +129,7 @@ sealed interface HomeShelfItem {
                 ?: formatPodcastCompactMeta(podcast, context = AppContextMenuLocaleBridge.currentContext)
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
-            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
+            genreLabel = localizeDefaultEyebrow(eyebrow.trim()),
             title = podcast.title,
             subtitle = subtitle,
         )
@@ -176,7 +152,7 @@ sealed interface HomeShelfItem {
                 }
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
-            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
+            genreLabel = localizeDefaultEyebrow(eyebrow.trim()),
             title = song.title,
             subtitle = subtitle,
         )
@@ -202,7 +178,7 @@ sealed interface HomeShelfItem {
                 }
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
-            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
+            genreLabel = localizeDefaultEyebrow(eyebrow.trim()),
             title = artist.name,
             subtitle = subtitle,
         )
@@ -232,7 +208,7 @@ sealed interface HomeShelfItem {
                 }
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
-            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
+            genreLabel = localizeDefaultEyebrow(eyebrow.trim()),
             title = genre.name,
             subtitle = subtitle,
         )
@@ -254,7 +230,7 @@ sealed interface HomeShelfItem {
                 ?: "Artist Radio"
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
-            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
+            genreLabel = localizeDefaultEyebrow(eyebrow.trim()),
             title = artist.name,
             subtitle = subtitle,
         )
@@ -268,6 +244,12 @@ sealed interface HomeShelfItem {
         const val DEFAULT_ARTIST_EYEBROW: String = "ARTIST"
         const val DEFAULT_GENRE_EYEBROW: String = "GENRE"
         const val DEFAULT_ARTIST_RADIO_EYEBROW: String = "RADIO"
+        const val EYEBROW_TOP_RATED: String = "TOP RATED"
+        const val EYEBROW_FAVORITE: String = "FAVORITE"
+        const val EYEBROW_HEAVY_ROTATION: String = "HEAVY ROTATION"
+        const val EYEBROW_REDISCOVER: String = "REDISCOVER"
+        const val EYEBROW_NEWLY_ADDED: String = "NEWLY ADDED"
+        const val EYEBROW_DISCOVER: String = "DISCOVER"
 
         fun formatPlaylistShelfSubtitle(
             playlist: DomainPlaylist,
@@ -468,33 +450,6 @@ internal fun orderPluginHomeSections(
     return ordered.toImmutableList()
 }
 
-private const val HERO_RECOMMENDED_ALBUM_LIMIT = 8
-
-private fun HomeShelfItem.withSanitizedHeroEyebrow(): HomeShelfItem {
-    val sanitized = sanitizeHeroCardEyebrow(eyebrow)
-    if (sanitized == eyebrow) return this
-    return when (this) {
-        is HomeShelfItem.Album -> copy(eyebrow = sanitized)
-        is HomeShelfItem.Playlist -> copy(eyebrow = sanitized)
-        is HomeShelfItem.Podcast -> copy(eyebrow = sanitized)
-        is HomeShelfItem.SongItem -> copy(eyebrow = sanitized)
-        is HomeShelfItem.ArtistItem -> copy(eyebrow = sanitized)
-        is HomeShelfItem.GenreItem -> copy(eyebrow = sanitized)
-        is HomeShelfItem.ArtistRadioItem -> copy(eyebrow = sanitized)
-    }
-}
-
-private fun HomeShelfItem.heroAlbumIdOrNull(): String? = when (this) {
-    is HomeShelfItem.Album -> album.id.trim().takeIf { it.isNotEmpty() }
-    is HomeShelfItem.SongItem -> song.albumId?.trim()?.takeIf { it.isNotEmpty() }
-    is HomeShelfItem.Playlist,
-    is HomeShelfItem.Podcast,
-    is HomeShelfItem.ArtistItem,
-    is HomeShelfItem.GenreItem,
-    is HomeShelfItem.ArtistRadioItem,
-    -> null
-}
-
 private fun HomeShelfItem.heroCoverArtIdOrNull(): String? = when (this) {
     is HomeShelfItem.Album -> album.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
     is HomeShelfItem.Playlist -> playlist.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
@@ -505,60 +460,41 @@ private fun HomeShelfItem.heroCoverArtIdOrNull(): String? = when (this) {
     is HomeShelfItem.ArtistRadioItem -> artist.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
 }
 
-private fun filterAndDeduplicateHeroItems(
+private fun deduplicateHeroItems(
     items: List<HomeShelfItem>,
-    excludedLeadAlbumId: String?,
-    excludedLeadCoverArtId: String?,
     limit: Int? = null,
 ): List<HomeShelfItem> {
+    val seenKeys = HashSet<String>(items.size)
     val seenCoverArtIds = HashSet<String>(items.size)
     val result = ArrayList<HomeShelfItem>(limit?.let { minOf(items.size, it) } ?: items.size)
     for (item in items) {
-        val albumId = item.heroAlbumIdOrNull()
-        if (excludedLeadAlbumId != null && albumId == excludedLeadAlbumId) continue
+        if (!seenKeys.add(item.stableKey)) continue
         val coverArtId = item.heroCoverArtIdOrNull()
-        if (excludedLeadCoverArtId != null && coverArtId == excludedLeadCoverArtId) continue
         if (coverArtId != null && !seenCoverArtIds.add(coverArtId)) continue
-        result.add(item.withSanitizedHeroEyebrow())
+        result.add(item)
         if (limit != null && result.size >= limit) break
     }
     return result
 }
 
 /**
- * Resolves the Hero carousel cards rendered in slots `1..N` (after slot 0's Daily Recommendations),
- * ensuring no Hero card in slots `1..N` carries a Daily Recommendations eyebrow/badge, duplicates
- * Slot 0's lead album/cover art, or repeats identical cover art across hero cards.
- *
- * When excluding Slot 0's lead album/cover empties a non-empty list (e.g. a 1-album library),
- * falls back safely to the unfiltered cover-deduplicated list so the Hero shelf stays populated.
+ * Resolves the Hero carousel cards ("Top Picks for You"), deduplicating identical items and cover art.
  *
  * Priority:
- * 1. Explicit [ListenNowSectionsState.heroItems] when supplied (supports mixed Album & Playlist cards).
- * 2. Personalized [recommendedHeroAlbums] from today's Daily Recommendations snapshot.
- * 3. Staged [ListenNowSectionsState.heroAlbums].
- * 4. Fallback head of [effectiveNewest] capped at [ListenNowLoader.HOME_HERO_LIMIT].
+ * 1. Explicit [ListenNowSectionsState.heroItems] (plugin `heroItems` or local multi-dimensional Top Picks).
+ * 2. Staged [ListenNowSectionsState.heroAlbums].
+ * 3. Fallback head of [effectiveNewest] capped at [ListenNowLoader.HOME_HERO_LIMIT].
  */
 internal fun resolveListenNowHeroItems(
     listenNow: ListenNowSectionsState,
     effectiveNewest: ImmutableList<DomainAlbum>,
-    recommendedHeroAlbums: ImmutableList<DomainAlbum> = persistentListOf(),
-    excludedLeadAlbumId: String? = null,
-    excludedLeadCoverArtId: String? = null,
 ): ImmutableList<HomeShelfItem> {
-    val normLeadAlbumId = excludedLeadAlbumId?.trim()?.takeIf { it.isNotEmpty() }
-    val normLeadCoverArtId = excludedLeadCoverArtId?.trim()?.takeIf { it.isNotEmpty() }
-
     val raw: ImmutableList<HomeShelfItem>
     val resultLimit: Int?
     when {
         listenNow.heroItems.isNotEmpty() -> {
             raw = listenNow.heroItems
             resultLimit = null
-        }
-        recommendedHeroAlbums.isNotEmpty() -> {
-            raw = recommendedHeroAlbums.toHomeAlbumShelfItems()
-            resultLimit = HERO_RECOMMENDED_ALBUM_LIMIT
         }
         listenNow.heroAlbums.isNotEmpty() -> {
             raw = listenNow.heroAlbums.toHomeAlbumShelfItems()
@@ -571,24 +507,7 @@ internal fun resolveListenNowHeroItems(
         else -> return persistentListOf()
     }
 
-    val filtered = filterAndDeduplicateHeroItems(
-        items = raw,
-        excludedLeadAlbumId = normLeadAlbumId,
-        excludedLeadCoverArtId = normLeadCoverArtId,
-        limit = resultLimit,
-    )
-    val resolved = if (filtered.isEmpty() && (normLeadAlbumId != null || normLeadCoverArtId != null)) {
-        filterAndDeduplicateHeroItems(
-            items = raw,
-            excludedLeadAlbumId = null,
-            excludedLeadCoverArtId = null,
-            limit = resultLimit,
-        )
-    } else {
-        filtered
-    }
-
-    // Preserve exact reference when no item was filtered, truncated, or mutated.
+    val resolved = deduplicateHeroItems(items = raw, limit = resultLimit)
     if (resolved.size == raw.size && resolved.indices.all { resolved[it] === raw[it] }) {
         return raw
     }
@@ -825,7 +744,6 @@ internal fun resolveListenNowDisplaySections(
                 }
 
                 HomeSectionKey.PLAYLISTS -> playlists
-                    .filterNot(::isHiddenSystemRecommendationPlaylist)
                     .takeIf { it.isNotEmpty() }
                     ?.let { visiblePlaylists ->
                         HomeSectionSpec(

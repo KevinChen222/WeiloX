@@ -79,7 +79,8 @@ class AppShellLosslessPerformanceOptimizationsTest {
             val state = AnchorPredictiveBackState<String>()
             val initialAnim = state.progressAnim
 
-            val epoch1 = state.beginGesture("home", AnchorCardKey.DailyRecommendations)
+            val heroKey = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-1"), "pl-hero")
+            val epoch1 = state.beginGesture("home", heroKey)
             assertSame("Must reuse single Animatable across gestures", initialAnim, state.progressAnim)
             assertTrue(state.isActive)
             assertTrue(state.isDragging)
@@ -117,7 +118,7 @@ class AppShellLosslessPerformanceOptimizationsTest {
 
             // Interrupting a mid-flight cancel spring via clearImmediately() synchronously resets both
             // progressAnim.value and currentProgress to 0f.
-            val epoch3 = state.beginGesture("home", AnchorCardKey.DailyRecommendations)
+            val epoch3 = state.beginGesture("home", heroKey)
             state.updateGesture(progress = 0.55f, swipeEdge = 0, dragOffsetYPx = 0f)
             state.scheduleCancelWithSpring(scope = scope, epoch = epoch3, slowMotionFactor = 1f)
             clock.advanceFrames(2)

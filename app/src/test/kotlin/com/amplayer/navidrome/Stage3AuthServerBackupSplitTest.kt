@@ -2,14 +2,11 @@ package com.amplayer.navidrome
 
 import com.amplayer.navidrome.backup.AmPlayerBackupPayload
 import com.amplayer.navidrome.backup.BackupArchiveCodec
-import com.amplayer.navidrome.backup.BackupListenEvent
-import com.amplayer.navidrome.backup.BackupListeningProfile
 import com.amplayer.navidrome.backup.BackupManager
 import com.amplayer.navidrome.backup.BackupSectionMigrators
 import com.amplayer.navidrome.backup.BackupServerEndpoint
 import com.amplayer.navidrome.backup.BackupServerProfile
 import com.amplayer.navidrome.backup.V2ExportAssessment
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.EndpointNetworkScope
 import com.amplayer.navidrome.core.model.EndpointRouteMode
@@ -365,27 +362,6 @@ class Stage3AuthServerBackupSplitTest {
                     ),
                 ),
             ),
-            listeningProfiles = listOf(
-                BackupListeningProfile(
-                    serverId = "old-uuid",
-                    serverName = "NAS",
-                    serverKindName = ServerKind.SUBSONIC.name,
-                    canonicalServerKey = BackupSectionMigrators.computeCanonicalServerKey(
-                        kind = ServerKind.SUBSONIC,
-                        primaryUrl = "https://nas.example.invalid:4533",
-                        username = "kevin",
-                    ),
-                    events = listOf(
-                        BackupListenEvent(
-                            id = "ev-1",
-                            songId = "song-42",
-                            at = 1_739_999_000_000L,
-                            heardMs = 180_000L,
-                            outcome = DailyRecommendationListenEventEntity.COMPLETED,
-                        ),
-                    ),
-                ),
-            ),
             plugins = listOf(
                 PluginBackupEntry(
                     pluginId = "demo-zip-plugin",
@@ -400,9 +376,6 @@ class Stage3AuthServerBackupSplitTest {
         )
 
         val wireJson = BackupArchiveCodec.encode(v5Payload)
-        // Compact JSON must be selected when listening events are non-empty
-        assertFalse(wireJson.contains("\n"))
-
         val streamDecoded = BackupManager.readFromStream(
             ByteArrayInputStream(wireJson.toByteArray(Charsets.UTF_8)),
         ).getOrThrow()
@@ -411,21 +384,12 @@ class Stage3AuthServerBackupSplitTest {
         val restorePlan = BackupManager.prepareRestorePlan(streamDecoded)
         assertEquals(1, restorePlan.serverEntries.size)
         assertEquals(1, restorePlan.plugins.size)
-        assertEquals(1, restorePlan.listeningProfiles.size)
 
-        // Cross-device canonical key re-binds old-uuid listening profile to srv-remote-1
-        val reboundId = BackupManager.resolveListeningProfileTargetServerId(
-            profile = restorePlan.listeningProfiles.single(),
-            targetServers = restorePlan.serverEntries.map { it.config },
-        )
-        assertEquals(ServerId("srv-remote-1"), reboundId)
-
-        // Lossless v2 downgrade assessment strips v5-only plugin & listening fields cleanly
+        // Lossless v2 downgrade assessment strips v5-only plugin fields cleanly
         val v2Assessment = BackupManager.assessV2Export(streamDecoded)
         assertTrue(v2Assessment is V2ExportAssessment.Lossless)
         val downgradedV2 = (v2Assessment as V2ExportAssessment.Lossless).payload
         assertEquals(AmPlayerBackupPayload.V2_SCHEMA_VERSION, downgradedV2.schemaVersion)
         assertTrue(downgradedV2.plugins.isEmpty())
-        assertTrue(downgradedV2.listeningProfiles.isEmpty())
     }
 }

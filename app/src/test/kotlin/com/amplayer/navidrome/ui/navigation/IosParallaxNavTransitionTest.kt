@@ -851,7 +851,7 @@ class IosParallaxNavTransitionTest {
             right = 520f,
             bottom = 1_000f,
             cornerRadiusDp = 18f,
-            anchorKey = AnchorCardKey.DailyRecommendations,
+            anchorKey = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-1"), "pl-hero"),
             isHeroCard = true,
         )
         val state = IosNavTransitionState(

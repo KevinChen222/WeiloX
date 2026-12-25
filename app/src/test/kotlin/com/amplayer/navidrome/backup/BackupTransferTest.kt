@@ -1,8 +1,6 @@
 package com.amplayer.navidrome.backup
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
-import com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferencesRepository
@@ -501,80 +499,34 @@ class BackupTransferTest {
     }
 
     @Test
-    fun v4SnapshotAndRestoreRebindsListeningProfileAcrossNewDeviceUuidIdempotently() = withTempUiPrefs { sourceUiPrefs ->
-        val fixedNow = 1_735_000_000_000L
-        val sourceServer = ServerConfig(
-            id = ServerId("old-phone-uuid"),
-            name = "Mefun",
-            primaryUrl = "https://music.example.com:4533/navidrome",
-            username = "Alice",
-            isActive = true,
-        )
-        val sourceListeningStore = InMemoryListeningProfileBackupStore(
-            initial = mapOf(
-                sourceServer.id to listOf(
-                    RecommendationListenEvent("ev-1", "s-1", fixedNow - 1000L, 195_000L, false, DailyRecommendationListenEventEntity.COMPLETED),
-                    RecommendationListenEvent("ev-dislike", "s-bad", fixedNow - 200L * 86_400_000L, 0L, false, DailyRecommendationListenEventEntity.DISLIKE),
-                ),
-            ),
-        )
-        val sourceTransfer = BackupTransfer(
-            uiPreferences = sourceUiPrefs,
+    fun legacyV4AndV5BackupsWithListeningProfilesRestoreOtherSectionsSilently() = withTempUiPrefs { targetUiPrefs ->
+        val legacyV4Json = """
+            {
+              "schemaVersion": 4,
+              "exportedAtEpochMs": 1735000000000,
+              "themeModeName": "OLED_BLACK",
+              "servers": [],
+              "listeningProfiles": [{
+                "serverId": "old-phone-uuid",
+                "serverName": "Mefun",
+                "serverKindName": "SUBSONIC",
+                "events": [
+                  {"id": "ev-1", "songId": "s-1", "at": 1734999999000, "heardMs": 195000, "outcome": "COMPLETED"},
+                  {"id": "ev-dislike", "songId": "s-bad", "at": 1717720000000, "heardMs": 0, "outcome": "DISLIKE"}
+                ]
+              }]
+            }
+        """.trimIndent()
+        val decoded = BackupManager.decode(legacyV4Json).getOrThrow()
+        val targetTransfer = BackupTransfer(
+            uiPreferences = targetUiPrefs,
             playback = InMemoryPlaybackSettingsRepository(),
             lyrics = InMemoryLyricsPreferencesRepository(),
-            servers = IdempotentServerRepository(listOf(ServerBackupEntry(sourceServer, "secret"))),
-            listeningStore = sourceListeningStore,
-            nowMsProvider = { fixedNow },
+            servers = IdempotentServerRepository(),
         )
-
-        val exported = sourceTransfer.snapshot()
-        assertEquals(6, exported.schemaVersion)
-        assertEquals(1, exported.listeningProfiles.size)
-        assertEquals(2, exported.listeningProfiles.single().events.size)
-
-        // V2 downgrade strips listeningProfiles cleanly
-        val v2Assessment = sourceTransfer.prepareV2Export()
-        assertTrue(v2Assessment is V2ExportAssessment.Lossless)
-        assertTrue((v2Assessment as V2ExportAssessment.Lossless).payload.listeningProfiles.isEmpty())
-
-        // Restore onto a new device where the user already configured the same server under a DIFFERENT UUID
-        runWithTempUiPrefs { targetUiPrefs ->
-            val newDeviceServer = sourceServer.copy(
-                id = ServerId("new-phone-uuid"),
-                primaryUrl = "https://MUSIC.EXAMPLE.COM:4533/navidrome/",
-                username = "alice",
-            )
-            val targetServerRepo = IdempotentServerRepository(
-                initial = listOf(ServerBackupEntry(newDeviceServer, "secret")),
-            )
-            val existingLocalEvent = RecommendationListenEvent(
-                "ev-existing-new-phone", "s-local", fixedNow - 500L, 120_000L, false, DailyRecommendationListenEventEntity.QUALIFIED,
-            )
-            val targetListeningStore = InMemoryListeningProfileBackupStore(
-                initial = mapOf(newDeviceServer.id to listOf(existingLocalEvent)),
-            )
-            val targetTransfer = BackupTransfer(
-                uiPreferences = targetUiPrefs,
-                playback = InMemoryPlaybackSettingsRepository(),
-                lyrics = InMemoryLyricsPreferencesRepository(),
-                servers = targetServerRepo,
-                listeningStore = targetListeningStore,
-            )
-
-            // Simulate a v4 payload carrying only preferences + listeningProfiles (without overwriting server UUID)
-            val decoded = BackupManager.decode(
-                BackupManager.encode(exported.copy(servers = emptyList())),
-            ).getOrThrow()
-            targetTransfer.restore(decoded)
-            // Idempotent repeat restore
-            targetTransfer.restore(decoded)
-
-            val mergedEvents = targetListeningStore.eventsFor(newDeviceServer.id)
-            assertEquals(
-                setOf("ev-1", "ev-dislike", "ev-existing-new-phone"),
-                mergedEvents.map { it.eventId }.toSet(),
-            )
-        }
+        val summary = targetTransfer.restore(decoded)
+        assertEquals(4, summary.restoredSchemaVersion)
+        assertEquals("OLED_BLACK", targetUiPrefs.preferences.first().themeModeName)
     }
 
     @Test
@@ -674,13 +626,6 @@ class BackupTransferTest {
             kind = ServerKind.LOCAL_FOLDER,
             isActive = false,
         )
-        val listeningStore = InMemoryListeningProfileBackupStore(
-            initial = mapOf(
-                remoteServer.id to listOf(
-                    RecommendationListenEvent("ev-p1", "s-1", 1_735_000_000_000L, 180_000L, false, DailyRecommendationListenEventEntity.COMPLETED),
-                ),
-            ),
-        )
         val sourcePlugins = InMemoryPluginManager(
             manifest = listOf(
                 PluginBackupEntry(
@@ -726,7 +671,6 @@ class BackupTransferTest {
                     ServerBackupEntry(localServer, null),
                 ),
             ),
-            listeningStore = listeningStore,
             nowMsProvider = { 1_735_000_000_000L },
             pluginManager = sourcePlugins,
         )
@@ -737,7 +681,6 @@ class BackupTransferTest {
         assertEquals(1, counts.localFolderCount)
         assertEquals(2, counts.pluginCount)
         assertEquals(1, counts.localOnlyPluginCount)
-        assertEquals(1, counts.listeningEventCount)
 
         // 1. Export ONLY appearance + plugins (includeLocalPluginScripts = false by default)
         val noScriptsExport = transfer.snapshot(
@@ -748,7 +691,6 @@ class BackupTransferTest {
                 localFolders = false,
                 plugins = true,
                 includeLocalPluginScripts = false,
-                listeningProfiles = false,
             ),
         )
         val noScriptsJson = BackupManager.encode(noScriptsExport)
@@ -761,7 +703,6 @@ class BackupTransferTest {
         assertFalse("Plugin secrets must NEVER export", noScriptsJson.contains(pluginCookieSecret))
         assertFalse("Local plugin JS text must NOT export when toggle is OFF", noScriptsJson.contains("local-only-demo"))
         assertTrue(noScriptsExport.plugins.all { it.localScriptSource == null })
-        assertTrue(noScriptsExport.listeningProfiles.isEmpty())
         assertEquals(2048, noScriptsExport.audioCacheLimitMb)
         assertEquals(null, noScriptsExport.streamingQualityCeilingKey)
         assertEquals(null, noScriptsExport.directBypass)
@@ -775,7 +716,6 @@ class BackupTransferTest {
                 localFolders = false,
                 plugins = true,
                 includeLocalPluginScripts = true,
-                listeningProfiles = false,
             ),
         )
         val withScriptsJson = BackupManager.encode(withScriptsExport)
@@ -786,23 +726,6 @@ class BackupTransferTest {
         assertEquals(localScriptText, exportedLocal.localScriptSource)
         assertEquals(null, exportedRemote.localScriptSource)
         assertEquals(1, BackupManager.decode(withScriptsJson).getOrThrow().computeRestoreAvailability().embeddedLocalScriptCount)
-
-        // 3. Export ONLY listeningProfiles without exporting server credentials
-        val listeningOnlyExport = transfer.snapshot(
-            BackupSectionSelection(
-                appearanceAndPrefs = false,
-                audioAndHiFi = false,
-                servers = false,
-                localFolders = false,
-                plugins = false,
-                includeLocalPluginScripts = false,
-                listeningProfiles = true,
-            ),
-        )
-        val listeningOnlyJson = BackupManager.encode(listeningOnlyExport)
-        assertFalse(listeningOnlyJson.contains(nasSecret))
-        assertTrue(listeningOnlyExport.servers.isEmpty())
-        assertEquals(1, listeningOnlyExport.listeningProfiles.size)
     }
 
     @Test
@@ -859,13 +782,6 @@ class BackupTransferTest {
                     ServerBackupEntry(backupLocal, null),
                 ),
             ),
-            listeningStore = InMemoryListeningProfileBackupStore(
-                initial = mapOf(
-                    backupRemote.id to listOf(
-                        RecommendationListenEvent("ev-backup", "s-99", 1_735_000_000_000L, 120_000L, false, DailyRecommendationListenEventEntity.DISLIKE),
-                    ),
-                ),
-            ),
             pluginManager = InMemoryPluginManager(
                 manifest = listOf(
                     PluginBackupEntry(
@@ -917,7 +833,6 @@ class BackupTransferTest {
             val targetServers = IdempotentServerRepository(
                 initial = listOf(ServerBackupEntry(existingServer, "existing-secret")),
             )
-            val targetListening = InMemoryListeningProfileBackupStore()
             val targetPlugins = InMemoryPluginManager()
             val targetScannerInitial = LocalScannerConfig(tagEncoding = "UTF-8", parseCue = true)
             val targetScannerStore = InMemoryLocalScannerBackupStore(targetScannerInitial)
@@ -926,7 +841,6 @@ class BackupTransferTest {
                 playback = targetPlayback,
                 lyrics = targetLyrics,
                 servers = targetServers,
-                listeningStore = targetListening,
                 pluginManager = targetPlugins,
                 localScannerStore = targetScannerStore,
             )
@@ -956,7 +870,6 @@ class BackupTransferTest {
             assertEquals(listOf(existingServer.id), targetServers.currentConfigs().map { it.id })
             assertEquals(targetScannerInitial, targetScannerStore.current)
             assertTrue(targetPlugins.restoredManifest.isEmpty())
-            assertTrue(targetListening.eventsFor(backupRemote.id).isEmpty())
 
             // Step 2: Restore ONLY localFolders + plugins -> existing Subsonic server stays active & backup Subsonic NOT imported!
             targetTransfer.restore(
@@ -981,7 +894,6 @@ class BackupTransferTest {
                 "Checked primary plugin must sync into ServerRepository",
                 targetServers.currentConfigs().any { it.id == ServerId.forPlugin("restored-local") },
             )
-            assertTrue(targetListening.eventsFor(backupRemote.id).isEmpty())
         }
     }
 
@@ -1141,33 +1053,6 @@ class BackupTransferTest {
         ): Result<PluginAuthState> = error("unused")
         override suspend fun refreshAuthStatus(pluginId: String): Result<PluginAuthState> = error("unused")
         override suspend fun logoutPlugin(pluginId: String): Result<PluginAuthState> = error("unused")
-    }
-
-    private class InMemoryListeningProfileBackupStore(
-        initial: Map<ServerId, List<RecommendationListenEvent>> = emptyMap(),
-    ) : ListeningProfileBackupStore {
-        private val byServer = LinkedHashMap<ServerId, LinkedHashMap<String, RecommendationListenEvent>>().apply {
-            for ((serverId, list) in initial) {
-                val map = LinkedHashMap<String, RecommendationListenEvent>()
-                list.forEach { map[it.eventId] = it }
-                put(serverId, map)
-            }
-        }
-
-        fun eventsFor(serverId: ServerId): List<RecommendationListenEvent> =
-            byServer[serverId]?.values?.toList().orEmpty()
-
-        override suspend fun exportListeningEvents(serverId: ServerId, nowMs: Long): List<RecommendationListenEvent> =
-            eventsFor(serverId)
-
-        override suspend fun importListeningEvents(
-            serverId: ServerId,
-            events: List<RecommendationListenEvent>,
-        ): Int {
-            val map = byServer.getOrPut(serverId) { LinkedHashMap() }
-            events.forEach { map[it.eventId] = it }
-            return events.size
-        }
     }
 
     @Test

@@ -166,7 +166,6 @@ object UiTargetCatalogSpec {
             actions = ACT_CLICK_SCROLL,
             via = listOf("library.podcasts")),
         t("library.downloads", "library", "Offline downloads and cache manager", actions = ACT_CLICK_SCROLL),
-        t("library.daily_recommendations", "library", "Daily recommendations page", actions = ACT_CLICK_SCROLL),
         t("library.header.title", "library", "Library collapsing large title and sticky header",
             params = listOf(p("stickyState", "enum", false, "Sticky header threshold state", STICKY_VALUES)),
             actions = ACT_SCROLL),
@@ -330,14 +329,6 @@ object UiTargetCatalogSpec {
         if (id == "settings.local_scanner" && snapshot.activeSourceKind != UiSourceKind.LOCAL) {
             return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Local scanner rules require an active local folder source"
         }
-        if (id == "library.daily_recommendations") {
-            val supported = snapshot.activeSourceKind == UiSourceKind.LOCAL ||
-                snapshot.supportsFullCatalogSync ||
-                snapshot.supportsDailyRecommendations
-            if (!supported) {
-                return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Daily recommendations require an active local or supported source"
-            }
-        }
         if (id == "library.folders" && !snapshot.supportsMusicFolders) {
             return UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE to "Music folders are unavailable for the active source"
         }
@@ -427,7 +418,6 @@ object UiFeatureCoverageManifest {
         cov("library.subpage.podcasts", "library.podcasts", notes = "Podcasts directory"),
         cov("library.detail.podcast", "library.podcast.detail", notes = "Podcast episodes view"),
         cov("library.subpage.downloads", "library.downloads", notes = "Offline downloads manager"),
-        cov("library.subpage.daily_recommendations", "library.daily_recommendations", notes = "Daily recommendations"),
         cov("plugin.library.section", "plugin.library.section", notes = "Plugin library section"),
         cov("plugin.library.section.item", "plugin.library.section.item", notes = "Plugin library section item"),
         cov("plugin.library.section.item.more", "plugin.library.section.item.more", notes = "Plugin item context menu"),

@@ -43,7 +43,7 @@ internal interface PlaybackEngineHost {
     val seekController: TranscodeOffsetSeekController
     val effects: PlaybackEffectsCoordinator
     val lyricsMetadataPublisher: LyricsMetadataPublisher
-    val scrobbleRecommendationSync: ScrobbleRecommendationSync
+    val scrobblePlaybackSync: ScrobblePlaybackSync
     val player: ExoPlayer?
     val primaryChain: PlayerAudioChain?
     val audioAnalytics: PlaybackAudioAnalytics?
@@ -270,9 +270,6 @@ internal class QueueRestoreCoordinator(
             host.withInternalMutation {
                 if (restoreFullStream(exo, id)) host.seekController.onTrackChanged(id)
                 exo.seekTo(index, 0L)
-                if (exo.currentMediaItem?.mediaId == id && exo.playbackState != Player.STATE_ENDED) {
-                    host.scrobbleRecommendationSync.finishRecommendationListen(replay = true)
-                }
             }
         }
         exo.play()
@@ -290,11 +287,6 @@ internal class QueueRestoreCoordinator(
         val targetId = before.items[index].queueItemId
         val outgoingId = before.currentItem?.queueItemId
         if (currentExo != null && outgoingId != null && targetId != outgoingId) {
-            val explicitDeparture = userSkip &&
-                host.scrobbleRecommendationSync.isTrackingRecommendationItem(outgoingId) &&
-                currentExo.currentMediaItem?.mediaId == outgoingId &&
-                currentExo.playbackState != Player.STATE_IDLE &&
-                currentExo.playbackState != Player.STATE_ENDED && currentExo.playerError == null
             val outgoingPosMs = if (currentExo.currentMediaItem?.mediaId == outgoingId &&
                 currentExo.playbackState != Player.STATE_IDLE
             ) {
@@ -306,7 +298,7 @@ internal class QueueRestoreCoordinator(
                     targetQueueItemId = targetId,
                     outgoingPositionMs = outgoingPosMs,
                     hasExplicitOutgoingPosition = outgoingPosMs != null,
-                    userSkip = explicitDeparture,
+                    userSkip = userSkip,
                     allowStandbyAtZero = true,
                     expectedTargetQueueIndex = index,
                 )
@@ -319,11 +311,6 @@ internal class QueueRestoreCoordinator(
         host.effects.resetCrossfadeAttempt()
         nextTrackPreloader?.cancel()
         val exo = currentExo ?: return
-        val explicitDeparture = userSkip && outgoingId != null && targetId != outgoingId &&
-            host.scrobbleRecommendationSync.isTrackingRecommendationItem(outgoingId) &&
-            exo.currentMediaItem?.mediaId == outgoingId &&
-            exo.playbackState != Player.STATE_IDLE &&
-            exo.playbackState != Player.STATE_ENDED && exo.playerError == null
         val snapshot = host.queueManager.skipToIndex(index)
         host.withInternalMutation {
             var targetIndex = exo.indexOfMediaId(targetId)
@@ -336,11 +323,6 @@ internal class QueueRestoreCoordinator(
             }
             if (targetIndex >= 0) exo.seekTo(targetIndex, 0L)
             syncMediaItemsWithPlayer(snapshot)
-            // The outgoing position was settled by withInternalMutation. Only a confirmed
-            // switch may turn that round into an EARLY_SKIP, before selecting the next one.
-            if (explicitDeparture && exo.currentMediaItem?.mediaId == targetId) {
-                host.scrobbleRecommendationSync.finishRecommendationListen(userSkip = true)
-            }
             if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
             exo.play()
         }
@@ -357,7 +339,7 @@ internal class QueueRestoreCoordinator(
     ) {
         host.decoderRetry?.onCurrentItem(mediaItem?.mediaId)
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
-            host.scrobbleRecommendationSync.onRepeatTransition()
+            host.scrobblePlaybackSync.onRepeatTransition()
         }
         var autoTrackEndedStopped = false
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
@@ -377,9 +359,7 @@ internal class QueueRestoreCoordinator(
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
                 )
             if (canAttemptPromotion) {
-                val isSeekSkip = reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK &&
-                    currentId != null &&
-                    host.scrobbleRecommendationSync.isTrackingRecommendationItem(currentId)
+                val isSeekSkip = reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && currentId != null
                 if (host.tryPromoteActiveCrossfade(
                         targetQueueItemId = id,
                         outgoingPositionMs = null,

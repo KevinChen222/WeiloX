@@ -82,7 +82,6 @@ class SettingsAutomationContributor @Inject constructor() :
         backupSwitchTarget("settings.backup.export.section_plugins", "Include installed plugins manifest in backup export"),
         backupSwitchTarget("settings.backup.export.include_local_scripts", "Embed locally imported .wlxplugin/.zip/.js packages inside backup JSON"),
         backupSwitchTarget("settings.backup.export.include_self_hosted_credentials", "Include plaintext endpoints and credentials for self-hosted multi-instance plugins in backup export"),
-        backupSwitchTarget("settings.backup.export.section_listening", "Include listening profile and dislikes in backup export"),
         backupTarget("settings.backup.export.confirm", "Confirm backup export selection and launch system file picker", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
         backupTarget("settings.backup.export.close", "Dismiss backup export options sheet", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
         backupTarget("settings.backup.restore.sheet", "Backup restore category selection sheet", AutomationTargetType.DIALOG, listOf(UiNavActions.SCROLL)),

@@ -312,7 +312,6 @@ class SongDaoTopSongsByArtistTest {
         override fun localRootDao(): LocalRootDao = unusedDao()
         override fun cacheFreshnessLedgerDao(): CacheFreshnessLedgerDao = unusedDao()
         override fun remoteTrackProbeDao(): RemoteTrackProbeDao = unusedDao()
-        override fun dailyRecommendationDao(): DailyRecommendationDao = unusedDao()
         override fun sourceMigrationLedgerDao(): SourceMigrationLedgerDao = unusedDao()
         override fun clearAllTables() = Unit
         override fun createInvalidationTracker(): InvalidationTracker =

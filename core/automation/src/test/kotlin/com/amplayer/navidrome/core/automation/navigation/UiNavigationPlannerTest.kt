@@ -21,7 +21,7 @@ class UiNavigationPlannerTest {
             "library.artists", "library.artist.detail", "library.songs", "library.genres",
             "library.genre.detail", "library.starred", "library.folders", "library.local_folder",
             "library.podcasts", "library.podcast.detail", "library.downloads",
-            "library.daily_recommendations", "library.header.title", "plugin.library.section",
+            "library.header.title", "plugin.library.section",
             "plugin.library.section.item", "plugin.library.section.item.more", "plugin.home.section",
             "plugin.search.tab", "player", "player.controls", "player.queue",
             "player.queue.current", "player.queue.item", "player.lyrics", "player.lyrics.share",

@@ -17,7 +17,6 @@ import com.amplayer.navidrome.ui.HomeSectionSpec
 import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.ListenNowLoader
 import com.amplayer.navidrome.ui.ListenNowSectionsState
-import com.amplayer.navidrome.ui.sanitizeHeroCardEyebrow
 import com.amplayer.navidrome.ui.toHomePlaylistShelfItems
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
@@ -490,18 +489,7 @@ internal fun PluginHomeShelfFeed.toListenNowSectionsState(
 
     val explicitHero = heroItems.map { it.toHomeShelfItem(fallbackServerId) }
     val resolvedHero = when {
-        explicitHero.isNotEmpty() -> {
-            if (dailyRecommendPlaylists.isEmpty()) {
-                explicitHero
-            } else {
-                val dailyHero = dailyRecommendPlaylists
-                    .take(ListenNowLoader.HOME_HERO_LIMIT)
-                    .toHomePlaylistShelfItems(eyebrow = "")
-                val existingKeys = explicitHero.mapTo(HashSet(explicitHero.size)) { it.stableKey }
-                val missingDaily = dailyHero.filterNot { it.stableKey in existingKeys }
-                if (missingDaily.isEmpty()) explicitHero else missingDaily + explicitHero
-            }
-        }
+        explicitHero.isNotEmpty() -> explicitHero
         dailyRecommendPlaylists.isNotEmpty() -> {
             (
                 dailyRecommendPlaylists.take(ListenNowLoader.HOME_HERO_LIMIT).toHomePlaylistShelfItems(eyebrow = "") +
@@ -532,14 +520,14 @@ internal fun PluginShelfItem.toHomeShelfItem(
 ): HomeShelfItem = when (this) {
     is PluginShelfItem.AlbumItem -> HomeShelfItem.Album(
         album = album,
-        eyebrow = sanitizeHeroCardEyebrow(eyebrow).ifEmpty {
+        eyebrow = eyebrow?.trim().orEmpty().ifEmpty {
             album.primaryGenre?.uppercase() ?: HomeShelfItem.DEFAULT_ALBUM_EYEBROW
         },
     )
 
     is PluginShelfItem.PlaylistItem -> HomeShelfItem.Playlist(
         playlist = playlist,
-        eyebrow = sanitizeHeroCardEyebrow(eyebrow),
+        eyebrow = eyebrow?.trim().orEmpty(),
         subtitleOverride = subtitleOverride,
     )
 
@@ -553,20 +541,20 @@ internal fun PluginShelfItem.toHomeShelfItem(
         HomeShelfItem.Podcast(
             podcast = normalizedPodcast,
             serverId = resolvedServer,
-            eyebrow = sanitizeHeroCardEyebrow(eyebrow),
+            eyebrow = eyebrow?.trim().orEmpty(),
             subtitleOverride = subtitleOverride,
         )
     }
 
     is PluginShelfItem.SongItem -> HomeShelfItem.SongItem(
         song = song,
-        eyebrow = sanitizeHeroCardEyebrow(eyebrow),
+        eyebrow = eyebrow?.trim().orEmpty(),
         subtitleOverride = subtitleOverride,
     )
 
     is PluginShelfItem.ArtistItem -> HomeShelfItem.ArtistItem(
         artist = artist,
-        eyebrow = sanitizeHeroCardEyebrow(eyebrow),
+        eyebrow = eyebrow?.trim().orEmpty(),
         subtitleOverride = subtitleOverride,
     )
 }

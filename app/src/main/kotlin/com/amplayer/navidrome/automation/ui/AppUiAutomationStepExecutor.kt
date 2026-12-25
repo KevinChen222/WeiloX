@@ -216,10 +216,6 @@ internal class AppUiAutomationStepExecutor(
                 val root = bindings.serverSessionViewModel.activeLocalFolders.value.firstOrNull()
                 nav.openLocalFolder(root?.uri.orEmpty(), "", root?.displayName.orEmpty())
             }
-            "library.daily_recommendations" -> {
-                if (serverId == null) return fail(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, "No active server")
-                nav.pushRoute(BrowseRoute.DailyRecommendations(serverId = serverId, folderKey = ""))
-            }
             else -> return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Unknown library subpage '$subPageKey'")
         }
         return ok(bindings)

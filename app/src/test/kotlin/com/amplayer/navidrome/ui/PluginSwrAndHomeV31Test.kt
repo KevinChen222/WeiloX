@@ -135,49 +135,35 @@ class PluginSwrAndHomeV31Test {
     }
 
     @Test
-    fun `plugin home feed strips daily recommendation eyebrow from all hero cards in slots 1 to N`() {
+    fun `plugin home feed preserves explicit heroItems order and eyebrows without host Slot 0 override`() {
         val radar = samplePlaylist("pl-radar", name = "Private Radar")
         val dailyMix = samplePlaylist("pl-daily-2", name = "Morning Focus")
         val featuredAlbum = sampleAlbum("al-1", title = "Night Lights")
 
         val feed = PluginHomeShelfFeed(
             heroItems = persistentListOf(
-                PluginShelfItem.PlaylistItem(playlist = radar, eyebrow = "每日推荐"),
-                PluginShelfItem.AlbumItem(album = featuredAlbum, eyebrow = "官方日推"),
+                PluginShelfItem.PlaylistItem(playlist = radar, eyebrow = "CURATED"),
+                PluginShelfItem.AlbumItem(album = featuredAlbum, eyebrow = "FEATURED"),
             ),
             dailyRecommendPlaylists = persistentListOf(dailyMix, radar),
             sections = persistentListOf(
                 PluginHomeShelfSection(
                     id = "recommended",
                     title = "推荐歌单",
-                    items = persistentListOf(PluginShelfItem.PlaylistItem(dailyMix, eyebrow = "每日推荐")),
+                    items = persistentListOf(PluginShelfItem.PlaylistItem(dailyMix, eyebrow = "MIX")),
                 ),
             ),
         )
 
         val mapped = feed.toListenNowSectionsState()
-        assertTrue(mapped.heroItems.isNotEmpty())
-        assertTrue(mapped.heroItems.none { isDailyRecommendationHeroLabel(it.eyebrow) })
-        assertTrue(
-            mapped.heroItems.none { item ->
-                val overlay = when (item) {
-                    is HomeShelfItem.Album -> item.toHeroEditorialOverlay()
-                    is HomeShelfItem.Playlist -> item.toHeroEditorialOverlay()
-                    is HomeShelfItem.Podcast -> item.toHeroEditorialOverlay()
-                    is HomeShelfItem.SongItem -> item.toHeroEditorialOverlay()
-                    is HomeShelfItem.ArtistItem -> item.toHeroEditorialOverlay()
-                    is HomeShelfItem.GenreItem -> item.toHeroEditorialOverlay()
-                    is HomeShelfItem.ArtistRadioItem -> item.toHeroEditorialOverlay()
-                }
-                isDailyRecommendationHeroLabel(overlay.genreLabel)
-            },
-        )
+        assertEquals(listOf("playlist:pl-radar", "album:al-1"), mapped.heroItems.map { it.stableKey })
+        assertEquals(listOf("CURATED", "FEATURED"), mapped.heroItems.map { it.eyebrow })
 
         val resolvedHero = resolveListenNowHeroItems(
             listenNow = mapped,
             effectiveNewest = persistentListOf(),
         )
-        assertTrue(resolvedHero.none { isDailyRecommendationHeroLabel(it.eyebrow) })
+        assertEquals(listOf("playlist:pl-radar", "album:al-1"), resolvedHero.map { it.stableKey })
     }
 
     @Test

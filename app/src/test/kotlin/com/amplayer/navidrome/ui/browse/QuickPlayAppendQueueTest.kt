@@ -1,7 +1,6 @@
 package com.amplayer.navidrome.ui.browse
 
 import com.amplayer.navidrome.core.database.LibraryRepository
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.PODCAST_EPISODE_MEDIA_TYPE
 import com.amplayer.navidrome.core.model.Playlist
@@ -47,12 +46,6 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class QuickPlayAppendQueueTest {
-
-    private data class IntentWrite(
-        val serverId: ServerId,
-        val songIds: List<String>,
-        val outcome: String,
-    )
 
     private class QueueBackedPlaybackController(
         val queue: DualTierQueueManager = DualTierQueueManager(),
@@ -166,17 +159,10 @@ class QuickPlayAppendQueueTest {
         val base: PluginCoordinatorTestHarness,
         val quickPlay: QuickPlayQueueCoordinator,
         val playback: QueueBackedPlaybackController,
-        val intentWrites: CopyOnWriteArrayList<IntentWrite>,
     )
-
-    private fun podcastEpisode(id: String, serverId: ServerId = serverAId): Song =
-        song(id, serverId).copy(
-            sourcePayloadJson = """{"__weiloxMediaType":"$PODCAST_EPISODE_MEDIA_TYPE","podcastId":"pod-1","episodeId":"$id"}""",
-        )
 
     private fun TestScope.createAppendHarness(
         sources: List<MusicSource> = listOf(FakePluginMusicSource(serverAId, fullCapabilities)),
-        onRecordIntents: (suspend (ServerId, List<String>, String) -> Unit)? = null,
     ): AppendQueueHarness {
         val base = createPluginCoordinatorHarness(
             sources = sources,
@@ -197,7 +183,6 @@ class QuickPlayAppendQueueTest {
             onPluginPlaylistSongCountSynced = base.coordinator::syncPlaylistSongCount,
         )
         val playback = QueueBackedPlaybackController()
-        val intentWrites = CopyOnWriteArrayList<IntentWrite>()
         val quickPlay = QuickPlayQueueCoordinator(
             scope = base.coordinatorScope,
             activeServer = base.activeServer,
@@ -209,20 +194,14 @@ class QuickPlayAppendQueueTest {
             pluginCoordinator = base.coordinator,
             sourceRegistry = registry,
             snapshotStorage = base.snapshotStorage,
-            dailyRecommendationStore = null,
             clockMs = { 10_000L },
             emitMutationNotice = {},
-            intentDispatcher = StandardTestDispatcher(testScheduler),
-            recordPlayNextIntents = { sid, ids, outcome ->
-                onRecordIntents?.invoke(sid, ids, outcome)
-                intentWrites.add(IntentWrite(sid, ids, outcome))
-            },
         )
-        return AppendQueueHarness(base, quickPlay, playback, intentWrites)
+        return AppendQueueHarness(base, quickPlay, playback)
     }
 
     @Test
-    fun `consecutive playLater x2 appends in FIFO priority order with exact call counts and zero intent writes`() =
+    fun `consecutive playLater x2 appends in FIFO priority order with exact call counts`() =
         runTest(StandardTestDispatcher()) {
             val h = createAppendHarness()
             try {
@@ -235,14 +214,13 @@ class QuickPlayAppendQueueTest {
                 assertEquals(2, h.playback.playLaterCalls.size)
                 assertEquals(listOf(listOf("s1"), listOf("s2")), h.playback.playLaterCalls)
                 assertEquals(listOf("cur", "s1", "s2", "cont-1"), h.playback.queueSongIds())
-                assertTrue(h.intentWrites.isEmpty())
             } finally {
                 h.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
             }
         }
 
     @Test
-    fun `consecutive playNext x2 inserts at head of priority tier with exact call counts and PLAY_NEXT intent writes`() =
+    fun `consecutive playNext x2 inserts at head of priority tier with exact call counts`() =
         runTest(StandardTestDispatcher()) {
             val h = createAppendHarness()
             try {
@@ -255,13 +233,6 @@ class QuickPlayAppendQueueTest {
                 assertEquals(2, h.playback.playNextCalls.size)
                 assertEquals(listOf(listOf("s1"), listOf("s2")), h.playback.playNextCalls)
                 assertEquals(listOf("cur", "s2", "s1", "cont-1"), h.playback.queueSongIds())
-                assertEquals(
-                    listOf(
-                        IntentWrite(serverAId, listOf("s1"), DailyRecommendationListenEventEntity.PLAY_NEXT),
-                        IntentWrite(serverAId, listOf("s2"), DailyRecommendationListenEventEntity.PLAY_NEXT),
-                    ),
-                    h.intentWrites,
-                )
             } finally {
                 h.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
             }
@@ -415,141 +386,6 @@ class QuickPlayAppendQueueTest {
                 advanceUntilIdle()
                 assertEquals(1, h.playback.playAlbumCalls.size)
                 assertEquals(listOf("rep-1"), h.playback.queueSongIds())
-            } finally {
-                h.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
-            }
-        }
-
-    @Test
-    fun `recordPlayNextIntent filters podcasts deduplicates caps at 12 groups by server swallows transient errors and rethrows CancellationException`() =
-        runTest(StandardTestDispatcher()) {
-            // 1. Podcast filtering, deduplication, 12-track cap, and multi-server grouping.
-            val h = createAppendHarness()
-            try {
-                // Podcast-only playAlbumNext produces zero intent writes.
-                h.quickPlay.playAlbumNext(listOf(podcastEpisode("pod-ep-1"), podcastEpisode("pod-ep-2")))
-                advanceUntilIdle()
-                assertTrue(h.intentWrites.isEmpty())
-
-                // Mix of podcasts, duplicate (serverA, s1), 10 serverA songs, and 5 serverB songs -> capped at 12 total.
-                val mixed = buildList {
-                    add(podcastEpisode("pod-skip"))
-                    add(song("a-1", serverAId))
-                    add(song("a-1", serverAId)) // duplicate on serverA
-                    for (i in 2..10) add(song("a-$i", serverAId))
-                    for (i in 1..5) add(song("b-$i", serverBId))
-                }
-                h.quickPlay.playAlbumNext(mixed)
-                advanceUntilIdle()
-
-                assertEquals(2, h.intentWrites.size)
-                val byServer = h.intentWrites.associateBy { it.serverId }
-                assertEquals((1..10).map { "a-$it" }, byServer[serverAId]?.songIds)
-                assertEquals(listOf("b-1", "b-2"), byServer[serverBId]?.songIds)
-                assertTrue(h.intentWrites.all { it.outcome == DailyRecommendationListenEventEntity.PLAY_NEXT })
-            } finally {
-                h.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
-            }
-
-            // 2. Transient IOException on first server group is swallowed so second server group still executes.
-            val hErr = createAppendHarness(
-                onRecordIntents = { sid, _, _ ->
-                    if (sid == serverAId) throw IOException("transient-store-failure")
-                },
-            )
-            try {
-                hErr.quickPlay.playAlbumNext(listOf(song("a-1", serverAId), song("b-1", serverBId)))
-                advanceUntilIdle()
-                assertEquals(
-                    listOf(IntentWrite(serverBId, listOf("b-1"), DailyRecommendationListenEventEntity.PLAY_NEXT)),
-                    hErr.intentWrites,
-                )
-            } finally {
-                hErr.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
-            }
-
-            // 3. CancellationException propagates immediately and stops subsequent server groups.
-            val serverBCalled = AtomicInteger(0)
-            val hCancel = createAppendHarness(
-                onRecordIntents = { sid, _, _ ->
-                    if (sid == serverAId) throw CancellationException("job-cancelled")
-                    serverBCalled.incrementAndGet()
-                },
-            )
-            try {
-                hCancel.quickPlay.playAlbumNext(listOf(song("a-1", serverAId), song("b-1", serverBId)))
-                advanceUntilIdle()
-                assertEquals(0, serverBCalled.get())
-                assertTrue(hCancel.intentWrites.isEmpty())
-            } finally {
-                hCancel.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
-            }
-        }
-
-    @Test
-    fun `enqueueDailyRecommendation records PLAY_NEXT only when next is true and reports unavailable on cross-server mismatch`() =
-        runTest(StandardTestDispatcher()) {
-            val h = createAppendHarness()
-            try {
-                h.playback.seedQueue(listOf(song("cur-a", serverAId), song("cont-a", serverAId)))
-                val unavailableCount = AtomicInteger(0)
-
-                // next = true -> enqueues via playNext and records PLAY_NEXT intent.
-                h.quickPlay.enqueueDailyRecommendation(
-                    isCurrent = { true },
-                    serverId = serverAId,
-                    next = true,
-                    fetch = { song("reco-next", serverAId) },
-                    onUnavailable = { unavailableCount.incrementAndGet() },
-                )
-                advanceUntilIdle()
-                assertEquals(0, unavailableCount.get())
-                assertEquals(listOf("cur-a", "reco-next", "cont-a"), h.playback.queueSongIds())
-                assertEquals(
-                    listOf(IntentWrite(serverAId, listOf("reco-next"), DailyRecommendationListenEventEntity.PLAY_NEXT)),
-                    h.intentWrites,
-                )
-
-                // next = false -> enqueues via playLater WITHOUT recording a PLAY_NEXT intent.
-                h.quickPlay.enqueueDailyRecommendation(
-                    isCurrent = { true },
-                    serverId = serverAId,
-                    next = false,
-                    fetch = { song("reco-later", serverAId) },
-                    onUnavailable = { unavailableCount.incrementAndGet() },
-                )
-                advanceUntilIdle()
-                assertEquals(0, unavailableCount.get())
-                assertEquals(listOf("cur-a", "reco-next", "reco-later", "cont-a"), h.playback.queueSongIds())
-                assertEquals(1, h.intentWrites.size)
-
-                // Cross-server queue mismatch (queue on serverB while daily reco targets serverA) -> invokes onUnavailable.
-                h.playback.seedQueue(listOf(song("cur-b", serverBId)))
-                h.quickPlay.enqueueDailyRecommendation(
-                    isCurrent = { true },
-                    serverId = serverAId,
-                    next = true,
-                    fetch = { song("reco-mismatch", serverAId) },
-                    onUnavailable = { unavailableCount.incrementAndGet() },
-                )
-                advanceUntilIdle()
-                assertEquals(1, unavailableCount.get())
-                assertEquals(listOf("cur-b"), h.playback.queueSongIds())
-                assertEquals(1, h.intentWrites.size)
-
-                // Fetch failure -> invokes onUnavailable without enqueueing.
-                h.playback.seedQueue(listOf(song("cur-a2", serverAId)))
-                h.quickPlay.enqueueDailyRecommendation(
-                    isCurrent = { true },
-                    serverId = serverAId,
-                    next = true,
-                    fetch = { throw IOException("reco-fetch-failed") },
-                    onUnavailable = { unavailableCount.incrementAndGet() },
-                )
-                advanceUntilIdle()
-                assertEquals(2, unavailableCount.get())
-                assertEquals(listOf("cur-a2"), h.playback.queueSongIds())
-                assertEquals(1, h.intentWrites.size)
             } finally {
                 h.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
             }

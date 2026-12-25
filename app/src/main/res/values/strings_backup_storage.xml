@@ -15,7 +15,6 @@
         <item quantity="other">%1$d local libraries</item>
     </plurals>
     <string name="backup_export_summary_plugins">%1$d plugins</string>
-    <string name="backup_export_summary_listening">%1$d records</string>
     <string name="backup_export_summary_empty_counts">Preferences only</string>
 
     <string name="backup_section_appearance_title">Appearance &amp; Interface</string>
@@ -34,8 +33,6 @@
     <string name="backup_section_plugins_include_local_scripts_none">No locally imported plugin packages or scripts installed.</string>
     <string name="backup_section_plugins_include_self_hosted_credentials_title">Include self-hosted plugin server credentials</string>
     <string name="backup_section_plugins_include_self_hosted_credentials_desc">Exports endpoints, usernames, and passwords/API keys for self-hosted multi-instance plugins in plaintext. Keep the backup file private.</string>
-    <string name="backup_section_listening_title">Daily Recommendations &amp; Listening Profile</string>
-    <string name="backup_section_listening_desc">Last 90 days of listening behavior and all permanent dislike records</string>
 
     <string name="backup_section_count_servers">%1$d servers</string>
     <string name="backup_section_count_servers_endpoints">%1$d servers · %2$d routes</string>
@@ -46,7 +43,6 @@
     </plurals>
     <string name="backup_section_count_plugins">%1$d plugins</string>
     <string name="backup_section_count_plugins_with_scripts">%1$d plugins · %2$d local</string>
-    <string name="backup_section_count_listening">%1$d records</string>
 
     <string name="backup_restore_sheet_title">Restore Backup (v%1$d)</string>
     <string name="backup_restore_sheet_header">Select Content to Restore</string>

@@ -804,7 +804,7 @@ class AnchorCardTransitionMathTest {
     @Test
     fun anchorRegistryRejectsTinyOffscreenAndUnknownCards() {
         val registry = AnchorCardRegistry()
-        val key = AnchorCardKey.DailyRecommendations
+        val key = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-hero"), "pl-hero")
 
         registry.update(key, Rect(0f, 0f, 20f, 20f), 12f)
         assertNull(registry.resolveInHost(key, Offset.Zero, 1080f, 2400f))
@@ -845,7 +845,7 @@ class AnchorCardTransitionMathTest {
     @Test
     fun anchorRegistryLatchesAndResolvesHeroBridgeVisuals() {
         val registry = AnchorCardRegistry()
-        val key = AnchorCardKey.DailyRecommendations
+        val key = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-hero"), "pl-hero")
         assertNull(registry.resolveHeroBridge(key))
 
         val visual = AnchorHeroBridgeVisual(
@@ -886,7 +886,7 @@ class AnchorCardTransitionMathTest {
         assertEquals(visual, registry.resolveListRowBridge(key))
         assertNull(
             "Unknown anchor keys must not leak another card's row bridge",
-            registry.resolveListRowBridge(AnchorCardKey.DailyRecommendations),
+            registry.resolveListRowBridge(AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-hero"), "pl-hero")),
         )
     }
 
@@ -911,7 +911,7 @@ class AnchorCardTransitionMathTest {
         assertNotNull(resolved)
         assertSame(chromeKey, resolved!!.topChromeKey)
 
-        val plainKey = AnchorCardKey.DailyRecommendations
+        val plainKey = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-hero"), "pl-hero")
         registry.update(plainKey, Rect(100f, 200f, 300f, 400f), cornerRadiusDp = 18f)
         assertNull(
             registry.resolveInHost(plainKey, Offset.Zero, 1080f, 2400f)!!.topChromeKey,
@@ -922,7 +922,7 @@ class AnchorCardTransitionMathTest {
     fun anchorRegistryFlightLifecycleDrivesSourceAlpha() {
         val registry = AnchorCardRegistry()
         val key = AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)
-        val otherKey = AnchorCardKey.DailyRecommendations
+        val otherKey = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-hero"), "pl-hero")
         var expandFraction = 0f
 
         // No flight latched: every card is fully visible.
@@ -980,7 +980,7 @@ class AnchorCardTransitionMathTest {
         assertNull(registry.activeTopChromeKey)
 
         registry.beginFlight(
-            key = AnchorCardKey.DailyRecommendations,
+            key = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-hero"), "pl-hero"),
             hasSourceBridge = true,
             isClosing = false,
             readExpandFraction = { 0f },
@@ -1024,7 +1024,7 @@ class AnchorCardTransitionMathTest {
     @Test
     fun liveFlightTrackingUnscalesScrolledBoundsAndDetectsOffscreenCollapse() {
         val registry = AnchorCardRegistry()
-        val key = AnchorCardKey.DailyRecommendations
+        val key = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-hero"), "pl-hero")
         registry.hostOriginInRoot = Offset(0f, 0f)
         registry.hostViewportSize = Size(1080f, 2400f)
         registry.underlayPivotInRoot = Offset(540f, 1200f)
@@ -1374,7 +1374,7 @@ class AnchorCardTransitionMathTest {
         assertEquals(0f, registry.currentTopChromeAlpha(), 1e-4f)
         assertFalse(registry.shouldPatchTopChromeBackdrop(chromeKey))
         registry.beginFlight(
-            key = AnchorCardKey.DailyRecommendations,
+            key = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-hero"), "pl-hero"),
             hasSourceBridge = false,
             isClosing = false,
             readExpandFraction = { 0f },
@@ -1388,7 +1388,7 @@ class AnchorCardTransitionMathTest {
         )
 
         registry.beginFlight(
-            key = AnchorCardKey.DailyRecommendations,
+            key = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-hero"), "pl-hero"),
             hasSourceBridge = false,
             isClosing = false,
             readExpandFraction = { 1f },
@@ -1618,7 +1618,7 @@ class AnchorCardTransitionMathTest {
     fun predictiveBackStateLatchesConsumesAndClearsCommitStart() {
         val state = AnchorPredictiveBackState<String>()
         val key = AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)
-        val otherKey = AnchorCardKey.DailyRecommendations
+        val otherKey = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-hero"), "pl-hero")
         val start = AnchorPredictiveBackState.PredictiveCommitStart(
             key = key,
             startRect = Rect(10f, 20f, 110f, 220f),
@@ -1691,7 +1691,7 @@ class AnchorCardTransitionMathTest {
     @Test
     fun predictiveBackGuardsStaleEpochAndResetsProgressOnBeginAndClear() = runBlocking {
         val state = AnchorPredictiveBackState<String>()
-        val key = AnchorCardKey.DailyRecommendations
+        val key = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-hero"), "pl-hero")
         val commitStart = AnchorPredictiveBackState.PredictiveCommitStart(
             key = key,
             startRect = Rect(12f, 24f, 512f, 1024f),
@@ -1790,7 +1790,7 @@ class AnchorCardTransitionMathTest {
         )
 
         // Updating painter with null must clear stale painter.
-        val heroKey = AnchorCardKey.DailyRecommendations
+        val heroKey = AnchorCardKey.Playlist(com.amplayer.navidrome.core.model.ServerId("srv-hero"), "pl-hero")
         val painter = ColorPainter(Color.Red)
         registry.updatePainter(heroKey, painter)
         assertSame(painter, registry.resolvePainter(heroKey))

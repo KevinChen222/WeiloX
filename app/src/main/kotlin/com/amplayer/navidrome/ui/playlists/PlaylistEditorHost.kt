@@ -17,28 +17,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.LibraryRepository
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
 import com.amplayer.navidrome.core.database.isDevicePlaylist
-import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.data.recommendations.isHiddenSystemRecommendationPlaylist
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Optional
 import javax.inject.Inject
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 
 internal val LocalPlaylistActions = staticCompositionLocalOf<PlaylistActions> { error("Playlist editor is missing") }
 
@@ -59,7 +52,6 @@ internal val Playlist.storageLabel: String
 class PlaylistEditorViewModel @Inject constructor(
     @ApplicationContext context: Context,
     private val library: LibraryRepository,
-    private val dailyRecommendationStore: DailyRecommendationStore,
     optionalSourceRegistry: Optional<SourceRegistry>,
     optionalPluginManager: Optional<PluginManager>,
     pluginMutationService: PluginPlaylistMutationService,
@@ -68,7 +60,6 @@ class PlaylistEditorViewModel @Inject constructor(
     internal val editor = PlaylistEditor(
         scope = viewModelScope,
         library = library,
-        onSongsAddedToPlaylist = ::recordAddToPlaylistIntent,
         sourceRegistry = optionalSourceRegistry.orElse(null),
         isPluginLoggedIn = { serverId ->
             pluginManager?.installedPlugins?.value
@@ -83,31 +74,6 @@ class PlaylistEditorViewModel @Inject constructor(
         library.observeWritablePlaylists(id)
             .map { playlists -> playlists.mapTo(HashSet(playlists.size)) { it.id } }
             .distinctUntilChanged()
-
-    private fun recordAddToPlaylistIntent(serverId: ServerId, songs: List<Song>) {
-        if (songs.isEmpty()) return
-        val targets = songs.asSequence()
-            .filter { it.serverId == serverId && it.id.isNotBlank() }
-            .distinctBy { it.id }
-            .take(24)
-            .toList()
-        if (targets.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            for (song in targets) {
-                try {
-                    dailyRecommendationStore.recordIntentEvent(
-                        serverId = serverId,
-                        songId = song.id,
-                        outcome = DailyRecommendationListenEventEntity.ADD_TO_PLAYLIST,
-                    )
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // Best-effort intent capture; ignore revoked tokens or transient store failures.
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -176,7 +142,7 @@ internal fun PlaylistEditorHost(
             (current.songs.isEmpty() || canEditPluginTracks)
         val playlists = remember(isPlugin, canEditPluginTracks, pluginLibrary?.createdPlaylists, localAndSubsonicPlaylists) {
             if (!isPlugin) {
-                localAndSubsonicPlaylists.filterNot(::isHiddenSystemRecommendationPlaylist)
+                localAndSubsonicPlaylists
             } else {
                 val created = if (canEditPluginTracks) pluginLibrary?.createdPlaylists.orEmpty() else emptyList()
                 val deviceOnly = localAndSubsonicPlaylists.filter { it.isDevicePlaylist }

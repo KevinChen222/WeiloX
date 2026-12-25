@@ -88,7 +88,6 @@ import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.home.HOME_HERO_CARD_ASPECT_RATIO
 import com.amplayer.navidrome.ui.home.HomeCustomizeFooterButton
-import com.amplayer.navidrome.ui.home.HomeDailyRecommendationsHeroCard
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardBottomBlurBackdrop
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardEditorialOverlay
 import com.amplayer.navidrome.ui.home.HomeOfflineModeBanner
@@ -131,11 +130,6 @@ import ui.feice.mochi.basic.mochiRefreshHold
 import ui.feice.mochi.basic.rememberMochiRefreshState
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 
-internal fun shouldAutoScrollHeroToDailySlot(
-    firstVisibleItemIndex: Int,
-    firstVisibleItemScrollOffset: Int,
-): Boolean = firstVisibleItemIndex <= 1 && firstVisibleItemScrollOffset == 0
-
 internal fun shouldAutoScrollRecentToHead(
     previousServerId: ServerId?,
     previousHeadKey: String?,
@@ -153,7 +147,6 @@ class ListenNowScrollStates(
     val recentHistory: LazyListState = LazyListState(),
     initialSections: Map<String, LazyListState> = emptyMap(),
 ) {
-    internal var lastHasDailyHeroCard: Boolean = false
     internal var lastRecentServerId: ServerId? = null
     internal var lastRecentHeadKey: String? = null
     private val sectionStates = HashMap<String, LazyListState>(initialSections)
@@ -207,7 +200,6 @@ fun ListenNowScreen(
     scrollStates: ListenNowScrollStates = rememberListenNowScrollStates(),
     listState: LazyListState = scrollStates.vertical,
     reselectEvents: Flow<AmTabDestination>? = null,
-    dailyRecommendationsHeroCard: (@Composable (bottomBlurEffect: RenderEffect?, placeholderIcon: ImageVector) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
@@ -300,49 +292,15 @@ fun ListenNowScreen(
             ?.toImmutableList()
             ?: persistentListOf()
     }
-    val hasDailyHeroCard = dailyRecommendationsHeroCard != null
-    val excludedLeadAlbumId = if (hasDailyHeroCard) content.dailyRecommendationsLeadAlbumId else null
-    val excludedLeadCoverArtId = if (hasDailyHeroCard) content.dailyRecommendationsLeadCoverArtId else null
     val effectiveNewest = if (listenNow.newestAlbums.isNotEmpty()) listenNow.newestAlbums else pagedSnapshot
     val displayedHeroItems = remember(
         listenNow,
         effectiveNewest,
-        content.recommendedHeroAlbums,
-        excludedLeadAlbumId,
-        excludedLeadCoverArtId,
     ) {
         resolveListenNowHeroItems(
             listenNow = listenNow,
             effectiveNewest = effectiveNewest,
-            recommendedHeroAlbums = content.recommendedHeroAlbums,
-            excludedLeadAlbumId = excludedLeadAlbumId,
-            excludedLeadCoverArtId = excludedLeadCoverArtId,
         )
-    }
-
-    LaunchedEffect(activeServer.id, hasDailyHeroCard) {
-        val transitionedToDaily = hasDailyHeroCard && !scrollStates.lastHasDailyHeroCard
-        scrollStates.lastHasDailyHeroCard = hasDailyHeroCard
-        if (transitionedToDaily) {
-            if (
-                shouldAutoScrollHeroToDailySlot(
-                    firstVisibleItemIndex = scrollStates.hero.firstVisibleItemIndex,
-                    firstVisibleItemScrollOffset = scrollStates.hero.firstVisibleItemScrollOffset,
-                )
-            ) {
-                scrollStates.hero.scrollToItem(0)
-            }
-            withFrameNanos { }
-            if (
-                shouldAutoScrollHeroToDailySlot(
-                    firstVisibleItemIndex = scrollStates.hero.firstVisibleItemIndex,
-                    firstVisibleItemScrollOffset = scrollStates.hero.firstVisibleItemScrollOffset,
-                ) &&
-                scrollStates.hero.firstVisibleItemIndex > 0
-            ) {
-                scrollStates.hero.scrollToItem(0)
-            }
-        }
     }
 
     val favoritesTitle = stringResource(R.string.favorites_title)
@@ -544,12 +502,11 @@ fun ListenNowScreen(
                     }
                 }
 
-                if (dailyRecommendationsHeroCard != null || displayedHeroItems.isNotEmpty()) {
+                if (displayedHeroItems.isNotEmpty()) {
                     item(key = "hero_carousel", contentType = "hero_carousel") {
                         ListenNowHeroCarouselSection(
                             heroListState = scrollStates.hero,
                             displayedHeroItems = displayedHeroItems,
-                            dailyRecommendationsHeroCard = dailyRecommendationsHeroCard,
                             hoistedMusicalNotes = hoistedMusicalNotes,
                             contextMenu = contextMenu,
                             playlistActions = playlistActions,
@@ -596,7 +553,7 @@ fun ListenNowScreen(
                     }
                 }
 
-                if (activeServer.isPlugin && dailyRecommendationsHeroCard == null && displayedHeroItems.isEmpty() && displaySections.isEmpty() && !isRefreshing) {
+                if (activeServer.isPlugin && displayedHeroItems.isEmpty() && displaySections.isEmpty() && !isRefreshing) {
                     item(key = "plugin_home_empty", contentType = "plugin_home_empty") {
                         PluginHomeEmptyOrErrorState(
                             homeError = pluginState.homeError,
@@ -758,35 +715,6 @@ internal fun HeroAlbumCardBottomBlurBackdrop(
     painter = painter,
     blurEffect = blurEffect,
     modifier = modifier,
-)
-
-@Composable
-internal fun DailyRecommendationsHeroCard(
-    leadSong: Song?,
-    eyebrow: String,
-    title: String,
-    subtitle: String,
-    bottomBlurEffect: RenderEffect?,
-    placeholderIcon: ImageVector,
-    onOpen: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    onPlayClick: (() -> Unit)? = null,
-    openClickLabel: String = stringResource(R.string.daily_recommendations_open),
-    playContentDescription: String = stringResource(R.string.daily_recommendations_play_label),
-) = HomeDailyRecommendationsHeroCard(
-    leadSong = leadSong,
-    eyebrow = eyebrow,
-    title = title,
-    subtitle = subtitle,
-    bottomBlurEffect = bottomBlurEffect,
-    placeholderIcon = placeholderIcon,
-    onOpen = onOpen,
-    modifier = modifier,
-    enabled = enabled,
-    onPlayClick = onPlayClick,
-    openClickLabel = openClickLabel,
-    playContentDescription = playContentDescription,
 )
 
 @Composable

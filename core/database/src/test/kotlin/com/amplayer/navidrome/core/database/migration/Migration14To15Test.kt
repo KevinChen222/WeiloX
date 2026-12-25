@@ -129,7 +129,7 @@ class Migration14To15Test {
             )
 
             val supportDb = connection.asSupportSqliteDatabase()
-            for (migration in DatabaseMigrations.ALL) {
+            for (migration in DatabaseMigrations.ALL.filter { it.endVersion <= 15 }) {
                 migration.migrate(supportDb)
             }
 

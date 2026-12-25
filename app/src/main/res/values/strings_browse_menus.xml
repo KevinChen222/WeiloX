@@ -76,10 +76,6 @@
     <string name="bm_artist_album_year_tracks">%1$d · %2$d tracks</string>
     <string name="bm_artist_album_display_year_tracks">%1$d · %2$d tracks</string>
 
-    <!-- Daily recommendations -->
-    <string name="bm_daily_rec_count_with_artists">%1$d songs · %2$s</string>
-    <string name="bm_daily_rec_count_only">%1$d songs</string>
-
     <!-- Detail refresh engine -->
     <string name="bm_detail_offline_cannot_load">Offline mode is active; online tracks cannot be loaded</string>
 
@@ -170,6 +166,12 @@
     <string name="bm_home_eyebrow_podcast">PODCAST</string>
     <string name="bm_home_eyebrow_track">TRACK</string>
     <string name="bm_home_eyebrow_artist">ARTIST</string>
+    <string name="bm_home_eyebrow_top_rated">TOP RATED</string>
+    <string name="bm_home_eyebrow_favorite">FAVORITE</string>
+    <string name="bm_home_eyebrow_heavy_rotation">HEAVY ROTATION</string>
+    <string name="bm_home_eyebrow_rediscover">REDISCOVER</string>
+    <string name="bm_home_eyebrow_newly_added">NEWLY ADDED</string>
+    <string name="bm_home_eyebrow_discover">DISCOVER</string>
 
     <!-- Library -->
     <string name="bm_library_title">Library</string>

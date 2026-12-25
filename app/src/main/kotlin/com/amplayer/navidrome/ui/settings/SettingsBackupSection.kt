@@ -294,7 +294,6 @@ internal fun BackupExportOptionsSheet(
     } else {
         stringResource(R.string.backup_section_count_plugins, counts.pluginCount)
     }
-    val listeningCountLabel = stringResource(R.string.backup_section_count_listening, counts.listeningEventCount)
     val scrollState = rememberScrollState()
     if (selecting != null) {
         RegisterAutomationOverlay("settings.backup.export.sheet", "settings", onDismiss, listOf("settings.backup.export."))
@@ -449,15 +448,6 @@ internal fun BackupExportOptionsSheet(
                             onCheckedChange = { onSelectionChange(selection.copy(includeSelfHostedPluginCredentials = it)) },
                         )
                     }
-                    BackupChecklistRow(
-                        title = stringResource(R.string.backup_section_listening_title),
-                        description = stringResource(R.string.backup_section_listening_desc),
-                        countLabel = listeningCountLabel,
-                        checked = selection.listeningProfiles,
-                        onCheckedChange = { onSelectionChange(selection.copy(listeningProfiles = it)) },
-                        testTag = "backup_export_section_listening",
-                        automationTargetId = "settings.backup.export.section_listening",
-                    )
                 }
             }
 
@@ -527,12 +517,11 @@ internal fun BackupRestoreOptionsSheet(
     } else {
         stringResource(R.string.backup_section_count_plugins, availability.pluginCount)
     }
-    val listeningCountLabel = stringResource(R.string.backup_section_count_listening, availability.listeningEventCount)
 
     val allAvailableSelected = selection.intersect(available) == available && available.hasAnySelected
     val availableSectionCount = listOf(
         available.appearanceAndPrefs, available.audioAndHiFi, available.servers,
-        available.localFolders, available.plugins, available.listeningProfiles,
+        available.localFolders, available.plugins,
     ).count { it }
     val restoreScrollState = rememberScrollState()
     if (pending != null) {
@@ -670,16 +659,6 @@ internal fun BackupRestoreOptionsSheet(
                             checked = selection.plugins,
                             onCheckedChange = { onSelectionChange(selection.copy(plugins = it)) },
                             testTag = "backup_restore_section_plugins",
-                        )
-                    }
-                    if (available.listeningProfiles) {
-                        BackupChecklistRow(
-                            title = stringResource(R.string.backup_section_listening_title),
-                            description = stringResource(R.string.backup_section_listening_desc),
-                            countLabel = listeningCountLabel,
-                            checked = selection.listeningProfiles,
-                            onCheckedChange = { onSelectionChange(selection.copy(listeningProfiles = it)) },
-                            testTag = "backup_restore_section_listening",
                         )
                     }
                 }
@@ -910,9 +889,6 @@ private fun formatBackupExportSummaryLine(
         }
         if (selection.plugins && counts.pluginCount > 0) {
             add(stringResource(R.string.backup_export_summary_plugins, counts.pluginCount))
-        }
-        if (selection.listeningProfiles && counts.listeningEventCount > 0) {
-            add(stringResource(R.string.backup_export_summary_listening, counts.listeningEventCount))
         }
     }
     return if (parts.isNotEmpty()) {

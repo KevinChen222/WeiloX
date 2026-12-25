@@ -5,15 +5,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.paging.compose.LazyPagingItems
@@ -24,9 +21,6 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.LibraryCategoryKey
-import com.amplayer.navidrome.ui.DailyRecommendationsHeroCard
-import com.amplayer.navidrome.ui.DailyRecommendationsUiState
-import com.amplayer.navidrome.ui.DailyRecommendationsViewModel
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import com.amplayer.navidrome.ui.LibraryRootScreen
 import com.amplayer.navidrome.ui.LibrarySubPage
@@ -36,17 +30,13 @@ import com.amplayer.navidrome.ui.ListenNowScrollStates
 import com.amplayer.navidrome.ui.SearchScreen
 import com.amplayer.navidrome.ui.ServerSessionViewModel
 import com.amplayer.navidrome.ui.UiSettingsViewModel
-import com.amplayer.navidrome.ui.dailyRecommendationsHeroSubtitle
-import com.amplayer.navidrome.ui.dailyRecommendationsRoute
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
-import com.amplayer.navidrome.ui.forScope
 import com.amplayer.navidrome.ui.home.HomeSectionEditorSheet
 import com.amplayer.navidrome.ui.home.ListenNowContentState
 import com.amplayer.navidrome.ui.home.ListenNowPluginState
 import com.amplayer.navidrome.ui.home.PluginHomeSectionEditorSheet
 import com.amplayer.navidrome.ui.home.PluginHomeSectionItem
 import com.amplayer.navidrome.ui.home.bindListenNowActions
-import com.amplayer.navidrome.ui.isFor
 import com.amplayer.navidrome.ui.resolveEffectiveRecentShelfItems
 import com.amplayer.navidrome.ui.resolveListenNowDisplaySections
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -60,7 +50,6 @@ import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.plugin.requiresConfiguration
 import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
-import com.amplayer.navidrome.ui.pluginDailyRecommendationsHeroSubtitle
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
@@ -118,9 +107,6 @@ internal fun ListenNowTabHost(
     navState: AppShellNavigationState,
     navigator: BrowseNavigator,
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
-    dailyRecommendationsViewModel: DailyRecommendationsViewModel,
-    dailyCardExposed: Boolean,
-    dailyScopeChanging: Boolean,
 ) {
     val listenNowSections by libraryBrowseViewModel.listenNowSections.collectAsStateWithLifecycle()
     val recentHistory by libraryBrowseViewModel.recentHistory.collectAsStateWithLifecycle()
@@ -174,20 +160,6 @@ internal fun ListenNowTabHost(
     }
 
     val pluginAuthLauncher = LocalPluginAuthLauncher.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val dailyScope = activeServer.dailyRecommendationsRoute()
-    val localManifest = activeServer.primaryUrl.takeIf { activeServer.isLocalFolder }
-    val dailyState by dailyRecommendationsViewModel.state.collectAsStateWithLifecycle()
-    val scopedDailyState = if (dailyScopeChanging) {
-        DailyRecommendationsUiState()
-    } else {
-        dailyState.forScope(dailyScope, dailyRecommendationsViewModel.state.value.sessionGeneration)
-    }
-    val heroRecommendedAlbums = if (scopedDailyState.isFor(dailyScope)) {
-        scopedDailyState.recommendedAlbums
-    } else {
-        persistentListOf()
-    }
     val scopedPluginLibrary = if (activeServer.isPlugin && pluginLibrary.serverId == activeServer.id) {
         pluginLibrary
     } else {
@@ -220,17 +192,6 @@ internal fun ListenNowTabHost(
         } else {
             recentHistory
         }
-    }
-    val showPluginDailyHero = activeServer.isPlugin &&
-        scopedPluginLibrary != null &&
-        scopedPluginLibrary.isLoggedIn &&
-        scopedPluginLibrary.capabilities.supportsDailyRecommendSongs &&
-        (!scopedPluginLibrary.hasLoadedDailySongs || scopedPluginLibrary.dailySongs?.isEmpty == false)
-    val dailyHeroLeadSong = when {
-        activeServer.isPlugin && showPluginDailyHero && scopedPluginLibrary != null ->
-            scopedPluginLibrary.dailySongs?.songs?.firstOrNull()
-        activeServer.isPlugin -> null
-        else -> scopedDailyState.songs.firstOrNull()
     }
     val recentAccountPlaylists = remember(
         activeServer.isPlugin,
@@ -290,9 +251,6 @@ internal fun ListenNowTabHost(
         recentAccountPlaylists = recentAccountPlaylists,
         recentRecordedItems = recentRecordedItems,
         offlineMode = offlineMode,
-        dailyRecommendationsLeadAlbumId = dailyHeroLeadSong?.albumId,
-        dailyRecommendationsLeadCoverArtId = dailyHeroLeadSong?.coverArtId,
-        recommendedHeroAlbums = heroRecommendedAlbums,
         homeSectionOrder = homeSectionOrder,
         hiddenHomeSections = hiddenHomeSections,
         homePlaylists = homePlaylists,
@@ -324,85 +282,9 @@ internal fun ListenNowTabHost(
         isRefreshing = isRefreshing,
         onRefresh = {
             libraryBrowseViewModel.refreshActiveLibrary()
-            if (!activeServer.isPlugin && dailyCardExposed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
-                navState.selectedTab == AmTabDestination.LISTEN_NOW && navState.currentRoute == BrowseRoute.TabRoot &&
-                dailyRecommendationsViewModel.state.value.isFor(dailyScope)
-            ) {
-                dailyRecommendationsViewModel.ensureToday()
-            }
         },
         scrollStates = scrollStates,
         reselectEvents = navState.tabReselectEvents,
-        dailyRecommendationsHeroCard = when {
-            activeServer.isPlugin && showPluginDailyHero && scopedPluginLibrary != null -> {
-                { bottomBlurEffect, placeholderIcon ->
-                    val dailySongs = scopedPluginLibrary.dailySongs
-                    DailyRecommendationsHeroCard(
-                        leadSong = dailySongs?.songs?.firstOrNull(),
-                        eyebrow = stringResource(R.string.plugin_daily_hero_eyebrow),
-                        title = stringResource(R.string.daily_recommendations_queue_title),
-                        subtitle = pluginDailyRecommendationsHeroSubtitle(
-                            daily = dailySongs,
-                            isLoading = scopedPluginLibrary.isLoadingDailySongs,
-                        ),
-                        bottomBlurEffect = bottomBlurEffect,
-                        placeholderIcon = placeholderIcon,
-                        enabled = true,
-                        onOpen = {
-                            navigator.pushRoute(dailyScope)
-                        },
-                        onPlayClick = {
-                            val songs = dailySongs?.songs.orEmpty()
-                            if (songs.isNotEmpty()) {
-                                libraryBrowseViewModel.playSongs(
-                                    songs = songs,
-                                    startIndex = 0,
-                                    shuffle = false,
-                                )
-                            } else {
-                                navigator.pushRoute(dailyScope)
-                            }
-                        },
-                    )
-                }
-            }
-            activeServer.isPlugin -> null
-            else -> {
-                { bottomBlurEffect, placeholderIcon ->
-                    key(dailyScope, localManifest) {
-                        val canActOnDailyHero = {
-                            val currentServer = serverSessionViewModel.activeServer.value
-                            val current = dailyRecommendationsViewModel.state.value
-                            dailyCardExposed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
-                                navState.selectedTab == AmTabDestination.LISTEN_NOW &&
-                                navState.currentRoute == BrowseRoute.TabRoot && !navState.isModalOpen &&
-                                currentServer != null && currentServer.dailyRecommendationsRoute() == dailyScope &&
-                                currentServer.primaryUrl.takeIf { currentServer.isLocalFolder } == localManifest &&
-                                current.isFor(dailyScope) && current.sessionGeneration == scopedDailyState.sessionGeneration
-                        }
-                        DailyRecommendationsHeroCard(
-                            leadSong = scopedDailyState.songs.firstOrNull(),
-                            eyebrow = stringResource(R.string.daily_recommendations_hero_eyebrow),
-                            title = stringResource(R.string.daily_recommendations_queue_title),
-                            subtitle = dailyRecommendationsHeroSubtitle(scopedDailyState),
-                            bottomBlurEffect = bottomBlurEffect,
-                            placeholderIcon = placeholderIcon,
-                            enabled = dailyCardExposed && scopedDailyState.isFor(dailyScope),
-                            onOpen = {
-                                if (canActOnDailyHero()) {
-                                    navigator.pushRoute(dailyScope)
-                                }
-                            },
-                            onPlayClick = {
-                                if (canActOnDailyHero()) {
-                                    dailyRecommendationsViewModel.play(scopedDailyState, libraryBrowseViewModel)
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        },
     )
 
     if (!activeServer.isPlugin) {

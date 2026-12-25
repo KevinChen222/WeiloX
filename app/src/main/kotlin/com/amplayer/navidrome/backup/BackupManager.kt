@@ -7,7 +7,6 @@ import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
 import com.amplayer.navidrome.core.model.ServerConfig
-import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.source.PluginBackupEntry
 import com.amplayer.navidrome.core.network.ServerBackupEntry
@@ -22,8 +21,7 @@ import kotlinx.serialization.Serializable
  * - v2: Portable plaintext server credentials with ordered fallback URLs and server-wide TLS/HTTP.
  * - v3: Multi-endpoint per-route metadata (labels, order, network scope, per-route HTTP & TOFU TLS),
  *   route selection mode (`routeMode`, `preferredEndpointId`), plus Other Cache quota & refresh preset.
- * - v4: Per-server local listening behavior profile (90-day recommendation events + all permanent
- *   `DISLIKE` records) mapped by both `serverId` and canonical server key for cross-device restore.
+ * - v4: Historical archive compatibility (legacy listening-profile fields are ignored on restore).
  * - v5: Secret-free installed plugin metadata manifest (`pluginId`, `name`, `srcUrl`, `version`,
  *   `enabled`, `attachedEnhancerId`, `kind`, and opt-in local `.js` / `.zip` bodies) — NEVER
  *   includes cookies, tokens, or `userVariables`.
@@ -54,7 +52,6 @@ data class AmPlayerBackupPayload(
     val imageCacheLimitMb: Int? = null,
     val servers: List<BackupServerProfile> = emptyList(),
     val directBypass: Boolean? = null,
-    val listeningProfiles: List<BackupListeningProfile> = emptyList(),
     val plugins: List<PluginBackupEntry> = emptyList(),
     val includedSections: Set<String>? = null,
     val audioCacheLimitMb: Int? = null,
@@ -85,27 +82,6 @@ data class AmPlayerBackupPayload(
         const val CURRENT_SCHEMA_VERSION = 6
     }
 }
-
-@Serializable
-data class BackupListeningProfile(
-    val serverId: String? = null,
-    val serverName: String = "",
-    val serverKindName: String = ServerKind.SUBSONIC.name,
-    val canonicalServerKey: String? = null,
-    val events: List<BackupListenEvent> = emptyList(),
-) {
-    override fun toString(): String =
-        "BackupListeningProfile(serverId=$serverId, serverKindName=$serverKindName, eventCount=${events.size})"
-}
-
-@Serializable
-data class BackupListenEvent(
-    val id: String,
-    val songId: String,
-    val at: Long,
-    val heardMs: Long = 0L,
-    val outcome: String,
-)
 
 @Serializable
 data class BackupServerEndpoint(
@@ -245,14 +221,6 @@ object BackupManager {
 
     internal fun computeAllCanonicalServerKeys(config: ServerConfig): Set<String> =
         BackupSectionMigrators.computeAllCanonicalServerKeys(config)
-
-    internal fun resolveListeningProfileTargetServerId(
-        profile: ValidatedListeningProfile,
-        targetServers: List<ServerConfig>,
-    ): ServerId? = BackupSectionMigrators.resolveListeningProfileTargetServerId(
-        profile = profile,
-        targetServers = targetServers,
-    )
 
     fun writeToUri(context: Context, uri: Uri, payload: AmPlayerBackupPayload): Result<Unit> =
         BackupArchiveCodec.writeToUri(context, uri, payload)

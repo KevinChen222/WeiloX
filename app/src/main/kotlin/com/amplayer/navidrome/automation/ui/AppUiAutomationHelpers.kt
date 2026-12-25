@@ -126,7 +126,6 @@ internal fun resolveHostPage(bindings: AppShellAutomationBindings): HostPageReso
             val route = navState.currentRoute
             when (route) {
                 BrowseRoute.TabRoot -> mapTabRootPage(navState.selectedTab)
-                is BrowseRoute.DailyRecommendations -> "library.daily_recommendations"
                 is BrowseRoute.AlbumDetail -> {
                     entityId = route.albumId
                     "library.album.detail"

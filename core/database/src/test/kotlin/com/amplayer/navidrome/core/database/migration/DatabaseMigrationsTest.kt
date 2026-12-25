@@ -76,9 +76,103 @@ class DatabaseMigrationsTest {
     }
 
     @Test
-    fun `DatabaseMigrations ALL includes contiguous chain from v1 through v16`() {
+    fun `DatabaseMigrations ALL includes contiguous chain from v1 through v17`() {
         val pairs = DatabaseMigrations.ALL.map { it.startVersion to it.endVersion }
-        assertEquals((1..15).map { it to it + 1 }, pairs)
+        assertEquals((1..16).map { it to it + 1 }, pairs)
+    }
+
+    @Test
+    fun `migration 16 to 17 drops all 7 daily_reco tables cleanly while preserving catalog, listening history, offline downloads, and migration ledger`() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            val v16 = loadSchemaJson(16)
+            val v17 = loadSchemaJson(17)
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.installSchema(v16)
+
+            connection.execute(
+                """
+                INSERT INTO artists (serverId, id, name, albumCount, isStarred, roles)
+                VALUES ('srv-v16', 'art-1', 'Daft Punk', 1, 1, '["artist"]')
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO albums (
+                    serverId, id, title, displayArtist, artistId, genres, songCount, durationSec,
+                    playCount, isStarred, isCompilation, discTitles, releaseTypes
+                ) VALUES (
+                    'srv-v16', 'alb-1', 'Discovery', 'Daft Punk', 'art-1', '["Electronic"]',
+                    14, 3660, 25, 1, 0, '{}', '["album"]'
+                )
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO songs (serverId, id, title, albumId, displayArtist, artistId, discNumber, durationMs,
+                    sizeBytes, playCount, isStarred, userRating, isExplicit, composers, relativeDirectoryPath, fileName, isHiRes, playedAtEpochMs)
+                VALUES ('srv-v16', 'song-1', 'One More Time', 'alb-1', 'Daft Punk', 'art-1', 1, 320000,
+                    8192, 12, 1, 5, 0, '[]', '', '01.flac', 0, 1735000000000)
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO listening_history (serverId, songId, playedAtEpochMs, durationPlayedMs)
+                VALUES ('srv-v16', 'song-1', 1735000000000, 180000)
+                """.trimIndent(),
+            )
+            connection.execute(
+                """
+                INSERT INTO source_migration_ledger
+                    (oldServerId, newServerId, status, startedAtEpochMs, completedAtEpochMs, offlineFilesRelocated, errorMessage)
+                VALUES ('legacy-1', 'plugin:weilox.navidrome@home', 'COMPLETED', 1000, 2000, 1, NULL)
+                """.trimIndent(),
+            )
+
+            // Seed all 7 deprecated daily_reco tables with FK relationships active.
+            connection.execute("INSERT INTO daily_reco_sources VALUES ('srv-v16', 'REMOTE', 'tok', 'ACTIVE', NULL)")
+            connection.execute("INSERT INTO daily_reco_scope_state VALUES ('srv-v16', 'all', NULL, NULL, 1000, 3, 1, 1)")
+            connection.execute("INSERT INTO daily_reco_snapshots VALUES ('srv-v16', 'all', 20000, 1, 'READY', 3, 1000, 'UTC', 0, 1, 0, 0, 1)")
+            connection.execute("INSERT INTO daily_reco_folder_membership VALUES ('srv-v16', 'song-1', 'f1')")
+            connection.execute("INSERT INTO daily_reco_items VALUES ('srv-v16', 'all', 20000, 0, 'song-1', 'CORE', NULL)")
+            connection.execute("INSERT INTO daily_reco_listen_events VALUES ('srv-v16', 'ev-1', 'song-1', 1000, 'COMPLETED', 180000)")
+            connection.execute("INSERT INTO daily_reco_affinity VALUES ('srv-v16', 'all', 'ARTIST', 'artist:daft punk', 0.9, 1000, 3)")
+
+            DatabaseMigrations.MIGRATION_16_17.migrate(connection.asSupportSqliteDatabase())
+
+            val droppedTables = listOf(
+                "daily_reco_sources",
+                "daily_reco_scope_state",
+                "daily_reco_snapshots",
+                "daily_reco_folder_membership",
+                "daily_reco_items",
+                "daily_reco_listen_events",
+                "daily_reco_affinity",
+            )
+            for (table in droppedTables) {
+                assertEquals(
+                    "Deprecated table $table must be dropped in v17",
+                    0,
+                    connection.countQuery("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '$table'"),
+                )
+            }
+
+            // All user catalog, rating, starred, listening_history, and migration ledger rows must remain intact.
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM albums WHERE id = 'alb-1' AND playCount = 25 AND isStarred = 1"))
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM songs WHERE id = 'song-1' AND playCount = 12 AND userRating = 5 AND isStarred = 1 AND playedAtEpochMs = 1735000000000"))
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM listening_history WHERE songId = 'song-1' AND durationPlayedMs = 180000"))
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM source_migration_ledger WHERE oldServerId = 'legacy-1'"))
+
+            // Every remaining non-FTS table must match exported 17.json exactly.
+            val v17Entities = v17.getValue("database").jsonObject.getValue("entities").jsonArray
+            for (elem in v17Entities) {
+                val entityObj = elem.jsonObject
+                if (entityObj.containsKey("ftsVersion")) continue
+                val tableName = entityObj.getValue("tableName").jsonPrimitive.content
+                assertEquals("Column mismatch on $tableName after v16->v17", expectedColumnsFor(entityObj), connection.tableColumns(tableName))
+                assertEquals("Index mismatch on $tableName after v16->v17", expectedIndexNamesFor(entityObj), connection.tableIndexNames(tableName))
+            }
+            assertTrue(connection.metadata("PRAGMA foreign_key_check").isEmpty())
+        }
     }
 
     @Test

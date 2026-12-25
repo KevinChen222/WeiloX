@@ -328,6 +328,27 @@ class AlbumDaoAppearsOnTest {
         override suspend fun getAlbumGenreCoverSamples(serverId: String, musicFolderId: String?, limit: Int): List<AlbumGenreCoverRow> = emptyList()
         override suspend fun getByGenreListCoverSamples(serverId: String, listType: String): List<ByGenreListCoverRow> = emptyList()
         override suspend fun deleteByServer(serverId: String) = Unit
+        override suspend fun getTopPickCandidateAlbumIds(
+            serverId: String,
+            musicFolderId: String?,
+            since30dMs: Long,
+            dailySeed: Long,
+            maxCandidates: Int,
+        ): List<String> = emptyList()
+        override suspend fun getAlbumsWithRelationsByIds(
+            serverId: String,
+            albumIds: List<String>,
+        ): List<AlbumWithRelations> = emptyList()
+        override suspend fun getTopPickSongAggregatesByAlbumIds(
+            serverId: String,
+            albumIds: List<String>,
+        ): List<TopPickAlbumSongAggregateRow> = emptyList()
+        override suspend fun getTopPickHistoryAggregatesByAlbumIds(
+            serverId: String,
+            albumIds: List<String>,
+            since30dMs: Long,
+            since24hMs: Long,
+        ): List<TopPickAlbumHistoryAggregateRow> = emptyList()
     }
 
     private class FakeAppearsOnDatabase(private val albums: AlbumDao) : AmPlayerDatabase() {
@@ -348,7 +369,6 @@ class AlbumDaoAppearsOnTest {
         override fun localRootDao(): LocalRootDao = unusedDao()
         override fun cacheFreshnessLedgerDao(): CacheFreshnessLedgerDao = unusedDao()
         override fun remoteTrackProbeDao(): RemoteTrackProbeDao = unusedDao()
-        override fun dailyRecommendationDao(): DailyRecommendationDao = unusedDao()
         override fun sourceMigrationLedgerDao(): SourceMigrationLedgerDao = unusedDao()
         override fun clearAllTables() = Unit
         override fun createInvalidationTracker(): InvalidationTracker =

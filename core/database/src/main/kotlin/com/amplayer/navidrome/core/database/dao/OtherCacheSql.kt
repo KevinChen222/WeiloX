@@ -17,7 +17,7 @@ import com.amplayer.navidrome.core.model.LOCAL_SERVER_ID_PREFIX
  * 4. `playback_queue_state`, `playback_queue_items`, and referenced songs / albums / artists.
  * 5. `listening_history`, `pending_scrobbles`, `pending_star_mutations`, and `song_lyrics_user_offsets`.
  * 6. Locally starred rows (`songs.isStarred = 1`, `albums.isStarred = 1`, `artists.isStarred = 1`)
- *    and `daily_reco_items` songs, together with their referenced albums / artists.
+ *    together with their referenced albums / artists.
  */
 internal object OtherCacheSql {
 
@@ -49,9 +49,6 @@ internal object OtherCacheSql {
             SELECT serverId, id FROM songs
             WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
               AND isStarred = 1
-            UNION
-            SELECT serverId, songId FROM daily_reco_items
-            WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
         )
     """
 
@@ -148,9 +145,6 @@ internal object OtherCacheSql {
             SELECT serverId, id FROM songs
             WHERE serverId = :serverId
               AND isStarred = 1
-            UNION
-            SELECT serverId, songId FROM daily_reco_items
-            WHERE serverId = :serverId
         )
     """
 

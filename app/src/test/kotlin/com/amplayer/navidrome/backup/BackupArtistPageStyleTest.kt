@@ -136,7 +136,6 @@ class BackupArtistPageStyleTest {
                     servers = false,
                     localFolders = false,
                     plugins = false,
-                    listeningProfiles = false,
                 ),
             )
             assertNull(audioOnly.artistPageStyle)

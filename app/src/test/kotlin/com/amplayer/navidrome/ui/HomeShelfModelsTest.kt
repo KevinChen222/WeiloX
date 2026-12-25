@@ -133,7 +133,6 @@ class HomeShelfModelsTest {
             sampleAlbum("n7"),
         )
         val heroAlbums = persistentListOf(sampleAlbum("h1"), sampleAlbum("h2"))
-        val recommended = persistentListOf(sampleAlbum("rec1"))
         val mixedHero = persistentListOf<HomeShelfItem>(
             HomeShelfItem.Playlist(samplePlaylist("pl1", name = "Top Picks", songCount = 30)),
             HomeShelfItem.Album(sampleAlbum("h1")),
@@ -143,28 +142,19 @@ class HomeShelfModelsTest {
         val fromMixed = resolveListenNowHeroItems(
             listenNow = ListenNowSectionsState(heroAlbums = heroAlbums, heroItems = mixedHero),
             effectiveNewest = newest,
-            recommendedHeroAlbums = recommended,
         )
         assertSame(mixedHero, fromMixed)
         assertTrue(fromMixed[0] is HomeShelfItem.Playlist)
         assertTrue(fromMixed[1] is HomeShelfItem.Album)
 
-        // 2. Personalized recommendedHeroAlbums wins over heroAlbums when heroItems is empty
-        val fromRecommended = resolveListenNowHeroItems(
-            listenNow = ListenNowSectionsState(heroAlbums = heroAlbums),
-            effectiveNewest = newest,
-            recommendedHeroAlbums = recommended,
-        )
-        assertEquals(listOf("album:rec1"), fromRecommended.map { it.stableKey })
-
-        // 3. Staged heroAlbums wins over newest fallback
+        // 2. Staged heroAlbums wins over newest fallback
         val fromHeroAlbums = resolveListenNowHeroItems(
             listenNow = ListenNowSectionsState(heroAlbums = heroAlbums),
             effectiveNewest = newest,
         )
         assertEquals(listOf("album:h1", "album:h2"), fromHeroAlbums.map { it.stableKey })
 
-        // 4. Fallback caps effectiveNewest at HOME_HERO_LIMIT (6)
+        // 3. Fallback caps effectiveNewest at HOME_HERO_LIMIT (6)
         val fromNewest = resolveListenNowHeroItems(
             listenNow = ListenNowSectionsState(),
             effectiveNewest = newest,
@@ -259,38 +249,31 @@ class HomeShelfModelsTest {
     }
 
     @Test
-    fun `hero cards in slots 1 to N never display daily recommendation eyebrow or badge`() {
-        assertTrue(isDailyRecommendationHeroLabel("每日推荐"))
-        assertTrue(isDailyRecommendationHeroLabel("  官方日推  "))
-        assertTrue(isDailyRecommendationHeroLabel("Daily Recommendations"))
-        assertFalse(isDailyRecommendationHeroLabel("PLAYLIST"))
-        assertFalse(isDailyRecommendationHeroLabel("电子"))
-
-        val taintedPlaylist = HomeShelfItem.Playlist(
+    fun `hero cards preserve plugin and Top Picks eyebrows verbatim`() {
+        val pluginPlaylist = HomeShelfItem.Playlist(
             playlist = samplePlaylist("p-daily", name = "Private Radar", owner = "Curator", songCount = 25),
-            eyebrow = "每日推荐",
+            eyebrow = "CURATED",
         )
-        val taintedAlbum = HomeShelfItem.Album(
-            album = sampleAlbum("a-daily", title = "Morning Echo", artist = "Artist A"),
-            eyebrow = "官方日推",
+        val topRatedAlbum = HomeShelfItem.Album(
+            album = sampleAlbum("a-top", title = "Morning Echo", artist = "Artist A"),
+            eyebrow = HomeShelfItem.EYEBROW_TOP_RATED,
         )
         val cleanPlaylist = HomeShelfItem.Playlist(
             playlist = samplePlaylist("p-clean", name = "Top Chart", songCount = 40),
             eyebrow = "CHART",
         )
 
-        assertEquals("", taintedPlaylist.toHeroEditorialOverlay().genreLabel)
-        assertEquals("", taintedAlbum.toHeroEditorialOverlay().genreLabel)
+        assertEquals("CURATED", pluginPlaylist.toHeroEditorialOverlay().genreLabel)
+        assertEquals(HomeShelfItem.EYEBROW_TOP_RATED, topRatedAlbum.toHeroEditorialOverlay().genreLabel)
         assertEquals("CHART", cleanPlaylist.toHeroEditorialOverlay().genreLabel)
 
         val resolved = resolveListenNowHeroItems(
             listenNow = ListenNowSectionsState(
-                heroItems = persistentListOf(taintedPlaylist, taintedAlbum, cleanPlaylist),
+                heroItems = persistentListOf(pluginPlaylist, topRatedAlbum, cleanPlaylist),
             ),
             effectiveNewest = persistentListOf(),
         )
-        assertEquals(listOf("", "", "CHART"), resolved.map { it.eyebrow })
-        assertTrue(resolved.none { isDailyRecommendationHeroLabel(it.eyebrow) })
+        assertEquals(listOf("CURATED", HomeShelfItem.EYEBROW_TOP_RATED, "CHART"), resolved.map { it.eyebrow })
     }
 
     @Test
@@ -363,38 +346,7 @@ class HomeShelfModelsTest {
     }
 
     @Test
-    fun `hero resolution excludes Slot 0 lead album by albumId and backfills from extra candidates`() {
-        val recommended = persistentListOf(
-            sampleAlbum("r1"),
-            sampleAlbum("r2"),
-            sampleAlbum("r3"),
-            sampleAlbum("r4"),
-            sampleAlbum("r5"),
-            sampleAlbum("r6"),
-            sampleAlbum("r7"),
-            sampleAlbum("r8"),
-            sampleAlbum("r9"),
-            sampleAlbum("r10"),
-        )
-
-        val resolved = resolveListenNowHeroItems(
-            listenNow = ListenNowSectionsState(),
-            effectiveNewest = persistentListOf(),
-            recommendedHeroAlbums = recommended,
-            excludedLeadAlbumId = "r1",
-            excludedLeadCoverArtId = "al-r1",
-        )
-
-        assertEquals(8, resolved.size)
-        assertEquals(
-            listOf("album:r2", "album:r3", "album:r4", "album:r5", "album:r6", "album:r7", "album:r8", "album:r9"),
-            resolved.map { it.stableKey },
-        )
-    }
-
-    @Test
-    fun `hero resolution excludes different album sharing Slot 0 coverArtId and deduplicates repeated covers`() {
-        val sharedCoverWithLead = sampleAlbum("a-other").copy(coverArtId = "shared-lead-art")
+    fun `hero resolution deduplicates repeated covers and identical keys while preserving plugin heroItems order`() {
         val dupCoverFirst = sampleAlbum("a-dup-1").copy(coverArtId = "dup-art")
         val dupCoverSecond = sampleAlbum("a-dup-2").copy(coverArtId = "dup-art")
         val distinctAlbum = sampleAlbum("a-unique").copy(coverArtId = "unique-art")
@@ -402,57 +354,32 @@ class HomeShelfModelsTest {
         val noArtB = sampleAlbum("a-noart-2").copy(coverArtId = "")
 
         val resolved = resolveListenNowHeroItems(
-            listenNow = ListenNowSectionsState(),
-            effectiveNewest = persistentListOf(),
-            recommendedHeroAlbums = persistentListOf(
-                sharedCoverWithLead,
-                dupCoverFirst,
-                dupCoverSecond,
-                distinctAlbum,
-                noArtA,
-                noArtB,
+            listenNow = ListenNowSectionsState(
+                heroAlbums = persistentListOf(
+                    dupCoverFirst,
+                    dupCoverSecond,
+                    distinctAlbum,
+                    noArtA,
+                    noArtB,
+                ),
             ),
-            excludedLeadAlbumId = "lead-different-id",
-            excludedLeadCoverArtId = "shared-lead-art",
+            effectiveNewest = persistentListOf(),
         )
 
         assertEquals(
             listOf("album:a-dup-1", "album:a-unique", "album:a-noart-1", "album:a-noart-2"),
             resolved.map { it.stableKey },
         )
-    }
 
-    @Test
-    fun `hero resolution falls back safely when excluding Slot 0 lead empties a single-album library`() {
-        val onlyAlbum = sampleAlbum("only-1")
-
-        val resolved = resolveListenNowHeroItems(
-            listenNow = ListenNowSectionsState(),
-            effectiveNewest = persistentListOf(onlyAlbum),
-            recommendedHeroAlbums = persistentListOf(onlyAlbum),
-            excludedLeadAlbumId = "only-1",
-            excludedLeadCoverArtId = "al-only-1",
-        )
-
-        assertEquals(listOf("album:only-1"), resolved.map { it.stableKey })
-    }
-
-    @Test
-    fun `hero resolution keeps plugin heroItems intact when no daily rec Slot 0 is present`() {
         val pluginItems = persistentListOf<HomeShelfItem>(
             HomeShelfItem.Playlist(samplePlaylist("p1", name = "Daily Hot", coverArtId = "cov-p1"), eyebrow = "CHART"),
             HomeShelfItem.Album(sampleAlbum("a1").copy(coverArtId = "cov-a1")),
             HomeShelfItem.Playlist(samplePlaylist("p2", name = "Duplicate Cover", coverArtId = "cov-p1"), eyebrow = "MIX"),
         )
-
-        val resolved = resolveListenNowHeroItems(
+        val resolvedPlugin = resolveListenNowHeroItems(
             listenNow = ListenNowSectionsState(heroItems = pluginItems),
             effectiveNewest = persistentListOf(),
-            excludedLeadAlbumId = null,
-            excludedLeadCoverArtId = null,
         )
-
-        // Slot 0 exclusion is inactive, so p1 & a1 remain while duplicate cover p2 is removed
-        assertEquals(listOf("playlist:p1", "album:a1"), resolved.map { it.stableKey })
+        assertEquals(listOf("playlist:p1", "album:a1"), resolvedPlugin.map { it.stableKey })
     }
 }

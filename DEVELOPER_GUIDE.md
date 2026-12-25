@@ -1,7 +1,7 @@
 # WeiloX — 架构与开发指南
 
 > 面向参与 **WeiloX**（纯本地无损优先 Android 播放器宿主壳与隔离插件生态）的开发者与 AI 代理。
-> - **唯一可信源（SSOT）**：版本号见 [app/build.gradle.kts](app/build.gradle.kts)，依赖锁定见 [gradle/libs.versions.toml](gradle/libs.versions.toml)，21 模块边界见 [ModuleBoundaryRules.kt](build-logic/convention/src/main/kotlin/com/amplayer/navidrome/buildlogic/ModuleBoundaryRules.kt)。
+> - **唯一可信源（SSOT）**：版本号见 [app/build.gradle.kts](app/build.gradle.kts)，依赖锁定见 [gradle/libs.versions.toml](gradle/libs.versions.toml)，20 模块边界见 [ModuleBoundaryRules.kt](build-logic/convention/src/main/kotlin/com/amplayer/navidrome/buildlogic/ModuleBoundaryRules.kt)。
 > - 若本机存在私有 `DEVELOPER_GUIDE.local.md` 须一并遵守；严禁向 Git 跟踪文件写入本机路径、端口、凭据或私有工作流。
 
 ### 按需读取与用途导航
@@ -49,14 +49,14 @@
 
 ---
 
-## 2. 模块分层与落位速查（21 模块）
+## 2. 模块分层与落位速查（20 模块）
 
-> 全部 21 模块的依赖白名单、纯 JVM / 0-Compose / 0-Hilt、唯一 `io.github.kyant0:backdrop` 隔离及零循环由 `verifyModuleBoundaries`（SSOT：[ModuleBoundaryRules.kt](build-logic/convention/src/main/kotlin/com/amplayer/navidrome/buildlogic/ModuleBoundaryRules.kt)）随 `verifyJvm` 硬校验。
+> 全部 20 模块的依赖白名单、纯 JVM / 0-Compose / 0-Hilt、唯一 `io.github.kyant0:backdrop` 隔离及零循环由 `verifyModuleBoundaries`（SSOT：[ModuleBoundaryRules.kt](build-logic/convention/src/main/kotlin/com/amplayer/navidrome/buildlogic/ModuleBoundaryRules.kt)）随 `verifyJvm` 硬校验。
 
 | 分层 | 模块 | 职责与新代码落位 | 核心隔离约束 |
 | :--- | :--- | :--- | :--- |
-| **L0 纯 JVM 底座** | `:core:model`, `:core:source`, `:core:media-container`, `:core:recommendations` | 领域模型、音源/插件契约（62 主钩子 + 2 LX、`CatalogSyncFacet`）、容器解析、日推排序器 | **纯 JVM（0 Android/Compose/OkHttp/Room/Media3）**；`:core:model` 登记 `compose_stability_config.conf` |
-| **L1 0-Compose 引擎层** | `:core:common`, `:core:automation`, `:core:plugin-runtime`, `:core:network`, `:core:database`, `:core:playback`, `:core:lyrics`, `:core:local-scanner` | 协程/诊断门控、ADB 自动化、`isolatedProcess` QuickJS 沙箱、宿主 HTTP/TOFU/动态白名单/`PerSourceTrafficBudget`/封面缓存/音源存储、Room v16 SSOT/Paging/FTS4、Media3 播放/DSP/离线、歌词 `@IntoSet` 源、本地扫描 | **全部 0 Compose**；`:core:automation` 禁 Room/Media3/OkHttp；`:core:plugin-runtime`/`:core:network` 禁 Room/Media3；按 `serverId` 隔离 |
+| **L0 纯 JVM 底座** | `:core:model`, `:core:source`, `:core:media-container` | 领域模型、音源/插件契约（62 主钩子 + 2 LX、`CatalogSyncFacet`）、容器解析 | **纯 JVM（0 Android/Compose/OkHttp/Room/Media3）**；`:core:model` 登记 `compose_stability_config.conf` |
+| **L1 0-Compose 引擎层** | `:core:common`, `:core:automation`, `:core:plugin-runtime`, `:core:network`, `:core:database`, `:core:playback`, `:core:lyrics`, `:core:local-scanner` | 协程/诊断门控、ADB 自动化、`isolatedProcess` QuickJS 沙箱、宿主 HTTP/TOFU/动态白名单/`PerSourceTrafficBudget`/封面缓存/音源存储、Room v17 SSOT/Paging/FTS4、Media3 播放/DSP/离线、歌词 `@IntoSet` 源、本地扫描 | **全部 0 Compose**；`:core:automation` 禁 Room/Media3/OkHttp；`:core:plugin-runtime`/`:core:network` 禁 Room/Media3；按 `serverId` 隔离 |
 | **L2 光学与 UI 组件层** | `:core:jelly`, `:core:liquidglass`, `:core:liquidmenu`, `:core:designsystem-am`, `:core:miniplayer`, `:core:contextmenu`, `:core:lyrics-ui` | Layer-0 物理、液态玻璃与模糊池、液态菜单、Mochi iOS 26 主题/底栏/流体/封面、迷你播放器形变、上下文菜单、120Hz 歌词 UI | **仅 `:core:liquidglass` 可依赖 `io.github.kyant0:backdrop`**；除 `:core:designsystem-am` 外全 0 Hilt；全 0 Room/Media3 |
 | **L3 应用壳与基准层** | `:app`, `:benchmark` | 本地优先纯壳、导航转场状态机、ViewModel、多实例插件/设置/播放页 UI、Glance、Backup v6、Debug 工具；Macrobenchmark 与 Baseline Profile | `ui/browse`+`ui/plugin`+`ui/server`、`ui/settings`、`ui/player`、`ui/navigation`；`:benchmark` 不入正式 APK |
 
@@ -67,11 +67,10 @@
 ## 3. 跨模块硬不变量与扩展检查点
 
 ### 3.1 硬不变量
-1. **覆盖升级零损**：永不改 `applicationId`（`com.amplayer.navidrome`）、包名、`amplayer.*` 前缀与 Room 库名；Room v16 经 `source_migration_ledger` 无损迁移旧服到 `plugin:<pkg>@<inst>`；生产代码禁 `fallbackToDestructiveMigration()`（`CodeHygieneGuardTest` 硬锁）。
+1. **覆盖升级零损**：永不改 `applicationId`（`com.amplayer.navidrome`）、包名、`amplayer.*` 前缀与 Room 库名；Room v17 保留全量历史 Migration 链（含 `source_migration_ledger` 无损迁移旧服到 `plugin:<pkg>@<inst>`）；生产代码禁 `fallbackToDestructiveMigration()`（`CodeHygieneGuardTest` 硬锁）。
 2. **`:source_sandbox` 隔离安全**：`isolatedProcess="true"` 下 **`AmPlayerApp.onCreate()` 入口必先 `if (Process.isIsolated()) return` 且禁字段 `@Inject`**（`CodeHygieneGuardTest` 硬锁）。
 3. **并发、隐私与跨源隔离**：
    - `:core:network` 的 `PerSourceTrafficBudget` 按 `serverId` 跨通道限流（`PLAYBACK > INTERACTIVE > DOWNLOAD > BACKGROUND`，默认 4 并发并预留播放槽）；
-   - 日推隐藏云歌单 **`WeiloX·每日推荐`** / **`WeiloX·不推荐`** 强制 `!isPublic`，检出公开须在 `NonCancellable` 锁回私有并抛 `PlaylistPrivacyException`；
    - **Room 镜像门控红线**：默认在线插件（`supportsFullCatalogSync == false`）**0 Room 写入**；仅导出 `syncCatalogPage` 的插件经 `CatalogSyncFacet` 将清洗后曲库按 `serverId`（`plugin:<pkg>@<inst>`）镜像入库；Cookie/`userVariables`/`env.storage`/SABR 永不入 Backup v6 或明文日志；
    - 异步拉取/分页/SWR 须校验 `(epoch, serverId, requestToken, authRevision, isLoggedIn)` 并用 `finally`+`invokeOnCompletion` 清 loading；播客 `episodeResumeMap` 按 `episode.serverId` 隔离；
    - 歌词分享退出期同步屏蔽指针/无障碍，导出封面校验 `<serverId>:<coverArtId>` 归属后冻结；转场状态机与 `StorageManagementCoordinator` 保持纯函数可测。
@@ -85,7 +84,7 @@
 - **歌词源 / 状态栏 Sink**：`@IntoSet` 歌词源注册于 `core/lyrics/src/main/kotlin/com/amplayer/navidrome/core/lyrics/provider`（外部源加开关）；状态栏 Sink 注册于 `core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/lyrics/StatusBarLyricsSinks.kt`（IPC 容错且默认关闭）。
 
 ### 3.3 高风险改动与实机验收
-高风险范围：**插件认证/多实例/并发分页、跨音源与播客断点、播放队列/Media3/DSP/Direct Bypass、歌词时钟与分享手势、容器转场/预测性返回、液态玻璃/120Hz、缓存与永久下载保护、Room v16/Backup v6、跨模块公开 API 与 Gradle 依赖**。
+高风险范围：**插件认证/多实例/并发分页、跨音源与播客断点、播放队列/Media3/DSP/Direct Bypass、歌词时钟与分享手势、容器转场/预测性返回、液态玻璃/120Hz、缓存与永久下载保护、Room v17/Backup v6、跨模块公开 API 与 Gradle 依赖**。
 闭环：**可撤销基准 → 单步最小改 → 定向单测 → 核 `git diff` → 同签名真机实测（截帧/`gfxinfo`/`logcat`）→ 无回归再推进**，禁以 `git reset --hard`/卸载/清库掩盖回归。
 
 ---

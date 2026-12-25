@@ -76,10 +76,6 @@
     <string name="bm_artist_album_year_tracks">%1$d · %2$d 首</string>
     <string name="bm_artist_album_display_year_tracks">%1$d年 · %2$d 首</string>
 
-    <!-- Daily recommendations -->
-    <string name="bm_daily_rec_count_with_artists">%1$d 首 · %2$s</string>
-    <string name="bm_daily_rec_count_only">%1$d 首</string>
-
     <!-- Detail refresh engine -->
     <string name="bm_detail_offline_cannot_load">当前处于离线模式，无法加载在线曲目</string>
 
@@ -170,6 +166,12 @@
     <string name="bm_home_eyebrow_podcast">播客</string>
     <string name="bm_home_eyebrow_track">单曲</string>
     <string name="bm_home_eyebrow_artist">艺人</string>
+    <string name="bm_home_eyebrow_top_rated">高分挚爱</string>
+    <string name="bm_home_eyebrow_favorite">收藏精选</string>
+    <string name="bm_home_eyebrow_heavy_rotation">高频循环</string>
+    <string name="bm_home_eyebrow_rediscover">久违重温</string>
+    <string name="bm_home_eyebrow_newly_added">近期新增</string>
+    <string name="bm_home_eyebrow_discover">曲库探索</string>
 
     <!-- Library -->
     <string name="bm_library_title">资料库</string>

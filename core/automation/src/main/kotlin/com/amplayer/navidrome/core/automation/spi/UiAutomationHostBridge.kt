@@ -65,7 +65,6 @@ data class UiHostSnapshot(
     val supportsMusicFolders: Boolean = activeSourceKind == UiSourceKind.SUBSONIC,
     val supportsPodcasts: Boolean = activeSourceKind == UiSourceKind.SUBSONIC,
     val supportsShareManagement: Boolean = activeSourceKind == UiSourceKind.SUBSONIC,
-    val supportsDailyRecommendations: Boolean = activeSourceKind == UiSourceKind.LOCAL || activeSourceKind == UiSourceKind.SUBSONIC,
 )
 
 /**

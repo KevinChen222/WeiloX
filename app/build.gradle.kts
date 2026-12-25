@@ -146,7 +146,6 @@ dependencies {
     implementation(projects.core.model)
     implementation(projects.core.source)
     implementation(projects.core.pluginRuntime)
-    implementation(projects.core.recommendations)
     implementation(projects.core.network)
     implementation(projects.core.database)
     implementation(projects.core.playback)

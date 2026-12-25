@@ -743,7 +743,7 @@ internal fun DetailCornerCircleButton(
 
 /**
  * Unified `44dp` circular Liquid Glass overflow (`•••`) menu trigger shared by
- * [DailyRecommendationsScreen], [PlaylistDetailScreen], and [PodcastDetailScreen], with identical
+ * [PlaylistDetailScreen] and [PodcastDetailScreen], with identical
  * [DetailCornerGlassSpec] optics and Liquid Menu trigger bloom handoff.
  */
 @Composable

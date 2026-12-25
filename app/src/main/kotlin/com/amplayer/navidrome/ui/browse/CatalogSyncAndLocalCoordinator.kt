@@ -464,7 +464,7 @@ internal class CatalogSyncAndLocalCoordinator(
         try {
             localFolderLibraryManager.scanFolder(server, force = force)
             if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
-                loadLocalListenNowSections(server.id, epoch)
+                loadLocalListenNowSections(server.id, epoch, force = force)
             }
         } finally {
             if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
@@ -628,11 +628,10 @@ internal class CatalogSyncAndLocalCoordinator(
         }
     }
 
-    private suspend fun loadLocalListenNowSections(serverId: ServerId, epoch: Long) {
+    private suspend fun loadLocalListenNowSections(serverId: ServerId, epoch: Long, force: Boolean = false) {
         listenNowLoader.loadLocalSections(
-            serverId = serverId,
-            epoch = epoch,
-            enabledSections = enabledHomeSectionsState.value,
+            serverId = serverId, epoch = epoch,
+            enabledSections = enabledHomeSectionsState.value, force = force,
             updateSections = listenNowSections::update,
         )
     }

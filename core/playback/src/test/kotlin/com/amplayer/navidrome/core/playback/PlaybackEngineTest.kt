@@ -66,8 +66,6 @@ import com.amplayer.navidrome.core.playback.stream.playbackFailureDetails
 import com.amplayer.navidrome.core.playback.sync.InMemorySyncMutationRepository
 import com.amplayer.navidrome.core.playback.sync.MapSourceRegistry
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
-import com.amplayer.navidrome.core.playback.sync.RecommendationListenResult
-import com.amplayer.navidrome.core.playback.sync.RecommendationListenStore
 import com.amplayer.navidrome.core.playback.sync.ScrobbleSubmissionSink
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
@@ -514,191 +512,6 @@ class PlaybackEngineTest {
     }
 
     @Test
-    fun recommendationResultsKeepOutgoingRoundTokenAcrossDelayedIoAndServerSwitch() = runTest {
-        val tokenA = CompletableDeferred<String?>()
-        val store = FakeRecommendationStore { if (it == serverA.id) tokenA.await() else "token-b" }
-        val h = createHarness(testScheduler, serverA, emitPlaybackEvents = true, recommendationStore = store)
-        try {
-            h.attachPlayer()
-            h.engine.playSongs(listOf(song(serverA.id, "same-id"), song(serverA.id, "next")))
-            testScheduler.runCurrent()
-            testScheduler.advanceTimeBy(1_250L)
-            h.player.setPosition(1_250L)
-            h.engine.skipToNext()
-            testScheduler.runCurrent()
-            assertEquals("next", h.engine.uiState.value.currentSong?.id)
-
-            h.servers.setActive(serverB)
-            testScheduler.runCurrent()
-            h.engine.playSongs(listOf(song(serverB.id, "same-id").copy(durationMs = 3_000L)))
-            testScheduler.runCurrent()
-            testScheduler.advanceTimeBy(1_500L)
-            h.player.setPosition(1_500L)
-            h.engine.pause()
-            testScheduler.runCurrent()
-
-            tokenA.complete("token-a")
-            testScheduler.runCurrent()
-            assertEquals(listOf("token-a", "token-b"), store.writes.map { it.first })
-            val results = store.writes.map { it.second }
-            assertEquals(listOf(serverA.id, serverB.id), results.map { it.serverId })
-            assertEquals(listOf("same-id", "same-id"), results.map { it.songId })
-            assertEquals(listOf(1_250L, 1_500L), results.map { it.heardMs })
-            assertEquals(listOf(true, false), results.map { it.earlySkip })
-        } finally {
-            h.close()
-        }
-    }
-
-    @Test
-    fun serviceReattachKeepsTheRoundButDoesNotCreditTheGap() = runTest {
-        val store = FakeRecommendationStore { "token-a" }
-        val h = createHarness(testScheduler, serverA, emitPlaybackEvents = true, recommendationStore = store)
-        try {
-            h.attachPlayer()
-            h.engine.playSongs(listOf(song(serverA.id, "current").copy(durationMs = 10_000L)))
-            testScheduler.runCurrent()
-            testScheduler.advanceTimeBy(2_000L)
-            h.player.setPosition(2_000L)
-            h.engine.detachServicePlayer()
-            testScheduler.runCurrent()
-            testScheduler.advanceTimeBy(10_000L)
-            h.attachPlayer()
-            h.engine.play()
-            testScheduler.runCurrent()
-            assertTrue(store.writes.isEmpty())
-            assertEquals(2_000L, h.player.lastStartPositionMs)
-
-            testScheduler.advanceTimeBy(3_000L)
-            h.player.setPosition(5_000L)
-            h.engine.pause()
-            testScheduler.runCurrent()
-            assertEquals(5_000L, store.writes.single().second.heardMs)
-            assertFalse(store.writes.single().second.earlySkip)
-        } finally {
-            h.close()
-        }
-    }
-
-    @Test
-    fun seekBackFromEndedKeepsTheRoundButReplayStartsAnother() = runTest {
-        val store = FakeRecommendationStore { "token-a" }
-        val h = createHarness(testScheduler, serverA, emitPlaybackEvents = true, recommendationStore = store)
-        fun advancePlaying(fromMs: Long, steps: Int) {
-            repeat(steps) { step ->
-                testScheduler.advanceTimeBy(250L)
-                h.player.setPosition(fromMs + (step + 1) * 250L)
-                testScheduler.runCurrent()
-            }
-        }
-        try {
-            h.attachPlayer()
-            h.engine.playSongs(listOf(song(serverA.id, "current").copy(durationMs = 5_000L)))
-            testScheduler.runCurrent()
-            advancePlaying(fromMs = 0L, steps = 20)
-            h.player.endPlayback()
-            testScheduler.runCurrent()
-            val originalEvent = store.writes.single().second.eventId
-
-            h.engine.seekTo(1_000L)
-            // The fake emits individual callbacks, not batched onEvents. Queue reconciliation
-            // resamples the same item without selecting a new one.
-            h.engine.playLater(listOf(song(serverA.id, "later")))
-            testScheduler.runCurrent()
-            advancePlaying(fromMs = 1_000L, steps = 16)
-            h.player.endPlayback()
-            testScheduler.runCurrent()
-            assertEquals(originalEvent, store.writes.single().second.eventId)
-
-            h.engine.play() // Explicit restart from ENDED.
-            testScheduler.runCurrent()
-            assertEquals(0L, h.player.lastStartPositionMs)
-            advancePlaying(fromMs = 0L, steps = 10)
-            h.engine.pause()
-            testScheduler.runCurrent()
-            assertEquals(2, store.writes.map { it.second.eventId }.distinct().size)
-            assertTrue(store.writes.none { it.second.earlySkip })
-        } finally {
-            h.close()
-        }
-    }
-
-    @Test
-    fun explicitNextThatFailsToSwitchDoesNotRecordEarlySkip() = runTest {
-        val store = FakeRecommendationStore { "token-a" }
-        val h = createHarness(testScheduler, serverA, emitPlaybackEvents = true, recommendationStore = store)
-        try {
-            h.attachPlayer()
-            h.engine.playSongs(listOf(song(serverA.id, "first"), song(serverA.id, "second")))
-            testScheduler.runCurrent()
-            val outgoingId = h.player.proxy.currentMediaItem?.mediaId
-            testScheduler.advanceTimeBy(2_000L)
-            h.player.setPosition(2_000L)
-            h.player.ignoreSeeks = true
-            h.engine.skipToNext()
-            testScheduler.runCurrent()
-
-            assertEquals(outgoingId, h.player.proxy.currentMediaItem?.mediaId)
-            assertTrue(store.writes.isEmpty())
-        } finally {
-            h.close()
-        }
-    }
-
-    @Test
-    fun recommendationTrackerEmitsCompletedReplayAndMidAbandonViaPlaybackEngine() = runTest {
-        val store = FakeRecommendationStore { "token-a" }
-        val h = createHarness(testScheduler, serverA, emitPlaybackEvents = true, recommendationStore = store)
-        fun advancePlaying(fromMs: Long, durationMs: Long) {
-            val steps = (durationMs / 250L).toInt()
-            repeat(steps) { step ->
-                h.player.setPosition(fromMs + (step + 1) * 250L)
-                testScheduler.advanceTimeBy(250L)
-                testScheduler.runCurrent()
-            }
-        }
-        try {
-            h.attachPlayer()
-            val track1 = song(serverA.id, "track-1").copy(durationMs = 100_000L)
-            val track2 = song(serverA.id, "track-2").copy(durationMs = 100_000L)
-            h.engine.playSongs(listOf(track1, track2))
-            testScheduler.runCurrent()
-
-            // Play to 30s -> QUALIFIED, then 85s -> COMPLETED (same eventId), then repeat transition -> REPLAY
-            advancePlaying(fromMs = 0L, durationMs = 30_000L)
-            advancePlaying(fromMs = 30_000L, durationMs = 55_000L)
-            advancePlaying(fromMs = 85_000L, durationMs = 15_000L)
-            h.player.repeatCurrentItem(fromPositionMs = 100_000L)
-            testScheduler.runCurrent()
-
-            val firstRoundWrites = store.writes.map { it.second }
-            assertEquals(
-                listOf(
-                    RecommendationListenResult.OUTCOME_QUALIFIED,
-                    RecommendationListenResult.OUTCOME_COMPLETED,
-                    RecommendationListenResult.OUTCOME_REPLAY,
-                ),
-                firstRoundWrites.map { it.outcome },
-            )
-            assertEquals(1, firstRoundWrites.map { it.eventId }.distinct().size)
-
-            // Skip after 20s on track-2 (15s <= 20s < 50s) -> MID_ABANDON
-            h.engine.playSongs(listOf(track2, track1))
-            testScheduler.runCurrent()
-            val beforeSkip = store.writes.size
-            advancePlaying(fromMs = 0L, durationMs = 20_000L)
-            h.engine.skipToNext()
-            testScheduler.runCurrent()
-            val midAbandon = store.writes.drop(beforeSkip).single().second
-            assertEquals("track-2", midAbandon.songId)
-            assertEquals(RecommendationListenResult.OUTCOME_MID_ABANDON, midAbandon.outcome)
-            assertFalse(midAbandon.earlySkip)
-        } finally {
-            h.close()
-        }
-    }
-
-    @Test
     fun playSingleSongOnly_clearsQueueEnqueuesSingleSongAndDisablesAutoplay() = runTest {
         val harness = createHarness(testScheduler, initialServer = serverA)
         try {
@@ -1062,7 +875,6 @@ class PlaybackEngineTest {
         ) -> MediaMetadata)? = null,
         artworkFetcher: (suspend (Song) -> Pair<ByteArray?, String?>)? = null,
         isOplusNativeLyricsPlatform: Boolean = false,
-        recommendationStore: RecommendationListenStore? = null,
         onPluginQualityCeilingChanged: ((serverId: ServerId?, songId: String?) -> Unit)? = null,
         qualityAwareMediaItemFactory: ((PlaybackQueueItem, TranscodeProfile, Int?, AudioQualityTier?) -> MediaItem)? = null,
         resolveString: PlaybackStringResolver? = null,
@@ -1180,7 +992,6 @@ class PlaybackEngineTest {
             songMetadataBuilder = songMetadataBuilder ?: metadataMapper::buildSongMetadata,
             artworkFetcher = artworkFetcher ?: metadataMapper::fetchBoundedArtworkBytes,
             isOplusNativeLyricsPlatform = isOplusNativeLyricsPlatform,
-            recommendationStore = recommendationStore,
             onPluginQualityCeilingChanged = onPluginQualityCeilingChanged,
             qualityAwareMediaItemFactory = qualityAwareMediaItemFactory,
             resolveString = resolveString,
@@ -1590,14 +1401,6 @@ class PlaybackEngineTest {
         override suspend fun deleteServer(serverId: ServerId) = Unit
         override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?) = Unit
         override suspend fun getDecryptedSecret(serverId: ServerId): String? = null
-    }
-
-    private class FakeRecommendationStore(private val lookupToken: suspend (ServerId) -> String?) : RecommendationListenStore {
-        val writes = mutableListOf<Pair<String, RecommendationListenResult>>()
-        override suspend fun tokenFor(serverId: ServerId): String? = lookupToken(serverId)
-        override suspend fun record(token: String, result: RecommendationListenResult) {
-            writes += token to result
-        }
     }
 
     private class FakePersistenceRepository(
@@ -3594,13 +3397,11 @@ class PlaybackEngineTest {
 
     @Test
     fun backgroundEarlyPrimaryAutoTransitionMidCrossfadePromotesLiveSecondaryWithout2sIntroReplay() = runTest {
-        val store = FakeRecommendationStore { "token-a" }
         val h = createHarness(
             testScheduler,
             serverA,
             emitPlaybackEvents = true,
             initialSettings = PlaybackSettings(crossfadeDurationSec = 4),
-            recommendationStore = store,
         )
         val secondaries = mutableListOf<RecordingExoPlayer>()
         val promotions = mutableListOf<Pair<ExoPlayer, ExoPlayer>>()
@@ -3608,7 +3409,6 @@ class PlaybackEngineTest {
             // 20s track (>= MIN_TRACK_DURATION_FOR_STANDBY_PREWARM_MS):
             // - Standby prewarm at 20_000 - 4_000 - 2_500 = 13_500ms
             // - Exact 4s crossfade window at 16_000ms
-            // - Recommendation COMPLETED threshold (85%) = 17_000ms (crossed at 18_100ms early EOF)
             h.player.periodDurationMs = 20_000L
             h.attachPlayer(
                 isScreenInteractive = { false },
@@ -3669,10 +3469,6 @@ class PlaybackEngineTest {
             testScheduler.advanceTimeBy(2_000L)
             testScheduler.runCurrent()
             assertEquals(0, promotions.size)
-            assertFalse(
-                "COMPLETED (17s) has not been sampled yet before early EOF",
-                store.writes.any { it.second.songId == "bg-1" && it.second.outcome == RecommendationListenResult.OUTCOME_COMPLETED },
-            )
 
             // Primary player auto-transitions early to bg-2 at 0:00 in background at 18_100ms
             h.player.autoTransitionToNextItem(fromPositionMs = 18_100L)
@@ -3691,10 +3487,6 @@ class PlaybackEngineTest {
             assertEquals(3, sec1.currentMediaIds.size)
             assertEquals(1, sec1.lastStartIndex)
 
-            // Outgoing bg-1 must credit oldPosition.positionMs (18_100ms >= 17_000ms) -> COMPLETED
-            val completedResults = store.writes.map { it.second }.filter { it.songId == "bg-1" }
-            assertTrue(completedResults.any { it.outcome == RecommendationListenResult.OUTCOME_COMPLETED })
-
             // Pausing in background must hold 0 wakeups and 0 retained secondary instances
             h.engine.pause()
             testScheduler.runCurrent()
@@ -3709,14 +3501,12 @@ class PlaybackEngineTest {
     }
 
     @Test
-    fun skipToNextAndExternalMediaSessionNextMidCrossfadePromoteLiveSecondaryAndPreserveEarlySkipAccounting() = runTest {
-        val store = FakeRecommendationStore { "token-a" }
+    fun skipToNextAndExternalMediaSessionNextMidCrossfadePromoteLiveSecondary() = runTest {
         val h = createHarness(
             testScheduler,
             serverA,
             emitPlaybackEvents = true,
             initialSettings = PlaybackSettings(crossfadeDurationSec = 4),
-            recommendationStore = store,
         )
         val secondaries = mutableListOf<RecordingExoPlayer>()
         val promotions = mutableListOf<Pair<ExoPlayer, ExoPlayer>>()
@@ -3741,7 +3531,7 @@ class PlaybackEngineTest {
             h.engine.playSongs(listOf(t1, t2, t3))
             testScheduler.runCurrent()
 
-            // Listen 2s on skip-1, scrub to 97s (inside 4s crossfade window), play 1.5s of crossfade (heardMs = 3.5s)
+            // Listen 2s on skip-1, scrub to 97s (inside 4s crossfade window), play 1.5s of crossfade
             h.player.setPosition(2_000L)
             testScheduler.advanceTimeBy(2_000L)
             testScheduler.runCurrent()
@@ -3755,7 +3545,7 @@ class PlaybackEngineTest {
             testScheduler.advanceTimeBy(1_500L)
             testScheduler.runCurrent()
 
-            // Case 1: In-app skipToNext() promotes sec1 at 1_500ms without replaying intro and records EARLY_SKIP
+            // Case 1: In-app skipToNext() promotes sec1 at 1_500ms without replaying intro
             h.engine.skipToNext()
             testScheduler.runCurrent()
             assertEquals(1, promotions.size)
@@ -3763,10 +3553,6 @@ class PlaybackEngineTest {
             assertTrue(sec1.seekHistory.isEmpty())
             assertEquals(1_500L, sec1.proxy.currentPosition)
             assertEquals(0, sec1.releaseCount)
-            val skip1Result = store.writes.map { it.second }.single { it.songId == "skip-1" }
-            assertEquals(RecommendationListenResult.OUTCOME_EARLY_SKIP, skip1Result.outcome)
-            assertEquals(3_500L, skip1Result.heardMs)
-            assertTrue(skip1Result.earlySkip)
 
             // Case 2: External Bluetooth / MediaSession seekToNext() on promoted sec1 during crossfade to skip-3
             sec1.setPosition(3_000L)
@@ -3793,10 +3579,6 @@ class PlaybackEngineTest {
             assertTrue(sec2.seekHistory.isEmpty())
             assertEquals(1_800L, sec2.proxy.currentPosition)
             assertEquals(0, sec2.releaseCount)
-            val skip2Result = store.writes.map { it.second }.single { it.songId == "skip-2" }
-            assertEquals(RecommendationListenResult.OUTCOME_EARLY_SKIP, skip2Result.outcome)
-            assertEquals(3_500L, skip2Result.heardMs)
-            assertTrue(skip2Result.earlySkip)
         } finally {
             h.close()
         }

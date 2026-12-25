@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.backup
 
+import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.AuthMode
@@ -687,7 +688,6 @@ class BackupManagerTest {
 
         val decoded = BackupManager.decode(v3Json).getOrThrow()
         assertEquals(3, decoded.schemaVersion)
-        assertTrue(decoded.listeningProfiles.isEmpty())
         val target = TestServerRepository()
         BackupManager.restoreServers(decoded, target)
         val restored = target.restored.single().config
@@ -697,86 +697,35 @@ class BackupManagerTest {
     }
 
     @Test
-    fun v4ListeningProfilesRoundTripStripOnV2DowngradeRejectInvalidAndFit20kEvents() = runBlocking {
-        val server = ServerConfig(
-            id = ServerId("srv-v4"),
-            name = "Mefun",
-            primaryUrl = "https://music.example.com:4533/navidrome",
-            username = "Kevin",
-            isActive = true,
+    fun legacyV1ToV6BackupsContainingListeningFieldsDecodeAndPlanSilentlyWithoutError() {
+        val legacyBackups = listOf(
+            """{"schemaVersion":1,"exportedAtEpochMs":1735000000000,"themeModeName":"DARK","listening":{"events":[]}}""",
+            """{"schemaVersion":2,"exportedAtEpochMs":1735000000000,"themeModeName":"DARK","servers":[],"listeningProfiles":[]}""",
+            """{"schemaVersion":4,"exportedAtEpochMs":1735000000000,"themeModeName":"DARK","servers":[],"listeningProfiles":[{"serverId":"srv-v4","serverName":"NAS","serverKindName":"SUBSONIC","events":[{"id":"ev-1","songId":"s1","at":1735000000000,"heardMs":180000,"outcome":"COMPLETED"}]}]}""",
+            """{"schemaVersion":5,"exportedAtEpochMs":1735000000000,"themeModeName":"OLED_BLACK","includedSections":["appearance_and_prefs","listening_profiles"],"servers":[],"listeningProfiles":[{"serverId":"srv-v5","serverKindName":"LOCAL_FOLDER","events":[{"id":"ev-2","songId":"s2","at":1735000000000,"outcome":"DISLIKE"}]}]}""",
+            """{"schemaVersion":6,"exportedAtEpochMs":1735000000000,"themeModeName":"LIGHT","includedSections":["appearance_and_prefs","listening_profiles"],"servers":[],"listening":{"legacy":true},"listeningProfiles":[{"serverId":"srv-v6","events":[{"id":"bad","songId":"","at":-1,"outcome":"BOGUS"}]}]}""",
         )
-        val canonicalKey = BackupManager.computeCanonicalServerKey(
-            kind = server.kind,
-            primaryUrl = server.primaryUrl,
-            username = server.username,
+        val expectedThemes = listOf(
+            AmThemeMode.DARK,
+            AmThemeMode.DARK,
+            AmThemeMode.DARK,
+            AmThemeMode.OLED_BLACK,
+            AmThemeMode.LIGHT,
         )
-        val profile = BackupListeningProfile(
-            serverId = server.id.value,
-            serverName = server.name,
-            serverKindName = ServerKind.SUBSONIC.name,
-            canonicalServerKey = canonicalKey,
-            events = listOf(
-                BackupListenEvent("ev-1", "song-1", 1_735_000_000_000L, 180_000L, "COMPLETED"),
-                BackupListenEvent("ev-dis", "song-2", 1_700_000_000_000L, 0L, "DISLIKE"),
-            ),
-        )
-        val v4Payload = BackupManager.withServers(
+        legacyBackups.zip(expectedThemes).forEach { (raw, expectedTheme) ->
+            val decoded = BackupManager.decode(raw).getOrThrow()
+            val plan = BackupManager.prepareRestorePlan(decoded)
+            assertEquals("Expected valid theme decoded from legacy archive", expectedTheme, plan.themeMode)
+        }
+        // Newly encoded payloads never emit listeningProfiles or listening_profiles
+        val freshEncoded = BackupManager.encode(
             AmPlayerBackupPayload(
                 exportedAtEpochMs = 1_735_000_000_000L,
-                listeningProfiles = listOf(profile),
+                includedSections = BackupSectionSelection.ALL_SECTION_KEYS,
             ),
-            TestServerRepository(listOf(ServerBackupEntry(server, "pw-secret"))),
         )
-
-        val encoded = BackupManager.encode(v4Payload)
-        val decoded = BackupManager.decode(encoded).getOrThrow()
-        assertEquals(6, decoded.schemaVersion)
-        assertEquals(listOf(profile), decoded.listeningProfiles)
-
-        // V2 downgrade strips listeningProfiles cleanly
-        val v2Assessment = BackupManager.assessV2Export(v4Payload)
-        assertTrue(v2Assessment is V2ExportAssessment.Lossless)
-        val v2 = (v2Assessment as V2ExportAssessment.Lossless).payload
-        assertEquals(2, v2.schemaVersion)
-        assertTrue("v2 downgrade must strip v4 listeningProfiles", v2.listeningProfiles.isEmpty())
-
-        // Invalid listening events must fail validation before confirmation
-        val badProfiles = listOf(
-            profile.copy(serverKindName = "UNKNOWN_KIND"),
-            profile.copy(events = listOf(BackupListenEvent("", "song-1", 10L, 0L, "COMPLETED"))),
-            profile.copy(events = listOf(BackupListenEvent("e1", "", 10L, 0L, "COMPLETED"))),
-            profile.copy(events = listOf(BackupListenEvent("e1", "s1", -1L, 0L, "COMPLETED"))),
-            profile.copy(events = listOf(BackupListenEvent("e1", "s1", 10L, -5L, "COMPLETED"))),
-            profile.copy(events = listOf(BackupListenEvent("e1", "s1", 10L, 0L, "BOGUS_OUTCOME"))),
-        )
-        for (bad in badProfiles) {
-            val badJson = BackupManager.encode(v4Payload.copy(listeningProfiles = listOf(bad)))
-            assertTrue("Invalid listening profile must be rejected: $bad", BackupManager.decode(badJson).isFailure)
-        }
-
-        // Cross-device server matching: matches by canonicalServerKey even when server UUID differs
-        val differentUuidServer = server.copy(
-            id = ServerId("brand-new-device-uuid"),
-            primaryUrl = "https://MUSIC.EXAMPLE.COM:4533/navidrome/rest/",
-            username = "kevin",
-        )
-        val validatedProfile = BackupManager.prepareRestorePlan(decoded).listeningProfiles.single()
-        assertEquals(
-            ServerId("brand-new-device-uuid"),
-            BackupManager.resolveListeningProfileTargetServerId(validatedProfile, listOf(differentUuidServer)),
-        )
-
-        // 20,000 listening events must fit well under MAX_BACKUP_BYTES
-        val twentyThousand = List(20_000) { idx ->
-            BackupListenEvent("ev-$idx", "song-${idx % 5000}", 1_735_000_000_000L - idx * 1000L, 180_000L, "COMPLETED")
-        }
-        val largeEncoded = BackupManager.encode(
-            v4Payload.copy(listeningProfiles = listOf(profile.copy(events = twentyThousand))),
-        ).toByteArray(Charsets.UTF_8)
-        assertTrue(
-            "20,000 events (${largeEncoded.size} bytes) must fit comfortably within MAX_BACKUP_BYTES (${BackupManager.MAX_BACKUP_BYTES})",
-            largeEncoded.size < BackupManager.MAX_BACKUP_BYTES,
-        )
+        assertFalse(freshEncoded.contains("listeningProfiles"))
+        assertFalse(freshEncoded.contains("listening_profiles"))
     }
 
     @Test
@@ -843,21 +792,12 @@ class BackupManagerTest {
         assertEquals(2, plan.serverEntries.size)
         assertTrue(plan.serverEntries.any { it.config.isPlugin && it.credential == null })
 
-        // Backward compatibility: v4 backup retains listeningProfiles while having empty plugins
+        // Backward compatibility: v4 backup ignores v5 plugins field cleanly
         val v4Payload = decoded.copy(
             schemaVersion = AmPlayerBackupPayload.V4_SCHEMA_VERSION,
-            listeningProfiles = listOf(
-                BackupListeningProfile(
-                    serverId = remoteServer.id.value,
-                    serverName = remoteServer.name,
-                    serverKindName = ServerKind.SUBSONIC.name,
-                    events = listOf(BackupListenEvent("ev-v4", "s1", 100L, 60_000L, "COMPLETED")),
-                ),
-            ),
             plugins = pluginEntries,
         )
         val v4Plan = BackupManager.prepareRestorePlan(v4Payload)
-        assertEquals(1, v4Plan.listeningProfiles.size)
         assertTrue("v4 plan must ignore v5 plugins field", v4Plan.plugins.isEmpty())
 
         // V2 downgrade strips both plugins manifest and ServerKind.PLUGIN server, promoting remote server active
@@ -933,7 +873,6 @@ class BackupManagerTest {
         assertTrue(availability.availableSelection.localFolders) // customScanner present
         assertTrue(availability.availableSelection.plugins)
         assertEquals(1, availability.embeddedLocalScriptCount)
-        assertFalse(availability.availableSelection.listeningProfiles)
 
         // Partial includedSections marks only explicitly included categories as available
         val partialPayload = fullPayload.copy(

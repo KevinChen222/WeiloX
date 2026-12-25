@@ -24,10 +24,7 @@ class BilingualLocalizationPurityTest {
     private val allowedEnCjkStringKeys = setOf("settings_language_zh_cn")
 
     /** Cloud sync protocol identifiers that must remain stable across locales. */
-    private val allowedProtocolConstants = listOf(
-        "WeiloX·每日推荐",
-        "WeiloX·不推荐",
-    )
+    private val allowedProtocolConstants = emptyList<String>()
 
     private fun resolveRepoRoot(): File {
         var current = File(System.getProperty("user.dir") ?: ".").canonicalFile

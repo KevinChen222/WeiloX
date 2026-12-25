@@ -19,15 +19,10 @@ class LocalFirstAutomationReachabilityTest {
         assertFalse(snap.supportsMusicFolders)
         assertFalse(snap.supportsPodcasts)
         assertFalse(snap.supportsShareManagement)
-        assertFalse(snap.supportsDailyRecommendations)
-
-        val dailyBlocked = UiNavigationPlanner.plan(snap, "library.daily_recommendations")
-        assertFalse(dailyBlocked.reachable)
-        assertEquals(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, dailyBlocked.blockerCode)
     }
 
     @Test
-    fun `local folder source enables daily recommendations and local_folder while gating unsupported remote features`() {
+    fun `local folder source enables local_folder while gating unsupported remote features`() {
         val localSnap = UiHostSnapshot(
             revision = 4L,
             currentPage = "home",
@@ -38,11 +33,6 @@ class LocalFirstAutomationReachabilityTest {
         )
         assertEquals("local_folder", localSnap.serverKind)
         assertTrue(localSnap.supportsFullCatalogSync)
-        assertTrue(localSnap.supportsDailyRecommendations)
-
-        val daily = UiNavigationPlanner.plan(localSnap, "library.daily_recommendations")
-        assertTrue("Daily recommendations must be reachable on LOCAL source", daily.reachable)
-        assertEquals(UiNavigationPlanner.STEP_OPEN_SUBPAGE, daily.steps.last().action)
 
         val localDir = UiNavigationPlanner.plan(localSnap, "library.local_folder")
         assertTrue(localDir.reachable)
@@ -61,7 +51,7 @@ class LocalFirstAutomationReachabilityTest {
     }
 
     @Test
-    fun `self-hosted plugin declaring capabilities reaches folders daily_recommendations and shares without SUBSONIC kind`() {
+    fun `self-hosted plugin declaring capabilities reaches folders and shares without SUBSONIC kind`() {
         val pluginSnap = UiHostSnapshot(
             revision = 9L,
             currentPage = "home",
@@ -75,11 +65,9 @@ class LocalFirstAutomationReachabilityTest {
             supportsMusicFolders = true,
             supportsPodcasts = false,
             supportsShareManagement = true,
-            supportsDailyRecommendations = true,
         )
         assertEquals("plugin", pluginSnap.serverKind)
 
-        assertTrue(UiNavigationPlanner.plan(pluginSnap, "library.daily_recommendations").reachable)
         assertTrue(UiNavigationPlanner.plan(pluginSnap, "library.folders").reachable)
 
         val sharesPlan = UiNavigationPlanner.plan(pluginSnap, "servers.shares")

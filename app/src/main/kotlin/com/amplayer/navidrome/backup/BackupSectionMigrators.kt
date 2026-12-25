@@ -1,7 +1,5 @@
 package com.amplayer.navidrome.backup
 
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
-import com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
@@ -21,22 +19,11 @@ import java.util.Base64
 import java.util.Locale
 
 /**
- * Schema v1–v6 section validators, downgrade assessors, server profile converters, and
- * cross-device listening profile key matchers.
+ * Schema v1–v6 section validators, downgrade assessors, and server profile converters.
  */
 internal object BackupSectionMigrators {
     private const val LEGACY_SCHEMA_VERSION = AmPlayerBackupPayload.LEGACY_V1_SCHEMA_VERSION
     private val sha256HexRegex = Regex("[0-9A-F]{64}")
-    private val validListenOutcomes = setOf(
-        DailyRecommendationListenEventEntity.QUALIFIED,
-        DailyRecommendationListenEventEntity.COMPLETED,
-        DailyRecommendationListenEventEntity.REPLAY,
-        DailyRecommendationListenEventEntity.PLAY_NEXT,
-        DailyRecommendationListenEventEntity.ADD_TO_PLAYLIST,
-        DailyRecommendationListenEventEntity.MID_ABANDON,
-        DailyRecommendationListenEventEntity.EARLY_SKIP,
-        DailyRecommendationListenEventEntity.DISLIKE,
-    )
 
     suspend fun withServers(
         payload: AmPlayerBackupPayload,
@@ -124,7 +111,6 @@ internal object BackupSectionMigrators {
             otherCacheLimitMb = null,
             cacheRefreshPresetName = null,
             imageCacheLimitMb = null,
-            listeningProfiles = emptyList(),
             plugins = emptyList(),
             pluginInstanceConfigs = emptyList(),
             includedSections = null,
@@ -240,7 +226,6 @@ internal object BackupSectionMigrators {
             ?.takeIf { it.isNotEmpty() }
             ?.let(::decodeBackupArtistPageStyle)
         val serverEntries = validatedEntries(payload)
-        val listeningProfiles = validatedListeningProfiles(payload)
         val plugins = validatedPlugins(payload)
         val instanceConfigs = BackupV6PluginCodec.validateInstanceConfigs(payload)
         val availability = payload.computeRestoreAvailability()
@@ -282,7 +267,6 @@ internal object BackupSectionMigrators {
             artistPageStyle = artistPageStyle,
             serverEntries = serverEntries,
             localScannerConfig = payload.localScannerConfig,
-            listeningProfiles = listeningProfiles,
             plugins = plugins,
             pluginInstanceConfigs = instanceConfigs,
         )
@@ -307,42 +291,6 @@ internal object BackupSectionMigrators {
         return normalizeAndValidateServerBackup(
             payload.servers.map { it.toServerBackupEntry(schemaVersion = payload.schemaVersion) },
         )
-    }
-
-    private fun validatedListeningProfiles(payload: AmPlayerBackupPayload): List<ValidatedListeningProfile> {
-        if (payload.schemaVersion < AmPlayerBackupPayload.V4_SCHEMA_VERSION || payload.listeningProfiles.isEmpty()) {
-            return emptyList()
-        }
-        return payload.listeningProfiles.mapNotNull { profile ->
-            val kind = requireNotNull(ServerKind.entries.find { it.name == profile.serverKindName }) {
-                "Unsupported backup listening profile serverKindName"
-            }
-            val events = profile.events.map { ev ->
-                val cleanId = ev.id.trim()
-                val cleanSongId = ev.songId.trim()
-                require(cleanId.isNotEmpty()) { "Backup listening event ID must not be blank" }
-                require(cleanSongId.isNotEmpty()) { "Backup listening event songId must not be blank" }
-                require(ev.at >= 0L) { "Backup listening event timestamp must be >= 0" }
-                require(ev.heardMs >= 0L) { "Backup listening event heardMs must be >= 0" }
-                require(ev.outcome in validListenOutcomes) { "Unsupported backup listening event outcome" }
-                RecommendationListenEvent(
-                    eventId = cleanId,
-                    songId = cleanSongId,
-                    occurredAtMs = ev.at,
-                    heardMs = ev.heardMs,
-                    earlySkip = ev.outcome == DailyRecommendationListenEventEntity.EARLY_SKIP,
-                    outcome = ev.outcome,
-                )
-            }
-            if (events.isEmpty()) return@mapNotNull null
-            ValidatedListeningProfile(
-                serverId = profile.serverId?.trim()?.takeIf(String::isNotEmpty)?.let(::ServerId),
-                serverName = profile.serverName.trim(),
-                serverKind = kind,
-                canonicalServerKey = profile.canonicalServerKey?.trim()?.takeIf(String::isNotEmpty),
-                events = events,
-            )
-        }
     }
 
     private fun validatedPlugins(payload: AmPlayerBackupPayload): List<PluginBackupEntry> {
@@ -430,33 +378,6 @@ internal object BackupSectionMigrators {
         return urls.mapNotNull { url ->
             computeCanonicalServerKey(config.kind, url, config.username)
         }.toSet()
-    }
-
-    fun resolveListeningProfileTargetServerId(
-        profile: ValidatedListeningProfile,
-        targetServers: List<ServerConfig>,
-    ): ServerId? {
-        if (targetServers.isEmpty()) return null
-        val sameKindServers = targetServers.filter { it.kind == profile.serverKind }
-        if (sameKindServers.isEmpty()) return null
-
-        if (profile.serverId != null) {
-            sameKindServers.firstOrNull { it.id == profile.serverId }?.let { return it.id }
-        }
-        val key = profile.canonicalServerKey
-        if (key != null && profile.serverKind != ServerKind.LOCAL_FOLDER) {
-            sameKindServers.firstOrNull { config ->
-                key in computeAllCanonicalServerKeys(config)
-            }?.let { return it.id }
-        }
-        if (profile.serverKind == ServerKind.LOCAL_FOLDER) {
-            sameKindServers.singleOrNull()?.let { return it.id }
-            if (profile.serverName.isNotEmpty()) {
-                sameKindServers.firstOrNull { it.name.equals(profile.serverName, ignoreCase = true) }
-                    ?.let { return it.id }
-            }
-        }
-        return null
     }
 
     fun normalizeBackupPin(rawPin: String): String {

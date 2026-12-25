@@ -90,10 +90,10 @@ class Migration15To16AndRemapperTest {
     }
 
     @Test
-    fun `full migration chain v1 through v16 matches every non-FTS table in exported 16 json`() {
+    fun `full migration chain v1 through v17 matches every non-FTS table in exported 17 json`() {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
             val v1 = loadSchemaJson(1)
-            val v16 = loadSchemaJson(16)
+            val v17 = loadSchemaJson(17)
             connection.execute("PRAGMA foreign_keys = ON")
             connection.installSchema(v1)
             connection.execute(
@@ -111,18 +111,18 @@ class Migration15To16AndRemapperTest {
             val dbProxy = connection.asSupportSqliteDatabase()
             DatabaseMigrations.ALL.forEach { migration -> migration.migrate(dbProxy) }
 
-            val v16Entities = v16.getValue("database").jsonObject.getValue("entities").jsonArray
-            for (elem in v16Entities) {
+            val v17Entities = v17.getValue("database").jsonObject.getValue("entities").jsonArray
+            for (elem in v17Entities) {
                 val entityObj = elem.jsonObject
                 if (entityObj.containsKey("ftsVersion")) continue
                 val tableName = entityObj.getValue("tableName").jsonPrimitive.content
                 assertEquals(
-                    "Column mismatch on $tableName after v1->v16",
+                    "Column mismatch on $tableName after v1->v17",
                     expectedColumnsFor(entityObj),
                     connection.tableColumns(tableName),
                 )
                 assertEquals(
-                    "Indices mismatch on $tableName after v1->v16",
+                    "Indices mismatch on $tableName after v1->v17",
                     expectedIndexNamesFor(entityObj),
                     connection.tableIndexNames(tableName),
                 )
@@ -133,11 +133,11 @@ class Migration15To16AndRemapperTest {
     }
 
     @Test
-    fun `SourceServerIdRemapper atomically remaps all 29 remote tables and 3 FTS4 tables, rewrites offline prefix, preserves local and sibling servers, and supports DB_REMAPPED crash recovery`() = runTest {
+    fun `SourceServerIdRemapper atomically remaps all 22 remote tables and 3 FTS4 tables, rewrites offline prefix, preserves local and sibling servers, and supports DB_REMAPPED crash recovery`() = runTest {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
-            val v16 = loadSchemaJson(16)
+            val v17 = loadSchemaJson(17)
             connection.execute("PRAGMA foreign_keys = ON")
-            connection.installSchema(v16)
+            connection.installSchema(v17)
 
             val oldId = ServerId("legacy-uuid-home")
             val newId = ServerId("plugin:weilox.navidrome@home")
@@ -352,29 +352,13 @@ class Migration15To16AndRemapperTest {
             )
             """.trimIndent(),
         )
-        execute(
-            """
-            INSERT INTO daily_reco_sources (serverId, kind, lifecycleToken, state, remoteNotBeforeMs)
-            VALUES ('$srv', 'REMOTE', 'tok-1', 'ACTIVE', NULL)
-            """.trimIndent(),
-        )
 
-        // Level 1 FK children (8)
+        // Level 1 FK children (5)
         execute("INSERT INTO album_artist_cross_ref VALUES ('$srv', 'alb-1', 'art-1', 'Synthwave Hero', 'ALBUM_ARTIST', 0)")
         execute("INSERT INTO album_list_entries VALUES ('$srv', 'NEWEST', '', 'alb-1', 0)")
         execute("INSERT INTO song_artist_cross_ref VALUES ('$srv', 'song-1', 'art-1', 'Synthwave Hero', 'ARTIST', 0)")
         execute("INSERT INTO song_genre_cross_ref VALUES ('$srv', 'song-1', 'Synthwave', 0)")
         execute("INSERT INTO playlist_song_cross_ref VALUES ('$srv', 'pl-1', 'song-1', 0)")
-        execute("INSERT INTO daily_reco_folder_membership VALUES ('$srv', 'song-1', 'mf-1')")
-        execute("INSERT INTO daily_reco_listen_events VALUES ('$srv', 'ev-1', 'song-1', 1000, 'COMPLETED', 240000)")
-        execute("INSERT INTO daily_reco_scope_state VALUES ('$srv', 'all', 'cur', 100, 200, 3, 1, 1)")
-
-        // Level 2 FK children (2)
-        execute("INSERT INTO daily_reco_affinity VALUES ('$srv', 'all', 'ARTIST', 'artist:synthwave hero', 0.9, 1000, 3)")
-        execute("INSERT INTO daily_reco_snapshots VALUES ('$srv', 'all', 20000, 1, 'READY', 3, 1000, 'UTC', 0, 1, 0, 0, 1)")
-
-        // Level 3 FK child (1)
-        execute("INSERT INTO daily_reco_items VALUES ('$srv', 'all', 20000, 0, 'song-1', 'CORE', 'FAVORITE')")
 
         // Standalone autoinc (3)
         execute("INSERT INTO listening_history (serverId, songId, playedAtEpochMs, durationPlayedMs) VALUES ('$srv', 'song-1', 1000, 240000)")
@@ -607,16 +591,11 @@ class Migration15To16AndRemapperTest {
 
     private companion object {
         val REMOTE_AND_SHARED_TABLES: List<String> = listOf(
-            // Level 0 (5)
-            "albums", "songs", "artists", "playlists", "daily_reco_sources",
-            // Level 1 (8)
+            // Level 0 (4)
+            "albums", "songs", "artists", "playlists",
+            // Level 1 (5)
             "album_artist_cross_ref", "album_list_entries", "song_artist_cross_ref",
-            "song_genre_cross_ref", "playlist_song_cross_ref", "daily_reco_folder_membership",
-            "daily_reco_listen_events", "daily_reco_scope_state",
-            // Level 2 (2)
-            "daily_reco_affinity", "daily_reco_snapshots",
-            // Level 3 (1)
-            "daily_reco_items",
+            "song_genre_cross_ref", "playlist_song_cross_ref",
             // Standalone autoinc (3)
             "listening_history", "pending_scrobbles", "pending_star_mutations",
             // Standalone composite (10)

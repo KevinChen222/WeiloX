@@ -1,8 +1,6 @@
 package com.amplayer.navidrome.backup
 
-import com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent
 import com.amplayer.navidrome.core.model.CrossfadeMode
-import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.local.LocalScannerConfig
 
@@ -13,7 +11,6 @@ internal enum class BackupRestoreStage {
     LYRICS,
     SERVERS,
     LOCAL_SCANNER,
-    LISTENING_PROFILE,
     PLUGINS,
 }
 
@@ -29,24 +26,6 @@ internal class BackupRestoreException(
     "Backup restore failed at $failedStage after applying ${appliedStages.joinToString()}",
     cause,
 )
-
-/** Narrow persistence contract for reading and idempotently importing listening behavior profiles. */
-internal interface ListeningProfileBackupStore {
-    suspend fun exportListeningEvents(serverId: ServerId, nowMs: Long): List<RecommendationListenEvent>
-    suspend fun importListeningEvents(serverId: ServerId, events: List<RecommendationListenEvent>): Int
-
-    companion object {
-        val NoOp: ListeningProfileBackupStore = object : ListeningProfileBackupStore {
-            override suspend fun exportListeningEvents(serverId: ServerId, nowMs: Long): List<RecommendationListenEvent> =
-                emptyList()
-
-            override suspend fun importListeningEvents(
-                serverId: ServerId,
-                events: List<RecommendationListenEvent>,
-            ): Int = 0
-        }
-    }
-}
 
 /** Narrow persistence contract for reading and restoring local folder scan rules. */
 internal interface LocalScannerBackupStore {

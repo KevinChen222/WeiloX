@@ -128,11 +128,11 @@ WeiloX 内置面向开发者与电脑端 AI Agent 的原生 ADB 自动化与可�
 - **零泄漏安全存储与版本化原子安装**：插件安装包采用版本化目录原子切换与启动期未完成事务恢复；插件 Cookie（自动去重与父域收敛）、`userVariables` 与加密 KV `env.storage`（`kv_storage.enc`）按实例隔离并经 Android Keystore AES-256-GCM 加密存放于 `noBackupFilesDir`，绝不纳入云同步或 Backup v6 备份。插件开发模板、契约与工具请前往 [**WeiloX-Plugin-SDK**](https://github.com/KevinChen222/WeiloX-Plugin-SDK)。
 
 ### 8. 桌面小组件、四款图标切换与可选分项备份 v6
-- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的**六大分类可选备份与恢复（v6）**：导出与恢复均支持按需勾选「外观与界面偏好 / 音频、音质与 Hi-Fi / 音乐服务器与多实例插件配置 / 本地曲库目录 / 已安装插件清单（可选包含无凭据本地 `.zip` / `.js` 插件包，默认关闭） / 每日推荐与听歌画像」，完整兼容 v1–v5，且绝不导出任何插件 Cookie、Token、密码或加密变量凭据。
+- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的**五大分类可选备份与恢复（v6）**：导出与恢复均支持按需勾选「外观与界面偏好 / 音频、音质与 Hi-Fi / 音乐服务器与多实例插件配置 / 本地曲库目录 / 已安装插件清单（可选包含无凭据本地 `.zip` / `.js` 插件包，默认关闭）」，完整兼容 v1–v5（自动忽略历史听歌画像字段），且绝不导出任何插件 Cookie、Token、密码或加密变量凭据。
 
 ---
 
-## 模块架构（21 个 Gradle 模块）
+## 模块架构（20 个 Gradle 模块）
 
 项目按领域与依赖方向严格分层，契约接口、ADB 自动化引擎、隔离插件运行时、容器解析、音视频播放、歌词解析、本地扫描与底层物理引擎均保持清晰的边界隔离：
 
@@ -144,10 +144,9 @@ WeiloX 内置面向开发者与电脑端 AI Agent 的原生 ADB 自动化与可�
 | `:core:model` | 纯 Kotlin JVM 领域模型（0 Android 依赖），包含曲库、多实例服务器/插件标识、音质、Hi-Fi、播放队列与歌词值对象 |
 | `:core:source` | 纯 Kotlin JVM 音源与插件测试抽象契约（0 Android 依赖），定义 `MusicSource`、`CatalogSyncFacet`、`PluginManager`、`SourceRegistry`、三态认证与 62+2（共 64 项）插件测试共享 Schema |
 | `:core:plugin-runtime` | 0-Compose 隔离插件运行时：`isolatedProcess` QuickJS 沙箱、多实例生命周期、版本化原子热装、宿主 OkHttp 代理、流控与限流状态库、MusicFree/LX 适配器、Keystore AES-256-GCM 存储及离线契约校验 CLI |
-| `:core:recommendations` | 纯 Kotlin JVM 每日推荐排序器与离线评估器（0 Android 依赖） |
 | `:core:media-container` | 纯 Kotlin JVM 媒体容器解析（0 Android 依赖），包含 ISO BMFF、WAV 内嵌封面、FLAC `CUESHEET`/`PICTURE` 与 DSD 头部读取 |
 | `:core:network` | 0-Compose 宿主网络基础设施：通用 TOFU TLS 证书指纹钉扎、多端点路由与故障转移、动态域名白名单、跨通道四级 `PerSourceTrafficBudget`、Keystore 凭据加密、共享/插件 OkHttp 池与封面磁盘缓存 |
-| `:core:database` | Room v16 本地数据库（SSOT，含 `sourcePayloadJson` 与 `source_migration_ledger` 无损迁移账本）、Paging 3 `RemoteMediator`、FTS4 全文检索、能力门控全库同步镜像与本地歌单兜底 |
+| `:core:database` | Room v17 本地数据库（SSOT，含 `sourcePayloadJson` 与 `source_migration_ledger` 无损迁移账本）、Paging 3 `RemoteMediator`、FTS4 全文检索、能力门控全库同步镜像与本地歌单兜底 |
 | `:core:playback` | 0-Compose 的 Media3 `MediaLibraryService`、插件/本地复合流解析与多端点容灾、AAudio/Bit-Perfect、低功耗后台播放、DSP、DSD/WavPack/APE 与 FFmpeg 解码 |
 | `:core:local-scanner` | 0-Compose 本地多文件夹扫描、4 路并行元数据解析、Poweramp 风格分隔/编码规则与 `.cue`/`.m3u`/`.dsf`/`.dff` 解析 |
 | `:core:lyrics` | 0-Compose 歌词解析器（多轨 `structuredTracks`/TTML/ELRC/YRC/QRC/LRC）、多源提供者链路（插件/内嵌/AMLL/LRCLIB）、Room 缓存与 `PluginLyricsParseInspector` |

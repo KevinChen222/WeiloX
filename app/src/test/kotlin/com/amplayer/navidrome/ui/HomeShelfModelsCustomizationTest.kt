@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.ui
 
-import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Genre
@@ -55,7 +54,7 @@ class HomeShelfModelsCustomizationTest {
     )
 
     @Test
-    fun `custom home section order and opt-in sections render in exact user order with system playlists filtered`() {
+    fun `custom home section order and opt-in sections render in exact user order`() {
         val state = ListenNowSectionsState(
             recentAlbums = persistentListOf(album("r1")),
             newestAlbums = persistentListOf(album("n1", genres = listOf("Jazz"))),
@@ -67,8 +66,6 @@ class HomeShelfModelsCustomizationTest {
             artistRadioSeeds = persistentListOf(artist("rad1")),
         )
         val playlists = persistentListOf(
-            playlist("p-sys-1", DailyRecommendationStore.DAILY_RECO_PLAYLIST_NAME),
-            playlist("p-sys-2", DailyRecommendationStore.DAILY_RECO_DISLIKE_PLAYLIST_NAME),
             playlist("p-user", "Morning Coffee"),
         )
         val genres = persistentListOf(

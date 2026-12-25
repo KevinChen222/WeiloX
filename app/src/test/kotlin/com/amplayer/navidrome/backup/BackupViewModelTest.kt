@@ -169,7 +169,6 @@ class BackupViewModelTest {
                         localFolders = false,
                         plugins = true,
                         includeLocalPluginScripts = true,
-                        listeningProfiles = false,
                         includeSelfHostedPluginCredentials = true,
                     ),
                 )

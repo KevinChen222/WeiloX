@@ -771,6 +771,31 @@ class AlbumPagingMediatorTtlTest {
             listType: String,
         ): List<com.amplayer.navidrome.core.database.dao.ByGenreListCoverRow> = emptyList()
 
+        override suspend fun getTopPickCandidateAlbumIds(
+            serverId: String,
+            musicFolderId: String?,
+            since30dMs: Long,
+            dailySeed: Long,
+            maxCandidates: Int,
+        ): List<String> = emptyList()
+
+        override suspend fun getAlbumsWithRelationsByIds(
+            serverId: String,
+            albumIds: List<String>,
+        ): List<AlbumWithRelations> = emptyList()
+
+        override suspend fun getTopPickSongAggregatesByAlbumIds(
+            serverId: String,
+            albumIds: List<String>,
+        ): List<com.amplayer.navidrome.core.database.dao.TopPickAlbumSongAggregateRow> = emptyList()
+
+        override suspend fun getTopPickHistoryAggregatesByAlbumIds(
+            serverId: String,
+            albumIds: List<String>,
+            since30dMs: Long,
+            since24hMs: Long,
+        ): List<com.amplayer.navidrome.core.database.dao.TopPickAlbumHistoryAggregateRow> = emptyList()
+
         override suspend fun getAllByServer(serverId: String): List<AlbumEntity> =
             albums.values.filter { it.serverId == serverId }
 

@@ -251,7 +251,6 @@
     <string name="settings_backup_stage_lyrics">lyrics preferences</string>
     <string name="settings_backup_stage_servers">server list</string>
     <string name="settings_backup_stage_local_scanner">local scanner rules</string>
-    <string name="settings_backup_stage_listening_profile">listening history</string>
     <string name="settings_backup_stage_plugins">plugin manifest</string>
 
     <!-- Settings Hierarchy (L1 -> L2 -> L3) -->

@@ -68,7 +68,6 @@ internal class RemoteCatalogSyncDelegate(
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit,
     private val persistAlbums: suspend (ServerId, List<Album>, Boolean) -> Unit,
     private val persistSongs: suspend (ServerId, List<Song>, Boolean) -> Unit,
-    private val persistRecommendationMembership: suspend (ServerId, List<Song>) -> Unit,
 ) {
     private data class DirectoryKey(val scope: LibraryBrowseScope, val section: LibraryDirectorySection)
     private data class HomeListKey(val serverId: ServerId, val type: AlbumListType, val musicFolderId: String?)
@@ -474,7 +473,6 @@ internal class RemoteCatalogSyncDelegate(
                 .map { it.song.id }
             persistAlbums(serverId, listOf(normalizedAlbum), false)
             persistSongs(serverId, normalizedSongs, false)
-            persistRecommendationMembership(serverId, rawDetail.songs)
             // Safely prune unprotected songs that were removed from this album on the server.
             // Never wipe previously cached tracks on a transiently empty song list unless the server
             // explicitly confirmed songCount == 0.

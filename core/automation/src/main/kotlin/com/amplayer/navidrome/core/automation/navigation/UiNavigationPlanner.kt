@@ -44,7 +44,7 @@ object UiNavigationPlanner {
     private val LIBRARY_SIMPLE_SUBPAGES: Set<String> = setOf(
         "library.playlists", "library.albums", "library.artists", "library.songs",
         "library.genres", "library.starred", "library.folders", "library.local_folder",
-        "library.podcasts", "library.downloads", "library.daily_recommendations",
+        "library.podcasts", "library.downloads",
     )
 
     private val PLAYER_TARGETS: Set<String> = setOf(

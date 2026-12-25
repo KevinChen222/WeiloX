@@ -98,7 +98,6 @@ import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 internal fun ListenNowHeroCarouselSection(
     heroListState: LazyListState,
     displayedHeroItems: ImmutableList<HomeShelfItem>,
-    dailyRecommendationsHeroCard: (@Composable (bottomBlurEffect: RenderEffect?, placeholderIcon: ImageVector) -> Unit)?,
     hoistedMusicalNotes: ImageVector,
     contextMenu: AmContextMenuState?,
     playlistActions: PlaylistActions,
@@ -156,14 +155,6 @@ internal fun ListenNowHeroCarouselSection(
                 .mochiContainedScroll(heroRowOverscroll)
                 .testTag("listen_now_hero_carousel"),
         ) {
-            if (dailyRecommendationsHeroCard != null) {
-                item(
-                    key = "hero_daily_recommendations",
-                    contentType = "hero_daily_recommendations",
-                ) {
-                    dailyRecommendationsHeroCard(heroBottomBlurEffect, hoistedMusicalNotes)
-                }
-            }
             items(
                 items = displayedHeroItems,
                 key = { item ->

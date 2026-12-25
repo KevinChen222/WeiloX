@@ -7,7 +7,6 @@ import com.amplayer.navidrome.core.database.converter.DatabaseConverters
 import com.amplayer.navidrome.core.database.dao.AlbumDao
 import com.amplayer.navidrome.core.database.dao.ArtistDao
 import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
-import com.amplayer.navidrome.core.database.dao.DailyRecommendationDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
 import com.amplayer.navidrome.core.database.dao.LocalFolderBrowseDao
 import com.amplayer.navidrome.core.database.dao.LocalRootDao
@@ -30,13 +29,6 @@ import com.amplayer.navidrome.core.database.entity.AlbumListEntryEntity
 import com.amplayer.navidrome.core.database.entity.ArtistEntity
 import com.amplayer.navidrome.core.database.entity.ArtistFtsEntity
 import com.amplayer.navidrome.core.database.entity.CacheFreshnessLedgerEntity
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationAffinityEntity
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationFolderMembershipEntity
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationItemEntity
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationScopeStateEntity
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationSnapshotEntity
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationSourceEntity
 import com.amplayer.navidrome.core.database.entity.GenreEntity
 import com.amplayer.navidrome.core.database.entity.ListeningHistoryEntity
 import com.amplayer.navidrome.core.database.entity.LocalFolderNodeEntity
@@ -96,16 +88,9 @@ import com.amplayer.navidrome.core.database.entity.SourceMigrationLedgerEntity
         LocalRootSnapshotEntity::class,
         LocalRootEntryEntity::class,
         LocalFolderNodeEntity::class,
-        DailyRecommendationAffinityEntity::class,
-        DailyRecommendationFolderMembershipEntity::class,
-        DailyRecommendationItemEntity::class,
-        DailyRecommendationListenEventEntity::class,
-        DailyRecommendationScopeStateEntity::class,
-        DailyRecommendationSnapshotEntity::class,
-        DailyRecommendationSourceEntity::class,
         SourceMigrationLedgerEntity::class,
     ],
-    version = 16,
+    version = 17,
     exportSchema = true,
 )
 @TypeConverters(DatabaseConverters::class)
@@ -127,6 +112,5 @@ abstract class AmPlayerDatabase : RoomDatabase() {
     abstract fun remoteTrackProbeDao(): RemoteTrackProbeDao
     abstract fun localRootDao(): LocalRootDao
     abstract fun localFolderBrowseDao(): LocalFolderBrowseDao
-    abstract fun dailyRecommendationDao(): DailyRecommendationDao
     abstract fun sourceMigrationLedgerDao(): SourceMigrationLedgerDao
 }

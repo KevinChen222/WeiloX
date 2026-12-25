@@ -88,6 +88,7 @@
     <string name="server_settings_delete_folder_title">Remove Music Folder?</string>
     <string name="server_settings_delete_folder_body">Remove “%1$s” from the library? This cannot be undone. Original music files will be kept.</string>
     <string name="server_settings_reset_body">Replace folder settings for “%1$s”? After choosing a new folder, this cannot be undone. Original music files will be kept.</string>
+    <string name="server_settings_identity_conflict_error">Add this account or library as a new server to keep your libraries separate.</string>
     <string name="server_onboarding_subtitle">Choose a music source to start listening. You can add or switch sources anytime in Settings.</string>
     <string name="server_onboarding_choose_header">Choose a Music Source</string>
     <string name="server_onboarding_connect_server_title">Connect Music Server</string>

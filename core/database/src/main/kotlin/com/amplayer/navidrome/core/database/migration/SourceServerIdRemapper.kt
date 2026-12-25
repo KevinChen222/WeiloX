@@ -156,10 +156,8 @@ internal object SourceServerIdRemapSql {
         // Level 0 parents (triggers FTS4 AFTER INSERT on albums, songs, artists).
         LEVEL_0_PARENTS_INSERT.forEach { sql -> execSql(sql, copyArgs) }
 
-        // Level 1, 2, 3 FK children in strict parent-before-child order.
+        // Level 1 FK children in strict parent-before-child order.
         LEVEL_1_CHILDREN_INSERT.forEach { sql -> execSql(sql, copyArgs) }
-        LEVEL_2_CHILDREN_INSERT.forEach { sql -> execSql(sql, copyArgs) }
-        LEVEL_3_CHILDREN_INSERT.forEach { sql -> execSql(sql, copyArgs) }
 
         // Standalone tables: auto-increment PKs updated in place; composite PKs copied then deleted.
         STANDALONE_AUTO_INC_UPDATE.forEach { sql -> execSql(sql, copyArgs) }
@@ -212,8 +210,6 @@ internal object SourceServerIdRemapSql {
             "SELECT ?, id, name, comment, owner, isPublic, songCount, durationSec, " +
             "coverArtId, createdAtEpochMs, changedAtEpochMs, isSmart, isReadOnly, sourcePayloadJson " +
             "FROM playlists WHERE serverId = ?",
-        "INSERT OR IGNORE INTO daily_reco_sources (serverId, kind, lifecycleToken, state, remoteNotBeforeMs) " +
-            "SELECT ?, kind, lifecycleToken, state, remoteNotBeforeMs FROM daily_reco_sources WHERE serverId = ?",
     )
 
     private val LEVEL_1_CHILDREN_INSERT: List<String> = listOf(
@@ -227,32 +223,6 @@ internal object SourceServerIdRemapSql {
             "SELECT ?, songId, genreName, position FROM song_genre_cross_ref WHERE serverId = ?",
         "INSERT OR IGNORE INTO playlist_song_cross_ref (serverId, playlistId, songId, position) " +
             "SELECT ?, playlistId, songId, position FROM playlist_song_cross_ref WHERE serverId = ?",
-        "INSERT OR IGNORE INTO daily_reco_folder_membership (serverId, songId, folderId) " +
-            "SELECT ?, songId, folderId FROM daily_reco_folder_membership WHERE serverId = ?",
-        "INSERT OR IGNORE INTO daily_reco_listen_events (serverId, eventId, songId, occurredAtMs, outcome, heardMs) " +
-            "SELECT ?, eventId, songId, occurredAtMs, outcome, heardMs FROM daily_reco_listen_events WHERE serverId = ?",
-        "INSERT OR IGNORE INTO daily_reco_scope_state " +
-            "(serverId, folderKey, samplingCursor, lastManualAtMs, lastAccessAtMs, algorithmVersion, requestSeq, catalogEpoch) " +
-            "SELECT ?, folderKey, samplingCursor, lastManualAtMs, lastAccessAtMs, algorithmVersion, requestSeq, catalogEpoch " +
-            "FROM daily_reco_scope_state WHERE serverId = ?",
-    )
-
-    private val LEVEL_2_CHILDREN_INSERT: List<String> = listOf(
-        "INSERT OR IGNORE INTO daily_reco_affinity " +
-            "(serverId, folderKey, dimension, affinityKey, weight, computedAtMs, algorithmVersion) " +
-            "SELECT ?, folderKey, dimension, affinityKey, weight, computedAtMs, algorithmVersion " +
-            "FROM daily_reco_affinity WHERE serverId = ?",
-        "INSERT OR IGNORE INTO daily_reco_snapshots " +
-            "(serverId, folderKey, day, revision, state, algorithmVersion, generatedAtMs, " +
-            "zoneId, manualOrdinal, itemCount, coldUpgradeUsed, repairUsed, catalogEpoch) " +
-            "SELECT ?, folderKey, day, revision, state, algorithmVersion, generatedAtMs, " +
-            "zoneId, manualOrdinal, itemCount, coldUpgradeUsed, repairUsed, catalogEpoch " +
-            "FROM daily_reco_snapshots WHERE serverId = ?",
-    )
-
-    private val LEVEL_3_CHILDREN_INSERT: List<String> = listOf(
-        "INSERT OR IGNORE INTO daily_reco_items (serverId, folderKey, day, position, songId, lane, reasonCode) " +
-            "SELECT ?, folderKey, day, position, songId, lane, reasonCode FROM daily_reco_items WHERE serverId = ?",
     )
 
     private val STANDALONE_AUTO_INC_UPDATE: List<String> = listOf(
@@ -328,7 +298,6 @@ internal object SourceServerIdRemapSql {
         "DELETE FROM offline_downloads WHERE serverId = ?"
 
     private val LEVEL_0_PARENTS_DELETE: List<String> = listOf(
-        "DELETE FROM daily_reco_sources WHERE serverId = ?",
         "DELETE FROM playlists WHERE serverId = ?",
         "DELETE FROM songs WHERE serverId = ?",
         "DELETE FROM albums WHERE serverId = ?",

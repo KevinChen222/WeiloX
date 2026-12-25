@@ -54,7 +54,7 @@ class AnchorPredictiveBackStateTest {
     }
 
     private val playlistA = AnchorCardKey.Playlist(ServerId("srv-1"), "pl-a")
-    private val dailyRecs = AnchorCardKey.DailyRecommendations
+    private val dailyRecs = AnchorCardKey.Playlist(ServerId("srv-1"), "pl-hero")
     private val albumsCategory = AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)
 
     private fun sampleCommitStart(key: AnchorCardKey): AnchorPredictiveBackState.PredictiveCommitStart =

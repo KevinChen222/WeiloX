@@ -57,7 +57,6 @@ import com.amplayer.navidrome.core.playback.stream.TranscodeOffsetSeekController
 import com.amplayer.navidrome.core.playback.stream.logPlaybackFailure
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
 import com.amplayer.navidrome.core.playback.sync.PodcastResumeTracker
-import com.amplayer.navidrome.core.playback.sync.RecommendationListenStore
 import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import com.amplayer.navidrome.core.playback.sync.RemotePlayQueueSyncCoordinator
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
@@ -130,7 +129,6 @@ internal class PlaybackEngine(
     ) -> MediaMetadata = mediaMetadataMapper::buildSongMetadata,
     private val artworkFetcher: suspend (Song) -> Pair<ByteArray?, String?> = mediaMetadataMapper::fetchBoundedArtworkBytes,
     private val isOplusNativeLyricsPlatform: Boolean = OplusNativeLyricsSupport.isSupported,
-    recommendationStore: RecommendationListenStore? = null,
     private val nextTrackPreloader: NextTrackStreamPreloader? = null,
     private val onSourceSwitched: ((previousServerId: ServerId?) -> Unit)? = null,
     private val onPluginQualityCeilingChanged: ((serverId: ServerId?, songId: String?) -> Unit)? = null,
@@ -159,7 +157,6 @@ internal class PlaybackEngine(
         updateStreamCacheQuota = streamCacheController::updateQuotaMb,
         clearStreamCacheAction = streamCacheController::clearStreamCache,
         recordPlayHistoryAction = persistenceRepository::recordPlayHistory,
-        recommendationStore = recommendationStore,
     )
 
     private val queueManager = DualTierQueueManager()
@@ -242,12 +239,8 @@ internal class PlaybackEngine(
         withInternalMutation = { block -> withInternalMutation(block) },
     )
 
-    private val scrobbleRecommendationSync: ScrobbleRecommendationSync = ScrobbleRecommendationSync(
+    private val scrobblePlaybackSync: ScrobblePlaybackSync = ScrobblePlaybackSync(
         scrobbleTracker = scrobbleTracker,
-        hasRecommendationStore = recommendationStore != null,
-        elapsedRealtimeMsProvider = elapsedRealtimeMsProvider,
-        captureRecommendationToken = ioCoordinator::captureRecommendationToken,
-        recordRecommendationListen = ioCoordinator::recordRecommendationListen,
         currentQueueItemProvider = { queueManager.currentSnapshot.currentItem },
         resolveDurationMs = { exo, song -> audioOutputFallbackCoordinator.resolveDurationMs(exo, song) },
     )
@@ -258,7 +251,7 @@ internal class PlaybackEngine(
         override val seekController: TranscodeOffsetSeekController get() = this@PlaybackEngine.seekController
         override val effects: PlaybackEffectsCoordinator get() = this@PlaybackEngine.effects
         override val lyricsMetadataPublisher: LyricsMetadataPublisher get() = this@PlaybackEngine.lyricsMetadataPublisher
-        override val scrobbleRecommendationSync: ScrobbleRecommendationSync get() = this@PlaybackEngine.scrobbleRecommendationSync
+        override val scrobblePlaybackSync: ScrobblePlaybackSync get() = this@PlaybackEngine.scrobblePlaybackSync
         override val player: ExoPlayer? get() = this@PlaybackEngine.player
         override val primaryChain: PlayerAudioChain? get() = this@PlaybackEngine.primaryChain
         override val audioAnalytics: PlaybackAudioAnalytics? get() = this@PlaybackEngine.audioAnalytics
@@ -435,7 +428,7 @@ internal class PlaybackEngine(
                 mutation()
             } finally {
                 isInternalMutation = false
-                scrobbleRecommendationSync.syncPlayback(promotedExo, rebasePosition = true)
+                scrobblePlaybackSync.syncPlayback(promotedExo, rebasePosition = true)
             }
         },
         finalizePromotedPlayer = { oldChain, normalizedPromoted ->
@@ -501,7 +494,7 @@ internal class PlaybackEngine(
             }
             if (playbackState == Player.STATE_IDLE) audioAnalytics?.clear()
             if (!isInternalMutation && (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED)) {
-                scrobbleRecommendationSync.onPlayerStoppedOrEnded(player)
+                scrobblePlaybackSync.onPlayerStoppedOrEnded(player)
             }
             if (playbackState == Player.STATE_ENDED) {
                 sleepTimerController.onCurrentTrackEnded()
@@ -539,13 +532,11 @@ internal class PlaybackEngine(
                     val isExternalNextSeek = reason == Player.DISCONTINUITY_REASON_SEEK &&
                         newPosition.positionMs <= EXTERNAL_NEXT_SEEK_MAX_START_POSITION_MS
                     if (isAutoTransition || isExternalNextSeek) {
-                        val eligibleUserSkip = isExternalNextSeek &&
-                            scrobbleRecommendationSync.isTrackingRecommendationItem(oldId)
                         if (crossfadeAndTicker.tryPromoteActiveCrossfade(
                                 targetQueueItemId = newId,
                                 outgoingPositionMs = oldPosition.positionMs.coerceAtLeast(0L),
                                 hasExplicitOutgoingPosition = true,
-                                userSkip = eligibleUserSkip,
+                                userSkip = isExternalNextSeek,
                                 allowStandbyAtZero = isExternalNextSeek,
                             )
                         ) {
@@ -569,7 +560,7 @@ internal class PlaybackEngine(
                 refreshUiState(forceSnapClock = true)
             }
             if (!isInternalMutation) {
-                scrobbleRecommendationSync.onPositionDiscontinuity(oldPosition, newPosition)
+                scrobblePlaybackSync.onPositionDiscontinuity(oldPosition, newPosition)
             }
         }
 
@@ -577,7 +568,7 @@ internal class PlaybackEngine(
             if (player !== this@PlaybackEngine.player) return
             // Reconcile after discontinuity and transition callbacks have handled the outgoing item.
             if (!isInternalMutation) {
-                scrobbleRecommendationSync.syncPlayback(player)
+                scrobblePlaybackSync.syncPlayback(player)
                 if (events.contains(Player.EVENT_TIMELINE_CHANGED)) refreshUiState()
                 if (events.containsAny(
                         Player.EVENT_TIMELINE_CHANGED,
@@ -750,7 +741,7 @@ internal class PlaybackEngine(
         attachJob = mainScope.launch {
             initialSettingsApplied.await()
             val generation = ++attachGeneration
-            scrobbleRecommendationSync.onPlayerStoppedOrEnded(player)
+            scrobblePlaybackSync.onPlayerStoppedOrEnded(player)
             autoplayQueueFeeder.cancelNextTrackPreload()
             crossfadeAndTicker.stop()
             autoplayQueueFeeder.cancel()
@@ -815,7 +806,7 @@ internal class PlaybackEngine(
         attachJob?.cancel()
         attachJob = null
         attachGeneration++
-        scrobbleRecommendationSync.onPlayerStoppedOrEnded(player)
+        scrobblePlaybackSync.onPlayerStoppedOrEnded(player)
         queueRestoreCoordinator.flushPositionAsync()
         queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
         remotePlayQueueSyncCoordinator.onAppBackgrounded()
@@ -1031,7 +1022,7 @@ internal class PlaybackEngine(
 
     private fun stopAndClearQueueOnMain() {
         queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = true)
-        scrobbleRecommendationSync.onQueueCleared(player)
+        scrobblePlaybackSync.onQueueCleared(player)
         autoplayQueueFeeder.cancelNextTrackPreload(clearPrefetch = true)
         effects.onPlaybackInterrupted()
         crossfadeAndTicker.stop()
@@ -1599,7 +1590,7 @@ internal class PlaybackEngine(
     }
 
     private fun settlePlaybackInterruption() {
-        scrobbleRecommendationSync.settlePlaybackInterruption(player, isInternalMutation)
+        scrobblePlaybackSync.settlePlaybackInterruption(player, isInternalMutation)
     }
 
     private inline fun withInternalMutation(block: () -> Unit) {
@@ -1608,13 +1599,13 @@ internal class PlaybackEngine(
             return
         }
         val exo = player
-        scrobbleRecommendationSync.beforeInternalMutation(exo)
+        scrobblePlaybackSync.beforeInternalMutation(exo)
         isInternalMutation = true
         try {
             block()
         } finally {
             isInternalMutation = false
-            if (exo != null) scrobbleRecommendationSync.syncPlayback(exo, rebasePosition = true)
+            if (exo != null) scrobblePlaybackSync.syncPlayback(exo, rebasePosition = true)
         }
     }
 

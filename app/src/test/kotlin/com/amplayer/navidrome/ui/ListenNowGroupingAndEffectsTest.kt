@@ -558,12 +558,6 @@ class ListenNowGroupingAndEffectsTest {
 
     @Test
     fun scrollPositioningAndSectionOrderHelpersPreserveExactSemantics() {
-        assertTrue(shouldAutoScrollHeroToDailySlot(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0))
-        assertTrue(shouldAutoScrollHeroToDailySlot(firstVisibleItemIndex = 1, firstVisibleItemScrollOffset = 0))
-        assertFalse(shouldAutoScrollHeroToDailySlot(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 1))
-        assertFalse(shouldAutoScrollHeroToDailySlot(firstVisibleItemIndex = 1, firstVisibleItemScrollOffset = 12))
-        assertFalse(shouldAutoScrollHeroToDailySlot(firstVisibleItemIndex = 2, firstVisibleItemScrollOffset = 0))
-
         assertTrue(
             shouldAutoScrollRecentToHead(
                 previousServerId = subsonicServerId,

@@ -57,8 +57,6 @@ import kotlin.math.sin
  * recomposition (never keyed by a lazy-list index or a captured composable instance).
  */
 sealed interface AnchorCardKey {
-    data object DailyRecommendations : AnchorCardKey
-
     data class LibraryCategory(val subPage: LibrarySubPage) : AnchorCardKey
 
     data class Playlist(val serverId: ServerId, val playlistId: String) : AnchorCardKey
@@ -70,7 +68,6 @@ sealed interface AnchorCardKey {
  * Albums deliberately stay on [AlbumZoomController] and return `null` here.
  */
 fun anchorCardKeyForBrowseRoute(route: BrowseRoute): AnchorCardKey? = when (route) {
-    is BrowseRoute.DailyRecommendations -> AnchorCardKey.DailyRecommendations
     is BrowseRoute.PlaylistDetail -> AnchorCardKey.Playlist(route.serverId, route.playlistId)
     is BrowseRoute.LibrarySub -> when (val page = route.page) {
         LibrarySubPage.ALL_PLAYLISTS,
@@ -926,13 +923,11 @@ class AnchorCardRegistry {
 
     /**
      * True when the destination screen's hero cover matches the tapped source card's cover.
-     * Coverless destinations ([AnchorCardKey.DailyRecommendations]) and playlists whose detail
-     * cover diverges from the home card cover return `false` so [IosParallaxNavHost] uses a
-     * tight, zero-bleed container cross-dissolve instead of stretching a mismatched photo across
-     * the full screen.
+     * Playlists whose detail cover diverges from the home card cover return `false` so
+     * [IosParallaxNavHost] uses a tight, zero-bleed container cross-dissolve instead of stretching
+     * a mismatched photo across the full screen.
      */
     fun isCoverMatchedBridge(key: AnchorCardKey, sourceId: Any? = null): Boolean {
-        if (key is AnchorCardKey.DailyRecommendations) return false
         val dst = destinationCoverSignatureMap[key] ?: return true
         if (dst.isEmpty()) return false
         val src = resolveSourceCoverSignature(key, sourceId) ?: return true

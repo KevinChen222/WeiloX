@@ -99,10 +99,6 @@ class AppUiAutomationHostBridge internal constructor(
         val supportsMusicFolders = activeCaps?.supportsMusicFolders ?: (sourceKind == UiSourceKind.SUBSONIC)
         val supportsPodcasts = activeCaps?.supportsPodcasts ?: (sourceKind == UiSourceKind.SUBSONIC)
         val supportsShareManagement = activeCaps?.supportsShareManagement ?: (sourceKind == UiSourceKind.SUBSONIC)
-        val supportsDailyRecommendations = sourceKind == UiSourceKind.LOCAL ||
-            supportsFullCatalogSync ||
-            (activeCaps?.supportsDailyRecommendSongs == true) ||
-            (activeCaps?.supportsDailyRecommendPlaylists == true)
         val isLoggedIn = when (sourceKind) {
             UiSourceKind.PLUGIN -> pluginState?.supportsUserAuth != true || pluginState.isLoggedIn
             UiSourceKind.NONE -> false
@@ -168,7 +164,6 @@ class AppUiAutomationHostBridge internal constructor(
             supportsMusicFolders = supportsMusicFolders,
             supportsPodcasts = supportsPodcasts,
             supportsShareManagement = supportsShareManagement,
-            supportsDailyRecommendations = supportsDailyRecommendations,
         )
     }
 

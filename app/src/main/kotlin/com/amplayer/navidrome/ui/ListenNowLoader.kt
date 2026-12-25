@@ -16,7 +16,10 @@ import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.data.HomeSectionKey
+import com.amplayer.navidrome.ui.home.HomeTopPicksSelector
 import com.amplayer.navidrome.ui.plugin.toListenNowSectionsState
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -38,6 +41,12 @@ internal class ListenNowLoader(
     private val snapshotStorage: PluginSnapshotStorageController? = null,
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
+    private val topPicksRefreshSeeds = ConcurrentHashMap<ServerId, AtomicInteger>()
+
+    private fun resolveTopPicksSeed(serverId: ServerId, bump: Boolean): Int {
+        val counter = topPicksRefreshSeeds.computeIfAbsent(serverId) { AtomicInteger(0) }
+        return if (bump) counter.incrementAndGet() else counter.get()
+    }
     /**
      * Loads a plugin source's Home feed into [ListenNowSectionsState] with per-account SWR disk
      * hydration (`HOME_DYNAMIC_FEED` TTL) without touching Room catalog tables.
@@ -79,7 +88,21 @@ internal class ListenNowLoader(
             val feedResult = runSuspendCatching { registry.loadHomeFeed(serverId).getOrThrow() }
             if (!isCurrent()) return
             feedResult.onSuccess { feed ->
-                val next = feed.toListenNowSectionsState(fallbackServerId = serverId)
+                val baseNext = feed.toListenNowSectionsState(fallbackServerId = serverId)
+                val next = if (
+                    feed.heroItems.isEmpty() &&
+                    baseNext.heroItems.isEmpty() &&
+                    registry.capabilitiesFor(serverId)?.supportsFullCatalogSync == true
+                ) {
+                    val roomPicks = HomeTopPicksSelector.loadFromRepository(
+                        libraryRepository = libraryRepository, serverId = serverId, musicFolderId = null,
+                        recentAlbums = emptyList(), nowMs = clockMs(),
+                        refreshSeed = resolveTopPicksSeed(serverId, bump = force),
+                    )
+                    if (roomPicks.isNotEmpty()) baseNext.copy(heroItems = roomPicks) else baseNext
+                } else {
+                    baseNext
+                }
                 val hasNetworkContent = next.heroItems.isNotEmpty() || next.customSections.isNotEmpty()
                 var preservedExistingOnEmptyForce = false
                 var skippedForStaleSession = false
@@ -120,49 +143,30 @@ internal class ListenNowLoader(
         serverId: ServerId,
         epoch: Long,
         enabledSections: Set<HomeSectionKey> = HomeSectionKey.DefaultEnabled,
+        force: Boolean = false,
         updateSections: ((ListenNowSectionsState) -> ListenNowSectionsState) -> Unit,
     ) {
         val newest = if (HomeSectionKey.NEWEST in enabledSections || HomeSectionKey.STARRED_ALBUMS in enabledSections) {
             libraryRepository.loadLocalAlbums(serverId, AlbumListType.NEWEST, limit = HOME_SECTION_PAGE_SIZE)
-        } else {
-            persistentListOf()
-        }
+        } else persistentListOf()
         val recent = if (HomeSectionKey.RECENT in enabledSections) {
             libraryRepository.loadLocalAlbums(serverId, AlbumListType.RECENT, limit = HOME_SECTION_PAGE_SIZE)
-        } else {
-            persistentListOf()
-        }
+        } else persistentListOf()
         val frequent = if (HomeSectionKey.FREQUENT in enabledSections) {
             libraryRepository.loadLocalAlbums(serverId, AlbumListType.FREQUENT, limit = HOME_SECTION_PAGE_SIZE)
-        } else {
-            persistentListOf()
-        }
+        } else persistentListOf()
         val random = if (HomeSectionKey.RANDOM_ALBUMS in enabledSections) {
             libraryRepository.loadLocalAlbums(serverId, AlbumListType.RANDOM, limit = HOME_SECTION_PAGE_SIZE)
-        } else {
-            persistentListOf()
-        }
-        val starred = if (HomeSectionKey.STARRED_ALBUMS in enabledSections) {
-            newest.filter { it.isStarred }.toImmutableList()
-        } else {
-            persistentListOf()
-        }
-        val randomSongs = if (HomeSectionKey.RANDOM_SONGS in enabledSections) {
-            loadLocalRandomSongs(serverId)
-        } else {
-            null
-        }
-        val randomArtists = if (HomeSectionKey.RANDOM_ARTISTS in enabledSections) {
-            loadRoomRandomArtists(serverId)
-        } else {
-            null
-        }
-        val artistRadioSeeds = if (HomeSectionKey.ARTIST_RADIO in enabledSections) {
-            loadRoomArtistRadioSeeds(serverId)
-        } else {
-            null
-        }
-
+        } else persistentListOf()
+        val starred = if (HomeSectionKey.STARRED_ALBUMS in enabledSections) newest.filter { it.isStarred }.toImmutableList() else persistentListOf()
+        val randomSongs = if (HomeSectionKey.RANDOM_SONGS in enabledSections) loadLocalRandomSongs(serverId) else null
+        val randomArtists = if (HomeSectionKey.RANDOM_ARTISTS in enabledSections) loadRoomRandomArtists(serverId) else null
+        val artistRadioSeeds = if (HomeSectionKey.ARTIST_RADIO in enabledSections) loadRoomArtistRadioSeeds(serverId) else null
+        val topPicks = HomeTopPicksSelector.loadFromRepository(
+            libraryRepository = libraryRepository, serverId = serverId, musicFolderId = null,
+            recentAlbums = recent, nowMs = clockMs(),
+            refreshSeed = resolveTopPicksSeed(serverId, bump = force),
+        )
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
         updateSections { current ->
             val base = mergeLocal(
@@ -174,6 +178,7 @@ internal class ListenNowLoader(
                 random = if (HomeSectionKey.RANDOM_ALBUMS in enabledSections) random else current.randomAlbums,
             )
             val next = base.copy(
+                heroItems = topPicks,
                 randomSongs = randomSongs ?: base.randomSongs,
                 randomArtists = randomArtists ?: base.randomArtists,
                 artistRadioSeeds = artistRadioSeeds ?: base.artistRadioSeeds,
@@ -182,17 +187,7 @@ internal class ListenNowLoader(
         }
     }
 
-    /**
-     * Gentle staged server refresh respecting the global `<= 4` online sync concurrency cap and
-     * strict demand-gating against [enabledSections]:
-     * - Only fetches/queries album shelves and extra sections that are present in [enabledSections].
-     * - Stage 1 (max 2 concurrent): enabled subset of `NEWEST`, `RECENT`.
-     * - Stage 2 (max 3 concurrent): enabled subset of `FREQUENT`, `STARRED`, `RANDOM`.
-     * - Stage 2b (sequential after Stage 2): optional `RANDOM_SONGS` (1 call online or Room offline)
-     *   plus Room-only `RANDOM_ARTISTS` & `ARTIST_RADIO` (0 extra network).
-     * - Stage 3 (max 2 concurrent then sequential): `musicFolders` & `genres`, then `playlists`,
-     *   then `starred`, then `artists` (followed by Room backfill for artist sections if previously empty).
-     */
+    /** Staged server refresh respecting the `<= 4` concurrency cap and demand-gated [enabledSections]. */
     suspend fun refreshMetadataAndListenNow(
         serverId: ServerId,
         musicFolderId: String?,
@@ -317,15 +312,16 @@ internal class ListenNowLoader(
             } else {
                 null
             }
-            val fetchedRadioSeeds = if (HomeSectionKey.ARTIST_RADIO in enabledSections) {
-                loadRoomArtistRadioSeeds(serverId)
-            } else {
-                null
-            }
-            if (fetchedRandomSongs != null || fetchedRandomArtists != null || fetchedRadioSeeds != null) {
+            val fetchedRadioSeeds = if (HomeSectionKey.ARTIST_RADIO in enabledSections) loadRoomArtistRadioSeeds(serverId) else null
+            val topPicks = HomeTopPicksSelector.loadFromRepository(
+                libraryRepository = libraryRepository, serverId = serverId, musicFolderId = musicFolderId,
+                recentAlbums = recent, nowMs = clockMs(), refreshSeed = resolveTopPicksSeed(serverId, bump = force),
+            )
+            if (fetchedRandomSongs != null || fetchedRandomArtists != null || fetchedRadioSeeds != null || topPicks.isNotEmpty()) {
                 if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
                 updateSections { current ->
                     val next = current.copy(
+                        heroItems = if (topPicks.isNotEmpty()) topPicks else current.heroItems,
                         randomSongs = fetchedRandomSongs ?: current.randomSongs,
                         randomArtists = fetchedRandomArtists?.ifEmpty { current.randomArtists } ?: current.randomArtists,
                         artistRadioSeeds = fetchedRadioSeeds?.ifEmpty { current.artistRadioSeeds } ?: current.artistRadioSeeds,

@@ -37,7 +37,6 @@ internal class OfflineCatalogSearchDelegate(
     private val catalogGeneration: (ServerId) -> Long,
     private val persistAlbums: suspend (ServerId, List<Album>, Boolean) -> Unit,
     private val persistSongs: suspend (ServerId, List<Song>, Boolean) -> Unit,
-    private val persistRecommendationMembership: suspend (ServerId, List<Song>) -> Unit,
 ) {
     private val searchCoordinator = SearchCoordinator(
         generationProvider = otherCacheRepository::currentGeneration,
@@ -217,7 +216,6 @@ internal class OfflineCatalogSearchDelegate(
             }
             if (results.songs.isNotEmpty()) {
                 persistSongs(serverId, results.songs, true)
-                persistRecommendationMembership(serverId, results.songs)
             }
         }
     }

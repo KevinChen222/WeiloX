@@ -112,7 +112,6 @@ class BackupAndPluginAutomationFixesTest {
             "settings.backup.export.section_plugins",
             "settings.backup.export.include_local_scripts",
             "settings.backup.export.include_self_hosted_credentials",
-            "settings.backup.export.section_listening",
             "settings.backup.export.confirm",
             "settings.backup.export.close",
         )

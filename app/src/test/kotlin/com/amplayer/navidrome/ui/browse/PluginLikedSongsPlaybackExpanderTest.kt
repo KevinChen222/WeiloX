@@ -125,7 +125,6 @@ class PluginLikedSongsPlaybackExpanderTest {
             pluginCoordinator = base.coordinator,
             sourceRegistry = registry,
             snapshotStorage = base.snapshotStorage,
-            dailyRecommendationStore = null,
             clockMs = clockMs,
             emitMutationNotice = {},
         )

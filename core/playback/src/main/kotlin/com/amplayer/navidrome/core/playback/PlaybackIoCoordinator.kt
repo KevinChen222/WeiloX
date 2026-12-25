@@ -9,15 +9,11 @@ import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.playback.sync.RecommendationListenResult
-import com.amplayer.navidrome.core.playback.sync.RecommendationListenStore
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
@@ -47,7 +43,6 @@ internal class PlaybackIoCoordinator(
     initialAppliedCacheQuotaMb: Int = PlaybackSettings.DEFAULT_CACHE_SIZE_LIMIT_MB,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val onError: (operation: String, error: Throwable) -> Unit = ::defaultErrorLogger,
-    private val recommendationStore: RecommendationListenStore? = null,
 ) {
     private data class StarCommand(
         val serverId: ServerId,
@@ -99,8 +94,6 @@ internal class PlaybackIoCoordinator(
         val playedAtEpochMs: Long,
         val durationPlayedMs: Long,
     )
-
-    private data class ListenCommand(val token: Deferred<String?>, val result: RecommendationListenResult)
 
     // Owned exclusively by cacheLane's single consumer coroutine.
     private var lastAppliedCacheQuotaMb: Int = clampCacheQuotaMb(initialAppliedCacheQuotaMb)
@@ -241,34 +234,6 @@ internal class PlaybackIoCoordinator(
         },
     )
 
-    private val recommendationLane = recommendationStore?.let { store ->
-        SequentialLane<ListenCommand>(
-            laneName = "recommendation listen",
-            scope = scope,
-            onError = onError,
-            operationLabel = { "recordRecommendationListen" },
-            execute = { cmd -> cmd.token.await()?.let { token -> store.record(token, cmd.result) } },
-        )
-    }
-
-    fun captureRecommendationToken(serverId: ServerId): Deferred<String?>? = recommendationStore?.let { store ->
-        scope.async {
-            try {
-                store.tokenFor(serverId)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                onError("captureRecommendationToken", e)
-                null
-            }
-        }
-    }
-
-    fun recordRecommendationListen(token: Deferred<String?>, result: RecommendationListenResult) {
-        // The token lookup belongs to the outgoing round, not the currently selected source.
-        recommendationLane?.enqueue(ListenCommand(token, result))
-    }
-
     fun enqueueStarMutation(
         serverId: ServerId,
         targetType: StarTargetType,
@@ -404,7 +369,7 @@ internal class PlaybackIoCoordinator(
             settingsLane.enqueueBarrier(),
             cacheLane.enqueueBarrier(),
             historyLane.enqueueBarrier(),
-        ) + listOfNotNull(recommendationLane?.enqueueBarrier())
+        )
         barriers.forEach { it.await() }
     }
 

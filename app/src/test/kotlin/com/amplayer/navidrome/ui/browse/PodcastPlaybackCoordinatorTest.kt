@@ -201,7 +201,6 @@ class PodcastPlaybackCoordinatorTest {
             pluginCoordinator = base.coordinator,
             sourceRegistry = registry,
             snapshotStorage = base.snapshotStorage,
-            dailyRecommendationStore = null,
             clockMs = { 10_000L },
             emitMutationNotice = { notices.add(it) },
             getString = { _, _ -> "podcast-load-failed" },

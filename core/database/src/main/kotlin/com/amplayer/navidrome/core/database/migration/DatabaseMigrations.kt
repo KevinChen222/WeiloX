@@ -466,6 +466,8 @@ object DatabaseMigrations {
         }
     }
 
+    val MIGRATION_16_17: Migration = dropDailyRecommendationTablesMigration
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
@@ -482,5 +484,6 @@ object DatabaseMigrations {
         MIGRATION_13_14,
         MIGRATION_14_15,
         MIGRATION_15_16,
+        MIGRATION_16_17,
     )
 }

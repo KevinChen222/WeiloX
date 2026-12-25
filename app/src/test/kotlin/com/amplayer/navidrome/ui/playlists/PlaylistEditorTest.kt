@@ -16,7 +16,6 @@ import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
-import com.amplayer.navidrome.data.recommendations.PlaylistPrivacyException
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import java.lang.reflect.Proxy
@@ -138,9 +137,6 @@ class PlaylistEditorTest {
         editor.createNamed("Roadtrip")
         assertNull(editor.draft.value!!.fallbackName)
         assertNotNull(editor.draft.value!!.error)
-        library.remoteError = PlaylistPrivacyException(playlistId = null, message = "Privacy unverified")
-        editor.createNamed("Roadtrip")
-        assertEquals("Roadtrip", editor.draft.value!!.fallbackName)
     }
 
     @Test fun noRetryOrFallbackAfterAcknowledgedRemoteCommit() = runBlocking {

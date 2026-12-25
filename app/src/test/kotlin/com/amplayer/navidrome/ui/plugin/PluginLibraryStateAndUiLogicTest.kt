@@ -18,7 +18,6 @@ import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.LibraryOverviewState
 import com.amplayer.navidrome.ui.resolveLibraryCategoryCountLabel
 import com.amplayer.navidrome.ui.resolveLibraryDisplayedCategories
-import com.amplayer.navidrome.ui.shouldAutoScrollHeroToDailySlot
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -303,13 +302,13 @@ class PluginLibraryStateAndUiLogicTest {
     }
 
     @Test
-    fun `PluginHomeShelfFeed toListenNowSectionsState deduplicates daily recommend playlists`() {
+    fun `PluginHomeShelfFeed toListenNowSectionsState respects explicit heroItems without prepending daily playlists`() {
         val dailyPl1 = demoPlaylist("dp1", "Daily Sheet 1")
         val dailyPl2 = demoPlaylist("dp2", "Daily Sheet 2")
         val publicPl = demoPlaylist("pub1", "Public Sheet")
 
         val feed = PluginHomeShelfFeed(
-            heroItems = persistentListOf(PluginShelfItem.PlaylistItem(dailyPl1, eyebrow = "每日推荐")),
+            heroItems = persistentListOf(PluginShelfItem.PlaylistItem(dailyPl1, eyebrow = "CURATED")),
             sections = persistentListOf(
                 PluginHomeShelfSection(
                     id = "plugin_daily_playlists",
@@ -330,16 +329,8 @@ class PluginLibraryStateAndUiLogicTest {
 
         val sections = feed.toListenNowSectionsState()
         val heroPlaylistIds = sections.heroItems.mapNotNull { (it as? HomeShelfItem.Playlist)?.playlist?.id }
-        assertEquals(listOf("dp2", "dp1"), heroPlaylistIds)
+        assertEquals(listOf("dp1"), heroPlaylistIds)
         assertEquals(2, sections.customSections.size)
         assertEquals("plugin_daily_playlists", sections.customSections.first().id)
-    }
-
-    @Test
-    fun `shouldAutoScrollHeroToDailySlot snaps only when hero is anchored at leading edge`() {
-        assertTrue(shouldAutoScrollHeroToDailySlot(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0))
-        assertTrue(shouldAutoScrollHeroToDailySlot(firstVisibleItemIndex = 1, firstVisibleItemScrollOffset = 0))
-        assertFalse(shouldAutoScrollHeroToDailySlot(firstVisibleItemIndex = 1, firstVisibleItemScrollOffset = 24))
-        assertFalse(shouldAutoScrollHeroToDailySlot(firstVisibleItemIndex = 2, firstVisibleItemScrollOffset = 0))
     }
 }

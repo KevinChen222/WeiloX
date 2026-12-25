@@ -405,11 +405,11 @@ class OtherCacheProtectionTest {
 
     private fun openV13Sqlite(): Connection {
         val conn = DriverManager.getConnection("jdbc:sqlite::memory:")
-        val v13Path = "com.amplayer.navidrome.core.database.AmPlayerDatabase/13.json"
-        val raw = OtherCacheProtectionTest::class.java.getResource("/$v13Path")?.readText()
-            ?: listOf(File("schemas/$v13Path"), File("core/database/schemas/$v13Path")).first { it.isFile }.readText()
-        val v13 = Json.parseToJsonElement(raw).jsonObject
-        val db = v13.getValue("database").jsonObject
+        val v17Path = "com.amplayer.navidrome.core.database.AmPlayerDatabase/17.json"
+        val raw = OtherCacheProtectionTest::class.java.getResource("/$v17Path")?.readText()
+            ?: listOf(File("schemas/$v17Path"), File("core/database/schemas/$v17Path")).first { it.isFile }.readText()
+        val v17 = Json.parseToJsonElement(raw).jsonObject
+        val db = v17.getValue("database").jsonObject
         for (item in db.getValue("entities").jsonArray) {
             val entity = item.jsonObject
             val table = entity.getValue("tableName").jsonPrimitive.content
@@ -426,7 +426,7 @@ class OtherCacheProtectionTest {
     }
 
     @Test
-    fun `starred rows and daily reco items plus referenced albums and artists are protected globally and per server`() = runTest {
+    fun `starred rows plus referenced albums and artists are protected globally and per server`() = runTest {
         openV13Sqlite().use { conn ->
             val harness = SqliteOtherCacheHarness(conn, clockMs = { 100_000L })
 
@@ -449,14 +449,6 @@ class OtherCacheProtectionTest {
             // Server A: directly starred artist with no starred albums or songs
             conn.seedArtist("srv-a", "art-star-only", "Directly Starred Artist", isStarred = true)
 
-            // Server A: song referenced by daily_reco_items + its album and artists
-            conn.seedArtist("srv-a", "art-reco", "Daily Reco Artist")
-            conn.seedArtist("srv-a", "art-reco-feat", "Daily Reco Featured")
-            conn.seedAlbum("srv-a", "alb-reco", "Daily Reco Album", "art-reco")
-            conn.seedSong("srv-a", "song-reco", "Daily Reco Song", "alb-reco", "art-reco")
-            conn.seedSongArtistRef("srv-a", "song-reco", "art-reco-feat")
-            conn.seedDailyRecoItem("srv-a", "all", day = 20200L, position = 0, songId = "song-reco")
-
             // Server A: unprotected clearable rows (including one whose id collides with a protected row on srv-b)
             conn.seedArtist("srv-a", "art-clear", "Clearable Artist")
             conn.seedAlbum("srv-a", "alb-clear", "Clearable Album", "art-clear")
@@ -469,15 +461,14 @@ class OtherCacheProtectionTest {
             conn.seedArtist("srv-b", "shared-id", "Starred Shared Artist B", isStarred = true)
             conn.seedAlbum("srv-b", "shared-id", "Starred Shared Album B", "shared-id", isStarred = true)
             conn.seedSong("srv-b", "shared-id", "Starred Shared Song B", "shared-id", "shared-id", isStarred = true)
-            conn.seedDailyRecoItem("srv-b", "all", day = 20200L, position = 0, songId = "shared-id")
 
-            // Plugin source: locally starred song & daily reco item
+            // Plugin source: locally starred song
             conn.seedArtist("plugin:demo", "p-art-star", "Plugin Artist")
             conn.seedAlbum("plugin:demo", "p-alb-star", "Plugin Album", "p-art-star")
             conn.seedSong("plugin:demo", "p-song-star", "Plugin Starred Track", "p-alb-star", "p-art-star", isStarred = true)
             conn.seedSong("plugin:demo", "p-song-clear", "Plugin Clearable Track", "p-alb-star", "p-art-star")
 
-            // Verify oldest-unprotected eviction queries exclude starred & daily-reco rows
+            // Verify oldest-unprotected eviction queries exclude starred rows
             val evictableSongIdsA = harness.ledgerDao.getOldestUnprotectedRemoteSongs(100)
                 .filter { it.serverId == "srv-a" }.map { it.id }.toSet()
             assertEquals(setOf("song-in-star-alb", "song-clear", "shared-id"), evictableSongIdsA)
@@ -485,35 +476,31 @@ class OtherCacheProtectionTest {
                 .filter { it.serverId == "srv-a" }.map { it.id }.toSet()
             assertEquals(setOf("alb-clear", "shared-id"), evictableAlbumIdsA)
 
-            // Per-server targeted deletions protect starred songs, daily_reco_items songs, and starred/referenced albums
-            harness.ledgerDao.deleteUnprotectedSongsByIds("srv-a", listOf("song-star-local", "song-reco", "song-clear"))
+            // Per-server targeted deletions protect starred songs and starred/referenced albums
+            harness.ledgerDao.deleteUnprotectedSongsByIds("srv-a", listOf("song-star-local", "song-clear"))
             assertEquals(
-                setOf("song-star-local", "song-reco", "song-in-star-alb", "shared-id"),
+                setOf("song-star-local", "song-in-star-alb", "shared-id"),
                 conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a'").toSet(),
             )
             harness.ledgerDao.deleteUnprotectedSongsForAlbum("srv-a", "alb-star-song")
-            harness.ledgerDao.deleteUnprotectedSongsForAlbum("srv-a", "alb-reco")
             harness.ledgerDao.deleteUnprotectedAlbumById("srv-a", "alb-star-only")
             harness.ledgerDao.deleteUnprotectedAlbumById("srv-a", "alb-star-song")
-            harness.ledgerDao.deleteUnprotectedAlbumById("srv-a", "alb-reco")
             assertTrue("song-star-local must survive album song prune", "song-star-local" in conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a'"))
-            assertTrue("song-reco must survive album song prune", "song-reco" in conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a'"))
             assertTrue("alb-star-only must survive deleteUnprotectedAlbumById", "alb-star-only" in conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'"))
             assertTrue("alb-star-song must survive deleteUnprotectedAlbumById", "alb-star-song" in conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'"))
-            assertTrue("alb-reco must survive deleteUnprotectedAlbumById", "alb-reco" in conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'"))
 
             // Per-server catalog rebuild delete on srv-a deletes unprotected rows (including srv-a's unstarred shared-id)
-            // while keeping all starred + daily_reco rows and leaving srv-b and plugin:demo untouched.
+            // while keeping all starred rows and leaving srv-b and plugin:demo untouched.
             harness.ledgerDao.deleteUnprotectedRemoteSongs("srv-a")
             harness.ledgerDao.deleteUnprotectedRemoteAlbums("srv-a")
             harness.ledgerDao.deleteUnprotectedRemoteArtists("srv-a")
 
             assertEquals(
-                setOf("song-star-local", "song-reco"),
+                setOf("song-star-local"),
                 conn.strings("SELECT id FROM songs WHERE serverId = 'srv-a'").toSet(),
             )
             assertEquals(
-                setOf("alb-star-song", "alb-star-only", "alb-reco"),
+                setOf("alb-star-song", "alb-star-only"),
                 conn.strings("SELECT id FROM albums WHERE serverId = 'srv-a'").toSet(),
             )
             assertEquals(
@@ -524,8 +511,6 @@ class OtherCacheProtectionTest {
                     "art-star-alb",
                     "art-star-alb-feat",
                     "art-star-only",
-                    "art-reco",
-                    "art-reco-feat",
                 ),
                 conn.strings("SELECT id FROM artists WHERE serverId = 'srv-a'").toSet(),
             )
@@ -1290,61 +1275,6 @@ class OtherCacheProtectionTest {
             if (albumId == null) st.setNull(4, Types.VARCHAR) else st.setString(4, albumId)
             if (artistId == null) st.setNull(5, Types.VARCHAR) else st.setString(5, artistId)
             st.setInt(6, if (isStarred) 1 else 0)
-            st.executeUpdate()
-        }
-    }
-
-    private fun Connection.seedDailyRecoItem(
-        serverId: String,
-        folderKey: String,
-        day: Long,
-        position: Int,
-        songId: String,
-    ) {
-        prepareStatement(
-            """
-            INSERT OR IGNORE INTO daily_reco_sources (serverId, kind, lifecycleToken, state)
-            VALUES (?, 'REMOTE', 'tok-1', 'ACTIVE')
-            """.trimIndent(),
-        ).use { st ->
-            st.setString(1, serverId)
-            st.executeUpdate()
-        }
-        prepareStatement(
-            """
-            INSERT OR IGNORE INTO daily_reco_scope_state (
-                serverId, folderKey, lastAccessAtMs, algorithmVersion, requestSeq, catalogEpoch
-            ) VALUES (?, ?, 1000, 3, 1, 1)
-            """.trimIndent(),
-        ).use { st ->
-            st.setString(1, serverId)
-            st.setString(2, folderKey)
-            st.executeUpdate()
-        }
-        prepareStatement(
-            """
-            INSERT OR IGNORE INTO daily_reco_snapshots (
-                serverId, folderKey, day, revision, state, algorithmVersion, generatedAtMs,
-                zoneId, manualOrdinal, itemCount, coldUpgradeUsed, repairUsed, catalogEpoch
-            ) VALUES (?, ?, ?, 1, 'READY', 3, 1000, 'UTC', 0, 1, 0, 0, 1)
-            """.trimIndent(),
-        ).use { st ->
-            st.setString(1, serverId)
-            st.setString(2, folderKey)
-            st.setLong(3, day)
-            st.executeUpdate()
-        }
-        prepareStatement(
-            """
-            INSERT INTO daily_reco_items (serverId, folderKey, day, position, songId, lane)
-            VALUES (?, ?, ?, ?, ?, 'FAMILIAR')
-            """.trimIndent(),
-        ).use { st ->
-            st.setString(1, serverId)
-            st.setString(2, folderKey)
-            st.setLong(3, day)
-            st.setInt(4, position)
-            st.setString(5, songId)
             st.executeUpdate()
         }
     }

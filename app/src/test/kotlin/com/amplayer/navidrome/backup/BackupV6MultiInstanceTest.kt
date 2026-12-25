@@ -1,8 +1,6 @@
 package com.amplayer.navidrome.backup
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
-import com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferencesRepository
 import com.amplayer.navidrome.core.model.AuthMode
@@ -326,7 +324,7 @@ class BackupV6MultiInstanceTest {
                   "songId": "s-10",
                   "at": 1735500000000,
                   "heardMs": 180000,
-                  "outcome": "${DailyRecommendationListenEventEntity.COMPLETED}"
+                  "outcome": "COMPLETED"
                 }]
               }],
               "plugins": [{
@@ -354,7 +352,6 @@ class BackupV6MultiInstanceTest {
             ),
         )
         val serverRepo = FakeServerRepository()
-        val listeningStore = RecordingListeningStore()
         val tofu = TofuCertificateRegistry()
 
         withTempUiPrefs("restore_migrated") { uiPrefs ->
@@ -363,7 +360,6 @@ class BackupV6MultiInstanceTest {
                 playback = InMemoryPlaybackSettingsRepository(),
                 lyrics = InMemoryLyricsPreferencesRepository(),
                 servers = serverRepo,
-                listeningStore = listeningStore,
                 pluginManager = pluginManager,
                 tofuCertificateRegistry = tofu,
             )
@@ -374,15 +370,10 @@ class BackupV6MultiInstanceTest {
             assertEquals(listOf("Legacy NAS"), summary.migratedLegacySubsonicServerNames)
             assertEquals(0, summary.deferredLegacySubsonicServerCount)
             assertFalse(summary.hasDeferredLegacySubsonicServers)
-            assertEquals(1, summary.restoredListeningEventCount)
 
             assertEquals("OLED_BLACK", uiPrefs.preferences.first().themeModeName)
             assertEquals(expectedPluginServerId, serverRepo.activeServer.first()?.id)
             assertTrue(tofu.hasPinForAuthority("legacy.example.com", 4533))
-            assertEquals(
-                listOf("ev-legacy-1"),
-                listeningStore.eventsByServer[expectedPluginServerId].orEmpty().map { it.eventId },
-            )
             assertEquals("migrated-pass", pluginManager.varsByScope["weilox.navidrome@legacy-nas-v5"]?.get("password"))
         }
     }
@@ -460,19 +451,6 @@ class BackupV6MultiInstanceTest {
             block(AppUiPreferencesRepository(dataStore = dataStore, context = null))
         } finally {
             scope.cancel()
-        }
-    }
-
-    private class RecordingListeningStore : ListeningProfileBackupStore {
-        val eventsByServer = LinkedHashMap<ServerId, MutableList<RecommendationListenEvent>>()
-
-        override suspend fun exportListeningEvents(serverId: ServerId, nowMs: Long): List<RecommendationListenEvent> =
-            eventsByServer[serverId].orEmpty()
-
-        override suspend fun importListeningEvents(serverId: ServerId, events: List<RecommendationListenEvent>): Int {
-            val list = eventsByServer.getOrPut(serverId) { mutableListOf() }
-            list.addAll(events)
-            return events.size
         }
     }
 

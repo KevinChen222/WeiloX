@@ -14,7 +14,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,15 +28,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleStartEffect
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.paging.compose.collectAsLazyPagingItems
@@ -101,11 +96,7 @@ import com.amplayer.navidrome.ui.shell.PlaylistDetailRouteHost
 import com.amplayer.navidrome.ui.shell.PluginAuthLauncher
 import com.amplayer.navidrome.ui.shell.PodcastDetailRouteHost
 import com.amplayer.navidrome.ui.shell.SearchTabHost
-import dagger.hilt.EntryPoint
-import dagger.hilt.InstallIn
-import dagger.hilt.android.EntryPointAccessors
 import kotlin.math.abs
-import dagger.hilt.components.SingletonComponent
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -337,12 +328,6 @@ private fun OnboardingServerHost(
     )
 }
 
-@EntryPoint
-@InstallIn(SingletonComponent::class)
-interface DailyRecommendationsBrowseSessionEntryPoint {
-    fun serverSessionCoordinator(): ServerSessionCoordinator
-}
-
 @Composable
 private fun SignedInBrowseHost(
     serverSessionViewModel: ServerSessionViewModel,
@@ -358,37 +343,6 @@ private fun SignedInBrowseHost(
     val signedInServer = serverSessionViewModel.activeServer.collectAsStateWithLifecycle().value ?: return
     val pluginAuthLauncher = remember(signedInServer.id) { PluginAuthLauncher(signedInServer.id) }
     LaunchedEffect(navState.isModalOpen) { if (navState.isModalOpen && pluginAuthLauncher.visible) pluginAuthLauncher.dismiss() }
-    val dailyRecommendationsViewModel: DailyRecommendationsViewModel = viewModel()
-    val celebrationEdgeGlow = LocalCelebrationEdgeGlow.current
-    LaunchedEffect(dailyRecommendationsViewModel, celebrationEdgeGlow) {
-        if (celebrationEdgeGlow != null) dailyRecommendationsViewModel.manualRefreshCompleted.collect { celebrationEdgeGlow.trigger() }
-    }
-    val dailyScope = signedInServer.dailyRecommendationsRoute()
-    val localManifest = signedInServer.primaryUrl.takeIf { signedInServer.isLocalFolder }
-    var previousLocalManifest by remember { mutableStateOf(localManifest) }
-    val localManifestChanged = previousLocalManifest != localManifest
-    val appContext = LocalContext.current.applicationContext
-    val serverSession = remember(appContext) {
-        EntryPointAccessors.fromApplication(appContext, DailyRecommendationsBrowseSessionEntryPoint::class.java)
-            .serverSessionCoordinator()
-    }
-    var dailySourceSelected by remember(signedInServer.id) {
-        mutableStateOf(serverSession.currentServerId()?.let { it == signedInServer.id } ?: true)
-    }
-    var dailyNavigationReset by remember { mutableIntStateOf(0) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val dailyBrowseExposed = dailySourceSelected && !localManifestChanged && !navState.isModalOpen &&
-        !playerSheetState.isSettledExpanded && !albumZoomController.isBlockingBackNavigation
-    val dailyRouteVisible = !signedInServer.isPlugin &&
-        navState.selectedTab == AmTabDestination.LISTEN_NOW && dailyBrowseExposed &&
-        (navState.currentRoute == BrowseRoute.TabRoot || navState.currentRoute == dailyScope)
-    if (dailyRouteVisible) {
-        // One owner for both the incoming and outgoing parallax surfaces.
-        LifecycleStartEffect(dailyRecommendationsViewModel) {
-            dailyRecommendationsViewModel.setVisible(true)
-            onStopOrDispose { dailyRecommendationsViewModel.setVisible(false) }
-        }
-    }
 
     // Remembered at the signed-in browse stage so tab switches and detail push/pop preserve exact
     // scroll offsets and cached Paging 3 items without resetting lists to index 0.
@@ -662,26 +616,6 @@ private fun SignedInBrowseHost(
         }
     }
 
-    fun discardDailyRoute(validScope: BrowseRoute.DailyRecommendations?) {
-        if (navState.discardDailyRecommendations(validScope, onSyncRoute = syncViewModelToRoute)) {
-            // Invalidation is a cut, not a pop: do not retain the old route as a parallax layer.
-            dailyNavigationReset++
-            predictiveBackState.clearImmediately()
-            mochiPredictiveBackState.clearImmediately()
-            albumZoomController.dismissImmediately()
-        }
-    }
-    DisposableEffect(serverSession, signedInServer.id, navState, albumZoomController) {
-        val removeListener = serverSession.registerIsolationListener { nextServerId ->
-            dailySourceSelected = nextServerId == signedInServer.id
-            if (!dailySourceSelected) discardDailyRoute(validScope = null)
-        }
-        onDispose { removeListener() }
-    }
-    LaunchedEffect(dailyScope, localManifest) {
-        discardDailyRoute(if (localManifestChanged) null else dailyScope)
-        previousLocalManifest = localManifest
-    }
     val navTransitionKey = navState.selectedTab to navState.currentEntry
     val pendingOverride = navState.pendingOutgoingOverride
     val outgoingOverrideKey = if (
@@ -751,8 +685,7 @@ private fun SignedInBrowseHost(
                         ).dp
                     },
             ) {
-                key(dailyNavigationReset) {
-                    IosParallaxNavHost(
+                IosParallaxNavHost(
                         targetState = navTransitionKey,
                         isRootSwitch = navState.lastNavWasRootSwitch,
                         isForward = navState.lastNavForward,
@@ -839,9 +772,6 @@ private fun SignedInBrowseHost(
                                             navState = navState,
                                             navigator = navigator,
                                             onOpenAlbumWithZoom = openAlbumWithZoom,
-                                            dailyRecommendationsViewModel = dailyRecommendationsViewModel,
-                                            dailyCardExposed = dailyRouteVisible && navState.currentRoute == BrowseRoute.TabRoot,
-                                            dailyScopeChanging = !dailySourceSelected || localManifestChanged,
                                         )
                                     }
 
@@ -920,69 +850,6 @@ private fun SignedInBrowseHost(
                                 )
                             }
 
-                            is BrowseRoute.DailyRecommendations -> {
-                                if (route == dailyScope && dailySourceSelected && !localManifestChanged) {
-                                    val isCurrentDetail = {
-                                        dailySourceSelected && navState.currentEntry.id == entry.id &&
-                                            navState.selectedTab == AmTabDestination.LISTEN_NOW && !navState.isModalOpen &&
-                                            !playerSheetState.isSettledExpanded && !albumZoomController.isBlockingBackNavigation &&
-                                            lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
-                                            serverSessionViewModel.activeServer.value?.let { current ->
-                                                current.dailyRecommendationsRoute() == route &&
-                                                    current.primaryUrl.takeIf { current.isLocalFolder } == localManifest
-                                            } == true
-                                    }
-                                    val openDailyAlbum: (ServerId, String, String?, AlbumZoomAnchor?) -> Unit = { serverId, albumId, coverArtId, anchor ->
-                                        val album = if (anchor != null && coverArtId != null) {
-                                            libraryBrowseViewModel.observeAlbumRouteState(serverId, albumId).value.summary
-                                        } else null
-                                        if (album != null && album.serverId == serverId && album.id == albumId &&
-                                            album.coverArtId == coverArtId && anchor != null
-                                        ) {
-                                            openAlbumWithZoom(album, anchor)
-                                        } else {
-                                            navigator.openAlbumById(serverId, albumId)
-                                        }
-                                    }
-                                    if (signedInServer.isPlugin) {
-                                        val pluginLibrary by libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle()
-                                        PluginDailyRecommendationsRouteHost(
-                                            activeServer = signedInServer,
-                                            pluginLibrary = pluginLibrary,
-                                            libraryBrowseViewModel = libraryBrowseViewModel,
-                                            listState = detailScrollStates.listStateFor(entry.id),
-                                            isExposed = dailyBrowseExposed && navState.selectedTab == AmTabDestination.LISTEN_NOW &&
-                                                navState.currentEntry.id == entry.id,
-                                            onBack = { if (isCurrentDetail()) navigator.popRoute() },
-                                            onOpenAlbum = openDailyAlbum,
-                                            onScrollMinimizedChanged = navState::updateDockMinimized,
-                                            onOpenPluginAuth = { tab ->
-                                                pluginAuthLauncher.open(
-                                                    initialTab = tab,
-                                                    serverId = signedInServer.id,
-                                                    onAuthChanged = libraryBrowseViewModel::refreshPluginDailyRecommendations,
-                                                )
-                                            },
-                                        )
-                                    } else {
-                                        val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
-                                        DailyRecommendationsRouteHost(
-                                            activeServer = signedInServer,
-                                            route = route,
-                                            dailyViewModel = dailyRecommendationsViewModel,
-                                            libraryBrowseViewModel = libraryBrowseViewModel,
-                                            offlineMode = offlineMode,
-                                            listState = detailScrollStates.listStateFor(entry.id),
-                                            isCurrentDetail = isCurrentDetail,
-                                            isExposed = dailyRouteVisible && navState.currentEntry.id == entry.id,
-                                            onBack = { if (isCurrentDetail()) navigator.popRoute() },
-                                            onOpenAlbum = openDailyAlbum,
-                                            onScrollMinimizedChanged = navState::updateDockMinimized,
-                                        )
-                                    }
-                                }
-                            }
-
                             is BrowseRoute.AlbumDetail -> {
                                 AlbumDetailRouteHost(
                                     serverId = route.serverId,
@@ -1047,7 +914,6 @@ private fun SignedInBrowseHost(
                             }
                         }
                     }
-                }
             }
 
             // Shared-element Album Zoom layers mounted beneath AppShellBottomDockHost.
@@ -1278,8 +1144,6 @@ internal fun syncBrowseViewModelToRoute(
             }
             else -> Unit
         }
-        is BrowseRoute.DailyRecommendations,
-        BrowseRoute.TabRoot,
-        -> Unit
+        BrowseRoute.TabRoot -> Unit
     }
 }

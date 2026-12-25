@@ -358,7 +358,7 @@ internal fun formatV2DowngradeWarningMessage(
     }
     append(
         context?.getString(R.string.settings_backup_v2_warning_footer)
-            ?: "Exporting a full v5 backup is recommended. For older app compatibility, you can also export compatible primary routes only (incompatible routes, plugin manifests, and local listening history will not be written to v2).",
+            ?: "Exporting a full backup is recommended. For older app compatibility, you can also export compatible primary routes only (incompatible routes and plugin manifests will not be written to v2).",
     )
 }
 
@@ -377,7 +377,6 @@ internal fun formatBackupRestoreFailureMessage(
         BackupRestoreStage.LYRICS,
         BackupRestoreStage.SERVERS,
         BackupRestoreStage.LOCAL_SCANNER,
-        BackupRestoreStage.LISTENING_PROFILE,
         BackupRestoreStage.PLUGINS,
     )
         .filter { it in error.appliedStages }
@@ -394,6 +393,5 @@ private fun BackupRestoreStage.toDisplayLabel(context: Context?): String = when 
     BackupRestoreStage.LYRICS -> context?.getString(R.string.settings_backup_stage_lyrics) ?: "lyrics preferences"
     BackupRestoreStage.SERVERS -> context?.getString(R.string.settings_backup_stage_servers) ?: "server list"
     BackupRestoreStage.LOCAL_SCANNER -> context?.getString(R.string.settings_backup_stage_local_scanner) ?: "local scanner rules"
-    BackupRestoreStage.LISTENING_PROFILE -> context?.getString(R.string.settings_backup_stage_listening_profile) ?: "listening history"
     BackupRestoreStage.PLUGINS -> context?.getString(R.string.settings_backup_stage_plugins) ?: "plugin manifest"
 }

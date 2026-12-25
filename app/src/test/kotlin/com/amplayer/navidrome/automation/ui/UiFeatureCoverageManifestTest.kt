@@ -115,7 +115,6 @@ class UiFeatureCoverageManifestTest {
         val expectedMapping = mapOf(
             "TabRoot" to "home",
             "LibrarySub" to "library",
-            "DailyRecommendations" to "library.daily_recommendations",
             "AlbumDetail" to "library.album.detail",
             "ArtistDetail" to "library.artist.detail",
             "PlaylistDetail" to "library.playlist.detail",

@@ -5,7 +5,6 @@ import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
-import com.amplayer.navidrome.core.model.DailyRecommendationRollover
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.PluginPayloadSanitizer
 import com.amplayer.navidrome.core.model.Podcast
@@ -21,6 +20,7 @@ import com.amplayer.navidrome.core.source.PluginSnapshotEntry
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import java.io.File
 import java.security.MessageDigest
+import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
@@ -82,9 +82,9 @@ class PluginSnapshotCacheStore(
         toDomain = { pluginId, dto -> dto.toDomain(ServerId.forPlugin(pluginId)) },
         postCheckFreshness = { loaded ->
             val zone = zoneIdProvider()
-            val sameDay = DailyRecommendationRollover.epochDay(loaded.savedAtEpochMs, zone) ==
-                DailyRecommendationRollover.epochDay(clockMs(), zone)
-            if (sameDay) loaded else loaded.copy(isFresh = false)
+            val savedDay = Instant.ofEpochMilli(loaded.savedAtEpochMs).atZone(zone).minusHours(4L).toLocalDate()
+            val nowDay = Instant.ofEpochMilli(clockMs()).atZone(zone).minusHours(4L).toLocalDate()
+            if (savedDay == nowDay) loaded else loaded.copy(isFresh = false)
         },
     )
 

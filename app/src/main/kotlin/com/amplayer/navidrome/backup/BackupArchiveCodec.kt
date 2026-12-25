@@ -71,18 +71,8 @@ internal object BackupArchiveCodec {
         encodeDefaults = true
     }
 
-    private val compactJson = Json {
-        prettyPrint = false
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
-
     fun encode(payload: AmPlayerBackupPayload): String =
-        if (payload.listeningProfiles.any { it.events.isNotEmpty() }) {
-            compactJson.encodeToString(payload)
-        } else {
-            json.encodeToString(payload)
-        }
+        json.encodeToString(payload)
 
     fun decode(rawJson: String): Result<AmPlayerBackupPayload> = runCatching {
         val document = parseDocument { json.parseToJsonElement(rawJson) } as? JsonObject
