@@ -147,4 +147,27 @@ class AnimatedArtworkEdgeSamplerTest {
         val shifted = smoother.update(warmRed)
         assertTrue("Sustained shift must move red channel toward warmRed", shifted.red > darkBlue.red + 0.1f)
     }
+
+    @Test
+    fun `top status bar scrim boosts over pure white covers and stage fraction preserves aspect ratio`() {
+        val darkScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.10f)
+        val midScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.60f)
+        val whiteScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(1.00f)
+
+        assertEquals(0.28f, darkScrim, 1e-4f)
+        assertEquals(0.28f, midScrim, 1e-4f)
+        assertEquals(0.36f, whiteScrim, 1e-4f)
+        assertTrue("White cover top scrim must exceed baseline", whiteScrim > darkScrim)
+
+        // 1080x2400 phone viewport (aspect = 0.45): 1:1 square vs 3:4 tall video stage fractions
+        val albumSquare = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(1.0f, 0.45f, isNowPlaying = false)
+        val albumTall = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(0.75f, 0.45f, isNowPlaying = false)
+        val playerSquare = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(1.0f, 0.45f, isNowPlaying = true)
+        val playerTall = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(0.75f, 0.45f, isNowPlaying = true)
+
+        assertEquals(0.45f, albumSquare, 1e-3f)
+        assertEquals(0.60f, albumTall, 1e-3f)
+        assertEquals(0.504f, playerSquare, 1e-3f)
+        assertEquals(0.60f, playerTall, 1e-3f)
+    }
 }

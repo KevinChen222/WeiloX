@@ -37,6 +37,7 @@ data class AnimatedArtworkEdgeSample(
     val hasHorizontalHueSplit: Boolean,
     val isAchromatic: Boolean,
     val bottomLuminance: Float,
+    val topLuminance: Float = HctColorMath.relativeLuminance(topEdgeColor).toFloat(),
 )
 
 /** A normalized vertical gradient stop (`fraction ∈ [0, 1]`) and RGBA color. */
@@ -82,6 +83,9 @@ data class NowPlayingMeltGradientSpec(
     val subtitleInk: Color,
     val topHandleInk: Color,
     val hasHorizontalHueSplit: Boolean,
+    val midBridgeColor: Color = bottomAnchorColor,
+    val leftBottomColor: Color = bottomAnchorColor,
+    val rightBottomColor: Color = bottomAnchorColor,
 )
 
 /**
@@ -92,6 +96,9 @@ data class NowPlayingMeltGradientSpec(
  * purity, protects horizontal split-tone hues, and builds distinct F000 vs F340 page profiles.
  */
 object AnimatedArtworkEdgeSampler {
+    const val FEATHER_BOTTOM_FRACTION: Float = 0.26f
+    private const val TOP_SCRIM_BASE_PEAK_ALPHA: Float = 0.28f
+    private const val TOP_SCRIM_WHITE_PEAK_ALPHA: Float = 0.36f
     private const val MAX_MARGIN_TRIM_FRACTION: Float = 0.22f
     private const val MARGIN_PIXEL_RATIO_THRESHOLD: Float = 0.92f
     private const val BLACK_BAR_CHANNEL_MAX: Int = 12
@@ -181,7 +188,39 @@ object AnimatedArtworkEdgeSampler {
             hasHorizontalHueSplit = hasSplit,
             isAchromatic = isAchromatic,
             bottomLuminance = HctColorMath.relativeLuminance(bottomColor).toFloat(),
+            topLuminance = HctColorMath.relativeLuminance(topColor).toFloat(),
         )
+    }
+
+    /**
+     * Peak alpha for the top protective status-bar gradient scrim (`0.28f` baseline -> `0.36f`
+     * on pure-white covers) so white system icons stay legible without dulling dark/colorful art.
+     */
+    fun computeTopStatusBarScrimPeakAlpha(topLuminance: Float): Float {
+        val lum = topLuminance.coerceIn(0f, 1f)
+        if (lum <= 0.70f) return TOP_SCRIM_BASE_PEAK_ALPHA
+        val boost = ((lum - 0.70f) / 0.30f).coerceIn(0f, 1f)
+        return TOP_SCRIM_BASE_PEAK_ALPHA + (TOP_SCRIM_WHITE_PEAK_ALPHA - TOP_SCRIM_BASE_PEAK_ALPHA) * boost
+    }
+
+    /**
+     * Computes the aspect-preserving top video stage height fraction of the viewport so 1:1 square
+     * and 3:4 tall animated covers never distort vertically before feathering into the lower melt.
+     */
+    fun computeVideoStageHeightFraction(
+        videoAspectRatio: Float?,
+        viewportAspectRatio: Float,
+        isNowPlaying: Boolean,
+    ): Float {
+        val safeVideoRatio = (videoAspectRatio ?: 1f).takeIf { it.isFinite() && it > 0f }?.coerceIn(0.45f, 1.80f) ?: 1f
+        val safeViewportRatio = viewportAspectRatio.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.30f, 1.50f) ?: 0.45f
+        val naturalFraction = safeViewportRatio / safeVideoRatio
+        return if (isNowPlaying) {
+            val minSquareHero = (safeViewportRatio * 1.12f).coerceAtMost(0.56f)
+            naturalFraction.coerceIn(minSquareHero, 0.68f)
+        } else {
+            naturalFraction.coerceIn(safeViewportRatio, 0.60f)
+        }
     }
 
     /** Builds the Issue #12 F000 Album Detail melt spec from an [AnimatedArtworkEdgeSample]. */
@@ -231,6 +270,9 @@ object AnimatedArtworkEdgeSampler {
             titleInk = Color.White, subtitleInk = Color.White.copy(alpha = 0.78f),
             topHandleInk = Color.White.copy(alpha = 0.46f),
             hasHorizontalHueSplit = sample.hasHorizontalHueSplit,
+            midBridgeColor = midBridge,
+            leftBottomColor = leftBottom,
+            rightBottomColor = rightBottom,
         )
     }
 

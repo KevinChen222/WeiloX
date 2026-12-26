@@ -6,13 +6,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
+import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
@@ -34,6 +39,10 @@ internal fun rememberAlbumDetailAnimatedArtworkState(
     isNavTransitioning: Boolean,
 ): Pair<AnimatedArtworkRuntime?, AnimatedArtworkPageState> {
     val runtime = rememberAnimatedArtworkRuntime()
+    val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
+    val isBrowseUnoccluded by remember(browseBackdropAllowed) {
+        derivedStateOf { browseBackdropAllowed() }
+    }
     val state = rememberAnimatedArtworkPageState(
         runtime = runtime,
         owner = AnimatedArtworkOwner.ALBUM,
@@ -41,7 +50,7 @@ internal fun rememberAlbumDetailAnimatedArtworkState(
         songs = songs,
         staticBitmap = staticBitmap,
         pageTransitionSettled = !isZoomTransitioning && !isNavTransitioning,
-        isVisible = album != null,
+        isVisible = album != null && isBrowseUnoccluded,
         isAudioPlaying = true,
         isSubViewBlocking = false,
     )
@@ -80,12 +89,20 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
     if (runtime == null || !pageState.transition.hasAsset) return
     val meltSpec = pageState.albumMeltSpec
     val snapshot = pageState.snapshot
-    val heroStageHeight = (viewportHeight * 0.62f).coerceAtLeast(viewportWidth)
+    val viewportAspect = if (viewportHeight.value > 1f) viewportWidth.value / viewportHeight.value else 0.45f
+    val stageFraction = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(
+        videoAspectRatio = pageState.videoAspectRatio,
+        viewportAspectRatio = viewportAspect,
+        isNowPlaying = false,
+    )
+    val heroStageHeight = viewportHeight * stageFraction
 
     Box(modifier = modifier.fillMaxSize().clipToBounds()) {
         AnimatedArtworkTextureLayer(
             runtime = runtime,
             owner = AnimatedArtworkOwner.ALBUM,
+            videoAspectRatio = pageState.videoAspectRatio,
+            featherBottomFraction = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION,
             alphaProvider = { snapshot.dynamicArtworkAlpha },
             modifier = Modifier
                 .fillMaxWidth()
@@ -107,6 +124,11 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
                 hasHorizontalHueSplit = meltSpec.hasHorizontalHueSplit,
                 alphaProvider = { snapshot.backgroundBlendProgress },
                 modifier = Modifier.fillMaxSize(),
+            )
+            AnimatedArtworkTopStatusBarScrim(
+                topLuminance = pageState.edgeSample?.topLuminance ?: 0.5f,
+                alphaProvider = { snapshot.backgroundBlendProgress },
+                modifier = Modifier.align(Alignment.TopCenter),
             )
         }
     }
