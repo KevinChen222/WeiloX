@@ -70,7 +70,7 @@ internal fun resolveHomeSectionRenderStyle(
     heroItemKeys: Set<String>,
 ): HomeSectionRenderStyle {
     if (section.items.isEmpty()) return HomeSectionRenderStyle.SQUARE_RAIL
-    if (section.displayStyle == PluginHomeSectionDisplayStyle.SQUARE_RAIL) {
+    if (section.displayStyle != PluginHomeSectionDisplayStyle.PORTRAIT_EDITORIAL) {
         return HomeSectionRenderStyle.SQUARE_RAIL
     }
     val hasValidArtworkAndDestination = section.items.all { item ->
@@ -88,18 +88,7 @@ internal fun resolveHomeSectionRenderStyle(
         (section.items.size >= 2 && overlapCount * 2 >= section.items.size)
     if (duplicatesHero) return HomeSectionRenderStyle.SQUARE_RAIL
 
-    if (section.displayStyle == PluginHomeSectionDisplayStyle.PORTRAIT_EDITORIAL) {
-        return HomeSectionRenderStyle.PORTRAIT_EDITORIAL
-    }
-
-    val isEligibleCuratedPlaylistShelf = section.id == "plugin_daily_playlists" &&
-        section.items.size >= 2 &&
-        section.items.all { it is HomeShelfItem.Playlist }
-    return if (isEligibleCuratedPlaylistShelf) {
-        HomeSectionRenderStyle.PORTRAIT_EDITORIAL
-    } else {
-        HomeSectionRenderStyle.SQUARE_RAIL
-    }
+    return HomeSectionRenderStyle.PORTRAIT_EDITORIAL
 }
 
 private val MidPageEditorialScrimBrush: Brush = Brush.verticalGradient(
@@ -214,6 +203,7 @@ internal fun HomeMidPageEditorialPortraitCard(
                     tier = CoverArtTier.DETAIL_640,
                     contentDescription = null,
                     shape = cardShape,
+                    enforceSquare = false,
                     modifier = Modifier.fillMaxSize(),
                     placeholderContent = {
                         Image(
@@ -236,6 +226,7 @@ internal fun HomeMidPageEditorialPortraitCard(
                     request = req,
                     contentDescription = null,
                     shape = cardShape,
+                    enforceSquare = false,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -250,6 +241,7 @@ internal fun HomeMidPageEditorialPortraitCard(
                     request = req,
                     contentDescription = null,
                     shape = cardShape,
+                    enforceSquare = false,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

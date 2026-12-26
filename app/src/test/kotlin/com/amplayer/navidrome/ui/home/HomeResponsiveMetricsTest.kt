@@ -117,16 +117,62 @@ class HomeResponsiveMetricsTest {
             resolveHomeSectionRenderStyle(explicitEditorial, heroItemKeys = setOf(pl1.stableKey, pl2.stableKey)),
         )
 
-        // Explicit SQUARE_RAIL overrides curated playlist auto-promotion.
-        val forcedSquare = HomeSectionSpec(
+        // Daily playlists without an explicit PORTRAIT_EDITORIAL hint stay on the square rail.
+        val defaultDailyPlaylists = HomeSectionSpec(
             id = "plugin_daily_playlists",
             title = "Daily Playlists",
             items = persistentListOf(pl1, pl2),
+            displayStyle = PluginHomeSectionDisplayStyle.AUTO,
+        )
+        assertEquals(
+            HomeSectionRenderStyle.SQUARE_RAIL,
+            resolveHomeSectionRenderStyle(defaultDailyPlaylists, heroItemKeys = emptySet()),
+        )
+
+        val forcedSquare = defaultDailyPlaylists.copy(
             displayStyle = PluginHomeSectionDisplayStyle.SQUARE_RAIL,
         )
         assertEquals(
             HomeSectionRenderStyle.SQUARE_RAIL,
             resolveHomeSectionRenderStyle(forcedSquare, heroItemKeys = emptySet()),
+        )
+
+        // Explicit PORTRAIT_EDITORIAL on plugin_daily_playlists still activates when eligible.
+        val explicitDailyEditorial = defaultDailyPlaylists.copy(
+            displayStyle = PluginHomeSectionDisplayStyle.PORTRAIT_EDITORIAL,
+        )
+        assertEquals(
+            HomeSectionRenderStyle.PORTRAIT_EDITORIAL,
+            resolveHomeSectionRenderStyle(explicitDailyEditorial, heroItemKeys = emptySet()),
+        )
+
+        // Eligible album shelf with explicit PORTRAIT_EDITORIAL also activates, and respects guards.
+        val album1 = HomeShelfItem.Album(
+            Album(id = "a1", serverId = serverId, title = "Midnight", displayArtist = "Artist A", coverArtId = "art_a1"),
+        )
+        val album2 = HomeShelfItem.Album(
+            Album(id = "a2", serverId = serverId, title = "Daybreak", displayArtist = "Artist B", coverArtId = "art_a2"),
+        )
+        val explicitAlbumEditorial = HomeSectionSpec(
+            id = "plugin_featured_albums",
+            title = "Featured Albums",
+            items = persistentListOf(album1, album2),
+            displayStyle = PluginHomeSectionDisplayStyle.PORTRAIT_EDITORIAL,
+        )
+        assertEquals(
+            HomeSectionRenderStyle.PORTRAIT_EDITORIAL,
+            resolveHomeSectionRenderStyle(explicitAlbumEditorial, heroItemKeys = emptySet()),
+        )
+        assertEquals(
+            HomeSectionRenderStyle.SQUARE_RAIL,
+            resolveHomeSectionRenderStyle(explicitAlbumEditorial, heroItemKeys = setOf(album1.stableKey)),
+        )
+        assertEquals(
+            HomeSectionRenderStyle.SQUARE_RAIL,
+            resolveHomeSectionRenderStyle(
+                explicitAlbumEditorial.copy(items = persistentListOf()),
+                heroItemKeys = emptySet(),
+            ),
         )
 
         // Missing artwork or mixed unsupported item types never render as portrait editorial.
