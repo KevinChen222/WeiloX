@@ -377,6 +377,7 @@ object PluginScriptVerifier {
         if (caps.supportsArtistSectionItems) add("artistSectionItems")
         if (caps.supportsFullCatalogSync) add("fullCatalogSync")
         if (caps.supportsCoverArtResolution) add("coverArtResolution")
+        if (caps.supportsAnimatedArtwork) add("animatedArtwork")
         if (caps.supportsScrobble) add("scrobble")
         if (caps.supportsSimilarSongs) add("similarSongs")
         if (caps.supportsRandomSongs) add("randomSongs")

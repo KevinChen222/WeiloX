@@ -125,9 +125,24 @@ async function getCoverArt(coverArtId, sizePx) {
   };
 }
 
+async function getAnimatedArtwork(albumItem) {
+  const id = String((albumItem && albumItem.id) || "default").trim() || "default";
+  const encoded = encodeURIComponent(id);
+  return {
+    squareVideoUrl: CDN_BASE + "/animated-artwork/" + encoded + "/square.mp4",
+    tallVideoUrl: CDN_BASE + "/animated-artwork/" + encoded + "/tall.mp4",
+    aspectRatio: 1,
+    mimeType: "video/mp4",
+    previewFrameUrl: data.hosts.imgBase + "/covers/" + encoded + ".jpg?w=640&h=640",
+    cacheControl: "allow",
+    sourceKind: "native_server"
+  };
+}
+
 module.exports = {
   getMediaSource: getMediaSource,
   getCoverArt: getCoverArt,
+  getAnimatedArtwork: getAnimatedArtwork,
   getAvailableQualities: getAvailableQualities,
   acquireDrmLicense: acquireDrmLicense
 };

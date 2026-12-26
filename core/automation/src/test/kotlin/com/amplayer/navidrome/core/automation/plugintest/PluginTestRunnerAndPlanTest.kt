@@ -93,9 +93,9 @@ class PluginTestRunnerAndPlanTest {
         val registry = builtInRegistry(setOf(customContributor))
         assertNotNull(registry.findCase("custom.extra.check"))
         val catalog = registry.toCatalogSnapshot()
-        assertEquals(62, catalog.primaryHookCount)
+        assertEquals(63, catalog.primaryHookCount)
         assertEquals(2, catalog.lxEnhancerActionCount)
-        assertEquals(64, catalog.totalHooks)
+        assertEquals(65, catalog.totalHooks)
         assertEquals(9, catalog.suites.size)
         for (suite in PluginTestSuiteId.entries) {
             assertTrue("Suite ${suite.wireName} must have cases", registry.listCases(suiteId = suite).isNotEmpty())

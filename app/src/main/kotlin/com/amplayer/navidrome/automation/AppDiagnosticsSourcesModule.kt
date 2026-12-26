@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.automation
 
+import com.amplayer.navidrome.automation.diagnostics.AnimatedArtworkDiagnosticsSource
 import com.amplayer.navidrome.automation.diagnostics.ArtworkCoverDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.ArtworkFluidDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.GestureNavDiagnosticSource
@@ -79,4 +80,8 @@ abstract class AppDiagnosticsSourcesModule {
     @Binds
     @IntoSet
     abstract fun bindUsbAudioDiagnosticsSource(impl: UsbAudioDiagnosticsSource): DiagnosticsSource
+
+    @Binds
+    @IntoSet
+    abstract fun bindAnimatedArtworkDiagnosticsSource(impl: AnimatedArtworkDiagnosticsSource): DiagnosticsSource
 }

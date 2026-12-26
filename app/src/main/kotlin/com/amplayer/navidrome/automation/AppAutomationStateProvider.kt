@@ -11,6 +11,8 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDiagnosticsBridge
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDiagnosticsSnapshot
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
@@ -41,6 +43,7 @@ class AppAutomationStateProvider internal constructor(
     private val outputBackendKindProvider: () -> OutputBackendKind? = { null },
     private val homeHeroCountProvider: () -> Int = { HomeAutomationSnapshotStore.heroCount },
     private val homeSectionCountProvider: () -> Int = { HomeAutomationSnapshotStore.sectionCount },
+    private val animatedArtworkSnapshotProvider: () -> AnimatedArtworkDiagnosticsSnapshot = AnimatedArtworkDiagnosticsBridge::snapshot,
 ) : AutomationHostStateProvider {
 
     @Inject
@@ -137,6 +140,10 @@ class AppAutomationStateProvider internal constructor(
             put(EXTRA_PLAY_PAUSE_FADING, playback.isPlayPauseFading.toString())
             put(EXTRA_HOME_HERO_COUNT, homeHeroCountProvider().toString())
             put(EXTRA_HOME_SECTION_COUNT, homeSectionCountProvider().toString())
+            val animatedArtwork = animatedArtworkSnapshotProvider()
+            put(EXTRA_ANIMATED_ARTWORK_OWNER, animatedArtwork.owner.wireKey)
+            put(EXTRA_ANIMATED_ARTWORK_STATE, animatedArtwork.phase.wireKey)
+            put(EXTRA_ANIMATED_ARTWORK_ACTIVE_DECODERS, animatedArtwork.activeDecoders.coerceIn(0, 1).toString())
         }
         val details = AutomationPlaybackStateDetails(
             positionMs = playback.positionMs,
@@ -222,6 +229,9 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_PLAY_PAUSE_FADING: String = "playPauseFading"
         const val EXTRA_HOME_HERO_COUNT: String = "homeHeroCount"
         const val EXTRA_HOME_SECTION_COUNT: String = "homeSectionCount"
+        const val EXTRA_ANIMATED_ARTWORK_OWNER: String = "animatedArtworkOwner"
+        const val EXTRA_ANIMATED_ARTWORK_STATE: String = "animatedArtworkState"
+        const val EXTRA_ANIMATED_ARTWORK_ACTIVE_DECODERS: String = "animatedArtworkActiveDecoders"
 
         const val DSD_DELIVERY_MODE_NONE: String = "none"
         const val DSD_DELIVERY_MODE_DSD_TO_PCM: String = "dsd_to_pcm"

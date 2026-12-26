@@ -23,6 +23,7 @@ import com.amplayer.navidrome.core.source.CatalogSyncPageResult
 import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
+import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
 import com.amplayer.navidrome.core.source.PluginArtistDetail
 import com.amplayer.navidrome.core.source.PluginArtistInfo
 import com.amplayer.navidrome.core.source.PluginArtistSectionPage
@@ -397,6 +398,10 @@ class MusicFreePluginAdapter(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>, coverArtId: String, sizePx: Int? = null,
         requestHeaders: List<PluginRequestHeaderRule> = emptyList(), storageLookup: (String) -> String? = { null }, codeBundle: PluginCodeBundle? = null,
     ): List<ResolvedArtworkMedia> = mediaDelegate.getCoverArt(pluginId, scriptCode, userVariables, coverArtId, sizePx, requestHeaders, storageLookup, codeBundle)
+    suspend fun getAnimatedArtwork(
+        pluginId: String, scriptCode: String, userVariables: Map<String, String>, album: Album,
+        requestHeaders: List<PluginRequestHeaderRule> = emptyList(), storageLookup: (String) -> String? = { null }, codeBundle: PluginCodeBundle? = null,
+    ): PluginAnimatedArtworkSpec? = mediaDelegate.getAnimatedArtwork(pluginId, scriptCode, userVariables, album, requestHeaders, storageLookup, codeBundle)
     suspend fun scrobble(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>, request: PluginScrobbleRequest, codeBundle: PluginCodeBundle? = null,
     ): Boolean = parityMutationDelegate.scrobble(pluginId, scriptCode, userVariables, request, codeBundle)

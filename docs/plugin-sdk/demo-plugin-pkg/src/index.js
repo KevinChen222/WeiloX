@@ -4,7 +4,7 @@
  * Static metadata (`name`, `version`, `minHostVersion`, `icon`, `networkPolicy`,
  * `requestPolicy`, `requestHeaders`, `userVariables`, `webAuth`, `qrAuth` config,
  * `librarySections`, `customSearchTypes`) lives declaratively in `../plugin.json`, and
- * localized strings live in `../locales/*.json`. This entry wires all 62 runtime hooks across
+ * localized strings live in `../locales/*.json`. This entry wires all 63 runtime hooks across
  * focused CommonJS modules via relative `require()`.
  *
  * Verify locally inside WeiloX's real JVM QuickJS sandbox:
@@ -54,6 +54,7 @@ module.exports = {
   // Playback stream resolution, cover art, DRM license hook & structured word-timed lyrics
   getMediaSource: playback.getMediaSource,
   getCoverArt: playback.getCoverArt,
+  getAnimatedArtwork: playback.getAnimatedArtwork,
   acquireDrmLicense: playback.acquireDrmLicense,
   getAvailableQualities: playback.getAvailableQualities,
   getLyric: lyrics.getLyric,

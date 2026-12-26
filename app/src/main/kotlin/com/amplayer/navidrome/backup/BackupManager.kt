@@ -74,6 +74,9 @@ data class AmPlayerBackupPayload(
     val pinnedBottomBarTabs: List<String>? = null,
     val includePrereleaseUpdates: Boolean? = null,
     val artistPageStyle: String? = null,
+    val animatedArtworkEnabled: Boolean? = null,
+    val animatedArtworkWifiOnly: Boolean? = null,
+    val animatedArtworkExternalEnabled: Boolean? = null,
     val pluginInstanceConfigs: List<BackupPluginInstanceConfig> = emptyList(),
 ) {
     companion object {

@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.theme.cachedMochiRoundedRectangle
+import com.amplayer.navidrome.ui.common.RootTabLargeTitleMetrics
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -73,12 +74,12 @@ data class HomeResponsiveMetrics(
         const val PORTRAIT_ASPECT_RATIO: Float = 3f / 4f
         const val PORTRAIT_CORNER_RADIUS_DP: Float = 14f
         const val SQUARE_CORNER_RADIUS_DP: Float = 7f
-        const val AVATAR_SIZE_DP: Float = 44f
+        const val AVATAR_SIZE_DP: Float = RootTabLargeTitleMetrics.ROW_MIN_HEIGHT_DP
         const val AVATAR_REFERENCE_END_PADDING_DP: Float = 24f
         const val WIDE_VIEWPORT_THRESHOLD_DP: Float = 520f
         const val WIDE_COLUMN_WIDTH_CAP_DP: Float = 460f
 
-        const val HEADER_TOP_OFFSET_DP: Float = 14f
+        const val HEADER_TOP_OFFSET_DP: Float = RootTabLargeTitleMetrics.TOP_OFFSET_DP
         const val HEADER_TO_TOP_PICKS_GAP_DP: Float = 25f
         const val TOP_PICKS_HEADER_TO_HERO_GAP_DP: Float = 14f
         const val HERO_BOTTOM_TO_SECTION_HEADER_GAP_DP: Float = 33f

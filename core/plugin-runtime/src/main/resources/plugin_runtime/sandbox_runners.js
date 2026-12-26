@@ -23,7 +23,7 @@
     'getCoverArt', 'scrobble', 'getSimilarSongs', 'getRandomSongs',
     'updatePlaylistMetadata', 'replacePlaylistTracks',
     'listShares', 'deleteShare',
-    'getMusicFolders', 'getGenres', 'syncCatalogPage'
+    'getMusicFolders', 'getGenres', 'syncCatalogPage', 'getAnimatedArtwork'
   ];
 
   function loadExportedPlugin(cfg) {

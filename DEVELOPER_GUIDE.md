@@ -11,9 +11,9 @@
 | 使用 ADB 自动化 / 诊断抓包 / MCP | [ADB_AUTOMATION_GUIDE.md](docs/ADB_AUTOMATION_GUIDE.md) |
 | 新增功能同步预留插件接口与适配自动化 | [ADB_AUTOMATION_ADAPTATION.md](docs/ADB_AUTOMATION_ADAPTATION.md) |
 | 维护 `:core:automation` 引擎与安全边界 | [ADB_AUTOMATION_ARCHITECTURE.md](docs/ADB_AUTOMATION_ARCHITECTURE.md) |
-| 插件入门、62 主钩子、多实例与热重载 | [PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md) · [Schema](docs/plugin-sdk/plugin.manifest.schema.json) |
+| 插件入门、63 主钩子、多实例与热重载 | [PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md) · [Schema](docs/plugin-sdk/plugin.manifest.schema.json) |
 | 流媒体/DRM/SABR、认证、扩展与排障 | [PLUGIN_DEVELOPMENT_ADVANCED.md](docs/PLUGIN_DEVELOPMENT_ADVANCED.md) / [EN](docs/PLUGIN_DEVELOPMENT_ADVANCED.en.md) |
-| 插件离线/真机测试与 64 钩子矩阵 | [PLUGIN_TESTING_GUIDE.md](docs/PLUGIN_TESTING_GUIDE.md) · [Reference](docs/PLUGIN_TESTING_REFERENCE.md) |
+| 插件离线/真机测试与 65 钩子矩阵 | [PLUGIN_TESTING_GUIDE.md](docs/PLUGIN_TESTING_GUIDE.md) · [Reference](docs/PLUGIN_TESTING_REFERENCE.md) |
 | 端到端数据流、120Hz、液态玻璃与转场 | [ARCHITECTURE_INVARIANTS.md](docs/ARCHITECTURE_INVARIANTS.md) |
 
 ---
@@ -56,7 +56,7 @@
 
 | 分层 | 模块 | 职责与新代码落位 | 核心隔离约束 |
 | :--- | :--- | :--- | :--- |
-| **L0 纯 JVM 底座** | `:core:model`, `:core:source`, `:core:media-container` | 领域模型、音源/插件契约（62 主钩子 + 2 LX、`CatalogSyncFacet`）、容器解析 | **纯 JVM（0 Android/Compose/OkHttp/Room/Media3）**；`:core:model` 登记 `compose_stability_config.conf` |
+| **L0 纯 JVM 底座** | `:core:model`, `:core:source`, `:core:media-container` | 领域模型、音源/插件契约（63 主钩子 + 2 LX、`CatalogSyncFacet`）、容器解析 | **纯 JVM（0 Android/Compose/OkHttp/Room/Media3）**；`:core:model` 登记 `compose_stability_config.conf` |
 | **L1 0-Compose 引擎层** | `:core:common`, `:core:automation`, `:core:plugin-runtime`, `:core:network`, `:core:database`, `:core:playback`, `:core:lyrics`, `:core:local-scanner` | 协程/诊断门控、ADB 自动化、`isolatedProcess` QuickJS 沙箱、宿主 HTTP/TOFU/动态白名单/`PerSourceTrafficBudget`/封面缓存/音源存储、Room v17 SSOT/Paging/FTS4、Media3 播放/DSP/离线、歌词 `@IntoSet` 源、本地扫描 | **全部 0 Compose**；`:core:automation` 禁 Room/Media3/OkHttp；`:core:plugin-runtime`/`:core:network` 禁 Room/Media3；按 `serverId` 隔离 |
 | **L2 光学与 UI 组件层** | `:core:jelly`, `:core:liquidglass`, `:core:liquidmenu`, `:core:designsystem-am`, `:core:miniplayer`, `:core:contextmenu`, `:core:lyrics-ui` | Layer-0 物理、液态玻璃与模糊池、液态菜单、Mochi iOS 26 主题/底栏/流体/封面、迷你播放器形变、上下文菜单、120Hz 歌词 UI | **仅 `:core:liquidglass` 可依赖 `io.github.kyant0:backdrop`**；除 `:core:designsystem-am` 外全 0 Hilt；全 0 Room/Media3 |
 | **L3 应用壳与基准层** | `:app`, `:benchmark` | 本地优先纯壳、导航转场状态机、ViewModel、多实例插件/设置/播放页 UI、Glance、Backup v6、Debug 工具；Macrobenchmark 与 Baseline Profile | `ui/browse`+`ui/plugin`+`ui/server`、`ui/settings`、`ui/player`、`ui/navigation`；`:benchmark` 不入正式 APK |

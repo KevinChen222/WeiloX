@@ -4,7 +4,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.theme.DefaultAmSpacing
+import com.amplayer.navidrome.ui.common.RootTabLargeTitleMetrics
 import com.amplayer.navidrome.ui.downloads.computeDownloadsTopContentPadding
+import com.amplayer.navidrome.ui.home.HomeResponsiveMetrics
 import com.amplayer.navidrome.ui.navigation.MochiCardExpandMath
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
@@ -16,19 +18,19 @@ import org.junit.Test
 class LibrarySubPageTitleAlignmentTest {
 
     /**
-     * Exact top offset (below status bar) of `AmLargeTitleHeader` on `ListenNowScreen` (Home) and
-     * `LibraryRootScreen` (Library): `TopOffset` (`6.dp`) plus vertical centering inside the
-     * `max(ControlRowHeight = 44.dp, titleTextHeight)` row.
+     * Exact top offset (below status bar) of Home's top chrome header (`HomeTopChromeHeader`) and
+     * `RootTabLargeTitleHeader` on Library & Search: `RootTabLargeTitleMetrics.TopOffset` (`14.dp`)
+     * plus vertical centering inside the `max(RowMinHeight = 44.dp, titleTextHeight)` row.
      */
     private fun referenceRootTabLargeTitleTopBelowStatusBar(titleTextHeight: Dp): Dp {
-        val rowHeight = maxOf(AmTopChromeMetrics.ControlRowHeight, titleTextHeight)
-        return AmTopChromeMetrics.TopOffset + (rowHeight - titleTextHeight) / 2f
+        val rowHeight = maxOf(HomeResponsiveMetrics.AVATAR_SIZE_DP.dp, titleTextHeight)
+        return HomeResponsiveMetrics.HEADER_TOP_OFFSET_DP.dp + (rowHeight - titleTextHeight) / 2f
     }
 
     @Test
-    fun `root-tab top content padding matches AmLargeTitleHeader across status bar heights`() {
+    fun `root-tab top content padding matches Home top chrome across status bar heights`() {
         for (statusBarTop in listOf(0.dp, 24.dp, 32.dp, 48.dp)) {
-            val expectedRootTop = statusBarTop + AmTopChromeMetrics.TopOffset
+            val expectedRootTop = statusBarTop + RootTabLargeTitleMetrics.TopOffset
 
             assertEquals(
                 expectedRootTop,
@@ -43,8 +45,8 @@ class LibrarySubPageTitleAlignmentTest {
 
     @Test
     fun `root-tab large title matches Home and Library vertical position across font scales`() {
-        // Test default 41dp line height (1.0x), compact 35dp (0.85x), and enlarged 53dp/62dp (1.3x/1.5x).
-        for (textHeight in listOf(35.dp, 41.dp, 44.dp, 53.dp, 62.dp)) {
+        // Test default 40dp line height (1.0x), compact 34dp (0.85x), and enlarged 52dp/60dp (1.3x/1.5x).
+        for (textHeight in listOf(34.dp, 40.dp, 44.dp, 52.dp, 60.dp)) {
             assertEquals(
                 referenceRootTabLargeTitleTopBelowStatusBar(textHeight),
                 computeLibrarySubPageLargeTitleTopOffsetBelowStatusBar(
@@ -54,13 +56,13 @@ class LibrarySubPageTitleAlignmentTest {
             )
         }
 
-        // At default 1.0x font scale (41dp lineHeight), text top is exactly 7.5dp below status bar
-        // (6dp TopOffset + (44dp - 41dp) / 2), vertically centered at 28dp below status bar.
+        // At default 1.0x font scale (40dp lineHeight), text top is exactly 16dp below status bar
+        // (14dp TopOffset + (44dp - 40dp) / 2), vertically centered at 36dp below status bar.
         assertEquals(
-            7.5.dp,
+            16.dp,
             computeLibrarySubPageLargeTitleTopOffsetBelowStatusBar(
                 isRootTab = true,
-                titleTextHeight = 41.dp,
+                titleTextHeight = 40.dp,
             ),
         )
     }

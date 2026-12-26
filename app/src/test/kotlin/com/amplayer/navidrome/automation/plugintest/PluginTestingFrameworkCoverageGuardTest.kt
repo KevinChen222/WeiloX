@@ -77,7 +77,7 @@ class PluginTestingFrameworkCoverageGuardTest {
 
         val dtsPrimaryAll = canonicalDtsTopLevel + dtsQrMethods
         val dtsLxActions = extractLxActionsFromDts(dtsText).map { "lx.$it" }.toSet()
-        assertEquals("Expected exact 62 primary hooks in weilox-plugin.d.ts", 62, dtsPrimaryAll.size)
+        assertEquals("Expected exact 63 primary hooks in weilox-plugin.d.ts", 63, dtsPrimaryAll.size)
         assertEquals(setOf("lx.musicUrl", "lx.lyric"), dtsLxActions)
 
         // Cross-check against PluginHookRegistry.kt in :core:plugin-runtime.
@@ -106,7 +106,7 @@ class PluginTestingFrameworkCoverageGuardTest {
             dtsLxActions,
             catalogLx,
         )
-        assertEquals(64, PluginTestHookCatalog.ALL_HOOKS.size)
+        assertEquals(65, PluginTestHookCatalog.ALL_HOOKS.size)
         assertEquals("getShareLink", PluginTestHookCatalog.findHook("getShareUrl")?.hookName)
 
         // Cross-check against built-in CONTRACT and RUNTIME contributors.

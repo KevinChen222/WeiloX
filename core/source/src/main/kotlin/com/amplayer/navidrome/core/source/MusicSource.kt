@@ -37,7 +37,8 @@ interface MusicSource :
     MusicScrobbleSource,
     MusicRadioDiscoverySource,
     MusicShareManagementSource,
-    CatalogSyncFacet {
+    CatalogSyncFacet,
+    AnimatedArtworkFacet {
 
     override suspend fun checkPodcastSubscribed(podcast: Podcast): Result<Boolean> =
         checkCollectionSaved(
@@ -413,6 +414,9 @@ interface SourceRegistry : PluginSessionIsolator {
 
     suspend fun syncCatalogPage(serverId: ServerId, request: CatalogSyncPageRequest): Result<CatalogSyncPageResult> =
         withSource(serverId) { it.syncCatalogPage(request = request) }
+
+    suspend fun getAnimatedArtwork(serverId: ServerId, album: Album): Result<PluginAnimatedArtworkSpec?> =
+        withSource(serverId) { it.getAnimatedArtwork(album = album) }
 }
 
 inline fun <reified T : Any> SourceRegistry.facet(serverId: ServerId): T? =

@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.pluginruntime.adapter
 
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
@@ -8,6 +9,7 @@ import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.HostAccessDecision
 import com.amplayer.navidrome.core.source.HostAllowlistMatcher
+import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
 import com.amplayer.navidrome.core.source.PluginDrmConfig
 import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
 import com.amplayer.navidrome.core.source.PluginDrmScheme
@@ -384,6 +386,26 @@ internal class PluginMediaDelegate(
             storageLookup = storageLookup,
             clockMs = clockMs,
         )
+    }
+
+    suspend fun getAnimatedArtwork(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        album: Album,
+        requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
+        storageLookup: (String) -> String? = { null },
+        codeBundle: PluginCodeBundle? = null,
+    ): PluginAnimatedArtworkSpec? {
+        val raw = invoker.callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = PluginHookRegistry.GET_ANIMATED_ARTWORK,
+            args = buildJsonArray { add(payloadCodec.restoreAlbumPayload(album)) },
+            codeBundle = codeBundle,
+        )
+        return PluginAnimatedArtworkParser.parse(raw, requestHeaders, userVariables, storageLookup)
     }
 
     suspend fun getAvailableQualities(

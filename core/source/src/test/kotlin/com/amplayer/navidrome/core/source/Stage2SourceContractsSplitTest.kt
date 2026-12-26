@@ -28,13 +28,14 @@ class Stage2SourceContractsSplitTest {
     }
 
     @Test
-    fun `SourceCapabilities serializes flat 54 fields and exposes cohesive grouped views without extra json keys`() {
+    fun `SourceCapabilities serializes flat 55 fields and exposes cohesive grouped views without extra json keys`() {
         val caps = SourceCapabilities(
             playbackBackendMode = PlaybackBackendMode.MEDIA3_URL,
             supportsDownload = true,
             supportsStreamCache = true,
             supportsPreload = true,
             supportsQualityCatalog = true,
+            supportsAnimatedArtwork = true,
             supportsSearch = true,
             supportsSearchSuggestions = true,
             supportsTopLists = true,
@@ -60,7 +61,7 @@ class Stage2SourceContractsSplitTest {
 
         val rawJson = json.encodeToString(caps)
         val parsedObj = json.parseToJsonElement(rawJson).jsonObject
-        assertEquals(54, parsedObj.size)
+        assertEquals(55, parsedObj.size)
         assertFalse("playback" in parsedObj)
         assertFalse("discovery" in parsedObj)
         assertFalse("accountLibrary" in parsedObj)
@@ -69,6 +70,7 @@ class Stage2SourceContractsSplitTest {
         assertEquals(caps, decoded)
         assertTrue(decoded.playback.supportsDownload)
         assertTrue(decoded.playback.supportsQualityCatalog)
+        assertTrue(decoded.playback.supportsAnimatedArtwork)
         assertTrue(decoded.discovery.supportsTopLists)
         assertTrue(decoded.discovery.supportsRecommendSheets)
         assertTrue(decoded.discovery.supportsImportLink)
@@ -97,7 +99,9 @@ class Stage2SourceContractsSplitTest {
         assertFalse(SourceCapabilities.LOCAL_FOLDER_DEFAULT.supportsRemotePlayQueue)
         assertFalse(SourceCapabilities.LOCAL_FOLDER_DEFAULT.supportsArtistInfo)
         assertTrue(SourceCapabilities.LOCAL_FOLDER_DEFAULT.supportsArtistAppearsOn)
+        assertTrue(SourceCapabilities.LOCAL_FOLDER_DEFAULT.supportsAnimatedArtwork)
         assertFalse(SourceCapabilities.PLUGIN_DEFAULT.supportsShareLink)
+        assertFalse(SourceCapabilities.PLUGIN_DEFAULT.supportsAnimatedArtwork)
         assertFalse(SourceCapabilities.PLUGIN_DEFAULT.supportsSongRating)
         assertFalse(SourceCapabilities.PLUGIN_DEFAULT.supportsRemotePlayQueue)
         assertFalse(SourceCapabilities.PLUGIN_DEFAULT.supportsArtistInfo)

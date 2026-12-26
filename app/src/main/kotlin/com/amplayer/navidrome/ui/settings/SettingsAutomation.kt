@@ -26,6 +26,39 @@ class SettingsAutomationContributor @Inject constructor() :
         pageTarget("settings.local_scanner", "Local folder scanner rules subpage", via = listOf("settings")),
         pageTarget("settings.backup", "Backup and restore subpage", via = listOf("settings")),
         pageTarget("settings.appearance", "Appearance and personalization subpage", via = listOf("settings")),
+        UiTargetDescriptor(
+            id = TARGET_ANIMATED_ARTWORK_ENABLED,
+            category = "settings",
+            description = "Toggle Apple Music-style animated album artwork on Album Detail and full-screen Now Playing",
+            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.appearance"),
+            type = AutomationTargetType.SWITCH.wireName,
+        ),
+        UiTargetDescriptor(
+            id = TARGET_ANIMATED_ARTWORK_WIFI_ONLY,
+            category = "settings",
+            description = "Restrict remote animated album artwork downloads to Wi-Fi networks",
+            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.appearance"),
+            type = AutomationTargetType.SWITCH.wireName,
+        ),
+        UiTargetDescriptor(
+            id = TARGET_ANIMATED_ARTWORK_EXTERNAL_ENABLED,
+            category = "settings",
+            description = "Opt-in toggle for external animated album artwork metadata endpoint (default OFF)",
+            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.appearance"),
+            type = AutomationTargetType.SWITCH.wireName,
+        ),
+        UiTargetDescriptor(
+            id = TARGET_ANIMATED_ARTWORK_EXTERNAL_URL,
+            category = "settings",
+            description = "Custom HTTP(S) external animated album artwork metadata endpoint input (human-only)",
+            supportedActions = listOf("read", UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.appearance"),
+            protectedFromMutation = true,
+            type = AutomationTargetType.TEXT_FIELD.wireName,
+        ),
         pageTarget("settings.personalization", "Settings personalization subpage", via = listOf("settings", "settings.appearance")),
         pageTarget("settings.appearance.assets", "Custom avatar and font subpage", via = listOf("settings", "settings.appearance")),
         UiTargetDescriptor(
@@ -279,6 +312,26 @@ class SettingsAutomationContributor @Inject constructor() :
             NavigationNodeEdge(
                 nodeId = TARGET_PLAY_PAUSE_FADE_ENABLED,
                 parentId = "settings.personalization",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = TARGET_ANIMATED_ARTWORK_ENABLED,
+                parentId = "settings.appearance",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = TARGET_ANIMATED_ARTWORK_WIFI_ONLY,
+                parentId = "settings.appearance",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = TARGET_ANIMATED_ARTWORK_EXTERNAL_ENABLED,
+                parentId = "settings.appearance",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = TARGET_ANIMATED_ARTWORK_EXTERNAL_URL,
+                parentId = "settings.appearance",
                 entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
             ),
             NavigationNodeEdge(

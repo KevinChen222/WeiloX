@@ -5,7 +5,7 @@ import com.amplayer.navidrome.core.source.PluginKind
 import java.util.Locale
 
 /**
- * Pure-JVM canonical catalog covering all 62 primary plugin hooks (60 top-level hooks plus
+ * Pure-JVM canonical catalog covering all 63 primary plugin hooks (61 top-level hooks plus
  * `qrAuth.createQr` and `qrAuth.pollQr`) and both LX Music v2.0+ enhancer actions (`lx.musicUrl`
  * and `lx.lyric`), together with export-based capability availability and root-cause classifiers.
  */
@@ -90,6 +90,7 @@ object PluginTestHookCatalog {
         hook("getMusicFolders", "catalog", suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "List source music folders / libraries for catalog scoping"),
         hook("getGenres", "catalog", suites = listOf(PluginTestSuiteId.SEARCH, PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "List catalog genres with song and album counts"),
         hook("syncCatalogPage", "catalog", suites = listOf(PluginTestSuiteId.SMOKE, PluginTestSuiteId.SEARCH, PluginTestSuiteId.LIBRARY, PluginTestSuiteId.FULL), desc = "Fetch a cursor-paginated catalog slice for full-catalog mirror sync"),
+        hook("getAnimatedArtwork", "playback", requiresSeedData = true, suites = listOf(PluginTestSuiteId.PLAYBACK, PluginTestSuiteId.COMPATIBILITY, PluginTestSuiteId.FULL), desc = "Resolve optional animated album artwork video URLs and metadata for an album"),
     )
 
     val LX_ENHANCER_ACTIONS: List<PluginTestHookDescriptor> = listOf(

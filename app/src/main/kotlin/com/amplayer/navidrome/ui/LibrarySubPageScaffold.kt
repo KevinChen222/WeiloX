@@ -45,6 +45,7 @@ import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
+import com.amplayer.navidrome.ui.common.RootTabLargeTitleMetrics
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
@@ -75,8 +76,8 @@ internal object LibrarySubPageMetrics {
 /**
  * Computes top content padding for Library subpages:
  * - Root bottom-bar tabs ([isRootTab] = true) begin their `44.dp` large-title band directly at
- *   `statusBarTop + AmTopChromeMetrics.TopOffset` (`+6.dp`), matching `AmLargeTitleHeader` on
- *   `ListenNowScreen` and `LibraryRootScreen` pixel-for-pixel.
+ *   `statusBarTop + RootTabLargeTitleMetrics.TopOffset` (`+14.dp`), matching Home's top chrome
+ *   header pixel-for-pixel.
  * - Pushed subpages ([isRootTab] = false) sit below the floating `44.dp` back-button row plus
  *   `10.dp` gap (`statusBarTop + 60.dp`).
  */
@@ -84,7 +85,7 @@ internal fun computeLibrarySubPageTopContentPadding(
     statusBarTop: Dp,
     isRootTab: Boolean,
 ): Dp = if (isRootTab) {
-    statusBarTop + AmTopChromeMetrics.TopOffset
+    RootTabLargeTitleMetrics.topContentPadding(statusBarTop)
 } else {
     statusBarTop +
         AmTopChromeMetrics.TopOffset +
@@ -112,14 +113,13 @@ internal fun computeLibraryRootTabTitleEndPadding(
 /**
  * Computes the vertical offset (below status bar) of the large-title text box itself.
  * On root tabs, the title is vertically centered inside `max(44.dp, titleTextHeight)` starting at
- * `AmTopChromeMetrics.TopOffset`, identical to `AmLargeTitleHeader`.
+ * `RootTabLargeTitleMetrics.TopOffset`, identical to Home's large title header.
  */
 internal fun computeLibrarySubPageLargeTitleTopOffsetBelowStatusBar(
     isRootTab: Boolean,
-    titleTextHeight: Dp = 41.dp,
+    titleTextHeight: Dp = RootTabLargeTitleMetrics.DefaultTitleLineHeight,
 ): Dp = if (isRootTab) {
-    val rowHeight = maxOf(AmTopChromeMetrics.ControlRowHeight, titleTextHeight)
-    AmTopChromeMetrics.TopOffset + (rowHeight - titleTextHeight) / 2f
+    RootTabLargeTitleMetrics.titleTopOffsetBelowStatusBar(titleTextHeight)
 } else {
     AmTopChromeMetrics.TopOffset +
         AmTopChromeMetrics.ControlRowHeight +
@@ -235,7 +235,8 @@ internal fun LibrarySubPageScaffold(
     )
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
+    val topBarTopOffset = RootTabLargeTitleMetrics.topOffsetFor(isRootTab)
+    val topChromeClearance = statusBarTop + topBarTopOffset + AmTopChromeMetrics.ControlRowHeight
     val contentEndPadding = if (showAzBar) {
         MochiIndexBarDefaults.Width + LibrarySubPageMetrics.AzBarEndExtraGap
     } else {
@@ -332,7 +333,7 @@ internal fun LibrarySubPageScaffold(
                         .align(Alignment.CenterEnd)
                         .statusBarsPadding()
                         .padding(
-                            top = AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight,
+                            top = topBarTopOffset + AmTopChromeMetrics.ControlRowHeight,
                             bottom = bottomClearance,
                         )
                         .testTag("az_index_bar"),
@@ -364,6 +365,7 @@ internal fun LibrarySubPageScaffold(
                 if (!isRootTab || hasTrailingAction) {
                     DetailCornerTopBar(
                         modifier = Modifier.align(Alignment.TopCenter),
+                        topOffset = topBarTopOffset,
                     ) {
                         if (!isRootTab) {
                             DetailCornerBackButton(
@@ -422,21 +424,22 @@ internal fun LibrarySubPageLargeTitle(
     collapseState: AmLargeTitleCollapseState,
     bottomPadding: Dp = 0.dp,
 ) {
-    val textStyle = AmTheme.typography.largeTitle
+    val typography = AmTheme.typography
     val textColor = AmTheme.colors.labelPrimary
     val isRootTab = LocalLibrarySubPageIsRootTab.current
     if (isRootTab) {
+        val rootTitleStyle = remember(typography) { RootTabLargeTitleMetrics.resolveTitleStyle(typography) }
         val trailingEndClearance = LocalLibraryRootTabTrailingClearanceDp.current
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(end = trailingEndClearance, bottom = bottomPadding)
-                .defaultMinSize(minHeight = AmTopChromeMetrics.ControlRowHeight),
+                .defaultMinSize(minHeight = RootTabLargeTitleMetrics.RowMinHeight),
             contentAlignment = Alignment.CenterStart,
         ) {
             Text(
                 text = title,
-                style = textStyle,
+                style = rootTitleStyle,
                 color = textColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -451,7 +454,7 @@ internal fun LibrarySubPageLargeTitle(
     } else {
         Text(
             text = title,
-            style = textStyle,
+            style = typography.largeTitle,
             color = textColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

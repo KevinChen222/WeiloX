@@ -2,7 +2,7 @@
 
 > **插件测试文档导航（按用途查阅）**
 > - **日常测试与工作流（本文）**：离线 JVM 契约测试 CLI（`:core:plugin-runtime:testPluginContract`）、12 个真机 `plugin.*` ADB/MCP 工具、内置用例 ID，以及可直接复制的 Bash/zsh、Windows CMD 与回环 MCP 工作流。
-> - **深度参考与框架扩展**：[PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) — 模块分层、安全保证、三层/五类能力/九大套件/根因分类体系、完整 62 钩子 + 2 LX（共 64 项）矩阵、多实例与自建服校验、`entityRef` 链式引用、播放上下文恢复、`PluginLyricsParseInspector`、JSON Schema，以及贡献者新增钩子 6 文件对齐清单。
+> - **深度参考与框架扩展**：[PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) — 模块分层、安全保证、三层/五类能力/九大套件/根因分类体系、完整 63 钩子 + 2 LX（共 65 项）矩阵、多实例与自建服校验、`entityRef` 链式引用、播放上下文恢复、`PluginLyricsParseInspector`、JSON Schema，以及贡献者新增钩子 6 文件对齐清单。
 > - **相关指南**：[WeiloX-Plugin-SDK](https://github.com/KevinChen222/WeiloX-Plugin-SDK) · [ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md) · [ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md) · [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](./PLUGIN_DEVELOPMENT_GUIDE.en.md) · [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)。
 
 ---
@@ -101,9 +101,9 @@ gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=plugins\navidrome -Po
 | `plugin.test.report` | `plugin_test_read` | `read_only` | `runId` 或 `targetRequestId`（至少填一项）、`format`（`json`\|`markdown`\|`both`，默认 `json`）。 | `PluginTestReportToolResponse` |
 | `plugin.logs` | `plugin_test_read` | `read_only` | `pluginId`（可选）、`startMs`（`int` 毫秒时间戳，可选）、`endMs`（`int` 毫秒时间戳，可选）、`limit`（`int`，`1..1000`，默认 `200`）。 | `PluginLogsToolResponse` |
 
-### 3.1 内置测试用例 ID 命名规范（62 项主钩子 + 2 项 LX = 64 项）
+### 3.1 内置测试用例 ID 命名规范（63 项主钩子 + 2 项 LX = 65 项）
 
-- **一级音源钩子用例**（62 个钩子 × 2 层 = 124 个用例）：`contract.hook.<hookName>` 与 `runtime.hook.<hookName>`（如 `contract.hook.search`、`runtime.hook.getMediaSource`、`runtime.hook.syncCatalogPage`、`runtime.hook.getCoverArt`、`contract.hook.qrAuth.createQr`）。
+- **一级音源钩子用例**（63 个钩子 × 2 层 = 126 个用例）：`contract.hook.<hookName>` 与 `runtime.hook.<hookName>`（如 `contract.hook.search`、`runtime.hook.getMediaSource`、`runtime.hook.syncCatalogPage`、`runtime.hook.getCoverArt`、`runtime.hook.getAnimatedArtwork`、`contract.hook.qrAuth.createQr`）。
 - **LX Music v2.0+ 增强器用例**（2 个动作 × 2 层 = 4 个用例）：`contract.lx.musicUrl`、`runtime.lx.musicUrl`、`contract.lx.lyric`、`runtime.lx.lyric`。
 - **非钩子契约用例**：`contract.manifest`、`contract.capabilities`、`contract.compatibility`、`contract.lx.manifest`、`contract.lx.capabilities`、`contract.lx.compatibility`。
 - **专项运行时用例**：
@@ -324,4 +324,4 @@ curl -sS -X POST "http://localhost:<LOCAL_PORT>/mcp" -H "Authorization: Bearer <
 
 离线与真机测试均输出统一的 `PluginTestRunReport` Schema，包含 `layerSummaries`、`rootCauseCounts`、逐步骤的 `failedStage` / `rootCauseCategory` / `verifiableFixHints`，以及用于精确关联 `plugin.logs` 的 `logWindowStartMs`..`logWindowEndMs`。
 
-如需查阅完整 JSON Schema、62 主钩子 + 2 LX（共 64 项）覆盖矩阵、多实例与自建全库同步插件集成校验、不透明 `entityRef` 链式规则、播放上下文恢复语义、`PluginLyricsParseInspector` 及新增钩子测试的 6 文件同步贡献者指南，请见 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md)。
+如需查阅完整 JSON Schema、63 主钩子 + 2 LX（共 65 项）覆盖矩阵、多实例与自建全库同步插件集成校验、不透明 `entityRef` 链式规则、播放上下文恢复语义、`PluginLyricsParseInspector` 及新增钩子测试的 6 文件同步贡献者指南，请见 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md)。

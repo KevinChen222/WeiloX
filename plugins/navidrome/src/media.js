@@ -240,8 +240,82 @@ async function getCoverArt(coverArtId, sizePx) {
   };
 }
 
+const ANIMATED_ARTWORK_NAMES = [
+  "animated_cover.mp4",
+  "cover_animated.mp4",
+  "motion.mp4",
+  "cover.mp4",
+  "cover.mov"
+];
+
+function extractExplicitAnimatedUrl(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  const keys = ["animatedCoverUrl", "animatedArtworkUrl", "videoCoverUrl", "motionCoverUrl"];
+  for (let i = 0; i < keys.length; i++) {
+    const val = mappers.nonBlankString(obj[keys[i]]);
+    if (val && /^https?:\/\//i.test(val)) return val;
+  }
+  return null;
+}
+
+function matchAnimatedSidecarChild(children) {
+  if (!Array.isArray(children)) return null;
+  for (let p = 0; p < ANIMATED_ARTWORK_NAMES.length; p++) {
+    const targetName = ANIMATED_ARTWORK_NAMES[p];
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (!child || typeof child !== "object" || child.isDir === true) continue;
+      const rawName = mappers.nonBlankString(child.path || child.title || "");
+      if (!rawName) continue;
+      const baseName = rawName.split(/[\\/]/).pop().toLowerCase();
+      if (baseName === targetName) return child;
+    }
+  }
+  return null;
+}
+
+async function getAnimatedArtwork(albumItem) {
+  const explicit = extractExplicitAnimatedUrl(albumItem);
+  if (explicit) {
+    return {
+      squareVideoUrl: explicit,
+      mimeType: /\.m3u8(\?|$)/i.test(explicit) ? "application/x-mpegURL" : "video/mp4",
+      cacheControl: "allow",
+      sourceKind: "native_server"
+    };
+  }
+  const albumId = mappers.idString(albumItem && albumItem.id);
+  if (!albumId) return null;
+
+  try {
+    const authConfig = auth.getAuthConfig();
+    const candidateEndpoints = endpoints.getCandidateEndpoints();
+    if (!candidateEndpoints || candidateEndpoints.length === 0) return null;
+    const dirRes = await http.executeSubsonicRequest({
+      endpoint: "getMusicDirectory",
+      params: [["id", albumId]]
+    });
+    const children = dirRes.response && dirRes.response.directory && dirRes.response.directory.child;
+    const match = matchAnimatedSidecarChild(children);
+    const childId = match && mappers.idString(match.id);
+    if (!childId) return null;
+    const url = buildStreamCandidateUrl(candidateEndpoints[0], "download", authConfig, [["id", childId]]);
+    const lowerPath = String(match.path || match.title || "").toLowerCase();
+    return {
+      squareVideoUrl: url,
+      mimeType: lowerPath.endsWith(".mov") ? "video/quicktime" : "video/mp4",
+      cacheControl: "allow",
+      sourceKind: "native_server"
+    };
+  } catch (_) {
+    // Ordinary static albums or servers without directory video entries gracefully degrade to null.
+    return null;
+  }
+}
+
 module.exports = {
   getMediaSource,
   getAvailableQualities,
-  getCoverArt
+  getCoverArt,
+  getAnimatedArtwork
 };

@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.pluginruntime.manager
 
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
@@ -15,6 +16,7 @@ import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
 import com.amplayer.navidrome.core.source.CatalogSyncPageResult
 import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
 import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
 import com.amplayer.navidrome.core.source.PluginPlaylistReplaceRequest
 import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
@@ -141,5 +143,18 @@ internal class ManagedPluginParitySupport(
     suspend fun syncCatalogPage(request: CatalogSyncPageRequest): Result<CatalogSyncPageResult> = runSuspendCatching {
         val bundle = bundleProvider()
         musicFreeAdapter.syncCatalogPage(pluginId, serverId, bundle.entryCode, vars(), request, bundle)
+    }
+
+    suspend fun getAnimatedArtwork(album: Album): Result<PluginAnimatedArtworkSpec?> = runSuspendCatching {
+        val bundle = bundleProvider()
+        musicFreeAdapter.getAnimatedArtwork(
+            pluginId = pluginId,
+            scriptCode = bundle.entryCode,
+            userVariables = vars(),
+            album = album,
+            requestHeaders = pluginSnapshot.requestHeaders,
+            storageLookup = { key -> encryptedStorage?.getString(pluginId, key) },
+            codeBundle = bundle,
+        )
     }
 }

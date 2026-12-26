@@ -1,0 +1,384 @@
+package com.amplayer.navidrome.ui.artwork
+
+import com.amplayer.navidrome.automation.AppAutomationStateProvider
+import com.amplayer.navidrome.automation.diagnostics.AnimatedArtworkDiagnosticsSource
+import com.amplayer.navidrome.backup.AmPlayerBackupPayload
+import com.amplayer.navidrome.backup.BackupManager
+import com.amplayer.navidrome.backup.V2ExportAssessment
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDiagnosticsBridge
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkPlaybackPhase
+import com.amplayer.navidrome.core.source.AnimatedArtworkSourceKind
+import com.amplayer.navidrome.core.source.MusicSource
+import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.data.AnimatedArtworkPrefsSnapshot
+import com.amplayer.navidrome.ui.settings.SettingsAutomationContributor
+import com.amplayer.navidrome.ui.settings.TARGET_ANIMATED_ARTWORK_ENABLED
+import com.amplayer.navidrome.ui.settings.TARGET_ANIMATED_ARTWORK_EXTERNAL_ENABLED
+import com.amplayer.navidrome.ui.settings.TARGET_ANIMATED_ARTWORK_EXTERNAL_URL
+import com.amplayer.navidrome.ui.settings.TARGET_ANIMATED_ARTWORK_WIFI_ONLY
+import java.io.File
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class AnimatedArtworkContractAndAutomationTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Before
+    fun setUp() {
+        AnimatedArtworkDiagnosticsBridge.resetForTesting()
+        DiagnosticsGate.reset()
+    }
+
+    @After
+    fun tearDown() {
+        AnimatedArtworkDiagnosticsBridge.resetForTesting()
+        DiagnosticsGate.reset()
+    }
+
+    @Test
+    fun `local album directory sidecar detection respects filename priority and works offline`() = runTest {
+        val albumDir = tempFolder.newFolder("FleetwoodMac")
+        val trackFile = File(albumDir, "01 - Monday Morning.flac").apply { writeBytes(ByteArray(16)) }
+        File(albumDir, "cover.mov").writeBytes(ByteArray(32))
+        File(albumDir, "motion.mp4").writeBytes(ByteArray(32))
+        File(albumDir, "animated_cover.mp4").writeBytes(ByteArray(32))
+
+        val album = Album(
+            id = "loc_alb_1",
+            serverId = ServerId("local_folder:1"),
+            title = "Fleetwood Mac",
+            displayArtist = "Fleetwood Mac",
+        )
+        val song = Song(
+            id = "loc_song_1",
+            serverId = album.serverId,
+            title = "Monday Morning",
+            albumId = album.id,
+            displayArtist = "Fleetwood Mac",
+            path = trackFile.absolutePath,
+        )
+
+        var externalCalls = 0
+        val resolver = AnimatedArtworkResolver(
+            sourceRegistryProvider = { null },
+            externalHttpFetcher = {
+                externalCalls++
+                null
+            },
+        )
+        val spec = resolver.resolve(
+            album = album,
+            songs = listOf(song),
+            prefs = AnimatedArtworkPrefsSnapshot(enabled = true, wifiOnly = true, externalSourceEnabled = false),
+            isWifiConnected = false, // 100% offline!
+        )
+
+        assertNotNull(spec)
+        assertEquals(AnimatedArtworkSourceKind.LOCAL_SIDECAR, spec!!.sourceKind)
+        assertTrue(spec.squareVideoUrl!!.endsWith("/animated_cover.mp4"))
+        assertEquals("video/mp4", spec.mimeType)
+        assertFalse(spec.allowsDiskCache)
+        assertEquals(0, externalCalls)
+    }
+
+    @Test
+    fun `external source defaults OFF and rejects unsafe urls or embedded credentials`() = runTest {
+        val defaults = AnimatedArtworkPrefsSnapshot()
+        assertTrue(defaults.enabled)
+        assertTrue(defaults.wifiOnly)
+        assertFalse("External animated artwork source MUST default OFF", defaults.externalSourceEnabled)
+        assertEquals("", defaults.externalEndpointUrl)
+
+        assertNull(AnimatedArtworkPrefsSnapshot.sanitizeExternalEndpointUrl(""))
+        assertNull(AnimatedArtworkPrefsSnapshot.sanitizeExternalEndpointUrl("javascript:alert(1)"))
+        assertNull(AnimatedArtworkPrefsSnapshot.sanitizeExternalEndpointUrl("file:///etc/passwd"))
+        assertNull(AnimatedArtworkPrefsSnapshot.sanitizeExternalEndpointUrl("https://user:secret@example.com/api"))
+        assertEquals(
+            "https://art.example.com/v1/lookup",
+            AnimatedArtworkPrefsSnapshot.sanitizeExternalEndpointUrl("  https://art.example.com/v1/lookup  "),
+        )
+
+        val album = Album(
+            id = "alb_remote",
+            serverId = ServerId("plugin:demo@1"),
+            title = "Rumours",
+            displayArtist = "Fleetwood Mac",
+            year = 1977,
+        )
+        var fetchedUrls = mutableListOf<String>()
+        val resolver = AnimatedArtworkResolver(
+            sourceRegistryProvider = { null },
+            externalHttpFetcher = { url ->
+                fetchedUrls += url
+                """{"squareVideoUrl":"https://cdn.example.com/rumours-sq.mp4","tallVideoUrl":"https://cdn.example.com/rumours-tall.mp4","aspectRatio":0.75}"""
+            },
+        )
+
+        // Default OFF -> zero external requests even if endpoint URL is configured
+        val offResult = resolver.resolve(
+            album = album,
+            songs = emptyList(),
+            prefs = AnimatedArtworkPrefsSnapshot(
+                enabled = true,
+                externalSourceEnabled = false,
+                externalEndpointUrl = "https://art.example.com/v1/lookup",
+            ),
+            isWifiConnected = true,
+        )
+        assertNull(offResult)
+        assertTrue(fetchedUrls.isEmpty())
+
+        // Enabled + Wi-Fi -> resolves external spec
+        val onResult = resolver.resolve(
+            album = album,
+            songs = emptyList(),
+            prefs = AnimatedArtworkPrefsSnapshot(
+                enabled = true,
+                wifiOnly = true,
+                externalSourceEnabled = true,
+                externalEndpointUrl = "https://art.example.com/v1/lookup",
+            ),
+            isWifiConnected = true,
+        )
+        assertNotNull(onResult)
+        assertEquals(AnimatedArtworkSourceKind.PLUGIN_EXTERNAL, onResult!!.sourceKind)
+        assertEquals("https://cdn.example.com/rumours-tall.mp4", onResult.preferredVideoUrl(preferTall = true))
+        assertEquals(1, fetchedUrls.size)
+    }
+
+    @Test
+    fun `plugin AnimatedArtworkFacet resolves native server artwork cleanly and degrades to null when unsupported`() = runTest {
+        val pluginServerId = ServerId("plugin:weilox.navidrome@home")
+        val album = Album(
+            id = "nv_alb_42",
+            serverId = pluginServerId,
+            title = "Fleetwood Mac (Deluxe)",
+            displayArtist = "Fleetwood Mac",
+        )
+        val fakeSource = object : MusicSource {
+            override val serverId: ServerId = pluginServerId
+            override val displayName: String = "Navidrome Home"
+            override val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                supportsAnimatedArtwork = true,
+            )
+
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: com.amplayer.navidrome.core.source.AudioQualityTier,
+                forceRefresh: Boolean,
+            ) = null
+
+            override suspend fun getAnimatedArtwork(album: Album): Result<PluginAnimatedArtworkSpec?> =
+                Result.success(
+                    PluginAnimatedArtworkSpec(
+                        squareVideoUrl = "https://nas.example.com/rest/download?id=vid1",
+                        mimeType = "video/mp4",
+                        sourceKind = AnimatedArtworkSourceKind.NATIVE_SERVER,
+                    ),
+                )
+        }
+        val registry = object : SourceRegistry {
+            override val sources: StateFlow<ImmutableList<MusicSource>> = MutableStateFlow(persistentListOf(fakeSource))
+            override fun getSource(serverId: ServerId): MusicSource? = if (serverId == pluginServerId) fakeSource else null
+            override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
+        }
+        val resolver = AnimatedArtworkResolver(
+            sourceRegistryProvider = { registry },
+            externalHttpFetcher = { null },
+        )
+
+        val resolved = resolver.resolve(
+            album = album,
+            songs = emptyList(),
+            prefs = AnimatedArtworkPrefsSnapshot(enabled = true),
+            isWifiConnected = true,
+        )
+        assertNotNull(resolved)
+        assertEquals(AnimatedArtworkSourceKind.NATIVE_SERVER, resolved!!.sourceKind)
+        assertEquals("https://nas.example.com/rest/download?id=vid1", resolved.squareVideoUrl)
+    }
+
+    @Test
+    fun `automation targets state extras L2 diagnostics and backup v6 stay aligned`() = runTest {
+        // 1. SettingsAutomation L1 targets & edges
+        val contributor = SettingsAutomationContributor()
+        val targetsById = contributor.targets().associateBy { it.id }
+        assertNotNull(targetsById[TARGET_ANIMATED_ARTWORK_ENABLED])
+        assertNotNull(targetsById[TARGET_ANIMATED_ARTWORK_WIFI_ONLY])
+        assertNotNull(targetsById[TARGET_ANIMATED_ARTWORK_EXTERNAL_ENABLED])
+        assertNotNull(targetsById[TARGET_ANIMATED_ARTWORK_EXTERNAL_URL])
+        assertTrue(targetsById[TARGET_ANIMATED_ARTWORK_EXTERNAL_URL]!!.protectedFromMutation)
+        assertEquals("switch", targetsById[TARGET_ANIMATED_ARTWORK_ENABLED]!!.type)
+        assertEquals("switch", targetsById[TARGET_ANIMATED_ARTWORK_WIFI_ONLY]!!.type)
+        assertEquals("switch", targetsById[TARGET_ANIMATED_ARTWORK_EXTERNAL_ENABLED]!!.type)
+
+        val edgeParents = contributor.edges().associate { it.nodeId to it.parentId }
+        assertEquals("settings.appearance", edgeParents[TARGET_ANIMATED_ARTWORK_ENABLED])
+        assertEquals("settings.appearance", edgeParents[TARGET_ANIMATED_ARTWORK_WIFI_ONLY])
+        assertEquals("settings.appearance", edgeParents[TARGET_ANIMATED_ARTWORK_EXTERNAL_ENABLED])
+
+        // 2. /v1/state extras
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.PLAYING,
+            activeDecoders = 1,
+            firstFrameRendered = true,
+        )
+        val stateProvider = AppAutomationStateProvider(
+            activeServerIdProvider = { ServerId("local_folder:1") },
+            sessionEpochProvider = { 7L },
+            playbackStateProvider = { PlaybackUiState(isPlaying = true) },
+            currentRouteProvider = { "player" },
+        )
+        val stateSnap = stateProvider.currentHostState()
+        assertEquals("player", stateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_OWNER])
+        assertEquals("playing", stateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_STATE])
+        assertEquals("1", stateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_ACTIVE_DECODERS])
+
+        // 3. L2 DiagnosticsGate-gated source
+        val diagSource = AnimatedArtworkDiagnosticsSource()
+        val offJson = diagSource.collectSnapshotJson(correlationId = "c1", maxBytes = 4096)
+        assertTrue(offJson.contains("\"active\":false"))
+        assertTrue(offJson.contains("\"activeDecoders\":0"))
+
+        DiagnosticsGate.enable(DiagnosticsGate.BIT_ARTWORK_COVER)
+        val onJson = diagSource.collectSnapshotJson(correlationId = "c2", maxBytes = 4096)
+        assertTrue(onJson.contains("\"active\":true"))
+        assertTrue(onJson.contains("\"owner\":\"player\""))
+        assertTrue(onJson.contains("\"state\":\"playing\""))
+        assertTrue(onJson.contains("\"activeDecoders\":1"))
+
+        // 4. Backup v6 round-trip & v2 downgrade clear
+        val payload = AmPlayerBackupPayload(
+            animatedArtworkEnabled = true,
+            animatedArtworkWifiOnly = false,
+            animatedArtworkExternalEnabled = false,
+        )
+        val encoded = BackupManager.encode(payload)
+        val decoded = BackupManager.decode(encoded).getOrThrow()
+        assertEquals(true, decoded.animatedArtworkEnabled)
+        assertEquals(false, decoded.animatedArtworkWifiOnly)
+        assertEquals(false, decoded.animatedArtworkExternalEnabled)
+
+        val v2 = BackupManager.assessV2Export(payload) as V2ExportAssessment.Lossless
+        assertNull(v2.payload.animatedArtworkEnabled)
+        assertNull(v2.payload.animatedArtworkWifiOnly)
+        assertNull(v2.payload.animatedArtworkExternalEnabled)
+    }
+
+    @Test
+    fun `saf content uri parent derivation sibling priority mime types and center-crop scaling work cleanly`() = runTest {
+        val safSongUri =
+            "content://com.android.externalstorage.documents/tree/primary%3AMusic%2FWeiloXAnimTest/document/primary%3AMusic%2FWeiloXAnimTest%2FAlbumColor%2F01_Chromatic_Pulse.flac"
+        val parsed = LocalAnimatedArtworkSidecarResolver.parseSafContentUri(safSongUri)
+        assertNotNull(parsed)
+        assertEquals("com.android.externalstorage.documents", parsed!!.authority)
+        assertEquals("primary:Music/WeiloXAnimTest", parsed.treeDocumentId)
+        assertEquals("primary:Music/WeiloXAnimTest/AlbumColor/01_Chromatic_Pulse.flac", parsed.documentId)
+
+        val parentDocId = LocalAnimatedArtworkSidecarResolver.deriveSafParentDocumentId(
+            documentId = parsed.documentId,
+            treeDocumentId = parsed.treeDocumentId,
+        )
+        assertEquals("primary:Music/WeiloXAnimTest/AlbumColor", parentDocId)
+
+        // Clamping: file sitting directly inside tree root never escapes above tree root
+        val rootChildParent = LocalAnimatedArtworkSidecarResolver.deriveSafParentDocumentId(
+            documentId = "primary:Music/WeiloXAnimTest/track.flac",
+            treeDocumentId = "primary:Music/WeiloXAnimTest",
+        )
+        assertEquals("primary:Music/WeiloXAnimTest", rootChildParent)
+
+        // Volume-root file (colon with no slash after it)
+        val volumeRootParent = LocalAnimatedArtworkSidecarResolver.deriveSafParentDocumentId(
+            documentId = "primary:track.flac",
+            treeDocumentId = "primary:",
+        )
+        assertEquals("primary:", volumeRootParent)
+
+        // Sibling priority: animated_cover.mp4 wins over cover.mov; directories & 0-byte files ignored
+        val entries = listOf(
+            SidecarChildEntry("doc_dir", "animated_cover.mp4", "vnd.android.document/directory", 0L, isDirectory = true),
+            SidecarChildEntry("doc_zero", "cover_animated.mp4", "video/mp4", 0L, isDirectory = false),
+            SidecarChildEntry("doc_mov", "cover.mov", "video/quicktime", 512_000L, isDirectory = false),
+            SidecarChildEntry("doc_motion", "motion.mp4", "video/mp4", 900_000L, isDirectory = false),
+        )
+        val selected = LocalAnimatedArtworkSidecarResolver.selectBestSidecarEntry(entries)
+        assertNotNull(selected)
+        assertEquals("doc_motion", selected!!.documentId)
+        assertEquals("video/mp4", LocalAnimatedArtworkSidecarResolver.resolveSidecarMimeType(selected.displayName, selected.mimeType))
+        assertEquals("video/quicktime", LocalAnimatedArtworkSidecarResolver.resolveSidecarMimeType("cover.mov", null))
+
+        val childUri = LocalAnimatedArtworkSidecarResolver.buildSafDocumentUriString(
+            authority = parsed.authority,
+            treeDocumentId = parsed.treeDocumentId!!,
+            childDocumentId = "primary:Music/WeiloXAnimTest/AlbumColor/animated_cover.mp4",
+        )
+        assertTrue(childUri.startsWith("content://com.android.externalstorage.documents/tree/"))
+        assertTrue(childUri.contains("animated_cover.mp4"))
+
+        // Late-arriving local songs: empty-songs initial resolve must NOT negatively cache null
+        var sidecarCalls = 0
+        val resolver = AnimatedArtworkResolver(
+            sourceRegistryProvider = { null },
+            externalHttpFetcher = { null },
+            localSidecarResolver = { _, songList ->
+                sidecarCalls++
+                if (songList.isEmpty()) null else PluginAnimatedArtworkSpec(
+                    squareVideoUrl = childUri,
+                    mimeType = "video/mp4",
+                    cacheControl = "no-store",
+                    sourceKind = AnimatedArtworkSourceKind.LOCAL_SIDECAR,
+                )
+            },
+        )
+        val localAlbum = Album(
+            id = "local_alb_saf",
+            serverId = ServerId("${ServerId.LOCAL_PREFIX}1"),
+            title = "AlbumColor",
+            displayArtist = "WeiloX Synth",
+        )
+        assertTrue(localAlbum.serverId.isLocalFolderId)
+        assertNull(resolver.resolve(localAlbum, emptyList(), AnimatedArtworkPrefsSnapshot(enabled = true), isWifiConnected = false))
+        val afterSongs = resolver.resolve(
+            album = localAlbum,
+            songs = listOf(Song(id = "s1", serverId = localAlbum.serverId, title = "Pulse", displayArtist = "WeiloX Synth", path = safSongUri)),
+            prefs = AnimatedArtworkPrefsSnapshot(enabled = true),
+            isWifiConnected = false,
+        )
+        assertNotNull(afterSongs)
+        assertEquals(childUri, afterSongs!!.squareVideoUrl)
+        assertEquals(2, sidecarCalls)
+
+        // Center-crop scale preserves 1:1 and 3:4 aspect ratios cleanly
+        val (sqX, sqY) = FeatheredAnimatedArtworkView.computeCenterCropScale(1080, 1080, 1.0f)
+        assertEquals(1f, sqX, 1e-4f)
+        assertEquals(1f, sqY, 1e-4f)
+        val (tallViewX, tallViewY) = FeatheredAnimatedArtworkView.computeCenterCropScale(1080, 1210, 1.0f)
+        assertTrue("Square video inside slightly taller stage must scale X to center-crop", tallViewX > 1.1f)
+        assertEquals(1f, tallViewY, 1e-4f)
+    }
+}

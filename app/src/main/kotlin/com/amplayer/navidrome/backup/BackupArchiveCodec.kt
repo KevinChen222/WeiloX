@@ -65,6 +65,9 @@ internal object BackupArchiveCodec {
         "pinnedBottomBarTabs",
         "includePrereleaseUpdates",
         "artistPageStyle",
+        "animatedArtworkEnabled",
+        "animatedArtworkWifiOnly",
+        "animatedArtworkExternalEnabled",
     )
 
     private val json = Json {

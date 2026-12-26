@@ -415,3 +415,12 @@ interface MusicShareManagementSource : MusicSourceIdentity {
     suspend fun deleteShare(shareId: String): Result<Boolean> =
         Result.failure(UnsupportedOperationException("deleteShare is not supported by ${serverId.value}"))
 }
+
+/**
+ * Optional animated album artwork resolution facet backed by a plugin's `getAnimatedArtwork` hook.
+ * Sources without animated artwork support degrade cleanly by returning `Result.success(null)`.
+ */
+interface AnimatedArtworkFacet : MusicSourceIdentity {
+    suspend fun getAnimatedArtwork(album: Album): Result<PluginAnimatedArtworkSpec?> =
+        Result.success(null)
+}

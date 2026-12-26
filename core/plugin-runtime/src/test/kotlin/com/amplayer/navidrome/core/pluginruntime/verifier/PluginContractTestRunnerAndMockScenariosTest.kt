@@ -77,9 +77,9 @@ class PluginContractTestRunnerAndMockScenariosTest {
             .filter { it.hookName != null && it.status == PluginTestStepStatus.PASSED }
             .mapNotNull { it.hookName }
             .toSet()
-        val expected62 = PluginTestHookCatalog.PRIMARY_HOOKS.map { it.hookName }.toSet()
-        assertEquals(62, expected62.size)
-        assertEquals(expected62, passedHookNames)
+        val expected63 = PluginTestHookCatalog.PRIMARY_HOOKS.map { it.hookName }.toSet()
+        assertEquals(63, expected63.size)
+        assertEquals(expected63, passedHookNames)
 
         val encoded = PluginContractTestRunner.encodeReportJson(report, pretty = true)
         val decoded = json.decodeFromString(PluginTestRunReport.serializer(), encoded)

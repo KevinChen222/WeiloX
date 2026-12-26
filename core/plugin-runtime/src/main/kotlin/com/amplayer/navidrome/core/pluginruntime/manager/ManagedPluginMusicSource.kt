@@ -29,6 +29,7 @@ import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
+import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
 import com.amplayer.navidrome.core.source.PluginArtistDetail
 import com.amplayer.navidrome.core.source.PluginArtistInfo
 import com.amplayer.navidrome.core.source.PluginArtistSectionPage
@@ -124,11 +125,8 @@ internal class ManagedPluginMusicSource(
     }
 
     private fun vars(): Map<String, String> = authCoordinator.getUserVariables(pluginSnapshot.pluginId)
-
     private fun accountScope(): String = PluginSnapshotCacheStore.accountScopeKey(pluginSnapshot.authState)
-
-    private fun isScopeStillActive(scopeBefore: String): Boolean =
-        resolveActiveScope(serverId)?.second == scopeBefore
+    private fun isScopeStillActive(scopeBefore: String): Boolean = resolveActiveScope(serverId)?.second == scopeBefore
 
     override suspend fun loadHomeFeed(): Result<PluginHomeShelfFeed> {
         val scopeBefore = accountScope()
@@ -1031,6 +1029,8 @@ internal class ManagedPluginMusicSource(
         if (!capabilities.supportsGenres) super.getGenres() else paritySupport.getGenres()
     override suspend fun syncCatalogPage(request: CatalogSyncPageRequest): Result<CatalogSyncPageResult> =
         if (!capabilities.supportsFullCatalogSync) super.syncCatalogPage(request) else paritySupport.syncCatalogPage(request)
+    override suspend fun getAnimatedArtwork(album: Album): Result<PluginAnimatedArtworkSpec?> =
+        if (!capabilities.supportsAnimatedArtwork) super.getAnimatedArtwork(album) else paritySupport.getAnimatedArtwork(album)
 
     override suspend fun getAvailableQualities(song: Song): Result<ImmutableList<AudioQualityTier>> = runSuspendCatching {
         val bundle = bundleProvider()

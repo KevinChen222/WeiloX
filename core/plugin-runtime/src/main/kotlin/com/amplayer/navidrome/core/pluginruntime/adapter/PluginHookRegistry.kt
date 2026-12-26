@@ -7,7 +7,7 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 
 /**
- * Canonical registry of the 60 top-level MusicFree / WeiloX JavaScript hook names and
+ * Canonical registry of the 61 top-level MusicFree / WeiloX JavaScript hook names and
  * single-source mapping from exported hooks + declarative metadata to [SourceCapabilities].
  */
 internal object PluginHookRegistry {
@@ -73,6 +73,7 @@ internal object PluginHookRegistry {
     const val GET_MUSIC_FOLDERS = "getMusicFolders"
     const val GET_GENRES = "getGenres"
     const val SYNC_CATALOG_PAGE = "syncCatalogPage"
+    const val GET_ANIMATED_ARTWORK = "getAnimatedArtwork"
 
     val ALL_HOOKS: List<String> = listOf(
         SEARCH, GET_MEDIA_SOURCE, GET_LYRIC, GET_ALBUM_INFO, GET_MUSIC_SHEET_INFO,
@@ -95,7 +96,7 @@ internal object PluginHookRegistry {
         GET_COVER_ART, SCROBBLE, GET_SIMILAR_SONGS, GET_RANDOM_SONGS,
         UPDATE_PLAYLIST_METADATA, REPLACE_PLAYLIST_TRACKS,
         LIST_SHARES, DELETE_SHARE,
-        GET_MUSIC_FOLDERS, GET_GENRES, SYNC_CATALOG_PAGE,
+        GET_MUSIC_FOLDERS, GET_GENRES, SYNC_CATALOG_PAGE, GET_ANIMATED_ARTWORK,
     )
 
     fun synthesizePrimaryCapabilities(
@@ -176,6 +177,7 @@ internal object PluginHookRegistry {
             supportsShareManagement = LIST_SHARES in methods || DELETE_SHARE in methods,
             supportsMusicFolders = GET_MUSIC_FOLDERS in methods,
             supportsGenres = GET_GENRES in methods,
+            supportsAnimatedArtwork = GET_ANIMATED_ARTWORK in methods,
         )
         return requestPolicy.applyTo(base).let { merged ->
             if (supportsStream) merged else merged.copy(supportsDownload = false, supportsPreload = false)

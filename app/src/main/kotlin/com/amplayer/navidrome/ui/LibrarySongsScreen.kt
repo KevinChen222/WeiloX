@@ -99,6 +99,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.RootTabLargeTitleMetrics
 import com.amplayer.navidrome.ui.common.NoOpSongActions
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
@@ -412,7 +413,8 @@ fun LibrarySongsScreen(
     }
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
+    val topBarTopOffset = RootTabLargeTitleMetrics.topOffsetFor(isRootTab)
+    val topChromeClearance = statusBarTop + topBarTopOffset + AmTopChromeMetrics.ControlRowHeight
     val songsTopChromeKey = remember { AlbumZoomTopChromeKey() }
     val rowStartPadding = LibrarySubPageMetrics.HorizontalPadding
     val indexBarReserve = if (showAlphabetIndexBar) MochiIndexBarDefaults.Width else 0.dp
@@ -813,9 +815,7 @@ fun LibrarySongsScreen(
             )
 
             if (!isRootTab || hasTrailingSortAction) {
-                DetailCornerTopBar(
-                    modifier = Modifier.align(Alignment.TopCenter),
-                ) {
+                DetailCornerTopBar(modifier = Modifier.align(Alignment.TopCenter), topOffset = topBarTopOffset) {
                     if (!isRootTab) {
                         DetailCornerBackButton(
                             onClick = onBack,
