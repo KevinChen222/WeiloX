@@ -80,8 +80,8 @@ data class AnimatedArtworkHandoffSnapshot(
  * artwork (0 Media3 dependencies, 100% deterministic in JVM unit tests).
  */
 object AnimatedArtworkTransitionMath {
-    const val HANDOFF_FORWARD_DURATION_MS: Int = 380
-    const val HANDOFF_ROLLBACK_DURATION_MS: Int = 260
+    const val HANDOFF_FORWARD_DURATION_MS: Int = 520
+    const val HANDOFF_ROLLBACK_DURATION_MS: Int = 360
     const val COMPLETE_THRESHOLD: Float = 0.999f
     const val VISIBLE_THRESHOLD: Float = 0.002f
 
@@ -136,17 +136,30 @@ object AnimatedArtworkTransitionMath {
         return reconcilePhase(updated)
     }
 
-    /** Updates page entry transition completion (`AlbumZoom` / `MiniPlayerMorph` settled). */
+    /**
+     * Updates page entry transition completion (`AlbumZoom` / `MiniPlayerMorph` settled).
+     * When [preserveActivePlayback] is true (e.g. interactive drag-to-dismiss or closing on an
+     * already-playing Album Detail), transitioning back to unsettled holds active playback/handoff
+     * state instead of snapping or rolling back to the static cover.
+     */
     fun onPageTransitionSettled(
         state: AnimatedArtworkTransitionState,
         settled: Boolean,
+        preserveActivePlayback: Boolean = false,
     ): AnimatedArtworkTransitionState {
         val updated = state.copy(pageTransitionSettled = settled)
-        if (!settled && (updated.phase == AnimatedArtworkTransitionPhase.HANDOFF || updated.phase == AnimatedArtworkTransitionPhase.PLAYING)) {
-            return updated.copy(
-                phase = AnimatedArtworkTransitionPhase.PAUSED_FALLBACK,
-                holdLastRenderedFrame = updated.handoffProgress > VISIBLE_THRESHOLD,
-            )
+        val isActivePlayback = updated.phase == AnimatedArtworkTransitionPhase.HANDOFF ||
+            updated.phase == AnimatedArtworkTransitionPhase.PLAYING ||
+            updated.handoffProgress > VISIBLE_THRESHOLD
+        if (!settled && isActivePlayback) {
+            return if (preserveActivePlayback) {
+                updated
+            } else {
+                updated.copy(
+                    phase = AnimatedArtworkTransitionPhase.PAUSED_FALLBACK,
+                    holdLastRenderedFrame = updated.handoffProgress > VISIBLE_THRESHOLD,
+                )
+            }
         }
         return reconcilePhase(updated)
     }
@@ -173,16 +186,29 @@ object AnimatedArtworkTransitionMath {
         return reconcilePhase(updated)
     }
 
-    /** Updates runtime power/accessibility/playback eligibility (pause, lyrics/queue, background, reduce motion). */
+    /**
+     * Updates runtime power/accessibility/playback eligibility (pause, lyrics/queue, background,
+     * reduce motion, or temporary overlay occlusion).
+     * When [preserveVisualState] is true (e.g. Album Detail occluded by Now Playing / modal sheet
+     * or exiting), the decoder pauses cleanly while preserving [firstFrameRendered], [phase], and
+     * `targetHandoffProgress` so returning does not flash back to the static card.
+     */
     fun onEligibilityChanged(
         state: AnimatedArtworkTransitionState,
         isEligible: Boolean,
+        preserveVisualState: Boolean = false,
     ): AnimatedArtworkTransitionState {
         if (state.isEligible == isEligible) return state
         if (!isEligible) {
             val wasActive = state.handoffProgress > VISIBLE_THRESHOLD ||
                 state.phase == AnimatedArtworkTransitionPhase.HANDOFF ||
                 state.phase == AnimatedArtworkTransitionPhase.PLAYING
+            if (preserveVisualState && wasActive) {
+                return state.copy(
+                    isEligible = false,
+                    holdLastRenderedFrame = true,
+                )
+            }
             return state.copy(
                 isEligible = false,
                 firstFrameRendered = false,
@@ -236,17 +262,20 @@ object AnimatedArtworkTransitionMath {
         )
     }
 
-    /** Evaluates all synchronized render channels for a single continuous handoff progress [rawProgress]. */
+    /**
+     * Evaluates all synchronized render channels for a single linear handoff progress [rawProgress].
+     * Callers drive [rawProgress] with `LinearEasing` so this function is the single easing source.
+     */
     fun evaluateHandoff(rawProgress: Float): AnimatedArtworkHandoffSnapshot {
         val t = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
         val eased = smoothstep(t)
-        val chromeAlpha = (1f - smoothstep((t * 1.15f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+        val chromeAlpha = (1f - smoothstep((t / 0.65f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
         val staticArtAlpha = if (t >= COMPLETE_THRESHOLD) {
             0f
         } else {
-            (1f - smoothstep(((t - 0.15f) / 0.85f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+            (1f - smoothstep(((t - 0.12f) / 0.80f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
         }
-        val dynamicArtAlpha = smoothstep((t / 0.72f).coerceIn(0f, 1f))
+        val dynamicArtAlpha = smoothstep((t / 0.88f).coerceIn(0f, 1f))
         return AnimatedArtworkHandoffSnapshot(
             progress = t,
             viewportExpandProgress = eased,
@@ -259,6 +288,46 @@ object AnimatedArtworkTransitionMath {
             shouldRenderDynamicLayer = t > VISIBLE_THRESHOLD,
             shouldKeepStaticProtectionLayer = t < COMPLETE_THRESHOLD,
         )
+    }
+
+    /**
+     * Multiplier for `AlbumZoomTransitionHost` Layer C's static shared cover + drop shadow when
+     * dismissing an album with active dynamic artwork:
+     * - During `DRAGGING` / `CANCELING`, suppresses the static square cover (`0f` at full dynamic
+     *   blend) so Layer B's live full-bleed dynamic card drags cleanly without static stamping.
+     * - During `CLOSING`, fades Layer C in smoothly as `zoomProgress` collapses from `0.84 -> 0.42`.
+     */
+    fun computeDynamicDismissSharedCoverAlpha(
+        zoomProgress: Float,
+        dynamicBlend: Float,
+        isDraggingOrCanceling: Boolean,
+        isClosing: Boolean,
+    ): Float {
+        val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
+        if (blend <= VISIBLE_THRESHOLD) return 1f
+        val p = if (zoomProgress.isFinite()) zoomProgress.coerceIn(0f, 1f) else 0f
+        if (isDraggingOrCanceling) {
+            return (1f - smoothstep(blend)).coerceIn(0f, 1f)
+        }
+        if (isClosing) {
+            val revealT = smoothstep(((0.84f - p) / 0.42f).coerceIn(0f, 1f))
+            return (1f - blend * (1f - revealT)).coerceIn(0f, 1f)
+        }
+        return 1f
+    }
+
+    /**
+     * Opacity of the captured dynamic video frame over the static source cover inside Layer C's
+     * shrinking tile during `CLOSING` (`1f` near top of collapse, crossfading to `0f` by landing).
+     */
+    fun computeDynamicFrameToStaticCrossfade(
+        zoomProgress: Float,
+        dynamicBlend: Float,
+    ): Float {
+        val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
+        if (blend <= VISIBLE_THRESHOLD) return 0f
+        val p = if (zoomProgress.isFinite()) zoomProgress.coerceIn(0f, 1f) else 0f
+        return (smoothstep(((p - 0.18f) / 0.50f).coerceIn(0f, 1f)) * blend).coerceIn(0f, 1f)
     }
 
     fun smoothstep(t: Float): Float {

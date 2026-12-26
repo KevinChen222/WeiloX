@@ -3,10 +3,13 @@ package com.amplayer.navidrome.ui.artwork
 import android.content.Context
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.network.SharedOkHttpClient
 import com.amplayer.navidrome.core.source.AnimatedArtworkSourceKind
+import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
+import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.data.AnimatedArtworkPrefsSnapshot
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -40,11 +43,13 @@ class AnimatedArtworkResolver internal constructor(
     private val localSidecarResolver: (Album, List<Song>) -> PluginAnimatedArtworkSpec? = { album, songs ->
         LocalAnimatedArtworkSidecarResolver.resolveDirectFileOnly(album, songs)
     },
+    private val pluginManagerProvider: () -> PluginManager? = { null },
 ) {
     @Inject
     constructor(
         @ApplicationContext appContext: Context,
         optionalSourceRegistry: Optional<SourceRegistry>,
+        optionalPluginManager: Optional<PluginManager>,
         @SharedOkHttpClient okHttpClient: OkHttpClient,
     ) : this(
         sourceRegistryProvider = { optionalSourceRegistry.orElse(null) },
@@ -54,6 +59,7 @@ class AnimatedArtworkResolver internal constructor(
         localSidecarResolver = { album, songs ->
             LocalAnimatedArtworkSidecarResolver.resolve(appContext, album, songs)
         },
+        pluginManagerProvider = { optionalPluginManager.orElse(null) },
     )
 
     private val cacheLock = Any()
@@ -61,13 +67,105 @@ class AnimatedArtworkResolver internal constructor(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>?): Boolean =
             size > MAX_CACHE_ENTRIES
     }
+    private val observedPluginRevisions = HashMap<ServerId, PluginCacheRevision>()
 
     private data class CacheEntry(val spec: PluginAnimatedArtworkSpec?)
+
+    private data class PluginCacheRevision(
+        val packageId: String,
+        val version: String?,
+        val contentSha256: String?,
+        val updatedAtEpochMs: Long,
+        val enabled: Boolean,
+        val supportsAnimatedArtwork: Boolean,
+    )
 
     fun clearCache() {
         synchronized(cacheLock) {
             resolvedCache.clear()
         }
+    }
+
+    /**
+     * Evicts all cached animated artwork resolutions scoped to [serverId].
+     */
+    fun invalidateForServer(serverId: ServerId): Int {
+        val prefix = "${serverId.value}|"
+        return synchronized(cacheLock) {
+            removeMatchingKeysLocked { key -> key.startsWith(prefix) }
+        }
+    }
+
+    /**
+     * Evicts all cached animated artwork resolutions belonging to any instance of [pluginPackageId]
+     * (`plugin:<packageId>` and `plugin:<packageId>@<instanceId>`).
+     */
+    fun invalidateForPluginPackage(pluginPackageId: String): Int {
+        val normalizedPackageId = pluginPackageId
+            .trim()
+            .removePrefix(ServerId.PLUGIN_PREFIX)
+            .substringBefore(ServerId.INSTANCE_SEPARATOR)
+            .trim()
+        if (normalizedPackageId.isEmpty()) return 0
+        val exactServerPrefix = "${ServerId.PLUGIN_PREFIX}$normalizedPackageId|"
+        val instancePrefix = "${ServerId.PLUGIN_PREFIX}$normalizedPackageId${ServerId.INSTANCE_SEPARATOR}"
+        return synchronized(cacheLock) {
+            removeMatchingKeysLocked { key ->
+                key.startsWith(exactServerPrefix) || key.startsWith(instancePrefix)
+            }
+        }
+    }
+
+    /**
+     * Reconciles the latest [InstalledPlugin] snapshot against previously observed plugin
+     * revisions, automatically evicting cached entries for any plugin that was hot-updated,
+     * reloaded, toggled, added over a stale negative cache, or uninstalled.
+     */
+    fun reconcileInstalledPlugins(plugins: List<InstalledPlugin>): Int = synchronized(cacheLock) {
+        val nextRevisions = HashMap<ServerId, PluginCacheRevision>(plugins.size)
+        for (plugin in plugins) {
+            nextRevisions[plugin.serverId] = PluginCacheRevision(
+                packageId = plugin.packageId,
+                version = plugin.version,
+                contentSha256 = plugin.contentSha256,
+                updatedAtEpochMs = plugin.updatedAtEpochMs,
+                enabled = plugin.enabled,
+                supportsAnimatedArtwork = plugin.capabilities.supportsAnimatedArtwork,
+            )
+        }
+        val invalidatedServers = HashSet<ServerId>()
+        for ((serverId, previous) in observedPluginRevisions) {
+            val next = nextRevisions[serverId]
+            if (next == null || next != previous) {
+                invalidatedServers += serverId
+            }
+        }
+        if (resolvedCache.isNotEmpty()) {
+            for (serverId in nextRevisions.keys) {
+                if (serverId !in observedPluginRevisions) {
+                    invalidatedServers += serverId
+                }
+            }
+        }
+        observedPluginRevisions.clear()
+        observedPluginRevisions.putAll(nextRevisions)
+        if (invalidatedServers.isEmpty()) return@synchronized 0
+        removeMatchingKeysLocked { key ->
+            val serverValue = key.substringBefore('|')
+            ServerId(serverValue) in invalidatedServers
+        }
+    }
+
+    private fun removeMatchingKeysLocked(predicate: (String) -> Boolean): Int {
+        var removed = 0
+        val iterator = resolvedCache.entries.iterator()
+        while (iterator.hasNext()) {
+            if (predicate(iterator.next().key)) {
+                iterator.remove()
+                removed++
+            }
+        }
+        return removed
     }
 
     /**
@@ -81,6 +179,10 @@ class AnimatedArtworkResolver internal constructor(
         isWifiConnected: Boolean,
     ): PluginAnimatedArtworkSpec? {
         if (!prefs.enabled) return null
+
+        if (!album.serverId.isLocalFolderId) {
+            pluginManagerProvider()?.installedPlugins?.value?.let(::reconcileInstalledPlugins)
+        }
 
         val endpoint = if (prefs.externalSourceEnabled) prefs.sanitizedExternalEndpointUrl else null
         val firstSongPath = songs.firstOrNull()?.path?.trim().orEmpty()

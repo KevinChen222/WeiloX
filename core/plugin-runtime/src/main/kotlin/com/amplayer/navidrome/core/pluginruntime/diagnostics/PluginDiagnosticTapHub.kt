@@ -161,35 +161,32 @@ internal object PluginDiagnosticLogStoreSupport {
             ?.takeIf { it.isNotEmpty() }
             ?.take(maxChars)
 
-    fun isSuffixOf(
-        candidateSuffix: List<PluginDiagnosticLogEntry>,
+    fun isSubsetOf(
+        candidateSubset: List<PluginDiagnosticLogEntry>,
         full: List<PluginDiagnosticLogEntry>,
     ): Boolean {
-        if (candidateSuffix.isEmpty() || candidateSuffix.size > full.size) return false
-        val offset = full.size - candidateSuffix.size
-        for (i in candidateSuffix.indices) {
-            if (full[offset + i] != candidateSuffix[i]) return false
-        }
-        return true
+        if (candidateSubset.isEmpty() || candidateSubset.size > full.size) return false
+        val fullSet = HashSet<PluginDiagnosticLogEntry>(full.size * 2).apply { addAll(full) }
+        return candidateSubset.all { it in fullSet }
     }
 
-    fun findTailOverlapCount(
+    fun mergeDiskAndInMemory(
         diskEntries: List<PluginDiagnosticLogEntry>,
         inMemory: List<PluginDiagnosticLogEntry>,
-    ): Int {
-        val maxCheck = minOf(diskEntries.size, inMemory.size)
-        for (len in maxCheck downTo 1) {
-            var matches = true
-            val diskStart = diskEntries.size - len
-            for (i in 0 until len) {
-                if (diskEntries[diskStart + i] != inMemory[i]) {
-                    matches = false
-                    break
-                }
+    ): List<PluginDiagnosticLogEntry> {
+        val combined = ArrayList<PluginDiagnosticLogEntry>(diskEntries.size + inMemory.size)
+        val seen = HashSet<PluginDiagnosticLogEntry>((diskEntries.size + inMemory.size) * 2)
+        for (entry in diskEntries) {
+            if (seen.add(entry)) {
+                combined.add(entry)
             }
-            if (matches) return len
         }
-        return 0
+        for (entry in inMemory) {
+            if (seen.add(entry)) {
+                combined.add(entry)
+            }
+        }
+        return combined
     }
 
     private fun capFieldWithMarker(raw: String, maxChars: Int): String =

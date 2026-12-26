@@ -553,6 +553,101 @@ class AlbumMetadataFormatterTest {
         assertNull(emptyMeta.dynamicRangeDr)
     }
 
+    @Test
+    fun `resolveAlbumQualityBadges returns dual Dolby Atmos and Lossless or Hi-Res badges when both apply`() {
+        val dualLossless1 = sampleSong(
+            id = "tv1",
+            suffix = "flac",
+            samplingRateHz = 44_100,
+            sourcePayloadJson = """{"audioTraits":["atmos","lossless"]}""",
+        )
+        val dualLossless2 = sampleSong(
+            id = "tv2",
+            suffix = "flac",
+            samplingRateHz = 48_000,
+            sourcePayloadJson = """{"audioTraits":["atmos","lossless"]}""",
+        )
+        assertEquals(
+            listOf(AudioQualityBadge.DolbyAtmos, AudioQualityBadge.Lossless),
+            AlbumMetadataFormatter.resolveAlbumQualityBadges(listOf(dualLossless1, dualLossless2)),
+        )
+
+        val dualHiRes = sampleSong(
+            id = "tv-hr",
+            suffix = "flac",
+            isHiRes = true,
+            sourcePayloadJson = """{"qualities":["atmos","hires","lossless"]}""",
+        )
+        assertEquals(
+            listOf(AudioQualityBadge.DolbyAtmos, AudioQualityBadge.HiResLossless),
+            AlbumMetadataFormatter.resolveAlbumQualityBadges(listOf(dualLossless1, dualHiRes)),
+        )
+
+        val atmosSuffixWithLosslessTrait = sampleSong(
+            id = "atmos-ll",
+            suffix = "eac3joc",
+            sourcePayloadJson = """{"audioTraits":["atmos","lossless"]}""",
+        )
+        assertEquals(
+            listOf(AudioQualityBadge.DolbyAtmos, AudioQualityBadge.Lossless),
+            AlbumMetadataFormatter.resolveAlbumQualityBadges(listOf(atmosSuffixWithLosslessTrait)),
+        )
+    }
+
+    @Test
+    fun `resolveAlbumQualityBadges preserves single-badge behavior and never pairs Dolby Atmos with lossy`() {
+        val atmosOnly = sampleSong(id = "a1", suffix = "eac3joc", samplingRateHz = 48_000, bitRateKbps = 768)
+        val flacOnly = sampleSong(id = "f1", suffix = "flac", samplingRateHz = 44_100)
+        val hiResOnly = sampleSong(id = "h1", suffix = "flac", samplingRateHz = 96_000)
+        val mp3Only = sampleSong(id = "m1", suffix = "mp3", bitRateKbps = 320)
+        val atmosPlusLossy = sampleSong(
+            id = "al1",
+            suffix = "aac",
+            bitRateKbps = 256,
+            sourcePayloadJson = """{"audioTraits":["atmos","lossy-stereo"]}""",
+        )
+
+        assertEquals(emptyList<AudioQualityBadge>(), AlbumMetadataFormatter.resolveAlbumQualityBadges(emptyList()))
+        assertEquals(listOf(AudioQualityBadge.DolbyAtmos), AlbumMetadataFormatter.resolveAlbumQualityBadges(listOf(atmosOnly)))
+        assertEquals(listOf(AudioQualityBadge.Lossless), AlbumMetadataFormatter.resolveAlbumQualityBadges(listOf(flacOnly)))
+        assertEquals(listOf(AudioQualityBadge.HiResLossless), AlbumMetadataFormatter.resolveAlbumQualityBadges(listOf(hiResOnly)))
+        assertEquals(
+            listOf(AudioQualityBadge.Lossy(AudioFormat.MP3, bitRateKbps = 320)),
+            AlbumMetadataFormatter.resolveAlbumQualityBadges(listOf(mp3Only)),
+        )
+        // Partial-Dolby album (without dual traits or album-level spatial metadata) stays single Lossless.
+        assertEquals(
+            listOf(AudioQualityBadge.Lossless),
+            AlbumMetadataFormatter.resolveAlbumQualityBadges(listOf(atmosOnly, flacOnly)),
+        )
+        // Spatial + lossy stereo only shows Dolby Atmos (never pairs Atmos with AAC 256kbps).
+        assertEquals(
+            listOf(AudioQualityBadge.DolbyAtmos),
+            AlbumMetadataFormatter.resolveAlbumQualityBadges(listOf(atmosPlusLossy)),
+        )
+
+        // Album-level audioTraits supports dual badges even before tracks load or with probed primary badge.
+        val albumWithTraits = Album(
+            id = "alb-1989",
+            serverId = testServerId,
+            title = "1989 (Taylor's Version)",
+            displayArtist = "Taylor Swift",
+            sourcePayloadJson = """{"audioTraits":["atmos","lossless"]}""",
+        )
+        assertEquals(
+            listOf(AudioQualityBadge.DolbyAtmos, AudioQualityBadge.Lossless),
+            AlbumMetadataFormatter.resolveAlbumQualityBadges(songs = emptyList(), album = albumWithTraits),
+        )
+        assertEquals(
+            listOf(AudioQualityBadge.DolbyAtmos, AudioQualityBadge.HiResLossless),
+            AlbumMetadataFormatter.resolveAlbumQualityBadges(
+                songs = listOf(flacOnly),
+                primaryResolvedBadge = AudioQualityBadge.HiResLossless,
+                album = albumWithTraits,
+            ),
+        )
+    }
+
     private fun sampleSong(
         id: String,
         suffix: String?,
@@ -560,6 +655,8 @@ class AlbumMetadataFormatterTest {
         bitRateKbps: Int? = null,
         bitDepth: Int? = null,
         samplingRateHz: Int? = null,
+        isHiRes: Boolean = false,
+        sourcePayloadJson: String? = null,
     ): Song = Song(
         id = id,
         serverId = testServerId,
@@ -571,5 +668,7 @@ class AlbumMetadataFormatterTest {
         bitRateKbps = bitRateKbps,
         bitDepth = bitDepth,
         samplingRateHz = samplingRateHz,
+        isHiRes = isHiRes,
+        sourcePayloadJson = sourcePayloadJson,
     )
 }

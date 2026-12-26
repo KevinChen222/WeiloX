@@ -110,9 +110,21 @@
       }
 
       Promise.resolve(__hostHttpRequest(JSON.stringify(payload))).then(function (rawJson) {
-        if (cancelled || typeof cb !== 'function') return;
-        var resp = JSON.parse(rawJson);
+        var resp;
+        try {
+          resp = JSON.parse(rawJson);
+        } catch (parseErr) {
+          if (!cancelled && typeof cb === 'function') {
+            cb(parseErr instanceof Error ? parseErr : new Error(String(parseErr || 'Failed to parse host HTTP response')), null, null);
+          }
+          return;
+        }
+        if (cancelled || typeof cb !== 'function') {
+          releaseHostHttpBodies(resp);
+          return;
+        }
         if (resp.error && (resp.status === 0 || resp.errorCode)) {
+          releaseHostHttpBodies(resp);
           var lxErr = new Error(resp.error);
           if (typeof resp.errorCode === 'string' && resp.errorCode) lxErr.code = resp.errorCode;
           if (typeof resp.status === 'number' && resp.status > 0) lxErr.httpStatus = resp.status;
@@ -121,7 +133,9 @@
           cb(lxErr, null, null);
           return;
         }
-        var rawBody = resp.bodyText != null ? resp.bodyText : '';
+        var rawBody = takeHostHttpBody(resp, 'bodyText', 'bodyTextHandle');
+        rawBody = rawBody != null ? rawBody : '';
+        releaseHostHttpBodies(resp);
         var parsedBody = rawBody;
         try {
           if (rawBody && (rawBody.charAt(0) === '{' || rawBody.charAt(0) === '[')) {

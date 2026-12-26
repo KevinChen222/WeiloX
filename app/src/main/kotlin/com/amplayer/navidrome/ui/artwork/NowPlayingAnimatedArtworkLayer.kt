@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.model.Album
@@ -157,6 +158,8 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
                 .height(videoStageHeight)
                 .align(Alignment.TopCenter)
                 .graphicsLayer {
+                    // Anchor scaling to the top-center edge so the cover stays flush at y = 0.
+                    transformOrigin = TransformOrigin(0.5f, 0f)
                     val scale = 0.96f + 0.04f * snapshot.viewportExpandProgress
                     scaleX = scale
                     scaleY = scale
@@ -171,11 +174,6 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
                 topScrimStops = meltSpec.topScrimStops,
                 alphaProvider = { snapshot.backgroundBlendProgress },
                 modifier = Modifier.fillMaxSize(),
-            )
-            AnimatedArtworkTopStatusBarScrim(
-                topLuminance = pageState.edgeSample?.topLuminance ?: 0.5f,
-                alphaProvider = { snapshot.backgroundBlendProgress },
-                modifier = Modifier.align(Alignment.TopCenter),
             )
         }
     }

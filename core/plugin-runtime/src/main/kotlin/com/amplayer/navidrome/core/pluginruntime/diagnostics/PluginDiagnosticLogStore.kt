@@ -124,15 +124,19 @@ class PluginDiagnosticLogStore(
                 tapHub.recordEvictions(evicted)
             }
             entries.addLast(recorded)
+            val executor = ioExecutor
+            if (storageFile != null && executor != null) {
+                // Enqueue on the single-threaded async writer inside `lock` (O(1) non-blocking
+                // queue offer) so disk JSONL order matches in-memory `entries`/`seq` order.
+                runCatching { executor.execute { appendEntryToDisk(recorded) } }
+            }
             recorded
         }
 
         tapHub.dispatch(entry)
 
-        if (storageFile != null) {
-            scheduleIo {
-                appendEntryToDisk(entry)
-            }
+        if (storageFile != null && ioExecutor == null) {
+            appendEntryToDisk(entry)
         }
     }
 
@@ -278,20 +282,13 @@ class PluginDiagnosticLogStore(
             }
             if (diskEntries.isEmpty()) return
             val inMemory = entries.toList()
-            // If disk was compacted by maxFileBytes before first read, diskEntries may already be
-            // a strict suffix of inMemory; keep inMemory as-is to avoid duplicate/reordered lines.
-            if (PluginDiagnosticLogStoreSupport.isSuffixOf(candidateSuffix = diskEntries, full = inMemory)) return
+            // If every disk entry is already present in memory (e.g., fresh session or pre-read
+            // byte compaction), keep inMemory as-is to preserve exact sequence order with no dupes.
+            if (PluginDiagnosticLogStoreSupport.isSubsetOf(candidateSubset = diskEntries, full = inMemory)) return
             entries.clear()
-            // Keep historical disk entries first, then any entries logged before lazy hydration,
-            // deduplicating overlapping tail entries written before the first read.
-            val combined = ArrayList<PluginDiagnosticLogEntry>(diskEntries.size + inMemory.size)
-            combined.addAll(diskEntries)
-            if (inMemory.isNotEmpty()) {
-                val overlap = PluginDiagnosticLogStoreSupport.findTailOverlapCount(diskEntries, inMemory)
-                for (i in overlap until inMemory.size) {
-                    combined.add(inMemory[i])
-                }
-            }
+            // Keep historical disk entries first, then any in-memory entries not already persisted,
+            // deduplicating via HashSet so minor write-order skew cannot duplicate the timeline.
+            val combined = PluginDiagnosticLogStoreSupport.mergeDiskAndInMemory(diskEntries, inMemory)
             val startIdx = (combined.size - maxEntries).coerceAtLeast(0)
             if (startIdx > 0) {
                 tapHub.recordEvictions(startIdx.toLong())

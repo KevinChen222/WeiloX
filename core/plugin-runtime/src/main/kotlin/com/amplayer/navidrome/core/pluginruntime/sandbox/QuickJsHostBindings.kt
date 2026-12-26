@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.source.PluginSourceException
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -82,6 +83,26 @@ internal data class JsErrorMetaPayload(
     val unknownRecovery: Boolean = false,
 )
 
+@Serializable
+private data class JsHttpResponseEnvelope(
+    val status: Int,
+    val statusText: String = "",
+    val url: String = "",
+    val headers: Map<String, String> = emptyMap(),
+    val multiHeaders: Map<String, List<String>> = emptyMap(),
+    val bodyText: String? = null,
+    val bodyBase64: String? = null,
+    val bodyTextHandle: String? = null,
+    val bodyBase64Handle: String? = null,
+    val error: String? = null,
+    val errorCode: String? = null,
+    val retryAfterMs: Long? = null,
+    val unknownRecovery: Boolean = false,
+    val certFingerprint: String? = null,
+    val certSubject: String? = null,
+    val certIssuer: String? = null,
+)
+
 internal fun PluginSourceException.toPluginHttpErrorResponse(): PluginHttpResponse = PluginHttpResponse(
     status = httpStatus ?: 0,
     error = message ?: code.name,
@@ -130,6 +151,7 @@ internal class QuickJsHostBindings(
         envInitJson: String,
         runnerConfigJson: String,
         httpBridge: SandboxHttpBridge,
+        httpBodyStore: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
         cheerioBridge: PluginCheerioBridge,
         activeHostIo: AtomicInteger,
         jsTurnStartNanos: AtomicLong,
@@ -137,8 +159,15 @@ internal class QuickJsHostBindings(
         isCancelled: () -> Boolean,
         settlement: QuickJsEvalSettlement,
     ) {
+        val bodyHandleSeq = AtomicLong(0L)
         qjs.function("__hostGetEnvInit") { envInitJson }
         qjs.function("__hostGetRunnerConfig") { runnerConfigJson }
+
+        // Take-once raw body retrieval avoids double-JSON-escaping multi-MB payloads across JNI.
+        qjs.function("__hostTakeHttpBody") { args ->
+            val handle = args.getOrNull(0)?.toString().orEmpty()
+            if (handle.isEmpty()) "" else httpBodyStore.remove(handle) ?: ""
+        }
 
         qjs.asyncFunction("__hostHttpRequest") { args ->
             if (isCancelled()) throw CancellationException("Sandbox evaluation cancelled")
@@ -162,7 +191,39 @@ internal class QuickJsHostBindings(
                     ex.toPluginHttpErrorResponse()
                 }
                 if (isCancelled()) throw CancellationException("Sandbox evaluation cancelled")
-                json.encodeToString(PluginHttpResponse.serializer(), resp)
+                val bodyTextHandle = resp.bodyText
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { body ->
+                        val handle = "bt_${bodyHandleSeq.incrementAndGet()}"
+                        httpBodyStore[handle] = body
+                        handle
+                    }
+                val bodyBase64Handle = resp.bodyBase64
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { body ->
+                        val handle = "b64_${bodyHandleSeq.incrementAndGet()}"
+                        httpBodyStore[handle] = body
+                        handle
+                    }
+                val envelope = JsHttpResponseEnvelope(
+                    status = resp.status,
+                    statusText = resp.statusText,
+                    url = resp.url,
+                    headers = resp.headers,
+                    multiHeaders = resp.multiHeaders,
+                    bodyText = if (bodyTextHandle != null) null else resp.bodyText,
+                    bodyBase64 = if (bodyBase64Handle != null) null else resp.bodyBase64,
+                    bodyTextHandle = bodyTextHandle,
+                    bodyBase64Handle = bodyBase64Handle,
+                    error = resp.error,
+                    errorCode = resp.errorCode,
+                    retryAfterMs = resp.retryAfterMs,
+                    unknownRecovery = resp.unknownRecovery,
+                    certFingerprint = resp.certFingerprint,
+                    certSubject = resp.certSubject,
+                    certIssuer = resp.certIssuer,
+                )
+                json.encodeToString(JsHttpResponseEnvelope.serializer(), envelope)
             } finally {
                 if (reqId.isNotEmpty()) activeRequestIds.remove(reqId)
                 jsTurnStartNanos.set(System.nanoTime())

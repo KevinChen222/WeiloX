@@ -87,6 +87,7 @@ import com.amplayer.navidrome.ui.artwork.AlbumDetailAnimatedArtworkBackdropLayer
 import com.amplayer.navidrome.ui.artwork.LocalAlbumHeroAnimatedHandoffProgress
 import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailAnimatedArtworkState
 import com.amplayer.navidrome.ui.artwork.resolveAlbumBackdropWithAnimatedHandoff
+import com.amplayer.navidrome.ui.artwork.resolveAlbumDetailInkPalette
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
@@ -294,6 +295,7 @@ fun AlbumDetailScreen(
     val (animatedArtworkRuntime, animatedArtworkState) = rememberAlbumDetailAnimatedArtworkState(
         album = album, songs = songs, staticBitmap = ambient.bitmap?.bitmap,
         isZoomTransitioning = isZoomTransitioning, isNavTransitioning = isNavTransitioning,
+        zoomPhase = zoomController?.phase,
     )
     val staticAlbumBackdrop = remember(ambient.palette, isDarkTheme, colors.bgCanvas) {
         resolveAlbumBackdropFallback(ambient.palette, isDarkTheme, colors.bgCanvas)
@@ -383,50 +385,26 @@ fun AlbumDetailScreen(
         resolveAlbumTrackNumberSlotWidthForDiscGroups(discGroups)
     }
 
-    // Cover-luminance-driven foreground hierarchy: deep black ink over light covers (white / pastel
-    // matcha green), crisp white ink over dark covers — invariant across Light / Dark / OLED themes.
-    val primaryInk = if (isLightBackdrop) Color(0xFF0A0A0C) else Color.White
-    val animatedTopBarIconInk by animateColorAsState(
+    // Cover-luminance-driven foreground hierarchy continuously interpolated across static <-> animated
+    // handoff blend so titles, icons, dividers, and action pills never invert-flash on a single frame.
+    val inkPalette = remember(staticAlbumBackdrop, animatedArtworkState.albumMeltSpec, animatedArtworkState.handoffProgress) {
+        resolveAlbumDetailInkPalette(staticAlbumBackdrop, animatedArtworkState)
+    }
+    val primaryInk = inkPalette.primaryInk
+    val staticAnimatedTopBarIconInk by animateColorAsState(
         targetValue = primaryInk,
         animationSpec = tween(durationMillis = DetailCornerChromeMetrics.MODE_TRANSITION_DURATION_MS),
         label = "album_detail_topbar_icon_ink",
     )
-    val artistInk = if (isLightBackdrop) Color(0xFF0A0A0C).copy(alpha = 0.92f) else Color.White.copy(alpha = 0.96f)
-    val metaInk = if (isLightBackdrop) {
-        Color(0xFF0A0A0C).copy(alpha = if (albumBackdrop.tone >= 88f) 0.52f else 0.64f)
-    } else {
-        Color.White.copy(alpha = 0.76f)
-    }
-    val descriptionInk = if (isLightBackdrop) {
-        Color(0xFF0A0A0C).copy(alpha = 0.84f)
-    } else {
-        Color.White.copy(alpha = 0.80f)
-    }
-    val secondaryInk = if (isLightBackdrop) {
-        Color(0xFF0A0A0C).copy(alpha = if (albumBackdrop.tone >= 88f) 0.48f else 0.62f)
-    } else {
-        Color.White.copy(alpha = 0.66f)
-    }
-    val trackMoreInk = if (isLightBackdrop) {
-        Color(0xFF0A0A0C).copy(alpha = if (albumBackdrop.tone >= 88f) 0.52f else 0.66f)
-    } else {
-        Color.White.copy(alpha = 0.72f)
-    }
-    val hairlineDivider = if (isLightBackdrop) {
-        Color(0xFF0A0A0C).copy(alpha = if (albumBackdrop.tone >= 88f) 0.10f else 0.13f)
-    } else {
-        Color.White.copy(alpha = 0.14f)
-    }
-    val actionCircleFill = if (isLightBackdrop) {
-        Color.Black.copy(alpha = if (albumBackdrop.tone >= 88f) 0.075f else 0.095f)
-    } else {
-        Color.White.copy(alpha = 0.14f)
-    }
-    val actionCircleBorder = if (isLightBackdrop) {
-        Color.Black.copy(alpha = 0.06f)
-    } else {
-        Color.White.copy(alpha = 0.10f)
-    }
+    val animatedTopBarIconInk = if (animatedArtworkState.handoffProgress > 0.002f) primaryInk else staticAnimatedTopBarIconInk
+    val artistInk = inkPalette.artistInk
+    val metaInk = inkPalette.metaInk
+    val descriptionInk = inkPalette.descriptionInk
+    val secondaryInk = inkPalette.secondaryInk
+    val trackMoreInk = inkPalette.trackMoreInk
+    val hairlineDivider = inkPalette.hairlineDivider
+    val actionCircleFill = inkPalette.actionCircleFill
+    val actionCircleBorder = inkPalette.actionCircleBorder
 
     val normalizedDescription = remember(albumDescription) {
         AlbumMetadataFormatter.normalizeAlbumDescription(albumDescription)
@@ -441,13 +419,15 @@ fun AlbumDetailScreen(
         animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
         label = "album_top_scrim_backdrop_color",
     )
-    val topScrimRampPx = with(density) { 18.dp.toPx() }
-    val topScrimAlphaProvider: () -> Float = remember(listState, topScrimRampPx, topChromeAlphaProvider) {
+    val topScrimStartOffsetPx = with(density) { 72.dp.toPx() }
+    val topScrimRampPx = with(density) { 64.dp.toPx() }
+    val topScrimAlphaProvider: () -> Float = remember(listState, topScrimStartOffsetPx, topScrimRampPx, topChromeAlphaProvider) {
         {
             val scrollAlpha = computeAlbumTopScrimAlpha(
                 firstVisibleItemIndex = listState.firstVisibleItemIndex,
                 firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
                 rampPx = topScrimRampPx,
+                startOffsetPx = topScrimStartOffsetPx,
             )
             val chromeAlpha = topChromeAlphaProvider?.invoke()?.coerceIn(0f, 1f) ?: 1f
             (scrollAlpha * chromeAlpha).coerceIn(0f, 1f)
@@ -526,6 +506,7 @@ fun AlbumDetailScreen(
                     scrollOffsetPxProvider = {
                         if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else viewportHeightPx
                     },
+                    zoomController = zoomController,
                     modifier = Modifier.fillMaxSize(),
                 )
 
@@ -871,11 +852,14 @@ internal fun computeAlbumTopScrimAlpha(
     firstVisibleItemIndex: Int,
     firstVisibleItemScrollOffset: Int,
     rampPx: Float,
+    startOffsetPx: Float = 0f,
 ): Float {
     if (firstVisibleItemIndex > 0) return 1f
-    if (firstVisibleItemScrollOffset <= 0) return 0f
+    val safeStart = if (startOffsetPx.isFinite() && startOffsetPx > 0f) startOffsetPx else 0f
+    val effectiveOffset = firstVisibleItemScrollOffset.toFloat() - safeStart
+    if (effectiveOffset <= 0f) return 0f
     val safeRamp = if (rampPx.isFinite() && rampPx > 1f) rampPx else 1f
-    return (firstVisibleItemScrollOffset.toFloat() / safeRamp).coerceIn(0f, 1f)
+    return (effectiveOffset / safeRamp).coerceIn(0f, 1f)
 }
 
 private const val ALBUM_LOAD_MORE_PREFETCH_THRESHOLD: Int = 15

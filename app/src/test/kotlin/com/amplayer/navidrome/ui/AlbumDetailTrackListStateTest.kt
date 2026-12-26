@@ -6,6 +6,9 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.server.ServerEndpointDraft
 import com.amplayer.navidrome.ui.server.ServerEndpointDraftLogic
+import androidx.compose.ui.graphics.Color
+import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
+import com.amplayer.navidrome.ui.artwork.resolveAlbumDetailInkPaletteForBlend
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -186,5 +189,37 @@ class AlbumDetailTrackListStateTest {
         assertEquals(1f, computeAlbumTopScrimAlpha(0, 54, rampPx = 54f), 1e-5f)
         assertEquals(1f, computeAlbumTopScrimAlpha(0, 120, rampPx = 54f), 1e-5f)
         assertEquals(1f, computeAlbumTopScrimAlpha(1, 0, rampPx = 54f), 1e-5f)
+    }
+
+    @Test
+    fun albumTopScrimAlphaDelaysActivationUntilStartOffsetThreshold() {
+        assertEquals(0f, computeAlbumTopScrimAlpha(0, 0, rampPx = 192f, startOffsetPx = 216f), 1e-5f)
+        assertEquals(0f, computeAlbumTopScrimAlpha(0, 54, rampPx = 192f, startOffsetPx = 216f), 1e-5f)
+        assertEquals(0f, computeAlbumTopScrimAlpha(0, 216, rampPx = 192f, startOffsetPx = 216f), 1e-5f)
+        assertEquals(0.5f, computeAlbumTopScrimAlpha(0, 312, rampPx = 192f, startOffsetPx = 216f), 1e-5f)
+        assertEquals(1f, computeAlbumTopScrimAlpha(0, 408, rampPx = 192f, startOffsetPx = 216f), 1e-5f)
+        assertEquals(1f, computeAlbumTopScrimAlpha(1, 0, rampPx = 192f, startOffsetPx = 216f), 1e-5f)
+    }
+
+    @Test
+    fun albumDetailInkPaletteInterpolatesContinuouslyWithoutThresholdInvertFlash() {
+        val lightStaticBackdrop = AlbumBackdropPalette(
+            coverArtId = "cov-light",
+            backgroundColor = Color(0xFFF5F5F7),
+            isLightBackdrop = true,
+            isAchromatic = true,
+            tone = 96f,
+        )
+        val atZero = resolveAlbumDetailInkPaletteForBlend(lightStaticBackdrop, meltIsLightBackdrop = false, blend = 0f)
+        val at44 = resolveAlbumDetailInkPaletteForBlend(lightStaticBackdrop, meltIsLightBackdrop = false, blend = 0.44f)
+        val at45 = resolveAlbumDetailInkPaletteForBlend(lightStaticBackdrop, meltIsLightBackdrop = false, blend = 0.45f)
+        val atOne = resolveAlbumDetailInkPaletteForBlend(lightStaticBackdrop, meltIsLightBackdrop = false, blend = 1f)
+
+        assertEquals(Color(0xFF0A0A0C), atZero.primaryInk)
+        assertEquals(Color.White, atOne.primaryInk)
+        // Must vary by ~1% between 0.44 and 0.45 instead of snapping from black to white!
+        val deltaRed = kotlin.math.abs(at45.primaryInk.red - at44.primaryInk.red)
+        assertTrue("Primary ink jumped abruptly at 0.44->0.45 (deltaRed=$deltaRed)", deltaRed < 0.02f)
+        assertTrue("Mid-blend primary ink should be genuinely interpolated", at45.primaryInk.red in 0.40f..0.52f)
     }
 }

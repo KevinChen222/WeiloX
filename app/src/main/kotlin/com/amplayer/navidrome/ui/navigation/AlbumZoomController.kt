@@ -24,7 +24,9 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -233,11 +235,17 @@ class AlbumZoomController(
     internal var underlayPivotInRoot: Offset = Offset.Zero
     private val frameMemo = AlbumZoomFrameMemo()
 
-    /** Backing color captured from the active session's card, carried across demotions. */
+    /** Backing color & dynamic artwork handoff state captured from the active session. */
     internal var activeCardBackingColor: Color by mutableStateOf(Color.Transparent)
-
-    /** Whether the active session's card sits on a light backdrop. */
     internal var activeCardIsLightBackdrop: Boolean by mutableStateOf(false)
+    internal var activeDynamicArtworkProgress: Float by mutableFloatStateOf(0f)
+    internal var activeDynamicBackdropColor: Color? by mutableStateOf(null)
+    internal var activeDynamicFrameBitmap: ImageBitmap? by mutableStateOf(null)
+
+    internal fun dynamicDismissSharedCoverAlpha(): Float = AnimatedArtworkTransitionMath.computeDynamicDismissSharedCoverAlpha(
+        zoomProgress = effectiveVisualProgress, dynamicBlend = activeDynamicArtworkProgress,
+        isDraggingOrCanceling = phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING, isClosing = phase == JellyZoomPhase.CLOSING,
+    )
 
     private var nextRetiringFlightId: Long = 1L
 
@@ -1028,6 +1036,7 @@ class AlbumZoomController(
             activeCoverPainter = pickedRetiring.coverPainter
             activeCardBackingColor = pickedRetiring.cardBackingColor
             activeCardIsLightBackdrop = pickedRetiring.isLightBackdrop
+            activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null
             isHeroArtworkComposed = false; isSourceArtworkComposed = true
             closingFromScrolledHero = false; closingFromMidOpen = false
             fallbackCloseAnchorInRoot = null
@@ -1035,21 +1044,16 @@ class AlbumZoomController(
                 pickedRetiring.closingOriginRect == null &&
                 abs(pickedRetiring.offsetPx.x) < 1f &&
                 abs(pickedRetiring.offsetPx.y) < 1f
-            isOffscreenDissolving = false
-            navPushHandoffTargetEntryId = null
+            isOffscreenDissolving = false; navPushHandoffTargetEntryId = null
             heroArtworkBoundsInRoot = pickedRetiring.heroArtworkBoundsInRoot
             liveActiveAnchorBoundsInRoot = pickedRetiring.liveBoundsInRoot
             liveActiveAnchorVisibleBoundsInRoot = pickedRetiring.liveVisibleBoundsInRoot
-            closingOriginRect = null
-            closingOriginCornerPx = null
+            closingOriginRect = null; closingOriginCornerPx = null
             val pickedP = resolveRetiringEffectiveVisualProgress(pickedRetiring)
             val pickedOff = pickedRetiring.offsetPx
-            pendingInitialProgress = pickedP
-            pendingInitialOffset = pickedOff
-            activeTarget = target
-            activeAnchor = anchor
-            settledHandoffLatched = false
-            phase = JellyZoomPhase.OPENING
+            pendingInitialProgress = pickedP; pendingInitialOffset = pickedOff
+            activeTarget = target; activeAnchor = anchor
+            settledHandoffLatched = false; phase = JellyZoomPhase.OPENING
 
             activeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 progressAnim.snapTo(pickedP)
@@ -1066,17 +1070,15 @@ class AlbumZoomController(
         }
 
         openSessionId += 1L; activeCoverPainter = null
+        activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null
         isHeroArtworkComposed = false; isSourceArtworkComposed = true
         closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false
         isOffscreenDissolving = false; navPushHandoffTargetEntryId = null
         heroArtworkBoundsInRoot = null; liveActiveAnchorBoundsInRoot = null; liveActiveAnchorVisibleBoundsInRoot = null
         fallbackCloseAnchorInRoot = null; closingOriginRect = null; closingOriginCornerPx = null
-        pendingInitialProgress = 0f
-        pendingInitialOffset = Offset.Zero
-        activeTarget = target
-        activeAnchor = anchor
-        settledHandoffLatched = false
-        phase = JellyZoomPhase.OPENING
+        pendingInitialProgress = 0f; pendingInitialOffset = Offset.Zero
+        activeTarget = target; activeAnchor = anchor
+        settledHandoffLatched = false; phase = JellyZoomPhase.OPENING
 
         activeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             progressAnim.snapTo(0f)
@@ -1734,12 +1736,10 @@ class AlbumZoomController(
     }
 
     private fun clearState() {
-        activeTarget = null; activeAnchor = null
-        activeCoverPainter = null
-        activeCardBackingColor = Color.Transparent
-        activeCardIsLightBackdrop = false
-        liveActiveAnchorBoundsInRoot = null
-        liveActiveAnchorVisibleBoundsInRoot = null
+        activeTarget = null; activeAnchor = null; activeCoverPainter = null
+        activeCardBackingColor = Color.Transparent; activeCardIsLightBackdrop = false
+        activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null
+        liveActiveAnchorBoundsInRoot = null; liveActiveAnchorVisibleBoundsInRoot = null
         fallbackCloseAnchorInRoot = null; heroArtworkBoundsInRoot = null
         isHeroArtworkComposed = false; isSourceArtworkComposed = true
         closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false

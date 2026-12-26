@@ -103,4 +103,79 @@ class MusicModelsTest {
             )
         }
     }
+
+    @Test
+    fun songIsHiResParticipatesInSourceQualityBadgeWithoutOverridingExplicitLossyOrAtmos() {
+        val hiResNoSuffix = Song(
+            id = "s-hr-1",
+            serverId = serverId,
+            title = "Hi-Res Stream",
+            displayArtist = "Artist",
+            isHiRes = true,
+        )
+        assertEquals(AudioQualityBadge.HiResLossless, hiResNoSuffix.sourceQualityBadge)
+        assertTrue(hiResNoSuffix.isLosslessAudio)
+
+        val hiResFlacNoRate = Song(
+            id = "s-hr-2",
+            serverId = serverId,
+            title = "Hi-Res FLAC Without Sample Rate",
+            displayArtist = "Artist",
+            suffix = "flac",
+            isHiRes = true,
+        )
+        assertEquals(AudioQualityBadge.HiResLossless, hiResFlacNoRate.sourceQualityBadge)
+
+        val hiResMp3DoesNotUpgradeLossy = Song(
+            id = "s-hr-3",
+            serverId = serverId,
+            title = "MP3 Track",
+            displayArtist = "Artist",
+            suffix = "mp3",
+            bitRateKbps = 320,
+            isHiRes = true,
+        )
+        assertEquals(AudioQualityBadge.Lossy(AudioFormat.MP3, bitRateKbps = 320), hiResMp3DoesNotUpgradeLossy.sourceQualityBadge)
+
+        val atmosWithHiResKeepsSingleAtmosBadge = Song(
+            id = "s-hr-4",
+            serverId = serverId,
+            title = "Atmos + Hi-Res",
+            displayArtist = "Artist",
+            suffix = "eac3joc",
+            isHiRes = true,
+        )
+        assertEquals(AudioQualityBadge.DolbyAtmos, atmosWithHiResKeepsSingleAtmosBadge.sourceQualityBadge)
+        assertTrue(atmosWithHiResKeepsSingleAtmosBadge.hasSpatialAudio)
+    }
+
+    @Test
+    fun audioTraitSummaryParsesStandardPluginQualitiesAndAudioTraitsCleanly() {
+        val dualSong = Song(
+            id = "s-dual",
+            serverId = serverId,
+            title = "Style (Taylor's Version)",
+            displayArtist = "Taylor Swift",
+            sourcePayloadJson = """{"audioTraits":["atmos","lossless","lossy-stereo"]}""",
+        )
+        assertTrue(dualSong.hasSpatialAudio)
+        assertTrue(dualSong.audioTraits.hasDolbyAtmos)
+        assertTrue(dualSong.audioTraits.hasLossless)
+        assertFalse(dualSong.audioTraits.hasHiRes)
+        assertEquals(AudioQualityBadge.Lossless, dualSong.sourceQualityBadge)
+
+        val lossyOnly = AudioTraitSummary.fromTokens(listOf("lossy-stereo", "high", "standard", "320k"))
+        assertFalse(lossyOnly.hasAny)
+
+        val album = Album(
+            id = "alb-1989",
+            serverId = serverId,
+            title = "1989 (Taylor's Version)",
+            displayArtist = "Taylor Swift",
+            sourcePayloadJson = """{"audioTraits":["dolby-atmos","hi-res-lossless"]}""",
+        )
+        assertTrue(album.audioTraits.hasDolbyAtmos)
+        assertTrue(album.audioTraits.hasHiRes)
+        assertTrue(album.audioTraits.hasLossless)
+    }
 }

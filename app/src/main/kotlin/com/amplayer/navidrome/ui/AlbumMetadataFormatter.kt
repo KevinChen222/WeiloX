@@ -57,14 +57,8 @@ internal object AlbumMetadataFormatter {
         fallbackSongGenres: List<String> = emptyList(),
         maxGenres: Int = MAX_DISPLAY_GENRES,
         separator: String = GENRE_JOIN_SEPARATOR,
-    ): String? {
-        val resolved = resolveDisplayGenres(
-            albumGenres = albumGenres,
-            fallbackSongGenres = fallbackSongGenres,
-            maxGenres = maxGenres,
-        )
-        return resolved.takeIf { it.isNotEmpty() }?.joinToString(separator)
-    }
+    ): String? = resolveDisplayGenres(albumGenres, fallbackSongGenres, maxGenres)
+        .takeIf { it.isNotEmpty() }?.joinToString(separator)
 
     /**
      * Builds the text prefix preceding the audio quality badge in the album header metadata row,
@@ -77,11 +71,7 @@ internal object AlbumMetadataFormatter {
         maxGenres: Int = MAX_DISPLAY_GENRES,
         context: Context? = null,
     ): String = buildList {
-        formatDisplayGenres(
-            albumGenres = albumGenres,
-            fallbackSongGenres = fallbackSongGenres,
-            maxGenres = maxGenres,
-        )?.let(::add)
+        formatDisplayGenres(albumGenres, fallbackSongGenres, maxGenres)?.let(::add)
         year?.takeIf { it > 0 }?.let { validYear ->
             add(context?.getString(R.string.bm_year_label, validYear) ?: validYear.toString())
         }
@@ -235,14 +225,10 @@ internal object AlbumMetadataFormatter {
     )
 
     private fun isUnknownPlaceholder(badge: AudioQualityBadge): Boolean =
-        badge is AudioQualityBadge.Lossy &&
-            badge.format == AudioFormat.UNKNOWN &&
-            badge.codecLabel.isNullOrBlank()
+        badge is AudioQualityBadge.Lossy && badge.format == AudioFormat.UNKNOWN && badge.codecLabel.isNullOrBlank()
 
     private fun isGenericContainer(badge: AudioQualityBadge): Boolean =
-        badge is AudioQualityBadge.Lossy &&
-            badge.format == AudioFormat.UNKNOWN &&
-            badge.codecLabel in GENERIC_CONTAINER_LABELS
+        badge is AudioQualityBadge.Lossy && badge.format == AudioFormat.UNKNOWN && badge.codecLabel in GENERIC_CONTAINER_LABELS
 
     /**
      * Resolves the representative audio quality badge for an album's tracks:
@@ -339,8 +325,31 @@ internal object AlbumMetadataFormatter {
     }
 
     /**
-     * Maps an [AudioQualityBadge] to its localized compact album metadata label.
+     * Resolves single or dual album quality badges (spatial Dolby Atmos paired with Lossless or
+     * Hi-Res Lossless when both apply; single badge otherwise).
      */
+    fun resolveAlbumQualityBadges(
+        songs: List<Song>,
+        probedTracksBySongId: Map<String, AudioTrackInfo> = emptyMap(),
+        album: Album? = null,
+    ): List<AudioQualityBadge> = AlbumQualityBadgeResolver.resolve(
+        songs = songs,
+        primaryResolvedBadge = resolveAlbumQualityBadge(songs, probedTracksBySongId),
+        probedTracksBySongId = probedTracksBySongId,
+        album = album,
+    )
+
+    fun resolveAlbumQualityBadges(
+        songs: List<Song>,
+        primaryResolvedBadge: AudioQualityBadge?,
+        album: Album? = null,
+    ): List<AudioQualityBadge> = AlbumQualityBadgeResolver.resolve(
+        songs = songs,
+        primaryResolvedBadge = primaryResolvedBadge,
+        album = album,
+    )
+
+    /** Maps an [AudioQualityBadge] to its localized compact album metadata label. */
     fun resolveQualityLabel(
         badge: AudioQualityBadge?,
         hiResLosslessLabel: String = "Hi-Res Lossless",
@@ -353,12 +362,11 @@ internal object AlbumMetadataFormatter {
         else -> badge.label
     }
 
-    fun resolveQualityLabel(context: Context, badge: AudioQualityBadge?): String? =
-        resolveQualityLabel(
-            badge = badge,
-            hiResLosslessLabel = context.getString(R.string.player_badge_hi_res_lossless),
-            losslessLabel = context.getString(R.string.player_badge_lossless),
-        )
+    fun resolveQualityLabel(context: Context, badge: AudioQualityBadge?): String? = resolveQualityLabel(
+        badge = badge,
+        hiResLosslessLabel = context.getString(R.string.player_badge_hi_res_lossless),
+        losslessLabel = context.getString(R.string.player_badge_lossless),
+    )
 
     private val ATMOS_TRACK_PROFILES = setOf(
         AudioTrackProfile.EAC3_JOC,

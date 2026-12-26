@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.pluginruntime.adapter
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.AudioTraitSummary
 import com.amplayer.navidrome.core.model.PODCAST_EPISODE_ID_PREFIX
 import com.amplayer.navidrome.core.model.PODCAST_EPISODE_MEDIA_TYPE
 import com.amplayer.navidrome.core.model.Playlist
@@ -79,6 +80,16 @@ internal class PluginEntityMapper(
         val genres = PluginEntityRichMetadataMapper.parseGenres(raw)
             .ifEmpty { defaultAlbum?.genres ?: persistentListOf() }
         val starredAt = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "starredAtEpochMs", "starredAt", "starred")
+        val explicitSuffix = raw.str("suffix")?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitContentType = (raw.str("contentType") ?: raw.str("mimeType"))?.trim()?.takeIf { it.isNotEmpty() }
+        val inferredTraits = AudioTraitSummary.fromJsonObject(raw)
+        val effectiveIsHiRes = raw.bool("isHiRes") ?: inferredTraits.hasHiRes
+        val effectiveSuffix = explicitSuffix ?: when {
+            explicitContentType != null -> null
+            effectiveIsHiRes || inferredTraits.hasLossless -> "flac"
+            inferredTraits.hasDolbyAtmos -> "eac3joc"
+            else -> null
+        }
 
         return Song(
             id = id,
@@ -98,8 +109,8 @@ internal class PluginEntityMapper(
             year = year,
             durationMs = durationMs,
             sizeBytes = (raw.long("sizeBytes") ?: raw.long("size") ?: 0L).coerceAtLeast(0L),
-            suffix = raw.str("suffix")?.trim()?.takeIf { it.isNotEmpty() },
-            contentType = (raw.str("contentType") ?: raw.str("mimeType"))?.trim()?.takeIf { it.isNotEmpty() },
+            suffix = effectiveSuffix,
+            contentType = explicitContentType,
             bitRateKbps = (raw.int("bitRateKbps") ?: raw.int("bitRate") ?: raw.int("bitrateKbps"))?.takeIf { it > 0 },
             bitDepth = raw.int("bitDepth")?.takeIf { it > 0 },
             samplingRateHz = (raw.int("samplingRateHz") ?: raw.int("samplingRate"))?.takeIf { it > 0 },
@@ -114,7 +125,7 @@ internal class PluginEntityMapper(
             isExplicit = raw.bool("isExplicit") ?: raw.bool("explicit") ?: false,
             composers = PluginEntityRichMetadataMapper.parseStringList(raw["composers"]),
             createdAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "createdAtEpochMs", "createdAt", "created"),
-            isHiRes = raw.bool("isHiRes") ?: false,
+            isHiRes = effectiveIsHiRes,
             recordLabel = (raw.str("recordLabel") ?: raw.str("label")) ?: defaultAlbum?.recordLabel,
             catalogNumber = raw.str("catalogNumber") ?: defaultAlbum?.catalogNumber,
             releaseVersion = raw.str("releaseVersion") ?: defaultAlbum?.releaseVersion,

@@ -14,8 +14,13 @@ import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDiagnosticsBr
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkPlaybackPhase
 import com.amplayer.navidrome.core.source.AnimatedArtworkSourceKind
+import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
+import com.amplayer.navidrome.core.source.PluginBackupEntry
+import com.amplayer.navidrome.core.source.PluginImportResult
+import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.data.AnimatedArtworkPrefsSnapshot
@@ -380,5 +385,163 @@ class AnimatedArtworkContractAndAutomationTest {
         val (tallViewX, tallViewY) = FeatheredAnimatedArtworkView.computeCenterCropScale(1080, 1210, 1.0f)
         assertTrue("Square video inside slightly taller stage must scale X to center-crop", tallViewX > 1.1f)
         assertEquals(1f, tallViewY, 1e-4f)
+    }
+
+    @Test
+    fun `plugin hot-reload update and uninstall auto-invalidate matching animated artwork cache entries only`() = runTest {
+        val navHome = ServerId("plugin:weilox.navidrome@home")
+        val navOffice = ServerId("plugin:weilox.navidrome@office")
+        val otherServer = ServerId("plugin:weilox.navidrome2@main")
+
+        var navVideoUrl = "https://nas.example.com/v1/anim.mp4"
+        var navHomeCalls = 0
+        var navOfficeCalls = 0
+        var otherCalls = 0
+
+        fun fakeSourceFor(serverId: ServerId, urlProvider: () -> String, onCall: () -> Unit): MusicSource =
+            object : MusicSource {
+                override val serverId: ServerId = serverId
+                override val displayName: String = serverId.value
+                override val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                    supportsAnimatedArtwork = true,
+                )
+
+                override suspend fun resolveStream(
+                    song: Song,
+                    qualityTier: com.amplayer.navidrome.core.source.AudioQualityTier,
+                    forceRefresh: Boolean,
+                ) = null
+
+                override suspend fun getAnimatedArtwork(album: Album): Result<PluginAnimatedArtworkSpec?> {
+                    onCall()
+                    return Result.success(
+                        PluginAnimatedArtworkSpec(
+                            squareVideoUrl = urlProvider(),
+                            mimeType = "video/mp4",
+                            sourceKind = AnimatedArtworkSourceKind.NATIVE_SERVER,
+                        ),
+                    )
+                }
+            }
+
+        val sourcesById = mapOf(
+            navHome to fakeSourceFor(navHome, { navVideoUrl }, { navHomeCalls++ }),
+            navOffice to fakeSourceFor(navOffice, { navVideoUrl }, { navOfficeCalls++ }),
+            otherServer to fakeSourceFor(otherServer, { "https://other.example.com/static.mp4" }, { otherCalls++ }),
+        )
+        val registry = object : SourceRegistry {
+            override val sources: StateFlow<ImmutableList<MusicSource>> = MutableStateFlow(persistentListOf())
+            override fun getSource(serverId: ServerId): MusicSource? = sourcesById[serverId]
+            override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
+        }
+
+        val pluginNavHomeV1 = InstalledPlugin(
+            pluginId = "weilox.navidrome@home",
+            serverId = navHome,
+            name = "Navidrome Home",
+            version = "1.0.0",
+            contentSha256 = "sha-v1",
+            updatedAtEpochMs = 1_000L,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsAnimatedArtwork = true),
+            packageId = "weilox.navidrome",
+            instanceId = "home",
+        )
+        val pluginNavOfficeV1 = InstalledPlugin(
+            pluginId = "weilox.navidrome@office",
+            serverId = navOffice,
+            name = "Navidrome Office",
+            version = "1.0.0",
+            contentSha256 = "sha-v1",
+            updatedAtEpochMs = 1_000L,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsAnimatedArtwork = true),
+            packageId = "weilox.navidrome",
+            instanceId = "office",
+        )
+        val pluginOtherV1 = InstalledPlugin(
+            pluginId = "weilox.navidrome2@main",
+            serverId = otherServer,
+            name = "Other Plugin",
+            version = "1.0.0",
+            contentSha256 = "sha-other",
+            updatedAtEpochMs = 1_000L,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsAnimatedArtwork = true),
+            packageId = "weilox.navidrome2",
+            instanceId = "main",
+        )
+
+        val pluginsFlow = MutableStateFlow(persistentListOf(pluginNavHomeV1, pluginNavOfficeV1, pluginOtherV1))
+        val fakePluginManager = object : PluginManager {
+            override val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> = pluginsFlow
+            override suspend fun previewPluginFromSource(sourceCode: String, srcUrl: String?) = error("unused")
+            override suspend fun previewPluginFromUrl(url: String) = error("unused")
+            override suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult> = error("unused")
+            override suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult> = error("unused")
+            override suspend fun setPluginEnabled(pluginId: String, enabled: Boolean) = Result.success(Unit)
+            override suspend fun uninstallPlugin(pluginId: String) = Result.success(Unit)
+            override suspend fun attachEnhancer(primaryPluginId: String, enhancerPluginId: String?) = Result.success(Unit)
+            override suspend fun getUserVariables(pluginId: String) = emptyMap<String, String>()
+            override suspend fun saveUserVariables(pluginId: String, values: Map<String, String>) = error("unused")
+            override suspend fun startQrLogin(pluginId: String) = error("unused")
+            override suspend fun pollQrLogin(pluginId: String, key: String) = error("unused")
+            override suspend fun submitWebAuthCookies(pluginId: String, cookiesByDomain: Map<String, Map<String, String>>, rawCookieHeader: String?) = error("unused")
+            override suspend fun refreshAuthStatus(pluginId: String) = error("unused")
+            override suspend fun logoutPlugin(pluginId: String) = error("unused")
+            override suspend fun exportBackupManifest(includeLocalScripts: Boolean): List<PluginBackupEntry> = emptyList()
+            override suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>) = Result.success(0)
+            override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
+        }
+
+        val resolver = AnimatedArtworkResolver(
+            sourceRegistryProvider = { registry },
+            externalHttpFetcher = { null },
+            pluginManagerProvider = { fakePluginManager },
+        )
+
+        val prefs = AnimatedArtworkPrefsSnapshot(enabled = true)
+        val albHome = Album(id = "a1", serverId = navHome, title = "1989", displayArtist = "Taylor Swift")
+        val albOffice = Album(id = "a2", serverId = navOffice, title = "Lover", displayArtist = "Taylor Swift")
+        val albOther = Album(id = "a3", serverId = otherServer, title = "Midnights", displayArtist = "Taylor Swift")
+
+        // Warm cache for all three servers.
+        assertEquals("https://nas.example.com/v1/anim.mp4", resolver.resolve(albHome, emptyList(), prefs, true)?.squareVideoUrl)
+        assertEquals("https://nas.example.com/v1/anim.mp4", resolver.resolve(albOffice, emptyList(), prefs, true)?.squareVideoUrl)
+        assertEquals("https://other.example.com/static.mp4", resolver.resolve(albOther, emptyList(), prefs, true)?.squareVideoUrl)
+        // Second calls hit cache.
+        resolver.resolve(albHome, emptyList(), prefs, true)
+        resolver.resolve(albOther, emptyList(), prefs, true)
+        assertEquals(1, navHomeCalls)
+        assertEquals(1, navOfficeCalls)
+        assertEquals(1, otherCalls)
+
+        // Same-version hot reload of package weilox.navidrome (updated sha256 + timestamp) invalidates
+        // both @home and @office synchronously on resolve(), while preserving weilox.navidrome2@main!
+        navVideoUrl = "https://nas.example.com/v2/anim.mp4"
+        pluginsFlow.value = persistentListOf(
+            pluginNavHomeV1.copy(contentSha256 = "sha-v2", updatedAtEpochMs = 2_000L),
+            pluginNavOfficeV1.copy(contentSha256 = "sha-v2", updatedAtEpochMs = 2_000L),
+            pluginOtherV1,
+        )
+        assertEquals("https://nas.example.com/v2/anim.mp4", resolver.resolve(albHome, emptyList(), prefs, true)?.squareVideoUrl)
+        assertEquals("https://nas.example.com/v2/anim.mp4", resolver.resolve(albOffice, emptyList(), prefs, true)?.squareVideoUrl)
+        assertEquals("https://other.example.com/static.mp4", resolver.resolve(albOther, emptyList(), prefs, true)?.squareVideoUrl)
+        assertEquals(2, navHomeCalls)
+        assertEquals(2, navOfficeCalls)
+        assertEquals("Unrelated plugin cache must remain intact", 1, otherCalls)
+
+        // Explicit package invalidation respects package boundary (weilox.navidrome != weilox.navidrome2).
+        val evictedByPkg = resolver.invalidateForPluginPackage("weilox.navidrome")
+        assertEquals(2, evictedByPkg)
+        assertEquals("https://other.example.com/static.mp4", resolver.resolve(albOther, emptyList(), prefs, true)?.squareVideoUrl)
+        assertEquals(1, otherCalls)
+
+        // Re-warm @home, then uninstall it -> reactive reconcile evicts its cache entry.
+        resolver.resolve(albHome, emptyList(), prefs, true)
+        assertEquals(3, navHomeCalls)
+        val evictedOnUninstall = resolver.reconcileInstalledPlugins(listOf(pluginNavOfficeV1.copy(contentSha256 = "sha-v2", updatedAtEpochMs = 2_000L), pluginOtherV1))
+        assertEquals(1, evictedOnUninstall)
+        // Explicit server invalidation evicts only that server.
+        assertEquals(1, resolver.invalidateForServer(otherServer))
+        resolver.resolve(albOther, emptyList(), prefs, true)
+        assertEquals(2, otherCalls)
     }
 }

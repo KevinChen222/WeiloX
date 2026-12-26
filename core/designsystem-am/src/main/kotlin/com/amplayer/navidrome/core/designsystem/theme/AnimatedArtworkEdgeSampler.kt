@@ -48,10 +48,10 @@ data class MeltGradientStop(
 )
 
 /**
- * Album Detail animated melt profile calibrated to Issue #12 F000:
- * - `0%..35%`: full artwork clarity (no veil over title logo or upper subject),
- * - `35%..63%`: smooth rapid melt across the subject's lower edge and title/action area,
- * - `63%..100%`: solid hue-preserving backdrop (`~#292929` on achromatic covers) behind description & tracklist.
+ * Album Detail animated melt profile:
+ * - Upper stage (`0%..stageFraction*62%`): full artwork clarity (no veil over title logo or subject),
+ * - Lower stage (`stageFraction*62%..stageFraction*102%`): smooth gradual melt across lower edge,
+ * - Below stage: solid adaptive atmospheric backdrop (`tone ~17.5..38`, WCAG >= 4.5:1 for white ink).
  */
 @Immutable
 data class AlbumDetailMeltGradientSpec(
@@ -96,9 +96,10 @@ data class NowPlayingMeltGradientSpec(
  * purity, protects horizontal split-tone hues, and builds distinct F000 vs F340 page profiles.
  */
 object AnimatedArtworkEdgeSampler {
-    const val FEATHER_BOTTOM_FRACTION: Float = 0.26f
-    private const val TOP_SCRIM_BASE_PEAK_ALPHA: Float = 0.28f
-    private const val TOP_SCRIM_WHITE_PEAK_ALPHA: Float = 0.36f
+    const val FEATHER_BOTTOM_FRACTION: Float = 0.34f
+    const val TOP_SCRIM_LUMINANCE_THRESHOLD: Float = 0.78f
+    private const val TOP_SCRIM_BRIGHT_PEAK_ALPHA: Float = 0.20f
+    private const val MIN_WHITE_INK_CONTRAST: Double = 4.5
     private const val MAX_MARGIN_TRIM_FRACTION: Float = 0.22f
     private const val MARGIN_PIXEL_RATIO_THRESHOLD: Float = 0.92f
     private const val BLACK_BAR_CHANNEL_MAX: Int = 12
@@ -193,19 +194,26 @@ object AnimatedArtworkEdgeSampler {
     }
 
     /**
-     * Peak alpha for the top protective status-bar gradient scrim (`0.28f` baseline -> `0.36f`
-     * on pure-white covers) so white system icons stay legible without dulling dark/colorful art.
+     * Peak alpha for the top protective status-bar scrim (`0f` for low/medium luminance covers
+     * `<= 0.78f`, ramping gently to `0.20f` on pure-white covers so status-bar glyphs remain
+     * legible without adding a harsh black bar on dark or colorful art).
      */
     fun computeTopStatusBarScrimPeakAlpha(topLuminance: Float): Float {
         val lum = topLuminance.coerceIn(0f, 1f)
-        if (lum <= 0.70f) return TOP_SCRIM_BASE_PEAK_ALPHA
-        val boost = ((lum - 0.70f) / 0.30f).coerceIn(0f, 1f)
-        return TOP_SCRIM_BASE_PEAK_ALPHA + (TOP_SCRIM_WHITE_PEAK_ALPHA - TOP_SCRIM_BASE_PEAK_ALPHA) * boost
+        if (lum <= TOP_SCRIM_LUMINANCE_THRESHOLD) return 0f
+        val boost = ((lum - TOP_SCRIM_LUMINANCE_THRESHOLD) / (1f - TOP_SCRIM_LUMINANCE_THRESHOLD)).coerceIn(0f, 1f)
+        return TOP_SCRIM_BRIGHT_PEAK_ALPHA * boost
     }
 
+    /** Derives a subtle hue-matched top scrim tint instead of harsh pure black. */
+    fun deriveTopScrimColor(sample: AnimatedArtworkEdgeSample): Color =
+        deriveDeepMeltColor(sample.topEdgeColor, sample.overallMoodColor, sample.isAchromatic, 18.0, 18.0)
+
     /**
-     * Computes the aspect-preserving top video stage height fraction of the viewport so 1:1 square
-     * and 3:4 tall animated covers never distort vertically before feathering into the lower melt.
+     * Computes the top video stage height fraction of the viewport.
+     * Album Detail unifies 1:1 square and 3:4 tall sources to a full-bleed 3:4 hero stage
+     * (`minHeroFraction = (viewportRatio / 0.75f).coerceAtMost(0.60f)`) so square covers
+     * center-crop seamlessly without collapsing into a short box.
      */
     fun computeVideoStageHeightFraction(
         videoAspectRatio: Float?,
@@ -219,21 +227,22 @@ object AnimatedArtworkEdgeSampler {
             val minSquareHero = (safeViewportRatio * 1.12f).coerceAtMost(0.56f)
             naturalFraction.coerceIn(minSquareHero, 0.68f)
         } else {
-            naturalFraction.coerceIn(safeViewportRatio, 0.60f)
+            val minHeroFraction = (safeViewportRatio / 0.75f).coerceAtMost(0.60f)
+            naturalFraction.coerceIn(minHeroFraction, 0.60f)
         }
     }
 
-    /** Builds the Issue #12 F000 Album Detail melt spec from an [AnimatedArtworkEdgeSample]. */
-    fun buildAlbumDetailMeltSpec(sample: AnimatedArtworkEdgeSample): AlbumDetailMeltGradientSpec {
-        val baseColor = deriveDeepMeltColor(sample.bottomEdgeColor, sample.overallMoodColor, sample.isAchromatic, 17.5, 26.0)
-        val leftBase = if (sample.hasHorizontalHueSplit) deriveDeepMeltColor(sample.bottomLeftColor, sample.leftEdgeColor, false, 17.5, 28.0) else baseColor
-        val rightBase = if (sample.hasHorizontalHueSplit) deriveDeepMeltColor(sample.bottomRightColor, sample.rightEdgeColor, false, 17.5, 28.0) else baseColor
-        val centerStops = buildAlbumStops(baseColor)
-        val leftStops = if (sample.hasHorizontalHueSplit) buildAlbumStops(leftBase) else centerStops
-        val rightStops = if (sample.hasHorizontalHueSplit) buildAlbumStops(rightBase) else centerStops
-
-        // Album Detail animated melt always resolves to a deep rich dark backdrop (`tone ~17.5`)
-        // behind the white album title, actions, and tracklist (Issue #12 F000).
+    /** Builds the Album Detail melt spec with adaptive atmospheric tone and stage-anchored stops. */
+    fun buildAlbumDetailMeltSpec(sample: AnimatedArtworkEdgeSample, stageFraction: Float = 0.60f): AlbumDetailMeltGradientSpec {
+        val targetTone = resolveAlbumMeltTargetTone(sample)
+        val maxChroma = if (sample.isAchromatic) 0.0 else 34.0
+        val sideChroma = if (sample.isAchromatic) 0.0 else 36.0
+        val baseColor = deriveDeepMeltColor(sample.bottomEdgeColor, sample.overallMoodColor, sample.isAchromatic, targetTone, maxChroma)
+        val leftBase = if (sample.hasHorizontalHueSplit) deriveDeepMeltColor(sample.bottomLeftColor, sample.leftEdgeColor, false, targetTone, sideChroma) else baseColor
+        val rightBase = if (sample.hasHorizontalHueSplit) deriveDeepMeltColor(sample.bottomRightColor, sample.rightEdgeColor, false, targetTone, sideChroma) else baseColor
+        val centerStops = buildAlbumStops(baseColor, stageFraction = stageFraction)
+        val leftStops = if (sample.hasHorizontalHueSplit) buildAlbumStops(leftBase, stageFraction = stageFraction) else centerStops
+        val rightStops = if (sample.hasHorizontalHueSplit) buildAlbumStops(rightBase, stageFraction = stageFraction) else centerStops
         return AlbumDetailMeltGradientSpec(
             centerStops = centerStops, leftSideStops = leftStops, rightSideStops = rightStops,
             stableBackdropColor = baseColor, isLightBackdrop = false,
@@ -242,27 +251,28 @@ object AnimatedArtworkEdgeSampler {
         )
     }
 
-    /** Builds the Issue #12 F340 full-screen Now Playing melt spec from an [AnimatedArtworkEdgeSample]. */
+    /** Builds the full-screen Now Playing melt spec from an [AnimatedArtworkEdgeSample]. */
     fun buildNowPlayingMeltSpec(sample: AnimatedArtworkEdgeSample): NowPlayingMeltGradientSpec {
-        // F340 bottom anchor stays visibly brighter than F000 (gray ~85 vs ~39 on Fleetwood Mac)
-        // while preserving hue and maintaining WCAG contrast for white controls/title.
         val bottomAnchor = deriveDeepMeltColor(sample.bottomEdgeColor, sample.overallMoodColor, sample.isAchromatic, 33.0, 30.0)
         val midBridge = deriveDeepMeltColor(sample.bottomEdgeColor, sample.overallMoodColor, sample.isAchromatic, 46.0, 26.0)
-        val topTint = deriveDeepMeltColor(sample.topEdgeColor, sample.overallMoodColor, sample.isAchromatic, 22.0, 20.0)
+        val topTint = deriveTopScrimColor(sample)
         val leftBottom = if (sample.hasHorizontalHueSplit) deriveDeepMeltColor(sample.bottomLeftColor, sample.leftEdgeColor, false, 33.0, 32.0) else bottomAnchor
         val rightBottom = if (sample.hasHorizontalHueSplit) deriveDeepMeltColor(sample.bottomRightColor, sample.rightEdgeColor, false, 33.0, 32.0) else bottomAnchor
         val leftMid = if (sample.hasHorizontalHueSplit) deriveDeepMeltColor(sample.bottomLeftColor, sample.leftEdgeColor, false, 46.0, 28.0) else midBridge
         val rightMid = if (sample.hasHorizontalHueSplit) deriveDeepMeltColor(sample.bottomRightColor, sample.rightEdgeColor, false, 46.0, 28.0) else midBridge
-
-        val topScrimStops = listOf(
-            MeltGradientStop(0.00f, topTint.copy(alpha = 0.40f)),
-            MeltGradientStop(0.08f, topTint.copy(alpha = 0.16f)),
-            MeltGradientStop(0.18f, topTint.copy(alpha = 0.00f)),
-        )
+        val topPeakAlpha = computeTopStatusBarScrimPeakAlpha(sample.topLuminance)
+        val topScrimStops = if (topPeakAlpha > 0.001f) {
+            listOf(
+                MeltGradientStop(0.00f, topTint.copy(alpha = topPeakAlpha)),
+                MeltGradientStop(0.09f, topTint.copy(alpha = topPeakAlpha * 0.45f)),
+                MeltGradientStop(0.20f, topTint.copy(alpha = 0.00f)),
+            )
+        } else {
+            emptyList()
+        }
         val centerStops = buildNowPlayingStops(midBridge, bottomAnchor)
         val leftStops = if (sample.hasHorizontalHueSplit) buildNowPlayingStops(leftMid, leftBottom) else centerStops
         val rightStops = if (sample.hasHorizontalHueSplit) buildNowPlayingStops(rightMid, rightBottom) else centerStops
-
         return NowPlayingMeltGradientSpec(
             topScrimStops = topScrimStops, centerStops = centerStops,
             leftSideStops = leftStops, rightSideStops = rightStops,
@@ -270,28 +280,40 @@ object AnimatedArtworkEdgeSampler {
             titleInk = Color.White, subtitleInk = Color.White.copy(alpha = 0.78f),
             topHandleInk = Color.White.copy(alpha = 0.46f),
             hasHorizontalHueSplit = sample.hasHorizontalHueSplit,
-            midBridgeColor = midBridge,
-            leftBottomColor = leftBottom,
-            rightBottomColor = rightBottom,
+            midBridgeColor = midBridge, leftBottomColor = leftBottom, rightBottomColor = rightBottom,
         )
     }
 
-    private fun buildAlbumStops(base: Color): List<MeltGradientStop> = listOf(
-        MeltGradientStop(0.00f, base.copy(alpha = 0.00f)),
-        MeltGradientStop(0.35f, base.copy(alpha = 0.00f)),
-        MeltGradientStop(0.40f, base.copy(alpha = 0.16f)),
-        MeltGradientStop(0.45f, base.copy(alpha = 0.46f)),
-        MeltGradientStop(0.50f, base.copy(alpha = 0.74f)),
-        MeltGradientStop(0.59f, base.copy(alpha = 0.94f)),
-        MeltGradientStop(0.65f, base.copy(alpha = 1.00f)),
-        MeltGradientStop(1.00f, base.copy(alpha = 1.00f)),
-    )
+    /** Builds stage-anchored smooth vertical melt stops for Album Detail. */
+    fun buildAlbumStops(base: Color, stageFraction: Float = 0.60f): List<MeltGradientStop> {
+        val stage = stageFraction.takeIf { it.isFinite() }?.coerceIn(0.35f, 0.85f) ?: 0.60f
+        val s0 = (stage * 0.62f).coerceIn(0.15f, 0.90f)
+        val s1 = (stage * 0.72f).coerceIn(s0 + 0.01f, 0.93f)
+        val s2 = (stage * 0.82f).coerceIn(s1 + 0.01f, 0.95f)
+        val s3 = (stage * 0.91f).coerceIn(s2 + 0.01f, 0.97f)
+        val s4 = (stage * 0.97f).coerceIn(s3 + 0.01f, 0.985f)
+        val s5 = (stage * 1.02f).coerceIn(s4 + 0.01f, 0.995f)
+        return listOf(
+            MeltGradientStop(0.00f, base.copy(alpha = 0.00f)), MeltGradientStop(s0, base.copy(alpha = 0.00f)),
+            MeltGradientStop(s1, base.copy(alpha = 0.14f)), MeltGradientStop(s2, base.copy(alpha = 0.38f)),
+            MeltGradientStop(s3, base.copy(alpha = 0.68f)), MeltGradientStop(s4, base.copy(alpha = 0.90f)),
+            MeltGradientStop(s5, base.copy(alpha = 1.00f)), MeltGradientStop(1.00f, base.copy(alpha = 1.00f)),
+        )
+    }
+
+    private fun resolveAlbumMeltTargetTone(sample: AnimatedArtworkEdgeSample): Double {
+        val lum = sample.bottomLuminance.coerceIn(0f, 1f).toDouble()
+        if (sample.isAchromatic) return 17.5 + 4.5 * lum
+        val edgeHct = HctColorMath.argbToHct(sample.bottomEdgeColor.toArgb())
+        val moodHct = HctColorMath.argbToHct(sample.overallMoodColor.toArgb())
+        val chromaFactor = ((max(edgeHct.chroma, moodHct.chroma) - ACHROMATIC_CHROMA_MAX) / 36.0).coerceIn(0.0, 1.0)
+        val lumFactor = ((lum - 0.06) / 0.64).coerceIn(0.0, 1.0)
+        return (19.0 + 11.0 * lumFactor + 8.0 * chromaFactor).coerceIn(18.0, 38.0)
+    }
 
     private fun buildNowPlayingStops(mid: Color, bottom: Color): List<MeltGradientStop> = listOf(
-        MeltGradientStop(0.00f, mid.copy(alpha = 0.00f)),
-        MeltGradientStop(0.38f, mid.copy(alpha = 0.00f)),
-        MeltGradientStop(0.45f, mid.copy(alpha = 0.12f)),
-        MeltGradientStop(0.50f, mid.copy(alpha = 0.22f)),
+        MeltGradientStop(0.00f, mid.copy(alpha = 0.00f)), MeltGradientStop(0.38f, mid.copy(alpha = 0.00f)),
+        MeltGradientStop(0.45f, mid.copy(alpha = 0.12f)), MeltGradientStop(0.50f, mid.copy(alpha = 0.22f)),
         MeltGradientStop(0.59f, lerp(mid, bottom, 0.25f).copy(alpha = 0.42f)),
         MeltGradientStop(0.65f, lerp(mid, bottom, 0.42f).copy(alpha = 0.56f)),
         MeltGradientStop(0.77f, lerp(mid, bottom, 0.70f).copy(alpha = 0.78f)),
@@ -306,15 +328,25 @@ object AnimatedArtworkEdgeSampler {
         targetTone: Double,
         maxChroma: Double,
     ): Color {
+        val hue: Double
+        val chroma: Double
         if (isAchromatic) {
-            return HctColorMath.hctToColor(hue = 0.0, chroma = 0.0, tone = targetTone)
+            hue = 0.0; chroma = 0.0
+        } else {
+            val edgeHct = HctColorMath.argbToHct(edgeColor.toArgb())
+            val moodHct = HctColorMath.argbToHct(moodColor.toArgb())
+            hue = if (edgeHct.chroma >= ACHROMATIC_CHROMA_MAX) edgeHct.hue else moodHct.hue
+            val sourceChroma = if (edgeHct.chroma >= ACHROMATIC_CHROMA_MAX) edgeHct.chroma else moodHct.chroma * 0.75
+            chroma = sourceChroma.coerceIn(0.0, maxChroma)
         }
-        val edgeHct = HctColorMath.argbToHct(edgeColor.toArgb())
-        val moodHct = HctColorMath.argbToHct(moodColor.toArgb())
-        val effectiveHue = if (edgeHct.chroma >= ACHROMATIC_CHROMA_MAX) edgeHct.hue else moodHct.hue
-        val sourceChroma = if (edgeHct.chroma >= ACHROMATIC_CHROMA_MAX) edgeHct.chroma else moodHct.chroma * 0.75
-        val clampedChroma = sourceChroma.coerceIn(0.0, maxChroma)
-        return HctColorMath.hctToColor(hue = effectiveHue, chroma = clampedChroma, tone = targetTone)
+        var tone = targetTone
+        var color = HctColorMath.hctToColor(hue = hue, chroma = chroma, tone = tone)
+        // Guarantee WCAG AA >= 4.5:1 contrast behind white foreground ink on every hue/chroma.
+        while (tone > 18.0 && HctColorMath.contrastRatio(Color.White, color) < MIN_WHITE_INK_CONTRAST) {
+            tone = (tone - 2.0).coerceAtLeast(18.0)
+            color = HctColorMath.hctToColor(hue = hue, chroma = chroma, tone = tone)
+        }
+        return color
     }
 
     private fun isMarginRow(pixels: IntArray, width: Int, y: Int, allowBlackBar: Boolean): Boolean {
@@ -373,13 +405,7 @@ object AnimatedArtworkEdgeSampler {
      * subject contours intruding into a light seam do not taint the strip color.
      */
     private fun sampleTrimmedStripColor(
-        pixels: IntArray,
-        width: Int,
-        left: Int,
-        top: Int,
-        right: Int,
-        bottom: Int,
-        stride: Int = 1,
+        pixels: IntArray, width: Int, left: Int, top: Int, right: Int, bottom: Int, stride: Int = 1,
     ): Color {
         val safeStride = max(1, stride)
         val collected = ArrayList<Long>()
@@ -390,10 +416,7 @@ object AnimatedArtworkEdgeSampler {
             while (x < right) {
                 val argb = pixels[rowOffset + x]
                 if (((argb ushr 24) and 0xFF) >= 128) {
-                    val r = (argb ushr 16) and 0xFF
-                    val g = (argb ushr 8) and 0xFF
-                    val b = argb and 0xFF
-                    val lumaKey = (r * 2126 + g * 7152 + b * 722).toLong()
+                    val lumaKey = (((argb ushr 16) and 0xFF) * 2126 + ((argb ushr 8) and 0xFF) * 7152 + (argb and 0xFF) * 722).toLong()
                     collected.add((lumaKey shl 32) or (argb.toLong() and 0xFFFFFFFFL))
                 }
                 x += safeStride
@@ -405,16 +428,10 @@ object AnimatedArtworkEdgeSampler {
         val trim = (collected.size * 0.15f).toInt()
         val start = trim.coerceAtMost(collected.size - 1)
         val end = (collected.size - trim).coerceAtLeast(start + 1)
-        var sumR = 0L
-        var sumG = 0L
-        var sumB = 0L
-        var n = 0L
+        var sumR = 0L; var sumG = 0L; var sumB = 0L; var n = 0L
         for (i in start until end) {
             val argb = (collected[i] and 0xFFFFFFFFL).toInt()
-            sumR += (argb ushr 16) and 0xFF
-            sumG += (argb ushr 8) and 0xFF
-            sumB += argb and 0xFF
-            n++
+            sumR += (argb ushr 16) and 0xFF; sumG += (argb ushr 8) and 0xFF; sumB += argb and 0xFF; n++
         }
         if (n == 0L) return Color(0xFF292929)
         return Color(
@@ -424,24 +441,21 @@ object AnimatedArtworkEdgeSampler {
         )
     }
 
-    private fun defaultSample(): AnimatedArtworkEdgeSample = AnimatedArtworkEdgeSample(
-        contentBounds = ArtworkContentBounds(0, 0, 1, 1),
-        topEdgeColor = Color(0xFF292929),
-        bottomEdgeColor = Color(0xFF292929),
-        bottomLeftColor = Color(0xFF292929),
-        bottomRightColor = Color(0xFF292929),
-        leftEdgeColor = Color(0xFF292929),
-        rightEdgeColor = Color(0xFF292929),
-        overallMoodColor = Color(0xFF292929),
-        hasHorizontalHueSplit = false,
-        isAchromatic = true,
-        bottomLuminance = 0.022f,
-    )
+    private fun defaultSample(): AnimatedArtworkEdgeSample {
+        val neutral = Color(0xFF292929)
+        return AnimatedArtworkEdgeSample(
+            contentBounds = ArtworkContentBounds(0, 0, 1, 1),
+            topEdgeColor = neutral, bottomEdgeColor = neutral,
+            bottomLeftColor = neutral, bottomRightColor = neutral,
+            leftEdgeColor = neutral, rightEdgeColor = neutral, overallMoodColor = neutral,
+            hasHorizontalHueSplit = false, isAchromatic = true, bottomLuminance = 0.022f,
+        )
+    }
 }
 
 /**
  * Temporal stabilizer filtering single-frame transient highlight spikes while smoothly tracking
- * sustained scene tone shifts across an animated cover loop (Issue #12 §5.4).
+ * sustained scene tone shifts across an animated cover loop.
  */
 class EdgeToneTemporalSmoother(
     private val sustainedFramesRequired: Int = 3,
@@ -451,37 +465,20 @@ class EdgeToneTemporalSmoother(
     private var settledColor: Color? = null
     private var pendingShiftFrames: Int = 0
 
-    fun reset() {
-        settledColor = null
-        pendingShiftFrames = 0
-    }
+    fun reset() { settledColor = null; pendingShiftFrames = 0 }
 
     fun update(sampleColor: Color): Color {
-        val current = settledColor
-        if (current == null) {
-            settledColor = sampleColor
-            pendingShiftFrames = 0
-            return sampleColor
-        }
+        val current = settledColor ?: run { settledColor = sampleColor; pendingShiftFrames = 0; return sampleColor }
         val currentHct = HctColorMath.argbToHct(current.toArgb())
         val nextHct = HctColorMath.argbToHct(sampleColor.toArgb())
         val toneDelta = abs(nextHct.tone - currentHct.tone)
-        val hueDelta = if (nextHct.chroma >= 10.0 && currentHct.chroma >= 10.0) {
-            HctColorMath.hueDistance(currentHct.hue, nextHct.hue)
-        } else {
-            0.0
-        }
-
-        val isLargeJump = toneDelta >= spikeToneDeltaThreshold || hueDelta >= 28.0
-        if (isLargeJump) {
+        val hueDelta = if (nextHct.chroma >= 10.0 && currentHct.chroma >= 10.0) HctColorMath.hueDistance(currentHct.hue, nextHct.hue) else 0.0
+        if (toneDelta >= spikeToneDeltaThreshold || hueDelta >= 28.0) {
             pendingShiftFrames++
-            if (pendingShiftFrames < sustainedFramesRequired) {
-                return current
-            }
+            if (pendingShiftFrames < sustainedFramesRequired) return current
         } else {
             pendingShiftFrames = 0
         }
-
         val blended = lerp(current, sampleColor, followStepFraction.coerceIn(0.05f, 1f))
         settledColor = blended
         return blended

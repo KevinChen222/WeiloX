@@ -6,6 +6,7 @@ import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
+import com.amplayer.navidrome.ui.artwork.AnimatedArtworkResolver
 import java.util.Optional
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -31,16 +32,19 @@ class PluginServerSyncBridge internal constructor(
     private val serverRepository: ServerRepository,
     private val sessionCoordinator: ServerSessionCoordinator,
     externalScope: CoroutineScope? = null,
+    private val animatedArtworkResolver: AnimatedArtworkResolver? = null,
 ) {
     @Inject
     constructor(
         optionalPluginManager: Optional<PluginManager>,
         serverRepository: ServerRepository,
         sessionCoordinator: ServerSessionCoordinator,
+        animatedArtworkResolver: AnimatedArtworkResolver,
     ) : this(
         pluginManager = optionalPluginManager.orElse(null),
         serverRepository = serverRepository,
         sessionCoordinator = sessionCoordinator,
+        animatedArtworkResolver = animatedArtworkResolver,
     )
 
     private val scope: CoroutineScope = externalScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -58,6 +62,7 @@ class PluginServerSyncBridge internal constructor(
     }
 
     internal suspend fun reconcile(plugins: List<InstalledPlugin>) {
+        animatedArtworkResolver?.reconcileInstalledPlugins(plugins)
         val currentServers = runSuspendCatching { serverRepository.servers.first() }
             .getOrElse { return }
         val existingById = currentServers.associateBy { it.id }

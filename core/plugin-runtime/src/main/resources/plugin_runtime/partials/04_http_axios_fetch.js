@@ -146,6 +146,30 @@
     return out;
   }
 
+  function takeHostHttpBody(resp, field, handleField) {
+    if (!resp || typeof resp !== 'object') return null;
+    var handle = resp[handleField];
+    if (typeof handle === 'string' && handle.length > 0 && typeof __hostTakeHttpBody === 'function') {
+      resp[handleField] = null;
+      return __hostTakeHttpBody(handle);
+    }
+    return resp[field] != null ? resp[field] : null;
+  }
+
+  function releaseHostHttpBodies(resp) {
+    if (!resp || typeof resp !== 'object' || typeof __hostTakeHttpBody !== 'function') return;
+    if (typeof resp.bodyTextHandle === 'string' && resp.bodyTextHandle.length > 0) {
+      var th = resp.bodyTextHandle;
+      resp.bodyTextHandle = null;
+      try { __hostTakeHttpBody(th); } catch (_) {}
+    }
+    if (typeof resp.bodyBase64Handle === 'string' && resp.bodyBase64Handle.length > 0) {
+      var bh = resp.bodyBase64Handle;
+      resp.bodyBase64Handle = null;
+      try { __hostTakeHttpBody(bh); } catch (_) {}
+    }
+  }
+
   function findHeaderIgnoreCase(headers, lowerName) {
     var keys = Object.keys(headers);
     for (var i = 0; i < keys.length; i++) {
@@ -243,9 +267,18 @@
     } else {
       rawRespJson = await __hostHttpRequest(JSON.stringify(reqPayload));
     }
-    var resp = JSON.parse(rawRespJson);
+    var resp;
+    try {
+      resp = JSON.parse(rawRespJson);
+    } catch (parseErr) {
+      var envErr = parseErr instanceof Error ? parseErr : new Error(String(parseErr || 'Failed to parse host HTTP response'));
+      envErr.isAxiosError = true;
+      envErr.config = cfg;
+      throw envErr;
+    }
 
     if (resp.error && (resp.status === 0 || resp.errorCode)) {
+      releaseHostHttpBodies(resp);
       var netErr = new Error(resp.error);
       netErr.isAxiosError = true;
       netErr.config = cfg;
@@ -263,19 +296,22 @@
 
     var data;
     if (responseType === 'arraybuffer') {
-      data = base64ToBytes(resp.bodyBase64 || '').buffer;
+      data = base64ToBytes(takeHostHttpBody(resp, 'bodyBase64', 'bodyBase64Handle') || '').buffer;
     } else if (responseType === 'bytes' || responseType === 'uint8array') {
-      data = base64ToBytes(resp.bodyBase64 || '');
+      data = base64ToBytes(takeHostHttpBody(resp, 'bodyBase64', 'bodyBase64Handle') || '');
     } else if (responseType === 'text') {
-      data = resp.bodyText != null ? resp.bodyText : '';
+      var rawText = takeHostHttpBody(resp, 'bodyText', 'bodyTextHandle');
+      data = rawText != null ? rawText : '';
     } else {
-      var text = resp.bodyText != null ? resp.bodyText : '';
+      var text = takeHostHttpBody(resp, 'bodyText', 'bodyTextHandle');
+      text = text != null ? text : '';
       try {
         data = text.length > 0 ? JSON.parse(text) : text;
       } catch (_) {
         data = text;
       }
     }
+    releaseHostHttpBodies(resp);
 
     var responseObj = {
       data: data,
@@ -543,11 +579,19 @@
       this.bodyUsed = false;
       this._bodyText = null;
       this._bodyBase64 = null;
+      this._bodyTextHandle = null;
+      this._bodyBase64Handle = null;
       this._bodyBytes = null;
 
       if (body && typeof body === 'object' && body.__weiloxRawBody) {
         this._bodyText = body.bodyText != null ? String(body.bodyText) : null;
         this._bodyBase64 = body.bodyBase64 != null ? String(body.bodyBase64) : null;
+        this._bodyTextHandle = typeof body.bodyTextHandle === 'string' && body.bodyTextHandle.length > 0
+          ? body.bodyTextHandle
+          : null;
+        this._bodyBase64Handle = typeof body.bodyBase64Handle === 'string' && body.bodyBase64Handle.length > 0
+          ? body.bodyBase64Handle
+          : null;
       } else if (body instanceof ArrayBuffer) {
         this._bodyBytes = new Uint8Array(body);
       } else if (ArrayBuffer.isView(body)) {
@@ -556,6 +600,19 @@
         this._bodyText = String(body);
       } else {
         this._bodyText = '';
+      }
+    }
+
+    _takeLazyBody() {
+      if (this._bodyText === null && this._bodyTextHandle !== null) {
+        var th = this._bodyTextHandle;
+        this._bodyTextHandle = null;
+        this._bodyText = typeof __hostTakeHttpBody === 'function' ? __hostTakeHttpBody(th) : '';
+      }
+      if (this._bodyBase64 === null && this._bodyBase64Handle !== null) {
+        var bh = this._bodyBase64Handle;
+        this._bodyBase64Handle = null;
+        this._bodyBase64 = typeof __hostTakeHttpBody === 'function' ? __hostTakeHttpBody(bh) : '';
       }
     }
 
@@ -570,9 +627,16 @@
     text() {
       var consumedErr = this._consumeBody();
       if (consumedErr) return consumedErr;
-      if (this._bodyText !== null) return Promise.resolve(this._bodyText);
-      if (this._bodyBytes !== null) return Promise.resolve(bytesToUtf8(this._bodyBytes));
-      if (this._bodyBase64 !== null) return Promise.resolve(bytesToUtf8(base64ToBytes(this._bodyBase64)));
+      this._takeLazyBody();
+      var txt = this._bodyText;
+      var bytes = this._bodyBytes;
+      var b64 = this._bodyBase64;
+      this._bodyText = null;
+      this._bodyBase64 = null;
+      this._bodyBytes = null;
+      if (txt !== null) return Promise.resolve(txt);
+      if (bytes !== null) return Promise.resolve(bytesToUtf8(bytes));
+      if (b64 !== null) return Promise.resolve(bytesToUtf8(base64ToBytes(b64)));
       return Promise.resolve('');
     }
 
@@ -583,16 +647,23 @@
     arrayBuffer() {
       var consumedErr = this._consumeBody();
       if (consumedErr) return consumedErr;
-      if (this._bodyBytes !== null) {
-        var copy = new Uint8Array(this._bodyBytes.length);
-        copy.set(this._bodyBytes);
+      this._takeLazyBody();
+      var txt = this._bodyText;
+      var bytes = this._bodyBytes;
+      var b64 = this._bodyBase64;
+      this._bodyText = null;
+      this._bodyBase64 = null;
+      this._bodyBytes = null;
+      if (bytes !== null) {
+        var copy = new Uint8Array(bytes.length);
+        copy.set(bytes);
         return Promise.resolve(copy.buffer);
       }
-      if (this._bodyBase64 !== null) {
-        return Promise.resolve(base64ToBytes(this._bodyBase64).buffer);
+      if (b64 !== null) {
+        return Promise.resolve(base64ToBytes(b64).buffer);
       }
-      if (this._bodyText !== null) {
-        return Promise.resolve(utf8ToBytes(this._bodyText).buffer);
+      if (txt !== null) {
+        return Promise.resolve(utf8ToBytes(txt).buffer);
       }
       return Promise.resolve(new ArrayBuffer(0));
     }
@@ -605,6 +676,7 @@
       if (this.bodyUsed) {
         throw new TypeError('Cannot clone a Response whose body has already been used');
       }
+      this._takeLazyBody();
       var bodySeed = this._bodyBytes !== null
         ? new Uint8Array(this._bodyBytes)
         : { __weiloxRawBody: true, bodyText: this._bodyText, bodyBase64: this._bodyBase64 };
@@ -707,10 +779,23 @@
         if (signal && typeof signal.removeEventListener === 'function') {
           signal.removeEventListener('abort', onAbort);
         }
-        if (settled) return;
+        var resp;
+        try {
+          resp = JSON.parse(rawJson);
+        } catch (parseErr) {
+          if (!settled) {
+            settled = true;
+            reject(parseErr instanceof Error ? parseErr : new TypeError(String(parseErr || 'Failed to parse host HTTP response')));
+          }
+          return;
+        }
+        if (settled) {
+          releaseHostHttpBodies(resp);
+          return;
+        }
         settled = true;
-        var resp = JSON.parse(rawJson);
         if (resp.error && (resp.status === 0 || resp.errorCode)) {
+          releaseHostHttpBodies(resp);
           var fetchErr = new TypeError(resp.error);
           if (typeof resp.errorCode === 'string' && resp.errorCode) fetchErr.code = resp.errorCode;
           if (typeof resp.status === 'number' && resp.status > 0) fetchErr.httpStatus = resp.status;
@@ -720,6 +805,7 @@
           return;
         }
         if (redirectMode === 'error' && resp.status >= 300 && resp.status < 400) {
+          releaseHostHttpBodies(resp);
           reject(new TypeError('URI requested responded with a redirect, redirect mode is set to error: ' + reqUrl));
           return;
         }
@@ -741,7 +827,13 @@
         }
         var finalUrl = resp.url || reqUrl;
         resolve(new Response(
-          { __weiloxRawBody: true, bodyText: resp.bodyText, bodyBase64: resp.bodyBase64 },
+          {
+            __weiloxRawBody: true,
+            bodyText: resp.bodyText,
+            bodyBase64: resp.bodyBase64,
+            bodyTextHandle: resp.bodyTextHandle,
+            bodyBase64Handle: resp.bodyBase64Handle
+          },
           {
             status: resp.status,
             statusText: resp.statusText || '',

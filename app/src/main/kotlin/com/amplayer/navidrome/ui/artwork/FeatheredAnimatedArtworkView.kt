@@ -7,8 +7,11 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.SurfaceTexture
+import android.os.Build
 import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
@@ -39,9 +42,9 @@ import kotlin.math.abs
  * Hardware-composited `TextureView` container that:
  * 1. Preserves aspect ratio via center-crop [Matrix] so 1:1 square and 3:4 tall animated covers
  *    never stretch vertically inside viewport-tall stages.
- * 2. Masks the bottom [featherBottomFraction] (default `26%`) with a cubic smoothstep `DST_IN`
- *    alpha gradient inside an isolated hardware `saveLayer`, eliminating any hard horizontal
- *    razor edge at the video bottom seam.
+ * 2. Masks the bottom [featherBottomFraction] (default `34%`) with a gentle multi-stop `DST_IN`
+ *    alpha gradient inside an isolated hardware `saveLayer`, paired with a cached API 33+ AGSL
+ *    progressive bottom blur (0 per-frame allocations) to dissolve the lower seam smoothly.
  * 3. Re-verifies surface validity on Compose updates so theme switches or overlay resumes never
  *    strand an already-available [SurfaceTexture] without a bound ExoPlayer [Surface].
  */
@@ -66,6 +69,9 @@ internal class FeatheredAnimatedArtworkView(
     private var featherBottomFraction: Float = DEFAULT_FEATHER_BOTTOM_FRACTION
     private var cachedShaderHeight: Int = -1
     private var cachedShaderFraction: Float = -1f
+    private var cachedBlurWidth: Int = -1
+    private var cachedBlurHeight: Int = -1
+    private var cachedBlurFraction: Float = -1f
 
     init {
         setWillNotDraw(false)
@@ -112,6 +118,8 @@ internal class FeatheredAnimatedArtworkView(
         }
         if (featherChanged) {
             cachedShaderHeight = -1
+            cachedBlurHeight = -1
+            updateBottomProgressiveBlur(width, height)
             invalidate()
         }
         ensureSurfaceAttached()
@@ -139,8 +147,10 @@ internal class FeatheredAnimatedArtworkView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         cachedShaderHeight = -1
+        cachedBlurHeight = -1
         if (w > 0 && h > 0) {
             applyCenterCropTransform(w, h)
+            updateBottomProgressiveBlur(w, h)
         }
     }
 
@@ -177,8 +187,7 @@ internal class FeatheredAnimatedArtworkView(
         cachedShaderFraction = featherBottomFraction
         val h = viewHeight.toFloat()
         val featherStartY = h * (1f - featherBottomFraction)
-        // Cubic smoothstep alpha decay reaching 0x00 cleanly at 98% of height so zero razor seam
-        // remains even on 100% black/white high-contrast stripes or saturated split-tone patterns.
+        // Wide gentle S-curve alpha decay across bottom ~34% reaching 0x00 cleanly before bottom edge.
         dstInPaint.shader = LinearGradient(
             0f,
             featherStartY,
@@ -186,16 +195,54 @@ internal class FeatheredAnimatedArtworkView(
             h,
             intArrayOf(
                 0xFFFFFFFF.toInt(),
-                0xECFFFFFF.toInt(),
-                0xB5FFFFFF.toInt(),
-                0x60FFFFFF,
+                0xF2FFFFFF.toInt(),
+                0xD1FFFFFF.toInt(),
+                0x99FFFFFF.toInt(),
+                0x52FFFFFF,
                 0x1AFFFFFF,
                 0x00FFFFFF,
                 0x00FFFFFF,
             ),
-            floatArrayOf(0.00f, 0.20f, 0.44f, 0.68f, 0.86f, 0.96f, 1.00f),
+            floatArrayOf(0.00f, 0.16f, 0.34f, 0.52f, 0.70f, 0.85f, 0.95f, 1.00f),
             Shader.TileMode.CLAMP,
         )
+    }
+
+    /**
+     * Applies a single-pass AGSL progressive blur over the bottom ~26% of [textureView] on API 33+,
+     * rebuilt only on size/fraction changes (zero per-frame allocations at 120Hz). Older APIs
+     * rely on the wider 34% multi-stop feather gradient seamlessly dissolving into the melt layer.
+     */
+    private fun updateBottomProgressiveBlur(viewWidth: Int, viewHeight: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (viewWidth <= 1 || viewHeight <= 1 || featherBottomFraction <= 0.005f) {
+            if (cachedBlurWidth != 0 || cachedBlurHeight != 0) {
+                cachedBlurWidth = 0
+                cachedBlurHeight = 0
+                cachedBlurFraction = 0f
+                textureView.setRenderEffect(null)
+            }
+            return
+        }
+        val blurBandFraction = featherBottomFraction.coerceAtMost(MAX_PROGRESSIVE_BLUR_BAND_FRACTION)
+        if (cachedBlurWidth == viewWidth &&
+            cachedBlurHeight == viewHeight &&
+            abs(cachedBlurFraction - blurBandFraction) < 0.001f
+        ) {
+            return
+        }
+        cachedBlurWidth = viewWidth
+        cachedBlurHeight = viewHeight
+        cachedBlurFraction = blurBandFraction
+        val effect = runCatching {
+            val shader = RuntimeShader(PROGRESSIVE_BOTTOM_BLUR_AGSL)
+            shader.setFloatUniform("resolution", viewWidth.toFloat(), viewHeight.toFloat())
+            shader.setFloatUniform("blurStartY", viewHeight.toFloat() * (1f - blurBandFraction))
+            val maxRadiusPx = (16f * resources.displayMetrics.density).coerceIn(10f, 44f)
+            shader.setFloatUniform("maxRadius", maxRadiusPx)
+            RenderEffect.createRuntimeShaderEffect(shader, "content")
+        }.getOrNull()
+        textureView.setRenderEffect(effect)
     }
 
     private fun applyCenterCropTransform(viewWidth: Int, viewHeight: Int) {
@@ -210,7 +257,38 @@ internal class FeatheredAnimatedArtworkView(
     }
 
     companion object {
-        const val DEFAULT_FEATHER_BOTTOM_FRACTION: Float = 0.26f
+        const val DEFAULT_FEATHER_BOTTOM_FRACTION: Float = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION
+        private const val MAX_PROGRESSIVE_BLUR_BAND_FRACTION: Float = 0.28f
+        private val PROGRESSIVE_BOTTOM_BLUR_AGSL: String = """
+            uniform shader content;
+            uniform float2 resolution;
+            uniform float blurStartY;
+            uniform float maxRadius;
+
+            half4 main(float2 coord) {
+                if (coord.y <= blurStartY) {
+                    return content.eval(coord);
+                }
+                float span = max(resolution.y - blurStartY, 1.0);
+                float t = clamp((coord.y - blurStartY) / span, 0.0, 1.0);
+                float r = t * t * maxRadius;
+                if (r < 0.5) {
+                    return content.eval(coord);
+                }
+                float2 limit = resolution - float2(1.0);
+                half4 sum = content.eval(coord) * 0.20;
+                sum += content.eval(clamp(coord + float2(r, 0.0), float2(0.0), limit)) * 0.12;
+                sum += content.eval(clamp(coord + float2(-r, 0.0), float2(0.0), limit)) * 0.12;
+                sum += content.eval(clamp(coord + float2(0.0, r), float2(0.0), limit)) * 0.12;
+                sum += content.eval(clamp(coord + float2(0.0, -r), float2(0.0), limit)) * 0.12;
+                float d = r * 0.7071;
+                sum += content.eval(clamp(coord + float2(d, d), float2(0.0), limit)) * 0.08;
+                sum += content.eval(clamp(coord + float2(-d, d), float2(0.0), limit)) * 0.08;
+                sum += content.eval(clamp(coord + float2(d, -d), float2(0.0), limit)) * 0.08;
+                sum += content.eval(clamp(coord + float2(-d, -d), float2(0.0), limit)) * 0.08;
+                return sum;
+            }
+        """.trimIndent()
 
         /**
          * Computes center-crop `(scaleX, scaleY)` factors for `TextureView.setTransform` given a
@@ -278,24 +356,28 @@ internal fun AnimatedArtworkTextureLayer(
 }
 
 /**
- * Subtle top protective scrim (`statusBars + 32.dp`) keeping system status-bar glyphs legible over
- * bright or pure-white animated artwork while remaining virtually invisible on dark covers.
+ * Gentle long-span top protective scrim (`statusBars + 52.dp`) rendered ONLY on very bright covers
+ * (`topLuminance > 0.78`, peak `<= 0.20`) with a soft hue-matched tint so dark and colorful artwork
+ * stays completely transparent at the top edge.
  */
 @Composable
 internal fun AnimatedArtworkTopStatusBarScrim(
     topLuminance: Float,
     alphaProvider: () -> Float,
     modifier: Modifier = Modifier,
+    tintColor: Color = Color(0xFF1F1F1F),
 ) {
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val scrimHeight = statusTop + 32.dp
     val peakAlpha = remember(topLuminance) {
         AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(topLuminance)
     }
-    val stops = remember(peakAlpha) {
+    if (peakAlpha <= 0.001f) return
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val scrimHeight = statusTop + 52.dp
+    val stops = remember(peakAlpha, tintColor) {
         arrayOf(
-            0.00f to Color.Black.copy(alpha = peakAlpha),
-            0.55f to Color.Black.copy(alpha = peakAlpha * 0.43f),
+            0.00f to tintColor.copy(alpha = peakAlpha),
+            0.35f to tintColor.copy(alpha = peakAlpha * 0.58f),
+            0.72f to tintColor.copy(alpha = peakAlpha * 0.18f),
             1.00f to Color.Transparent,
         )
     }

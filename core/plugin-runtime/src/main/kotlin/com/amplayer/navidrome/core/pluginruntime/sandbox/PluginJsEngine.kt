@@ -12,7 +12,7 @@ data class PluginWatchdogLimits(
     val singleCallTimeoutMs: Long = DEFAULT_SINGLE_CALL_TIMEOUT_MS,
     /** Maximum total wall-clock time for an entire plugin invocation (including multi-hop HTTP). */
     val totalTimeoutMs: Long = DEFAULT_TOTAL_TIMEOUT_MS,
-    /** Maximum QuickJS runtime heap allocation in bytes (default 32 MiB). */
+    /** Maximum QuickJS runtime heap allocation in bytes (default 64 MiB). */
     val memoryLimitBytes: Long = DEFAULT_MEMORY_LIMIT_BYTES,
     /** Maximum QuickJS JS call stack size in bytes (default 1 MiB). */
     val maxStackSizeBytes: Long = DEFAULT_MAX_STACK_SIZE_BYTES,
@@ -27,7 +27,7 @@ data class PluginWatchdogLimits(
     companion object {
         const val DEFAULT_SINGLE_CALL_TIMEOUT_MS: Long = 3_000L
         const val DEFAULT_TOTAL_TIMEOUT_MS: Long = 20_000L
-        const val DEFAULT_MEMORY_LIMIT_BYTES: Long = 32L * 1024L * 1024L
+        const val DEFAULT_MEMORY_LIMIT_BYTES: Long = 64L * 1024L * 1024L
         const val DEFAULT_MAX_STACK_SIZE_BYTES: Long = 1L * 1024L * 1024L
     }
 }

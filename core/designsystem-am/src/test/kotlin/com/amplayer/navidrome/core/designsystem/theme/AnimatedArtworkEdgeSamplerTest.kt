@@ -24,22 +24,25 @@ class AnimatedArtworkEdgeSamplerTest {
         val albumSpec = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(sample)
         val playerSpec = AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(sample)
 
-        // F000: top 0%..35% keeps full clarity, 65%..100% stabilizes into deep charcoal (~#292929)
-        assertEquals(0f, albumSpec.centerStops.first { it.fraction == 0.35f }.color.alpha, 1e-4f)
-        assertEquals(1f, albumSpec.centerStops.first { it.fraction == 0.65f }.color.alpha, 1e-4f)
+        // Album Detail: top 0%..37.2% (stageFraction*0.62) keeps full clarity, solid by stageFraction*1.02
+        val clearStop = albumSpec.centerStops[1]
+        val solidStop = albumSpec.centerStops[albumSpec.centerStops.lastIndex - 1]
+        assertEquals(0.60f * 0.62f, clearStop.fraction, 1e-4f)
+        assertEquals(0f, clearStop.color.alpha, 1e-4f)
+        assertEquals(0.60f * 1.02f, solidStop.fraction, 1e-4f)
+        assertEquals(1f, solidStop.color.alpha, 1e-4f)
         assertFalse(albumSpec.isLightBackdrop)
         assertEquals(Color.White, albumSpec.primaryInk)
 
-        // F340: soft top scrim at 0% clearing by 18%, feet at 45% remain bright/lightly veiled,
-        // continuous melt through 88%..100% with visibly lighter bottom anchor than F000.
-        assertTrue(playerSpec.topScrimStops.first().color.alpha > 0.25f)
+        // Now Playing on pure-white cover: gentle hue-matched top scrim (peak <= 0.20) clearing by 20%,
+        // continuous melt through 88%..100% with visibly lighter bottom anchor than achromatic AlbumDetail.
+        assertTrue(playerSpec.topScrimStops.isNotEmpty())
+        assertTrue(playerSpec.topScrimStops.first().color.alpha in 0.15f..0.22f)
         assertEquals(0f, playerSpec.topScrimStops.last().color.alpha, 1e-4f)
-        val albumAt45 = albumSpec.centerStops.first { it.fraction == 0.45f }.color.alpha
-        val playerAt45 = playerSpec.centerStops.first { it.fraction == 0.45f }.color.alpha
-        assertTrue("AlbumDetail must darken much earlier at 45% ($albumAt45) than NowPlaying ($playerAt45)", albumAt45 > playerAt45 + 0.2f)
 
         val albumBottomTone = HctColorMath.argbToHct(albumSpec.stableBackdropColor.toArgb()).tone
         val playerBottomTone = HctColorMath.argbToHct(playerSpec.bottomAnchorColor.toArgb()).tone
+        assertTrue("Achromatic AlbumDetail tone ($albumBottomTone) must stay in 17.5..22.5", albumBottomTone in 17.0..23.0)
         assertTrue("NowPlaying bottom tone ($playerBottomTone) must be brighter than AlbumDetail ($albumBottomTone)", playerBottomTone > albumBottomTone + 10.0)
     }
 
@@ -149,25 +152,76 @@ class AnimatedArtworkEdgeSamplerTest {
     }
 
     @Test
-    fun `top status bar scrim boosts over pure white covers and stage fraction preserves aspect ratio`() {
+    fun `top status bar scrim stays off on low-medium covers and stage fraction unifies 1_1 to 3_4`() {
         val darkScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.10f)
         val midScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.60f)
+        val thresholdScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.78f)
+        val brightScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.89f)
         val whiteScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(1.00f)
 
-        assertEquals(0.28f, darkScrim, 1e-4f)
-        assertEquals(0.28f, midScrim, 1e-4f)
-        assertEquals(0.36f, whiteScrim, 1e-4f)
-        assertTrue("White cover top scrim must exceed baseline", whiteScrim > darkScrim)
+        assertEquals(0f, darkScrim, 1e-4f)
+        assertEquals(0f, midScrim, 1e-4f)
+        assertEquals(0f, thresholdScrim, 1e-4f)
+        assertTrue("Very bright cover (>0.78) gets gentle top scrim ($brightScrim)", brightScrim in 0.05f..0.15f)
+        assertTrue("Pure white cover peaks <= 0.22 ($whiteScrim)", whiteScrim in 0.16f..0.22f)
 
-        // 1080x2400 phone viewport (aspect = 0.45): 1:1 square vs 3:4 tall video stage fractions
+        // Low/medium cover produces empty Now Playing topScrimStops (no dark bar at top)
+        val darkSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(32, 32, 0xFF284C72.toInt()), 32, 32)
+        assertTrue(AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(darkSample).topScrimStops.isEmpty())
+
+        // 1080x2400 phone viewport (aspect = 0.45): 1:1 square unifies to 3:4 full-bleed stage (0.60)
         val albumSquare = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(1.0f, 0.45f, isNowPlaying = false)
         val albumTall = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(0.75f, 0.45f, isNowPlaying = false)
+        val albumVeryTallViewport = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(1.0f, 0.42f, isNowPlaying = false)
         val playerSquare = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(1.0f, 0.45f, isNowPlaying = true)
         val playerTall = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(0.75f, 0.45f, isNowPlaying = true)
 
-        assertEquals(0.45f, albumSquare, 1e-3f)
+        assertEquals(0.60f, albumSquare, 1e-3f)
         assertEquals(0.60f, albumTall, 1e-3f)
+        assertEquals(0.56f, albumVeryTallViewport, 1e-3f)
         assertEquals(0.504f, playerSquare, 1e-3f)
         assertEquals(0.60f, playerTall, 1e-3f)
+    }
+
+    @Test
+    fun `buildAlbumStops anchors dynamically to stageFraction and adaptive tone keeps WCAG contrast`() {
+        val skyBlue = Color(0xFF70B5E8)
+        val stops50 = AnimatedArtworkEdgeSampler.buildAlbumStops(skyBlue, stageFraction = 0.50f)
+        val stops60 = AnimatedArtworkEdgeSampler.buildAlbumStops(skyBlue, stageFraction = 0.60f)
+
+        assertEquals(0.50f * 0.62f, stops50[1].fraction, 1e-4f)
+        assertEquals(0.50f * 1.02f, stops50[stops50.lastIndex - 1].fraction, 1e-4f)
+        assertEquals(0.60f * 0.62f, stops60[1].fraction, 1e-4f)
+        assertEquals(0.60f * 1.02f, stops60[stops60.lastIndex - 1].fraction, 1e-4f)
+        for (i in 1 until stops50.size) {
+            assertTrue("Stops must be strictly non-decreasing", stops50[i].fraction >= stops50[i - 1].fraction)
+            assertTrue("Alpha must be monotonically non-decreasing", stops50[i].color.alpha >= stops50[i - 1].color.alpha)
+        }
+
+        // Bright colorful cover lifts adaptive tone to atmospheric ~28..38 while keeping WCAG >= 4.5:1
+        val brightBlueSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, 0xFF70B5E8.toInt()), 64, 64)
+        val brightOrangeSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, 0xFFF28B44.toInt()), 64, 64)
+        val darkSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, 0xFF15171A.toInt()), 64, 64)
+
+        val brightBlueSpec = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(brightBlueSample)
+        val brightOrangeSpec = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(brightOrangeSample)
+        val darkSpec = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(darkSample)
+
+        val blueTone = HctColorMath.argbToHct(brightBlueSpec.stableBackdropColor.toArgb()).tone
+        val orangeTone = HctColorMath.argbToHct(brightOrangeSpec.stableBackdropColor.toArgb()).tone
+        val darkTone = HctColorMath.argbToHct(darkSpec.stableBackdropColor.toArgb()).tone
+
+        assertTrue("Bright colorful blue tone ($blueTone) should lift into atmospheric ~28..38", blueTone in 28.0..39.0)
+        assertTrue("Bright colorful orange tone ($orangeTone) should lift into atmospheric ~28..38", orangeTone in 28.0..39.0)
+        assertTrue("Dark achromatic cover tone ($darkTone) should stay deep (~17.5..22)", darkTone in 17.0..22.5)
+
+        assertTrue(
+            "White ink on blue backdrop must keep WCAG >= 4.5:1",
+            HctColorMath.contrastRatio(Color.White, brightBlueSpec.stableBackdropColor) >= 4.5,
+        )
+        assertTrue(
+            "White ink on orange backdrop must keep WCAG >= 4.5:1",
+            HctColorMath.contrastRatio(Color.White, brightOrangeSpec.stableBackdropColor) >= 4.5,
+        )
     }
 }

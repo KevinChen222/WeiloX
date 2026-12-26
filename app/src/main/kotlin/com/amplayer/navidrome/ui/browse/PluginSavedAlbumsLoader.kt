@@ -34,14 +34,26 @@ internal class PluginSavedAlbumsLoader(
 ) {
     private var activeJob: Job? = null
     private val requestToken = AtomicLong(0L)
+    private val failureBackoff = PluginLoaderFailureBackoff()
 
     fun ensureLoaded(force: Boolean = false) {
         val server = activeServer.value?.takeIf { it.isPlugin } ?: return
         val registry = sourceRegistry ?: return
         val state = readState()
         if (state.serverId != server.id || !state.isLoggedIn || !state.capabilities.supportsUserSavedAlbums) return
-        val favTtlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)
-        if (!force && (state.isSavedAlbumsFresh(clockMs(), favTtlMs) || state.isLoadingAlbums || state.albumsPage > 1)) return
+        if (force) {
+            failureBackoff.clear()
+        } else {
+            val nowMs = clockMs()
+            val favTtlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)
+            if (state.isSavedAlbumsFresh(nowMs, favTtlMs) ||
+                state.isLoadingAlbums ||
+                state.albumsPage > 1 ||
+                failureBackoff.isCoolingDown(server.id, state.authRevision, nowMs)
+            ) {
+                return
+            }
+        }
         loadPage(
             serverId = server.id,
             page = 1,
@@ -71,6 +83,7 @@ internal class PluginSavedAlbumsLoader(
         requestToken.incrementAndGet()
         activeJob?.cancel()
         activeJob = null
+        failureBackoff.clear()
     }
 
     private fun clearLoadingIfCurrent(serverId: ServerId, token: Long) {
@@ -138,6 +151,9 @@ internal class PluginSavedAlbumsLoader(
                             cur
                         }
                     }
+                    if (page == 1 && didCommit) {
+                        failureBackoff.clear()
+                    }
                     if (page == 1 &&
                         didCommit &&
                         sessionCoordinator.isSessionCurrent(epoch, serverId) &&
@@ -154,6 +170,7 @@ internal class PluginSavedAlbumsLoader(
                         }
                     }
                 }.onFailure { err ->
+                    var didRecordError = false
                     updateState { cur ->
                         if (cur.serverId == serverId &&
                             cur.authRevision == expectedAuthRevision &&
@@ -161,14 +178,19 @@ internal class PluginSavedAlbumsLoader(
                             requestToken.get() == token &&
                             (currentAuthRevision?.invoke()?.let { it == expectedAuthRevision } ?: true)
                         ) {
+                            didRecordError = true
                             cur.copy(
                                 isLoadingAlbums = false,
                                 savedAlbumsError = ErrorMessages.formatDetailLoadError(err, getString),
                                 savedAlbumsRemediation = resolvePluginErrorRemediation(err),
                             )
                         } else {
+                            didRecordError = false
                             cur
                         }
+                    }
+                    if (page == 1 && didRecordError) {
+                        failureBackoff.recordFailure(serverId, expectedAuthRevision, clockMs())
                     }
                 }
             } finally {

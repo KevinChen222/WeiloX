@@ -2283,4 +2283,43 @@ class AlbumZoomControllerTransitionTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `dynamic artwork album suppresses Layer C static card during DRAGGING and cleans dynamic state on close settle`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        zoom.densityPxPerDp = 3f
+        try {
+            zoom.open(testAlbum("alb-dyn"), testAnchor("grid_alb_dyn", top = 800f))
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            // Simulate active dynamic artwork playing on Album Detail
+            zoom.activeDynamicArtworkProgress = 1f
+            zoom.activeDynamicBackdropColor = Color(0xFF1F2430)
+
+            // Starting drag (1px movement) suppresses Layer C static cover completely
+            assertTrue(zoom.beginCoverDrag())
+            assertEquals(JellyZoomPhase.DRAGGING, zoom.phase)
+            zoom.updateCoverDrag(Offset(0f, 12f), 1080f, 2400f)
+            assertEquals(0f, zoom.dynamicDismissSharedCoverAlpha(), 1e-4f)
+
+            // Committing dismiss smoothly transitions into CLOSING and clears dynamic state once settled
+            zoom.endCoverDrag(
+                totalDragDeltaPx = Offset(0f, 320f),
+                velocityPxPerSec = Offset(0f, 1800f),
+                densityPxPerDp = 3f,
+            )
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            clock.advanceFrames(140)
+            assertFalse(zoom.isActive)
+            assertEquals(0f, zoom.activeDynamicArtworkProgress, 1e-4f)
+            assertNull(zoom.activeDynamicBackdropColor)
+            assertNull(zoom.activeDynamicFrameBitmap)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

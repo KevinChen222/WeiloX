@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpResponse
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.QuickJsException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledExecutorService
@@ -46,7 +47,7 @@ interface SandboxHttpBridge {
  * Core QuickJS evaluation engine shared by [QuickJsSandboxService] (`:source_sandbox` isolated
  * process) and [InProcessQuickJsEngine] (JVM unit tests).
  *
- * Enforces `32 MiB` heap and `1 MiB` JS call-stack quotas on a reusable bounded 4-thread `2 MiB`
+ * Enforces `64 MiB` heap and `1 MiB` JS call-stack quotas on a reusable bounded 4-thread `2 MiB`
  * OS-stack worker pool, dual single-turn (`3s`) and total (`20s`) watchdogs, precompiled
  * bootstrap/runner bytecode via [QuickJsBytecodeCache], and fresh per-call [QuickJs] VM isolation.
  */
@@ -95,6 +96,7 @@ class QuickJsScriptExecutor(
         val timedOut = AtomicBoolean(false)
         val finished = AtomicBoolean(false)
         val activeHostIo = AtomicInteger(0)
+        val startedOnWorker = AtomicBoolean(false)
         val evalStartNanos = System.nanoTime()
         val jsTurnStartNanos = AtomicLong(evalStartNanos)
         val activeRequestIds = java.util.Collections.synchronizedSet(HashSet<String>())
@@ -115,11 +117,16 @@ class QuickJsScriptExecutor(
                     )
                     return@scheduleAtFixedRate
                 }
+                // Read startedOnWorker before jsTurnStartNanos so the worker's reset happens-before this check.
+                val workerStarted = startedOnWorker.get()
+                val turnStartNanos = jsTurnStartNanos.get()
                 val now = System.nanoTime()
                 val totalElapsedMs = (now - evalStartNanos) / 1_000_000L
-                val jsTurnElapsedMs = (now - jsTurnStartNanos.get()) / 1_000_000L
+                val jsTurnElapsedMs = (now - turnStartNanos) / 1_000_000L
                 val isTotalExpired = totalElapsedMs >= limits.totalTimeoutMs
-                val isSingleExpired = activeHostIo.get() == 0 && jsTurnElapsedMs >= limits.singleCallTimeoutMs
+                val isSingleExpired = workerStarted &&
+                    activeHostIo.get() == 0 &&
+                    jsTurnElapsedMs >= limits.singleCallTimeoutMs
 
                 if ((isTotalExpired || isSingleExpired) && timedOut.compareAndSet(false, true)) {
                     finished.set(true)
@@ -180,7 +187,11 @@ class QuickJsScriptExecutor(
 
         val activePool = workerPool
         val workerJob = activePool.submit {
+            // Start single-call watchdog accounting only after leaving the workerPool queue.
+            jsTurnStartNanos.set(System.nanoTime())
+            startedOnWorker.set(true)
             val cheerioBridge = PluginCheerioBridge()
+            val httpBodyStore = ConcurrentHashMap<String, String>()
             var quickJs: QuickJs? = null
             try {
                 val qjs = QuickJs.create(jobDispatcher = ioDispatcher)
@@ -201,6 +212,7 @@ class QuickJsScriptExecutor(
                     envInitJson = envInitJson,
                     runnerConfigJson = runnerConfigJson,
                     httpBridge = httpBridge,
+                    httpBodyStore = httpBodyStore,
                     cheerioBridge = cheerioBridge,
                     activeHostIo = activeHostIo,
                     jsTurnStartNanos = jsTurnStartNanos,
@@ -259,6 +271,7 @@ class QuickJsScriptExecutor(
                     )
                 }
             } finally {
+                httpBodyStore.clear()
                 cheerioBridge.clear()
                 if (!timedOut.get()) {
                     runSuspendCatching { quickJs?.close() }

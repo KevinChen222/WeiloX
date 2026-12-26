@@ -101,6 +101,14 @@ data class Album(
 
     val hasMultipleArtists: Boolean
         get() = effectiveArtists.size > 1
+
+    @get:JvmSynthetic
+    internal val memoizedAudioTraits: AudioTraitSummary by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        AudioTraitSummary.parseFromPayloadJson(sourcePayloadJson)
+    }
+
+    val audioTraits: AudioTraitSummary
+        get() = memoizedAudioTraits
 }
 
 /**
@@ -187,10 +195,12 @@ data class Song(
         get() = isDsdAudioSource(effectiveSuffix, contentType)
 
     val isLosslessAudio: Boolean
-        get() = audioFormat.isLossless || AudioFormat.isAdditionalLossless(
-            suffix = effectiveSuffix,
-            contentType = contentType,
-        )
+        get() = audioFormat.isLossless ||
+            AudioFormat.isAdditionalLossless(
+                suffix = effectiveSuffix,
+                contentType = contentType,
+            ) ||
+            (audioFormat == AudioFormat.UNKNOWN && (isHiRes || memoizedAudioTraits.hasLossless))
 
     val isEffectiveHiRes: Boolean
         get() = isHiRes ||
@@ -203,25 +213,39 @@ data class Song(
 
     val isDolbyAtmos: Boolean
         get() = DolbyAtmosCodecMatcher.isDolbyAtmos(
-            suffix = suffix?.takeIf { it.isNotBlank() } ?: AudioFormat.extractExtensionFromPath(path),
+            suffix = effectiveSuffix,
             contentType = contentType,
         )
 
+    val audioTraits: AudioTraitSummary
+        get() = memoizedAudioTraits
+
+    val hasSpatialAudio: Boolean
+        get() = isDolbyAtmos || memoizedAudioTraits.hasDolbyAtmos
+
     val sourceQualityBadge: AudioQualityBadge
         get() {
-            val effectiveSuffix = suffix?.takeIf { it.isNotBlank() } ?: AudioFormat.extractExtensionFromPath(path)
+            val effSuffix = effectiveSuffix
             val format = audioFormat
             val atmos = DolbyAtmosCodecMatcher.isDolbyAtmos(
-                suffix = effectiveSuffix,
+                suffix = effSuffix,
                 contentType = contentType,
             )
             val lossless = format.isLossless || AudioFormat.isAdditionalLossless(
-                suffix = effectiveSuffix,
+                suffix = effSuffix,
                 contentType = contentType,
             )
-            val fallbackCodecLabel = if (format == AudioFormat.UNKNOWN && !atmos) {
+            val traits = memoizedAudioTraits
+            if (!atmos && (isHiRes || (format == AudioFormat.UNKNOWN && traits.hasHiRes)) &&
+                (lossless || format == AudioFormat.UNKNOWN)
+            ) {
+                return AudioQualityBadge.HiResLossless
+            }
+            val effectiveLossless = lossless || (format == AudioFormat.UNKNOWN && traits.hasLossless)
+            val effectiveAtmos = atmos || (format == AudioFormat.UNKNOWN && !effectiveLossless && traits.hasDolbyAtmos)
+            val fallbackCodecLabel = if (format == AudioFormat.UNKNOWN && !effectiveAtmos) {
                 AudioFormat.resolveKnownCodecLabel(
-                    suffix = effectiveSuffix,
+                    suffix = effSuffix,
                     contentType = contentType,
                 )
             } else {
@@ -232,9 +256,9 @@ data class Song(
                 bitRateKbps = bitRateKbps,
                 bitDepth = bitDepth,
                 samplingRateHz = samplingRateHz,
-                isDolbyAtmos = atmos,
+                isDolbyAtmos = effectiveAtmos,
                 codecLabel = fallbackCodecLabel,
-                isLosslessSource = lossless,
+                isLosslessSource = effectiveLossless,
                 isDsdSource = isDsdAudio,
             )
         }
@@ -254,6 +278,11 @@ data class Song(
 
     val hasMultipleArtists: Boolean
         get() = effectiveArtists.size > 1
+
+    @get:JvmSynthetic
+    internal val memoizedAudioTraits: AudioTraitSummary by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        AudioTraitSummary.parseFromPayloadJson(sourcePayloadJson)
+    }
 
     @get:JvmSynthetic
     internal val memoizedPodcastEpisodeMeta: PodcastEpisodeMeta? by lazy(LazyThreadSafetyMode.PUBLICATION) {

@@ -35,14 +35,25 @@ internal class PluginFollowedArtistsLoader(
 ) {
     private var activeJob: Job? = null
     private val requestToken = AtomicLong(0L)
+    private val failureBackoff = PluginLoaderFailureBackoff()
 
     fun ensureLoaded(force: Boolean = false) {
         val server = activeServer.value?.takeIf { it.isPlugin } ?: return
         val registry = sourceRegistry ?: return
         val state = readState()
         if (state.serverId != server.id || !state.isLoggedIn || !state.capabilities.supportsUserFollowedArtists) return
-        val favTtlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)
-        if (!force && (state.isFollowedArtistsFresh(clockMs(), favTtlMs) || state.isLoadingArtists)) return
+        if (force) {
+            failureBackoff.clear()
+        } else {
+            val nowMs = clockMs()
+            val favTtlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)
+            if (state.isFollowedArtistsFresh(nowMs, favTtlMs) ||
+                state.isLoadingArtists ||
+                failureBackoff.isCoolingDown(server.id, state.authRevision, nowMs)
+            ) {
+                return
+            }
+        }
         loadPage(
             serverId = server.id,
             page = 1,
@@ -72,6 +83,7 @@ internal class PluginFollowedArtistsLoader(
         requestToken.incrementAndGet()
         activeJob?.cancel()
         activeJob = null
+        failureBackoff.clear()
     }
 
     private fun clearLoadingIfCurrent(serverId: ServerId, token: Long) {
@@ -139,6 +151,9 @@ internal class PluginFollowedArtistsLoader(
                             cur
                         }
                     }
+                    if (page == 1 && didCommit) {
+                        failureBackoff.clear()
+                    }
                     if (page == 1 &&
                         didCommit &&
                         sessionCoordinator.isSessionCurrent(epoch, serverId) &&
@@ -155,6 +170,7 @@ internal class PluginFollowedArtistsLoader(
                         }
                     }
                 }.onFailure { err ->
+                    var didRecordError = false
                     updateState { cur ->
                         if (cur.serverId == serverId &&
                             cur.authRevision == expectedAuthRevision &&
@@ -162,14 +178,19 @@ internal class PluginFollowedArtistsLoader(
                             requestToken.get() == token &&
                             (currentAuthRevision?.invoke()?.let { it == expectedAuthRevision } ?: true)
                         ) {
+                            didRecordError = true
                             cur.copy(
                                 isLoadingArtists = false,
                                 followedArtistsError = ErrorMessages.formatDetailLoadError(err, getString),
                                 followedArtistsRemediation = resolvePluginErrorRemediation(err),
                             )
                         } else {
+                            didRecordError = false
                             cur
                         }
+                    }
+                    if (page == 1 && didRecordError) {
+                        failureBackoff.recordFailure(serverId, expectedAuthRevision, clockMs())
                     }
                 }
             } finally {

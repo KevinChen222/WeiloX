@@ -6,7 +6,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.PowerManager
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -150,6 +150,8 @@ internal fun rememberAnimatedArtworkPageState(
     isVisible: Boolean,
     isAudioPlaying: Boolean,
     isSubViewBlocking: Boolean,
+    preserveActivePlaybackDuringTransition: Boolean = false,
+    isExiting: Boolean = false,
 ): AnimatedArtworkPageState {
     val reduceMotion = mochiReduceMotion()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -228,6 +230,14 @@ internal fun rememberAnimatedArtworkPageState(
         ) {
             return@LaunchedEffect
         }
+        // On exit / transient null album while dynamic artwork is already visible, preserve the
+        // rendered frame & handoff progress until disposal instead of snapping to static (white flash).
+        if (requestKey == null &&
+            prefs.enabled &&
+            transition.handoffProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
+        ) {
+            return@LaunchedEffect
+        }
         val next = AnimatedArtworkTransitionMath.beginRequest(
             previous = transition,
             requestKey = requestKey,
@@ -269,13 +279,27 @@ internal fun rememberAnimatedArtworkPageState(
     }
 
     // 3. Synchronize page transition settle, eligibility, decoder first-frame, and error signals.
-    LaunchedEffect(pageTransitionSettled) {
-        transition = AnimatedArtworkTransitionMath.onPageTransitionSettled(transition, pageTransitionSettled)
+    LaunchedEffect(pageTransitionSettled, preserveActivePlaybackDuringTransition) {
+        transition = AnimatedArtworkTransitionMath.onPageTransitionSettled(
+            state = transition,
+            settled = pageTransitionSettled,
+            preserveActivePlayback = preserveActivePlaybackDuringTransition,
+        )
     }
-    LaunchedEffect(isOwnerEligible, resolvedSpec, preferredUrl, transition.requestGeneration) {
-        transition = AnimatedArtworkTransitionMath.onEligibilityChanged(transition, isOwnerEligible)
+    val preserveVisualOnPause = owner == AnimatedArtworkOwner.ALBUM &&
+        prefs.enabled &&
+        !reduceMotion &&
+        resolvedSpec?.hasPlayableVideo == true &&
+        (isExiting || !isVisible || nowPlayingExpanded || !isAppForeground)
+    val effectiveOwnerEligible = isOwnerEligible && !isExiting
+    LaunchedEffect(effectiveOwnerEligible, preserveVisualOnPause, resolvedSpec, preferredUrl, transition.requestGeneration) {
+        transition = AnimatedArtworkTransitionMath.onEligibilityChanged(
+            state = transition,
+            isEligible = effectiveOwnerEligible,
+            preserveVisualState = preserveVisualOnPause,
+        )
         if (runtime == null) return@LaunchedEffect
-        if (isOwnerEligible && resolvedSpec != null && preferredUrl != null && requestKey != null) {
+        if (effectiveOwnerEligible && resolvedSpec != null && preferredUrl != null && requestKey != null) {
             val allowWrite = AnimatedArtworkCachePolicy.shouldWriteToDiskCache(resolvedSpec!!, preferredUrl)
             val cacheOnly = isRemote && prefs.wifiOnly && !runtime.isWifiConnected() && isDiskCached
             runtime.videoPool.acquireAndPlay(
@@ -310,7 +334,7 @@ internal fun rememberAnimatedArtworkPageState(
         }
     }
 
-    // 4. Drive single continuous progress t in [0, 1] and publish live diagnostics/state.
+    // 4. Drive single linear progress t in [0, 1] (AnimatedArtworkTransitionMath owns easing) and publish live diagnostics.
     LaunchedEffect(transition.targetHandoffProgress) {
         val target = transition.targetHandoffProgress
         val duration = if (target > handoffAnim.value) {
@@ -320,7 +344,7 @@ internal fun rememberAnimatedArtworkPageState(
         }
         handoffAnim.animateTo(
             targetValue = target,
-            animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing),
+            animationSpec = tween(durationMillis = duration, easing = LinearEasing),
         )
         transition = AnimatedArtworkTransitionMath.onProgressUpdated(transition, handoffAnim.value)
     }

@@ -6,8 +6,10 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.ui.LibrarySubPage
+import com.amplayer.navidrome.ui.shell.PinnedPluginPrefetchSlice
 import com.amplayer.navidrome.ui.shell.isPinnedTabSupportedForSource
 import com.amplayer.navidrome.ui.shell.pinnedTabToLibrarySubPage
+import com.amplayer.navidrome.ui.shell.resolvePinnedPluginPrefetchSlice
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -166,5 +168,17 @@ class PinnedBottomBarTabNavigationTest {
         assertEquals(BrowseRoute.TabRoot, nav.currentRoute)
 
         collector.cancel()
+    }
+
+    @Test
+    fun `resolvePinnedPluginPrefetchSlice scopes each pinned tab to its own slice instead of root fan-out`() {
+        assertEquals(PinnedPluginPrefetchSlice.PLAYLISTS, resolvePinnedPluginPrefetchSlice(LibrarySubPage.ALL_PLAYLISTS))
+        assertEquals(PinnedPluginPrefetchSlice.SAVED_ALBUMS, resolvePinnedPluginPrefetchSlice(LibrarySubPage.ALL_ALBUMS))
+        assertEquals(PinnedPluginPrefetchSlice.FOLLOWED_ARTISTS, resolvePinnedPluginPrefetchSlice(LibrarySubPage.ALL_ARTISTS))
+        assertEquals(PinnedPluginPrefetchSlice.LIKED_SONGS, resolvePinnedPluginPrefetchSlice(LibrarySubPage.ALL_SONGS))
+        assertEquals(PinnedPluginPrefetchSlice.PODCASTS, resolvePinnedPluginPrefetchSlice(LibrarySubPage.ALL_PODCASTS))
+        assertEquals(PinnedPluginPrefetchSlice.STARRED_ROOT, resolvePinnedPluginPrefetchSlice(LibrarySubPage.STARRED))
+        assertEquals(PinnedPluginPrefetchSlice.NONE, resolvePinnedPluginPrefetchSlice(LibrarySubPage.ALL_GENRES))
+        assertEquals(PinnedPluginPrefetchSlice.NONE, resolvePinnedPluginPrefetchSlice(LibrarySubPage.MUSIC_FOLDERS))
     }
 }

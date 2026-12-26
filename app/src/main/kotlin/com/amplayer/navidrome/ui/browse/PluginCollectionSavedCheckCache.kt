@@ -19,14 +19,23 @@ internal data class SavedCheckKey(
 internal class PluginCollectionSavedCheckCache(
     private val maxEntries: Int = 128,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val failureCooldownMs: Long = DEFAULT_FAILURE_COOLDOWN_MS,
 ) {
     private data class SavedCheckEntry(
         val saved: Boolean,
         val checkedAtMs: Long,
     )
 
+    private sealed interface LookupOutcome {
+        data class Fresh(val saved: Boolean) : LookupOutcome
+        data object FailureCooldown : LookupOutcome
+        data class Join(val deferred: CompletableDeferred<Boolean?>) : LookupOutcome
+        data class Start(val deferred: CompletableDeferred<Boolean?>) : LookupOutcome
+    }
+
     private val lock = Any()
     private val entries = LinkedHashMap<SavedCheckKey, SavedCheckEntry>(64, 0.75f, true)
+    private val failedAtMs = LinkedHashMap<SavedCheckKey, Long>(64, 0.75f, true)
     private val inFlight = mutableMapOf<SavedCheckKey, CompletableDeferred<Boolean?>>()
 
     fun getFresh(key: SavedCheckKey, ttlMs: Long): Boolean? = synchronized(lock) {
@@ -38,35 +47,43 @@ internal class PluginCollectionSavedCheckCache(
         ttlMs: Long,
         fetcher: suspend () -> Boolean?,
     ): Boolean? {
-        val (freshValue, existingFlight, ownDeferred) = synchronized(lock) {
+        val outcome = synchronized(lock) {
             val fresh = getFreshLocked(key, ttlMs)
-            if (fresh != null) {
-                Triple(fresh, null, null)
-            } else {
-                val active = inFlight[key]
-                if (active != null && active.isActive) {
-                    Triple(null, active, null)
-                } else {
-                    val created = CompletableDeferred<Boolean?>()
-                    inFlight[key] = created
-                    Triple(null, null, created)
+            when {
+                fresh != null -> LookupOutcome.Fresh(fresh)
+                isFailureCoolingDownLocked(key, ttlMs) -> LookupOutcome.FailureCooldown
+                else -> {
+                    val active = inFlight[key]
+                    if (active != null && active.isActive) {
+                        LookupOutcome.Join(active)
+                    } else {
+                        val created = CompletableDeferred<Boolean?>()
+                        inFlight[key] = created
+                        LookupOutcome.Start(created)
+                    }
                 }
             }
         }
-        if (freshValue != null) return freshValue
-        if (existingFlight != null) return existingFlight.await()
+        val deferred = when (outcome) {
+            is LookupOutcome.Fresh -> return outcome.saved
+            LookupOutcome.FailureCooldown -> return null
+            is LookupOutcome.Join -> return outcome.deferred.await()
+            is LookupOutcome.Start -> outcome.deferred
+        }
 
-        val deferred = ownDeferred!!
         return try {
             val result = fetcher()
             synchronized(lock) {
                 if (inFlight[key] === deferred) {
                     inFlight.remove(key)
                     if (result != null && ttlMs > 0L) {
+                        failedAtMs.remove(key)
                         entries[key] = SavedCheckEntry(saved = result, checkedAtMs = clockMs())
                         if (entries.size > maxEntries) {
                             entries.remove(entries.keys.first())
                         }
+                    } else if (result == null && ttlMs > 0L && failureCooldownMs > 0L) {
+                        recordFailureLocked(key)
                     }
                 }
             }
@@ -84,6 +101,9 @@ internal class PluginCollectionSavedCheckCache(
             synchronized(lock) {
                 if (inFlight[key] === deferred) {
                     inFlight.remove(key)
+                    if (ttlMs > 0L && failureCooldownMs > 0L) {
+                        recordFailureLocked(key)
+                    }
                 }
             }
             deferred.complete(null)
@@ -100,6 +120,13 @@ internal class PluginCollectionSavedCheckCache(
                     entryIter.remove()
                 }
             }
+            val failIter = failedAtMs.keys.iterator()
+            while (failIter.hasNext()) {
+                val key = failIter.next()
+                if (key.serverId == serverId && key.type == type && key.entityId == entityId) {
+                    failIter.remove()
+                }
+            }
             val flightIter = inFlight.keys.iterator()
             while (flightIter.hasNext()) {
                 val key = flightIter.next()
@@ -113,6 +140,7 @@ internal class PluginCollectionSavedCheckCache(
     fun clear() {
         synchronized(lock) {
             entries.clear()
+            failedAtMs.clear()
             inFlight.clear()
         }
     }
@@ -127,5 +155,29 @@ internal class PluginCollectionSavedCheckCache(
             entries.remove(key)
             null
         }
+    }
+
+    private fun isFailureCoolingDownLocked(key: SavedCheckKey, ttlMs: Long): Boolean {
+        val effectiveTtlMs = minOf(ttlMs, failureCooldownMs)
+        if (effectiveTtlMs <= 0L) return false
+        val failedAt = failedAtMs[key] ?: return false
+        val ageMs = clockMs() - failedAt
+        return if (ageMs in 0L until effectiveTtlMs) {
+            true
+        } else {
+            failedAtMs.remove(key)
+            false
+        }
+    }
+
+    private fun recordFailureLocked(key: SavedCheckKey) {
+        failedAtMs[key] = clockMs()
+        if (failedAtMs.size > maxEntries) {
+            failedAtMs.remove(failedAtMs.keys.first())
+        }
+    }
+
+    companion object {
+        const val DEFAULT_FAILURE_COOLDOWN_MS = 20_000L
     }
 }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -32,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -207,49 +209,47 @@ internal fun AlbumHeroSection(
                     }
                     .onGloballyPositioned { heroCoords ->
                         val root = albumRootCoordsProvider()
-                        if (
-                            onHeroArtworkLocalBoundsChanged != null &&
-                            root != null &&
-                            root.isAttached &&
-                            heroCoords.isAttached
-                        ) {
-                            val localRect = root.localBoundingBoxOf(
-                                sourceCoordinates = heroCoords,
-                                clipBounds = false,
-                            )
-                            if (!localRect.isEmpty) {
-                                onHeroArtworkLocalBoundsChanged(localRect)
-                            }
+                        if (onHeroArtworkLocalBoundsChanged != null && root != null && root.isAttached && heroCoords.isAttached) {
+                            val localRect = root.localBoundingBoxOf(sourceCoordinates = heroCoords, clipBounds = false)
+                            if (!localRect.isEmpty) onHeroArtworkLocalBoundsChanged(localRect)
                         }
                     }
                     .graphicsLayer {
-                        val animAlpha = animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()).staticArtworkAlpha } ?: 1f
-                        alpha = if (hideHeroArtworkProvider?.invoke() == true) 0f else animAlpha
+                        val snap = animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()) }
+                        alpha = if (hideHeroArtworkProvider?.invoke() == true) 0f else (snap?.staticArtworkAlpha ?: 1f)
+                        val scale = 1f + 0.04f * (snap?.viewportExpandProgress ?: 0f)
+                        scaleX = scale; scaleY = scale
                     }
                     .drawBehind {
                         if (hideHeroArtworkProvider?.invoke() == true || hideHeroShadowProvider?.invoke() == true) return@drawBehind
-                        val chromeAlpha = animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()).staticCardChromeAlpha } ?: 1f
-                        val strength = (heroShadowStrengthProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f }) * chromeAlpha
+                        val snap = animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()) }
+                        val strength = (heroShadowStrengthProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f }) * (snap?.staticCardChromeAlpha ?: 1f)
                         if (strength <= 0.002f) return@drawBehind
                         heroShadowPainter.draw(
                             drawScope = this, rect = Rect(0f, 0f, size.width, size.height),
-                            cornerRadiusPx = AmArtworkRadii.DetailHeroDp.dp.toPx(),
-                            blurRadiusPx = 22.dp.toPx() * strength, offsetYPx = 10.dp.toPx() * strength,
-                            alpha = heroShadowBaseAlpha * strength,
+                            cornerRadiusPx = AmArtworkRadii.DetailHeroDp.dp.toPx() * (snap?.staticCardCornerFactor ?: 1f),
+                            blurRadiusPx = 22.dp.toPx() * strength, offsetYPx = 10.dp.toPx() * strength, alpha = heroShadowBaseAlpha * strength,
                         )
                     }
-                    .clip(AmHardwareShapes.DetailHero)
+                    .graphicsLayer {
+                        val cf = animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()).staticCardCornerFactor } ?: 1f
+                        shape = if (cf >= 0.999f) AmHardwareShapes.DetailHero else RoundedCornerShape((AmArtworkRadii.DetailHeroDp * cf).dp)
+                        clip = true
+                    }
                     .then(if (heroPainter == null) Modifier.background(colors.artworkPlaceholder, AmHardwareShapes.DetailHero) else Modifier)
                     .drawWithCache {
                         val outline = AmHardwareShapes.DetailHero.createOutline(size, layoutDirection, this)
+                        val baseCornerPx = AmArtworkRadii.DetailHeroDp.dp.toPx()
                         val stroke = Stroke(width = 0.5.dp.toPx())
                         onDrawWithContent {
                             drawContent()
-                            val chromeAlpha = animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()).staticCardChromeAlpha } ?: 1f
-                            val strength = (heroShadowStrengthProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f }) * chromeAlpha
+                            val snap = animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()) }
+                            val strength = (heroShadowStrengthProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f }) * (snap?.staticCardChromeAlpha ?: 1f)
                             val borderAlpha = heroBorderColor.alpha * strength
                             if (borderAlpha > 0.001f) {
-                                drawOutline(outline = outline, color = heroBorderColor.copy(alpha = borderAlpha), style = stroke)
+                                val cf = snap?.staticCardCornerFactor ?: 1f
+                                if (cf >= 0.999f) drawOutline(outline = outline, color = heroBorderColor.copy(alpha = borderAlpha), style = stroke)
+                                else drawRoundRect(color = heroBorderColor.copy(alpha = borderAlpha), cornerRadius = CornerRadius(baseCornerPx * cf), style = stroke)
                             }
                         }
                     },
@@ -324,22 +324,21 @@ internal fun AlbumHeroSection(
                 .padding(horizontal = 10.dp, vertical = 2.dp),
         )
 
-        val fallbackSongGenres = remember(songs) {
-            songs.flatMap { it.genres }
-        }
+        val fallbackSongGenres = remember(songs) { songs.flatMap { it.genres } }
         val genreLabel = remember(album.genres, fallbackSongGenres) {
-            AlbumMetadataFormatter.formatDisplayGenres(
-                albumGenres = album.genres,
-                fallbackSongGenres = fallbackSongGenres,
-            )
+            AlbumMetadataFormatter.formatDisplayGenres(album.genres, fallbackSongGenres)
         }
-        val yearLabel = album.year?.takeIf { it > 0 }?.let {
-            stringResource(R.string.bm_year_label, it)
+        val yearLabel = album.year?.takeIf { it > 0 }?.let { stringResource(R.string.bm_year_label, it) }
+        val qualityBadges = remember(album, songs, albumQualityBadge) {
+            AlbumMetadataFormatter.resolveAlbumQualityBadges(songs, albumQualityBadge, album)
         }
-        val isDolbyAtmosQuality = albumQualityBadge is AudioQualityBadge.DolbyAtmos
-        val isLosslessQuality = albumQualityBadge?.isLossless == true
-        val qualityLabel = AlbumMetadataFormatter.resolveQualityLabel(context, albumQualityBadge)
-        if (genreLabel != null || yearLabel != null || qualityLabel != null) {
+        val qualityItems = remember(context, qualityBadges) {
+            qualityBadges.mapNotNull { badge ->
+                AlbumMetadataFormatter.resolveQualityLabel(context, badge)?.let { badge to it }
+            }
+        }
+        val hasQualityBadges = qualityItems.isNotEmpty()
+        if (genreLabel != null || yearLabel != null || hasQualityBadges) {
             Spacer(modifier = Modifier.height(5.dp))
             val metaStyle = AmTheme.typography.caption1.copy(
                 fontSize = 12.5.sp,
@@ -347,57 +346,37 @@ internal fun AlbumHeroSection(
                 fontWeight = FontWeight.SemiBold,
             )
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("album_detail_metadata"),
+                modifier = Modifier.fillMaxWidth().testTag("album_detail_metadata"),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (genreLabel != null) {
                     Text(
-                        text = genreLabel,
-                        style = metaStyle,
-                        color = metaInk,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
+                        text = genreLabel, style = metaStyle, color = metaInk,
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (yearLabel != null || qualityLabel != null) {
-                        Text(
-                            text = AlbumMetadataFormatter.METADATA_DOT_SEPARATOR,
-                            style = metaStyle,
-                            color = metaInk,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                    if (yearLabel != null || hasQualityBadges) {
+                        Text(AlbumMetadataFormatter.METADATA_DOT_SEPARATOR, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
                     }
                 }
                 if (yearLabel != null) {
                     Text(
-                        text = if (qualityLabel != null) {
-                            "$yearLabel${AlbumMetadataFormatter.METADATA_DOT_SEPARATOR}"
-                        } else {
-                            yearLabel
-                        },
-                        style = metaStyle,
-                        color = metaInk,
-                        maxLines = 1,
-                        softWrap = false,
+                        text = if (hasQualityBadges) "$yearLabel${AlbumMetadataFormatter.METADATA_DOT_SEPARATOR}" else yearLabel,
+                        style = metaStyle, color = metaInk, maxLines = 1, softWrap = false,
                     )
                 }
-                if (qualityLabel != null) {
+                qualityItems.forEachIndexed { index, (badge, qualityLabel) ->
+                    if (index > 0) {
+                        Text(AlbumMetadataFormatter.METADATA_DOT_SEPARATOR, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
+                    }
                     when {
-                        isDolbyAtmosQuality -> {
-                            // Borderless Apple Music-style Dolby Atmos vector wordmark (`DD Dolby Atmos`),
-                            // scaled with system fontScale to stay proportional to sibling year/genre text.
+                        badge is AudioQualityBadge.DolbyAtmos -> {
                             val fontScale = LocalDensity.current.fontScale
                             val atmosMetrics = remember(fontScale) {
                                 NowPlayingIcons.computeDolbyAtmosWordmarkMetrics(
-                                    referenceFontSizeSp = 12.5f,
-                                    fontScale = fontScale,
-                                    heightToFontRatio = 1.07f,
-                                    extraBaselineBiasFraction = 0.035f,
+                                    referenceFontSizeSp = 12.5f, fontScale = fontScale,
+                                    heightToFontRatio = 1.07f, extraBaselineBiasFraction = 0.035f,
                                 )
                             }
                             Image(
@@ -405,14 +384,11 @@ internal fun AlbumHeroSection(
                                 contentDescription = qualityLabel,
                                 colorFilter = ColorFilter.tint(metaInk),
                                 modifier = Modifier
-                                    .size(
-                                        width = atmosMetrics.widthDp.dp,
-                                        height = atmosMetrics.heightDp.dp,
-                                    )
+                                    .size(width = atmosMetrics.widthDp.dp, height = atmosMetrics.heightDp.dp)
                                     .offset(y = atmosMetrics.verticalOffsetDp.dp),
                             )
                         }
-                        isLosslessQuality -> {
+                        badge.isLossless -> {
                             Image(
                                 painter = rememberVectorPainter(NowPlayingIcons.Lossless),
                                 contentDescription = null,
@@ -420,23 +396,9 @@ internal fun AlbumHeroSection(
                                 modifier = Modifier.size(width = 19.dp, height = 10.dp),
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = qualityLabel,
-                                style = metaStyle,
-                                color = metaInk,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            Text(qualityLabel, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
                         }
-                        else -> {
-                            Text(
-                                text = qualityLabel,
-                                style = metaStyle,
-                                color = metaInk,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+                        else -> Text(qualityLabel, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
                     }
                 }
             }

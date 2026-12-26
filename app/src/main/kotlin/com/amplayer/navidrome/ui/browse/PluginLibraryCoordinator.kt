@@ -37,7 +37,6 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
-import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -680,7 +679,12 @@ internal class PluginLibraryCoordinator(
             (force || (!snapshot.isPlaylistsFresh(nowMs, favTtlMs) && !snapshot.isLoadingPlaylists))
         val needRecent = caps.supportsUserRecentSongs &&
             (force || (!snapshot.hasLoadedRecent && !snapshot.isLoadingRecent))
-        val needLikedIds = caps.supportsUserLikedSongs && (force || !snapshot.hasLoadedLikedSongIds)
+        val needLikedIds = caps.supportsUserLikedSongs && (
+            force || (
+                !snapshot.hasLoadedLikedSongIds &&
+                    !likedSongsLoader.isLikedSongIdsInFlightOrCoolingDown(serverId, expectedAuthRevision)
+                )
+            )
         if (!needDaily && !needPlaylists && !needRecent && !needLikedIds) return
 
         if (!force && pluginHomeAccountJob?.isActive == true) {
@@ -710,22 +714,12 @@ internal class PluginLibraryCoordinator(
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
             if (needLikedIds) {
-                runSuspendCatching {
-                    registry.getUserLikedSongIds(serverId).getOrThrow()
-                }.onSuccess { ids ->
-                    if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@onSuccess
-                    if (pluginManager?.authRevision?.value?.let { it != expectedAuthRevision } == true) return@onSuccess
-                    _pluginLibraryState.update { state ->
-                        if (state.serverId == serverId && state.authRevision == expectedAuthRevision && state.isLoggedIn) {
-                            state.copy(
-                                likedSongIds = (state.likedSongIds + ids).toImmutableSet(),
-                                hasLoadedLikedSongIds = true,
-                            )
-                        } else {
-                            state
-                        }
-                    }
-                }
+                likedSongsLoader.ensureLikedSongIdsLoaded(
+                    serverId = serverId,
+                    epoch = epoch,
+                    expectedAuthRevision = expectedAuthRevision,
+                    force = force,
+                )
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
             if (recentToken != null) {

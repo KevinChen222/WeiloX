@@ -148,4 +148,129 @@ class AnimatedArtworkTransitionMathTest {
         assertFalse(current.edgeGradientReady)
         assertEquals(AnimatedArtworkTransitionPhase.LOADING, current.phase)
     }
+
+    @Test
+    fun `single-eased handoff curve avoids compressed early pop and dissolves static card cleanly`() {
+        assertEquals(520, AnimatedArtworkTransitionMath.HANDOFF_FORWARD_DURATION_MS)
+        assertEquals(360, AnimatedArtworkTransitionMath.HANDOFF_ROLLBACK_DURATION_MS)
+
+        val quarter = AnimatedArtworkTransitionMath.evaluateHandoff(0.25f)
+        // With LinearEasing in host + single smoothstep here, 25% elapsed time must not already slam to near-1f.
+        assertTrue("dynamicArtworkAlpha at 25% ($quarter) should ramp gently", quarter.dynamicArtworkAlpha in 0.10f..0.30f)
+        assertTrue("staticArtworkAlpha at 25% should still be mostly opaque", quarter.staticArtworkAlpha > 0.85f)
+
+        val nearEnd = AnimatedArtworkTransitionMath.evaluateHandoff(0.94f)
+        assertEquals(1f, nearEnd.dynamicArtworkAlpha, 1e-4f)
+        assertEquals("Static card must finish dissolving before 1f to avoid ghosting", 0f, nearEnd.staticArtworkAlpha, 1e-4f)
+    }
+
+    @Test
+    fun `drag or closing with preserveActivePlayback keeps PLAYING handoff while OPENING still gates LOADING`() {
+        // 1. OPENING (LOADING phase) stays strictly static even if preserveActivePlayback = true
+        var opening = AnimatedArtworkTransitionMath.beginRequest(
+            previous = AnimatedArtworkTransitionState(),
+            requestKey = "plugin:alb_open:album",
+            isEligible = true,
+            pageTransitionSettled = false,
+        )
+        val gen = opening.requestGeneration
+        opening = AnimatedArtworkTransitionMath.onAssetResolved(opening, gen, hasAsset = true)
+        opening = AnimatedArtworkTransitionMath.onFirstFrameRendered(opening, gen, rendered = true)
+        opening = AnimatedArtworkTransitionMath.onEdgeGradientReady(opening, gen, ready = true)
+        opening = AnimatedArtworkTransitionMath.onPageTransitionSettled(opening, settled = false, preserveActivePlayback = true)
+        assertEquals(AnimatedArtworkTransitionPhase.LOADING, opening.phase)
+        assertEquals(0f, opening.targetHandoffProgress, 1e-4f)
+
+        // 2. Once settled and PLAYING, starting drag-to-dismiss preserves PLAYING & targetHandoffProgress = 1f
+        var playing = AnimatedArtworkTransitionMath.onPageTransitionSettled(opening, settled = true)
+        playing = AnimatedArtworkTransitionMath.onProgressUpdated(playing, 1f)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, playing.phase)
+
+        val dragging = AnimatedArtworkTransitionMath.onPageTransitionSettled(
+            state = playing,
+            settled = false,
+            preserveActivePlayback = true,
+        )
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, dragging.phase)
+        assertEquals(1f, dragging.targetHandoffProgress, 1e-4f)
+        assertTrue(dragging.firstFrameRendered)
+    }
+
+    @Test
+    fun `occlusion pause with preserveVisualState retains firstFrameRendered and avoids static flash on resume`() {
+        var state = AnimatedArtworkTransitionMath.beginRequest(
+            previous = AnimatedArtworkTransitionState(),
+            requestKey = "plugin:alb_occ:album",
+            isEligible = true,
+            pageTransitionSettled = true,
+        )
+        val gen = state.requestGeneration
+        state = AnimatedArtworkTransitionMath.onAssetResolved(state, gen, true)
+        state = AnimatedArtworkTransitionMath.onEdgeGradientReady(state, gen, true)
+        state = AnimatedArtworkTransitionMath.onFirstFrameRendered(state, gen, true)
+        state = AnimatedArtworkTransitionMath.onProgressUpdated(state, 1f)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, state.phase)
+
+        // Occluded by Now Playing or modal sheet -> decoder pauses, visual state stays at 1f
+        val occluded = AnimatedArtworkTransitionMath.onEligibilityChanged(
+            state = state,
+            isEligible = false,
+            preserveVisualState = true,
+        )
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, occluded.phase)
+        assertEquals(1f, occluded.targetHandoffProgress, 1e-4f)
+        assertTrue(occluded.firstFrameRendered)
+        assertTrue(occluded.holdLastRenderedFrame)
+
+        // Returning from overlay immediately stays PLAYING without replaying static -> dynamic handoff
+        val resumed = AnimatedArtworkTransitionMath.onEligibilityChanged(
+            state = occluded,
+            isEligible = true,
+            preserveVisualState = false,
+        )
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, resumed.phase)
+        assertEquals(1f, resumed.targetHandoffProgress, 1e-4f)
+        assertTrue(resumed.firstFrameRendered)
+    }
+
+    @Test
+    fun `dynamic dismiss cover suppression and frame-to-static crossfade behave continuously`() {
+        // Static album (dynamicBlend = 0f) keeps Layer C shared cover untouched
+        assertEquals(
+            1f,
+            AnimatedArtworkTransitionMath.computeDynamicDismissSharedCoverAlpha(
+                zoomProgress = 0.9f,
+                dynamicBlend = 0f,
+                isDraggingOrCanceling = true,
+                isClosing = false,
+            ),
+            1e-4f,
+        )
+
+        // Dynamic album during DRAGGING suppresses Layer C static card completely
+        assertEquals(
+            0f,
+            AnimatedArtworkTransitionMath.computeDynamicDismissSharedCoverAlpha(
+                zoomProgress = 0.85f,
+                dynamicBlend = 1f,
+                isDraggingOrCanceling = true,
+                isClosing = false,
+            ),
+            1e-4f,
+        )
+
+        // Dynamic album during CLOSING smoothly reveals Layer C as card shrinks toward list tile
+        val closeStart = AnimatedArtworkTransitionMath.computeDynamicDismissSharedCoverAlpha(0.90f, 1f, false, true)
+        val closeMid = AnimatedArtworkTransitionMath.computeDynamicDismissSharedCoverAlpha(0.63f, 1f, false, true)
+        val closeEnd = AnimatedArtworkTransitionMath.computeDynamicDismissSharedCoverAlpha(0.35f, 1f, false, true)
+        assertEquals(0f, closeStart, 1e-4f)
+        assertTrue("Mid-close reveal ($closeMid) should interpolate smoothly", closeMid in 0.35f..0.65f)
+        assertEquals(1f, closeEnd, 1e-4f)
+
+        // Captured video frame crossfades smoothly into static cover across [0.68 -> 0.18]
+        assertEquals(1f, AnimatedArtworkTransitionMath.computeDynamicFrameToStaticCrossfade(0.75f, 1f), 1e-4f)
+        val midCrossfade = AnimatedArtworkTransitionMath.computeDynamicFrameToStaticCrossfade(0.43f, 1f)
+        assertTrue("Mid crossfade ($midCrossfade) should be ~0.5", midCrossfade in 0.35f..0.65f)
+        assertEquals(0f, AnimatedArtworkTransitionMath.computeDynamicFrameToStaticCrossfade(0.15f, 1f), 1e-4f)
+    }
 }

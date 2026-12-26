@@ -19,6 +19,9 @@ import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.runBlocking
@@ -550,5 +553,120 @@ class PluginDiagnosticLogStoreAndInstrumentationTest {
         val hydrated = freshStore.snapshot(limit = 100)
         assertEquals(30, hydrated.size)
         assertEquals((0 until 30).map { "fresh_$it" }, hydrated.map { it.event })
+    }
+
+    @Test
+    fun `concurrent async writes preserve disk order and transposed disk lines never duplicate on hydration`() {
+        val logFile = File(tempDir, "plugin_diagnostics/concurrent_async.jsonl")
+        val clock = AtomicLong(1_700_000_000_000L)
+        val store = PluginDiagnosticLogStore(
+            storageFile = logFile,
+            maxEntries = 1_500,
+            maxFileBytes = 1024 * 1024L,
+            clockMs = { clock.getAndAdd(1L) },
+            asyncPersistence = true,
+        )
+
+        val threadCount = 8
+        val perThread = 25
+        val totalExpected = threadCount * perThread
+        val startGate = CountDownLatch(1)
+        val doneGate = CountDownLatch(threadCount)
+        val pool = Executors.newFixedThreadPool(threadCount)
+        try {
+            for (t in 0 until threadCount) {
+                pool.execute {
+                    try {
+                        startGate.await(5, TimeUnit.SECONDS)
+                        for (i in 0 until perThread) {
+                            store.log(
+                                level = PluginLogLevel.INFO,
+                                category = PluginLogCategory.HTTP,
+                                pluginId = "p_concurrent",
+                                event = "evt_${t}_$i",
+                                message = "Concurrent entry t=$t i=$i",
+                            )
+                        }
+                    } finally {
+                        doneGate.countDown()
+                    }
+                }
+            }
+            startGate.countDown()
+            assertTrue("Concurrent loggers should finish", doneGate.await(10, TimeUnit.SECONDS))
+        } finally {
+            pool.shutdownNow()
+        }
+
+        // First read triggers lazy ensureLoadedFromDisk(); must produce zero duplicates and match seq order.
+        val snap = store.snapshot(limit = 1_500)
+        assertEquals(totalExpected, snap.size)
+        assertEquals(totalExpected, snap.map { it.event }.toSet().size)
+        for (i in 1 until snap.size) {
+            assertTrue(
+                "In-memory seq order must be strictly increasing",
+                (snap[i].seq ?: 0L) > (snap[i - 1].seq ?: 0L),
+            )
+        }
+
+        store.flushPendingIo()
+        val reloaded = PluginDiagnosticLogStore(
+            storageFile = logFile,
+            maxEntries = 1_500,
+            maxFileBytes = 1024 * 1024L,
+            asyncPersistence = false,
+        )
+        val diskSnap = reloaded.snapshot(limit = 1_500)
+        assertEquals(snap.map { it.seq }, diskSnap.map { it.seq })
+        assertEquals(snap.map { it.event }, diskSnap.map { it.event })
+
+        // Defense-in-depth: even if two lines on disk are transposed before first hydration,
+        // ensureLoadedFromDisk() must deduplicate without duplicating the entire timeline.
+        val transposedFile = File(tempDir, "plugin_diagnostics/transposed.jsonl")
+        val tClock = AtomicLong(1_700_000_100_000L)
+        val preStore = PluginDiagnosticLogStore(
+            storageFile = transposedFile,
+            maxEntries = 500,
+            maxFileBytes = 1024 * 1024L,
+            clockMs = { tClock.getAndAdd(10L) },
+            asyncPersistence = false,
+        )
+        for (i in 0 until 10) {
+            preStore.log(
+                level = PluginLogLevel.INFO,
+                category = PluginLogCategory.HTTP,
+                pluginId = "p_trans",
+                event = "pre_$i",
+                message = "Pre-restart #$i",
+            )
+        }
+
+        // Cold-start store logs 20 entries before first snapshot(), then we swap lines 15 & 16 on disk.
+        val coldStore = PluginDiagnosticLogStore(
+            storageFile = transposedFile,
+            maxEntries = 500,
+            maxFileBytes = 1024 * 1024L,
+            clockMs = { tClock.getAndAdd(10L) },
+            asyncPersistence = false,
+        )
+        for (i in 0 until 20) {
+            coldStore.log(
+                level = PluginLogLevel.INFO,
+                category = PluginLogCategory.HTTP,
+                pluginId = "p_trans",
+                event = "post_$i",
+                message = "Post-restart #$i",
+            )
+        }
+        val lines = transposedFile.readLines(Charsets.UTF_8).toMutableList()
+        assertEquals(30, lines.size)
+        val tmp = lines[15]
+        lines[15] = lines[16]
+        lines[16] = tmp
+        transposedFile.writeText(lines.joinToString("\n") + "\n", Charsets.UTF_8)
+
+        val hydratedTransposed = coldStore.snapshot(limit = 500)
+        assertEquals("Transposed disk entries must never duplicate timeline", 30, hydratedTransposed.size)
+        assertEquals(30, hydratedTransposed.map { it.event }.toSet().size)
     }
 }

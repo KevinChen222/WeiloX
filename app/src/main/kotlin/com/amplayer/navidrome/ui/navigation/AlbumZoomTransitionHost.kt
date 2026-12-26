@@ -77,6 +77,7 @@ import coil3.compose.rememberAsyncImagePainter
 import coil3.memory.MemoryCache
 import coil3.toBitmap
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuPreviewScrimAlpha
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmImmersiveColorBackdrop
@@ -883,20 +884,17 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                             }
                         },
                 ) {
-                    if (zoomAmbient != null && zoomAlbumBackdrop != null) {
+                    val dynamicBacking = controller.activeDynamicBackdropColor
+                    val dynamicBlend = controller.activeDynamicArtworkProgress
+                    if (dynamicBacking != null && dynamicBlend > 0.002f) {
+                        Box(Modifier.fillMaxSize().background(lerpColor(effectiveCardBackingColor, dynamicBacking, dynamicBlend)))
+                    } else if (zoomAmbient != null && zoomAlbumBackdrop != null) {
                         AmImmersiveColorBackdrop(
-                            palette = zoomAmbient.palette,
-                            albumBackdrop = zoomAlbumBackdrop,
-                            isDarkTheme = colors.isDark,
-                            isOledMode = colors.isOled,
-                            modifier = Modifier.fillMaxSize(),
+                            palette = zoomAmbient.palette, albumBackdrop = zoomAlbumBackdrop,
+                            isDarkTheme = colors.isDark, isOledMode = colors.isOled, modifier = Modifier.fillMaxSize(),
                         ) {}
                     } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(colors.bgCanvas),
-                        )
+                        Box(Modifier.fillMaxSize().background(colors.bgCanvas))
                     }
                 }
             }
@@ -1220,10 +1218,8 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                                 }
                                 val frame = currentFrame()
                                 val effectiveAlpha = if (frame.isSharedArtworkVisible) {
-                                    frame.sharedArtworkAlpha * controller.dissolveAlpha
-                                } else {
-                                    0f
-                                }
+                                    frame.sharedArtworkAlpha * controller.dissolveAlpha * controller.dynamicDismissSharedCoverAlpha()
+                                } else 0f
                                 if (effectiveAlpha <= 0.002f) return@drawBehind
                                 val shadowStrength = computeAlbumHeroShadowStrength(controller.effectiveVisualProgress)
                                 if (shadowStrength <= 0.002f) return@drawBehind
@@ -1250,10 +1246,8 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                             }
                             val frame = currentFrame()
                             val effectiveAlpha = if (frame.isSharedArtworkVisible) {
-                                frame.sharedArtworkAlpha * controller.dissolveAlpha
-                            } else {
-                                0f
-                            }
+                                frame.sharedArtworkAlpha * controller.dissolveAlpha * controller.dynamicDismissSharedCoverAlpha()
+                            } else 0f
                             if (effectiveAlpha <= 0.001f) {
                                 alpha = 0f
                             } else {
@@ -1295,10 +1289,8 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                             if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) return@drawWithContent
                             val frame = currentFrame()
                             val effectiveAlpha = if (frame.isSharedArtworkVisible) {
-                                frame.sharedArtworkAlpha * controller.dissolveAlpha
-                            } else {
-                                0f
-                            }
+                                frame.sharedArtworkAlpha * controller.dissolveAlpha * controller.dynamicDismissSharedCoverAlpha()
+                            } else 0f
                             if (effectiveAlpha <= 0.001f) return@drawWithContent
                             val effectiveP = controller.effectiveVisualProgress
                             val borderT = JellyPhysics.smoothstep(effectiveP.coerceIn(0f, 1f))
@@ -1345,11 +1337,17 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                             modifier = Modifier.size(baseSizeDp * 0.42f),
                         )
                     } else {
+                        Image(painter = sharedCoverPainter, contentDescription = target.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
+                    val dynamicFrameBitmap = controller.activeDynamicFrameBitmap
+                    if (dynamicFrameBitmap != null && isClosing) {
                         Image(
-                            painter = sharedCoverPainter,
-                            contentDescription = target.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
+                            bitmap = dynamicFrameBitmap, contentDescription = null, contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                alpha = AnimatedArtworkTransitionMath.computeDynamicFrameToStaticCrossfade(
+                                    controller.effectiveVisualProgress, controller.activeDynamicArtworkProgress,
+                                )
+                            },
                         )
                     }
                 }

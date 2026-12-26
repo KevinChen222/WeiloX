@@ -79,6 +79,31 @@ internal fun pinnedTabToLibrarySubPage(tab: AmTabDestination): LibrarySubPage? =
 }
 
 /**
+ * Identifies the minimal plugin library slice a pinned Library tab should prefetch on entry so
+ * switching to a single-category pinned tab (e.g. Playlists, Albums) does not fan out every
+ * plugin root account endpoint.
+ */
+internal enum class PinnedPluginPrefetchSlice {
+    PLAYLISTS,
+    SAVED_ALBUMS,
+    FOLLOWED_ARTISTS,
+    LIKED_SONGS,
+    PODCASTS,
+    STARRED_ROOT,
+    NONE,
+}
+
+internal fun resolvePinnedPluginPrefetchSlice(subPage: LibrarySubPage): PinnedPluginPrefetchSlice = when (subPage) {
+    LibrarySubPage.ALL_PLAYLISTS -> PinnedPluginPrefetchSlice.PLAYLISTS
+    LibrarySubPage.ALL_ALBUMS -> PinnedPluginPrefetchSlice.SAVED_ALBUMS
+    LibrarySubPage.ALL_ARTISTS -> PinnedPluginPrefetchSlice.FOLLOWED_ARTISTS
+    LibrarySubPage.ALL_SONGS -> PinnedPluginPrefetchSlice.LIKED_SONGS
+    LibrarySubPage.ALL_PODCASTS -> PinnedPluginPrefetchSlice.PODCASTS
+    LibrarySubPage.STARRED -> PinnedPluginPrefetchSlice.STARRED_ROOT
+    else -> PinnedPluginPrefetchSlice.NONE
+}
+
+/**
  * Pure JVM capability check determining whether a user-pinned bottom-bar tab is supported by the
  * active [serverKind] and optional [pluginCapabilities], so switching between Navidrome, Local,
  * and Plugin sources degrades cleanly to an informative empty state instead of blank/broken UI.
@@ -196,17 +221,12 @@ internal fun PinnedLibraryTabHost(
     }
 
     val subPage = pinnedTabToLibrarySubPage(tab) ?: return
+    val supportsRoomCatalog by libraryBrowseViewModel.activeSupportsFullCatalogSync.collectAsStateWithLifecycle()
     val pluginLibrary = if (activeServer.isPlugin) {
         libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle().value
             .takeIf { it.serverId == activeServer.id }
     } else {
         null
-    }
-
-    LaunchedEffect(activeServer.id, pluginLibrary?.isLoggedIn, pluginLibrary?.authRevision) {
-        if (activeServer.isPlugin && pluginLibrary?.isLoggedIn == true) {
-            libraryBrowseViewModel.ensurePluginLibraryRootLoaded()
-        }
     }
 
     val supported = remember(
@@ -223,6 +243,42 @@ internal fun PinnedLibraryTabHost(
             pluginCapabilities = pluginLibrary?.capabilities,
             hasFavoriteCustomSections = pluginLibrary?.favoriteCustomSections?.isNotEmpty() == true,
         )
+    }
+
+    LaunchedEffect(
+        activeServer.id,
+        subPage,
+        supported,
+        supportsRoomCatalog,
+        pluginLibrary?.isLoggedIn,
+        pluginLibrary?.authRevision,
+    ) {
+        if (!activeServer.isPlugin || !supported || pluginLibrary?.isLoggedIn != true) return@LaunchedEffect
+        when (resolvePinnedPluginPrefetchSlice(subPage)) {
+            PinnedPluginPrefetchSlice.PLAYLISTS -> libraryBrowseViewModel.ensurePluginPlaylistsLoaded()
+            PinnedPluginPrefetchSlice.SAVED_ALBUMS -> {
+                if (!supportsRoomCatalog) libraryBrowseViewModel.ensurePluginSavedAlbumsLoaded()
+            }
+            PinnedPluginPrefetchSlice.FOLLOWED_ARTISTS -> {
+                if (!supportsRoomCatalog) libraryBrowseViewModel.ensurePluginFollowedArtistsLoaded()
+            }
+            PinnedPluginPrefetchSlice.LIKED_SONGS -> {
+                if (!supportsRoomCatalog) libraryBrowseViewModel.ensurePluginLikedSongsLoaded()
+            }
+            PinnedPluginPrefetchSlice.PODCASTS -> {
+                if (pluginLibrary.capabilities.supportsUserSubscribedPodcasts) {
+                    libraryBrowseViewModel.ensurePluginSubscribedPodcastsLoaded()
+                }
+                if (pluginLibrary.capabilities.supportsRecommendPodcasts) {
+                    libraryBrowseViewModel.ensurePluginRecommendPodcastsLoaded()
+                }
+            }
+            PinnedPluginPrefetchSlice.STARRED_ROOT -> {
+                libraryBrowseViewModel.ensurePluginLibraryRootLoaded()
+                libraryBrowseViewModel.ensurePluginLikedSongsLoaded()
+            }
+            PinnedPluginPrefetchSlice.NONE -> Unit
+        }
     }
 
     if (!supported) {

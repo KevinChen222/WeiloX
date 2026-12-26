@@ -39,14 +39,26 @@ internal class PluginLikedSongsLoader(
     private val requestToken = AtomicLong(0L)
     private var likedSongIdsJob: Job? = null
     private val likedSongIdsRequestToken = AtomicLong(0L)
+    private val pageFailureBackoff = PluginLoaderFailureBackoff()
+    private val likedSongIdsFailureBackoff = PluginLoaderFailureBackoff()
 
     fun ensureLoaded(force: Boolean = false) {
         val server = activeServer.value?.takeIf { it.isPlugin } ?: return
         val registry = sourceRegistry ?: return
         val state = readState()
         if (state.serverId != server.id || !state.isLoggedIn || !state.capabilities.supportsUserLikedSongs) return
-        val favTtlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)
-        if (!force && (state.isLikedSongsFresh(clockMs(), favTtlMs) || state.isLoadingLikedSongs)) return
+        if (force) {
+            pageFailureBackoff.clear()
+        } else {
+            val nowMs = clockMs()
+            val favTtlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)
+            if (state.isLikedSongsFresh(nowMs, favTtlMs) ||
+                state.isLoadingLikedSongs ||
+                pageFailureBackoff.isCoolingDown(server.id, state.authRevision, nowMs)
+            ) {
+                return
+            }
+        }
         loadPage(
             serverId = server.id,
             page = 1,
@@ -71,6 +83,10 @@ internal class PluginLikedSongsLoader(
         )
     }
 
+    fun isLikedSongIdsInFlightOrCoolingDown(serverId: ServerId, authRevision: Long): Boolean =
+        likedSongIdsJob?.isActive == true ||
+            likedSongIdsFailureBackoff.isCoolingDown(serverId, authRevision, clockMs())
+
     fun ensureLikedSongIdsLoaded(
         serverId: ServerId,
         epoch: Long,
@@ -78,7 +94,12 @@ internal class PluginLikedSongsLoader(
         force: Boolean,
     ) {
         val registry = sourceRegistry ?: return
-        if (!force && likedSongIdsJob?.isActive == true) return
+        if (force) {
+            likedSongIdsFailureBackoff.clear()
+        } else {
+            if (likedSongIdsJob?.isActive == true) return
+            if (likedSongIdsFailureBackoff.isCoolingDown(serverId, expectedAuthRevision, clockMs())) return
+        }
         val idsToken = likedSongIdsRequestToken.incrementAndGet()
         if (force) likedSongIdsJob?.cancel()
         val job = scope.launch {
@@ -89,6 +110,7 @@ internal class PluginLikedSongsLoader(
             if (likedSongIdsRequestToken.get() != idsToken) return@launch
             if (currentAuthRevision?.invoke()?.let { it != expectedAuthRevision } == true) return@launch
             res.onSuccess { ids ->
+                var didCommit = false
                 updateState { cur ->
                     if (cur.serverId == serverId &&
                         cur.authRevision == expectedAuthRevision &&
@@ -96,13 +118,28 @@ internal class PluginLikedSongsLoader(
                         likedSongIdsRequestToken.get() == idsToken &&
                         (currentAuthRevision?.invoke()?.let { it == expectedAuthRevision } ?: true)
                     ) {
+                        didCommit = true
                         cur.copy(
                             likedSongIds = (cur.likedSongIds + ids).toImmutableSet(),
                             hasLoadedLikedSongIds = true,
                         )
                     } else {
+                        didCommit = false
                         cur
                     }
+                }
+                if (didCommit) {
+                    likedSongIdsFailureBackoff.clear()
+                }
+            }.onFailure {
+                val cur = readState()
+                if (cur.serverId == serverId &&
+                    cur.authRevision == expectedAuthRevision &&
+                    cur.isLoggedIn &&
+                    likedSongIdsRequestToken.get() == idsToken &&
+                    (currentAuthRevision?.invoke()?.let { it == expectedAuthRevision } ?: true)
+                ) {
+                    likedSongIdsFailureBackoff.recordFailure(serverId, expectedAuthRevision, clockMs())
                 }
             }
         }
@@ -113,6 +150,7 @@ internal class PluginLikedSongsLoader(
         requestToken.incrementAndGet()
         activeJob?.cancel()
         activeJob = null
+        pageFailureBackoff.clear()
         updateState { state ->
             if (state.isLoadingLikedSongs) state.copy(isLoadingLikedSongs = false) else state
         }
@@ -126,6 +164,8 @@ internal class PluginLikedSongsLoader(
         activeJob = null
         likedSongIdsJob?.cancel()
         likedSongIdsJob = null
+        pageFailureBackoff.clear()
+        likedSongIdsFailureBackoff.clear()
     }
 
     private fun clearLoadingIfCurrent(serverId: ServerId, token: Long) {
@@ -193,6 +233,9 @@ internal class PluginLikedSongsLoader(
                             cur
                         }
                     }
+                    if (page == 1 && didCommit) {
+                        pageFailureBackoff.clear()
+                    }
                     if (page == 1 &&
                         didCommit &&
                         sessionCoordinator.isSessionCurrent(epoch, serverId) &&
@@ -209,6 +252,7 @@ internal class PluginLikedSongsLoader(
                         }
                     }
                 }.onFailure { err ->
+                    var didRecordError = false
                     updateState { cur ->
                         if (cur.serverId == serverId &&
                             cur.authRevision == expectedAuthRevision &&
@@ -216,14 +260,19 @@ internal class PluginLikedSongsLoader(
                             requestToken.get() == token &&
                             (currentAuthRevision?.invoke()?.let { it == expectedAuthRevision } ?: true)
                         ) {
+                            didRecordError = true
                             cur.copy(
                                 isLoadingLikedSongs = false,
                                 likedSongsError = ErrorMessages.formatDetailLoadError(err, getString),
                                 likedSongsRemediation = resolvePluginErrorRemediation(err),
                             )
                         } else {
+                            didRecordError = false
                             cur
                         }
+                    }
+                    if (page == 1 && didRecordError) {
+                        pageFailureBackoff.recordFailure(serverId, expectedAuthRevision, clockMs())
                     }
                 }
             } finally {
