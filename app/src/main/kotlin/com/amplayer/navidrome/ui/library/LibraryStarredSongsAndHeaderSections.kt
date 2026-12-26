@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.ui.common.RootTabLargeTitleMetrics
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
@@ -467,9 +468,9 @@ internal fun LazyGridScope.starredAppendLoadingItem(
 }
 
 internal object LibraryHeaderCollapseMetrics {
-    val CollapseStartDp = 6.dp
-    val PinThresholdDp = 22.dp
-    val CollapseEndDp = 30.dp
+    val CollapseStartDp = RootTabLargeTitleMetrics.TopOffset
+    val PinThresholdDp = 30.dp
+    val CollapseEndDp = 38.dp
 }
 
 private fun sanitizePositivePx(value: Float): Float = if (value.isFinite() && value > 0f) value else 0f

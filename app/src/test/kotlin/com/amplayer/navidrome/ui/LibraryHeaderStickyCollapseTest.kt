@@ -7,7 +7,7 @@ import com.amplayer.navidrome.automation.ui.RegisteredScrollContainer
 import com.amplayer.navidrome.automation.ui.RegisteredUiTarget
 import com.amplayer.navidrome.core.automation.navigation.UiStickyTitleState
 import com.amplayer.navidrome.core.automation.navigation.UiViewportAligner
-import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
+import com.amplayer.navidrome.ui.common.RootTabLargeTitleMetrics
 import com.amplayer.navidrome.ui.library.LibraryHeaderCollapseMetrics
 import com.amplayer.navidrome.ui.library.computeLibraryLargeHeaderSafeTranslationYPx
 import com.amplayer.navidrome.ui.library.computeLibraryLargeHeaderTrailingAlpha
@@ -22,8 +22,8 @@ import org.junit.Test
 class LibraryHeaderStickyCollapseTest {
 
     @Test
-    fun `collapse thresholds align with top chrome TopOffset and stay strictly ordered`() {
-        assertEquals(AmTopChromeMetrics.TopOffset, LibraryHeaderCollapseMetrics.CollapseStartDp)
+    fun `collapse thresholds align with root tab TopOffset and stay strictly ordered`() {
+        assertEquals(RootTabLargeTitleMetrics.TopOffset, LibraryHeaderCollapseMetrics.CollapseStartDp)
         assertTrue(LibraryHeaderCollapseMetrics.CollapseStartDp < LibraryHeaderCollapseMetrics.PinThresholdDp)
         assertTrue(LibraryHeaderCollapseMetrics.PinThresholdDp < LibraryHeaderCollapseMetrics.CollapseEndDp)
     }
@@ -33,7 +33,7 @@ class LibraryHeaderStickyCollapseTest {
         val densities = listOf(2.0f, 3.0f, 3.5f)
         val statusBarsDp = listOf(24f, 32f, 40f, 48f)
         for (density in densities) {
-            val topOffsetPx = AmTopChromeMetrics.TopOffset.value * density
+            val topOffsetPx = RootTabLargeTitleMetrics.TopOffset.value * density
             for (statusBarDp in statusBarsDp) {
                 val statusBarPx = statusBarDp * density
                 for (scrollDp in 0..120 step 2) {

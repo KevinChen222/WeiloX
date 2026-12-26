@@ -45,7 +45,8 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.uiAutomationTarget
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
+import com.amplayer.navidrome.ui.common.RootTabLargeTitleHeader
+import com.amplayer.navidrome.ui.common.RootTabLargeTitleMetrics
 import com.amplayer.navidrome.core.designsystem.components.AmPillButton
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
@@ -345,7 +346,7 @@ fun LibraryRootScreen(
         pinThresholdDp = LibraryHeaderCollapseMetrics.PinThresholdDp.value,
         collapseEndDp = LibraryHeaderCollapseMetrics.CollapseEndDp.value,
     )
-    val headerTopOffsetPx = with(density) { AmTopChromeMetrics.TopOffset.toPx() }
+    val headerTopOffsetPx = with(density) { RootTabLargeTitleMetrics.TopOffset.toPx() }
     val headerCollapseStartPx = with(density) { LibraryHeaderCollapseMetrics.CollapseStartDp.toPx() }
     val headerPinThresholdPx = with(density) { LibraryHeaderCollapseMetrics.PinThresholdDp.toPx() }
     val headerCollapseEndPx = with(density) { LibraryHeaderCollapseMetrics.CollapseEndDp.toPx() }
@@ -579,7 +580,7 @@ fun LibraryRootScreen(
                 ) {
                     item(key = "library_large_header", contentType = "library_large_header") {
                         Box(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
-                            AmLargeTitleHeader(
+                            RootTabLargeTitleHeader(
                                 title = libraryTitle,
                                 collapseState = collapseState,
                                 includeTopBarSpacer = false,
@@ -605,8 +606,7 @@ fun LibraryRootScreen(
                                             }
                                             LibraryEditToggleButton(
                                                 label = editLabel,
-                                                editMode = editMode,
-                                                onToggle = onToggleEdit,
+                                                editMode = editMode, onToggle = onToggleEdit,
                                             )
                                             if (activeServer != null && onOpenSettings != null) {
                                                 UserAvatarButton(

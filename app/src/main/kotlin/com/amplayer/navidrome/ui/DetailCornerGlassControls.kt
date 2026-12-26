@@ -466,7 +466,7 @@ private fun DrawScope.drawDetailCornerGlassFill(
  */
 @Composable
 internal fun DetailCornerTopBar(
-    modifier: Modifier = Modifier,
+    modifier: Modifier = Modifier, topOffset: Dp = DetailCornerChromeMetrics.TopOffset,
     topChromeAlphaProvider: (() -> Float)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -475,7 +475,7 @@ internal fun DetailCornerTopBar(
             .fillMaxWidth()
             .statusBarsPadding()
             .padding(
-                top = DetailCornerChromeMetrics.TopOffset,
+                top = topOffset,
                 start = DetailCornerChromeMetrics.HorizontalPadding,
                 end = DetailCornerChromeMetrics.HorizontalPadding,
             )

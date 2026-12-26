@@ -19,10 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
@@ -30,6 +28,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.ListenNowScrollStates
 import com.amplayer.navidrome.ui.UserAvatarButton
+import com.amplayer.navidrome.ui.common.RootTabLargeTitleMetrics
 import com.amplayer.navidrome.ui.shouldAutoResetHeroCarouselToHead
 import ui.feice.mochi.basic.Text as MochiText
 
@@ -80,11 +79,7 @@ internal fun HomeTopChromeHeader(
     val density = LocalDensity.current.density
     val openSettingsDesc = stringResource(R.string.bm_home_open_settings_a11y)
     val largeTitleStyle = remember(typography) {
-        typography.largeTitle.copy(
-            fontSize = 34.sp,
-            lineHeight = 40.sp,
-            fontWeight = FontWeight.ExtraBold,
-        )
+        RootTabLargeTitleMetrics.resolveTitleStyle(typography)
     }
     val readScrollYPx: () -> Float = remember(listState) {
         {

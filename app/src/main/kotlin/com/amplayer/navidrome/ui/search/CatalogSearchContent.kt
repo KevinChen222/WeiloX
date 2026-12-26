@@ -49,7 +49,7 @@ import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.database.SearchSource
 import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
-import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
+import com.amplayer.navidrome.ui.common.RootTabLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
@@ -211,7 +211,7 @@ internal fun SearchBrowseContent(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item(key = "search_large_header") {
-                AmLargeTitleHeader(
+                RootTabLargeTitleHeader(
                     title = stringResource(R.string.bm_search_title),
                     collapseState = collapseState,
                     trailingContent = if (activeServer != null && onOpenSettings != null) {

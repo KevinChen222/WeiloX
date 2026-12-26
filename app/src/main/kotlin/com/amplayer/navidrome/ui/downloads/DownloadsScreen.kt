@@ -81,6 +81,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.ui.LibrarySubPageMetrics
+import com.amplayer.navidrome.ui.common.RootTabLargeTitleMetrics
 import com.amplayer.navidrome.ui.ServerConfirmation
 import com.amplayer.navidrome.ui.ServerConfirmationHost
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
@@ -115,8 +116,8 @@ private val DownloadsListItemSpacing = 16.dp
 /**
  * Computes the top content clearance for [DownloadsScreen]:
  * - Embedded root bottom-bar tab ([isEmbeddedTab] = true): aligns directly at
- *   `statusBarTop + AmTopChromeMetrics.TopOffset` (`+6.dp`), matching `ListenNowScreen` and
- *   `LibraryRootScreen`.
+ *   `statusBarTop + RootTabLargeTitleMetrics.TopOffset` (`+14.dp`), matching Home's top chrome
+ *   header.
  * - Standalone/pushed screen ([isEmbeddedTab] = false): clears the floating back-button header via
  *   [computeSettingsSubPageTopClearance] (`statusBarTop + 60.dp`).
  */
@@ -124,7 +125,7 @@ internal fun computeDownloadsTopContentPadding(
     statusBarTop: Dp,
     isEmbeddedTab: Boolean,
 ): Dp = if (isEmbeddedTab) {
-    statusBarTop + AmTopChromeMetrics.TopOffset
+    RootTabLargeTitleMetrics.topContentPadding(statusBarTop)
 } else {
     computeSettingsSubPageTopClearance(statusBarTop)
 }
@@ -283,23 +284,22 @@ fun DownloadsScreen(
                 item(key = "downloads_large_title") {
                     val downloadsTitle = stringResource(R.string.downloads_title)
                     if (isEmbeddedTab) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = AmTopChromeMetrics.ControlRowHeight),
+                        val typography = AmTheme.typography
+                        val rootTitleStyle = remember(typography) { RootTabLargeTitleMetrics.resolveTitleStyle(typography) }
+                        Box(modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = RootTabLargeTitleMetrics.RowMinHeight),
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             Text(
                                 text = downloadsTitle,
-                                style = AmTheme.typography.largeTitle,
+                                style = rootTitleStyle,
                                 color = colors.labelPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 minFontScale = 0.85f,
                                 modifier = Modifier.mochiBlurReveal(
-                                    visible = collapseState.largeTitleAlpha,
-                                    blur = 3.dp,
-                                    rise = 4.dp,
+                                    visible = collapseState.largeTitleAlpha, blur = 3.dp, rise = 4.dp,
                                 ),
                             )
                         }
