@@ -23,6 +23,7 @@ import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.migration.LegacySubsonicMigrationCoordinator
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
+import com.amplayer.navidrome.ui.artwork.AnimatedArtworkRuntime
 import com.amplayer.navidrome.ui.plugin.PluginServerSyncBridge
 import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
 import com.amplayer.navidrome.widget.GlanceWidgetSync
@@ -57,6 +58,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         fun loopbackMcpServer(): LoopbackMcpServer
         fun streamingDiagnosticsZipPackager(): StreamingDiagnosticsZipPackager
         fun legacySubsonicMigrationCoordinator(): LegacySubsonicMigrationCoordinator
+        fun animatedArtworkRuntime(): AnimatedArtworkRuntime
     }
 
     private val appIoScope by lazy(LazyThreadSafetyMode.NONE) {
@@ -133,6 +135,9 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
             FluidArtworkProcessor.trimMemory(artworkTrimLevel)
         }
         val deps = entryPoint()
+        if (shouldTrimAnimatedArtworkWarmRamCache(plan)) {
+            deps.animatedArtworkRuntime().trimMemory()
+        }
         if (plan.clearAdaptivePrefetch) {
             deps.adaptivePrefetchCache().clear()
         }
@@ -145,3 +150,6 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         deps.optionalPluginManager().ifPresent { it.trimMemory(keepActivePluginId = keepActivePluginId) }
     }
 }
+
+internal fun shouldTrimAnimatedArtworkWarmRamCache(plan: AppMemoryTrimPlan): Boolean =
+    plan.coilCacheAction == CoilMemoryCacheTrimAction.CLEAR

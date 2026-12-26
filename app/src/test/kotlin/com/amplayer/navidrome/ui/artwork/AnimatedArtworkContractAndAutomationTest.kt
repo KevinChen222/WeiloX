@@ -1,5 +1,9 @@
 package com.amplayer.navidrome.ui.artwork
 
+import android.content.ComponentCallbacks2
+import androidx.compose.ui.graphics.ImageBitmap
+import com.amplayer.navidrome.AppMemoryTrimPolicy
+import com.amplayer.navidrome.shouldTrimAnimatedArtworkWarmRamCache
 import com.amplayer.navidrome.automation.AppAutomationStateProvider
 import com.amplayer.navidrome.automation.diagnostics.AnimatedArtworkDiagnosticsSource
 import com.amplayer.navidrome.backup.AmPlayerBackupPayload
@@ -773,5 +777,75 @@ class AnimatedArtworkContractAndAutomationTest {
 
         assertEquals(1, wiredResolver.invalidateForServer(localAlbum.serverId))
         assertNull(wiredResolver.peekCachedSync(localAlbum, emptyList(), prefs))
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun `memory trim policy clears warm cache RAM posters on MODERATE COMPLETE and onLowMemory while preserving disk index and posters`() {
+        assertFalse(shouldTrimAnimatedArtworkWarmRamCache(AppMemoryTrimPolicy.planForTrimLevel(ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE)))
+        assertFalse(shouldTrimAnimatedArtworkWarmRamCache(AppMemoryTrimPolicy.planForTrimLevel(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)))
+        assertFalse(shouldTrimAnimatedArtworkWarmRamCache(AppMemoryTrimPolicy.planForTrimLevel(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)))
+        assertFalse(shouldTrimAnimatedArtworkWarmRamCache(AppMemoryTrimPolicy.planForTrimLevel(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)))
+        assertTrue(shouldTrimAnimatedArtworkWarmRamCache(AppMemoryTrimPolicy.planForTrimLevel(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)))
+        assertTrue(shouldTrimAnimatedArtworkWarmRamCache(AppMemoryTrimPolicy.planForTrimLevel(ComponentCallbacks2.TRIM_MEMORY_MODERATE)))
+        assertTrue(shouldTrimAnimatedArtworkWarmRamCache(AppMemoryTrimPolicy.planForTrimLevel(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)))
+        assertTrue(shouldTrimAnimatedArtworkWarmRamCache(AppMemoryTrimPolicy.planForLowMemory()))
+
+        val cacheDir = tempFolder.newFolder("warm_trim_root")
+        val sidecarDir = tempFolder.newFolder("WarmTrimLocalAlbum")
+        val sidecarFile = File(sidecarDir, "animated_cover.mp4").apply { writeBytes(ByteArray(32)) }
+        val trackFile = File(sidecarDir, "01.flac").apply { writeBytes(ByteArray(16)) }
+        val localAlbum = Album(id = "loc_trim", serverId = ServerId("${ServerId.LOCAL_PREFIX}1"), title = "Trim", displayArtist = "Artist")
+        val localSong = Song(id = "lt1", serverId = localAlbum.serverId, albumId = localAlbum.id, title = "T1", displayArtist = "Artist", path = trackFile.absolutePath)
+        val prefs = AnimatedArtworkPrefsSnapshot(enabled = true)
+        val spec = PluginAnimatedArtworkSpec(
+            squareVideoUrl = sidecarFile.toURI().toString(),
+            mimeType = "video/mp4",
+            cacheControl = "no-store",
+            sourceKind = AnimatedArtworkSourceKind.LOCAL_SIDECAR,
+        )
+        val stubImage = object : ImageBitmap {
+            override val width: Int = 16
+            override val height: Int = 16
+            override val config = androidx.compose.ui.graphics.ImageBitmapConfig.Argb8888
+            override val colorSpace = androidx.compose.ui.graphics.colorspace.ColorSpaces.Srgb
+            override val hasAlpha: Boolean = true
+            override fun readPixels(buffer: IntArray, startX: Int, startY: Int, width: Int, height: Int, bufferOffset: Int, stride: Int) = Unit
+            override fun prepareToDraw() = Unit
+        }
+        var decodeCalls = 0
+        val warm = AnimatedArtworkWarmCache(
+            cacheRootDir = cacheDir,
+            isVideoDiskCached = { false },
+            bitmapDecoder = { decodeCalls++; stubImage },
+            persistAsync = false,
+        )
+        warm.recordWarmArtwork(localAlbum, listOf(localSong), prefs, spec, capturedBitmap = null)
+        val key = AnimatedArtworkWarmCache.buildCacheKey(localAlbum, listOf(localSong), prefs)
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray(Charsets.UTF_8)).take(8).joinToString("") { "%02x".format(it) }
+        val posterFile = File(File(cacheDir, AnimatedArtworkWarmCache.POSTERS_DIR_NAME).apply { mkdirs() }, "$hash.jpg")
+            .apply { writeBytes(byteArrayOf(7, 8, 9)) }
+        val indexFile = File(cacheDir, AnimatedArtworkWarmCache.INDEX_FILE_NAME)
+        indexFile.writeText(indexFile.readText().replace("\"key\":\"$key\"", "\"key\":\"$key\",\"posterHash\":\"$hash\""))
+
+        // Fresh instance loads index + decodes poster once into RAM LRU; second lookup hits RAM (0 extra decodes)
+        val warmReloaded = AnimatedArtworkWarmCache(
+            cacheRootDir = cacheDir,
+            isVideoDiskCached = { false },
+            bitmapDecoder = { decodeCalls++; stubImage },
+            persistAsync = false,
+        )
+        assertNotNull(warmReloaded.lookupCachedSync(localAlbum, listOf(localSong), prefs, includePoster = true)?.posterBitmap)
+        assertEquals(1, decodeCalls)
+        assertNotNull(warmReloaded.lookupCachedSync(localAlbum, listOf(localSong), prefs, includePoster = true)?.posterBitmap)
+        assertEquals("Second lookup should hit RAM LRU without disk decode", 1, decodeCalls)
+
+        // trimMemory() evicts RAM LRU ONLY while preserving disk index and poster JPEG
+        warmReloaded.trimMemory()
+        assertTrue("Disk metadata_index_v1.json must remain intact after trimMemory", indexFile.isFile)
+        assertTrue("Disk poster file must remain intact after trimMemory", posterFile.isFile)
+        assertNotNull(warmReloaded.lookupCachedSync(localAlbum, listOf(localSong), prefs, includePoster = true)?.posterBitmap)
+        assertEquals("Lookup after trimMemory must re-decode cleanly from preserved disk poster", 2, decodeCalls)
     }
 }

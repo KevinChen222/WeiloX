@@ -8,10 +8,14 @@ import androidx.compose.ui.unit.IntSize
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
+import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.LibrarySubPage
+import com.amplayer.navidrome.ui.artwork.computeColdBloomClipMetrics
+import com.amplayer.navidrome.ui.artwork.resolveAlbumZoomSharedArtworkCornerPx
+import com.amplayer.navidrome.ui.artwork.resolveAlbumZoomSharedArtworkRect
 import com.amplayer.navidrome.ui.navigateToArtistPreservingZoom
 import com.amplayer.navidrome.ui.resolveAlbumBackdropFallback
 import androidx.compose.ui.graphics.Color
@@ -2299,27 +2303,169 @@ class AlbumZoomControllerTransitionTest {
             // Simulate active dynamic artwork playing on Album Detail
             zoom.activeDynamicArtworkProgress = 1f
             zoom.activeDynamicBackdropColor = Color(0xFF1F2430)
+            zoom.activeDynamicEdgeMargins = VideoEdgeMargins(trimTopFraction = 0.04f, trimBottomFraction = 0f)
 
-            // Starting drag (1px movement) suppresses Layer C static cover completely
+            // Starting drag (1px movement) suppresses Layer C static cover completely while keeping tall card opaque
             assertTrue(zoom.beginCoverDrag())
             assertEquals(JellyZoomPhase.DRAGGING, zoom.phase)
             zoom.updateCoverDrag(Offset(0f, 12f), 1080f, 2400f)
-            assertEquals(0f, zoom.dynamicDismissSharedCoverAlpha(), 1e-4f)
+            assertEquals(0f, zoom.dynamicSharedCoverAlpha(), 1e-4f)
+            assertEquals(1f, zoom.dynamicTallCardAlpha(), 1e-4f)
 
-            // Committing dismiss smoothly transitions into CLOSING and clears dynamic state once settled
+            // Canceling drag also keeps static cover suppressed until landing
+            zoom.endCoverDrag(Offset(0f, 12f), Offset.Zero, 3f)
+            assertEquals(JellyZoomPhase.CANCELING, zoom.phase)
+            assertEquals(0f, zoom.dynamicSharedCoverAlpha(), 1e-4f)
+            assertEquals(1f, zoom.dynamicTallCardAlpha(), 1e-4f)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            // Drag-dismiss CLOSING crossfades tall card out & 1:1 square in near landing, then clears all dynamic state
+            assertTrue(zoom.beginCoverDrag())
+            zoom.updateCoverDrag(Offset(0f, 320f), 1080f, 2400f)
             zoom.endCoverDrag(
                 totalDragDeltaPx = Offset(0f, 320f),
                 velocityPxPerSec = Offset(0f, 1800f),
                 densityPxPerDp = 3f,
             )
             assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertEquals(0f, zoom.dynamicSharedCoverAlpha(), 1e-4f)
+            assertEquals(1f, zoom.dynamicTallCardAlpha(), 1e-4f)
+
+            var sawLateCrossfade = false
+            repeat(80) {
+                clock.advanceFrame()
+                if (!zoom.isActive) return@repeat
+                val effP = zoom.effectiveVisualProgress
+                val sqA = zoom.dynamicSharedCoverAlpha()
+                val tallA = zoom.dynamicTallCardAlpha()
+                assertTrue("No transparency dip during dynamic CLOSING (sq=$sqA, tall=$tallA at p=$effP)", maxOf(sqA, tallA) >= 0.55f)
+                if (effP in 0.06f..0.24f && sqA > 0.1f && tallA > 0.1f) {
+                    sawLateCrossfade = true
+                }
+            }
+            assertTrue("Expected tall-card -> 1:1 square crossfade window near closing landing", sawLateCrossfade)
+
             clock.advanceFrames(140)
             assertFalse(zoom.isActive)
             assertEquals(0f, zoom.activeDynamicArtworkProgress, 1e-4f)
             assertNull(zoom.activeDynamicBackdropColor)
             assertNull(zoom.activeDynamicFrameBitmap)
+            assertFalse(zoom.activeDynamicEdgeMargins.hasTrim)
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `cached dynamic OPENING morphs 1-to-1 tile into tall card while uncached OPENING stays purely static and Back Exit reverses cleanly`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        zoom.densityPxPerDp = 3f
+        try {
+            val anchor = testAnchor("grid_alb_cached", top = 820f, left = 60f, size = 420f)
+
+            // 1. Uncached OPENING (activeDynamicArtworkProgress == 0f): strictly static square tile
+            zoom.open(testAlbum("alb-cold"), anchor)
+            assertEquals(JellyZoomPhase.OPENING, zoom.phase)
+            repeat(30) {
+                clock.advanceFrame()
+                assertEquals(1f, zoom.dynamicSharedCoverAlpha(), 1e-5f)
+                assertEquals(0f, zoom.dynamicTallCardAlpha(), 1e-5f)
+                val frame = zoom.resolveCurrentFrame()!!
+                assertEquals(frame.artworkRect, resolveAlbumZoomSharedArtworkRect(frame, anchor.boundsInRoot, 0f, zoom.phase))
+            }
+            zoom.dismissImmediately()
+
+            // 2. Cached OPENING (Frame-0 dynamicBlend == 1f): 1:1 tile starts at 1f, crossfades out into tall card over [0.15, 0.58]
+            zoom.open(testAlbum("alb-warm"), anchor)
+            zoom.activeDynamicArtworkProgress = 1f
+            zoom.activeDynamicBackdropColor = Color(0xFF1A222E)
+            zoom.activeDynamicEdgeMargins = VideoEdgeMargins(trimTopFraction = 0.038f, trimBottomFraction = 0f)
+            assertEquals(JellyZoomPhase.OPENING, zoom.phase)
+            assertEquals(1f, zoom.dynamicSharedCoverAlpha(), 1e-4f)
+            assertEquals(0f, zoom.dynamicTallCardAlpha(), 1e-4f)
+
+            var sawOpenCrossfade = false
+            var sawFullTallCardInOpening = false
+            repeat(60) {
+                clock.advanceFrame()
+                if (zoom.phase != JellyZoomPhase.OPENING) return@repeat
+                val p = zoom.effectiveVisualProgress
+                val sqA = zoom.dynamicSharedCoverAlpha()
+                val tallA = zoom.dynamicTallCardAlpha()
+                assertTrue("No transparency dip during cached OPENING (sq=$sqA, tall=$tallA at p=$p)", maxOf(sqA, tallA) >= 0.55f)
+                if (p in 0.22f..0.52f && sqA in 0.05f..0.95f && tallA in 0.05f..0.95f) {
+                    sawOpenCrossfade = true
+                }
+                if (p >= 0.60f) {
+                    assertEquals(0f, sqA, 1e-4f)
+                    assertEquals(1f, tallA, 1e-4f)
+                    sawFullTallCardInOpening = true
+                }
+                val frame = zoom.resolveCurrentFrame()!!
+                val resolvedRect = resolveAlbumZoomSharedArtworkRect(frame, anchor.boundsInRoot, 1f, zoom.phase)
+                assertEquals("Dynamic OPENING tile stays flush with containerRect.left", frame.containerRect.left, resolvedRect.left, 1e-3f)
+                assertEquals("Dynamic OPENING tile stays flush with containerRect.top", frame.containerRect.top, resolvedRect.top, 1e-3f)
+                assertEquals("Dynamic OPENING tile spans full containerRect width", frame.containerRect.width, resolvedRect.width, 1e-3f)
+                assertEquals(
+                    frame.containerCornerRadiusPx,
+                    resolveAlbumZoomSharedArtworkCornerPx(frame, 3f, 1f, zoom.phase),
+                    1e-3f,
+                )
+            }
+            assertTrue("Expected cached OPENING crossfade window", sawOpenCrossfade)
+            assertTrue("Expected cached OPENING to hand off to full tall card before settle", sawFullTallCardInOpening)
+
+            clock.advanceFrames(100)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            // 3. Back Exit (dismissWithSpring) reverses tall card -> 1:1 grid tile smoothly
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            zoom.dismissWithSpring()
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertEquals(0f, zoom.dynamicSharedCoverAlpha(), 1e-4f)
+            assertEquals(1f, zoom.dynamicTallCardAlpha(), 1e-4f)
+
+            var sawBackCloseCrossfade = false
+            repeat(90) {
+                clock.advanceFrame()
+                if (!zoom.isActive) return@repeat
+                val p = zoom.effectiveVisualProgress
+                val sqA = zoom.dynamicSharedCoverAlpha()
+                val tallA = zoom.dynamicTallCardAlpha()
+                assertTrue("No transparency dip on Back Exit (sq=$sqA, tall=$tallA at p=$p)", maxOf(sqA, tallA) >= 0.55f)
+                if (p in 0.05f..0.25f && sqA > 0.1f && tallA > 0.1f) {
+                    sawBackCloseCrossfade = true
+                }
+            }
+            assertTrue("Expected Back Exit tall-card -> 1:1 square crossfade near landing", sawBackCloseCrossfade)
+            clock.advanceFrames(120)
+            assertFalse(zoom.isActive)
+            assertEquals(0f, zoom.activeDynamicArtworkProgress, 1e-4f)
+            assertFalse(zoom.activeDynamicEdgeMargins.hasTrim)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `computeColdBloomClipMetrics skips clip on cached or settled frames and expands flush tall card on cold bloom`() {
+        val cached = computeColdBloomClipMetrics(isCachedHit = true, handoffProgress = 0.5f, stageHeightPx = 1440f, viewportHeightPx = 2400f, densityPxPerDp = 3f)
+        assertFalse(cached.shouldClip)
+
+        val coldStart = computeColdBloomClipMetrics(isCachedHit = false, handoffProgress = 0f, stageHeightPx = 1440f, viewportHeightPx = 2400f, densityPxPerDp = 3f)
+        assertFalse(coldStart.shouldClip)
+
+        val coldDone = computeColdBloomClipMetrics(isCachedHit = false, handoffProgress = 1f, stageHeightPx = 1440f, viewportHeightPx = 2400f, densityPxPerDp = 3f)
+        assertFalse(coldDone.shouldClip)
+
+        val early = computeColdBloomClipMetrics(isCachedHit = false, handoffProgress = 0.25f, stageHeightPx = 1440f, viewportHeightPx = 2400f, densityPxPerDp = 3f)
+        val late = computeColdBloomClipMetrics(isCachedHit = false, handoffProgress = 0.75f, stageHeightPx = 1440f, viewportHeightPx = 2400f, densityPxPerDp = 3f)
+        assertTrue(early.shouldClip && late.shouldClip)
+        assertTrue("Cold bloom must cover full video stage from start", early.bottomPx >= 1440f)
+        assertTrue("Cold bloom bottom must grow monotonically", late.bottomPx > early.bottomPx && late.bottomPx < 2400f)
+        assertTrue("Bottom corner radius must tighten toward 0px", early.bottomCornerRadiusPx > late.bottomCornerRadiusPx && late.bottomCornerRadiusPx > 0f)
     }
 }

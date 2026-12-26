@@ -26,7 +26,8 @@ import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
-import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTallCardMorphMath
+import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -241,9 +242,17 @@ class AlbumZoomController(
     internal var activeDynamicArtworkProgress: Float by mutableFloatStateOf(0f)
     internal var activeDynamicBackdropColor: Color? by mutableStateOf(null)
     internal var activeDynamicFrameBitmap: ImageBitmap? by mutableStateOf(null)
+    internal var activeDynamicEdgeMargins: VideoEdgeMargins by mutableStateOf(VideoEdgeMargins())
 
-    internal fun dynamicDismissSharedCoverAlpha(): Float = AnimatedArtworkTransitionMath.computeDynamicDismissSharedCoverAlpha(
-        zoomProgress = effectiveVisualProgress, dynamicBlend = activeDynamicArtworkProgress,
+    internal fun dynamicSharedCoverAlpha(): Float = AnimatedArtworkTallCardMorphMath.computeDynamicSharedCoverAlpha(
+        openProgress = effectiveVisualProgress, dynamicBlend = activeDynamicArtworkProgress,
+        isOpening = phase == JellyZoomPhase.OPENING,
+        isDraggingOrCanceling = phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING, isClosing = phase == JellyZoomPhase.CLOSING,
+    )
+
+    internal fun dynamicTallCardAlpha(): Float = AnimatedArtworkTallCardMorphMath.computeDynamicTallCardAlpha(
+        openProgress = effectiveVisualProgress, dynamicBlend = activeDynamicArtworkProgress,
+        isOpening = phase == JellyZoomPhase.OPENING,
         isDraggingOrCanceling = phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING, isClosing = phase == JellyZoomPhase.CLOSING,
     )
 
@@ -930,26 +939,17 @@ class AlbumZoomController(
         }
     }
 
-    fun open(
-        album: Album,
-        anchor: AlbumZoomAnchor,
-    ) {
+    fun open(album: Album, anchor: AlbumZoomAnchor) =
         openTarget(target = AlbumZoomTarget.AlbumTarget(album), anchor = anchor)
-    }
 
     fun openPodcast(
         podcast: Podcast,
         anchor: AlbumZoomAnchor,
         fallbackServerId: ServerId? = null,
-    ) {
-        openTarget(
-            target = AlbumZoomTarget.PodcastTarget(
-                podcast = podcast,
-                fallbackServerId = fallbackServerId,
-            ),
-            anchor = anchor,
-        )
-    }
+    ) = openTarget(
+        target = AlbumZoomTarget.PodcastTarget(podcast = podcast, fallbackServerId = fallbackServerId),
+        anchor = anchor,
+    )
 
     fun openTarget(
         target: AlbumZoomTarget,
@@ -1036,7 +1036,7 @@ class AlbumZoomController(
             activeCoverPainter = pickedRetiring.coverPainter
             activeCardBackingColor = pickedRetiring.cardBackingColor
             activeCardIsLightBackdrop = pickedRetiring.isLightBackdrop
-            activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null
+            activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null; activeDynamicEdgeMargins = VideoEdgeMargins()
             isHeroArtworkComposed = false; isSourceArtworkComposed = true
             closingFromScrolledHero = false; closingFromMidOpen = false
             fallbackCloseAnchorInRoot = null
@@ -1070,7 +1070,7 @@ class AlbumZoomController(
         }
 
         openSessionId += 1L; activeCoverPainter = null
-        activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null
+        activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null; activeDynamicEdgeMargins = VideoEdgeMargins()
         isHeroArtworkComposed = false; isSourceArtworkComposed = true
         closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false
         isOffscreenDissolving = false; navPushHandoffTargetEntryId = null
@@ -1738,7 +1738,7 @@ class AlbumZoomController(
     private fun clearState() {
         activeTarget = null; activeAnchor = null; activeCoverPainter = null
         activeCardBackingColor = Color.Transparent; activeCardIsLightBackdrop = false
-        activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null
+        activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null; activeDynamicEdgeMargins = VideoEdgeMargins()
         liveActiveAnchorBoundsInRoot = null; liveActiveAnchorVisibleBoundsInRoot = null
         fallbackCloseAnchorInRoot = null; heroArtworkBoundsInRoot = null
         isHeroArtworkComposed = false; isSourceArtworkComposed = true
