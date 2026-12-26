@@ -319,6 +319,29 @@ function mapReplayGain(dto) {
   return Object.keys(info).length > 0 ? info : undefined;
 }
 
+function resolveComposers(contributors, legacyComposer) {
+  const seen = Object.create(null);
+  const out = [];
+  if (Array.isArray(contributors)) {
+    for (let i = 0; i < contributors.length; i++) {
+      const entry = contributors[i];
+      if (!entry || typeof entry !== "object") continue;
+      const role = String(entry.role || "").trim().toLowerCase();
+      if (role !== "composer") continue;
+      const name = entry.artist && nonBlankString(entry.artist.name);
+      if (name && !seen[name]) {
+        seen[name] = true;
+        out.push(name);
+      }
+    }
+  }
+  if (out.length === 0) {
+    const single = nonBlankString(legacyComposer);
+    if (single) out.push(single);
+  }
+  return out;
+}
+
 function mapSong(dto) {
   if (!dto || typeof dto !== "object") return null;
   const id = idString(dto.id);
@@ -424,6 +447,12 @@ function mapSong(dto) {
   if (createdAtEpochMs != null) out.createdAtEpochMs = createdAtEpochMs;
   const mbid = nonBlankString(dto.musicBrainzId);
   if (mbid) out.musicBrainzId = mbid;
+  const composers = resolveComposers(dto.contributors, dto.composer);
+  if (composers.length > 0) out.composers = composers;
+  const releaseVersion = nonBlankString(dto.version || dto.releaseVersion);
+  if (releaseVersion) out.releaseVersion = releaseVersion;
+  const catalogNumber = nonBlankString(dto.catalogNumber);
+  if (catalogNumber) out.catalogNumber = catalogNumber;
 
   return out;
 }
@@ -515,6 +544,14 @@ function mapAlbum(dto) {
   if (copyright) out.copyright = copyright;
   if (recordLabel) out.recordLabel = recordLabel;
   if (releaseTypes.length > 0) out.releaseTypes = releaseTypes;
+  const rawAlbumRating = positiveInt(dto.userRating);
+  if (rawAlbumRating && rawAlbumRating >= 1 && rawAlbumRating <= 5) {
+    out.userRating = rawAlbumRating;
+  }
+  const releaseVersion = nonBlankString(dto.version || dto.releaseVersion);
+  if (releaseVersion) out.releaseVersion = releaseVersion;
+  const catalogNumber = nonBlankString(dto.catalogNumber);
+  if (catalogNumber) out.catalogNumber = catalogNumber;
   const mbid = nonBlankString(dto.musicBrainzId);
   if (mbid) out.musicBrainzId = mbid;
 
@@ -649,6 +686,8 @@ function mapArtist(dto) {
   }
   if (starredAtEpochMs != null) out.starredAtEpochMs = starredAtEpochMs;
   if (roles.length > 0) out.roles = roles;
+  const mbid = nonBlankString(dto.musicBrainzId);
+  if (mbid) out.musicBrainzId = mbid;
 
   return out;
 }

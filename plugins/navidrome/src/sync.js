@@ -161,12 +161,13 @@ async function syncCatalogPage(request) {
       params: params
     });
     const rawAlbums = (res.response && res.response.albumList2 && res.response.albumList2.album) || [];
+    const rawCount = Array.isArray(rawAlbums) ? rawAlbums.length : 0;
     const albums = Array.isArray(rawAlbums) ? rawAlbums.map(mappers.mapAlbum).filter(Boolean) : [];
-    const isEnd = albums.length < limit;
+    const isEnd = rawCount < limit;
     return {
       scope: scope,
       albums: albums,
-      nextCursor: isEnd ? null : String(offset + albums.length),
+      nextCursor: isEnd ? null : String(offset + rawCount),
       isEnd: isEnd
     };
   }
@@ -191,7 +192,9 @@ async function syncCatalogPage(request) {
   if (Array.isArray(rawSongs)) {
     for (let i = 0; i < rawSongs.length; i++) {
       const child = rawSongs[i];
-      if (!child || child.isDir === true) continue;
+      if (!child || child.isDir === true || child.isVideo === true) continue;
+      const ct = String(child.contentType || "").trim().toLowerCase();
+      if (ct.startsWith("video/")) continue;
       const mapped = mappers.mapSong(child);
       if (mapped) songs.push(mapped);
     }

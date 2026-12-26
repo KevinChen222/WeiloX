@@ -45,17 +45,27 @@ async function getPlayQueue() {
       }
       return null;
     } catch (err) {
+      if (err && err.subsonicCode === http.SUBSONIC_ERR_NOT_FOUND) {
+        return null;
+      }
       if (!isIndexBasedQueueUnsupported(err)) {
         throw err;
       }
     }
   }
 
-  const res = await http.executeSubsonicRequest({
-    endpoint: "getPlayQueue",
-    params: []
-  });
-  return mappers.mapPlayQueue(res.response && res.response.playQueue, false);
+  try {
+    const res = await http.executeSubsonicRequest({
+      endpoint: "getPlayQueue",
+      params: []
+    });
+    return mappers.mapPlayQueue(res.response && res.response.playQueue, false);
+  } catch (err) {
+    if (err && err.subsonicCode === http.SUBSONIC_ERR_NOT_FOUND) {
+      return null;
+    }
+    throw err;
+  }
 }
 
 async function savePlayQueue(payload) {
