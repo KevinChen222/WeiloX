@@ -90,6 +90,38 @@ function tryExtractSubsonicError(bodyText) {
   return null;
 }
 
+function summarizeParseError(parseErr) {
+  if (parseErr === null) return "null";
+  if (parseErr === undefined) return "undefined";
+  if (typeof parseErr === "object") {
+    try {
+      const name = typeof parseErr.name === "string" ? parseErr.name.trim() : "";
+      const msg = typeof parseErr.message === "string" ? parseErr.message.trim() : "";
+      let summary = "";
+      if (name && msg) {
+        summary = msg.indexOf(name) === 0 ? msg : name + ": " + msg;
+      } else if (msg) {
+        summary = msg;
+      } else if (name) {
+        summary = name;
+      } else {
+        summary = String(parseErr).trim();
+      }
+      if (!summary) return "error";
+      return summary.length > 240 ? summary.slice(0, 240) + "..." : summary;
+    } catch (_) {
+      return "error";
+    }
+  }
+  try {
+    const text = String(parseErr).trim();
+    if (!text) return typeof parseErr;
+    return text.length > 240 ? text.slice(0, 240) + "..." : text;
+  } catch (_) {
+    return typeof parseErr;
+  }
+}
+
 function parseSubsonicHttpResponse(status, statusText, bodyText, retryAfterMs) {
   if (status < 200 || status >= 300) {
     const subsonicErr = tryExtractSubsonicError(bodyText);
@@ -141,12 +173,18 @@ function parseSubsonicHttpResponse(status, statusText, bodyText, retryAfterMs) {
   let parsed;
   try {
     parsed = JSON.parse(bodyText || "");
-  } catch (_) {
-    throw auth.createPluginError("INVALID_RESPONSE", "Invalid JSON in Subsonic response", {
-      httpStatus: status,
-      retryAfterMs: retryAfterMs,
-      isHttpStatusError: retryAfterMs != null
-    });
+  } catch (parseErr) {
+    const detail = summarizeParseError(parseErr);
+    const len = typeof bodyText === "string" ? bodyText.length : String(bodyText == null ? "" : bodyText).length;
+    throw auth.createPluginError(
+      "INVALID_RESPONSE",
+      "Invalid JSON in Subsonic response (" + detail + ", bytes=" + len + ")",
+      {
+        httpStatus: status,
+        retryAfterMs: retryAfterMs,
+        isHttpStatusError: retryAfterMs != null
+      }
+    );
   }
 
   const payload = parsed && parsed["subsonic-response"];
@@ -214,7 +252,16 @@ function normalizeTransportError(err) {
       unknownRecovery: err.unknownRecovery === true || err.retryAfterMs == null
     });
   }
-  if (rawCode === "AUTH_EXPIRED" || rawCode === "AUTH_REQUIRED" || rawCode === "SETUP_REQUIRED") {
+  if (
+    rawCode === "AUTH_EXPIRED" ||
+    rawCode === "AUTH_REQUIRED" ||
+    rawCode === "SETUP_REQUIRED" ||
+    rawCode === "INVALID_RESPONSE" ||
+    rawCode === "UNSUPPORTED" ||
+    rawCode === "UNAVAILABLE" ||
+    rawCode === "SUBSCRIPTION_REQUIRED" ||
+    rawCode === "SCRIPT_ERROR"
+  ) {
     return err;
   }
   return auth.createPluginError("NETWORK", err.message || "Network request failed", {
@@ -236,7 +283,9 @@ function isFailoverAllowed(err) {
     code === "SETUP_REQUIRED" ||
     code === "SUBSCRIPTION_REQUIRED" ||
     code === "UNSUPPORTED" ||
-    code === "UNAVAILABLE"
+    code === "UNAVAILABLE" ||
+    code === "INVALID_RESPONSE" ||
+    code === "SCRIPT_ERROR"
   ) {
     return false;
   }
@@ -401,6 +450,7 @@ module.exports = {
   encodeParams,
   parseRetryAfterMs,
   parseSubsonicHttpResponse,
+  normalizeTransportError,
   isCertUntrustedError,
   isFailoverAllowed,
   executeSubsonicRequest

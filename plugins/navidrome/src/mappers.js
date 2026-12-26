@@ -830,16 +830,67 @@ function mapPlayQueue(dto, isByIndex) {
   return out;
 }
 
-function mapStarredItems(dto) {
+function toDtoArray(val) {
+  if (Array.isArray(val)) return val;
+  if (val && typeof val === "object") return [val];
+  return [];
+}
+
+function mapStarredSongIds(dto) {
   const src = dto && typeof dto === "object" ? dto : {};
+  const rawSongs = toDtoArray(src.song);
+  const ids = [];
+  for (let i = 0; i < rawSongs.length; i++) {
+    const item = rawSongs[i];
+    if (!item || typeof item !== "object") continue;
+    const id = idString(item.id);
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+
+function mapStarredSongs(dto) {
+  const src = dto && typeof dto === "object" ? dto : {};
+  const rawSongs = toDtoArray(src.song);
+  const out = [];
+  for (let i = 0; i < rawSongs.length; i++) {
+    const mapped = exported.mapSong(rawSongs[i]);
+    if (mapped) out.push(mapped);
+  }
+  return out;
+}
+
+function mapStarredAlbums(dto) {
+  const src = dto && typeof dto === "object" ? dto : {};
+  const rawAlbums = toDtoArray(src.album);
+  const out = [];
+  for (let i = 0; i < rawAlbums.length; i++) {
+    const mapped = exported.mapAlbum(rawAlbums[i]);
+    if (mapped) out.push(mapped);
+  }
+  return out;
+}
+
+function mapStarredArtists(dto) {
+  const src = dto && typeof dto === "object" ? dto : {};
+  const rawArtists = toDtoArray(src.artist);
+  const out = [];
+  for (let i = 0; i < rawArtists.length; i++) {
+    const mapped = exported.mapArtist(rawArtists[i]);
+    if (mapped) out.push(mapped);
+  }
+  return out;
+}
+
+function mapStarredItems(dto) {
   return {
-    artists: Array.isArray(src.artist) ? src.artist.map(mapArtist).filter(Boolean) : [],
-    albums: Array.isArray(src.album) ? src.album.map(mapAlbum).filter(Boolean) : [],
-    songs: Array.isArray(src.song) ? src.song.map(mapSong).filter(Boolean) : []
+    artists: exported.mapStarredArtists(dto),
+    albums: exported.mapStarredAlbums(dto),
+    songs: exported.mapStarredSongs(dto)
   };
 }
 
-module.exports = {
+const exported = {
   nonBlankString,
   idString,
   parseIsoTimestampMs,
@@ -862,5 +913,11 @@ module.exports = {
   mapMusicFolder,
   mapShare,
   mapPlayQueue,
+  mapStarredSongIds,
+  mapStarredSongs,
+  mapStarredAlbums,
+  mapStarredArtists,
   mapStarredItems
 };
+
+module.exports = exported;

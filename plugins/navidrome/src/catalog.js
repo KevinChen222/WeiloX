@@ -1317,40 +1317,40 @@ async function getUserPlaylists(page) {
   };
 }
 
-async function fetchStarred2() {
+async function fetchStarred2Raw() {
   const folderId = auth.getDefaultMusicFolderId();
   const params = folderId ? [["musicFolderId", folderId]] : [];
   const res = await http.executeSubsonicRequest({
     endpoint: "getStarred2",
     params: params
   });
-  return mappers.mapStarredItems(res.response && res.response.starred2);
+  return (res.response && res.response.starred2) || null;
 }
 
 async function getUserLikedSongs(page) {
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
   if (safePage > 1) return { isEnd: true, data: [] };
-  const starred = await fetchStarred2();
-  return { isEnd: true, data: starred.songs };
+  const raw = await fetchStarred2Raw();
+  return { isEnd: true, data: mappers.mapStarredSongs(raw) };
 }
 
 async function getUserLikedSongIds() {
-  const starred = await fetchStarred2();
-  return starred.songs.map(function (s) { return s.id; });
+  const raw = await fetchStarred2Raw();
+  return mappers.mapStarredSongIds(raw);
 }
 
 async function getUserSavedAlbums(page) {
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
   if (safePage > 1) return { isEnd: true, data: [] };
-  const starred = await fetchStarred2();
-  return { isEnd: true, data: starred.albums };
+  const raw = await fetchStarred2Raw();
+  return { isEnd: true, data: mappers.mapStarredAlbums(raw) };
 }
 
 async function getUserFollowedArtists(page) {
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
   if (safePage > 1) return { isEnd: true, data: [] };
-  const starred = await fetchStarred2();
-  return { isEnd: true, data: starred.artists };
+  const raw = await fetchStarred2Raw();
+  return { isEnd: true, data: mappers.mapStarredArtists(raw) };
 }
 
 module.exports = {

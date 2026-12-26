@@ -104,26 +104,48 @@ async function setSongLiked(musicItem, liked) {
   return { ok: true, liked: isLiked };
 }
 
+function isNotFoundError(err) {
+  if (!err || typeof err !== "object") return false;
+  if (err.subsonicCode === http.SUBSONIC_ERR_NOT_FOUND) return true;
+  if (err.subsonicCode === undefined && err.httpStatus === 404) return true;
+  return false;
+}
+
 async function checkCollectionSaved(type, item) {
-  const targetId = mappers.idString(item && item.id);
+  const targetId = typeof item === "string" || typeof item === "number"
+    ? mappers.idString(item)
+    : mappers.idString(item && item.id);
   if (!targetId) return false;
   const normType = String(type || "").trim().toLowerCase();
-  const folderId = auth.getDefaultMusicFolderId();
-  const params = folderId ? [["musicFolderId", folderId]] : [];
-  const res = await http.executeSubsonicRequest({
-    endpoint: "getStarred2",
-    params: params
-  });
-  const starred = (res.response && res.response.starred2) || {};
 
   if (normType === "album") {
-    const albums = Array.isArray(starred.album) ? starred.album : [];
-    return albums.some(function (a) { return mappers.idString(a && a.id) === targetId; });
+    try {
+      const res = await http.executeSubsonicRequest({
+        endpoint: "getAlbum",
+        params: [["id", targetId]]
+      });
+      const dto = res.response && res.response.album;
+      return Boolean(dto && mappers.nonBlankString(dto.starred));
+    } catch (err) {
+      if (isNotFoundError(err)) return false;
+      throw err;
+    }
   }
+
   if (normType === "artist") {
-    const artists = Array.isArray(starred.artist) ? starred.artist : [];
-    return artists.some(function (a) { return mappers.idString(a && a.id) === targetId; });
+    try {
+      const res = await http.executeSubsonicRequest({
+        endpoint: "getArtist",
+        params: [["id", targetId]]
+      });
+      const dto = res.response && res.response.artist;
+      return Boolean(dto && mappers.nonBlankString(dto.starred));
+    } catch (err) {
+      if (isNotFoundError(err)) return false;
+      throw err;
+    }
   }
+
   return false;
 }
 
