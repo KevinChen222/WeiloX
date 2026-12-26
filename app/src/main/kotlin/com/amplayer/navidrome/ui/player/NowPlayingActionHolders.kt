@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.Rect
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.CrossfadeMode
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.Podcast
@@ -102,6 +103,9 @@ data class NowPlayingAudioActions(
     val onUpdateStreamingQualityCeiling: (AudioQualityTier) -> Unit = {},
     val onUpdateWifiProfile: (TranscodeProfile) -> Unit = {},
     val onUpdateCellularProfile: (TranscodeProfile) -> Unit = {},
+    val onUpdateDsdOutputMode: (DsdOutputMode) -> Unit = {},
+    val onRetryUsbDeviceConnection: () -> Unit = {},
+    val onReleaseUsbDevice: (Boolean) -> Unit = {},
 )
 
 /**

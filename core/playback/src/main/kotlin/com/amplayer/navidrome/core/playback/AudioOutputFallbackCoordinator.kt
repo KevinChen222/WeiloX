@@ -155,19 +155,19 @@ internal class AudioOutputFallbackCoordinator(
         val outputConfigChanged =
             previous.outputBackendPreference != updated.outputBackendPreference ||
                 previous.directBypass != updated.directBypass ||
+                previous.usbExclusiveEnabled != updated.usbExclusiveEnabled ||
+                previous.selectedUsbDeviceKey != updated.selectedUsbDeviceKey ||
+                previous.pauseOnDirectOutputFailure != updated.pauseOnDirectOutputFailure ||
                 prevEffectiveSpeed != nextEffectiveSpeed
         val dsdConfigChanged =
-            outputConfigChanged || previous.dsdOutputMode != updated.dsdOutputMode
-        if (outputConfigChanged) {
-            onOutputBackendConfigChanged?.invoke()
-        }
+            outputConfigChanged || previous.dsdOutputMode != updated.dsdOutputMode || previous.usbDevicePreferences != updated.usbDevicePreferences
+        if (outputConfigChanged) onOutputBackendConfigChanged?.invoke()
         var repreparedCurrentTrack = false
         if (dsdConfigChanged) {
             PlaybackOutputRoutes.resetDopProbeCache()
             val activeDsd = host.uiStateValue.audioTelemetry?.dsdDeliveryMode
-            if (activeDsd == DsdDeliveryMode.DOP || activeDsd == DsdDeliveryMode.DSD_TO_PCM) {
-                reprepareCurrentTrackPreservingPosition()
-                repreparedCurrentTrack = true
+            if (activeDsd == DsdDeliveryMode.DOP || activeDsd == DsdDeliveryMode.NATIVE_DSD || activeDsd == DsdDeliveryMode.DSD_TO_PCM) {
+                reprepareCurrentTrackPreservingPosition(); repreparedCurrentTrack = true
             }
         }
         val pluginQualityChanged = previous.streamingQualityCeiling != updated.streamingQualityCeiling
@@ -218,7 +218,7 @@ internal class AudioOutputFallbackCoordinator(
                 }
             }
         }
-        if (changed && host.uiStateValue.audioTelemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP) {
+        if (changed && (host.uiStateValue.audioTelemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP || host.uiStateValue.audioTelemetry?.dsdDeliveryMode == DsdDeliveryMode.NATIVE_DSD)) {
             reprepareCurrentTrackPreservingPosition()
         }
         host.refreshUiState()

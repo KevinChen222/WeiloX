@@ -906,9 +906,9 @@ internal val LocalCelebrationEdgeGlow:
 internal fun resolveUsbDacExclusiveHandshakeSignal(state: PlaybackUiState): Boolean? {
     val telemetry = state.currentAudioTelemetry()
     if (telemetry != null) {
-        if (telemetry.mixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE) {
-            return true
-        }
+        if (telemetry.mixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE ||
+            (telemetry.backendKind == OutputBackendKind.USB_EXCLUSIVE && telemetry.usbBitPerfect != false)
+        ) return true
         return telemetry.backendKind == OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE &&
             state.activeDeviceCategory == AudioDeviceCategory.USB_DAC
     }

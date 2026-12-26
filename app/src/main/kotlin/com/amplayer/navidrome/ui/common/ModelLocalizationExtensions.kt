@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.AudioOutputDeviceMode
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.DsdOutputMode
@@ -18,6 +19,7 @@ import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
 import com.amplayer.navidrome.core.model.LibrarySongSortOrder
 import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
 import com.amplayer.navidrome.core.model.OtherCacheCategory
+import com.amplayer.navidrome.core.model.UsbExclusiveConnectionState
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlin.math.max
 
@@ -186,8 +188,28 @@ fun AudioDeviceCategory.labelRes(): Int = when (this) {
 
 @StringRes
 fun DsdOutputMode.labelRes(): Int = when (this) {
-    DsdOutputMode.PCM_CONVERSION -> R.string.model_dsd_output_pcm
-    DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT -> R.string.model_dsd_output_dop
+    DsdOutputMode.AUTO -> R.string.model_dsd_output_auto
+    DsdOutputMode.PREFER_NATIVE_DSD -> R.string.model_dsd_output_prefer_native
+    DsdOutputMode.PREFER_DOP -> R.string.model_dsd_output_prefer_dop
+    DsdOutputMode.ALWAYS_PCM -> R.string.model_dsd_output_always_pcm
+}
+
+@StringRes
+fun AudioOutputDeviceMode.labelRes(): Int = when (this) {
+    AudioOutputDeviceMode.SYSTEM -> R.string.model_output_device_system
+    AudioOutputDeviceMode.USB_EXCLUSIVE -> R.string.model_output_device_usb_exclusive
+}
+
+@StringRes
+fun UsbExclusiveConnectionState.labelRes(): Int = when (this) {
+    UsbExclusiveConnectionState.DISABLED -> R.string.usb_state_disabled
+    UsbExclusiveConnectionState.PERMISSION_REQUIRED -> R.string.usb_state_permission_required
+    UsbExclusiveConnectionState.AUTHORIZED -> R.string.usb_state_authorized
+    UsbExclusiveConnectionState.CONNECTED -> R.string.usb_state_connected
+    UsbExclusiveConnectionState.PLAYING -> R.string.usb_state_playing
+    UsbExclusiveConnectionState.BUSY_BY_OTHER_APP -> R.string.usb_state_busy
+    UsbExclusiveConnectionState.ERROR -> R.string.usb_state_error
+    UsbExclusiveConnectionState.RELEASED -> R.string.usb_state_released
 }
 
 @StringRes

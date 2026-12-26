@@ -66,7 +66,9 @@ class PlaybackSettingsAndNetworkPolicyTest {
         assertEquals(0, defaults.effectivePreloadCrossfadeSec)
         assertEquals(1024, defaults.cacheSizeLimitMb)
         assertFalse(defaults.directBypass)
-        assertEquals(DsdOutputMode.PCM_CONVERSION, defaults.dsdOutputMode)
+        assertEquals(DsdOutputMode.AUTO, defaults.dsdOutputMode)
+        assertFalse(defaults.usbExclusiveEnabled)
+        assertFalse(defaults.pauseOnDirectOutputFailure)
         assertEquals(AudioQualityTier.HI_RES, defaults.streamingQualityCeiling)
 
         repository.updateWifiProfile(TranscodeProfile(AudioFormat.FLAC, 0))

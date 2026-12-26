@@ -160,6 +160,7 @@ internal class BackupTransfer internal constructor(
             outputBackendPreferenceName = if (selection.audioAndHiFi && audio != null) encodeBackupOutputBackendPreference(audio.outputBackendPreference) else null,
             bufferProfileName = if (selection.audioAndHiFi && audio != null) encodeBackupBufferProfile(audio.bufferProfile) else null,
             dsdOutputModeName = if (selection.audioAndHiFi && audio != null) encodeBackupDsdOutputMode(audio.dsdOutputMode) else null,
+            pauseOnDirectOutputFailure = if (selection.audioAndHiFi && audio != null) audio.pauseOnDirectOutputFailure else null,
             perDeviceProfilesEnabled = if (selection.audioAndHiFi && audio != null) audio.perDeviceProfilesEnabled else null,
             lyricsShowTranslation = lyricsPrefs?.showTranslation ?: defaults.lyricsShowTranslation,
             lyricsShowRomanization = lyricsPrefs?.showRomanization ?: defaults.lyricsShowRomanization,

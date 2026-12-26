@@ -7,6 +7,7 @@ import com.amplayer.navidrome.automation.diagnostics.LiquidGlassDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.PlaybackCoreDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.PluginRuntimeDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.RuntimePerfDiagnosticSource
+import com.amplayer.navidrome.automation.diagnostics.UsbAudioDiagnosticsSource
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsFrameSourceSampler
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
 import dagger.Binds
@@ -74,4 +75,8 @@ abstract class AppDiagnosticsSourcesModule {
     @Binds
     @IntoSet
     abstract fun bindRuntimePerfFrameSampler(impl: RuntimePerfDiagnosticSource): DiagnosticsFrameSourceSampler
+
+    @Binds
+    @IntoSet
+    abstract fun bindUsbAudioDiagnosticsSource(impl: UsbAudioDiagnosticsSource): DiagnosticsSource
 }

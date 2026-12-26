@@ -42,6 +42,8 @@ import com.amplayer.navidrome.core.playback.output.Android14MixerAttributeNegoti
 import com.amplayer.navidrome.core.playback.output.MixerNegotiationResult
 import com.amplayer.navidrome.core.playback.output.UsbMixerNegotiator
 import com.amplayer.navidrome.core.playback.stream.SubsonicMediaSourceFactory
+import com.amplayer.navidrome.core.playback.usb.UsbExclusiveAudioOutputProvider
+import com.amplayer.navidrome.core.playback.usb.UsbExclusiveServiceBridge
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -85,6 +87,7 @@ class PlaybackService : MediaLibraryService() {
     private class ManagedPlayerHandle(
         @Volatile var isPrimary: Boolean,
         var outputProvider: AaudioAudioOutputProvider? = null,
+        var usbOutputProvider: UsbExclusiveAudioOutputProvider? = null,
         @Volatile var activeOutput: AudioOutput? = null,
         @Volatile var activeMixer: MixerNegotiationResult? = null,
         @Volatile var latestAaudioInfo: AaudioStreamInfo? = null,
@@ -146,6 +149,7 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         val audioManager = applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         mixerNegotiator = Android14MixerAttributeNegotiator(audioManager)
+        playbackEngine.usbSessionManager.startMonitoring()
         PlaybackOutputRoutes.start(applicationContext, audioManager) { deviceId, disconnectedIds ->
             primaryHandle?.outputProvider?.onRouteChanged(deviceId, disconnectedIds)
             secondaryHandle?.outputProvider?.onRouteChanged(deviceId, disconnectedIds)
@@ -163,8 +167,8 @@ class PlaybackService : MediaLibraryService() {
             handleAudioFocus = true,
         )
         playbackEngine.onOutputBackendConfigChanged = {
-            primaryHandle?.outputProvider?.invalidateRouting()
-            secondaryHandle?.outputProvider?.invalidateRouting()
+            primaryHandle?.usbOutputProvider?.invalidateUsbRouting(); primaryHandle?.outputProvider?.invalidateRouting()
+            secondaryHandle?.usbOutputProvider?.invalidateUsbRouting(); secondaryHandle?.outputProvider?.invalidateRouting()
         }
         val primaryPlayer = primary.player
         exoPlayer = primaryPlayer
@@ -219,14 +223,11 @@ class PlaybackService : MediaLibraryService() {
         screenReceiverRegistered = true
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
-        mediaLibrarySession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaLibrarySession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = exoPlayer
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
-            stopSelf()
-        }
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
@@ -236,18 +237,15 @@ class PlaybackService : MediaLibraryService() {
                 runCatching { unregisterReceiver(screenReceiver) }
                 screenReceiverRegistered = false
             }
-            playbackEngine.onOutputBackendConfigChanged = null
-            playbackEngine.onSessionPlaybackIntentChanged = null
+            playbackEngine.onOutputBackendConfigChanged = null; playbackEngine.onSessionPlaybackIntentChanged = null
             playbackEngine.detachServicePlayer()
-            mediaLibrarySession?.release()
-            mediaLibrarySession = null; sessionPlayer = null
+            playbackEngine.usbSessionManager.stopMonitoringAndRelease()
+            mediaLibrarySession?.release(); mediaLibrarySession = null; sessionPlayer = null
             exoPlayer?.release(); exoPlayer = null
-            primaryHandle?.outputProvider?.release()
-            primaryHandle?.outputProvider = null
-            primaryHandle = null
+            primaryHandle?.usbOutputProvider?.release(); primaryHandle?.outputProvider?.release()
+            primaryHandle?.usbOutputProvider = null; primaryHandle?.outputProvider = null; primaryHandle = null
             releaseSecondaryOutputProvider()
-            mixerNegotiator?.clear()
-            mixerNegotiator = null
+            mixerNegotiator?.clear(); mixerNegotiator = null
             PlaybackOutputRoutes.stop()
         } finally {
             serviceScope.cancel()
@@ -382,7 +380,9 @@ class PlaybackService : MediaLibraryService() {
                     },
                 )
                 handle.outputProvider = provider
-                provider
+                val wrapped = UsbExclusiveServiceBridge.wrapOutputProvider(provider, playbackEngine) { handle.isPrimary }
+                handle.usbOutputProvider = wrapped as? UsbExclusiveAudioOutputProvider
+                wrapped
             },
             onOutputStreamOffsetChanged = outputStreamOffsetUs::set,
         )

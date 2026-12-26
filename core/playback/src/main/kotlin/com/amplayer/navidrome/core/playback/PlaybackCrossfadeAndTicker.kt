@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.playback.dsp.AudioEffectsManager
 import com.amplayer.navidrome.core.playback.dsp.PlaybackEffectsCoordinator
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
+import com.amplayer.navidrome.core.playback.usb.UsbExclusiveOutputBridge
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -161,6 +162,7 @@ internal class PlaybackCrossfadeAndTicker(
         val audioTelemetry = exo?.let { host.audioAnalytics?.snapshot(it, snapshot.currentItem?.queueItemId) }
         val isSeekableNow = audioOutputFallbackCoordinator.resolveCurrentItemSeekable(exo, currentSong)
         val currentSettings = host.currentSettings
+        val usbSnap = UsbExclusiveOutputBridge.currentSessionSnapshot()
 
         uiState.update { prev ->
             prev.copy(
@@ -187,6 +189,15 @@ internal class PlaybackCrossfadeAndTicker(
                 directBypass = currentSettings.directBypass,
                 outputBackendPreference = currentSettings.outputBackendPreference,
                 dsdOutputMode = currentSettings.dsdOutputMode,
+                usbExclusiveEnabled = currentSettings.usbExclusiveEnabled,
+                usbExclusiveState = usbSnap.state,
+                usbAttachedDevices = usbSnap.attachedDevices,
+                selectedUsbDeviceKey = usbSnap.selectedDeviceKey ?: currentSettings.selectedUsbDeviceKey,
+                activeUsbDeviceName = usbSnap.activeDeviceName,
+                pauseOnDirectOutputFailure = currentSettings.pauseOnDirectOutputFailure,
+                usbDevicePreferences = currentSettings.usbDevicePreferences,
+                usbVolumeWarningAcknowledged = usbSnap.volumeWarningAcknowledged,
+                usbFallbackReason = usbSnap.lastErrorMessage ?: UsbExclusiveOutputBridge.currentFallbackDetail(),
                 streamingQualityCeiling = currentSettings.streamingQualityCeiling,
                 isCurrentItemSeekable = isSeekableNow,
                 playPauseFadeEnabled = currentSettings.playPauseFadeEnabled,

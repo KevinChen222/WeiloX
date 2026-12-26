@@ -35,6 +35,11 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.model.UsbDacDevicePreference
+import com.amplayer.navidrome.core.playback.usb.UsbExclusiveEngineCoordinator
+import com.amplayer.navidrome.core.playback.usb.UsbExclusiveSessionManager
+import com.amplayer.navidrome.core.playback.usb.UsbHostGateway
+import com.amplayer.navidrome.core.playback.usb.UsbNegotiationResult
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
 import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
 import com.amplayer.navidrome.core.playback.crossfade.AutomixTransitionAnalyzer
@@ -149,6 +154,7 @@ internal class PlaybackEngine(
     private val sourceRegistry: SourceRegistry? = null,
     private val localQueueUpdatedAtProvider: (suspend (ServerId) -> Long)? = null,
     private val automixAnalyzer: AutomixTransitionAnalyzer? = null,
+    private val usbHostGateway: UsbHostGateway? = null,
 ) {
     private val mainScope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -163,6 +169,23 @@ internal class PlaybackEngine(
 
     private val queueManager = DualTierQueueManager()
     private val seekController = TranscodeOffsetSeekController()
+    private val usbCoordinator: UsbExclusiveEngineCoordinator = UsbExclusiveEngineCoordinator(
+        gateway = usbHostGateway,
+        ioCoordinator = ioCoordinator,
+        sourceRegistry = sourceRegistry,
+        currentSongProvider = { queueManager.currentSnapshot.currentItem?.song },
+        onRoutingInvalidated = { mainScope.launch { onOutputBackendConfigChanged?.invoke(); refreshUiState() } },
+        onUrgentPausePlayback = { reason ->
+            mainScope.launch {
+                playPauseFadeController.abortImmediate(player, "usb_$reason")
+                player?.let { exo -> exo.playWhenReady = false; exo.pause() }
+                refreshUiState(forceSnapClock = true)
+            }
+        },
+    )
+    internal val usbSessionManager: UsbExclusiveSessionManager get() = usbCoordinator.sessionManager
+    internal fun currentSourceSupportsBitPerfect(): Boolean = usbCoordinator.currentSourceSupportsBitPerfect()
+    internal fun onUsbDirectOutputFailurePauseRequested(result: UsbNegotiationResult) = usbCoordinator.onDirectOutputFailurePauseRequested(result)
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
@@ -489,7 +512,10 @@ internal class PlaybackEngine(
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             player?.let { playPauseFadeController.onPlayWhenReadyChanged(it, playWhenReady, reason) }
-            if (!playWhenReady) settlePlaybackInterruption()
+            if (!playWhenReady) {
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) usbCoordinator.onAudioFocusLost()
+                settlePlaybackInterruption()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -513,6 +539,7 @@ internal class PlaybackEngine(
             if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                 crossfadeAndTicker.stop()
                 effects.onPlaybackInterrupted()
+                usbCoordinator.onPlaybackStoppedOrDetached()
             }
             if (playbackState == Player.STATE_IDLE) audioAnalytics?.clear()
             if (!isInternalMutation && (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED)) {
@@ -689,10 +716,12 @@ internal class PlaybackEngine(
                     hasAppliedInitialSettings = hasAppliedInitialSettings,
                     snapshot = snapshot,
                 )
+                usbCoordinator.onSettingsUpdated(previous, updated)
                 refreshUiState()
                 initialSettingsApplied.complete(Unit)
             }
         }
+        mainScope.launch { usbCoordinator.snapshot.collectLatest { refreshUiState() } }
 
         pluginAuthRevision?.let { revisionFlow ->
             mainScope.launch {
@@ -849,6 +878,7 @@ internal class PlaybackEngine(
         sleepTimerController.unbindPlayerCallbacks()
         playPauseFadeController.detach()
         effects.detach()
+        usbCoordinator.onPlaybackStoppedOrDetached()
         statusBarLyricsBridge.onPlaybackStateChanged(false)
         player?.removeListener(playerListener)
         player?.removeAnalyticsListener(audioOutputFallbackCoordinator.preloadErrorListener)
@@ -1046,6 +1076,7 @@ internal class PlaybackEngine(
         autoplayQueueFeeder.cancelNextTrackPreload(clearPrefetch = true)
         playPauseFadeController.abortImmediate(player, "stop_clear")
         effects.onPlaybackInterrupted()
+        usbCoordinator.onPlaybackStoppedOrDetached()
         crossfadeAndTicker.stop()
         lyricsMetadataPublisher.resetAll()
         autoplayQueueFeeder.cancel()
@@ -1396,67 +1427,44 @@ internal class PlaybackEngine(
     }
 
     fun setLockPitch(lockPitch: Boolean) = ioCoordinator.setLockPitch(lockPitch)
-
     fun setEqEnabled(enabled: Boolean) = audioEffectsManager.setEnabled(enabled)
-
     fun selectEqPreset(preset: EqPreset) = audioEffectsManager.selectPreset(preset)
-
     fun setEqBandLevel(bandIndex: Int, levelMb: Int) = audioEffectsManager.setBandLevel(bandIndex, levelMb)
-
     fun createSystemEqualizerIntent(packageName: String): Intent = audioEffectsManager.createSystemEqualizerIntent(packageName)
-
     fun setOfflineMode(enabled: Boolean) = ioCoordinator.setOfflineMode(enabled)
-
     fun observeDownloads(serverId: ServerId): Flow<ImmutableList<OfflineDownloadRecord>> = offlineDownloadManager.observeDownloads(serverId)
-
     fun observeDownloadedSongIds(serverId: ServerId): Flow<Set<String>> = offlineDownloadManager.observeCompletedSongIds(serverId)
-
     fun downloadSong(song: Song, quality: OfflineDownloadQuality? = null) = offlineDownloadManager.enqueueSong(song, quality)
-
     fun downloadAlbum(album: Album, songs: List<Song>, quality: OfflineDownloadQuality? = null) = offlineDownloadManager.enqueueAlbum(album, songs, quality)
-
     fun downloadPlaylist(playlist: Playlist, songs: List<Song>, quality: OfflineDownloadQuality? = null) = offlineDownloadManager.enqueuePlaylist(playlist, songs, quality)
-
     fun pauseDownload(serverId: ServerId, songId: String) = offlineDownloadManager.pause(serverId, songId)
-
     fun resumeDownload(serverId: ServerId, songId: String) = offlineDownloadManager.resume(serverId, songId)
-
     fun retryDownload(serverId: ServerId, songId: String) = offlineDownloadManager.retry(serverId, songId)
-
     fun deleteDownload(serverId: ServerId, songId: String) = offlineDownloadManager.delete(serverId, songId)
-
     fun deleteAllDownloads(serverId: ServerId) = offlineDownloadManager.deleteAll(serverId)
-
     fun getStreamCacheUsedBytes(): Long = streamCacheController.getStreamCacheUsedBytes()
-
     fun getStreamCacheUsageByServer(): Map<ServerId, Long> = streamCacheController.getStreamCacheUsageByServer()
-
     fun getOfflineDownloadsUsedBytes(): Long = streamCacheController.getOfflineDownloadsUsedBytes()
-
     fun clearStreamCache() { autoplayQueueFeeder.cancelNextTrackPreload(clearPrefetch = true); ioCoordinator.clearStreamCache() }
-
     suspend fun clearStreamCacheForServer(serverId: ServerId): Long { autoplayQueueFeeder.cancelNextTrackPreload(clearServerId = serverId); return streamCacheController.clearStreamCacheForServer(serverId) }
-
     fun updateStreamCacheQuotaMb(limitMb: Int) { if (limitMb <= 0) autoplayQueueFeeder.cancelNextTrackPreload(); ioCoordinator.updateStreamCacheQuotaMb(limitMb) }
-
     fun triggerOfflineSync() = syncScheduler.scheduleSync()
-
     fun setStatusBarLyricsEnabled(enabled: Boolean) { statusBarLyricsBridge.setEnabled(enabled); ioCoordinator.setStatusBarLyricsEnabled(enabled) }
-
     fun setLockscreenLyricsEnabled(enabled: Boolean) = ioCoordinator.setLockscreenLyricsEnabled(enabled)
-
     fun updateLiveLyricLine(text: String?) { val song = queueManager.currentSnapshot.currentItem?.song; statusBarLyricsBridge.updateLiveLyricLine(text, song?.title, song?.displayArtist) }
-
     fun clearError() { _uiState.update { it.copy(errorMessage = null, errorPluginCode = null) } }
-
     fun retryCurrentPlayback() = runWithPlayer { audioOutputFallbackCoordinator.retryCurrentPlayback(autoPlay = true) }
-
     fun setDirectBypass(enabled: Boolean) = ioCoordinator.setDirectBypass(enabled)
-
     fun setOutputBackendPreference(preference: AudioOutputBackendPreference) = ioCoordinator.setOutputBackendPreference(preference)
-
     fun setDsdOutputMode(mode: DsdOutputMode) = ioCoordinator.setDsdOutputMode(mode)
-
+    fun setUsbExclusiveEnabled(enabled: Boolean) = usbCoordinator.setUsbExclusiveEnabled(enabled, currentSettings)
+    fun setPauseOnDirectOutputFailure(enabled: Boolean) = usbCoordinator.setPauseOnDirectOutputFailure(enabled)
+    fun selectAndConnectUsbDevice(deviceKey: String?) = usbCoordinator.selectAndConnectDevice(deviceKey, currentSettings)
+    fun retryUsbDeviceConnection() = usbCoordinator.retryConnection()
+    fun releaseUsbDevice(disableExclusive: Boolean = false) = usbCoordinator.releaseDevice(disableExclusive)
+    fun refreshUsbDevices() = usbCoordinator.refreshDevices()
+    fun acknowledgeUsbVolumeWarning() = usbCoordinator.acknowledgeVolumeWarning()
+    fun updateUsbDevicePreference(preference: UsbDacDevicePreference) = usbCoordinator.updateDevicePreference(preference)
     fun onDopInvalidatedMidStream() = audioOutputFallbackCoordinator.onDopInvalidatedMidStream()
     internal fun onAudioOutputStallFallback(lostBufferedMs: Long, resumePositionMs: Long?) = audioOutputFallbackCoordinator.onAudioOutputStallFallback(lostBufferedMs, resumePositionMs)
     @MainThread internal fun invalidatePluginPlaybackAfterAuthChange() = audioOutputFallbackCoordinator.invalidatePluginPlaybackAfterAuthChange()
@@ -1614,15 +1622,7 @@ internal class PlaybackEngine(
         private const val EXTERNAL_NEXT_SEEK_MAX_START_POSITION_MS: Long = 1_000L
 
         internal fun resolveStallRecoveryTargetMs(
-            currentPositionMs: Long,
-            lostBufferedMs: Long,
-            resumePositionMs: Long?,
-            durationMs: Long,
-        ): Long? = AudioOutputFallbackCoordinator.resolveStallRecoveryTargetMs(
-            currentPositionMs = currentPositionMs,
-            lostBufferedMs = lostBufferedMs,
-            resumePositionMs = resumePositionMs,
-            durationMs = durationMs,
-        )
+            currentPositionMs: Long, lostBufferedMs: Long, resumePositionMs: Long?, durationMs: Long,
+        ): Long? = AudioOutputFallbackCoordinator.resolveStallRecoveryTargetMs(currentPositionMs, lostBufferedMs, resumePositionMs, durationMs)
     }
 }

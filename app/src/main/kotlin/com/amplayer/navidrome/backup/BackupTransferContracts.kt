@@ -55,5 +55,6 @@ internal fun restoredPlaybackSettings(
     outputBackendPreference = plan.outputBackendPreference ?: current.outputBackendPreference,
     bufferProfile = plan.bufferProfile ?: current.bufferProfile,
     dsdOutputMode = plan.dsdOutputMode ?: current.dsdOutputMode,
+    pauseOnDirectOutputFailure = plan.pauseOnDirectOutputFailure ?: current.pauseOnDirectOutputFailure,
     perDeviceProfilesEnabled = plan.perDeviceProfilesEnabled ?: current.perDeviceProfilesEnabled,
 )

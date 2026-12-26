@@ -165,6 +165,30 @@ internal fun NetworkQualitySection(
     }
 }
 
+/**
+ * Mounts USB DAC Exclusive + DSD Output Policy alongside the system Audio Output backend controls.
+ */
+@Composable
+internal fun AudioOutputUsbAndHifiSections(
+    settings: PlaybackSettings,
+    usbState: UsbAudioOutputUiState,
+    audioActions: SettingsAudioActions,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        UsbExclusiveAudioSettingsSection(
+            settings = settings,
+            usbState = usbState,
+            audioActions = audioActions,
+        )
+        HifiOutputSection(
+            settings = settings,
+            onOutputBackend = audioActions.onUpdateOutputBackendPreference,
+            onBufferProfile = audioActions.onUpdateBufferProfile,
+            onDsdOutputMode = audioActions.onUpdateDsdOutputMode,
+        )
+    }
+}
+
 @Composable
 internal fun HifiOutputSection(
     settings: PlaybackSettings,
@@ -175,7 +199,6 @@ internal fun HifiOutputSection(
     val context = LocalContext.current
     val backendTitle = stringResource(R.string.hifi_output_backend_title)
     val bufferTitle = stringResource(R.string.hifi_buffer_profile_title)
-    val dsdTitle = stringResource(R.string.hifi_dsd_output_mode_title)
     val audioTrackDesc = stringResource(R.string.settings_audio_backend_audiotrack_desc)
     val aaudioDesc = stringResource(R.string.settings_audio_backend_aaudio_desc)
     val bitPerfectDesc = stringResource(R.string.settings_audio_backend_bitperfect_desc)
@@ -184,14 +207,6 @@ internal fun HifiOutputSection(
             "AudioTrack" to audioTrackDesc,
             "AAudio MMAP" to aaudioDesc,
             "Bit-Perfect" to bitPerfectDesc,
-        )
-    }
-    val dsdDopDesc = stringResource(R.string.settings_audio_dsd_dop_desc)
-    val dsdPcmDesc = stringResource(R.string.settings_audio_dsd_pcm_desc)
-    val dsdPoints = remember(dsdDopDesc, dsdPcmDesc) {
-        listOf(
-            "DoP" to dsdDopDesc,
-            "PCM" to dsdPcmDesc,
         )
     }
 
@@ -224,21 +239,6 @@ internal fun HifiOutputSection(
             infoTitle = bufferTitle,
             infoSummary = stringResource(R.string.settings_audio_buffer_summary),
             infoTestTag = "settings_buffer_profile_info",
-        )
-        AudiophileOptionMenuRow(
-            title = dsdTitle,
-            options = DsdOutputMode.entries,
-            current = settings.dsdOutputMode,
-            label = { context.getString(it.labelRes()) },
-            onSelect = onDsdOutputMode,
-            rowTestTag = "settings_dsd_output_mode",
-            triggerTestTag = "settings_dsd_output_mode_trigger",
-            optionTestTag = { "settings_dsd_output_mode_${it.name}" },
-            anchorId = "settings_dsd_output_mode",
-            infoTitle = dsdTitle,
-            infoSummary = stringResource(R.string.settings_audio_dsd_summary),
-            infoPoints = dsdPoints,
-            infoTestTag = "settings_dsd_output_mode_info",
         )
     }
 }

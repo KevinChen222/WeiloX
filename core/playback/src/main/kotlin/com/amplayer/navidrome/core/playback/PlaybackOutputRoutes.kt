@@ -31,6 +31,8 @@ import com.amplayer.navidrome.core.playback.output.Android14MixerAttributeNegoti
 import com.amplayer.navidrome.core.playback.output.BluetoothCodecObserver
 import com.amplayer.navidrome.core.playback.output.MixerNegotiationResult
 import com.amplayer.navidrome.core.playback.output.platformToMedia3PcmEncoding
+import com.amplayer.navidrome.core.playback.usb.UsbExclusiveOutputBridge
+import com.amplayer.navidrome.core.playback.usb.UsbExclusiveStreamTelemetry
 import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -229,41 +231,33 @@ object PlaybackOutputRoutes {
     }
 
     internal fun isDopAllowedNow(dsdSampleRateHz: Int? = null): Boolean {
+        if (UsbExclusiveOutputBridge.isDirectDsdOrDopActive) return true
         val settings = dopSettingsProvider?.invoke() ?: return false
         if (settings.dsdOutputMode != DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT) return false
-        if (!settings.directBypass) return false
-        if (abs(settings.playbackSpeed - 1.0f) > 1e-5f) return false
-        val volume = dopVolumeProvider?.invoke() ?: 1.0f
-        if (abs(volume - 1.0f) > 1e-5f) return false
+        if (!settings.directBypass || abs(settings.playbackSpeed - 1.0f) > 1e-5f) return false
+        if (abs((dopVolumeProvider?.invoke() ?: 1.0f) - 1.0f) > 1e-5f) return false
         val caps = targetCapabilities ?: return false
         if (caps.category != AudioDeviceCategory.USB_DAC || !caps.supportsBitPerfectMixer) return false
-        if (mixerBlockedChecker?.invoke(caps.deviceId) == true) return false
-        val activeMixer = routeState.value.mixer
-        if (activeMixer.status == MixerNegotiationStatus.FAILED_FALLBACK) return false
+        if (mixerBlockedChecker?.invoke(caps.deviceId) == true || routeState.value.mixer.status == MixerNegotiationStatus.FAILED_FALLBACK) return false
         if (dsdSampleRateHz != null) {
             if (dsdSampleRateHz <= 0 || dsdSampleRateHz % 16 != 0) return false
             val dopRate = dsdSampleRateHz / 16
             if (dopRate < 176_400) return false
-            return caps.bitPerfectFormats.any {
-                it.sampleRateHz == dopRate &&
-                    it.channelMask == AudioFormat.CHANNEL_OUT_STEREO &&
-                    (it.pcmEncoding == C.ENCODING_PCM_32BIT || it.pcmEncoding == C.ENCODING_PCM_24BIT)
-            }
+            return caps.bitPerfectFormats.any { it.sampleRateHz == dopRate && it.channelMask == AudioFormat.CHANNEL_OUT_STEREO && (it.pcmEncoding == C.ENCODING_PCM_32BIT || it.pcmEncoding == C.ENCODING_PCM_24BIT) }
         }
-        return caps.bitPerfectFormats.any {
-            it.channelMask == AudioFormat.CHANNEL_OUT_STEREO &&
-                (it.pcmEncoding == C.ENCODING_PCM_32BIT || it.pcmEncoding == C.ENCODING_PCM_24BIT)
-        }
+        return caps.bitPerfectFormats.any { it.channelMask == AudioFormat.CHANNEL_OUT_STEREO && (it.pcmEncoding == C.ENCODING_PCM_32BIT || it.pcmEncoding == C.ENCODING_PCM_24BIT) }
     }
 
     internal fun evaluateDopGate(dsdSampleRateHz: Int): DopGateDecision {
-        val settings = dopSettingsProvider?.invoke()
-            ?: return DopGateDecision(
-                allowed = false,
-                reason = "Verified DoP output is unavailable on the generic sink; converting DSD to PCM",
-            )
-        val caps = targetCapabilities
+        val settings = dopSettingsProvider?.invoke() ?: return DopGateDecision(false, reason = "Verified DoP output is unavailable on the generic sink; converting DSD to PCM")
         val volume = dopVolumeProvider?.invoke() ?: 1.0f
+        UsbExclusiveOutputBridge.evaluateUsbDopGateOrNull(dsdSampleRateHz, settings, volume)?.let { usbDecision ->
+            val fb = if (!usbDecision.allowed) usbDecision.reason else null
+            lastDopFallbackReason = fb
+            if (routeState.value.dopFallbackReason != fb) routeState.value = routeState.value.copy(dopFallbackReason = fb)
+            return usbDecision
+        }
+        val caps = targetCapabilities
         val state = routeState.value
         val requiredDopRate = if (dsdSampleRateHz > 0 && dsdSampleRateHz % 16 == 0) dsdSampleRateHz / 16 else -1
         val mixerBlocked = mixerBlockedChecker?.invoke(caps?.deviceId) == true
@@ -440,8 +434,14 @@ object PlaybackOutputRoutes {
         updateOutputRoute(routeState.value.copy(aaudioInfo = currentInfo, backendKind = info.backendKind))
     }
 
-    internal fun onMixerInvalidated() {
-        routeState.value = routeState.value.copy(mixer = noMixerResult())
+    internal fun onMixerInvalidated() { routeState.value = routeState.value.copy(mixer = noMixerResult()) }
+    internal fun onUsbExclusiveTelemetryUpdated(telemetry: UsbExclusiveStreamTelemetry) {
+        lastDopFallbackReason = telemetry.fallbackDetail
+        routeState.value = routeState.value.copy(backendKind = OutputBackendKind.USB_EXCLUSIVE, dopFallbackReason = telemetry.fallbackDetail)
+    }
+    internal fun onUsbExclusiveTelemetryCleared() {
+        lastDopFallbackReason = null
+        if (routeState.value.backendKind == OutputBackendKind.USB_EXCLUSIVE) routeState.value = routeState.value.copy(backendKind = null, dopFallbackReason = null)
     }
 
     private fun detachTrack() {
@@ -547,7 +547,7 @@ object PlaybackOutputRoutes {
     private fun snapshot(state: RouteState, btCodec: String?): PlaybackOutputDevice? {
         val device = state.device
         val backend = state.backendKind
-        if (device == null && backend == null) return null
+        if (device == null && backend == null) return UsbExclusiveOutputBridge.overlaySnapshot(null)
         val type = device?.type ?: AudioDeviceInfo.TYPE_UNKNOWN
         val category = categorizeAudioDeviceType(type)
         val info = state.aaudioInfo?.takeUnless { it.isDisconnected }
@@ -568,7 +568,7 @@ object PlaybackOutputRoutes {
             ?: negotiatedCandidate?.takeIf { it.isBitPerfect }?.sampleRateHz
         val hardwareEncoding = info?.hardwarePcmEncoding?.let(::pcmEncoding)
             ?: negotiatedEncoding?.takeIf { negotiatedCandidate.isBitPerfect }
-        return PlaybackOutputDevice(
+        return UsbExclusiveOutputBridge.overlaySnapshot(PlaybackOutputDevice(
             type = type,
             productName = device?.productName?.toString()?.takeIf(String::isNotBlank),
             category = category,
@@ -586,7 +586,7 @@ object PlaybackOutputRoutes {
             negotiatedSampleRateHz = negotiatedCandidate?.sampleRateHz,
             negotiatedPcmEncoding = negotiatedEncoding,
             dopFallbackReason = state.dopFallbackReason,
-        )
+        ))
     }
 
     internal fun resolveEffectiveMixer(

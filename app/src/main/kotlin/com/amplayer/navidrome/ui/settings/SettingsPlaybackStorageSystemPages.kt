@@ -130,6 +130,7 @@ internal fun SettingsAudioOutputSubPage(
     onBack: () -> Unit,
     onCloseSettings: () -> Unit,
 ) {
+    val usbState = LocalUsbAudioOutputUiState.current
     SettingsSubPageScaffold(
         title = stringResource(R.string.settings_audio_output_title),
         pageId = SettingsSubPage.AUDIO_OUTPUT.automationPageId,
@@ -141,12 +142,11 @@ internal fun SettingsAudioOutputSubPage(
         onBack = onBack,
         onCloseSettings = onCloseSettings,
     ) {
-        item(key = "settings_hifi_output") {
-            HifiOutputSection(
+        item(key = "settings_audio_output_sections") {
+            AudioOutputUsbAndHifiSections(
                 settings = playbackSettings,
-                onOutputBackend = audioActions.onUpdateOutputBackendPreference,
-                onBufferProfile = audioActions.onUpdateBufferProfile,
-                onDsdOutputMode = audioActions.onUpdateDsdOutputMode,
+                usbState = usbState,
+                audioActions = audioActions,
             )
         }
     }

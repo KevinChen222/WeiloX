@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.playback
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
+import com.amplayer.navidrome.core.model.AudioOutputDeviceMode
 import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
@@ -10,6 +11,7 @@ import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.model.UsbDacDevicePreference
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlinx.coroutines.flow.Flow
@@ -51,7 +53,11 @@ data class PlaybackSettings(
     val dspSettings: DspSettings = DspSettings(),
     val perDeviceProfilesEnabled: Boolean = false,
     val perDeviceProfiles: Map<AudioDeviceCategory, PerDeviceAudioProfile> = emptyMap(),
-    val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM_CONVERSION,
+    val dsdOutputMode: DsdOutputMode = DsdOutputMode.AUTO,
+    val usbExclusiveEnabled: Boolean = false,
+    val pauseOnDirectOutputFailure: Boolean = false,
+    val selectedUsbDeviceKey: String? = null,
+    val usbDevicePreferences: Map<String, UsbDacDevicePreference> = emptyMap(),
     val streamingQualityCeiling: AudioQualityTier = AudioQualityTier.HI_RES,
     val playPauseFadeEnabled: Boolean = DEFAULT_PLAY_PAUSE_FADE_ENABLED,
     val playPauseFadeDurationMs: Int = DEFAULT_PLAY_PAUSE_FADE_MS,
@@ -82,6 +88,12 @@ data class PlaybackSettings(
 
     val cacheSizeLimitBytes: Long
         get() = cacheSizeLimitMb.toLong() * 1024L * 1024L
+
+    val outputDeviceMode: AudioOutputDeviceMode
+        get() = if (usbExclusiveEnabled) AudioOutputDeviceMode.USB_EXCLUSIVE else AudioOutputDeviceMode.SYSTEM
+
+    fun resolvedDsdOutputModeForUsb(deviceKey: String?): DsdOutputMode =
+        deviceKey?.let { usbDevicePreferences[it]?.preferredDsdMode } ?: dsdOutputMode
 
     val effectiveCrossfadeMode: CrossfadeMode
         get() = when (crossfadeMode) {
@@ -272,6 +284,20 @@ interface PlaybackSettingsRepository {
 
     suspend fun updateDsdOutputMode(mode: DsdOutputMode) =
         updateSettings { it.copy(dsdOutputMode = mode) }
+
+    suspend fun updateUsbExclusiveEnabled(enabled: Boolean) =
+        updateSettings { it.copy(usbExclusiveEnabled = enabled) }
+
+    suspend fun updatePauseOnDirectOutputFailure(enabled: Boolean) =
+        updateSettings { it.copy(pauseOnDirectOutputFailure = enabled) }
+
+    suspend fun updateSelectedUsbDeviceKey(deviceKey: String?) =
+        updateSettings { it.copy(selectedUsbDeviceKey = deviceKey?.trim()?.takeIf(String::isNotEmpty)) }
+
+    suspend fun updateUsbDevicePreference(preference: UsbDacDevicePreference) =
+        updateSettings {
+            it.copy(usbDevicePreferences = it.usbDevicePreferences + (preference.deviceKey to preference))
+        }
 
     suspend fun updateStreamingQualityCeiling(tier: AudioQualityTier) =
         updateSettings { it.copy(streamingQualityCeiling = tier) }

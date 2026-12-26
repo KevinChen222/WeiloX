@@ -7,8 +7,10 @@ import com.amplayer.navidrome.core.automation.navigation.UiNavErrorCodes
 import com.amplayer.navidrome.core.automation.navigation.UiRectDp
 import com.amplayer.navidrome.core.automation.spi.UiActionExecutionOutcome
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.data.ArtistPageStyle
+import com.amplayer.navidrome.ui.settings.SettingsAutomationContributor
 import java.util.Locale
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -176,6 +178,44 @@ internal object AppUiAutomationActionHandlers {
                 mutationCommitted = settledStyle == desired,
                 errorCode = if (settledStyle == desired) null else UiNavErrorCodes.TIMEOUT,
                 message = if (settledStyle == desired) null else "Timed out waiting for artist_page_style=$rawOption",
+            )
+        }
+
+        if (normalizedId == SettingsAutomationContributor.TARGET_DSD_MODE) {
+            if (bindings == null) {
+                return UiActionExecutionOutcome(
+                    ok = false, errorCode = UiNavErrorCodes.BRIDGE_UNAVAILABLE, message = "UI shell is not attached",
+                )
+            }
+            val desired = DsdOutputMode.fromWireOrLegacy(rawOption)
+                ?: return UiActionExecutionOutcome(
+                    ok = false, visible = visible, boundsDp = boundsDp,
+                    errorCode = UiNavErrorCodes.INVALID_ARGUMENT,
+                    message = "Unsupported dsd_mode '$rawOption'; expected auto, prefer_native_dsd, prefer_dop, or always_pcm",
+                )
+            val current = bindings.uiSettingsViewModel.playbackSettings.value.dsdOutputMode
+            if (current == desired) {
+                return UiActionExecutionOutcome(
+                    ok = true, actionExecuted = false, executionMode = UiExecutionMode.SEMANTIC_CALLBACK,
+                    visible = visible, enabled = true, value = current.wireKey, boundsDp = boundsDp,
+                    mutationCommitted = false,
+                )
+            }
+            bindings.uiSettingsViewModel.updateDsdOutputMode(desired)
+            val settled = withTimeoutOrNull(STATE_UPDATE_TIMEOUT_MS) {
+                bindings.uiSettingsViewModel.playbackSettings.first { it.dsdOutputMode == desired }.dsdOutputMode
+            } ?: bindings.uiSettingsViewModel.playbackSettings.value.dsdOutputMode
+            return UiActionExecutionOutcome(
+                ok = settled == desired,
+                actionExecuted = true,
+                executionMode = UiExecutionMode.SEMANTIC_CALLBACK,
+                visible = visible,
+                enabled = true,
+                value = settled.wireKey,
+                boundsDp = boundsDp,
+                mutationCommitted = settled == desired,
+                errorCode = if (settled == desired) null else UiNavErrorCodes.TIMEOUT,
+                message = if (settled == desired) null else "Timed out waiting for dsd_mode=$rawOption",
             )
         }
 

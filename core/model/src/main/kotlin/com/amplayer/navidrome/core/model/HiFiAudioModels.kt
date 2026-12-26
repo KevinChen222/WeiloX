@@ -61,6 +61,32 @@ enum class OutputBackendKind {
     AAUDIO_MMAP_EXCLUSIVE,
     AAUDIO_MMAP_SHARED,
     AAUDIO_LEGACY_LOW_LATENCY,
+    USB_EXCLUSIVE,
+}
+
+/**
+ * Logical output routing mode separating normal Android system audio from direct USB DAC exclusive ownership.
+ */
+enum class AudioOutputDeviceMode(
+    val displayName: String,
+    val wireKey: String,
+) {
+    SYSTEM("System Output", "system"),
+    USB_EXCLUSIVE("USB DAC Exclusive", "usb_exclusive"),
+}
+
+/**
+ * Lifecycle state of the USB DAC exclusive session.
+ */
+enum class UsbExclusiveConnectionState(val wireKey: String) {
+    DISABLED("disabled"),
+    PERMISSION_REQUIRED("permission_required"),
+    AUTHORIZED("authorized"),
+    CONNECTED("connected"),
+    PLAYING("playing"),
+    BUSY_BY_OTHER_APP("busy_by_other_app"),
+    ERROR("error"),
+    RELEASED("released"),
 }
 
 /**
@@ -78,9 +104,34 @@ enum class MixerNegotiationStatus {
 /**
  * User preference for DSD playback output delivery.
  */
-enum class DsdOutputMode(val displayName: String) {
-    PCM_CONVERSION("PCM"),
-    DOP_WHEN_VERIFIED_BIT_PERFECT("DoP"),
+enum class DsdOutputMode(
+    val displayName: String,
+    val wireKey: String,
+) {
+    AUTO("Auto", "auto"),
+    PREFER_NATIVE_DSD("Prefer Native DSD", "prefer_native_dsd"),
+    PREFER_DOP("Prefer DoP", "prefer_dop"),
+    ALWAYS_PCM("Always PCM", "always_pcm"),
+    ;
+
+    companion object {
+        val PCM_CONVERSION: DsdOutputMode get() = ALWAYS_PCM
+        val DOP_WHEN_VERIFIED_BIT_PERFECT: DsdOutputMode get() = PREFER_DOP
+
+        fun fromWireOrLegacy(raw: String?): DsdOutputMode? {
+            val normalized = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return when (normalized.uppercase(Locale.ROOT)) {
+                "AUTO" -> AUTO
+                "PREFER_NATIVE_DSD", "NATIVE_DSD" -> PREFER_NATIVE_DSD
+                "PREFER_DOP", "DOP", "DOP_WHEN_VERIFIED_BIT_PERFECT" -> PREFER_DOP
+                "ALWAYS_PCM", "PCM", "PCM_CONVERSION" -> ALWAYS_PCM
+                else -> entries.firstOrNull {
+                    it.wireKey.equals(normalized, ignoreCase = true) ||
+                        it.name.equals(normalized, ignoreCase = true)
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -90,7 +141,39 @@ enum class DsdDeliveryMode {
     NONE,
     DSD_TO_PCM,
     DOP,
+    NATIVE_DSD,
 }
+
+/**
+ * Remembered per-DAC preference keyed by a privacy-safe hardware identifier (VID:PID:class),
+ * never storing private USB serial numbers.
+ */
+data class UsbDacDevicePreference(
+    val deviceKey: String,
+    val displayName: String,
+    val exclusiveEnabled: Boolean = false,
+    val preferredDsdMode: DsdOutputMode = DsdOutputMode.AUTO,
+) {
+    init {
+        require(deviceKey.isNotBlank()) { "deviceKey must not be blank" }
+        require(displayName.isNotBlank()) { "displayName must not be blank" }
+    }
+}
+
+/**
+ * Privacy-safe summary of an attached USB Audio Class device for UI selection and state display.
+ */
+data class UsbDeviceSummary(
+    val deviceKey: String,
+    val displayName: String,
+    val vendorId: Int,
+    val productId: Int,
+    val hasPermission: Boolean = false,
+    val isAudioClass: Boolean = true,
+    val supportsNativeDsd: Boolean = false,
+    val supportsVerifiedDop: Boolean = false,
+    val maxPcmSampleRateHz: Int = 0,
+)
 
 /** Filter shapes supported by the software parametric equalizer. */
 enum class PeqFilterType {

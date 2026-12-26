@@ -273,6 +273,9 @@ private fun NowPlayingFullScreenHost(
             onUpdateStreamingQualityCeiling = uiSettingsViewModel::updateStreamingQualityCeiling,
             onUpdateWifiProfile = uiSettingsViewModel::updateWifiProfile,
             onUpdateCellularProfile = uiSettingsViewModel::updateCellularProfile,
+            onUpdateDsdOutputMode = uiSettingsViewModel::updateDsdOutputMode,
+            onRetryUsbDeviceConnection = uiSettingsViewModel::retryUsbDeviceConnection,
+            onReleaseUsbDevice = uiSettingsViewModel::releaseUsbDevice,
         )
     }
     val navigationActions = remember(activeServerId, libraryBrowseViewModel, navigator, songActions) {

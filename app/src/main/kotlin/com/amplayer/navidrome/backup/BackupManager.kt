@@ -60,6 +60,7 @@ data class AmPlayerBackupPayload(
     val outputBackendPreferenceName: String? = null,
     val bufferProfileName: String? = null,
     val dsdOutputModeName: String? = null,
+    val pauseOnDirectOutputFailure: Boolean? = null,
     val perDeviceProfilesEnabled: Boolean? = null,
     val localScannerConfig: LocalScannerConfig? = null,
     val swipeRightAction: String? = null,

@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
 import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.core.playback.usb.UsbExclusiveOutputBridge
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import kotlin.math.PI
 import kotlin.math.roundToInt
@@ -79,7 +80,7 @@ internal class PlayerGainCompositor(
     }
 
     private fun apply(player: Player?): Float {
-        val composed = effectiveGain
+        val composed = if (UsbExclusiveOutputBridge.isDirectDsdOrDopActive) 1f else effectiveGain
         player?.volume = composed
         onVolumeApplied(composed)
         return composed
@@ -100,7 +101,10 @@ internal object PlayPauseFadeBypassPolicy {
     ): Boolean {
         if (settings.directBypass) return true
         if (sourceCapabilities != null && (sourceCapabilities.isDelegatedDrm || !sourceCapabilities.supportsDsp)) return true
-        if (isDopAllowedNow || activeDsdDeliveryMode == DsdDeliveryMode.DOP) return true
+        if (isDopAllowedNow || activeDsdDeliveryMode == DsdDeliveryMode.DOP ||
+            activeDsdDeliveryMode == DsdDeliveryMode.NATIVE_DSD ||
+            UsbExclusiveOutputBridge.isDirectDsdOrDopActive
+        ) return true
         return activeMixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE
     }
 }

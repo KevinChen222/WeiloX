@@ -37,6 +37,7 @@ internal data class ValidatedBackupRestorePlan(
     val outputBackendPreference: AudioOutputBackendPreference? = null,
     val bufferProfile: AudioBufferProfile? = null,
     val dsdOutputMode: DsdOutputMode? = null,
+    val pauseOnDirectOutputFailure: Boolean? = null,
     val perDeviceProfilesEnabled: Boolean? = null,
     val lyricsShowTranslation: Boolean,
     val lyricsShowRomanization: Boolean,

@@ -11,6 +11,9 @@ import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
 import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.model.UsbDacDevicePreference
+import com.amplayer.navidrome.core.model.UsbDeviceSummary
+import com.amplayer.navidrome.core.model.UsbExclusiveConnectionState
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
@@ -53,7 +56,16 @@ data class PlaybackUiState(
     val perDeviceProfilesEnabled: Boolean = false,
     val perDeviceProfiles: Map<AudioDeviceCategory, PerDeviceAudioProfile> = emptyMap(),
     val activeDeviceCategory: AudioDeviceCategory? = null,
-    val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM_CONVERSION,
+    val dsdOutputMode: DsdOutputMode = DsdOutputMode.AUTO,
+    val usbExclusiveEnabled: Boolean = false,
+    val usbExclusiveState: UsbExclusiveConnectionState = UsbExclusiveConnectionState.DISABLED,
+    val usbAttachedDevices: List<UsbDeviceSummary> = emptyList(),
+    val selectedUsbDeviceKey: String? = null,
+    val activeUsbDeviceName: String? = null,
+    val pauseOnDirectOutputFailure: Boolean = false,
+    val usbDevicePreferences: Map<String, UsbDacDevicePreference> = emptyMap(),
+    val usbVolumeWarningAcknowledged: Boolean = false,
+    val usbFallbackReason: String? = null,
     val streamingQualityCeiling: AudioQualityTier = AudioQualityTier.HI_RES,
     val isCurrentItemSeekable: Boolean = true,
     val playPauseFadeEnabled: Boolean = PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_ENABLED,

@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.UsbDacDevicePreference
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.sync.PodcastResumeCheckpoint
@@ -292,6 +293,22 @@ interface PlaybackAudioOutputController {
     fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) = Unit
 
     fun setDsdOutputMode(mode: DsdOutputMode) = Unit
+
+    fun setUsbExclusiveEnabled(enabled: Boolean) = Unit
+
+    fun setPauseOnDirectOutputFailure(enabled: Boolean) = Unit
+
+    fun selectAndConnectUsbDevice(deviceKey: String? = null) = Unit
+
+    fun retryUsbDeviceConnection() = Unit
+
+    fun releaseUsbDevice(disableExclusive: Boolean = false) = Unit
+
+    fun refreshUsbDevices() = Unit
+
+    fun acknowledgeUsbVolumeWarning() = Unit
+
+    fun updateUsbDevicePreference(preference: UsbDacDevicePreference) = Unit
 
     fun setStreamingQualityCeiling(tier: AudioQualityTier) = Unit
 }
