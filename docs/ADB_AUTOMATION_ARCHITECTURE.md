@@ -1,7 +1,7 @@
 # WeiloX ADB 自动化引擎与安全架构
 
 > **ADB 自动化文档套件（按用途查阅）**
-> - **引擎维护与安全模型（本文）**：`:core:automation` 内部架构、调用方信任与预授权模型、12 项权限范围、5 类中断语义、`SelfElevationGuard`、幂等账本与限流冷却、9 项诊断数据源、ZIP 二进制归档结构及回环 MCP 安全守卫。
+> - **引擎维护与安全模型（本文）**：`:core:automation` 内部架构、调用方信任与预授权模型、12 项权限范围、5 类中断语义、`SelfElevationGuard`、幂等账本与限流冷却、12 项诊断数据源、ZIP 二进制归档结构及回环 MCP 安全守卫。
 > - **日常使用与命令速查**：[ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md)
 > - **新增功能协同适配**：[ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md)
 > - **插件测试（`plugin.*` 工具与离线 CLI）**：[PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) · **仓库开发规范**：[DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)。
@@ -87,7 +87,7 @@
 
 当任何自动化调用尝试执行以下操作时，`SelfElevationGuard` 均直接返回 `self_elevation_forbidden`（`403`）：
 
-- 定位或变更 `settings.adb_test_session*`、`adb_test_session*`、`automation_session*`、`plugin_privilege*`、`plugin_permission_confirm*`、`mcp_bridge*` 或任何预授权控件（`preauth`、`pre_auth`、`auto_start`、`autostart`、`auto_renew`、`autorenew`、`allowed_plugin`、`allowed_plugin_test`、`plugin_test_preauth`、`plugin_test_allowlist`、`revoke_preauth`、`preauth_expiry`、`allowed_playlist_read`），以及任何在目标目录中声明了 `protectedFromMutation = true` 的敏感控件（如引导/迁移破坏性操作、插件登录认证面板、密码/令牌变量保存与清空、插件导入确认、删除实例/卸载/重置本地目录、删除远端分享等）。
+- 定位或变更 `settings.adb_test_session*`、`adb_test_session*`、`automation_session*`、`plugin_privilege*`、`plugin_permission_confirm*`、`mcp_bridge*` 或任何预授权控件（`preauth`、`pre_auth`、`auto_start`、`autostart`、`auto_renew`、`autorenew`、`allowed_plugin`、`allowed_plugin_test`、`plugin_test_preauth`、`plugin_test_allowlist`、`revoke_preauth`、`preauth_expiry`、`allowed_playlist_read`），以及任何在目标目录中声明了 `protectedFromMutation = true` 的敏感控件（如引导/迁移破坏性操作、插件登录认证面板、密码/令牌变量保存与清空、插件导入确认、USB DAC 设备授权选择器 `usb_device_picker`、外部动态封面端点 URL `animated_artwork_external_url`、删除实例/卸载/重置本地目录、删除远端分享等）。
 - 发起任何修改预授权设置、授予/扩大权限范围（包括 `grant_plugin_test`、`enable_plugin_test`、`set_plugin_test`）、批准插件安装或权限升级，或开关/轮换 MCP 桥接配置的动作。
 - 读取、复制、展示或导出原始 MCP Bearer Token（包括通过 `/v1/state?target=...`）。
 
@@ -116,13 +116,13 @@
 
 ---
 
-## 7. 诊断门控、9 项内置诊断源与 ZIP 归档结构
+## 7. 诊断门控、12 项内置诊断源与 ZIP 归档结构
 
-诊断采集严格遵循按需开启，由 `DiagnosticsGate` 统一门控。无活跃采集会话时，全部 9 项诊断源均处于空闲态（`activeGateMask == 0`）：`NavTransitionDiagnosticSource`（`nav.transition`）与 `FrameTimingDiagnosticSource`（`ui.frame_timing`）会反注册其 `Choreographer` 与 `Window.OnFrameMetricsAvailableListener` 回调，各核心桥接在入口第一行即短路返回，而 `RuntimePerfDiagnosticSource`（`perf.runtime`）严格仅在步骤边界采样内存/GC（`sampleNow`），确保空闲 120Hz 渲染零开销。
+诊断采集严格遵循按需开启，由 `DiagnosticsGate` 统一门控。无活跃采集会话时，全部 12 项诊断源均处于空闲态（`activeGateMask == 0`）：`NavTransitionDiagnosticSource`（`nav.transition`）与 `FrameTimingDiagnosticSource`（`ui.frame_timing`）会反注册其 `Choreographer` 与 `Window.OnFrameMetricsAvailableListener` 回调，各核心桥接在入口第一行即短路返回，而 `RuntimePerfDiagnosticSource`（`perf.runtime`）严格仅在步骤边界采样内存/GC（`sampleNow`），确保空闲 120Hz 渲染零开销。
 
 ### 可发现的诊断数据源与按源位掩码隔离（`/v1/diagnostics/sources`）
 
-全部 9 项诊断源均通过 `@IntoSet` 同时绑定至 `DiagnosticsSource` 与 `DiagnosticsFrameSourceSampler`。在 `prepare` 或 `goto` 中传入 `--extra sources:s:<csv>` 时，**仅**激活所请求的诊断源并置位对应的 `DiagnosticsGate` 比特位，所有无关子系统的门控位保持为 `0`。
+全部 12 项诊断源均通过 `@IntoSet` 绑定至 `DiagnosticsSource`（其中前 9 项同时绑定 `DiagnosticsFrameSourceSampler` 参与逐帧/步骤采样，后 3 项提供按需脱敏快照）。在 `prepare` 或 `goto` 中传入 `--extra sources:s:<csv>` 时，**仅**激活所请求的诊断源并置位对应的 `DiagnosticsGate` 比特位，所有无关子系统的门控位保持为 `0`。
 
 | 数据源 ID | 所属域 | 门控位 | 采样触发方式 | 采集遥测内容 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -135,6 +135,9 @@
 | `playback.core` | `playback` | `BIT_PLAYBACK` | 步骤边界（`PlaybackDiagnosticsBridge` + `PlaybackController`） | `queueItemId`、`queueIndex`、`queueSize`、`isPlaying`、`isBuffering`、`decoderMode`、`xRunCount`、`resolvedQualityTier`、`errorCode`、`hasError`。 |
 | `plugin.runtime` | `plugin` | `BIT_PLUGIN_SANDBOX` | 步骤边界（`PluginManager` + `PluginRateLimitInspector`） | 已安装/已启用插件数、活跃限流冷却数与最大剩余 ms、`authRevision`、关联 `stepId`（已脱敏，零凭据/Cookie）。 |
 | `perf.runtime` | `performance` | `BIT_PERF_RUNTIME` | 仅步骤边界（`sampleNow`，绝不在 UI 线程循环采样） | `Debug.MemoryInfo`（`pssTotalKb`、`dalvikKb`、`nativeKb`、`graphicsKb`）、ART GC 增量（`gc-count`、`gc-time`、`blocking-gc-count`）及 `collectorOverheadUs`。 |
+| `playback.usb_audio` | `playback` | `BIT_PLAYBACK` | 按需脱敏快照（`UsbAudioDiagnosticsBridge`） | USB DAC 连接状态、协商模式（PCM/DoP/Native DSD）、线缆采样率/位深、bitPerfect、xruns、隐私安全 `VID:PID` 键与脱敏回退/断连原因（绝不含序列号、路径或凭据 URL）。 |
+| `artwork.animated` | `artwork` | `BIT_ARTWORK_COVER` | 按需脱敏快照（`AnimatedArtworkDiagnosticsBridge`） | 动态专辑封面当前归属（`owner`）、播放阶段（`state`）、活跃解码器数（`<= 1`）、首帧渲染标志、最近暂停原因与交接/错误计数（绝不含视频 URL、路径或标题）。 |
+| `playback.scrobble` | `playback` | `BIT_PLAYBACK` | 按需脱敏快照（`ScrobbleDiagnostics` + `SyncMutationRepository`） | 全局与按音源播放记录同步开关、待补传队列条数、最近失败码（如 `AUTH_EXPIRED`/`RATE_LIMITED`）、认证暂停/限流冷却状态及已投递/隔离计数（绝不含曲目标题或凭据）。 |
 
 ### ZIP 归档结构（`/v1/artifacts/<requestId>`）
 

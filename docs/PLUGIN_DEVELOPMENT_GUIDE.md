@@ -112,7 +112,7 @@ my-plugin-pkg/
 - **加密 KV `env.storage`**：`get(k)`、`set(k, jsonVal)`、`remove(k)`、`keys()`；硬限额：**最多 `128` 键、键名 `<= 256` 字符、单值 `<= 64 KiB`、总计 `<= 256 KiB`**（超限抛 `STORAGE_QUOTA_EXCEEDED`）。
 - **隐私、多实例与 `CatalogSyncFacet` Room 镜像门控**：
   - 当 `supportsMultiInstance: true` 时，宿主按 `scopeKey`（`<packageId>@<instanceId>`，对应 `ServerId = plugin:<pkg>@<inst>`）完全隔离每个实例的 `userVariables`、CookieJar、`env.storage`、TOFU 证书与快照，并向脚本注入 `env.packageId` 与 `env.instanceId`。
-  - 默认流媒体插件（`supportsFullCatalogSync == false`）严禁写入 Room 曲库表（0 Room 写入），主页、日推（04:00 跨日）、资料库、订阅播客与单集断点（最近 200 条）按 `(scopeKey, accountScope)` 存轻量 SWR 快照，登出/卸载即清；**仅当插件显式导出 `syncCatalogPage`（及可选 `getMusicFolders`/`getGenres`）启用 `CatalogSyncFacet`（`supportsFullCatalogSync == true`）时**，宿主才允许将清洗后的曲库按 `serverId` 镜像至 Room v16 以支持离线全文检索与大曲库分页。
+  - 默认流媒体插件（`supportsFullCatalogSync == false`）严禁写入 Room 曲库表（0 Room 写入），主页、日推（04:00 跨日）、资料库、订阅播客与单集断点（最近 200 条）按 `(scopeKey, accountScope)` 存轻量 SWR 快照，登出/卸载即清；**仅当插件显式导出 `syncCatalogPage`（及可选 `getMusicFolders`/`getGenres`）启用 `CatalogSyncFacet`（`supportsFullCatalogSync == true`）时**，宿主才允许将清洗后的曲库按 `serverId` 镜像至 Room v18 以支持离线全文检索与大曲库分页。
   - Cookie、凭据、明文 `userVariables` 与 `env.storage` **绝不进 Backup v6**（Backup v6 仅可选保存非敏感的多实例配置拓扑）。
 
 ---
@@ -190,7 +190,7 @@ npx esbuild src/index.ts --bundle --platform=neutral --format=cjs --target=es202
 ```
 
 > [!TIP]
-> **真机自动化插件测试（ADB / Loopback MCP）**：完成离线 `verifyPluginScript` / `testPluginContract` 后，可直接通过 `plugin.*` 工具在 Release APK 真机上执行全 62 项主音源钩子 + 2 项 LX 动作的契约/运行期/集成自动化测试、不透明 `entityRef` 链式流转、带自动上下文恢复的真实播放验证与歌词解析核对。详见 **[插件自动化测试指南 (`PLUGIN_TESTING_GUIDE.md`)](./PLUGIN_TESTING_GUIDE.md)**。
+> **真机自动化插件测试（ADB / Loopback MCP）**：完成离线 `verifyPluginScript` / `testPluginContract` 后，可直接通过 `plugin.*` 工具在 Release APK 真机上执行全 63 项主音源钩子 + 2 项 LX 动作（共 65 项）的契约/运行期/集成自动化测试、不透明 `entityRef` 链式流转、带自动上下文恢复的真实播放验证与歌词解析核对。详见 **[插件自动化测试指南 (`PLUGIN_TESTING_GUIDE.md`)](./PLUGIN_TESTING_GUIDE.md)**。
 
 ### 4.2 原生无线 / USB ADB 插件安装、校验与同版本热重载
 

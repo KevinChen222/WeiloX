@@ -792,16 +792,41 @@ async function getArtistSections(artistItem) {
   const artistId = mappers.idString(artistItem && artistItem.id);
   let artistName = mappers.nonBlankString(artistItem && (artistItem.name || artistItem.title));
 
-  const tasks = [
-    async function () { return artistId ? fetchArtistRecord(artistId) : { dto: null, artist: null, albums: [] }; },
-    async function () { return artistName ? fetchArtistTopSongs(artistName, 50) : []; },
-    async function () { return artistId ? fetchArtistInfo2(artistId, 30) : null; }
-  ];
-  const results = await runWithConcurrency(tasks, 3);
+  const tasks = [];
+  if (artistId) {
+    tasks.push({ key: "record", run: async function () { return fetchArtistRecord(artistId); } });
+  }
+  if (artistName) {
+    tasks.push({ key: "topSongs", run: async function () { return fetchArtistTopSongs(artistName, 50); } });
+  }
+  if (artistId) {
+    tasks.push({ key: "info", run: async function () { return fetchArtistInfo2(artistId, 30); } });
+  }
+  const results = await runWithConcurrency(
+    tasks.map(function (t) { return t.run; }),
+    3
+  );
 
-  const record = results[0].ok && results[0].value ? results[0].value : { dto: null, artist: null, albums: [] };
-  let topSongs = results[1].ok && Array.isArray(results[1].value) ? results[1].value : [];
-  const info = results[2].ok ? results[2].value : null;
+  let anySucceeded = false;
+  let firstError = null;
+  let record = { dto: null, artist: null, albums: [] };
+  let topSongs = [];
+  let info = null;
+  for (let i = 0; i < tasks.length; i++) {
+    const res = results[i];
+    if (res && res.ok) {
+      anySucceeded = true;
+      if (tasks[i].key === "record" && res.value) record = res.value;
+      else if (tasks[i].key === "topSongs" && Array.isArray(res.value)) topSongs = res.value;
+      else if (tasks[i].key === "info") info = res.value;
+    } else if (res && res.error) {
+      if (isFatalAuthOrLimitError(res.error)) throw res.error;
+      if (!firstError) firstError = res.error;
+    }
+  }
+  if (tasks.length > 0 && !anySucceeded && firstError) {
+    throw firstError;
+  }
 
   if (!artistName && record.dto) {
     artistName = mappers.nonBlankString(record.dto.name);
@@ -1018,10 +1043,17 @@ async function getHomeSections() {
 
   const anySucceeded = results.some(function (r) { return r && r.ok; });
   if (!anySucceeded) {
+    let firstError = null;
     for (let i = 0; i < results.length; i++) {
-      if (results[i] && results[i].error && isFatalAuthOrLimitError(results[i].error)) {
-        throw results[i].error;
+      if (results[i] && results[i].error) {
+        if (isFatalAuthOrLimitError(results[i].error)) {
+          throw results[i].error;
+        }
+        if (!firstError) firstError = results[i].error;
       }
+    }
+    if (firstError) {
+      throw firstError;
     }
   }
 

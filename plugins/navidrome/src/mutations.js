@@ -291,6 +291,7 @@ async function deletePlaylist(sheetItem) {
     throw auth.createPluginError("INVALID_RESPONSE", "Missing playlist id for deletePlaylist");
   }
   const pinnedEndpoint = endpoints.getCandidateEndpoints()[0];
+  await loadAndVerifyWritablePlaylist(playlistId, pinnedEndpoint);
   await http.executeSubsonicRequest({
     endpoint: "deletePlaylist",
     params: [["id", playlistId]],
@@ -369,7 +370,13 @@ async function removeSongsFromPlaylist(sheetItem, musicItems, options) {
   if (Array.isArray(opts.songIndexes) && opts.songIndexes.length > 0) {
     for (let i = 0; i < opts.songIndexes.length; i++) {
       const idx = Math.trunc(Number(opts.songIndexes[i]));
-      if (isFinite(idx) && idx >= 0 && idx < currentEntries.length && !indexSet[idx]) {
+      if (!isFinite(idx) || idx < 0 || idx >= currentEntries.length) {
+        throw auth.createPluginError(
+          "INVALID_RESPONSE",
+          "Song index out of range for playlist: " + String(opts.songIndexes[i])
+        );
+      }
+      if (!indexSet[idx]) {
         indexSet[idx] = true;
         indexes.push(idx);
       }

@@ -3,7 +3,7 @@
 > **ADB 自动化文档套件（按用途查阅）**
 > - **日常使用与命令速查（本文）**：设备连接、会话生命周期、`goto`/`act`/`wait`/`assert`/`invoke`、插件热重载、诊断采集（`trace`/`shots`/`video`）与回环 MCP 命令示例。
 > - **新增功能协同适配**：[ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md) — 强制执行的自动化与插件协同适配指南（`@IntoSet` 贡献者、滚动容器、弹层、状态可观测性、诊断与跨源对齐）。
-> - **维护 `:core:automation` 与安全模型**：[ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md) — 引擎内部架构、UID `2000` 与预授权、12 项权限范围、5 类中断语义、`SelfElevationGuard`、幂等账本、9 项诊断源与 ZIP 归档结构。
+> - **维护 `:core:automation` 与安全模型**：[ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md) — 引擎内部架构、UID `2000` 与预授权、12 项权限范围、5 类中断语义、`SelfElevationGuard`、幂等账本、12 项诊断源与 ZIP 归档结构。
 > - **插件测试（`plugin.*` 工具与离线 CLI）**：[PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) · **仓库开发规范**：[DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)。
 
 ---
@@ -20,7 +20,7 @@ ADB 自动化（`WeiloDebugContentProvider`，Authority `com.amplayer.navidrome.
 | 端点 | 所需权限范围 | 行为说明 |
 | :--- | :--- | :--- |
 | `/v1/capabilities` | 无（合法 UID 即可） | 上报 `sessionActive`、`sessionId`、`remainingDurationMs`、`grantedScopes`、支持的端点/方法、`mcpBridgeEnabled`、`diagnosticsGateMask` 以及已注册的诊断源/扩展。 |
-| `/v1/state` | `ui_read_nav` | 上报会话状态、生命周期标志、导航/采集/变更状态、`currentRoute`、`activeServerId`、`playbackState`、16 项播放/歌词/弹层实时字段（`positionMs`、`durationMs`、`bufferedPositionMs`、`playbackSpeed`、`currentTrackTitle`、`currentTrackArtist`、`currentAlbumTitle`、`shuffleEnabled`、`repeatMode`、`autoplayEnabled`、`isFavorite`、`activeOverlay`、`lyricsOffsetMs`、`lyricsBlurEnabled`、`lyricsImmersive`、`activeAudioFocus`）与宿主 `extras`（含 `serverKind`、`installedPluginCount`、`queueSize`、`offlineMode`、`uiRevision`、`artistPageStyle`、`activeOverlay`）。 |
+| `/v1/state` | `ui_read_nav` | 上报会话状态、生命周期标志、导航/采集/变更状态、`currentRoute`、`activeServerId`、`playbackState`、16 项播放/歌词/弹层实时字段与宿主 `extras`（含 `serverKind`、`installedPluginCount`、`queueSize`、`offlineMode`、`uiRevision`、`artistPageStyle`、`activeOverlay`、`updateDialogKind`、`animatedArtworkOwner`/`State`/`ActiveDecoders`、`usbAudio*` 与 `scrobble*` 状态）。 |
 | `/v1/requests` | 活跃会话 + 任意范围 | 列出近期追踪的自动化请求（可选 `?limit=<n>`）。 |
 | `/v1/result/<id>` | 活跃会话 + 任意范围 | 返回 `<id>` 的已完成 JSON 结果（可选 `?waitMs=<ms>`）。进行中返回 `202`（`result_not_ready`），不存在返回 `404`（`request_not_found`）。 |
 | `/v1/diagnostics/sources` | `diagnostics` | 返回 `activeGateMask` 与所有已注册 `@IntoSet DiagnosticsSource` 的元数据。 |
@@ -253,7 +253,7 @@ adb -s "$SERIAL" shell content call \
 
 `:core:automation` 注册了 **12 项宿主审计的 `plugin.*` 工具**（`plugin.list`、`plugin.inspect`、`plugin.capabilities`、`plugin.test.catalog`、`plugin.test.schema`、`plugin.logs`、`plugin.test.run`、`plugin.test.suite`、`plugin.test.status`、`plugin.test.result`、`plugin.test.cancel`、`plugin.test.report`），并通过 `/v1/tools`、ADB `--method invoke` 与回环 MCP 以完全一致的方式暴露。全部 12 项工具均需 `plugin_test_read`（预授权模式下严格限定于 `allowedPluginTestIds`）；真实播放端到端验证（`runtime.playback.e2e`）还需额外手动授予 `plugin_test_playback`。
 
-日常离线/真机测试命令见 [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)；全量 62 项一级钩子 + 2 项 LX 动作（共 64 项）测试矩阵与 Schema 见 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md)。
+日常离线/真机测试命令见 [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)；全量 63 项一级钩子 + 2 项 LX 动作（共 65 项）测试矩阵与 Schema 见 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md)。
 
 ### 4.1 引导、音源管理、分享与多实例插件常用目标速查（`ServersAndOnboardingAutomation`）
 
@@ -264,13 +264,13 @@ adb -s "$SERIAL" shell content call \
 | **公开分享管理** | `servers.shares.{sheet,refresh,item,copy,send,delete}` | 支持刷新与复制/发送远端分享链接；`servers.shares.delete` 为受保护操作 |
 | **多实例插件详情与端点** | `servers.plugin.{section,add_instance,item}`、`servers.plugin.detail.{screen,activate,variables,rename_instance,enabled,share_logs,export_logs}`、`servers.plugin.variables.{pane,endpoints,toggle,field}` | 鉴权面板（`servers.plugin.auth.*`）、敏感密码项（`secret_field`）、保存/清空变量与删除实例/卸载均标记 `protectedFromMutation = true` |
 | **播放器、迷你播放器与歌词** | `player.{play_pause,previous,next,seek_bar,favorite,more,signal_path,toolbox,lyrics_button,queue_button}`、`mini_player.{root,artwork,play_pause,next}`、`player.lyrics.{canvas,more,controls_sheet,offset_minus,offset_value,offset_plus,blur_toggle,keep_screen_on_toggle,refetch,share_button,controls_close}` | `player.controls`/`player.seek_bar` `set_slider` 支持 `value`（`0.0..1.0`）或 `positionMs`；弹层打开时底层标 `occluded: true` 并上报 `activeOverlay` |
-| **队列、菜单、弹层与设置** | `player.queue.{shuffle,repeat,autoplay,history,item}`、`player.menu.*`、`library.playlist.track.more.*`、`player.signal_path.{sheet,quality_cap,badge_mode,done}`、`player.toolbox.{sheet,sleep_timer.*,crossfade.*,done}`、`settings.{about.licenses,licenses,licenses.dialog,licenses.dialog.close,appearance.theme_mode,personalization.artist_page_style,system.export_plugin_logs,system.background_keepalive}`、`library.{row.*,edit,starred.tab,downloads.offline_mode,downloads.wifi_only,downloads.clear_cache,artist.detail.section_header}`、`tab.{home,library,search}` | `settings.personalization.artist_page_style` 与 `settings.appearance.theme_mode` 支持幂等 `set_option`；弹层/菜单支持 `dismiss`（`mode: scrim\|back\|button`）；实况着色器/歌词页切勿依赖 `uiautomator dump`（常因连续动画报 `could not get idle state`），一律优先使用 `/v1/visible` + `/v1/state` |
+| **队列、菜单、弹层与设置** | `player.queue.{shuffle,repeat,autoplay,history,item}`、`player.menu.*`、`library.playlist.track.more.*`、`player.signal_path.{sheet,quality_cap,badge_mode,done}`、`player.toolbox.{sheet,sleep_timer.*,crossfade.*,done}`、`app.update.dialog.*`、`settings.{about.licenses,licenses,licenses.dialog,licenses.dialog.close,appearance.theme_mode,appearance.animated_artwork_*,personalization.artist_page_style,personalization.play_pause_fade*,audio.usb_*,playback.scrobble_history_sync,system.export_plugin_logs,system.background_keepalive}`、`servers.plugin.detail.scrobble_sync`、`library.{row.*,edit,starred.tab,downloads.offline_mode,downloads.wifi_only,downloads.clear_cache,artist.detail.section_header}`、`tab.{home,library,search}` | `settings.personalization.artist_page_style` 与 `settings.appearance.theme_mode` 支持幂等 `set_option`；`settings.audio.usb_device_picker` 与 `settings.appearance.animated_artwork_external_url` 标记 `protectedFromMutation = true`；弹层/菜单支持 `dismiss`（`mode: scrim\|back\|button`）；实况着色器/歌词页切勿依赖 `uiautomator dump`（常因连续动画报 `could not get idle state`），一律优先使用 `/v1/visible` + `/v1/state` |
 
 ---
 
 ## 5. 诊断采集工作流（`trace`、`shots`、`video`）
 
-诊断采集按需开启，空闲时保持零开销（`DiagnosticsGate`）。9 项内置诊断数据源、ZIP 归档结构以及 `coarse_window` 与 `syncMarker` 对齐细节详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#7-诊断门控9-项内置诊断源与-zip-归档结构)。
+诊断采集按需开启，空闲时保持零开销（`DiagnosticsGate`）。12 项内置诊断数据源、ZIP 归档结构以及 `coarse_window` 与 `syncMarker` 对齐细节详见 [ADB_AUTOMATION_ARCHITECTURE.md](./ADB_AUTOMATION_ARCHITECTURE.md#7-诊断门控12-项内置诊断源与-zip-归档结构)。
 
 > [!IMPORTANT]
 > **转场动效 / 共享元素 / 预测性返回验证铁律**：验证页面展开与收起动画、共享元素形变（shared-element morph / Mochi card-expand）或系统预测性返回（predictive back）时，**必须走真实用户交互路径**（通过 `act` 点击可见入口行与返回按钮，或直接注入真机触控 / 系统返回手势；`goto library.downloads` 在资料库行可见时亦优先走真实 `library.row.downloads` 点击以触发 `mochiCardExpandRegistry` 锚点捕获，而非直接跳过转场）。`goto` 主要用于静态落地页巡检、滚动状态定位或准备前置页面状态；实时着色器/歌词页不建议依赖 `uiautomator dump`。

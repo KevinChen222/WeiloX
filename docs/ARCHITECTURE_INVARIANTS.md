@@ -1,6 +1,6 @@
 # WeiloX — 架构不变量与 120Hz 渲染深水区
 
-> 本专题文档供修改端到端数据流、纯本地优先宿主壳、通用网络与流量预算、多实例插件沙箱、Room v16 / Backup v6、液态玻璃光学、容器转场或高刷低发热机制时**按需查阅**。总纲与工程纪律见 [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)；插件契约细则见 [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md)。
+> 本专题文档供修改端到端数据流、纯本地优先宿主壳、通用网络与流量预算、多实例插件沙箱、Room v18 / Backup v6、DSD/USB DAC 独占输出、动态专辑封面、Scrobble 契约、液态玻璃光学、容器转场或高刷低发热机制时**按需查阅**。总纲与工程纪律见 [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)；插件契约细则见 [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md)。
 >
 > **关于易变数值**：弹簧刚度/阻尼比、防抖时长、缓存容量上限与 UI 尺寸等具体常量一律以源码 token（如 `AmMotion`、`LiquidGlassTuning`、`AmShapesAndSpacing`、`CacheRuntimePolicy`）为唯一可信源，本文仅沉淀架构级不变量与“改错即踩坑”的深水区契约。
 
@@ -17,15 +17,16 @@
   - 凭据与变量经 `CredentialCipher`（Android Keystore AES-256-GCM）按实例隔离加密存储。
 - **跨通道四级流量预算（`PerSourceTrafficBudget`）**：QuickJS HTTP 代理、Media3 音频流、Coil 封面拉取与离线下载统一按 `ServerId` 共享 `PerSourceTrafficBudget`（默认单源 `4` 并发、预留 `PLAYBACK` 专属槽位、下载受限于 `max(1, total - 2)`），按严格优先级 `PLAYBACK > INTERACTIVE > DOWNLOAD > BACKGROUND` 排队，并统一遵循 `HttpRetryAfter` 退避，防止低配 NAS 或反代雪崩。
 
-### 1.2 Room v16 SSOT、能力门控 `CatalogSyncFacet` 与无损迁移
-- **Room v16 SSOT 与大曲库抗竞争**：UI 仅观察 Room `Flow` / `PagingData` 单一可信源（SSOT）；数据库启用 WAL 与 `busy_timeout`，大曲库读快照走 WAL `deferredTransaction` + 单飞去重与轻量 `COUNT(*)` / 索引 `UNION` / Paging 3 窗口，避免全表扫与长锁阻塞 `SQLiteConnectionPool`。
+### 1.2 Room v18 SSOT、能力门控 `CatalogSyncFacet` 与无损迁移
+- **Room v18 SSOT 与大曲库抗竞争**：UI 仅观察 Room `Flow` / `PagingData` 单一可信源（SSOT）；数据库启用 WAL 与 `busy_timeout`，大曲库读快照走 WAL `deferredTransaction` + 单飞去重与轻量 `COUNT(*)` / 索引 `UNION` / Paging 3 窗口，避免全表扫与长锁阻塞 `SQLiteConnectionPool`。
 - **多实例 `plugin:<pkg>@<inst>` 隔离与能力门控镜像**：
   - 支持 `supportsMultiInstance: true` 的插件通过 `plugin:<packageId>@<instanceId>`（`ServerId` / `scopeKey`）严格隔离每一实例的端点、凭据、CookieJar、`env.storage`、封面缓存、SWR 快照与播放历史；
   - **Room 写入门控不变量**：默认在线流媒体插件（`SourceCapabilities.supportsFullCatalogSync == false`）**严禁写入 Room 曲库目录表**（0 Room 写入），主页与搜索纯内存运行并配按账号隔离的轻量 SWR 快照；**仅显式导出 `syncCatalogPage` 并声明 `supportsFullCatalogSync == true` 的插件**，才允许通过 `CatalogSyncFacet` 与 `CatalogFullSyncRunner` 将宿主清洗后的实体按 `serverId` 镜像入 Room（支持 429 退避、`remote_keys` 续传与 `catalogGeneration` 栅栏，重扫保留评分与发行类型等派生元数据）；
   - 插件曲目通过 `sourcePayloadJson` 无损透传原始字段。
-- **Room v16 无损迁移账本（`source_migration_ledger`）与 Backup v6**：
+- **Room v18 迁移链（`source_migration_ledger` + 扩展 `pending_scrobbles`）与 Backup v6**：
   - `MIGRATION_15_16` 新增 `source_migration_ledger` 表，配合 `LegacySubsonicMigrationCoordinator` 将历史旧版服务器记录、曲库元数据、本地歌单、评分、听歌画像、离线下载文件与封面缓存无损重映射到目标多实例 `plugin:<pkg>@<inst>` `ServerId`，全过程幂等且可追踪；
-  - **Backup v6**（`AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION = 6`，向后兼容 v1–v5）新增 `BackupPluginInstanceConfig` 多实例插件实例拓扑与非敏感路由元数据导出/恢复，同时**严禁导出**任何 Cookie、Token、密钥、密码、加密 `userVariables` 或 `env.storage`。
+  - `MIGRATION_17_18`（`ExtendPendingScrobblesMigration`）向 `pending_scrobbles` 新增向后兼容的可空列，持久化有大小上限保护的曲目快照 JSON（保留 `sourcePayloadJson`）、真实听歌时长与起止进度、结束原因、来源上下文与防重/崩溃安全草稿标记（`sessionKey`/`isDraft`）；
+  - **Backup v6**（`AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION = 6`，向后兼容 v1–v5）覆盖多实例插件拓扑、动态封面开关、播放/暂停淡入淡出、USB DAC 偏好与播放记录同步开关，同时**严禁导出**任何 Cookie、Token、密钥、密码、外部元数据端点 URL、加密 `userVariables` 或 `env.storage`。
 
 ### 1.3 Media3 三级音频路由、插件惰性解析与离线校验
 ```mermaid
@@ -44,14 +45,19 @@ flowchart LR
 ```
 - **缓存与下载严格分层**：`SimpleCache`（边听边存）与永久离线下载目录物理隔离，清理或限容时 100% 保护永久下载、设备本地歌单与歌词偏移。
 - **插件流惰性解析与零磁盘写红线**：完整命中 `SimpleCache` 直接绕过 `getMediaSource`；HTTP 403/410 触发单次 `forceRefresh` 重解并支持 `fallbackCandidates` 多端点容灾与服务端转码 `timeOffsetSec` 跳转；试听、DRM、HLS/DASH 与 SABR 均严格旁路磁盘 `SimpleCache`（零磁盘写入）；非试听 HLS/DASH/DRM 仅做有界纯内存下一曲预热，**SABR 永远禁用磁盘缓存、预热与离线下载**。
-- **Scrobble 持久化优先**：播放上报先落 Room `pending_scrobbles`，再由 `OfflineSyncWorker` 经目标音源 `scrobble` 能力异步补发；一级播客（`ep_`）跳过 Crossfade、LX 增强器与音乐 Scrobble。
+- **DSD/DST/SACD ISO、USB DAC 独占输出与播放/暂停淡入淡出**：
+  - DSD 管线支持 44.1k/48k 系列 DSD64–512（DSF/DFF）、5.1 声道立体声下混、纯 Kotlin 净室 MPEG-4 DST 解码以及未加密 SACD ISO 虚拟分轨（加密 ISO 显式失败并由 `PlaybackErrorFormatter` 映射用户提示）；
+  - USB DAC 独占输出经 UAC1/UAC2 描述符解析与 16 KiB 页对齐原生库（`libweilox_usbaudio.so`）按 PCM / DoP / Native DSD 协商；独占模式启用时以 fail-closed 方式自动旁路软件 DSP、播放/暂停淡入淡出与软件音量，并弹出硬件音量保护提示；
+  - 默认 200ms（50–1000ms 可调）播放/暂停平滑淡入淡出由 `PlayPauseFadeController`、`PlayerGainCompositor` 与 `PlaybackSessionForwardingPlayer` 统一拦截，覆盖应用内、通知栏、蓝牙与 MediaSession 控制。
+- **Scrobble 持久化优先、`scrobblePolicy` 与隐私控制**：播放上报先落 Room v18 `pending_scrobbles`（保留完整曲目快照与 `sourcePayloadJson`），再由 `OfflineSyncWorker` 遵循插件可选 `scrobblePolicy`（`supportsNowPlaying`、`threshold`/`track_end` 精准扣除暂停/缓冲/Seek 的真实收听时长、`maxBatchSize`、`requiresAuth`、`supportsPodcastProgress`）与 `RATE_LIMITED`/`AUTH_EXPIRED` 退避异步投递；插队（`UP_NEXT_PRIORITY`）与自动续播（`AUTOPLAY`）绝不误归因到原容器 `sourceId`；关闭全局或按插件回传开关（隐身听歌）时彻底跳过 `now_playing` 与离线入队；一级播客（`ep_`）跳过 Crossfade 与 LX 增强器，仅在插件显式声明 `supportsPodcastProgress: true` 时启用进度与完播回传。
 
 ### 1.4 歌词预加载、多轨结构化歌词与低耗 120Hz 渲染
 - 起播/缓冲阶段按需预加载歌词（插件曲目延迟至 `STATE_READY` 防抢占首包带宽，冷启暂停态仅查 `CACHE_ONLY`）；`@IntoSet` 多源提供者（插件/本地内嵌/AMLL/LRCLIB）按优先级依次回退并写 Room 正/负缓存；插件 `getLyric` 支持最高优先级多轨 `structuredTracks`（含多声部 `voiceAgent`、和声 `backgroundLines`、翻译与音译及 `offsetMs`）。
 - 歌词界面经 `PositionProvider` 与边界轮询驱动 GPU `translationY` 级联弹簧（零 `LookaheadScope`）、布局缓存、着色器池与有界景深模糊；仅在换行或滚动突发期经 `preferredFrameRate` 与 `HighRefreshBurstController` 投票 120Hz，静置立即释放；Focus Mode 冻结底层流体录制并自动隐藏悬浮控件；无歌词的播客单集自动展示 Show Notes。
 
 ### 1.5 分体底栏 4 态搜索、容器转场与统一 Liquid Glass
-- **分体底栏 4 态**：常规 `[主页 | 最多 +2 自定义分类 | 资料库][🔍]`（主页恒居最左、资料库恒居最右）↔ 浏览 `[回原Tab][搜索框]`（MiniPlayer 原位、不强弹键盘）↔ 输入 `[搜索框][✕]`（隐藏左钮与 MiniPlayer，零重组 `offset` 跟键盘）↔ 收键盘 `[回原Tab][搜索框][✕]`（恢复 MiniPlayer）。
+- **分体底栏 4 态与全底栏大标题 SSOT**：常规 `[主页 | 最多 +2 自定义分类 | 资料库][🔍]`（主页恒居最左、资料库恒居最右）↔ 浏览 `[回原Tab][搜索框]`（MiniPlayer 原位、不强弹键盘）↔ 输入 `[搜索框][✕]`（隐藏左钮与 MiniPlayer，零重组 `offset` 跟键盘）↔ 收键盘 `[回原Tab][搜索框][✕]`（恢复 MiniPlayer）。主页、资料库、搜索及全部自定义固定底栏根页统一复用 `RootTabLargeTitleMetrics`（与主页完全一致的 `top = 14.dp` / `rowMinHeight = 44.dp` / `34sp ExtraBold`、中心线 `36.dp`），保证跨底栏切换大标题 0 dp 跳动，同时保留二级推入子页返回按钮的 `10.dp` 清晰间距与资料库吸顶折叠。
+- **Apple Music 风格动态专辑封面与单解码器功耗门禁**：经 `AnimatedArtworkResolver`（本地目录/SAF `content://` sidecar → 插件 `getAnimatedArtwork` → 默认关闭的可选外部端点）解析后，由 `:core:playback` 单解码器零音频焦点池（`AnimatedArtworkVideoPool`，`maxActiveDecoders <= 1`、禁用音轨/字幕、禁音频焦点、`NowPlaying` 抢占被遮挡的 `AlbumDetail`）播放；转场全程保持静态封面，仅在 `pageTransitionSettled && firstFrameRendered && edgeGradientReady` 后执行单次连续淡入交接；`FeatheredAnimatedArtworkView` 以等比中心裁切 + 硬件 `DST_IN` 底部 26% 渐融消除矩形硬切线，并配顶部状态栏护目蒙版；音乐暂停、切至歌词/队列、打开遮挡弹层、退后台或开启减少动态效果时立即停止解码（`activeDecoders = 0`）并回滚静态封面，保证 `state == "playing"` 严格等价于 `activeDecoders == 1`。
 - **页面与播放页容器转场**：
   - MiniPlayer ↔ 播放页经 `MiniPlayerSheetState` 与 `MiniPlayerMorphEngine` 做等比封面形变，并在同帧完成 `finalizeCollapseHandoff` 交接；
   - 歌单走 `AnchorCardTransition`（可打断追踪与预测性返回）；

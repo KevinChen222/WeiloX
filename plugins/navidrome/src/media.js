@@ -114,7 +114,10 @@ async function getMediaSource(musicItem, quality, options) {
   const profile = resolveRequestedProfile(musicItem, quality, opts);
   const authConfig = auth.getAuthConfig();
   const candidateEndpoints = endpoints.getCandidateEndpoints();
-  const caps = capabilities.getCachedCapabilities();
+  let caps = capabilities.getCachedCapabilities();
+  if (Number(caps.transcodeOffset) < 1 && !capabilities.isCacheFresh(caps)) {
+    caps = await capabilities.ensureCapabilities();
+  }
 
   const useDownloadEndpoint = purpose === "download" && profile.isOriginal;
   const endpointName = useDownloadEndpoint ? "download" : "stream";
