@@ -78,6 +78,55 @@ class LyricsAndPlaybackModelsTest {
     }
 
     @Test
+    fun lyricRubySpanValidationAndTrackRomanizationDetection() {
+        assertThrows(IllegalArgumentException::class.java) {
+            LyricRubySpan(startIndex = -1, endIndex = 1, text = "a")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            LyricRubySpan(startIndex = 2, endIndex = 2, text = "a")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            LyricRubySpan(startIndex = 0, endIndex = 1, text = "   ")
+        }
+
+        val furiganaOnlyLine = LyricLine(
+            startTimeMs = 1_000L,
+            endTimeMs = 2_000L,
+            text = "落ちても",
+            rubySpans = persistentListOf(LyricRubySpan(0, 1, "お")),
+        )
+        val furiganaOnlyTrack = LyricsTrack(
+            songId = "song-furi",
+            serverId = serverId,
+            source = LyricsSource.PLUGIN,
+            isSynced = true,
+            lines = persistentListOf(furiganaOnlyLine),
+        )
+        assertTrue(furiganaOnlyLine.hasInlineRuby)
+        assertFalse(furiganaOnlyLine.hasWordRomanization)
+        assertFalse(furiganaOnlyTrack.hasRomanization)
+
+        val wordRomanLine = LyricLine(
+            startTimeMs = 1_000L,
+            endTimeMs = 2_000L,
+            text = "你好",
+            words = persistentListOf(
+                LyricWord("你", 1_000L, 1_500L, romanization = "nei5"),
+                LyricWord("好", 1_500L, 2_000L, romanization = "hou2"),
+            ),
+        )
+        val wordRomanTrack = LyricsTrack(
+            songId = "song-jyut",
+            serverId = serverId,
+            source = LyricsSource.PLUGIN,
+            isSynced = true,
+            lines = persistentListOf(wordRomanLine),
+        )
+        assertTrue(wordRomanLine.hasWordRomanization)
+        assertTrue(wordRomanTrack.hasRomanization)
+    }
+
+    @Test
     fun playbackQueueSnapshotPartitionsDualTierSectionsAndReplayGainPreference() {
         assertEquals(RepeatMode.ALL, RepeatMode.OFF.next())
         assertEquals(RepeatMode.ONE, RepeatMode.ALL.next())

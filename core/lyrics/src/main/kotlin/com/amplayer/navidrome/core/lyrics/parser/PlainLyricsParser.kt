@@ -31,7 +31,9 @@ class PlainLyricsParser : LyricsParser {
             .toList()
 
         if (lines.isEmpty()) return null
-        val normalized = LyricsBilingualSplitter.splitTrackLines(lines).toImmutableList()
+        val normalized = LyricsRubyParser.extractTrackFurigana(
+            LyricsBilingualSplitter.splitTrackLines(lines),
+        ).toImmutableList()
 
         return LyricsTrack(
             songId = context.songId,

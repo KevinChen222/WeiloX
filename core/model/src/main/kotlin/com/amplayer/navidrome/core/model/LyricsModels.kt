@@ -47,6 +47,22 @@ enum class LyricsSource {
 }
 
 /**
+ * Ruby annotation (such as inline Japanese furigana) anchored to UTF-16 range
+ * `[startIndex, endIndex)` inside a [LyricLine.text] or [LyricWord.text].
+ */
+data class LyricRubySpan(
+    val startIndex: Int,
+    val endIndex: Int,
+    val text: String,
+) {
+    init {
+        require(startIndex >= 0) { "LyricRubySpan startIndex must be >= 0" }
+        require(endIndex > startIndex) { "LyricRubySpan endIndex ($endIndex) must be > startIndex ($startIndex)" }
+        require(text.isNotBlank()) { "LyricRubySpan text must not be blank" }
+    }
+}
+
+/**
  * Single timed syllable or word span inside a word-synced [LyricLine].
  */
 data class LyricWord(
@@ -54,6 +70,8 @@ data class LyricWord(
     val startTimeMs: Long,
     val endTimeMs: Long,
     val isTrailingSpace: Boolean = false,
+    val romanization: String? = null,
+    val rubySpans: ImmutableList<LyricRubySpan> = persistentListOf(),
 ) {
     init {
         require(startTimeMs >= 0L) { "LyricWord startTimeMs must be >= 0" }
@@ -62,11 +80,17 @@ data class LyricWord(
 
     val durationMs: Long
         get() = endTimeMs - startTimeMs
+
+    val hasRomanization: Boolean
+        get() = !romanization.isNullOrBlank()
+
+    val hasRuby: Boolean
+        get() = rubySpans.isNotEmpty()
 }
 
 /**
  * Single lyric line supporting both line-level sync and syllable/word-level sweep sync,
- * plus optional bilingual translation, romanization, duet agent, and background lines.
+ * plus optional bilingual translation, romanization, duet agent, background lines, and ruby spans.
  */
 data class LyricLine(
     val startTimeMs: Long,
@@ -77,6 +101,7 @@ data class LyricLine(
     val romanization: String? = null,
     val voiceAgent: VoiceAgent = VoiceAgent.PRIMARY,
     val backgroundLines: ImmutableList<LyricLine> = persistentListOf(),
+    val rubySpans: ImmutableList<LyricRubySpan> = persistentListOf(),
 ) {
     init {
         require(startTimeMs >= 0L) { "LyricLine startTimeMs must be >= 0" }
@@ -90,6 +115,12 @@ data class LyricLine(
 
     val isInterlude: Boolean
         get() = text.isBlank() && words.isEmpty()
+
+    val hasWordRomanization: Boolean
+        get() = words.any { it.hasRomanization }
+
+    val hasInlineRuby: Boolean
+        get() = rubySpans.isNotEmpty() || words.any { it.hasRuby }
 }
 
 /**
@@ -123,7 +154,11 @@ data class LyricsTrack(
         get() = lines.any { !it.translation.isNullOrBlank() }
 
     val hasRomanization: Boolean
-        get() = lines.any { !it.romanization.isNullOrBlank() }
+        get() = lines.any { line ->
+            !line.romanization.isNullOrBlank() ||
+                line.hasWordRomanization ||
+                line.backgroundLines.any { !it.romanization.isNullOrBlank() || it.hasWordRomanization }
+        }
 
     /**
      * Finds the active line index for a playback position (in ms) using binary search on

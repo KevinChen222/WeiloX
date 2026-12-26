@@ -28,7 +28,6 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
@@ -157,6 +156,8 @@ fun KaraokeWordText(
         }
     }
 
+    val showWordRomanization = LocalLyricsShowRomanization.current
+    val usesPreparedLayout = line.isWordSynced || shouldUseRubyLayout(line, showWordRomanization)
     val preparedKaraoke = remember(
         line,
         resolvedTextStyle,
@@ -166,9 +167,11 @@ fun KaraokeWordText(
         maxLiftPx,
         glowOutsetPx,
         autospaceGapPx,
+        showWordRomanization,
+        usesPreparedLayout,
         layoutCache,
     ) {
-        if (!line.isWordSynced || maxWidthPx <= 0) {
+        if (!usesPreparedLayout || maxWidthPx <= 0) {
             null
         } else {
             layoutCache?.getOrMeasureKaraoke(
@@ -181,16 +184,12 @@ fun KaraokeWordText(
                 maxLiftPx = maxLiftPx,
                 glowOutsetPx = glowOutsetPx,
                 autospaceGapPx = autospaceGapPx,
+                showWordRomanization = showWordRomanization,
             ) ?: buildPreparedKaraokeLine(
-                line = line,
-                textMeasurer = textMeasurer,
-                textStyle = resolvedTextStyle,
-                maxWidthPx = maxWidthPx.toFloat(),
-                isRightAligned = isRightAligned,
-                topHeadroomPx = topHeadroomPx,
-                maxLiftPx = maxLiftPx,
-                glowOutsetPx = glowOutsetPx,
-                autospaceGapPx = autospaceGapPx,
+                line = line, textMeasurer = textMeasurer, textStyle = resolvedTextStyle,
+                maxWidthPx = maxWidthPx.toFloat(), isRightAligned = isRightAligned, topHeadroomPx = topHeadroomPx,
+                maxLiftPx = maxLiftPx, glowOutsetPx = glowOutsetPx, autospaceGapPx = autospaceGapPx,
+                showWordRomanization = showWordRomanization,
             )
         }
     }
@@ -261,10 +260,10 @@ fun KaraokeWordText(
     val autospacedPlainText = remember(
         line.text,
         resolvedTextStyle.fontSize,
-        line.isWordSynced,
+        usesPreparedLayout,
         layoutCache,
     ) {
-        if (line.isWordSynced || line.text.isEmpty()) {
+        if (usesPreparedLayout || line.text.isEmpty()) {
             null
         } else {
             layoutCache?.getOrBuildAutospacedText(line.text, resolvedTextStyle.fontSize)
@@ -277,9 +276,10 @@ fun KaraokeWordText(
         autospacedPlainText,
         resolvedTextStyle,
         maxWidthPx,
+        usesPreparedLayout,
         layoutCache,
     ) {
-        if (line.isWordSynced || maxWidthPx <= 0 || line.text.isEmpty()) {
+        if (usesPreparedLayout || maxWidthPx <= 0 || line.text.isEmpty()) {
             null
         } else if (layoutCache != null) {
             layoutCache.getOrMeasurePlain(
@@ -322,29 +322,19 @@ fun KaraokeWordText(
             .height(measuredHeightDp)
             .drawWithCache {
                 val widthInt = size.width.toInt().coerceAtLeast(1)
-                val karaoke = if (line.isWordSynced) {
+                val karaoke = if (usesPreparedLayout) {
                     preparedKaraoke?.takeIf { abs(maxWidthPx - widthInt) <= 1 }
                         ?: layoutCache?.getOrMeasureKaraoke(
-                            line = line,
-                            textMeasurer = textMeasurer,
-                            textStyle = resolvedTextStyle,
-                            maxWidthPx = widthInt,
-                            isRightAligned = isRightAligned,
-                            topHeadroomPx = topHeadroomPx,
-                            maxLiftPx = maxLiftPx,
-                            glowOutsetPx = glowOutsetPx,
-                            autospaceGapPx = autospaceGapPx,
+                            line = line, textMeasurer = textMeasurer, textStyle = resolvedTextStyle,
+                            maxWidthPx = widthInt, isRightAligned = isRightAligned, topHeadroomPx = topHeadroomPx,
+                            maxLiftPx = maxLiftPx, glowOutsetPx = glowOutsetPx, autospaceGapPx = autospaceGapPx,
+                            showWordRomanization = showWordRomanization,
                         )
                         ?: buildPreparedKaraokeLine(
-                            line = line,
-                            textMeasurer = textMeasurer,
-                            textStyle = resolvedTextStyle,
-                            maxWidthPx = size.width,
-                            isRightAligned = isRightAligned,
-                            topHeadroomPx = topHeadroomPx,
-                            maxLiftPx = maxLiftPx,
-                            glowOutsetPx = glowOutsetPx,
-                            autospaceGapPx = autospaceGapPx,
+                            line = line, textMeasurer = textMeasurer, textStyle = resolvedTextStyle,
+                            maxWidthPx = size.width, isRightAligned = isRightAligned, topHeadroomPx = topHeadroomPx,
+                            maxLiftPx = maxLiftPx, glowOutsetPx = glowOutsetPx, autospaceGapPx = autospaceGapPx,
+                            showWordRomanization = showWordRomanization,
                         )
                 } else {
                     null
@@ -380,18 +370,20 @@ fun KaraokeWordText(
                 } else {
                     null
                 }
-                val sweepShaderPool = if (karaoke != null && karaoke.rows.isNotEmpty()) {
+                val sweepShaderPool = if (karaoke != null && karaoke.rows.isNotEmpty() && line.isWordSynced) {
+                    sharedSweepShaderCache?.acquirePool(sungColor, unsungColor, sweepFeatherPx, karaoke.isRtl)
+                        ?: KaraokeSweepShaderPool(sungColor, unsungColor, sweepFeatherPx, karaoke.isRtl)
+                } else {
+                    null
+                }
+                val rubyFeatherPx = rubySweepFeatherPx(sweepFeatherPx)
+                val rubySungColor = rubyTintColor(sungColor, RUBY_SUNG_ALPHA_SCALE)
+                val rubyUnsungColor = rubyTintColor(unsungColor, RUBY_UNSUNG_ALPHA_SCALE)
+                val rubySweepShaderPool = if (sweepShaderPool != null && karaoke != null && karaoke.hasRuby) {
                     sharedSweepShaderCache?.acquirePool(
-                        sungColor = sungColor,
-                        unsungColor = unsungColor,
-                        featherWidthPx = sweepFeatherPx,
-                        isRtl = karaoke.isRtl,
-                    ) ?: KaraokeSweepShaderPool(
-                        sungColor = sungColor,
-                        unsungColor = unsungColor,
-                        featherWidthPx = sweepFeatherPx,
-                        isRtl = karaoke.isRtl,
-                    )
+                        sungColor = rubySungColor, unsungColor = rubyUnsungColor,
+                        featherWidthPx = rubyFeatherPx, isRtl = karaoke.isRtl,
+                    ) ?: KaraokeSweepShaderPool(rubySungColor, rubyUnsungColor, rubyFeatherPx, karaoke.isRtl)
                 } else {
                     null
                 }
@@ -411,27 +403,31 @@ fun KaraokeWordText(
                         inactiveColorState.value.copy(alpha = provider().coerceIn(0f, 1f))
                     } ?: inactiveColorState.value
 
-                    if (karaoke == null || karaoke.rows.isEmpty()) {
-                        fallbackLayout?.let { layoutResult ->
-                            val color = if (isTimedSubLine && isActive) {
-                                val posMs = latestPositionProvider() + offsetMs
-                                if (posMs >= line.startTimeMs) sungColor else unsungColor
-                            } else {
-                                val highlight = (
-                                    lineSyncHighlightProviderState.value?.invoke()
-                                        ?: lineSyncHighlightState.value
-                                    ).coerceIn(0f, 1f)
-                                when {
-                                    highlight <= 0.005f -> baseInactive
-                                    highlight >= 0.995f -> sungColor
-                                    else -> lerp(baseInactive, sungColor, highlight)
-                                }
+                    if (!line.isWordSynced || karaoke == null || karaoke.rows.isEmpty()) {
+                        val color = if (isTimedSubLine && isActive) {
+                            val posMs = latestPositionProvider() + offsetMs
+                            if (posMs >= line.startTimeMs) sungColor else unsungColor
+                        } else {
+                            val highlight = (
+                                lineSyncHighlightProviderState.value?.invoke()
+                                    ?: lineSyncHighlightState.value
+                                ).coerceIn(0f, 1f)
+                            when {
+                                highlight <= 0.005f -> baseInactive
+                                highlight >= 0.995f -> sungColor
+                                else -> lerp(baseInactive, sungColor, highlight)
                             }
-                            drawText(
-                                textLayoutResult = layoutResult,
-                                color = color,
-                                shadow = Shadow.None,
-                            )
+                        }
+                        if (karaoke != null && karaoke.rows.isNotEmpty()) {
+                            drawPreparedLineSolid(karaoke, baseColor = color)
+                        } else {
+                            fallbackLayout?.let { layoutResult ->
+                                drawText(
+                                    textLayoutResult = layoutResult,
+                                    color = color,
+                                    shadow = Shadow.None,
+                                )
+                            }
                         }
                         return@onDrawBehind
                     }
@@ -442,35 +438,24 @@ fun KaraokeWordText(
                                 ?: exitSungFadeState.value
                             ).coerceIn(0f, 1f)
                         if (exitFade <= 0.005f) {
-                            for (row in karaoke.rows) {
-                                for (word in row.words) {
-                                    drawText(
-                                        textLayoutResult = word.layout,
-                                        color = baseInactive,
-                                        topLeft = Offset(word.x, word.y),
-                                        shadow = Shadow.None,
-                                    )
-                                }
-                            }
+                            drawPreparedLineSolid(
+                                prepared = karaoke,
+                                baseColor = baseInactive,
+                                rubyColor = rubyTintColor(baseInactive, RUBY_UNSUNG_ALPHA_SCALE),
+                            )
                         } else {
                             val settledLiftPx =
                                 LyricsPhysicsMath.karaokeLiftOffsetDp(1f, safeLiftScale) * this.density
                             val exitingSungColor = lerp(baseInactive, sungColor, exitFade)
                             val posMs = latestPositionProvider() + offsetMs
-                            for (row in karaoke.rows) {
-                                for (word in row.words) {
-                                    val wasReached = posMs >= word.sweepStartMs
-                                    drawText(
-                                        textLayoutResult = word.layout,
-                                        color = if (wasReached) exitingSungColor else baseInactive,
-                                        topLeft = Offset(
-                                            word.x,
-                                            word.y + if (wasReached) settledLiftPx * exitFade else 0f,
-                                        ),
-                                        shadow = Shadow.None,
-                                    )
-                                }
-                            }
+                            drawPreparedLineExiting(
+                                prepared = karaoke,
+                                baseInactive = baseInactive,
+                                exitingSungColor = exitingSungColor,
+                                settledLiftPx = settledLiftPx,
+                                exitFade = exitFade,
+                                posMs = posMs,
+                            )
                         }
                         return@onDrawBehind
                     }
@@ -482,11 +467,15 @@ fun KaraokeWordText(
                         positionMs = positionMs,
                         sungColor = sungColor,
                         unsungColor = unsungColor,
+                        rubySungColor = rubySungColor,
+                        rubyUnsungColor = rubyUnsungColor,
                         liftScale = safeLiftScale,
                         sweepFeatherPx = sweepFeatherPx,
+                        rubyFeatherPx = rubyFeatherPx,
                         glowEnabled = glowEnabled,
                         glowBlurPx = glowBlurPx,
                         sweepShaderPool = sweepShaderPool!!,
+                        rubySweepShaderPool = rubySweepShaderPool,
                         sweepStateScratch = sweepStateScratch!!,
                         opticalBloomScratch = opticalBloomScratch!!,
                     )
@@ -500,11 +489,15 @@ private fun DrawScope.drawActiveKaraokeRows(
     positionMs: Long,
     sungColor: Color,
     unsungColor: Color,
+    rubySungColor: Color,
+    rubyUnsungColor: Color,
     liftScale: Float,
     sweepFeatherPx: Float,
+    rubyFeatherPx: Float,
     glowEnabled: Boolean,
     glowBlurPx: Float,
     sweepShaderPool: KaraokeSweepShaderPool,
+    rubySweepShaderPool: KaraokeSweepShaderPool?,
     sweepStateScratch: MutableKaraokeRowSweepState,
     opticalBloomScratch: MutableKaraokeOpticalBloom,
 ) {
@@ -515,12 +508,10 @@ private fun DrawScope.drawActiveKaraokeRows(
     for (row in karaoke.rows) {
         if (positionMs <= row.earliestAnimStartMs) {
             for (word in row.words) {
-                drawText(
-                    textLayoutResult = word.layout,
-                    color = unsungColor,
-                    topLeft = Offset(word.x, word.y),
-                    shadow = Shadow.None,
-                )
+                drawText(textLayoutResult = word.layout, color = unsungColor, topLeft = Offset(word.x, word.y), shadow = Shadow.None)
+                word.ruby?.let { ruby ->
+                    drawText(textLayoutResult = ruby.layout, color = rubyUnsungColor, topLeft = Offset(ruby.x, ruby.y), shadow = Shadow.None)
+                }
             }
             continue
         }
@@ -529,12 +520,10 @@ private fun DrawScope.drawActiveKaraokeRows(
         val settled = !needsProgressSweep && positionMs >= row.latestLiftSettleMs
         if (settled) {
             for (word in row.words) {
-                drawText(
-                    textLayoutResult = word.layout,
-                    color = sungColor,
-                    topLeft = Offset(word.x, word.y + settledLiftPx),
-                    shadow = Shadow.None,
-                )
+                drawText(textLayoutResult = word.layout, color = sungColor, topLeft = Offset(word.x, word.y + settledLiftPx), shadow = Shadow.None)
+                word.ruby?.let { ruby ->
+                    drawText(textLayoutResult = ruby.layout, color = rubySungColor, topLeft = Offset(ruby.x, ruby.y + settledLiftPx), shadow = Shadow.None)
+                }
             }
             continue
         }
@@ -595,7 +584,8 @@ private fun DrawScope.drawActiveKaraokeRows(
                 }
             }
 
-            val topLeft = Offset(word.x, word.y + baseLiftPx + sustainFloatPx)
+            val liftDeltaY = baseLiftPx + sustainFloatPx
+            val topLeft = Offset(word.x, word.y + liftDeltaY)
             val region = if (sweepState == null) {
                 KaraokeWordSweepRegion.FULLY_SUNG
             } else {
@@ -614,7 +604,7 @@ private fun DrawScope.drawActiveKaraokeRows(
                     pivot = Offset(word.x + word.width * 0.5f, topLeft.y + word.height),
                 ) {
                     if (hasOpticalBloom) {
-                        drawOpticalBloom(opticalBloomScratch)
+                        drawKaraokeOpticalBloom(opticalBloomScratch, UNIT_GAUSSIAN_BLOOM_BRUSH)
                     }
                     drawSingleKaraokeWord(
                         word = word,
@@ -625,10 +615,20 @@ private fun DrawScope.drawActiveKaraokeRows(
                         fadeCenterX = sweepState?.fadeCenterX ?: 0f,
                         sweepShaderPool = sweepShaderPool,
                     )
+                    drawKaraokeWordRuby(
+                        word = word,
+                        positionMs = positionMs,
+                        liftDeltaY = liftDeltaY,
+                        rubySungColor = rubySungColor,
+                        rubyUnsungColor = rubyUnsungColor,
+                        rubyFeatherPx = rubyFeatherPx,
+                        isRtl = isRtl,
+                        rubySweepShaderPool = rubySweepShaderPool,
+                    )
                 }
             } else {
                 if (hasOpticalBloom) {
-                    drawOpticalBloom(opticalBloomScratch)
+                    drawKaraokeOpticalBloom(opticalBloomScratch, UNIT_GAUSSIAN_BLOOM_BRUSH)
                 }
                 drawSingleKaraokeWord(
                     word = word,
@@ -639,22 +639,18 @@ private fun DrawScope.drawActiveKaraokeRows(
                     fadeCenterX = sweepState?.fadeCenterX ?: 0f,
                     sweepShaderPool = sweepShaderPool,
                 )
+                drawKaraokeWordRuby(
+                    word = word,
+                    positionMs = positionMs,
+                    liftDeltaY = liftDeltaY,
+                    rubySungColor = rubySungColor,
+                    rubyUnsungColor = rubyUnsungColor,
+                    rubyFeatherPx = rubyFeatherPx,
+                    isRtl = isRtl,
+                    rubySweepShaderPool = rubySweepShaderPool,
+                )
             }
         }
-    }
-}
-
-private fun DrawScope.drawOpticalBloom(bloom: MutableKaraokeOpticalBloom) {
-    withTransform({
-        translate(left = bloom.centerX, top = bloom.centerY)
-        scale(scaleX = bloom.radiusX, scaleY = bloom.radiusY, pivot = Offset.Zero)
-    }) {
-        drawCircle(
-            brush = UNIT_GAUSSIAN_BLOOM_BRUSH,
-            radius = 1f,
-            center = Offset.Zero,
-            alpha = bloom.alpha,
-        )
     }
 }
 
@@ -761,6 +757,7 @@ class LyricsLineLayoutCache(
         val maxLiftPx: Float,
         val glowOutsetPx: Float,
         val autospaceGapPx: Float,
+        val showWordRomanization: Boolean,
     )
 
     private data class PlainKey(
@@ -811,6 +808,7 @@ class LyricsLineLayoutCache(
         maxLiftPx: Float,
         glowOutsetPx: Float,
         autospaceGapPx: Float,
+        showWordRomanization: Boolean = false,
     ): PreparedKaraokeLine {
         val normalizedStyle = if (textStyle.color == Color.Unspecified) {
             textStyle
@@ -826,6 +824,7 @@ class LyricsLineLayoutCache(
             maxLiftPx = maxLiftPx,
             glowOutsetPx = glowOutsetPx,
             autospaceGapPx = autospaceGapPx,
+            showWordRomanization = showWordRomanization,
         )
         return karaokeCache.getOrPut(key) {
             buildPreparedKaraokeLine(
@@ -838,6 +837,7 @@ class LyricsLineLayoutCache(
                 maxLiftPx = maxLiftPx,
                 glowOutsetPx = glowOutsetPx,
                 autospaceGapPx = autospaceGapPx,
+                showWordRomanization = showWordRomanization,
             )
         }
     }

@@ -56,8 +56,10 @@ class TtmlLyricsParser : LyricsParser {
         }
         if (parsedLines.isEmpty()) return null
 
-        val sorted = LyricsBilingualSplitter.splitTrackLines(
-            parsedLines.sortedBy { it.startTimeMs },
+        val sorted = LyricsRubyParser.extractTrackFurigana(
+            LyricsBilingualSplitter.splitTrackLines(
+                parsedLines.sortedBy { it.startTimeMs },
+            ),
         ).toImmutableList()
         val isSynced = sorted.any { it.startTimeMs > 0L || it.endTimeMs != null || it.isWordSynced }
 
@@ -93,6 +95,7 @@ class TtmlLyricsParser : LyricsParser {
         var translation: String? = metaTrans?.text
         var bestTranslationScore: Int = metaTrans?.score ?: Int.MIN_VALUE
         var romanization: String? = metaRoman?.text
+        var romanTimedSpans: List<TimedPronunciationSpan> = metaRoman?.timedSpans.orEmpty()
         var bestRomanScore: Int = metaRoman?.score ?: Int.MIN_VALUE
         val plainText = StringBuilder()
 
@@ -118,11 +121,22 @@ class TtmlLyricsParser : LyricsParser {
                                 bestTranslationScore = score
                             }
                         }
-                        "x-roman" -> el.textContent?.trim()?.takeIf { it.isNotEmpty() }?.let { candidateText ->
-                            val score = scoreBcp47Language(el.attrByLocalName("lang"), preferredTag)
-                            if (romanization == null || score > bestRomanScore) {
-                                romanization = candidateText
-                                bestRomanScore = score
+                        "x-roman" -> {
+                            val timed = LyricsWordPronunciationAligner.extractTtmlTimedSpans(el, pEnd)
+                            val candidateText = if (timed.isNotEmpty()) {
+                                LyricsWordPronunciationAligner.joinSpansText(timed)
+                            } else {
+                                el.textContent?.trim().orEmpty()
+                            }
+                            if (candidateText.isNotEmpty()) {
+                                val score = scoreBcp47Language(el.attrByLocalName("lang"), preferredTag)
+                                if (romanization == null || score > bestRomanScore ||
+                                    (score == bestRomanScore && timed.isNotEmpty() && romanTimedSpans.isEmpty())
+                                ) {
+                                    romanization = candidateText
+                                    romanTimedSpans = timed
+                                    bestRomanScore = score
+                                }
                             }
                         }
                         else -> extractSyllableSpan(el, pBegin, pEnd, words, plainText)
@@ -131,7 +145,12 @@ class TtmlLyricsParser : LyricsParser {
             }
         }
 
-        val resolvedWords = normalizeTrailingSpaces(words)
+        val normalizedWords = normalizeTrailingSpaces(words)
+        val resolvedWords = if (normalizedWords.isNotEmpty() && romanTimedSpans.isNotEmpty()) {
+            LyricsWordPronunciationAligner.alignToWords(normalizedWords, romanTimedSpans) ?: normalizedWords
+        } else {
+            normalizedWords
+        }
         val mainText = if (resolvedWords.isNotEmpty()) {
             LyricsTimestampUtil.joinWordsText(resolvedWords)
         } else {
@@ -165,6 +184,7 @@ class TtmlLyricsParser : LyricsParser {
         var bgTranslation: String? = null
         var bestBgTranslationScore = Int.MIN_VALUE
         var bgRoman: String? = null
+        var bgRomanSpans: List<TimedPronunciationSpan> = emptyList()
         var bestBgRomanScore = Int.MIN_VALUE
         val textBuilder = StringBuilder()
 
@@ -184,11 +204,22 @@ class TtmlLyricsParser : LyricsParser {
                                 bestBgTranslationScore = score
                             }
                         }
-                        "x-roman" -> child.textContent?.trim()?.takeIf { it.isNotEmpty() }?.let { candidateText ->
-                            val score = scoreBcp47Language(child.attrByLocalName("lang"), preferredTag)
-                            if (bgRoman == null || score > bestBgRomanScore) {
-                                bgRoman = candidateText
-                                bestBgRomanScore = score
+                        "x-roman" -> {
+                            val timed = LyricsWordPronunciationAligner.extractTtmlTimedSpans(child, bgEnd)
+                            val candidateText = if (timed.isNotEmpty()) {
+                                LyricsWordPronunciationAligner.joinSpansText(timed)
+                            } else {
+                                child.textContent?.trim().orEmpty()
+                            }
+                            if (candidateText.isNotEmpty()) {
+                                val score = scoreBcp47Language(child.attrByLocalName("lang"), preferredTag)
+                                if (bgRoman == null || score > bestBgRomanScore ||
+                                    (score == bestBgRomanScore && timed.isNotEmpty() && bgRomanSpans.isEmpty())
+                                ) {
+                                    bgRoman = candidateText
+                                    bgRomanSpans = timed
+                                    bestBgRomanScore = score
+                                }
                             }
                         }
                         else -> extractSyllableSpan(child, bgBegin, bgEnd, bgWords, textBuilder)
@@ -197,7 +228,12 @@ class TtmlLyricsParser : LyricsParser {
             }
         }
 
-        val cleanedWords = stripOuterParentheses(normalizeTrailingSpaces(bgWords))
+        val strippedBgWords = stripOuterParentheses(normalizeTrailingSpaces(bgWords))
+        val cleanedWords = if (strippedBgWords.isNotEmpty() && bgRomanSpans.isNotEmpty()) {
+            LyricsWordPronunciationAligner.alignToWords(strippedBgWords, bgRomanSpans) ?: strippedBgWords
+        } else {
+            strippedBgWords
+        }
         val text = if (cleanedWords.isNotEmpty()) {
             LyricsTimestampUtil.joinWordsText(cleanedWords)
         } else {
@@ -294,7 +330,16 @@ class TtmlLyricsParser : LyricsParser {
             val containerScore = scoreBcp47Language(containerLang, preferredTag)
             for (textEl in container.findElementsByLocalName("text")) {
                 val key = textEl.attrByLocalName("for") ?: continue
-                val value = textEl.textContent?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                val timedSpans = if (containerLocalName == "transliteration") {
+                    LyricsWordPronunciationAligner.extractTtmlTimedSpans(textEl)
+                } else {
+                    emptyList()
+                }
+                val value = if (timedSpans.isNotEmpty()) {
+                    LyricsWordPronunciationAligner.joinSpansText(timedSpans)
+                } else {
+                    textEl.textContent?.trim().orEmpty()
+                }.takeIf { it.isNotEmpty() } ?: continue
                 val entryLang = textEl.attrByLocalName("lang") ?: containerLang
                 val score = if (entryLang === containerLang) {
                     containerScore
@@ -302,8 +347,10 @@ class TtmlLyricsParser : LyricsParser {
                     scoreBcp47Language(entryLang, preferredTag)
                 }
                 val existing = result[key]
-                if (existing == null || score > existing.score) {
-                    result[key] = ScoredText(text = value, score = score)
+                if (existing == null || score > existing.score ||
+                    (score == existing.score && timedSpans.isNotEmpty() && existing.timedSpans.isEmpty())
+                ) {
+                    result[key] = ScoredText(text = value, score = score, timedSpans = timedSpans)
                 }
             }
         }
@@ -313,6 +360,7 @@ class TtmlLyricsParser : LyricsParser {
     private data class ScoredText(
         val text: String,
         val score: Int,
+        val timedSpans: List<TimedPronunciationSpan> = emptyList(),
     )
 
     internal data class Bcp47Tag(

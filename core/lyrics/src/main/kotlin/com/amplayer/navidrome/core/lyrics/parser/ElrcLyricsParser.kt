@@ -102,7 +102,9 @@ class ElrcLyricsParser : LyricsParser {
         val sorted = rawEntries.sortedWith(compareBy<RawTimedEntry> { it.startTimeMs }.thenBy { it.orderIndex })
         val merged = mergeSimultaneousLines(sorted, explicitEndMarkers)
         val bilingual = LyricsBilingualSplitter.splitTrackLines(merged)
-        val finalLines = fillMissingWordEndTimes(bilingual).toImmutableList()
+        val finalLines = LyricsRubyParser.extractTrackFurigana(
+            fillMissingWordEndTimes(bilingual),
+        ).toImmutableList()
 
         return LyricsTrack(
             songId = context.songId,
@@ -253,6 +255,7 @@ class ElrcLyricsParser : LyricsParser {
                 val extras = sameTimeGroup.filter { it !== main }
                 var translation: String? = null
                 var romanization: String? = null
+                var romanWords: List<LyricWord> = emptyList()
                 val backgrounds = ArrayList<LyricLine>()
 
                 for (extra in extras) {
@@ -261,18 +264,29 @@ class ElrcLyricsParser : LyricsParser {
                             backgrounds.add(extra.toLyricLine(null))
                         }
                         translation == null -> translation = extra.text
-                        romanization == null -> romanization = extra.text
+                        romanization == null -> {
+                            romanization = extra.text
+                            romanWords = extra.words
+                        }
                     }
                 }
 
                 val explicitEnd = findExplicitEnd(main.startTimeMs, sortedMarkers)
                 val endMs = (main.endTimeMs ?: explicitEnd)?.coerceAtLeast(main.startTimeMs)
+                val alignedWords = if (main.words.isNotEmpty() && romanWords.isNotEmpty()) {
+                    LyricsWordPronunciationAligner.alignToWords(
+                        main.words,
+                        LyricsWordPronunciationAligner.fromLyricWords(romanWords),
+                    ) ?: main.words
+                } else {
+                    main.words
+                }
                 merged.add(
                     LyricLine(
                         startTimeMs = main.startTimeMs,
                         endTimeMs = endMs,
                         text = main.text,
-                        words = main.words.toImmutableList(),
+                        words = alignedWords.toImmutableList(),
                         translation = translation,
                         romanization = romanization,
                         voiceAgent = main.voiceAgent,

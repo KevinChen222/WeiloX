@@ -11,6 +11,10 @@ data class PluginStructuredLyricWord(
     val startMs: Long,
     val endMs: Long,
     val text: String,
+    /** Optional toggleable per-word pronunciation (e.g. Japanese romaji or Cantonese jyutping with tones). */
+    val romanization: String? = null,
+    /** Optional inline ruby reading anchored to this word (e.g. Japanese kana furigana). */
+    val ruby: String? = null,
 )
 
 /**

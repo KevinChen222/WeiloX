@@ -346,7 +346,7 @@ internal class PluginMediaDelegate(
         val result = PluginRawLyrics(
             rawLrc = obj.str("rawLrc") ?: obj.str("lrc"),
             translation = obj.str("translation") ?: obj.str("tlyric"),
-            romanization = obj.str("romanization") ?: obj.str("romaji") ?: obj.str("roma"),
+            romanization = obj.str("romanization") ?: obj.str("romalrc") ?: obj.str("romaji") ?: obj.str("roma"),
             rawYrc = obj.str("rawYrc") ?: obj.str("yrc"),
             sourceLabel = sourceLabel,
             offsetMs = obj.long("offsetMs") ?: obj.long("offset") ?: 0L,

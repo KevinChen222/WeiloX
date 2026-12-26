@@ -5,8 +5,11 @@ import com.amplayer.navidrome.core.lyrics.parser.LyricsBilingualSplitter
 import com.amplayer.navidrome.core.lyrics.parser.LyricsInterludeInjector
 import com.amplayer.navidrome.core.lyrics.parser.LyricsParseContext
 import com.amplayer.navidrome.core.lyrics.parser.LyricsParserRegistry
+import com.amplayer.navidrome.core.lyrics.parser.LyricsRubyParser
 import com.amplayer.navidrome.core.lyrics.parser.LyricsTimestampUtil
+import com.amplayer.navidrome.core.lyrics.parser.LyricsWordPronunciationAligner
 import com.amplayer.navidrome.core.model.LyricLine
+import com.amplayer.navidrome.core.model.LyricRubySpan
 import com.amplayer.navidrome.core.model.LyricWord
 import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.LyricsTrack
@@ -69,7 +72,7 @@ internal class PluginStructuredLyricsNormalizer(
         if (baseLines.isEmpty()) return null
 
         val mergedSecondary = mergeSecondaryTracks(primaryRaw, baseLines, secondaryTracks, raw.offsetMs, primaryRaw.synced)
-        val splitBilingual = LyricsBilingualSplitter.splitTrackLines(mergedSecondary)
+        val splitBilingual = LyricsRubyParser.extractTrackFurigana(LyricsBilingualSplitter.splitTrackLines(mergedSecondary))
         return LyricsTrack(
             songId = song.id,
             serverId = song.serverId,
@@ -90,7 +93,7 @@ internal class PluginStructuredLyricsNormalizer(
         lang: String? = null,
     ): LyricsTrack? {
         if (rawLines.isEmpty()) return null
-        val converted = convertTrackLines(rawLines, synced = true, offsetMs = offsetMs)
+        val converted = LyricsRubyParser.extractTrackFurigana(convertTrackLines(rawLines, synced = true, offsetMs = offsetMs))
         if (converted.isEmpty()) return null
         return LyricsTrack(
             songId = song.id,
@@ -106,12 +109,20 @@ internal class PluginStructuredLyricsNormalizer(
     }
 
     fun finalizeTrack(track: LyricsTrack, raw: PluginRawLyrics, baseContext: LyricsParseContext): LyricsTrack {
-        var lines: List<LyricLine> = track.lines
+        var lines: List<LyricLine> = LyricsRubyParser.extractTrackFurigana(track.lines)
         if (track.isSynced) {
-            val extTranslation = raw.translation?.takeIf { it.isNotBlank() }?.let { parserRegistry.parse(it, baseContext)?.lines }.orEmpty()
-            if (extTranslation.isNotEmpty()) lines = mergeLayer(lines, extTranslation, isRomanization = false)
-            val extRomanization = raw.romanization?.takeIf { it.isNotBlank() }?.let { parserRegistry.parse(it, baseContext)?.lines }.orEmpty()
-            if (extRomanization.isNotEmpty()) lines = mergeLayer(lines, extRomanization, isRomanization = true)
+            val extTranslation = raw.translation?.takeIf { it.isNotBlank() }?.let {
+                LyricsWordPronunciationAligner.parseExternalLayerLines(it, parserRegistry, baseContext, ::shiftLines)
+            }.orEmpty()
+            if (extTranslation.isNotEmpty()) {
+                lines = LyricsWordPronunciationAligner.mergeExternalLayer(lines, extTranslation, false, LAYER_MATCH_TOLERANCE_MS)
+            }
+            val extRomanization = raw.romanization?.takeIf { it.isNotBlank() }?.let {
+                LyricsWordPronunciationAligner.parseExternalLayerLines(it, parserRegistry, baseContext, ::shiftLines)
+            }.orEmpty()
+            if (extRomanization.isNotEmpty()) {
+                lines = LyricsWordPronunciationAligner.mergeExternalLayer(lines, extRomanization, true, LAYER_MATCH_TOLERANCE_MS)
+            }
         }
         val finalLines = if (track.isSynced) LyricsInterludeInjector.inject(lines) else lines.toImmutableList()
         return track.copy(source = LyricsSource.PLUGIN, language = track.language ?: raw.lang, lines = finalLines)
@@ -319,12 +330,17 @@ internal class PluginStructuredLyricsNormalizer(
             }
             val wordStart = (srcWord.startMs.coerceAtLeast(0L) + offsetMs).coerceAtLeast(0L)
             val wordEnd = (srcWord.endMs.coerceAtLeast(srcWord.startMs.coerceAtLeast(0L)) + offsetMs).coerceAtLeast(wordStart)
+            val rubySpans = srcWord.ruby?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                persistentListOf(LyricRubySpan(0, trimmedToken.length, it))
+            } ?: persistentListOf()
             words.add(
                 LyricWord(
                     text = trimmedToken,
                     startTimeMs = wordStart,
                     endTimeMs = wordEnd,
                     isTrailingSpace = hasTrailingSpace,
+                    romanization = srcWord.romanization?.trim()?.takeIf { it.isNotEmpty() },
+                    rubySpans = rubySpans,
                 ),
             )
         }
@@ -355,11 +371,12 @@ internal class PluginStructuredLyricsNormalizer(
             val extraOffsetMs = extra.offsetMs + rawOffsetMs
             for (i in mutable.indices) {
                 val target = mutable[i]
-                val matchedText = findMatchingTrackLineText(extra, i, target.startTimeMs, extraOffsetMs, isSynced)
-                    ?: continue
-                if (matchedText.equals(target.text, ignoreCase = true)) continue
-                if (isRoman && target.romanization.isNullOrBlank()) {
-                    mutable[i] = target.copy(romanization = matchedText)
+                val matchedLine = findMatchingTrackLine(extra, i, target.startTimeMs, extraOffsetMs, isSynced) ?: continue
+                val timedSpans = if (isRoman) LyricsWordPronunciationAligner.extractPluginLineSpans(matchedLine, extraOffsetMs, inlineElrcParser) else emptyList()
+                val matchedText = matchedLine.text.trim().ifEmpty { LyricsWordPronunciationAligner.joinSpansText(timedSpans) }.takeIf { it.isNotEmpty() } ?: continue
+                if (matchedText.equals(target.text, ignoreCase = true) && timedSpans.isEmpty()) continue
+                if (isRoman) {
+                    mutable[i] = LyricsWordPronunciationAligner.applyRomanizationToLine(target, timedSpans, matchedText)
                 } else if (target.translation.isNullOrBlank()) {
                     mutable[i] = target.copy(translation = matchedText)
                 } else if (target.romanization.isNullOrBlank()) {
@@ -384,43 +401,22 @@ internal class PluginStructuredLyricsNormalizer(
         return true
     }
 
-    private fun findMatchingTrackLineText(
+    private fun findMatchingTrackLine(
         extra: PluginStructuredLyricTrack,
         index: Int,
         targetStartMs: Long,
         extraOffsetMs: Long,
         isSynced: Boolean,
-    ): String? {
+    ): PluginStructuredLyricLine? {
         if (isSynced && extra.synced) {
             val best = extra.lines.minByOrNull { line ->
                 val adjusted = (line.startMs.coerceAtLeast(0L) + extraOffsetMs).coerceAtLeast(0L)
                 abs(adjusted - targetStartMs)
             } ?: return null
             val bestStart = (best.startMs.coerceAtLeast(0L) + extraOffsetMs).coerceAtLeast(0L)
-            return if (abs(bestStart - targetStartMs) <= LAYER_MATCH_TOLERANCE_MS) {
-                best.text.trim().takeIf { it.isNotEmpty() }
-            } else {
-                null
-            }
+            return if (abs(bestStart - targetStartMs) <= LAYER_MATCH_TOLERANCE_MS) best else null
         }
-        return extra.lines.getOrNull(index)?.text?.trim()?.takeIf { it.isNotEmpty() }
-    }
-
-    private fun mergeLayer(
-        primary: List<LyricLine>,
-        overlay: List<LyricLine>,
-        isRomanization: Boolean,
-    ): List<LyricLine> = primary.map { line ->
-        val alreadySet = if (isRomanization) !line.romanization.isNullOrBlank() else !line.translation.isNullOrBlank()
-        if (alreadySet) return@map line
-        val best = overlay.asSequence()
-            .filter { it.text.isNotBlank() }
-            .minByOrNull { abs(it.startTimeMs - line.startTimeMs) }
-        if (best != null && abs(best.startTimeMs - line.startTimeMs) <= LAYER_MATCH_TOLERANCE_MS) {
-            if (isRomanization) line.copy(romanization = best.text.trim()) else line.copy(translation = best.text.trim())
-        } else {
-            line
-        }
+        return extra.lines.getOrNull(index)
     }
 
     private fun findNextChronologicalLineStart(

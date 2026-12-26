@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -493,12 +494,13 @@ private fun LyricsRowBodyColumn(
     sharedSweepShaderCache: KaraokeSweepShaderCache?,
     isStarted: Boolean?,
 ) {
+    CompositionLocalProvider(LocalLyricsShowRomanization provides showRomanization) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = horizontalAlignment,
     ) {
         AnimatedVisibility(
-            visible = showRomanization && !line.romanization.isNullOrBlank(),
+            visible = showRomanization && !line.romanization.isNullOrBlank() && !line.hasWordRomanization,
             enter = expandVertically(animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f)) + fadeIn(),
             exit = shrinkVertically(animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f)) + fadeOut(),
         ) {
@@ -669,10 +671,7 @@ private fun LyricsRowBodyColumn(
                 .testTag("lyrics_translation_$rowIndex")
             if (autospacedTranslation != null) {
                 Text(
-                    text = autospacedTranslation,
-                    style = translationStyle,
-                    color = Color.White,
-                    modifier = translationModifier,
+                    text = autospacedTranslation, style = translationStyle, color = Color.White, modifier = translationModifier,
                 )
             } else {
                 Text(
@@ -683,6 +682,7 @@ private fun LyricsRowBodyColumn(
                 )
             }
         }
+    }
     }
 }
 

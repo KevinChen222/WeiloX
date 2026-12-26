@@ -75,7 +75,9 @@ class SrtLyricsParser : LyricsParser {
 
         if (parsed.isEmpty()) return null
         val sorted = parsed.sortedBy { it.startTimeMs }
-        val normalized = LyricsBilingualSplitter.splitTrackLines(sorted).toImmutableList()
+        val normalized = LyricsRubyParser.extractTrackFurigana(
+            LyricsBilingualSplitter.splitTrackLines(sorted),
+        ).toImmutableList()
 
         return LyricsTrack(
             songId = context.songId,

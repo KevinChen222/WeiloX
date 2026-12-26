@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.lyrics.data
 
 import com.amplayer.navidrome.core.model.LyricLine
+import com.amplayer.navidrome.core.model.LyricRubySpan
 import com.amplayer.navidrome.core.model.LyricWord
 import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.LyricsTrack
@@ -61,11 +62,21 @@ object LyricsTrackSerializer {
         s = startTimeMs,
         e = endTimeMs,
         t = text,
-        w = words.map { SerializedLyricWord(t = it.text, s = it.startTimeMs, e = it.endTimeMs, sp = it.isTrailingSpace) },
+        w = words.map { word ->
+            SerializedLyricWord(
+                t = word.text,
+                s = word.startTimeMs,
+                e = word.endTimeMs,
+                sp = word.isTrailingSpace,
+                rm = word.romanization,
+                rb = word.rubySpans.map { SerializedRubySpan(s = it.startIndex, e = it.endIndex, t = it.text) },
+            )
+        },
         tr = translation,
         rm = romanization,
         a = voiceAgent.name,
         bg = backgroundLines.map { it.toDto() },
+        rb = rubySpans.map { SerializedRubySpan(s = it.startIndex, e = it.endIndex, t = it.text) },
     )
 
     private fun SerializedLyricLine.toDomain(): LyricLine {
@@ -82,14 +93,27 @@ object LyricsTrackSerializer {
                     startTimeMs = ws,
                     endTimeMs = word.e.coerceAtLeast(ws),
                     isTrailingSpace = word.sp,
+                    romanization = word.rm?.trim()?.takeIf { it.isNotEmpty() },
+                    rubySpans = word.rb.toValidRubySpans(word.t.length),
                 )
             }.toImmutableList(),
             translation = tr,
             romanization = rm,
             voiceAgent = runCatching { VoiceAgent.valueOf(a) }.getOrDefault(VoiceAgent.PRIMARY),
             backgroundLines = bg.map { it.toDomain() }.toImmutableList(),
+            rubySpans = rb.toValidRubySpans(t.length),
         )
     }
+
+    private fun List<SerializedRubySpan>.toValidRubySpans(textLength: Int) =
+        mapNotNull { span ->
+            val trimmed = span.t.trim()
+            if (span.s >= 0 && span.e > span.s && span.e <= textLength && trimmed.isNotEmpty()) {
+                LyricRubySpan(startIndex = span.s, endIndex = span.e, text = trimmed)
+            } else {
+                null
+            }
+        }.toImmutableList()
 }
 
 @Serializable
@@ -113,6 +137,7 @@ private data class SerializedLyricLine(
     val rm: String? = null,
     val a: String = VoiceAgent.PRIMARY.name,
     val bg: List<SerializedLyricLine> = emptyList(),
+    val rb: List<SerializedRubySpan> = emptyList(),
 )
 
 @Serializable
@@ -121,4 +146,13 @@ private data class SerializedLyricWord(
     val s: Long,
     val e: Long,
     val sp: Boolean = false,
+    val rm: String? = null,
+    val rb: List<SerializedRubySpan> = emptyList(),
+)
+
+@Serializable
+private data class SerializedRubySpan(
+    val s: Int,
+    val e: Int,
+    val t: String,
 )

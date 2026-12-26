@@ -1401,6 +1401,15 @@ export interface StructuredLyricWord {
   duration?: number;
   text?: string;
   word?: string;
+  /** Optional toggleable per-word pronunciation (e.g. Japanese romaji or Cantonese jyutping with tone digits). */
+  romanization?: string;
+  romaji?: string;
+  roma?: string;
+  pronunciation?: string;
+  jyutping?: string;
+  /** Optional inline ruby reading anchored to this word (e.g. Japanese kana furigana). */
+  ruby?: string;
+  furigana?: string;
 }
 
 /**

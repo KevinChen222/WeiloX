@@ -209,7 +209,24 @@ internal object PluginMediaParitySupport {
                             ?: wObj.long("duration")?.let { wStart + it }
                             ?: wStart
                         ).coerceAtLeast(wStart)
-                    parsedWords.add(PluginStructuredLyricWord(startMs = wStart, endMs = wEnd, text = wText))
+                    val wRoman = (
+                        wObj.str("romanization")
+                            ?: wObj.str("romaji")
+                            ?: wObj.str("roma")
+                            ?: wObj.str("pronunciation")
+                            ?: wObj.str("jyutping")
+                        )?.trim()?.takeIf { it.isNotEmpty() }
+                    val wRuby = (wObj.str("ruby") ?: wObj.str("furigana"))
+                        ?.trim()?.takeIf { it.isNotEmpty() }
+                    parsedWords.add(
+                        PluginStructuredLyricWord(
+                            startMs = wStart,
+                            endMs = wEnd,
+                            text = wText,
+                            romanization = wRoman,
+                            ruby = wRuby,
+                        ),
+                    )
                 }
             }
             val explicitText = obj.str("text").orEmpty()

@@ -85,11 +85,11 @@ object PluginLyricsParseInspector {
                 },
             isEmpty = raw.isEmpty,
             hasRomanization = !raw.romanization.isNullOrBlank() ||
-                raw.lines.any { !it.romanization.isNullOrBlank() } ||
+                raw.lines.any { !it.romanization.isNullOrBlank() || it.words.any { w -> !w.romanization.isNullOrBlank() } } ||
                 raw.structuredTracks.any {
                     it.kind.equals("romanization", ignoreCase = true) ||
                         it.kind.equals("pronunciation", ignoreCase = true) ||
-                        it.lines.any { l -> !l.romanization.isNullOrBlank() }
+                        it.lines.any { l -> !l.romanization.isNullOrBlank() || l.words.any { w -> !w.romanization.isNullOrBlank() } }
                 },
             structuredTrackCount = raw.structuredTracks.size,
         )
@@ -147,7 +147,7 @@ object PluginLyricsParseInspector {
         val interludeCount = track.lines.size - contentLines.size
         val wordTimedCount = contentLines.count { it.isWordSynced }
         val translatedCount = contentLines.count { !it.translation.isNullOrBlank() }
-        val romanizedCount = contentLines.count { !it.romanization.isNullOrBlank() }
+        val romanizedCount = contentLines.count { !it.romanization.isNullOrBlank() || it.hasWordRomanization }
         val anomalies = collectTimestampAnomalies(track)
         val format = classifyParserFormat(raw, track)
         val isEmptyContent = contentLines.isEmpty()

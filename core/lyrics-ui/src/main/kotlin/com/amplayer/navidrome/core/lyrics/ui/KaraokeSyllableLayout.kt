@@ -27,6 +27,7 @@ internal data class PreparedKaraokeWord(
     val width: Float,
     val height: Float,
     val isLongSyllable: Boolean,
+    val ruby: PreparedKaraokeRuby? = null,
 )
 
 @Immutable
@@ -52,6 +53,7 @@ internal data class PreparedKaraokeLine(
     val isRtl: Boolean,
     val earliestAnimStartMs: Long = Long.MAX_VALUE,
     val latestAnimEndMs: Long = Long.MIN_VALUE,
+    val hasRuby: Boolean = false,
 )
 
 /**
@@ -98,7 +100,22 @@ internal fun buildPreparedKaraokeLine(
     maxLiftPx: Float,
     glowOutsetPx: Float,
     autospaceGapPx: Float = 0f,
+    showWordRomanization: Boolean = false,
 ): PreparedKaraokeLine {
+    if (shouldUseRubyLayout(line, showWordRomanization)) {
+        return buildPreparedRubyLine(
+            line = line,
+            textMeasurer = textMeasurer,
+            textStyle = textStyle,
+            maxWidthPx = maxWidthPx,
+            isRightAligned = isRightAligned,
+            topHeadroomPx = topHeadroomPx,
+            maxLiftPx = maxLiftPx,
+            glowOutsetPx = glowOutsetPx,
+            autospaceGapPx = autospaceGapPx,
+            showWordRomanization = showWordRomanization,
+        )
+    }
     if (!line.isWordSynced || maxWidthPx <= 1f) {
         return PreparedKaraokeLine(rows = emptyList(), totalHeightPx = 0f, isRtl = false)
     }

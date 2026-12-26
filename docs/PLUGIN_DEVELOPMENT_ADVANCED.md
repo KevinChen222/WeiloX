@@ -41,8 +41,8 @@
 ## 2. 歌词契约 `getLyric(musicItem)`（含多轨 `structuredTracks`）
 
 返回 `LyricResult | null`（播客单集无字幕时**直接返回 `null`** 触发 Show Notes 展示 `episodeDescription`）：
-0. **`structuredTracks`**（**最高优先级 0**，多轨结构化逐字/多声部歌词，与 OpenSubsonic `getLyricsBySongId` v1/v2 对等，参考 [`plugins/navidrome/src/lyrics.js`](../plugins/navidrome/src/lyrics.js)）：`[{ lang?, kind?: "lyrics"|"translation"|"romanization", synced?, offsetMs?, displayTitle?, displayArtist?, lines: [{ startMs, endMs?, text?, translation?, romanization?, voiceAgent?, backgroundLines?, words?: [{ startMs, endMs?, text }] }] }]`。
-1. **`lines`**（优先级 1，单轨**毫秒**结构化逐字 JSON）：`[{ startMs(start|time), endMs(end|dur), text?, translation?(tlyric), romanization?, voiceAgent?, backgroundLines?, words?: [{ startMs(start), endMs(end|dur), text(word) }] }]`（英文词间空格留在 `text` 末尾，如 `"Glass "`）。
+0. **`structuredTracks`**（**最高优先级 0**，多轨结构化逐字/多声部歌词，与 OpenSubsonic `getLyricsBySongId` v1/v2 对等，参考 [`plugins/navidrome/src/lyrics.js`](../plugins/navidrome/src/lyrics.js)）：`[{ lang?, kind?: "lyrics"|"translation"|"romanization", synced?, offsetMs?, displayTitle?, displayArtist?, lines: [{ startMs, endMs?, text?, translation?, romanization?, voiceAgent?, backgroundLines?, words?: [{ startMs, endMs?, text, romanization?, ruby? }] }] }]`（`kind: "romanization"` 轨道携带逐词 `words` 时自动按时间重叠对齐至主词上方，无逐词时间戳则安全回退整行音译）。
+1. **`lines`**（优先级 1，单轨**毫秒**结构化逐字 JSON）：`[{ startMs(start|time), endMs(end|dur), text?, translation?(tlyric), romanization?, voiceAgent?, backgroundLines?, words?: [{ startMs(start), endMs(end|dur), text(word), romanization?(romaji|roma|pronunciation|jyutping), ruby?(furigana) }] }]`（英文词间空格留在 `text` 末尾，如 `"Glass "`；粤拼声调数字如 `nei5`/`hou2` 原样保留）。
 2. **`rawYrc`**（优先级 2，别名 `yrc`）：`[lineStartMs,dur](wordStartMs,dur,0)词`。
 3. **`rawLrc`**（优先级 3，别名 `lrc`）：LRC / Enhanced LRC（支持 `v1:`/`v2:`/`bg:`）/ TTML / SRT / 纯文本。
 4. **`translation`**（别名 `tlyric`）与 **`romanization`**（别名 `romalrc`）：标准 LRC 译文/音译，按最邻近时间戳合并（最大容差 **`±600 ms`**）。
