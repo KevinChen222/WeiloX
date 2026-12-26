@@ -41,13 +41,20 @@ class LyricsShareBrandMarkTest {
         val textSize = 26f
         val metrics = computeLyricsShareBrandMetrics(textSize)
 
+        assertEquals(0.86f, BRAND_MARK_HEIGHT_RATIO, 1e-4f)
+        assertEquals(-0.01f, BRAND_MARK_GAP_RATIO, 1e-4f)
         assertEquals(textSize * BRAND_MARK_HEIGHT_RATIO, metrics.markHeightPx, 1e-4f)
         assertEquals(
             LyricsShareBrandMark.GLYPH_ASPECT_RATIO,
             metrics.markWidthPx / metrics.markHeightPx,
             1e-4f,
         )
-        assertTrue("Optical gap must be tight and positive", metrics.gapPx > 0f && metrics.gapPx < textSize * 0.1f)
+        assertEquals(textSize * BRAND_MARK_GAP_RATIO, metrics.gapPx, 1e-4f)
+        assertTrue(
+            "Optical gap should apply slight negative kerning without overlapping 'e'",
+            metrics.gapPx <= 0f && metrics.gapPx > -textSize * 0.05f,
+        )
+        assertTrue("Effective advance width must remain positive", metrics.markWidthPx + metrics.gapPx > 0f)
         assertEquals(-metrics.markHeightPx, metrics.markTopOffsetFromBaselinePx, 1e-4f)
 
         val zeroMetrics = computeLyricsShareBrandMetrics(-10f)

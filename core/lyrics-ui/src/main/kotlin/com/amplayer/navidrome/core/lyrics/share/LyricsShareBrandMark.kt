@@ -29,8 +29,8 @@ import com.amplayer.navidrome.core.model.AppBrand
 
 internal const val LIVE_LYRICS_BRAND_SEPARATOR: String = " · "
 internal const val LIVE_LYRICS_BRAND_TAGLINE: String = "Live Lyrics"
-internal const val BRAND_MARK_HEIGHT_RATIO: Float = 0.80f
-internal const val BRAND_MARK_GAP_RATIO: Float = 0.025f
+internal const val BRAND_MARK_HEIGHT_RATIO: Float = 0.86f
+internal const val BRAND_MARK_GAP_RATIO: Float = -0.01f
 internal const val LYRICS_SHARE_BRAND_FOOTER_TAG: String = "lyrics_share_brand_footer"
 
 private const val INLINE_BRAND_MARK_ID: String = "weilox_brand_w"
@@ -196,7 +196,7 @@ internal fun computeLyricsShareBrandMetrics(textSizePx: Float): LyricsShareBrand
     val safeSize = textSizePx.coerceAtLeast(0f)
     val markHeight = safeSize * BRAND_MARK_HEIGHT_RATIO
     val markWidth = markHeight * LyricsShareBrandMark.GLYPH_ASPECT_RATIO
-    val gap = safeSize * BRAND_MARK_GAP_RATIO
+    val gap = if (safeSize == 0f) 0f else safeSize * BRAND_MARK_GAP_RATIO
     return LyricsShareBrandMetrics(
         markWidthPx = markWidth,
         markHeightPx = markHeight,
@@ -344,7 +344,7 @@ internal fun LyricsShareBrandFooter(
             emptyMap()
         } else {
             val metrics = computeLyricsShareBrandMetrics(fontSize.value)
-            val slotWidth = (metrics.markWidthPx + metrics.gapPx).sp
+            val slotWidth = (metrics.markWidthPx + metrics.gapPx).coerceAtLeast(0f).sp
             val slotHeight = metrics.markHeightPx.sp
             mapOf(
                 INLINE_BRAND_MARK_ID to InlineTextContent(

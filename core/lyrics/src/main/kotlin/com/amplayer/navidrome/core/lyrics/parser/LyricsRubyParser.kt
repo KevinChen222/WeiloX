@@ -22,6 +22,7 @@ internal object LyricsRubyParser {
 
     private const val FULLWIDTH_OPEN: Char = '\uFF08'
     private const val FULLWIDTH_CLOSE: Char = '\uFF09'
+    private const val FULLWIDTH_SPACE: Char = '\u3000'
     private const val PROLONGED_SOUND_MARK: Char = '\u30FC'
     private const val IDEOGRAPHIC_ITERATION: Char = '\u3005'
     private const val IDEOGRAPHIC_CLOSING: Char = '\u3006'
@@ -75,7 +76,7 @@ internal object LyricsRubyParser {
         }
 
         if (line.words.isEmpty()) {
-            if (!containsParen(line.text)) {
+            if (line.rubySpans.isNotEmpty() || !containsParen(line.text)) {
                 return if (updatedBg === line.backgroundLines) line else line.copy(backgroundLines = updatedBg)
             }
             val parsed = parseInlineFurigana(line.text)
@@ -125,17 +126,30 @@ internal object LyricsRubyParser {
                     val reading = rawText.substring(i + 1, closeIdx)
                     if (isValidFuriganaReading(reading)) {
                         val minStemStart = spans.lastOrNull()?.endIndex ?: 0
-                        val stemStart = findKanjiStemStart(out, minStemStart)
-                        val stemLen = out.length - stemStart
+                        val stemEnd = trimTrailingInlineSpaces(out, minStemStart)
+                        val hadLeadingSpace = stemEnd < out.length
+                        val stemStart = findKanjiStemStart(out, minStemStart, stemEnd)
+                        val stemLen = stemEnd - stemStart
                         if (stemLen > 0 && isPlausibleReadingLength(stemLen, reading.length)) {
+                            if (hadLeadingSpace) {
+                                out.setLength(stemEnd)
+                            }
                             spans.add(
                                 LyricRubySpan(
                                     startIndex = stemStart,
-                                    endIndex = out.length,
+                                    endIndex = stemEnd,
                                     text = reading,
                                 ),
                             )
                             i = closeIdx + 1
+                            if (
+                                hadLeadingSpace &&
+                                i + 1 < length &&
+                                isInlineRubySpace(rawText[i]) &&
+                                isJapaneseChar(rawText[i + 1])
+                            ) {
+                                i += 1
+                            }
                             continue
                         }
                     }
@@ -156,45 +170,78 @@ internal object LyricsRubyParser {
         var changed = false
         val out = ArrayList<LyricWord>(words.size)
 
-        for (word in words) {
-            var currentWord = word
+        for (wordIndex in words.indices) {
+            var currentWord = words[wordIndex]
 
-            // Handle furigana placed at the start of a token immediately following an unspaced
-            // kanji word (e.g. token 0 = kanji, token 1 = "(reading)" or "(reading)okurigana").
-            if (out.isNotEmpty() && !out.last().isTrailingSpace && currentWord.text.isNotEmpty()) {
-                val expectedClose = matchingCloseParen(currentWord.text[0])
-                if (expectedClose != null) {
-                    val closeIdx = findClosingParen(currentWord.text, 1, expectedClose)
-                    if (closeIdx > 1) {
-                        val reading = currentWord.text.substring(1, closeIdx)
-                        val prev = out.last()
-                        val minStemStart = prev.rubySpans.lastOrNull()?.endIndex ?: 0
-                        val stemStart = findKanjiStemStart(prev.text, minStemStart)
-                        val stemLen = prev.text.length - stemStart
-                        if (stemLen > 0 && isValidFuriganaReading(reading) && isPlausibleReadingLength(stemLen, reading.length)) {
-                            val newSpan = LyricRubySpan(stemStart, prev.text.length, reading)
-                            val remainder = currentWord.text.substring(closeIdx + 1)
-                            val mergedEnd = if (remainder.isEmpty()) {
-                                maxOf(prev.endTimeMs, currentWord.endTimeMs)
-                            } else {
-                                prev.endTimeMs
+            // Handle furigana placed at the start of a token following a kanji word, with or
+            // without an intervening space (e.g. token 0 = kanji, token 1 = "(reading)").
+            if (out.isNotEmpty() && currentWord.text.isNotEmpty()) {
+                val openIdx = countLeadingInlineSpaces(currentWord.text)
+                if (openIdx < currentWord.text.length) {
+                    val expectedClose = matchingCloseParen(currentWord.text[openIdx])
+                    if (expectedClose != null) {
+                        val closeIdx = findClosingParen(currentWord.text, openIdx + 1, expectedClose)
+                        if (closeIdx > openIdx + 1) {
+                            val reading = currentWord.text.substring(openIdx + 1, closeIdx)
+                            val prev = out.last()
+                            val minStemStart = prev.rubySpans.lastOrNull()?.endIndex ?: 0
+                            val stemEnd = trimTrailingInlineSpaces(prev.text, minStemStart)
+                            val hadPrevTrailingSpace = stemEnd < prev.text.length
+                            val hadSpaceBeforeParen = prev.isTrailingSpace || openIdx > 0 || hadPrevTrailingSpace
+                            val stemStart = findKanjiStemStart(prev.text, minStemStart, stemEnd)
+                            val stemLen = stemEnd - stemStart
+                            if (stemLen > 0 && isValidFuriganaReading(reading) && isPlausibleReadingLength(stemLen, reading.length)) {
+                                val newSpan = LyricRubySpan(stemStart, stemEnd, reading)
+                                val rawRemainder = currentWord.text.substring(closeIdx + 1)
+                                val remainder = if (
+                                    hadSpaceBeforeParen &&
+                                    rawRemainder.length >= 2 &&
+                                    isInlineRubySpace(rawRemainder[0]) &&
+                                    isJapaneseChar(rawRemainder[1])
+                                ) {
+                                    rawRemainder.substring(1)
+                                } else {
+                                    rawRemainder
+                                }
+                                val mergedText = if (hadPrevTrailingSpace) prev.text.substring(0, stemEnd) else prev.text
+                                val mergedEnd = if (remainder.isEmpty()) {
+                                    maxOf(prev.endTimeMs, currentWord.endTimeMs)
+                                } else {
+                                    prev.endTimeMs
+                                }
+                                val nextFirstChar = words.getOrNull(wordIndex + 1)?.text?.firstOrNull()
+                                val mergedTrailingSpace = if (remainder.isEmpty()) {
+                                    if (
+                                        hadSpaceBeforeParen &&
+                                        currentWord.isTrailingSpace &&
+                                        nextFirstChar != null &&
+                                        isJapaneseChar(nextFirstChar)
+                                    ) {
+                                        false
+                                    } else {
+                                        currentWord.isTrailingSpace
+                                    }
+                                } else {
+                                    false
+                                }
+                                out[out.lastIndex] = prev.copy(
+                                    text = mergedText,
+                                    endTimeMs = mergedEnd,
+                                    isTrailingSpace = mergedTrailingSpace,
+                                    rubySpans = (prev.rubySpans + newSpan).toImmutableList(),
+                                )
+                                changed = true
+                                if (remainder.isEmpty()) {
+                                    continue
+                                }
+                                currentWord = currentWord.copy(text = remainder)
                             }
-                            out[out.lastIndex] = prev.copy(
-                                endTimeMs = mergedEnd,
-                                isTrailingSpace = if (remainder.isEmpty()) currentWord.isTrailingSpace else prev.isTrailingSpace,
-                                rubySpans = (prev.rubySpans + newSpan).toImmutableList(),
-                            )
-                            changed = true
-                            if (remainder.isEmpty()) {
-                                continue
-                            }
-                            currentWord = currentWord.copy(text = remainder)
                         }
                     }
                 }
             }
 
-            if (containsParen(currentWord.text)) {
+            if (currentWord.rubySpans.isEmpty() && containsParen(currentWord.text)) {
                 val parsed = parseInlineFurigana(currentWord.text)
                 if (parsed.rubySpans.isNotEmpty()) {
                     changed = true
@@ -253,8 +300,8 @@ internal object LyricsRubyParser {
         return hasKanaLetter
     }
 
-    private fun findKanjiStemStart(text: CharSequence, minStart: Int): Int {
-        var idx = text.length
+    private fun findKanjiStemStart(text: CharSequence, minStart: Int, endIndex: Int = text.length): Int {
+        var idx = endIndex
         var hasHanIdeograph = false
         while (idx > minStart) {
             val ch = text[idx - 1]
@@ -265,7 +312,7 @@ internal object LyricsRubyParser {
                 idx -= 1
             } else if (
                 (ch == SMALL_KE || ch == SMALL_KA) &&
-                idx < text.length &&
+                idx < endIndex &&
                 idx - 1 > minStart &&
                 isHanIdeograph(text[idx - 2]) &&
                 isHanIdeograph(text[idx])
@@ -275,8 +322,35 @@ internal object LyricsRubyParser {
                 break
             }
         }
-        return if (hasHanIdeograph) idx else text.length
+        return if (hasHanIdeograph) idx else endIndex
     }
+
+    private fun trimTrailingInlineSpaces(text: CharSequence, minStart: Int): Int {
+        var idx = text.length
+        while (idx > minStart && isInlineRubySpace(text[idx - 1])) {
+            idx -= 1
+        }
+        return idx
+    }
+
+    private fun countLeadingInlineSpaces(text: CharSequence): Int {
+        var idx = 0
+        while (idx < text.length && isInlineRubySpace(text[idx])) {
+            idx += 1
+        }
+        return idx
+    }
+
+    private fun isInlineRubySpace(ch: Char): Boolean = ch == ' ' || ch == FULLWIDTH_SPACE
+
+    private fun isJapaneseChar(ch: Char): Boolean =
+        isHiragana(ch) ||
+            isKatakana(ch) ||
+            isHanIdeograph(ch) ||
+            ch == PROLONGED_SOUND_MARK ||
+            ch == IDEOGRAPHIC_ITERATION ||
+            ch == IDEOGRAPHIC_CLOSING ||
+            ch == IDEOGRAPHIC_ZERO
 
     private fun isPlausibleReadingLength(kanjiCount: Int, readingLength: Int): Boolean =
         readingLength <= minOf(MAX_READING_LENGTH, kanjiCount * 5 + 1)

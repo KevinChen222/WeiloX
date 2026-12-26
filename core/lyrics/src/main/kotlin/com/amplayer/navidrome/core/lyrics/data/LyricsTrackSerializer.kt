@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.lyrics.data
 
+import com.amplayer.navidrome.core.lyrics.parser.LyricsRubyParser
 import com.amplayer.navidrome.core.model.LyricLine
 import com.amplayer.navidrome.core.model.LyricRubySpan
 import com.amplayer.navidrome.core.model.LyricWord
@@ -45,10 +46,11 @@ object LyricsTrackSerializer {
         val dto = json.decodeFromString(SerializedLyricsTrack.serializer(), payload)
         val source = overrideSource
             ?: runCatching { LyricsSource.valueOf(dto.source) }.getOrDefault(LyricsSource.LOCAL_CACHE)
+        val decodedLines = LyricsRubyParser.extractTrackFurigana(dto.lines.map { it.toDomain() })
         LyricsTrack(
             songId = songId,
             serverId = serverId,
-            lines = dto.lines.map { it.toDomain() }.toImmutableList(),
+            lines = decodedLines.toImmutableList(),
             source = source,
             language = dto.language,
             displayTitle = dto.displayTitle,

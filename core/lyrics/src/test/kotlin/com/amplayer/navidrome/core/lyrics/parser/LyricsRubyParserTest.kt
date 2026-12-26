@@ -77,9 +77,10 @@ class LyricsRubyParserTest {
             "君と歌う（合唱）",
             "（コーラス）君の歌",
             "夢（コーラス）",
+            "夢 （コーラス）",
+            "最後 (Yeah)",
             "恋の季節（1番）",
             "Repeat (2x)",
-            "誰 （だれ）",
             "誰（だれ)",
             "誰（だ（れ））",
             "未注音漢字そのまま",
@@ -170,5 +171,46 @@ class LyricsRubyParserTest {
         assertEquals(2, line.words.size)
         assertEquals(listOf(LyricRubySpan(0, 1, "お")), line.words[0].rubySpans)
         assertEquals(listOf(LyricRubySpan(0, 1, "こい")), line.words[1].rubySpans)
+    }
+
+    @Test
+    fun `parses spaced ASCII and fullwidth furigana while preserving English word spacing`() {
+        val fullWidthSpaced = LyricsRubyParser.parseInlineFurigana("最后 （さいご） のキスは")
+        assertEquals("最后のキスは", fullWidthSpaced.baseText)
+        assertEquals(listOf(LyricRubySpan(0, 2, "さいご")), fullWidthSpaced.rubySpans)
+
+        val halfWidthSpaced = LyricsRubyParser.parseInlineFurigana("最後 (さいご) のキスは")
+        assertEquals("最後のキスは", halfWidthSpaced.baseText)
+        assertEquals(listOf(LyricRubySpan(0, 2, "さいご")), halfWidthSpaced.rubySpans)
+
+        val fullwidthSpace = LyricsRubyParser.parseInlineFurigana("最後\u3000（さいご）\u3000のキスは")
+        assertEquals("最後のキスは", fullwidthSpace.baseText)
+        assertEquals(listOf(LyricRubySpan(0, 2, "さいご")), fullwidthSpace.rubySpans)
+
+        val trailingKanji = LyricsRubyParser.parseInlineFurigana("誰 （だれ）")
+        assertEquals("誰", trailingKanji.baseText)
+        assertEquals(listOf(LyricRubySpan(0, 1, "だれ")), trailingKanji.rubySpans)
+
+        val beforeEnglish = LyricsRubyParser.parseInlineFurigana("最后 （さいご） Kiss (Yeah)")
+        assertEquals("最后 Kiss (Yeah)", beforeEnglish.baseText)
+        assertEquals(listOf(LyricRubySpan(0, 2, "さいご")), beforeEnglish.rubySpans)
+
+        val spacedCrossWordLine = LyricLine(
+            startTimeMs = 1_000L,
+            endTimeMs = 3_000L,
+            text = "最后 （さいご） のキスは",
+            words = persistentListOf(
+                LyricWord("最后", 1_000L, 1_500L, isTrailingSpace = true),
+                LyricWord("（さいご）", 1_500L, 1_700L, isTrailingSpace = true),
+                LyricWord("のキスは", 1_700L, 3_000L),
+            ),
+        )
+        val extractedWords = LyricsRubyParser.extractLineFurigana(spacedCrossWordLine)
+        assertEquals("最后のキスは", extractedWords.text)
+        assertEquals(2, extractedWords.words.size)
+        assertEquals("最后", extractedWords.words[0].text)
+        assertFalse(extractedWords.words[0].isTrailingSpace)
+        assertEquals(listOf(LyricRubySpan(0, 2, "さいご")), extractedWords.words[0].rubySpans)
+        assertEquals("のキスは", extractedWords.words[1].text)
     }
 }
