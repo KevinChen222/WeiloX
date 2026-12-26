@@ -6,8 +6,9 @@ import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphEngine
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.ui.player.SUBVIEW_TRANSITION_CLOSE_STIFFNESS
 import com.amplayer.navidrome.ui.player.SUBVIEW_TRANSITION_DAMPING
-import com.amplayer.navidrome.ui.player.SUBVIEW_TRANSITION_STIFFNESS
+import com.amplayer.navidrome.ui.player.SUBVIEW_TRANSITION_OPEN_STIFFNESS
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -364,9 +365,35 @@ class PlayerSheetMotionMathTest {
     }
 
     @Test
-    fun `NowPlaying subview transition spring uses calm Apple Music cadence`() {
-        assertEquals(0.94f, SUBVIEW_TRANSITION_DAMPING, 1e-5f)
-        assertEquals(210f, SUBVIEW_TRANSITION_STIFFNESS, 1e-5f)
+    fun `NowPlaying subview transition springs use directional snappy iOS cadence`() {
+        assertEquals(0.92f, SUBVIEW_TRANSITION_DAMPING, 1e-5f)
+        assertEquals(480f, SUBVIEW_TRANSITION_OPEN_STIFFNESS, 1e-5f)
+        assertEquals(560f, SUBVIEW_TRANSITION_CLOSE_STIFFNESS, 1e-5f)
+        assertTrue(SUBVIEW_TRANSITION_CLOSE_STIFFNESS > SUBVIEW_TRANSITION_OPEN_STIFFNESS)
+
+        val openSeries = AmJellyPhysics.simulateSpringTrajectory(
+            start = 0f,
+            target = 1f,
+            profile = com.amplayer.navidrome.core.designsystem.motion.AmJellySpringProfile(
+                dampingRatio = SUBVIEW_TRANSITION_DAMPING,
+                stiffness = SUBVIEW_TRANSITION_OPEN_STIFFNESS,
+            ),
+            durationSeconds = 0.40f,
+            fps = 60,
+        )
+        val closeSeries = AmJellyPhysics.simulateSpringTrajectory(
+            start = 1f,
+            target = 0f,
+            profile = com.amplayer.navidrome.core.designsystem.motion.AmJellySpringProfile(
+                dampingRatio = SUBVIEW_TRANSITION_DAMPING,
+                stiffness = SUBVIEW_TRANSITION_CLOSE_STIFFNESS,
+            ),
+            durationSeconds = 0.40f,
+            fps = 60,
+        )
+        // Open reaches >= 96% within ~233-267ms (frame 15-16 @ 60fps); close reaches <= 4% within ~200-250ms (frame 14-15)
+        assertTrue("Open must reach >= 0.96f by 267ms (got ${openSeries[16]})", openSeries[16] >= 0.96f)
+        assertTrue("Close must reach <= 0.04f by 250ms (got ${closeSeries[15]})", closeSeries[15] <= 0.04f)
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -10,11 +11,13 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
+import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerDynamicArtworkActiveProvider
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerLongPressMenuCallbacks
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.ui.artwork.rememberAnimatedArtworkRuntime
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
@@ -31,6 +34,7 @@ import com.amplayer.navidrome.ui.player.NowPlayingQueueActions
 import com.amplayer.navidrome.ui.player.NowPlayingTransportActions
 import com.amplayer.navidrome.ui.player.PlaybackPositionSource
 import com.amplayer.navidrome.ui.player.SleepTimerSource
+import ui.feice.mochi.anim.mochiReduceMotion
 
 /**
  * Layer 2 Full-Screen Fluid Now Playing Sheet host.
@@ -98,53 +102,74 @@ internal fun AppShellPlayerOverlayHost(
         isOledMode = amColors.isOled,
         isDarkTheme = amColors.isDark,
     )
-
-    PlayerSheetOverlay(
-        sheetState = playerSheetState,
-        enabled = activeServerId != null && miniSnapshot != null,
-        sharedCoverRequest = miniSnapshot?.let { snap ->
-            snap.coverArtId?.takeUnless(String::isBlank)?.let { coverId ->
-                SubsonicCoverRequest(snap.serverId, coverId, CoverArtTier.ORIGINAL, snap.coverAlbum)
+    val animatedArtworkRuntime = rememberAnimatedArtworkRuntime()
+    val reduceMotion = mochiReduceMotion()
+    val dynamicArtworkActiveProvider: () -> Boolean = remember(
+        animatedArtworkRuntime,
+        libraryBrowseViewModel,
+        reduceMotion,
+    ) {
+        {
+            if (reduceMotion || animatedArtworkRuntime == null) {
+                false
+            } else {
+                animatedArtworkRuntime.hasCachedForSongSync(
+                    libraryBrowseViewModel.nowPlayingPlaybackState.value.currentSong,
+                )
             }
-        },
-        sharedCoverTitle = miniSnapshot?.title,
-        miniPlayerArtworkBounds = morphAnchors.miniArtworkBounds,
-        miniContainerBounds = morphAnchors.miniContainerBounds,
-        miniPlayerArtist = miniSnapshot?.displayArtist,
-        ambientPalette = nowPlayingAmbient.palette,
-        heroArtworkBounds = morphAnchors.heroArtworkBounds,
-        isPlaying = miniSnapshot?.isPlaying ?: false,
-        compactArtworkBounds = morphAnchors.compactArtworkBounds,
-        useCompactArtworkAnchor = morphAnchors.isNowPlayingCompactArtworkActive,
-        interceptBackForSubView = morphAnchors.isNowPlayingSubViewActive,
-        miniPlayerData = currentMiniPlayerData,
-        compactMode = morphAnchors.isMiniPlayerCompact,
-        backdropDarknessProvider = backdropDarknessProvider,
-        longPressMenuCallbacks = miniPlayerLongPressMenuCallbacks,
-        isOccludedByModal = isOccludedByModal,
-    ) { expandProgress, isExpanded ->
-        NowPlayingFullScreenHost(
-            activeServerId = activeServerId,
-            libraryBrowseViewModel = libraryBrowseViewModel,
-            uiSettingsViewModel = uiSettingsViewModel,
-            lyricsViewModel = lyricsViewModel,
-            downloadsViewModel = downloadsViewModel,
-            navState = navState,
-            playerSheetState = playerSheetState,
-            albumZoomController = albumZoomController,
-            morphAnchors = morphAnchors,
-            nowPlayingAmbient = nowPlayingAmbient,
-            expandProgress = expandProgress,
-            isExpanded = isExpanded,
-            isWideLayout = isWideLayout,
-            onRemediatePluginPlaybackError = onRemediatePluginPlaybackError,
-            canSyncRemotePlayQueue = canSyncRemotePlayQueue,
-            isSyncingRemotePlayQueue = isSyncingRemotePlayQueue,
-            remotePlayQueuePrompt = remotePlayQueuePrompt,
-            onSyncRemotePlayQueueNow = onSyncRemotePlayQueueNow,
-            onAdoptRemotePlayQueue = onAdoptRemotePlayQueue,
-            onDismissRemotePlayQueuePrompt = onDismissRemotePlayQueuePrompt,
-        )
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalMiniPlayerDynamicArtworkActiveProvider provides dynamicArtworkActiveProvider,
+    ) {
+        PlayerSheetOverlay(
+            sheetState = playerSheetState,
+            enabled = activeServerId != null && miniSnapshot != null,
+            sharedCoverRequest = miniSnapshot?.let { snap ->
+                snap.coverArtId?.takeUnless(String::isBlank)?.let { coverId ->
+                    SubsonicCoverRequest(snap.serverId, coverId, CoverArtTier.ORIGINAL, snap.coverAlbum)
+                }
+            },
+            sharedCoverTitle = miniSnapshot?.title,
+            miniPlayerArtworkBounds = morphAnchors.miniArtworkBounds,
+            miniContainerBounds = morphAnchors.miniContainerBounds,
+            miniPlayerArtist = miniSnapshot?.displayArtist,
+            ambientPalette = nowPlayingAmbient.palette,
+            heroArtworkBounds = morphAnchors.heroArtworkBounds,
+            isPlaying = miniSnapshot?.isPlaying ?: false,
+            compactArtworkBounds = morphAnchors.compactArtworkBounds,
+            useCompactArtworkAnchor = morphAnchors.isNowPlayingCompactArtworkActive,
+            interceptBackForSubView = morphAnchors.isNowPlayingSubViewActive,
+            miniPlayerData = currentMiniPlayerData,
+            compactMode = morphAnchors.isMiniPlayerCompact,
+            backdropDarknessProvider = backdropDarknessProvider,
+            longPressMenuCallbacks = miniPlayerLongPressMenuCallbacks,
+            isOccludedByModal = isOccludedByModal,
+        ) { expandProgress, isExpanded ->
+            NowPlayingFullScreenHost(
+                activeServerId = activeServerId,
+                libraryBrowseViewModel = libraryBrowseViewModel,
+                uiSettingsViewModel = uiSettingsViewModel,
+                lyricsViewModel = lyricsViewModel,
+                downloadsViewModel = downloadsViewModel,
+                navState = navState,
+                playerSheetState = playerSheetState,
+                albumZoomController = albumZoomController,
+                morphAnchors = morphAnchors,
+                nowPlayingAmbient = nowPlayingAmbient,
+                expandProgress = expandProgress,
+                isExpanded = isExpanded,
+                isWideLayout = isWideLayout,
+                onRemediatePluginPlaybackError = onRemediatePluginPlaybackError,
+                canSyncRemotePlayQueue = canSyncRemotePlayQueue,
+                isSyncingRemotePlayQueue = isSyncingRemotePlayQueue,
+                remotePlayQueuePrompt = remotePlayQueuePrompt,
+                onSyncRemotePlayQueueNow = onSyncRemotePlayQueueNow,
+                onAdoptRemotePlayQueue = onAdoptRemotePlayQueue,
+                onDismissRemotePlayQueuePrompt = onDismissRemotePlayQueuePrompt,
+            )
+        }
     }
 }
 

@@ -40,8 +40,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.lyrics.ui.LyricsControlsAutoHideMath
@@ -51,6 +53,8 @@ import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerHeroArtworkVisibleProvider
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
+import com.amplayer.navidrome.ui.artwork.LocalNowPlayingAnimatedHandoffProgress
+import com.amplayer.navidrome.ui.artwork.computeControlsDynamicChromeAlpha
 
 /**
  * Portrait Now Playing stage hosting the shared-element artwork morph between Controls and
@@ -80,6 +84,7 @@ internal fun NowPlayingPortraitStage(
     val haptics = rememberAmHaptics()
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
     val heroArtworkVisibleProvider = LocalMiniPlayerHeroArtworkVisibleProvider.current
+    val animatedHandoffProvider = LocalNowPlayingAnimatedHandoffProgress.current
 
     var controlsHeroRect by remember { mutableStateOf<Rect?>(null) }
     var stageOriginInRoot by remember { mutableStateOf(Offset.Zero) }
@@ -88,46 +93,34 @@ internal fun NowPlayingPortraitStage(
 
     val canMorphArtwork = controlsHeroRect != null && chromeState.compactHeaderArtRect != null
     val isMorphingArtworkProvider: () -> Boolean = remember(detailProgress, canMorphArtwork) {
-        {
-            canMorphArtwork &&
+        { canMorphArtwork && NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(detailProgress.value) }
+    }
+    val hideCompactArtworkForMorph by remember(detailProgress, canMorphArtwork, chromeState.compactHeaderArtRect, animatedHandoffProvider) {
+        derivedStateOf {
+            val hasDynamic = (animatedHandoffProvider?.invoke() ?: 0f) > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
+            (canMorphArtwork || (hasDynamic && chromeState.compactHeaderArtRect != null)) &&
                 NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(detailProgress.value)
         }
     }
-    val isMorphingArtwork by remember(isMorphingArtworkProvider) {
-        derivedStateOf { isMorphingArtworkProvider() }
-    }
     val isMorphMounted by remember(detailProgress, canMorphArtwork, chromeState.subView) {
         derivedStateOf {
-            canMorphArtwork &&
-                NowPlayingSubViewCoverShadowMath.shouldMountMorphLayers(
-                    detailProgress = detailProgress.value,
-                    isTargetControls = chromeState.subView == NowPlayingSubView.CONTROLS,
-                    isAnimating = detailProgress.isRunning,
-                )
+            canMorphArtwork && NowPlayingSubViewCoverShadowMath.shouldMountMorphLayers(
+                detailProgress.value, chromeState.subView == NowPlayingSubView.CONTROLS, detailProgress.isRunning,
+            )
         }
     }
     val showControlsLayer by remember(detailProgress, chromeState.subView) {
-        derivedStateOf {
-            detailProgress.value < 0.99998f || chromeState.subView == NowPlayingSubView.CONTROLS
-        }
+        derivedStateOf { detailProgress.value < 0.99998f || chromeState.subView == NowPlayingSubView.CONTROLS }
     }
     val showDetailLayer by remember(detailProgress, chromeState.subView) {
-        derivedStateOf {
-            detailProgress.value > 0.00002f || chromeState.subView != NowPlayingSubView.CONTROLS
-        }
+        derivedStateOf { detailProgress.value > 0.00002f || chromeState.subView != NowPlayingSubView.CONTROLS }
     }
     val isClosingDetailToControls = chromeState.subView == NowPlayingSubView.CONTROLS
     val coverProgressProvider: () -> Float = remember(detailProgress) {
         { NowPlayingSubViewCoverShadowMath.coverProgressFromDetailProgress(detailProgress.value) }
     }
     val visibleForSheetProvider: () -> Boolean = remember(heroArtworkVisibleProvider, expandProgress) {
-        {
-            heroArtworkVisibleProvider?.invoke()
-                ?: PlayerSheetMotionMath.isHeroArtworkVisible(
-                    progress = expandProgress(),
-                    hideForSubViewMorph = false,
-                )
-        }
+        { heroArtworkVisibleProvider?.invoke() ?: PlayerSheetMotionMath.isHeroArtworkVisible(expandProgress(), false) }
     }
 
     BoxWithConstraints(
@@ -193,9 +186,18 @@ internal fun NowPlayingPortraitStage(
                     .zIndex(if (isClosingDetailToControls) 2f else 1f)
                     .padding(bottom = consoleMetrics.reservedHeight)
                     .graphicsLayer {
-                        alpha = NowPlayingSubViewCoverShadowMath.computeControlsChromeAlpha(
-                            coverProgressProvider(),
-                        )
+                        val staticAlpha = NowPlayingSubViewCoverShadowMath.computeControlsChromeAlpha(coverProgressProvider())
+                        val dynamicBlend = animatedHandoffProvider?.invoke() ?: 0f
+                        if (dynamicBlend > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) {
+                            val blendT = AnimatedArtworkTransitionMath.smoothstep(dynamicBlend)
+                            val dynamicAlpha = computeControlsDynamicChromeAlpha(detailProgress.value, isClosingDetailToControls)
+                            alpha = lerp(staticAlpha, dynamicAlpha, blendT)
+                            translationY = (1f - dynamicAlpha) * blendT *
+                                (if (isClosingDetailToControls) 14.dp.toPx() else -12.dp.toPx())
+                        } else {
+                            alpha = staticAlpha
+                            translationY = 0f
+                        }
                     },
             )
         }
@@ -220,7 +222,7 @@ internal fun NowPlayingPortraitStage(
                     onOpenGoToMenu = { bounds, anchorId -> stageActions.onOpenGoToMenu(bounds, true, anchorId) },
                     goToMenuAnchorId = NOW_PLAYING_COMPACT_GOTO_ANCHOR_ID,
                     onGoToAnchorBoundsChanged = stageActions.onCompactGoToAnchorRectChanged,
-                    hideArtworkForMorph = isMorphingArtwork,
+                    hideArtworkForMorph = hideCompactArtworkForMorph,
                     expandProgress = expandProgress,
                     rootCoordinatesProvider = rootCoordinatesProvider,
                     onArtworkBoundsChanged = { rect ->
@@ -396,34 +398,13 @@ internal fun NowPlayingPortraitStage(
         // Unified persistent bottom playback console + bottom dock across Controls,
         // Lyrics, and Queue: stays mounted in place with identical geometry/spacing
         // across all three states, and only auto-hides in Lyrics Focus Mode.
+        val showStiffness = motionConfig.effectiveStiffness(LyricsControlsAutoHideMath.CONTROLS_FADE_SPRING_STIFFNESS_SHOW)
         AnimatedVisibility(
             visible = chromeState.lyricsControlsShown,
-            enter = slideInVertically(
-                animationSpec = spring(
-                    dampingRatio = 1f,
-                    stiffness = motionConfig.effectiveStiffness(
-                        LyricsControlsAutoHideMath.CONTROLS_FADE_SPRING_STIFFNESS_SHOW,
-                    ),
-                ),
-            ) { it } + fadeIn(
-                animationSpec = spring(
-                    dampingRatio = 1f,
-                    stiffness = motionConfig.effectiveStiffness(
-                        LyricsControlsAutoHideMath.CONTROLS_FADE_SPRING_STIFFNESS_SHOW,
-                    ),
-                ),
-            ),
-            exit = slideOutVertically(
-                animationSpec = spring(
-                    dampingRatio = 1f,
-                    stiffness = motionConfig.effectiveStiffness(220f),
-                ),
-            ) { it } + fadeOut(
-                animationSpec = spring(
-                    dampingRatio = 1f,
-                    stiffness = motionConfig.effectiveStiffness(260f),
-                ),
-            ),
+            enter = slideInVertically(spring(dampingRatio = 1f, stiffness = showStiffness)) { it } +
+                fadeIn(spring(dampingRatio = 1f, stiffness = showStiffness)),
+            exit = slideOutVertically(spring(dampingRatio = 1f, stiffness = motionConfig.effectiveStiffness(220f))) { it } +
+                fadeOut(spring(dampingRatio = 1f, stiffness = motionConfig.effectiveStiffness(260f))),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()

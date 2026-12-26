@@ -404,12 +404,13 @@ fun NowPlayingFullScreen(
     }
 
     LaunchedEffect(uiController.subView, motionConfig) {
-        val target = if (uiController.subView == NowPlayingSubView.CONTROLS) 0f else 1f
+        val isClosing = uiController.subView == NowPlayingSubView.CONTROLS
+        val stiffness = if (isClosing) SUBVIEW_TRANSITION_CLOSE_STIFFNESS else SUBVIEW_TRANSITION_OPEN_STIFFNESS
         detailProgress.animateTo(
-            targetValue = target,
+            targetValue = if (isClosing) 0f else 1f,
             animationSpec = spring(
                 dampingRatio = SUBVIEW_TRANSITION_DAMPING,
-                stiffness = motionConfig.effectiveStiffness(SUBVIEW_TRANSITION_STIFFNESS),
+                stiffness = motionConfig.effectiveStiffness(stiffness),
                 visibilityThreshold = NowPlayingSubViewCoverShadowMath.SUBVIEW_TRANSITION_VISIBILITY_THRESHOLD,
             ),
         )
@@ -571,6 +572,15 @@ fun NowPlayingFullScreen(
                     NowPlayingAnimatedArtworkBackdropLayer(
                         animatedArtwork, isWideLayout, playbackState.isPlaying, isPortraitSubViewActive,
                         { detailProgress.value }, { compactHeaderArtRect != null }, Modifier.fillMaxSize(),
+                    )
+                    // Z3 behind Column(.statusBarsPadding()) so drag handle, controls, compact
+                    // header text, lyrics/queue, scrubber, transport, volume, and dock stay in front.
+                    NowPlayingAnimatedSubViewMorphOverlay(
+                        binding = animatedArtwork, currentSong = currentSong,
+                        isTargetControls = uiController.subView == NowPlayingSubView.CONTROLS,
+                        isWideLayout = isWideLayout, detailProgress = detailProgress,
+                        expandProgress = expandProgress, rootCoordinatesProvider = { fullScreenRootCoords },
+                        compactHeaderArtRect = compactHeaderArtRect,
                     )
 
                     CompositionLocalProvider(LocalLiquidBackdrop provides activeNowPlayingBackdrop) {
@@ -803,13 +813,6 @@ fun NowPlayingFullScreen(
                             }
                         }
                     }
-                    NowPlayingAnimatedSubViewMorphOverlay(
-                        binding = animatedArtwork, currentSong = currentSong,
-                        isTargetControls = uiController.subView == NowPlayingSubView.CONTROLS,
-                        isWideLayout = isWideLayout, detailProgress = detailProgress,
-                        expandProgress = expandProgress, rootCoordinatesProvider = { fullScreenRootCoords },
-                        compactHeaderArtRect = compactHeaderArtRect,
-                    )
                 }
 
                 // Mounted as a sibling outside nowPlayingMenuBackdrop so live glass samples and blurs
@@ -917,19 +920,13 @@ private fun NowPlayingBackdropLayer(
         }
     }
     FluidArtworkBackground(
-        palette = ambient.palette,
-        coverArtId = coverArtId,
-        isPlaying = isPlaying,
-        isExpanded = isExpanded,
-        isDarkTheme = isDarkTheme,
-        isOledMode = isOledMode,
-        darkenBoost = darkenBoost,
-        isPausedByModal = isPausedByModal,
-        artworkBitmap = ambient.bitmap,
-        cacheFramesAcrossHighRefresh = cacheFramesAcrossHighRefresh,
-        modifier = modifier,
+        palette = ambient.palette, coverArtId = coverArtId, isPlaying = isPlaying, isExpanded = isExpanded,
+        isDarkTheme = isDarkTheme, isOledMode = isOledMode, darkenBoost = darkenBoost,
+        isPausedByModal = isPausedByModal, artworkBitmap = ambient.bitmap,
+        cacheFramesAcrossHighRefresh = cacheFramesAcrossHighRefresh, modifier = modifier,
     )
 }
 
-internal const val SUBVIEW_TRANSITION_DAMPING: Float = 0.94f
-internal const val SUBVIEW_TRANSITION_STIFFNESS: Float = 210f
+internal const val SUBVIEW_TRANSITION_DAMPING: Float = 0.92f
+internal const val SUBVIEW_TRANSITION_OPEN_STIFFNESS: Float = 480f
+internal const val SUBVIEW_TRANSITION_CLOSE_STIFFNESS: Float = 560f

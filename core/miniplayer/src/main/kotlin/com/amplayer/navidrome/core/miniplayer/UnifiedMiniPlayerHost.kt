@@ -278,6 +278,7 @@ fun UnifiedMiniPlayerHost(
     val glassTuning = LocalLiquidGlassTuning.current
     val optics = glassTuning.optics
     val highlightTuning = glassTuning.pressHighlight
+    val dynamicArtworkActiveProvider = LocalMiniPlayerDynamicArtworkActiveProvider.current
     val settleVelocityPx = with(density) {
         MiniPlayerMorphEngine.SETTLE_VELOCITY_THRESHOLD_DP.dp.toPx()
     }
@@ -332,8 +333,15 @@ fun UnifiedMiniPlayerHost(
 
     val liveCoverHolder = LocalNowPlayingLiveCoverPainterHolder.current ?: remember { NowPlayingLiveCoverPainterHolder() }
     val effectiveCoverRequest = sharedCoverRequest ?: resolvedMiniData.coverRequest
-    // Prepare the first collapse/drag frame as soon as the latch releases, then let draw-phase
-    // visibility choose the exact handoff frame without recomposing with spring progress.
+    val isDynamicArtworkActive = remember(
+        sheetState.isMorphMounted,
+        sheetState.morphDirection,
+        sheetState.isDragging,
+        sheetState.expandedHandoffLatched,
+        resolvedMiniData,
+        effectiveCoverRequest,
+        dynamicArtworkActiveProvider,
+    ) { dynamicArtworkActiveProvider() }
     val mountFlyingArtwork = !sheetState.expandedHandoffLatched || sheetState.isDragging
     val flyingPreview = if (mountFlyingArtwork) {
         remember(context, effectiveCoverRequest) { effectiveCoverRequest?.cachedHeroPreview(context) }
@@ -851,36 +859,30 @@ fun UnifiedMiniPlayerHost(
                 )
             }
 
-            // Sub-layer 3.5: Flying Cover Continuous Gaussian Drop Shadow (API 33+ AGSL erf() /
-            // API 29-32 BlurMaskFilter). Bound directly to `frame.artworkRect` so shadow radius,
-            // offset, and alpha bloom smoothly out from 0 on expand and gather back into the cover
-            // on collapse, handing off 1:1 with AmNowPlayingArtwork at p = 0.990f.
+            // Sub-layer 3.5: Flying Cover Continuous Gaussian Drop Shadow bound to `frame.artworkRect`.
+            // Suppressed when full-bleed dynamic artwork owns the tall rounded sheet (`!useCompactArtworkAnchor`).
             if (mountFlyingArtwork && activeTarget != null) {
                 val flyingShadowPainter = remember { AmGaussianShadowPainter() }
                 val targetShadow = remember(isPlaying) {
-                    computeArtworkDropShadowParams(
-                        breathFraction = if (isPlaying) 1f else 0f,
-                        expandProgress = 1f,
-                    )
+                    computeArtworkDropShadowParams(breathFraction = if (isPlaying) 1f else 0f, expandProgress = 1f)
                 }
                 Spacer(
                     modifier = Modifier
                         .fillMaxSize()
                         .drawBehind {
-                            val frame = currentFrame()
-                            if (!frame.isMorphArtworkVisible || frame.isHeroArtworkVisible) {
+                            if (shouldSuppressMiniPlayerHeroShadow(isDynamicArtworkActive, useCompactArtworkAnchor)) {
                                 return@drawBehind
                             }
+                            val frame = currentFrame()
+                            if (!frame.isMorphArtworkVisible || frame.isHeroArtworkVisible) return@drawBehind
                             val p = sheetState.progress.coerceIn(0f, 1f)
                             val shadowT = AmJellyPhysics.smoothstep(((p - 0.08f) / 0.88f).coerceIn(0f, 1f))
                             if (shadowT <= 0.002f) return@drawBehind
-                            // Suppress drop shadow when flying into compact lyrics/queue thumbnail
                             val compactScaleGate = if (useCompactArtworkAnchor) 0.25f else 1f
                             val effAlpha = (targetShadow.alpha * shadowT * compactScaleGate).coerceIn(0f, 1f)
                             if (effAlpha <= 0.002f) return@drawBehind
                             flyingShadowPainter.draw(
-                                drawScope = this,
-                                rect = frame.artworkRect,
+                                drawScope = this, rect = frame.artworkRect,
                                 cornerRadiusPx = frame.artworkCornerDp.dp.toPx(),
                                 blurRadiusPx = (targetShadow.spreadDp * shadowT * compactScaleGate).dp.toPx(),
                                 offsetYPx = (targetShadow.offsetYDp * shadowT * compactScaleGate).dp.toPx(),
@@ -890,41 +892,36 @@ fun UnifiedMiniPlayerHost(
                 )
             }
 
-            // Sub-layer 4: Unified Morphing Album Cover.
-            // Outer identity-scale container applies the hardware analytical Outline.Rounded clip
-            // matching `frame.artworkRect`, while the inner natural-aspect artwork surface uses
-            // strictly uniform GPU scaling (`scaleX == scaleY`) so non-square covers never stretch
-            // horizontally or vertically and hand off pixel-identically to both `MiniPlayerBar`
-            // (`p = 0`) and `AmNowPlayingArtwork` (`p = 1`).
+            // Sub-layer 4: Unified Morphing Album Cover with hardware Outline.Rounded clip and
+            // uniform GPU scaling. Crossfades cleanly into/out of tall rounded `containerRect`
+            // when full-bleed dynamic artwork is active.
             if (mountFlyingArtwork && activeTarget != null) {
                 val thumbFallbackRequest = if (flyingPainter == null) {
                     remember(context, effectiveCoverRequest) {
                         MiniPlayerMorphEngine.resolveMiniPlayerCoverRequest(effectiveCoverRequest)
                             ?.toCoilImageRequest(context = context, crossfadeMillis = 0)
                     }
-                } else {
-                    null
-                }
-                val baseWidthDp = with(density) {
-                    activeTarget.rect.width.coerceAtLeast(1f).toDp()
-                }
-                val baseHeightDp = with(density) {
-                    activeTarget.rect.height.coerceAtLeast(1f).toDp()
-                }
+                } else null
+                val baseWidthDp = with(density) { activeTarget.rect.width.coerceAtLeast(1f).toDp() }
+                val baseHeightDp = with(density) { activeTarget.rect.height.coerceAtLeast(1f).toDp() }
+                fun currentDynamicArtworkAlpha(): Float = computeMiniPlayerDynamicArtworkAlpha(
+                    progress = sheetState.progress,
+                    direction = sheetState.morphDirection,
+                    dynamicArtworkActive = isDynamicArtworkActive,
+                    useCompactArtworkAnchor = useCompactArtworkAnchor,
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
                             val frame = currentFrame()
-                            if (!frame.isMorphArtworkVisible) {
+                            val artAlpha = currentDynamicArtworkAlpha()
+                            if (!frame.isMorphArtworkVisible || artAlpha <= 0.002f) {
                                 alpha = 0f
                                 clip = false
                             } else {
-                                alpha = 1f
-                                shape = DynamicMorphContainerShape(
-                                    rect = frame.artworkRect,
-                                    cornerRadiusPx = frame.artworkCornerDp.dp.toPx(),
-                                )
+                                alpha = artAlpha
+                                shape = DynamicMorphContainerShape(frame.artworkRect, frame.artworkCornerDp.dp.toPx())
                                 clip = true
                             }
                         },
@@ -935,13 +932,11 @@ fun UnifiedMiniPlayerHost(
                             .size(width = baseWidthDp, height = baseHeightDp)
                             .graphicsLayer {
                                 val frame = currentFrame()
-                                if (!frame.isMorphArtworkVisible) {
+                                if (!frame.isMorphArtworkVisible || currentDynamicArtworkAlpha() <= 0.002f) {
                                     alpha = 0f
                                 } else {
                                     val transform = MiniPlayerMorphEngine.computeMorphArtworkTransform(
-                                        artworkRect = frame.artworkRect,
-                                        baseWidthPx = size.width,
-                                        baseHeightPx = size.height,
+                                        frame.artworkRect, size.width, size.height,
                                     )
                                     transformOrigin = TransformOrigin(0.5f, 0.5f)
                                     translationX = transform.translationX
@@ -956,22 +951,18 @@ fun UnifiedMiniPlayerHost(
                     ) {
                         if (flyingPainter != null) {
                             Image(
-                                painter = flyingPainter,
-                                contentDescription = resolvedMiniData.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
+                                painter = flyingPainter, contentDescription = resolvedMiniData.title,
+                                contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
                             )
                         } else {
                             Image(
-                                painter = rememberVectorPainter(AmIcons.MusicNote),
-                                contentDescription = null,
+                                painter = rememberVectorPainter(AmIcons.MusicNote), contentDescription = null,
                                 colorFilter = ColorFilter.tint(colors.labelTertiary),
                                 modifier = Modifier.size(minOf(baseWidthDp, baseHeightDp) * 0.44f),
                             )
                             if (thumbFallbackRequest != null) {
                                 AsyncImage(
-                                    model = thumbFallbackRequest,
-                                    contentDescription = resolvedMiniData.title,
+                                    model = thumbFallbackRequest, contentDescription = resolvedMiniData.title,
                                     contentScale = ContentScale.Crop,
                                     onSuccess = { state ->
                                         liveCoverHolder.publish(effectiveCoverRequest?.artworkIdentityKey, state.painter, NowPlayingLiveCoverPainterHolder.PRIORITY_THUMBNAIL)
@@ -981,31 +972,23 @@ fun UnifiedMiniPlayerHost(
                             }
                         }
                     }
-                    // Identity-scale hairline border inside the hardware rounded clip without allocating
-                    // a redundant full-screen RenderNode layer during morph transitions.
                     Spacer(
                         modifier = Modifier
                             .fillMaxSize()
                             .drawBehind {
                                 val frame = currentFrame()
-                                if (!frame.isMorphArtworkVisible) return@drawBehind
+                                if (!frame.isMorphArtworkVisible || currentDynamicArtworkAlpha() <= 0.002f) return@drawBehind
                                 val a = frame.artworkRect
                                 val w = a.width.coerceAtLeast(1f)
                                 val h = a.height.coerceAtLeast(1f)
-                                val crPx = frame.artworkCornerDp.dp.toPx()
-                                    .coerceIn(0f, minOf(w, h) * 0.5f)
-                                val p = sheetState.progress.coerceIn(0f, 1f)
+                                val crPx = frame.artworkCornerDp.dp.toPx().coerceIn(0f, minOf(w, h) * 0.5f)
                                 val borderColor = lerpColor(
-                                    miniArtBorderColor,
-                                    heroArtBorderColor,
-                                    AmJellyPhysics.smoothstep(p),
+                                    miniArtBorderColor, heroArtBorderColor,
+                                    AmJellyPhysics.smoothstep(sheetState.progress.coerceIn(0f, 1f)),
                                 )
                                 drawRoundRect(
-                                    color = borderColor,
-                                    topLeft = a.topLeft,
-                                    size = Size(w, h),
-                                    cornerRadius = CornerRadius(crPx, crPx),
-                                    style = Stroke(width = 1.dp.toPx()),
+                                    color = borderColor, topLeft = a.topLeft, size = Size(w, h),
+                                    cornerRadius = CornerRadius(crPx, crPx), style = Stroke(width = 1.dp.toPx()),
                                 )
                             },
                     )

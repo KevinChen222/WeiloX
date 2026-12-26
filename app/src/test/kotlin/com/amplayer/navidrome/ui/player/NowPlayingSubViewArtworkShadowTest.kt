@@ -2,8 +2,11 @@ package com.amplayer.navidrome.ui.player
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTallCardMorphMath
+import com.amplayer.navidrome.core.designsystem.components.TallCardMorphDirection
 import com.amplayer.navidrome.core.designsystem.components.computeAmbientShadowAlpha
 import com.amplayer.navidrome.core.designsystem.components.computeArtworkDropShadowParams
+import com.amplayer.navidrome.ui.artwork.computeControlsDynamicChromeAlpha
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -326,5 +329,29 @@ class NowPlayingSubViewArtworkShadowTest {
                 isAnimating = false,
             ),
         )
+    }
+
+    @Test
+    fun `computeControlsDynamicChromeAlpha matches AnimatedArtworkTallCardMorphMath fullBleedChromeAlpha exactly`() {
+        val full = Rect(0f, 0f, 1080f, 2400f)
+        val compact = Rect(84f, 160f, 258f, 334f)
+        for (step in 0..100) {
+            val dp = step / 100f
+            val openExpected = AnimatedArtworkTallCardMorphMath.evaluate(
+                collapseProgress = dp, direction = TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect = full, endRect = compact,
+            ).fullBleedChromeAlpha
+            val closeExpected = AnimatedArtworkTallCardMorphMath.evaluate(
+                collapseProgress = dp, direction = TallCardMorphDirection.EXPAND_TO_FULL_BLEED, startRect = full, endRect = compact,
+            ).fullBleedChromeAlpha
+            assertEquals("Open chrome alpha mismatch at dp=$dp", openExpected, computeControlsDynamicChromeAlpha(dp, false), 1e-6f)
+            assertEquals("Close chrome alpha mismatch at dp=$dp", closeExpected, computeControlsDynamicChromeAlpha(dp, true), 1e-6f)
+        }
+        // Key boundary checks: open clears by 0.28f; close stays hidden until 0.35f and finishes solid at 0.05f
+        assertEquals(1f, computeControlsDynamicChromeAlpha(0f, false), 1e-6f)
+        assertEquals(0f, computeControlsDynamicChromeAlpha(0.28f, false), 1e-6f)
+        assertEquals(0f, computeControlsDynamicChromeAlpha(0.35f, true), 1e-6f)
+        assertEquals(1f, computeControlsDynamicChromeAlpha(0.05f, true), 1e-6f)
+        assertEquals(1f, computeControlsDynamicChromeAlpha(Float.NaN, false), 1e-6f)
+        assertEquals(1f, computeControlsDynamicChromeAlpha(Float.NaN, true), 1e-6f)
     }
 }

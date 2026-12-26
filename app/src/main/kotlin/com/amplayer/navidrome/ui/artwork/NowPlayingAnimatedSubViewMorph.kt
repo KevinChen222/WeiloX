@@ -6,7 +6,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -14,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -23,12 +27,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
@@ -40,7 +44,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import coil3.compose.AsyncImage
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTallCardMorphMath
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
+import com.amplayer.navidrome.core.designsystem.components.TallCardMorphDirection
+import com.amplayer.navidrome.core.designsystem.components.TallCardMorphFrame
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.LocalNowPlayingLiveCoverPainterHolder
 import com.amplayer.navidrome.core.designsystem.cover.NowPlayingLiveCoverPainterHolder
@@ -55,16 +62,45 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import com.amplayer.navidrome.ui.player.NowPlayingSubViewCoverShadowMath
 import com.amplayer.navidrome.ui.player.SubViewMorphArtworkShape
+import kotlin.math.roundToInt
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
+private class TallCardFrameMemo {
+    private var lastDpBits: Int = 0
+    private var lastDirection: TallCardMorphDirection? = null
+    private var lastStartRect: Rect? = null
+    private var lastEndRect: Rect? = null
+    private var lastFrame: TallCardMorphFrame? = null
+
+    fun getOrEvaluate(
+        dp: Float, direction: TallCardMorphDirection, startRect: Rect, endRect: Rect,
+    ): TallCardMorphFrame {
+        val bits = dp.toRawBits()
+        val cached = lastFrame
+        if (cached != null && bits == lastDpBits && direction == lastDirection &&
+            startRect == lastStartRect && endRect == lastEndRect
+        ) return cached
+        return AnimatedArtworkTallCardMorphMath.evaluate(
+            collapseProgress = dp, direction = direction, startRect = startRect, endRect = endRect,
+            restingStartCornerDp = 0f,
+            activeStartCornerDp = AnimatedArtworkTallCardMorphMath.DEFAULT_ACTIVE_START_CORNER_DP,
+            endCornerDp = NowPlayingSubViewCoverShadowMath.COMPACT_CORNER_DP,
+            endBorderAlpha = NowPlayingSubViewCoverShadowMath.COMPACT_BORDER_ALPHA,
+        ).also {
+            lastDpBits = bits; lastDirection = direction; lastStartRect = startRect; lastEndRect = endRect; lastFrame = it
+        }
+    }
+}
+
 /**
- * Root-coordinate single-driver morph overlay for portrait Now Playing animated covers moving
- * between full-bleed Controls (`y = 0`, `0dp` corners, bottom edge feather) and the `58dp`
- * compact header tile (`8dp` G2 corners, `0.14f` hairline border).
+ * Root-coordinate Z3 unified tall-card morph overlay for portrait Now Playing animated covers
+ * transitioning between full-bleed Controls (`Rect(0, 0, rootW, rootH)`, flush `0dp` -> `44dp`
+ * display corners) and the `58dp` compact header square (`8dp` G2 corners, `0.14f` hairline).
  *
- * Mounted directly inside `NowPlayingFullScreen`'s root `Box` so top-flush `y = 0` geometry is
- * never negative-Y clipped by `NowPlayingPortraitStage`, and reads `detailProgress` plus
- * `handoffProgressProvider` strictly in draw/layer phases for zero 120Hz recompositions.
+ * Mounted strictly behind `Column(.statusBarsPadding())` so drag handle, Controls title row,
+ * compact header text, Lyrics/Queue list, scrubber, transport controls, volume bar, and bottom
+ * dock stay unobstructed while the rounded tall card (artwork + full melt tail) shrinks/expands
+ * over pure `FluidArtworkBackground` with zero draw-phase allocations.
  */
 @Composable
 internal fun NowPlayingAnimatedSubViewMorphOverlay(
@@ -81,7 +117,6 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
     val pageState = binding.pageState
     val frameHolder = binding.frameHolder
     if (isWideLayout || binding.runtime == null || !pageState.transition.hasAsset) return
-    val heroRect = frameHolder.heroArtworkRect
     val canMorph = compactHeaderArtRect != null
 
     val shouldMount by remember(detailProgress, canMorph, isTargetControls, pageState.handoffProgressProvider) {
@@ -122,7 +157,14 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
     } else {
         null
     }
-    val frozenFrame = frameHolder.frameFor(pageState.transition.requestKey)
+    val morphFrameBitmap = frameHolder.frameFor(pageState.transition.requestKey) ?: pageState.cachedPosterBitmap
+    val meltSpec = pageState.nowPlayingMeltSpec
+    val morphDirection = if (isTargetControls) {
+        TallCardMorphDirection.EXPAND_TO_FULL_BLEED
+    } else {
+        TallCardMorphDirection.COLLAPSE_TO_SQUARE
+    }
+    val frameMemo = remember { TallCardFrameMemo() }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -133,152 +175,155 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
             viewportAspectRatio = viewportAspect,
             isNowPlaying = true,
         )
-        val fullBleedWidthDp = maxWidth
         val fullBleedHeightDp = maxHeight * stageFraction
-        val fullBleedHeightPx = (rootH * stageFraction).coerceAtLeast(1f)
-        val fullBleedRect = Rect(0f, 0f, rootW, fullBleedHeightPx)
+        val fullScreenRect = Rect(0f, 0f, rootW, rootH)
         val rootOrigin = rootCoordinatesProvider()?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
-        val heroRectLocal = heroRect?.translate(-rootOrigin.x, -rootOrigin.y) ?: fullBleedRect
         val compactRectLocal = compactHeaderArtRect!!.translate(-rootOrigin.x, -rootOrigin.y)
-        // 1:1 base size for the static cover guarantees exact uncropped parity with the 58dp square
-        // compact header thumbnail on landing, while the full-bleed base size for the captured video
-        // frame guarantees exact center-crop parity with TextureView at Controls departure/return.
-        val staticSquareBaseDp = with(density) { minOf(rootW, fullBleedHeightPx).toDp() }
-        val featherStops = remember {
-            buildInvertedFeatherStops(AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION)
-        }
-
-        fun computeMorphRect(dp: Float, blend: Float): Rect {
-            val blendT = AnimatedArtworkTransitionMath.smoothstep(blend)
-            val startRect = lerpRect(heroRectLocal, fullBleedRect, blendT)
-            return lerpRect(startRect, compactRectLocal, dp)
-        }
+        val staticSquareBaseDp = with(density) { minOf(rootW, rootH).toDp() }
 
         fun isOverlayActive(dp: Float, blend: Float): Boolean =
             visibleForSheetProvider() &&
                 blend > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD &&
                 NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(dp)
 
+        fun evaluateFrame(dp: Float): TallCardMorphFrame = frameMemo.getOrEvaluate(
+            dp = dp,
+            direction = morphDirection,
+            startRect = fullScreenRect,
+            endRect = compactRectLocal,
+        )
+
+        // 1. Unified G2 rounded tall card containing top trimmed artwork stage + full melt tail.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
                     val dp = detailProgress.value.coerceIn(0f, 1f)
                     val blend = pageState.handoffProgressProvider()
-                    if (!isOverlayActive(dp, blend)) {
-                        alpha = 0f
-                        clip = false
+                    val frame = if (isOverlayActive(dp, blend)) evaluateFrame(dp) else null
+                    val cardAlpha = if (frame != null) {
+                        (frame.tallCardAlpha * AnimatedArtworkTransitionMath.smoothstep(blend)).coerceIn(0f, 1f)
+                    } else 0f
+                    if (frame == null || cardAlpha <= 0.002f) {
+                        alpha = 0f; clip = false
                     } else {
-                        val curRect = computeMorphRect(dp, blend)
-                        val cornerDp = AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicCornerDp(dp, blend)
-                        compositingStrategy = CompositingStrategy.Offscreen
-                        alpha = 1f
-                        shape = SubViewMorphArtworkShape(rect = curRect, cornerRadiusDp = cornerDp)
+                        alpha = cardAlpha
+                        shape = SubViewMorphArtworkShape(frame.cardRect, frame.cornerRadiusDp)
                         clip = true
-                    }
-                }
-                .drawWithCache {
-                    val dstOutFeatherBrush = if (size.height > 1f) {
-                        Brush.verticalGradient(colorStops = featherStops, startY = 0f, endY = size.height)
-                    } else {
-                        null
-                    }
-                    val borderStroke = Stroke(width = NowPlayingSubViewCoverShadowMath.COMPACT_BORDER_WIDTH_DP.dp.toPx())
-                    onDrawWithContent {
-                        drawContent()
-                        val dp = detailProgress.value.coerceIn(0f, 1f)
-                        val blend = pageState.handoffProgressProvider()
-                        if (!isOverlayActive(dp, blend)) return@onDrawWithContent
-                        val curRect = computeMorphRect(dp, blend)
-                        val featherStrength = AnimatedArtworkTransitionMath.computeNowPlayingSubViewFeatherStrength(dp, blend)
-                        if (featherStrength > 0.002f && dstOutFeatherBrush != null &&
-                            curRect.width > 1f && curRect.height > 1f && size.width > 1f && size.height > 1f
-                        ) {
-                            withTransform({
-                                translate(left = curRect.left, top = curRect.top)
-                                scale(
-                                    scaleX = curRect.width / size.width,
-                                    scaleY = curRect.height / size.height,
-                                    pivot = Offset.Zero,
-                                )
-                            }) {
-                                drawRect(
-                                    brush = dstOutFeatherBrush,
-                                    alpha = featherStrength,
-                                    blendMode = BlendMode.DstOut,
-                                )
-                            }
-                        }
-                        val borderAlpha = AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicBorderAlpha(dp, blend)
-                        if (borderAlpha > 0.002f) {
-                            val cornerDp = AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicCornerDp(dp, blend)
-                            val outline = MochiRoundedRectangle(cornerDp.dp).createOutline(
-                                size = Size(curRect.width.coerceAtLeast(1f), curRect.height.coerceAtLeast(1f)),
-                                layoutDirection = layoutDirection,
-                                density = this,
-                            )
-                            translate(left = curRect.left, top = curRect.top) {
-                                drawOutline(
-                                    outline = outline,
-                                    color = Color.White.copy(alpha = borderAlpha),
-                                    style = borderStroke,
-                                )
-                            }
-                        }
                     }
                 },
             contentAlignment = Alignment.TopStart,
         ) {
-            // Static cover layer underneath (visible as the captured video frame crossfades out).
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val dp = detailProgress.value.coerceIn(0f, 1f)
+                        val blend = pageState.handoffProgressProvider()
+                        val frame = if (isOverlayActive(dp, blend)) evaluateFrame(dp) else null
+                        if (frame == null || frame.tallCardAlpha <= 0.002f) {
+                            alpha = 0f
+                        } else {
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            translationX = frame.cardRect.left; translationY = frame.cardRect.top
+                            scaleX = frame.tallCardContentScale; scaleY = frame.tallCardContentScale
+                            alpha = 1f
+                        }
+                    },
+            ) {
+                if (meltSpec != null) {
+                    NowPlayingBaseMeltCanvas(meltSpec = meltSpec, alphaProvider = { 1f }, modifier = Modifier.fillMaxSize())
+                }
+                val stageModifier = Modifier.fillMaxWidth().height(fullBleedHeightDp).align(Alignment.TopCenter)
+                if (morphFrameBitmap != null) {
+                    AnimatedArtworkFeatheredFrozenFrame(
+                        bitmap = morphFrameBitmap,
+                        featherBottomFraction = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION,
+                        alphaProvider = { 1f },
+                        edgeMargins = pageState.edgeMargins,
+                        modifier = stageModifier,
+                    )
+                } else if (resolvedPainter != null) {
+                    val invertedStops = remember { buildInvertedFeatherStops(AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION) }
+                    Box(
+                        modifier = stageModifier
+                            .clipToBounds()
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithCache {
+                                val eraseBrush = if (size.height > 1f) {
+                                    Brush.verticalGradient(colorStops = invertedStops, startY = 0f, endY = size.height)
+                                } else null
+                                onDrawWithContent {
+                                    drawContent()
+                                    if (eraseBrush != null) drawRect(brush = eraseBrush, blendMode = BlendMode.DstOut)
+                                }
+                            },
+                    ) {
+                        Image(painter = resolvedPainter, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
+                }
+                if (meltSpec != null) {
+                    AnimatedArtworkMeltGradientCanvas(
+                        centerStops = meltSpec.centerStops, leftStops = meltSpec.leftSideStops,
+                        rightStops = meltSpec.rightSideStops, hasHorizontalHueSplit = meltSpec.hasHorizontalHueSplit,
+                        topScrimStops = meltSpec.topScrimStops, alphaProvider = { 1f }, modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+
+        // 2. Anchored 1:1 compact square crossfading at exact (cardRect.left, cardRect.top, cardRect.width).
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val dp = detailProgress.value.coerceIn(0f, 1f)
+                    val blend = pageState.handoffProgressProvider()
+                    val frame = if (isOverlayActive(dp, blend)) evaluateFrame(dp) else null
+                    if (frame == null || frame.squareArtworkAlpha <= 0.002f) {
+                        alpha = 0f; clip = false
+                    } else {
+                        alpha = frame.squareArtworkAlpha
+                        shape = SubViewMorphArtworkShape(frame.squareRect, frame.cornerRadiusDp)
+                        clip = true
+                    }
+                },
+            contentAlignment = Alignment.TopStart,
+        ) {
             Box(
                 modifier = Modifier
                     .size(staticSquareBaseDp)
                     .graphicsLayer {
                         val dp = detailProgress.value.coerceIn(0f, 1f)
                         val blend = pageState.handoffProgressProvider()
-                        if (!isOverlayActive(dp, blend)) {
+                        val frame = if (isOverlayActive(dp, blend)) evaluateFrame(dp) else null
+                        if (frame == null || frame.squareArtworkAlpha <= 0.002f) {
                             alpha = 0f
                         } else {
-                            val curRect = computeMorphRect(dp, blend)
-                            val safeW = size.width.coerceAtLeast(1f)
-                            val safeH = size.height.coerceAtLeast(1f)
-                            val uniformScale = maxOf(curRect.width / safeW, curRect.height / safeH).coerceIn(0.02f, 4f)
+                            val sq = frame.squareRect
+                            val safeW = size.width.coerceAtLeast(1f); val safeH = size.height.coerceAtLeast(1f)
+                            val s = maxOf(sq.width / safeW, sq.height / safeH).coerceIn(0.02f, 4f)
                             transformOrigin = TransformOrigin.Center
-                            translationX = curRect.center.x - safeW * 0.5f
-                            translationY = curRect.center.y - safeH * 0.5f
-                            scaleX = uniformScale
-                            scaleY = uniformScale
-                            alpha = 1f
+                            translationX = sq.center.x - safeW * 0.5f; translationY = sq.center.y - safeH * 0.5f
+                            scaleX = s; scaleY = s; alpha = 1f
                         }
                     }
                     .background(colors.artworkPlaceholder),
                 contentAlignment = Alignment.Center,
             ) {
                 if (resolvedPainter != null) {
-                    Image(
-                        painter = resolvedPainter,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    Image(painter = resolvedPainter, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 } else {
                     Image(
-                        painter = rememberVectorPainter(AmIcons.MusicNote),
-                        contentDescription = null,
+                        painter = rememberVectorPainter(AmIcons.MusicNote), contentDescription = null,
                         colorFilter = ColorFilter.tint(colors.labelTertiary),
                         modifier = Modifier.size(staticSquareBaseDp * 0.44f),
                     )
                     if (thumbFallbackRequest != null) {
                         AsyncImage(
-                            model = thumbFallbackRequest,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
+                            model = thumbFallbackRequest, contentDescription = null, contentScale = ContentScale.Crop,
                             onSuccess = { state ->
-                                liveCoverHolder?.publish(
-                                    heroRequest?.artworkIdentityKey,
-                                    state.painter,
-                                    NowPlayingLiveCoverPainterHolder.PRIORITY_THUMBNAIL,
-                                )
+                                liveCoverHolder?.publish(heroRequest?.artworkIdentityKey, state.painter, NowPlayingLiveCoverPainterHolder.PRIORITY_THUMBNAIL)
                             },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -286,40 +331,59 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
                 }
             }
 
-            // Captured dynamic video frame layered on top, crossfading smoothly to static mid-flight.
-            if (frozenFrame != null) {
-                Box(
-                    modifier = Modifier
-                        .size(width = fullBleedWidthDp, height = fullBleedHeightDp)
-                        .graphicsLayer {
+            // G2 hairline border matching NowPlayingCompactHeader's 0.14f white outline; outer
+            // alpha = squareArtworkAlpha naturally produces frame.borderAlpha (0.14f * squareAlpha).
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val borderStroke = Stroke(width = NowPlayingSubViewCoverShadowMath.COMPACT_BORDER_WIDTH_DP.dp.toPx())
+                        val borderColor = Color.White.copy(alpha = NowPlayingSubViewCoverShadowMath.COMPACT_BORDER_ALPHA)
+                        onDrawBehind {
                             val dp = detailProgress.value.coerceIn(0f, 1f)
                             val blend = pageState.handoffProgressProvider()
-                            val frameAlpha = AnimatedArtworkTransitionMath.computeNowPlayingSubViewFrameAlpha(dp, blend)
-                            if (!isOverlayActive(dp, blend) || frameAlpha <= 0.002f) {
-                                alpha = 0f
-                            } else {
-                                val curRect = computeMorphRect(dp, blend)
-                                val safeW = size.width.coerceAtLeast(1f)
-                                val safeH = size.height.coerceAtLeast(1f)
-                                val uniformScale = maxOf(curRect.width / safeW, curRect.height / safeH).coerceIn(0.02f, 4f)
-                                transformOrigin = TransformOrigin.Center
-                                translationX = curRect.center.x - safeW * 0.5f
-                                translationY = curRect.center.y - safeH * 0.5f
-                                scaleX = uniformScale
-                                scaleY = uniformScale
-                                alpha = frameAlpha
+                            if (!isOverlayActive(dp, blend)) return@onDrawBehind
+                            val frame = evaluateFrame(dp)
+                            if (frame.borderAlpha <= 0.002f) return@onDrawBehind
+                            val sq = frame.squareRect
+                            val w = sq.width.coerceAtLeast(1f); val h = sq.height.coerceAtLeast(1f)
+                            val outline = MochiRoundedRectangle(frame.cornerRadiusDp.dp).createOutline(Size(w, h), layoutDirection, this)
+                            translate(left = sq.left, top = sq.top) {
+                                if (outline is Outline.Generic) {
+                                    val qW = ((w * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
+                                    val qH = ((h * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
+                                    scale(scaleX = w / qW, scaleY = h / qH, pivot = Offset.Zero) {
+                                        drawOutline(outline = outline, color = borderColor, style = borderStroke)
+                                    }
+                                } else {
+                                    drawOutline(outline = outline, color = borderColor, style = borderStroke)
+                                }
                             }
-                        },
-                ) {
-                    Image(
-                        bitmap = frozenFrame,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
+                        }
+                    },
+            )
         }
+    }
+}
+
+/**
+ * Zero-allocation Controls title/chrome alpha synced identically to
+ * [AnimatedArtworkTallCardMorphMath.evaluate]'s `fullBleedChromeAlpha`:
+ * - Opening (`Controls -> Lyrics/Queue`): fades out over `dp in [0.00f, 0.28f]`.
+ * - Closing (`Lyrics/Queue -> Controls`): fades in cleanly near landing over `dp in [0.35f, 0.05f]`.
+ */
+internal fun computeControlsDynamicChromeAlpha(
+    detailProgress: Float,
+    isClosingToControls: Boolean,
+): Float {
+    val p = if (detailProgress.isFinite()) detailProgress.coerceIn(0f, 1f) else 0f
+    return if (isClosingToControls) {
+        val high = AnimatedArtworkTallCardMorphMath.EXPAND_CHROME_IN_START
+        val low = AnimatedArtworkTallCardMorphMath.EXPAND_CHROME_IN_END
+        AnimatedArtworkTransitionMath.smoothstep(((high - p) / (high - low)).coerceIn(0f, 1f))
+    } else {
+        val end = AnimatedArtworkTallCardMorphMath.COLLAPSE_CHROME_OUT_END
+        1f - AnimatedArtworkTransitionMath.smoothstep((p / end).coerceIn(0f, 1f))
     }
 }
 
