@@ -26,6 +26,7 @@ class PlaybackErrorFormatterTest {
         assertEquals(R.string.playback_banner_error_format_malformed, resolvePlaybackErrorStringRes("ERROR_CODE_PARSING_CONTAINER_MALFORMED"))
         assertEquals(R.string.playback_banner_error_decoder_failed, resolvePlaybackErrorStringRes("ERROR_CODE_DECODING_FAILED"))
         assertEquals(R.string.playback_banner_error_audio_output_failed, resolvePlaybackErrorStringRes("ERROR_CODE_AUDIO_TRACK_INIT_FAILED"))
+        assertEquals(R.string.playback_banner_error_sacd_encrypted, resolvePlaybackErrorStringRes("ERROR_CODE_SACD_ENCRYPTED"))
         assertEquals(R.string.playback_banner_error_drm_failed, resolvePlaybackErrorStringRes("ERROR_CODE_DRM_SYSTEM_ERROR"))
         assertEquals(R.string.playback_banner_error_generic, resolvePlaybackErrorStringRes("ERROR_CODE_UNSPECIFIED"))
         assertEquals(R.string.playback_banner_error_generic, resolvePlaybackErrorStringRes("ERROR_CODE_FUTURE_UNKNOWN_9999"))
