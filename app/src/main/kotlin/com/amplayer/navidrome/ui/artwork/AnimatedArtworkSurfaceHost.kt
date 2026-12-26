@@ -2,17 +2,12 @@ package com.amplayer.navidrome.ui.artwork
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.SurfaceTexture
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.PowerManager
-import android.view.Surface
-import android.view.TextureView
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -22,13 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -40,7 +29,6 @@ import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransi
 import com.amplayer.navidrome.core.designsystem.theme.AlbumDetailMeltGradientSpec
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSample
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
-import com.amplayer.navidrome.core.designsystem.theme.MeltGradientStop
 import com.amplayer.navidrome.core.designsystem.theme.NowPlayingMeltGradientSpec
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Song
@@ -197,6 +185,9 @@ internal fun rememberAnimatedArtworkPageState(
         .collectAsStateWithLifecycle()
 
     val requestKey = album?.let { "${it.serverId.value}:${it.id}:${owner.wireKey}" }
+    val localSongPathHint = remember(album?.serverId, songs) {
+        if (album?.serverId?.isLocalFolderId == true) songs.firstOrNull()?.path else null
+    }
     var transition by remember { mutableStateOf(AnimatedArtworkTransitionState()) }
     var resolvedSpec by remember(requestKey) { mutableStateOf<PluginAnimatedArtworkSpec?>(null) }
     var edgeSample by remember(requestKey) { mutableStateOf<AnimatedArtworkEdgeSample?>(null) }
@@ -230,7 +221,13 @@ internal fun rememberAnimatedArtworkPageState(
     val isOwnerEligible = decision.activeOwner == owner && decision.shouldDecode
 
     // 1. Reset generation on album/owner change so stale late responses are strictly ignored.
-    LaunchedEffect(requestKey, prefs.enabled, prefs.externalSourceEnabled, prefs.externalEndpointUrl) {
+    LaunchedEffect(requestKey, localSongPathHint, prefs.enabled, prefs.externalSourceEnabled, prefs.externalEndpointUrl) {
+        if (transition.requestKey == requestKey &&
+            resolvedSpec?.sourceKind == com.amplayer.navidrome.core.source.AnimatedArtworkSourceKind.LOCAL_SIDECAR &&
+            prefs.enabled
+        ) {
+            return@LaunchedEffect
+        }
         val next = AnimatedArtworkTransitionMath.beginRequest(
             previous = transition,
             requestKey = requestKey,
@@ -289,16 +286,22 @@ internal fun rememberAnimatedArtworkPageState(
                 headers = resolvedSpec!!.headers,
                 allowDiskCacheWrite = allowWrite,
                 cacheOnly = cacheOnly,
+                mimeType = resolvedSpec!!.mimeType,
             )
         } else {
-            runtime.videoPool.pauseOwner(owner, decision.pauseReason ?: "ineligible")
+            val pauseReason = if (!isVisible && owner == AnimatedArtworkOwner.ALBUM && !nowPlayingExpanded) {
+                AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_MODAL
+            } else {
+                decision.pauseReason ?: "ineligible"
+            }
+            runtime.videoPool.pauseOwner(owner, pauseReason)
         }
     }
-    LaunchedEffect(decoderState, transition.requestGeneration) {
+    LaunchedEffect(decoderState, isOwnerEligible, transition.requestGeneration) {
         if (decoderState.owner != owner) return@LaunchedEffect
         if (decoderState.hasError) {
             transition = AnimatedArtworkTransitionMath.onError(transition, decoderState.requestGeneration)
-        } else if (decoderState.firstFrameRendered) {
+        } else if (decoderState.firstFrameRendered && decoderState.hasAttachedSurface) {
             transition = AnimatedArtworkTransitionMath.onFirstFrameRendered(
                 state = transition,
                 generation = decoderState.requestGeneration,
@@ -321,7 +324,19 @@ internal fun rememberAnimatedArtworkPageState(
         )
         transition = AnimatedArtworkTransitionMath.onProgressUpdated(transition, handoffAnim.value)
     }
-    LaunchedEffect(transition.phase, decision.activeOwner, decision.activeDecoderCount, decoderState.firstFrameRendered) {
+    LaunchedEffect(
+        transition.phase,
+        transition.hasAsset,
+        isVisible,
+        isOwnerEligible,
+        decision.activeOwner,
+        decision.pauseReason,
+        decoderState.owner,
+        decoderState.isDecoding,
+        decoderState.hasAttachedSurface,
+        decoderState.firstFrameRendered,
+        decoderState.hasError,
+    ) {
         val bridgePhase = when (transition.phase) {
             AnimatedArtworkTransitionPhase.IDLE -> AnimatedArtworkPlaybackPhase.IDLE
             AnimatedArtworkTransitionPhase.LOADING -> AnimatedArtworkPlaybackPhase.LOADING
@@ -331,12 +346,23 @@ internal fun rememberAnimatedArtworkPageState(
             AnimatedArtworkTransitionPhase.ERROR -> AnimatedArtworkPlaybackPhase.ERROR
         }
         if (isVisible) {
-            AnimatedArtworkDiagnosticsBridge.updateState(
-                owner = if (transition.hasAsset) owner else AnimatedArtworkOwner.NONE,
-                phase = bridgePhase,
-                activeDecoders = if (isOwnerEligible && decoderState.isDecoding) 1 else 0,
-                firstFrameRendered = decoderState.owner == owner && decoderState.firstFrameRendered,
+            val reconciled = AnimatedArtworkVideoPoolPolicy.reconcilePublishedState(
+                owner = owner,
+                requestedPhase = bridgePhase,
+                isOwnerEligible = isOwnerEligible,
+                isDecoding = decoderState.owner == owner && decoderState.isDecoding,
+                hasAttachedSurface = decoderState.owner == owner && decoderState.hasAttachedSurface,
+                hasFirstFrame = decoderState.owner == owner && decoderState.firstFrameRendered,
+                hasError = decoderState.owner == owner && decoderState.hasError,
+                hasAsset = transition.hasAsset,
                 pauseReason = decision.pauseReason,
+            )
+            AnimatedArtworkDiagnosticsBridge.updateState(
+                owner = reconciled.owner,
+                phase = reconciled.phase,
+                activeDecoders = reconciled.activeDecoders,
+                firstFrameRendered = reconciled.firstFrameRendered,
+                pauseReason = reconciled.pauseReason,
             )
         }
     }
@@ -352,98 +378,6 @@ internal fun rememberAnimatedArtworkPageState(
         nowPlayingMeltSpec = playerMelt,
         videoAspectRatio = decoderState.videoAspectRatio ?: resolvedSpec?.normalizedAspectRatio,
     )
-}
-
-@Composable
-internal fun AnimatedArtworkTextureLayer(
-    runtime: AnimatedArtworkRuntime,
-    owner: AnimatedArtworkOwner,
-    alphaProvider: () -> Float,
-    modifier: Modifier = Modifier,
-) {
-    val activeSurfaceRef = remember { arrayOfNulls<Surface>(1) }
-    DisposableEffect(runtime, owner) {
-        onDispose {
-            val surface = activeSurfaceRef[0]
-            activeSurfaceRef[0] = null
-            runtime.videoPool.detachSurface(owner, surface)
-            surface?.release()
-        }
-    }
-    AndroidView(
-        factory = { ctx ->
-            TextureView(ctx).apply {
-                isOpaque = false
-                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                        val nextSurface = Surface(st)
-                        activeSurfaceRef[0]?.release()
-                        activeSurfaceRef[0] = nextSurface
-                        runtime.videoPool.attachSurface(owner, nextSurface)
-                    }
-
-                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
-
-                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                        val old = activeSurfaceRef[0]
-                        activeSurfaceRef[0] = null
-                        runtime.videoPool.detachSurface(owner, old)
-                        old?.release()
-                        return true
-                    }
-
-                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                }
-            }
-        },
-        modifier = modifier.graphicsLayer {
-            alpha = alphaProvider().coerceIn(0f, 1f)
-        },
-    )
-}
-
-@Composable
-internal fun AnimatedArtworkMeltGradientCanvas(
-    centerStops: List<MeltGradientStop>,
-    leftStops: List<MeltGradientStop>,
-    rightStops: List<MeltGradientStop>,
-    hasHorizontalHueSplit: Boolean,
-    topScrimStops: List<MeltGradientStop> = emptyList(),
-    alphaProvider: () -> Float,
-    modifier: Modifier = Modifier,
-) {
-    val centerPairs = remember(centerStops) { centerStops.map { it.fraction to it.color }.toTypedArray() }
-    val leftPairs = remember(leftStops) { leftStops.map { it.fraction to it.color }.toTypedArray() }
-    val rightPairs = remember(rightStops) { rightStops.map { it.fraction to it.color }.toTypedArray() }
-    val topPairs = remember(topScrimStops) { topScrimStops.map { it.fraction to it.color }.toTypedArray() }
-
-    Canvas(
-        modifier = modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = alphaProvider().coerceIn(0f, 1f) },
-    ) {
-        if (size.width <= 1f || size.height <= 1f) return@Canvas
-        if (topPairs.isNotEmpty()) {
-            drawRect(brush = Brush.verticalGradient(colorStops = topPairs, startY = 0f, endY = size.height))
-        }
-        drawRect(brush = Brush.verticalGradient(colorStops = centerPairs, startY = 0f, endY = size.height))
-        if (hasHorizontalHueSplit && leftPairs.isNotEmpty() && rightPairs.isNotEmpty()) {
-            val leftBottom = leftPairs.last().second
-            val rightBottom = rightPairs.last().second
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0f to leftBottom.copy(alpha = 0.28f),
-                        0.5f to Color.Transparent,
-                        1f to rightBottom.copy(alpha = 0.28f),
-                    ),
-                    startX = 0f,
-                    endX = size.width,
-                ),
-                topLeft = Offset(0f, size.height * 0.42f),
-            )
-        }
-    }
 }
 
 private fun extractEdgeSampleFromBitmap(bitmap: Bitmap): AnimatedArtworkEdgeSample? {

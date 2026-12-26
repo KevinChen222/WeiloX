@@ -89,6 +89,8 @@ object AnimatedArtworkVideoPoolPolicy {
     const val REASON_NO_ASSET: String = "no_asset"
     const val REASON_NO_VISIBLE_OWNER: String = "no_visible_owner"
     const val REASON_OCCLUDED_BY_NOW_PLAYING: String = "occluded_by_now_playing"
+    const val REASON_OCCLUDED_BY_MODAL: String = "occluded_by_modal"
+    const val REASON_SURFACE_DETACHED: String = "surface_detached"
 
     fun evaluate(input: AnimatedArtworkEligibilityInput): AnimatedArtworkPoolDecision {
         if (!input.featureEnabled) {
@@ -148,6 +150,188 @@ object AnimatedArtworkVideoPoolPolicy {
             pauseReason = reason,
             activeDecoderCount = 0,
         )
+
+    /**
+     * Reconciles UI transition phase with live decoder hardware state so telemetry (`/v1/state`
+     * and L2 diagnostics) can NEVER report `phase == PLAYING` while `activeDecoders == 0`.
+     */
+    fun reconcilePublishedState(
+        owner: AnimatedArtworkOwner,
+        requestedPhase: AnimatedArtworkPlaybackPhase,
+        isOwnerEligible: Boolean,
+        isDecoding: Boolean,
+        hasAttachedSurface: Boolean,
+        hasFirstFrame: Boolean,
+        hasError: Boolean,
+        hasAsset: Boolean,
+        pauseReason: String?,
+    ): PublishedArtworkTelemetry {
+        val effectiveOwner = if (hasAsset) owner else AnimatedArtworkOwner.NONE
+        val activeDecoders = if (isOwnerEligible && isDecoding && hasAttachedSurface && !hasError) 1 else 0
+        val effectivePhase = when {
+            hasError -> AnimatedArtworkPlaybackPhase.ERROR
+            !hasAsset -> AnimatedArtworkPlaybackPhase.IDLE
+            activeDecoders == 1 -> when (requestedPhase) {
+                AnimatedArtworkPlaybackPhase.HANDOFF -> AnimatedArtworkPlaybackPhase.HANDOFF
+                AnimatedArtworkPlaybackPhase.PLAYING -> AnimatedArtworkPlaybackPhase.PLAYING
+                else -> if (hasFirstFrame) AnimatedArtworkPlaybackPhase.PLAYING else AnimatedArtworkPlaybackPhase.LOADING
+            }
+            !isOwnerEligible -> AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK
+            requestedPhase == AnimatedArtworkPlaybackPhase.PLAYING ||
+                requestedPhase == AnimatedArtworkPlaybackPhase.HANDOFF -> AnimatedArtworkPlaybackPhase.LOADING
+            else -> requestedPhase
+        }
+        val effectiveReason = when {
+            effectivePhase == AnimatedArtworkPlaybackPhase.PLAYING -> null
+            !hasAttachedSurface && isOwnerEligible && hasAsset -> REASON_SURFACE_DETACHED
+            else -> pauseReason
+        }
+        return PublishedArtworkTelemetry(
+            owner = effectiveOwner,
+            phase = effectivePhase,
+            activeDecoders = activeDecoders,
+            firstFrameRendered = activeDecoders == 1 && hasFirstFrame,
+            pauseReason = effectiveReason,
+        )
+    }
+}
+
+/** Reconciled telemetry output guaranteeing `phase == PLAYING` implies `activeDecoders == 1`. */
+data class PublishedArtworkTelemetry(
+    val owner: AnimatedArtworkOwner,
+    val phase: AnimatedArtworkPlaybackPhase,
+    val activeDecoders: Int,
+    val firstFrameRendered: Boolean,
+    val pauseReason: String?,
+) {
+    init {
+        require(activeDecoders in 0..AnimatedArtworkVideoPoolPolicy.MAX_ACTIVE_DECODERS) {
+            "activeDecoders must stay in 0..${AnimatedArtworkVideoPoolPolicy.MAX_ACTIVE_DECODERS}"
+        }
+        require(phase != AnimatedArtworkPlaybackPhase.PLAYING || activeDecoders == 1) {
+            "PLAYING telemetry must always report exactly 1 active decoder"
+        }
+    }
+}
+
+/**
+ * Pure session state tracking decoder ownership, desired playback intent, and surface attachment
+ * across modal overlay pause/resume and `TextureView` surface detach/re-attach cycles.
+ */
+data class AnimatedArtworkPoolSessionState(
+    val activeOwner: AnimatedArtworkOwner = AnimatedArtworkOwner.NONE,
+    val desiredPlayingOwner: AnimatedArtworkOwner = AnimatedArtworkOwner.NONE,
+    val requestKey: String? = null,
+    val mediaUrl: String? = null,
+    val generation: Long = 0L,
+    val boundSurfaceOwner: AnimatedArtworkOwner = AnimatedArtworkOwner.NONE,
+    val hasValidSurface: Boolean = false,
+    val hasRenderedFrameForMedia: Boolean = false,
+    val isDecoding: Boolean = false,
+    val hasError: Boolean = false,
+) {
+    val activeDecoderCount: Int
+        get() = if (isDecoding && hasValidSurface && boundSurfaceOwner == activeOwner && !hasError) 1 else 0
+
+    val firstFrameReady: Boolean
+        get() = hasRenderedFrameForMedia && hasValidSurface && boundSurfaceOwner == activeOwner && !hasError
+
+    fun shouldResumeOnSurfaceAttach(owner: AnimatedArtworkOwner): Boolean =
+        owner != AnimatedArtworkOwner.NONE &&
+            activeOwner == owner &&
+            desiredPlayingOwner == owner &&
+            boundSurfaceOwner == owner &&
+            hasValidSurface &&
+            !hasError
+
+    fun isSamePreparedMedia(
+        owner: AnimatedArtworkOwner,
+        requestKey: String,
+        mediaUrl: String,
+        generation: Long,
+    ): Boolean = activeOwner == owner &&
+        this.requestKey == requestKey &&
+        this.mediaUrl == mediaUrl &&
+        this.generation == generation &&
+        !hasError
+
+    fun onAcquire(
+        owner: AnimatedArtworkOwner,
+        requestKey: String,
+        mediaUrl: String,
+        generation: Long,
+    ): AnimatedArtworkPoolSessionState {
+        if (owner == AnimatedArtworkOwner.NONE) return this
+        if (owner == AnimatedArtworkOwner.ALBUM && activeOwner == AnimatedArtworkOwner.PLAYER) return this
+        if (isSamePreparedMedia(owner, requestKey, mediaUrl, generation)) {
+            return copy(desiredPlayingOwner = owner)
+        }
+        return copy(
+            activeOwner = owner,
+            desiredPlayingOwner = owner,
+            requestKey = requestKey,
+            mediaUrl = mediaUrl,
+            generation = generation,
+            hasRenderedFrameForMedia = false,
+            isDecoding = false,
+            hasError = false,
+        )
+    }
+
+    fun onPause(owner: AnimatedArtworkOwner): AnimatedArtworkPoolSessionState {
+        if (activeOwner != owner) return this
+        return copy(
+            desiredPlayingOwner = if (desiredPlayingOwner == owner) AnimatedArtworkOwner.NONE else desiredPlayingOwner,
+            isDecoding = false,
+        )
+    }
+
+    fun onSurfaceAttached(owner: AnimatedArtworkOwner, valid: Boolean): AnimatedArtworkPoolSessionState {
+        if (owner == AnimatedArtworkOwner.NONE) return this
+        if (owner == AnimatedArtworkOwner.ALBUM && activeOwner == AnimatedArtworkOwner.PLAYER) return this
+        return copy(
+            boundSurfaceOwner = if (valid) owner else AnimatedArtworkOwner.NONE,
+            hasValidSurface = valid,
+        )
+    }
+
+    fun onSurfaceDetached(owner: AnimatedArtworkOwner): AnimatedArtworkPoolSessionState {
+        if (boundSurfaceOwner != owner) return this
+        return copy(
+            boundSurfaceOwner = AnimatedArtworkOwner.NONE,
+            hasValidSurface = false,
+            isDecoding = if (activeOwner == owner) false else isDecoding,
+        )
+    }
+
+    fun onFirstFrameRendered(): AnimatedArtworkPoolSessionState =
+        if (activeOwner == AnimatedArtworkOwner.NONE || hasError) this else copy(
+            hasRenderedFrameForMedia = true,
+            isDecoding = hasValidSurface && boundSurfaceOwner == activeOwner,
+        )
+
+    fun onIsPlayingChanged(isPlaying: Boolean): AnimatedArtworkPoolSessionState =
+        if (activeOwner == AnimatedArtworkOwner.NONE) this else copy(
+            isDecoding = isPlaying && hasValidSurface && boundSurfaceOwner == activeOwner && !hasError,
+        )
+
+    fun onRelease(owner: AnimatedArtworkOwner): AnimatedArtworkPoolSessionState {
+        val clearedSurface = if (boundSurfaceOwner == owner) {
+            copy(boundSurfaceOwner = AnimatedArtworkOwner.NONE, hasValidSurface = false)
+        } else {
+            this
+        }
+        if (clearedSurface.activeOwner != owner) return clearedSurface
+        return clearedSurface.copy(
+            activeOwner = AnimatedArtworkOwner.NONE,
+            desiredPlayingOwner = AnimatedArtworkOwner.NONE,
+            requestKey = null,
+            mediaUrl = null,
+            hasRenderedFrameForMedia = false,
+            isDecoding = false,
+            hasError = false,
+        )
+    }
 }
 
 data class AnimatedArtworkDiagnosticEvent(

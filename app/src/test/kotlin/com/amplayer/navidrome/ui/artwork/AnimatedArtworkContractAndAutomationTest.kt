@@ -288,4 +288,97 @@ class AnimatedArtworkContractAndAutomationTest {
         assertNull(v2.payload.animatedArtworkWifiOnly)
         assertNull(v2.payload.animatedArtworkExternalEnabled)
     }
+
+    @Test
+    fun `saf content uri parent derivation sibling priority mime types and center-crop scaling work cleanly`() = runTest {
+        val safSongUri =
+            "content://com.android.externalstorage.documents/tree/primary%3AMusic%2FWeiloXAnimTest/document/primary%3AMusic%2FWeiloXAnimTest%2FAlbumColor%2F01_Chromatic_Pulse.flac"
+        val parsed = LocalAnimatedArtworkSidecarResolver.parseSafContentUri(safSongUri)
+        assertNotNull(parsed)
+        assertEquals("com.android.externalstorage.documents", parsed!!.authority)
+        assertEquals("primary:Music/WeiloXAnimTest", parsed.treeDocumentId)
+        assertEquals("primary:Music/WeiloXAnimTest/AlbumColor/01_Chromatic_Pulse.flac", parsed.documentId)
+
+        val parentDocId = LocalAnimatedArtworkSidecarResolver.deriveSafParentDocumentId(
+            documentId = parsed.documentId,
+            treeDocumentId = parsed.treeDocumentId,
+        )
+        assertEquals("primary:Music/WeiloXAnimTest/AlbumColor", parentDocId)
+
+        // Clamping: file sitting directly inside tree root never escapes above tree root
+        val rootChildParent = LocalAnimatedArtworkSidecarResolver.deriveSafParentDocumentId(
+            documentId = "primary:Music/WeiloXAnimTest/track.flac",
+            treeDocumentId = "primary:Music/WeiloXAnimTest",
+        )
+        assertEquals("primary:Music/WeiloXAnimTest", rootChildParent)
+
+        // Volume-root file (colon with no slash after it)
+        val volumeRootParent = LocalAnimatedArtworkSidecarResolver.deriveSafParentDocumentId(
+            documentId = "primary:track.flac",
+            treeDocumentId = "primary:",
+        )
+        assertEquals("primary:", volumeRootParent)
+
+        // Sibling priority: animated_cover.mp4 wins over cover.mov; directories & 0-byte files ignored
+        val entries = listOf(
+            SidecarChildEntry("doc_dir", "animated_cover.mp4", "vnd.android.document/directory", 0L, isDirectory = true),
+            SidecarChildEntry("doc_zero", "cover_animated.mp4", "video/mp4", 0L, isDirectory = false),
+            SidecarChildEntry("doc_mov", "cover.mov", "video/quicktime", 512_000L, isDirectory = false),
+            SidecarChildEntry("doc_motion", "motion.mp4", "video/mp4", 900_000L, isDirectory = false),
+        )
+        val selected = LocalAnimatedArtworkSidecarResolver.selectBestSidecarEntry(entries)
+        assertNotNull(selected)
+        assertEquals("doc_motion", selected!!.documentId)
+        assertEquals("video/mp4", LocalAnimatedArtworkSidecarResolver.resolveSidecarMimeType(selected.displayName, selected.mimeType))
+        assertEquals("video/quicktime", LocalAnimatedArtworkSidecarResolver.resolveSidecarMimeType("cover.mov", null))
+
+        val childUri = LocalAnimatedArtworkSidecarResolver.buildSafDocumentUriString(
+            authority = parsed.authority,
+            treeDocumentId = parsed.treeDocumentId!!,
+            childDocumentId = "primary:Music/WeiloXAnimTest/AlbumColor/animated_cover.mp4",
+        )
+        assertTrue(childUri.startsWith("content://com.android.externalstorage.documents/tree/"))
+        assertTrue(childUri.contains("animated_cover.mp4"))
+
+        // Late-arriving local songs: empty-songs initial resolve must NOT negatively cache null
+        var sidecarCalls = 0
+        val resolver = AnimatedArtworkResolver(
+            sourceRegistryProvider = { null },
+            externalHttpFetcher = { null },
+            localSidecarResolver = { _, songList ->
+                sidecarCalls++
+                if (songList.isEmpty()) null else PluginAnimatedArtworkSpec(
+                    squareVideoUrl = childUri,
+                    mimeType = "video/mp4",
+                    cacheControl = "no-store",
+                    sourceKind = AnimatedArtworkSourceKind.LOCAL_SIDECAR,
+                )
+            },
+        )
+        val localAlbum = Album(
+            id = "local_alb_saf",
+            serverId = ServerId("${ServerId.LOCAL_PREFIX}1"),
+            title = "AlbumColor",
+            displayArtist = "WeiloX Synth",
+        )
+        assertTrue(localAlbum.serverId.isLocalFolderId)
+        assertNull(resolver.resolve(localAlbum, emptyList(), AnimatedArtworkPrefsSnapshot(enabled = true), isWifiConnected = false))
+        val afterSongs = resolver.resolve(
+            album = localAlbum,
+            songs = listOf(Song(id = "s1", serverId = localAlbum.serverId, title = "Pulse", displayArtist = "WeiloX Synth", path = safSongUri)),
+            prefs = AnimatedArtworkPrefsSnapshot(enabled = true),
+            isWifiConnected = false,
+        )
+        assertNotNull(afterSongs)
+        assertEquals(childUri, afterSongs!!.squareVideoUrl)
+        assertEquals(2, sidecarCalls)
+
+        // Center-crop scale preserves 1:1 and 3:4 aspect ratios cleanly
+        val (sqX, sqY) = FeatheredAnimatedArtworkView.computeCenterCropScale(1080, 1080, 1.0f)
+        assertEquals(1f, sqX, 1e-4f)
+        assertEquals(1f, sqY, 1e-4f)
+        val (tallViewX, tallViewY) = FeatheredAnimatedArtworkView.computeCenterCropScale(1080, 1210, 1.0f)
+        assertTrue("Square video inside slightly taller stage must scale X to center-crop", tallViewX > 1.1f)
+        assertEquals(1f, tallViewY, 1e-4f)
+    }
 }

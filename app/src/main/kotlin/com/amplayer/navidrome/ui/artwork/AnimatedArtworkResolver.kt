@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.artwork
 
+import android.content.Context
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Song
@@ -8,10 +9,9 @@ import com.amplayer.navidrome.core.source.AnimatedArtworkSourceKind
 import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.data.AnimatedArtworkPrefsSnapshot
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
-import java.net.URI
 import java.net.URLEncoder
-import java.util.Locale
 import java.util.Optional
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -37,15 +37,22 @@ import okhttp3.Request
 class AnimatedArtworkResolver internal constructor(
     private val sourceRegistryProvider: () -> SourceRegistry?,
     private val externalHttpFetcher: suspend (String) -> String?,
+    private val localSidecarResolver: (Album, List<Song>) -> PluginAnimatedArtworkSpec? = { album, songs ->
+        LocalAnimatedArtworkSidecarResolver.resolveDirectFileOnly(album, songs)
+    },
 ) {
     @Inject
     constructor(
+        @ApplicationContext appContext: Context,
         optionalSourceRegistry: Optional<SourceRegistry>,
         @SharedOkHttpClient okHttpClient: OkHttpClient,
     ) : this(
         sourceRegistryProvider = { optionalSourceRegistry.orElse(null) },
         externalHttpFetcher = { requestUrl ->
             fetchExternalJson(okHttpClient, requestUrl)
+        },
+        localSidecarResolver = { album, songs ->
+            LocalAnimatedArtworkSidecarResolver.resolve(appContext, album, songs)
         },
     )
 
@@ -76,7 +83,16 @@ class AnimatedArtworkResolver internal constructor(
         if (!prefs.enabled) return null
 
         val endpoint = if (prefs.externalSourceEnabled) prefs.sanitizedExternalEndpointUrl else null
-        val cacheKey = buildCacheKey(album, endpoint)
+        val firstSongPath = songs.firstOrNull()?.path?.trim().orEmpty()
+        val hasLocalPathHint = firstSongPath.isNotEmpty() &&
+            !firstSongPath.startsWith("http://", ignoreCase = true) &&
+            !firstSongPath.startsWith("https://", ignoreCase = true)
+        val localHint = when {
+            hasLocalPathHint -> firstSongPath
+            album.serverId.isLocalFolderId -> album.coverArtId.orEmpty()
+            else -> ""
+        }
+        val cacheKey = buildCacheKey(album, endpoint, localHint)
         synchronized(cacheLock) {
             resolvedCache[cacheKey]?.let { return it.spec }
         }
@@ -89,8 +105,14 @@ class AnimatedArtworkResolver internal constructor(
             isWifiConnected = isWifiConnected,
         )
 
-        synchronized(cacheLock) {
-            resolvedCache[cacheKey] = CacheEntry(resolved)
+        val shouldSkipNegativeCache = resolved == null &&
+            album.serverId.isLocalFolderId &&
+            songs.isEmpty() &&
+            album.coverArtId.isNullOrBlank()
+        if (!shouldSkipNegativeCache) {
+            synchronized(cacheLock) {
+                resolvedCache[cacheKey] = CacheEntry(resolved)
+            }
         }
         return resolved
     }
@@ -102,9 +124,9 @@ class AnimatedArtworkResolver internal constructor(
         endpoint: String?,
         isWifiConnected: Boolean,
     ): PluginAnimatedArtworkSpec? {
-        // 1. Local album-directory sidecar (zero network, works 100% offline).
+        // 1. Local album-directory sidecar (SAF content:// or direct file:// — 100% offline).
         val localSpec = withContext(Dispatchers.IO) {
-            detectLocalSidecar(album = album, songs = songs)
+            localSidecarResolver(album, songs)
         }
         if (localSpec != null) return localSpec
 
@@ -145,58 +167,17 @@ class AnimatedArtworkResolver internal constructor(
         /**
          * Scans the local album directory derived from [songs] for canonical animated cover sidecar
          * filenames in priority order (`animated_cover.mp4`, `cover_animated.mp4`, `motion.mp4`,
-         * `cover.mp4`, `cover.mov`).
+         * `cover.mp4`, `cover.mov`). Supports both SAF `content://` (when [context] is supplied)
+         * and direct filesystem paths.
          */
         fun detectLocalSidecar(
             album: Album,
             songs: List<Song>,
-        ): PluginAnimatedArtworkSpec? {
-            val candidateDirs = linkedSetOf<File>()
-            for (song in songs) {
-                extractLocalParentDir(song.path)?.let { candidateDirs.add(it) }
-                if (candidateDirs.size >= 4) break
-            }
-            if (candidateDirs.isEmpty() && album.serverId.isLocalFolderId) {
-                extractLocalParentDir(album.coverArtId)?.let { candidateDirs.add(it) }
-            }
-            for (dir in candidateDirs) {
-                if (!dir.isDirectory || !dir.canRead()) continue
-                val children = dir.listFiles() ?: continue
-                val byLowerName = children
-                    .asSequence()
-                    .filter { it.isFile && it.length() > 0L }
-                    .associateBy { it.name.lowercase(Locale.ROOT) }
-                for (name in PluginAnimatedArtworkSpec.LOCAL_SIDECAR_FILENAMES) {
-                    val match = byLowerName[name] ?: continue
-                    val fileUri = match.toURI().toString()
-                    return PluginAnimatedArtworkSpec(
-                        squareVideoUrl = fileUri,
-                        mimeType = PluginAnimatedArtworkSpec.inferMimeTypeFromUrl(match.name),
-                        cacheControl = "no-store",
-                        sourceKind = AnimatedArtworkSourceKind.LOCAL_SIDECAR,
-                    )
-                }
-            }
-            return null
-        }
+            context: Context? = null,
+        ): PluginAnimatedArtworkSpec? = LocalAnimatedArtworkSidecarResolver.resolve(context, album, songs)
 
-        internal fun extractLocalParentDir(rawPath: String?): File? {
-            val trimmed = rawPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) return null
-            if (trimmed.startsWith("content://", true)) return null
-            val file = if (trimmed.startsWith("file://", true)) {
-                try {
-                    File(URI(trimmed))
-                } catch (_: Exception) {
-                    return null
-                }
-            } else if (trimmed.startsWith("/")) {
-                File(trimmed)
-            } else {
-                return null
-            }
-            return if (file.isDirectory) file else file.parentFile
-        }
+        internal fun extractLocalParentDir(rawPath: String?): File? =
+            LocalAnimatedArtworkSidecarResolver.extractLocalParentDir(rawPath)
 
         internal fun buildExternalQueryUrl(endpoint: String, album: Album): String {
             val sep = if ('?' in endpoint) '&' else '?'
@@ -269,7 +250,7 @@ class AnimatedArtworkResolver internal constructor(
                 }
             }
 
-        private fun buildCacheKey(album: Album, endpoint: String?): String =
-            "${album.serverId.value}|${album.id}|${endpoint.orEmpty()}"
+        private fun buildCacheKey(album: Album, endpoint: String?, localHint: String): String =
+            "${album.serverId.value}|${album.id}|${endpoint.orEmpty()}|$localHint"
     }
 }

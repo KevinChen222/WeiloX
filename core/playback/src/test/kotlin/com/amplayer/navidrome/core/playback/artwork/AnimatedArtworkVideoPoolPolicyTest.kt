@@ -191,4 +191,95 @@ class AnimatedArtworkVideoPoolPolicyTest {
         assertFalse(snap.lastPauseReason.orEmpty().contains("/data/user/0"))
         assertEquals(1, snap.totalErrors)
     }
+
+    @Test
+    fun `session tracker and telemetry reconciliation prevent modal resume freeze and state desync`() {
+        // 1. Open AlbumDetail -> attach surface -> first frame -> activeDecoderCount == 1
+        var session = AnimatedArtworkPoolSessionState()
+        session = session.onAcquire(AnimatedArtworkOwner.ALBUM, "local:1:album", "content://tree/doc", 1L)
+        session = session.onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+        session = session.onFirstFrameRendered()
+        assertEquals(1, session.activeDecoderCount)
+        assertTrue(session.firstFrameReady)
+
+        // 2. Open Settings overlay over AlbumDetail -> pauses cleanly (1 -> 0), preserves media readiness
+        session = session.onPause(AnimatedArtworkOwner.ALBUM)
+        assertEquals(0, session.activeDecoderCount)
+        assertEquals(AnimatedArtworkOwner.NONE, session.desiredPlayingOwner)
+        assertTrue(session.hasRenderedFrameForMedia)
+
+        // 3. Theme switch transiently detaches & re-attaches surface while Settings is still open
+        session = session.onSurfaceDetached(AnimatedArtworkOwner.ALBUM)
+        assertEquals(0, session.activeDecoderCount)
+        session = session.onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+        assertFalse("Must NOT resume while modal still pauses owner", session.shouldResumeOnSurfaceAttach(AnimatedArtworkOwner.ALBUM))
+        assertEquals(0, session.activeDecoderCount)
+
+        // 4. Dismiss Settings overlay -> re-acquires same prepared media -> resumes cleanly (0 -> 1)
+        session = session.onAcquire(AnimatedArtworkOwner.ALBUM, "local:1:album", "content://tree/doc", 1L)
+        assertTrue(session.shouldResumeOnSurfaceAttach(AnimatedArtworkOwner.ALBUM))
+        session = session.onIsPlayingChanged(true)
+        assertEquals(1, session.activeDecoderCount)
+        assertTrue(session.firstFrameReady)
+
+        // 5. Unexpected surface detach while playing -> drops immediately to 0 and resumes on re-attach
+        session = session.onSurfaceDetached(AnimatedArtworkOwner.ALBUM)
+        assertEquals(0, session.activeDecoderCount)
+        session = session.onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+        assertTrue(session.shouldResumeOnSurfaceAttach(AnimatedArtworkOwner.ALBUM))
+        session = session.onIsPlayingChanged(true)
+        assertEquals(1, session.activeDecoderCount)
+
+        // 6. Published telemetry can NEVER report PLAYING with activeDecoders == 0
+        val desynced = AnimatedArtworkVideoPoolPolicy.reconcilePublishedState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            requestedPhase = AnimatedArtworkPlaybackPhase.PLAYING,
+            isOwnerEligible = true,
+            isDecoding = false,
+            hasAttachedSurface = false,
+            hasFirstFrame = true,
+            hasError = false,
+            hasAsset = true,
+            pauseReason = null,
+        )
+        assertEquals(0, desynced.activeDecoders)
+        assertEquals(AnimatedArtworkPlaybackPhase.LOADING, desynced.phase)
+        assertEquals(AnimatedArtworkVideoPoolPolicy.REASON_SURFACE_DETACHED, desynced.pauseReason)
+
+        val live = AnimatedArtworkVideoPoolPolicy.reconcilePublishedState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            requestedPhase = AnimatedArtworkPlaybackPhase.PLAYING,
+            isOwnerEligible = true,
+            isDecoding = true,
+            hasAttachedSurface = true,
+            hasFirstFrame = true,
+            hasError = false,
+            hasAsset = true,
+            pauseReason = null,
+        )
+        assertEquals(1, live.activeDecoders)
+        assertEquals(AnimatedArtworkPlaybackPhase.PLAYING, live.phase)
+        assertEquals(null, live.pauseReason)
+    }
+
+    @Test
+    fun `content saf local sidecar uri is treated as local and bypasses wifi-only and http disk cache`() {
+        val safUri = "content://com.android.externalstorage.documents/tree/primary%3AMusic%2FWeiloXAnimTest/document/primary%3AMusic%2FWeiloXAnimTest%2FAlbumColor%2Fanimated_cover.mp4"
+        assertFalse(AnimatedArtworkCachePolicy.isRemoteUrl(safUri))
+        val safSpec = PluginAnimatedArtworkSpec(
+            squareVideoUrl = safUri,
+            mimeType = "video/mp4",
+            cacheControl = "no-store",
+            sourceKind = AnimatedArtworkSourceKind.LOCAL_SIDECAR,
+        )
+        assertFalse(AnimatedArtworkCachePolicy.shouldWriteToDiskCache(safSpec, safUri))
+        assertTrue(
+            AnimatedArtworkCachePolicy.isFetchAllowed(
+                url = safUri,
+                wifiOnlyEnabled = true,
+                isWifiConnected = false,
+                isDiskCached = false,
+            ),
+        )
+    }
 }
