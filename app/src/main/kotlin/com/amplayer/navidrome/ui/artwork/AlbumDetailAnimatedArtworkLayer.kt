@@ -10,7 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -20,8 +21,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -31,8 +36,12 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
@@ -44,90 +53,7 @@ import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 
 /**
- * Continuous foreground ink palette interpolated smoothly across `inkPolarityBlendProgress ∈ [0, 1]`
- * so titles, buttons, dividers, and icons transition without a 1-frame black/white invert pop.
- */
-@Immutable
-internal data class AlbumDetailInkPalette(
-    val primaryInk: Color,
-    val artistInk: Color,
-    val metaInk: Color,
-    val descriptionInk: Color,
-    val secondaryInk: Color,
-    val trackMoreInk: Color,
-    val hairlineDivider: Color,
-    val actionCircleFill: Color,
-    val actionCircleBorder: Color,
-)
-
-private fun staticInkPaletteFor(isLightBackdrop: Boolean, tone: Float): AlbumDetailInkPalette {
-    val darkInk = Color(0xFF0A0A0C)
-    return if (isLightBackdrop) {
-        val bright = tone >= 88f
-        AlbumDetailInkPalette(
-            primaryInk = darkInk,
-            artistInk = darkInk.copy(alpha = 0.92f),
-            metaInk = darkInk.copy(alpha = if (bright) 0.52f else 0.64f),
-            descriptionInk = darkInk.copy(alpha = 0.84f),
-            secondaryInk = darkInk.copy(alpha = if (bright) 0.48f else 0.62f),
-            trackMoreInk = darkInk.copy(alpha = if (bright) 0.52f else 0.66f),
-            hairlineDivider = darkInk.copy(alpha = if (bright) 0.10f else 0.13f),
-            actionCircleFill = Color.Black.copy(alpha = if (bright) 0.075f else 0.095f),
-            actionCircleBorder = Color.Black.copy(alpha = 0.06f),
-        )
-    } else {
-        AlbumDetailInkPalette(
-            primaryInk = Color.White,
-            artistInk = Color.White.copy(alpha = 0.96f),
-            metaInk = Color.White.copy(alpha = 0.76f),
-            descriptionInk = Color.White.copy(alpha = 0.80f),
-            secondaryInk = Color.White.copy(alpha = 0.66f),
-            trackMoreInk = Color.White.copy(alpha = 0.72f),
-            hairlineDivider = Color.White.copy(alpha = 0.14f),
-            actionCircleFill = Color.White.copy(alpha = 0.14f),
-            actionCircleBorder = Color.White.copy(alpha = 0.10f),
-        )
-    }
-}
-
-/**
- * Smoothly interpolates every Album Detail foreground color between [staticBackdrop] and the
- * animated melt backdrop using continuous [blend] (`0f` = pure static, `1f` = full animated).
- */
-internal fun resolveAlbumDetailInkPalette(
-    staticBackdrop: AlbumBackdropPalette,
-    pageState: AnimatedArtworkPageState,
-): AlbumDetailInkPalette = resolveAlbumDetailInkPaletteForBlend(
-    staticBackdrop = staticBackdrop,
-    meltIsLightBackdrop = pageState.albumMeltSpec?.isLightBackdrop,
-    blend = pageState.snapshot.inkPolarityBlendProgress,
-)
-
-internal fun resolveAlbumDetailInkPaletteForBlend(
-    staticBackdrop: AlbumBackdropPalette,
-    meltIsLightBackdrop: Boolean?,
-    blend: Float,
-): AlbumDetailInkPalette {
-    val staticPalette = staticInkPaletteFor(staticBackdrop.isLightBackdrop, staticBackdrop.tone)
-    if (meltIsLightBackdrop == null || blend <= 0.002f) return staticPalette
-    val t = blend.coerceIn(0f, 1f)
-    val animatedPalette = staticInkPaletteFor(meltIsLightBackdrop, tone = 24f)
-    if (t >= 0.999f) return animatedPalette
-    return AlbumDetailInkPalette(
-        primaryInk = lerp(staticPalette.primaryInk, animatedPalette.primaryInk, t),
-        artistInk = lerp(staticPalette.artistInk, animatedPalette.artistInk, t),
-        metaInk = lerp(staticPalette.metaInk, animatedPalette.metaInk, t),
-        descriptionInk = lerp(staticPalette.descriptionInk, animatedPalette.descriptionInk, t),
-        secondaryInk = lerp(staticPalette.secondaryInk, animatedPalette.secondaryInk, t),
-        trackMoreInk = lerp(staticPalette.trackMoreInk, animatedPalette.trackMoreInk, t),
-        hairlineDivider = lerp(staticPalette.hairlineDivider, animatedPalette.hairlineDivider, t),
-        actionCircleFill = lerp(staticPalette.actionCircleFill, animatedPalette.actionCircleFill, t),
-        actionCircleBorder = lerp(staticPalette.actionCircleBorder, animatedPalette.actionCircleBorder, t),
-    )
-}
-
-/**
- * Full-bleed Album Detail animated artwork backdrop layer calibrated to Issue #65:
+ * Full-bleed Album Detail animated artwork backdrop layer:
  * - Waits until `OPENING` settles before starting handoff, while preserving active playback/frame
  *   continuity across `DRAGGING`, `CANCELING`, `CLOSING`, and overlay occlusion pauses.
  * - Anchors scale to top-center (`TransformOrigin(0.5f, 0f)`) so the top edge stays flush at `y = 0`.
@@ -225,32 +151,70 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
         pageState.edgeSample?.let(AnimatedArtworkEdgeSampler::deriveTopScrimColor) ?: Color(0xFF1F1F1F)
     }
     val heroStageHeight = viewportHeight * stageFraction
+    val heroStageHeightPx = with(LocalDensity.current) { heroStageHeight.toPx().coerceAtLeast(1f) }
     val rootView = LocalView.current
     var layerWindowBounds by remember { mutableStateOf<Rect?>(null) }
+    val requestKey = pageState.transition.requestKey
+    val nowPlayingExpanded by runtime.nowPlayingExpanded.collectAsStateWithLifecycle()
+    var retainedFrozenFrame by remember(requestKey) { mutableStateOf<ImageBitmap?>(null) }
+    val prevDecoderLive = remember(requestKey) { booleanArrayOf(false) }
+    val prevNowPlayingExpanded = remember(requestKey) { booleanArrayOf(false) }
+
+    DisposableEffect(requestKey) {
+        onDispose { retainedFrozenFrame = null }
+    }
+
+    fun captureLiveTextureNow(): ImageBitmap? =
+        captureVisibleTextureFrame(rootView, layerWindowBounds, pageState.videoAspectRatio)
+
+    // Warm-capture once after entry handoff completes so sudden preemption or direct system-back
+    // exit always has a crisp frame ready on Frame 0 without running readback during 120Hz scroll.
+    LaunchedEffect(requestKey, pageState.isDecoderFirstFrameLive, pageState.transition.phase) {
+        if (pageState.isDecoderFirstFrameLive &&
+            pageState.transition.phase == AnimatedArtworkTransitionPhase.PLAYING &&
+            retainedFrozenFrame == null
+        ) {
+            captureLiveTextureNow()?.let { retainedFrozenFrame = it }
+        }
+    }
+
+    val zoomPhase = zoomController?.phase
+    val isClosing = zoomPhase == JellyZoomPhase.CLOSING
+    val isDragging = zoomPhase == JellyZoomPhase.DRAGGING
+    val enteringNowPlayingPreemption = nowPlayingExpanded && !prevNowPlayingExpanded[0]
+    val justLostLiveDecoder = prevDecoderLive[0] && !pageState.isDecoderFirstFrameLive
+    val needsImmediateCapture = snapshot.shouldRenderDynamicLayer && (
+        (enteringNowPlayingPreemption && (pageState.isDecoderFirstFrameLive || prevDecoderLive[0])) ||
+            (justLostLiveDecoder && retainedFrozenFrame == null) ||
+            ((isDragging || isClosing) && zoomController.activeDynamicFrameBitmap == null &&
+                (pageState.isDecoderFirstFrameLive || retainedFrozenFrame == null))
+        )
+    val immediateCaptured = if (needsImmediateCapture) captureLiveTextureNow() else null
+    val activeFrozenFrame = zoomController?.activeDynamicFrameBitmap?.takeIf { isClosing }
+        ?: immediateCaptured
+        ?: retainedFrozenFrame
 
     SideEffect {
+        if (immediateCaptured != null) {
+            retainedFrozenFrame = immediateCaptured
+        }
+        prevDecoderLive[0] = pageState.isDecoderFirstFrameLive
+        prevNowPlayingExpanded[0] = nowPlayingExpanded
         if (zoomController != null) {
             val blend = snapshot.backgroundBlendProgress.coerceIn(0f, 1f)
             zoomController.activeDynamicArtworkProgress = blend
             zoomController.activeDynamicBackdropColor = if (blend > 0.002f) meltSpec?.stableBackdropColor else null
-            val phase = zoomController.phase
-            if (phase == JellyZoomPhase.SETTLED && zoomController.activeDynamicFrameBitmap != null) {
+            if (zoomPhase == JellyZoomPhase.SETTLED && zoomController.activeDynamicFrameBitmap != null) {
                 zoomController.activeDynamicFrameBitmap = null
-            } else if (
-                (phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CLOSING) &&
-                blend > 0.02f &&
-                zoomController.activeDynamicFrameBitmap == null
-            ) {
-                zoomController.activeDynamicFrameBitmap = captureVisibleTextureFrame(rootView, layerWindowBounds)
+            } else if ((isDragging || isClosing) && blend > 0.02f && zoomController.activeDynamicFrameBitmap == null) {
+                zoomController.activeDynamicFrameBitmap = activeFrozenFrame ?: captureLiveTextureNow()
             }
         }
     }
 
-    val frozenClosingFrame = if (zoomController?.phase == JellyZoomPhase.CLOSING) {
-        zoomController.activeDynamicFrameBitmap
-    } else {
-        null
-    }
+    val shouldShowFrozenFrame = activeFrozenFrame != null &&
+        snapshot.shouldRenderDynamicLayer &&
+        (isClosing || !pageState.isDecoderFirstFrameLive)
 
     Box(
         modifier = modifier
@@ -268,8 +232,10 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
             .align(Alignment.TopCenter)
             .graphicsLayer {
                 transformOrigin = TransformOrigin(0.5f, 0f)
-                val scrollShift = (scrollOffsetPxProvider() * 0.45f).coerceAtLeast(0f)
-                translationY = -scrollShift
+                translationY = -computeAlbumDetailStageScrollTranslationPx(
+                    scrollOffsetPx = scrollOffsetPxProvider(),
+                    stageHeightPx = heroStageHeightPx,
+                )
                 val scale = 0.94f + 0.06f * snapshot.viewportExpandProgress
                 scaleX = scale
                 scaleY = scale
@@ -279,19 +245,31 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
             owner = AnimatedArtworkOwner.ALBUM,
             videoAspectRatio = pageState.videoAspectRatio,
             featherBottomFraction = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION,
-            alphaProvider = { if (frozenClosingFrame != null) 0f else snapshot.dynamicArtworkAlpha },
+            alphaProvider = {
+                if (shouldShowFrozenFrame || isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx)) {
+                    0f
+                } else {
+                    snapshot.dynamicArtworkAlpha
+                }
+            },
             modifier = stageTransformModifier,
         )
-        // Compose GraphicsLayer.record cannot capture TextureView hardware surfaces during CLOSING,
-        // so replay the captured last frame inside the Compose tree while closingDetailLayer records.
-        if (frozenClosingFrame != null && snapshot.shouldRenderDynamicLayer) {
-            Image(
-                bitmap = frozenClosingFrame,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = stageTransformModifier.graphicsLayer {
-                    alpha = snapshot.dynamicArtworkAlpha.coerceIn(0f, 1f)
+        // Replays the retained last live frame with identical 34% DST_IN bottom feathering during
+        // CLOSING (where GraphicsLayer.record cannot sample TextureView) and across NowPlaying /
+        // modal preemption until ExoPlayer fires onRenderedFirstFrame() for ALBUM again.
+        val frozenFrameToRender = activeFrozenFrame?.takeIf { shouldShowFrozenFrame }
+        if (frozenFrameToRender != null) {
+            AnimatedArtworkFeatheredFrozenFrame(
+                bitmap = frozenFrameToRender,
+                featherBottomFraction = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION,
+                alphaProvider = {
+                    if (isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx)) {
+                        0f
+                    } else {
+                        snapshot.dynamicArtworkAlpha
+                    }
                 },
+                modifier = stageTransformModifier,
             )
         }
         if (meltSpec != null && snapshot.shouldRenderDynamicLayer) {
@@ -301,11 +279,18 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
                 rightStops = meltSpec.rightSideStops,
                 hasHorizontalHueSplit = meltSpec.hasHorizontalHueSplit,
                 alphaProvider = { snapshot.backgroundBlendProgress },
+                scrollOffsetPxProvider = scrollOffsetPxProvider,
+                splitGlowAlphaMultiplierProvider = {
+                    computeAlbumDetailStageAccentVisibility(scrollOffsetPxProvider(), heroStageHeightPx)
+                },
                 modifier = Modifier.fillMaxSize(),
             )
             AnimatedArtworkTopStatusBarScrim(
                 topLuminance = pageState.edgeSample?.topLuminance ?: 0.5f,
-                alphaProvider = { snapshot.backgroundBlendProgress },
+                alphaProvider = {
+                    snapshot.backgroundBlendProgress *
+                        computeAlbumDetailStageAccentVisibility(scrollOffsetPxProvider(), heroStageHeightPx)
+                },
                 tintColor = topScrimTint,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
@@ -313,13 +298,88 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
     }
 }
 
-private fun captureVisibleTextureFrame(rootView: View, targetWindowBounds: Rect?): ImageBitmap? {
+@Composable
+internal fun AnimatedArtworkFeatheredFrozenFrame(
+    bitmap: ImageBitmap,
+    featherBottomFraction: Float,
+    alphaProvider: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    val clampedFeather = featherBottomFraction.coerceIn(0f, 0.45f)
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+                alpha = alphaProvider().coerceIn(0f, 1f)
+            }
+            .drawWithCache {
+                val maskBrush = if (clampedFeather > 0.005f && size.height > 1f) {
+                    val startFrac = (1f - clampedFeather).coerceIn(0f, 1f)
+                    val stops = Array(FeatheredAnimatedArtworkView.FEATHER_STOP_FRACTIONS.size + 1) { idx ->
+                        if (idx == 0) {
+                            0f to Color.White
+                        } else {
+                            val sIdx = idx - 1
+                            val frac = (startFrac + FeatheredAnimatedArtworkView.FEATHER_STOP_FRACTIONS[sIdx] * clampedFeather)
+                                .coerceIn(0f, 1f)
+                            frac to Color.White.copy(alpha = FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS[sIdx])
+                        }
+                    }
+                    Brush.verticalGradient(colorStops = stops, startY = 0f, endY = size.height)
+                } else {
+                    null
+                }
+                onDrawWithContent {
+                    drawContent()
+                    if (maskBrush != null) {
+                        drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
+                    }
+                }
+            },
+    ) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+internal fun computeFrozenFrameCaptureSize(
+    viewWidth: Int,
+    viewHeight: Int,
+    videoAspectRatio: Float?,
+    maxDim: Int = 720,
+): Pair<Int, Int> {
+    val safeW = viewWidth.coerceAtLeast(1)
+    val safeH = viewHeight.coerceAtLeast(1)
+    val ratio = videoAspectRatio?.takeIf { it.isFinite() && it > 0.05f }
+        ?: (safeW.toFloat() / safeH.toFloat())
+    val cap = maxDim.coerceAtLeast(1)
+    return if (ratio >= 1f) {
+        val targetW = minOf(safeW, cap)
+        val targetH = (targetW / ratio).toInt().coerceAtLeast(1)
+        targetW to targetH
+    } else {
+        val targetH = minOf(safeH, cap)
+        val targetW = (targetH * ratio).toInt().coerceAtLeast(1)
+        targetW to targetH
+    }
+}
+
+private fun captureVisibleTextureFrame(
+    rootView: View,
+    targetWindowBounds: Rect?,
+    videoAspectRatio: Float?,
+): ImageBitmap? {
     val texture = findMatchingTextureView(rootView, targetWindowBounds) ?: return null
     if (!texture.isAvailable || texture.width <= 0 || texture.height <= 0) return null
-    val maxDim = 720
-    val scale = minOf(1f, maxDim.toFloat() / maxOf(texture.width, texture.height).toFloat())
-    val targetW = (texture.width * scale).toInt().coerceAtLeast(1)
-    val targetH = (texture.height * scale).toInt().coerceAtLeast(1)
+    val (targetW, targetH) = computeFrozenFrameCaptureSize(
+        viewWidth = texture.width,
+        viewHeight = texture.height,
+        videoAspectRatio = videoAspectRatio,
+    )
     return try {
         texture.getBitmap(targetW, targetH)?.asImageBitmap()
     } catch (_: Throwable) {

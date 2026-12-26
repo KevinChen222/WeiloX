@@ -648,6 +648,30 @@ class AlbumMetadataFormatterTest {
         )
     }
 
+    @Test
+    fun `resolveAlbumHeaderMaxGenres caps to 1 under dual quality badges and preserves 2 otherwise`() {
+        assertEquals(AlbumMetadataFormatter.MAX_DISPLAY_GENRES, AlbumMetadataFormatter.resolveAlbumHeaderMaxGenres(0))
+        assertEquals(AlbumMetadataFormatter.MAX_DISPLAY_GENRES, AlbumMetadataFormatter.resolveAlbumHeaderMaxGenres(1))
+        assertEquals(1, AlbumMetadataFormatter.resolveAlbumHeaderMaxGenres(2))
+        assertEquals(1, AlbumMetadataFormatter.resolveAlbumHeaderMaxGenres(3))
+
+        val genres = listOf("Pop", "Synthpop", "Electronic")
+        assertEquals(
+            "Pop / Synthpop",
+            AlbumMetadataFormatter.formatDisplayGenres(
+                albumGenres = genres,
+                maxGenres = AlbumMetadataFormatter.resolveAlbumHeaderMaxGenres(qualityBadgeCount = 1),
+            ),
+        )
+        assertEquals(
+            "Pop",
+            AlbumMetadataFormatter.formatDisplayGenres(
+                albumGenres = genres,
+                maxGenres = AlbumMetadataFormatter.resolveAlbumHeaderMaxGenres(qualityBadgeCount = 2),
+            ),
+        )
+    }
+
     private fun sampleSong(
         id: String,
         suffix: String?,

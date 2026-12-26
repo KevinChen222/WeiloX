@@ -86,6 +86,8 @@ import com.amplayer.navidrome.ui.album.resolveAlbumTrackNumberSlotWidthForDiscGr
 import com.amplayer.navidrome.ui.artwork.AlbumDetailAnimatedArtworkBackdropLayer
 import com.amplayer.navidrome.ui.artwork.LocalAlbumHeroAnimatedHandoffProgress
 import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailAnimatedArtworkState
+import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailCornerGlassSpecProvider
+import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailScrollOffsetProvider
 import com.amplayer.navidrome.ui.artwork.resolveAlbumBackdropWithAnimatedHandoff
 import com.amplayer.navidrome.ui.artwork.resolveAlbumDetailInkPalette
 import com.amplayer.navidrome.ui.common.LocalSongActions
@@ -369,13 +371,11 @@ fun AlbumDetailScreen(
     }
 
     val glassPalette = remember(albumBackdrop) { albumBackdrop.toLiquidGlassPalette() }
-    val cornerGlassSpec = remember(glassPalette, isLightBackdrop) {
-        resolveDetailCornerGlassSpec(
-            isLightSurface = isLightBackdrop,
-            palette = glassPalette,
-            isOverHeroArtwork = false,
-        )
-    }
+    val cornerGlassSpecProvider = rememberAlbumDetailCornerGlassSpecProvider(
+        staticBackdrop = staticAlbumBackdrop,
+        animatedMeltSpec = animatedArtworkState.albumMeltSpec,
+        blendProvider = { animatedArtworkState.snapshot.inkPolarityBlendProgress },
+    )
 
     val discGroups = remember(songs) {
         songs.groupBy { it.discNumber }.toSortedMap().entries.toList()
@@ -397,9 +397,6 @@ fun AlbumDetailScreen(
         label = "album_detail_topbar_icon_ink",
     )
     val animatedTopBarIconInk = if (animatedArtworkState.handoffProgress > 0.002f) primaryInk else staticAnimatedTopBarIconInk
-    val artistInk = inkPalette.artistInk
-    val metaInk = inkPalette.metaInk
-    val descriptionInk = inkPalette.descriptionInk
     val secondaryInk = inkPalette.secondaryInk
     val trackMoreInk = inkPalette.trackMoreInk
     val hairlineDivider = inkPalette.hairlineDivider
@@ -500,12 +497,13 @@ fun AlbumDetailScreen(
                     },
                     isDarkTheme = isDarkTheme, isOledMode = colors.isOled, modifier = Modifier.fillMaxSize(),
                 ) {}
+                val artworkScrollOffsetProvider = rememberAlbumDetailScrollOffsetProvider(
+                    listState = listState, albumKey = albumEntityKey, fallbackHeroHeightPx = viewportHeightPx * 0.65f,
+                )
                 AlbumDetailAnimatedArtworkBackdropLayer(
                     runtime = animatedArtworkRuntime, pageState = animatedArtworkState,
                     viewportWidth = this@BoxWithConstraints.maxWidth, viewportHeight = this@BoxWithConstraints.maxHeight,
-                    scrollOffsetPxProvider = {
-                        if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else viewportHeightPx
-                    },
+                    scrollOffsetPxProvider = artworkScrollOffsetProvider,
                     zoomController = zoomController,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -530,16 +528,8 @@ fun AlbumDetailScreen(
                                 heroCoverSize = heroCoverSize,
                                 heroPainter = heroPainter,
                                 heroShadowPainter = heroShadowPainter,
-                                albumBackdrop = albumBackdrop,
                                 ambientPalette = ambient.palette,
-                                isLightBackdrop = isLightBackdrop,
-                                primaryInk = primaryInk,
-                                artistInk = artistInk,
-                                metaInk = metaInk,
-                                descriptionInk = descriptionInk,
-                                secondaryInk = secondaryInk,
-                                actionCircleFill = actionCircleFill,
-                                actionCircleBorder = actionCircleBorder,
+                                inkPalette = inkPalette,
                                 albumQualityBadge = albumQualityBadge,
                                 normalizedDescription = normalizedDescription,
                                 downloadedSongIds = downloadedSongIds,
@@ -713,7 +703,7 @@ fun AlbumDetailScreen(
                 downloadedSongIds = downloadedSongIds,
                 isLightBackdrop = isLightBackdrop,
                 ambientPalette = ambient.palette,
-                cornerGlassSpec = cornerGlassSpec,
+                cornerGlassSpecProvider = cornerGlassSpecProvider,
                 animatedTopBarIconInk = animatedTopBarIconInk,
                 topScrimBaseColor = animatedTopScrimBaseColor,
                 topScrimAlphaProvider = topScrimAlphaProvider,

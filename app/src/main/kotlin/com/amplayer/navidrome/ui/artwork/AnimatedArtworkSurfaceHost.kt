@@ -93,6 +93,12 @@ class AnimatedArtworkRuntime @Inject constructor(
                 owner = AnimatedArtworkOwner.ALBUM,
                 reason = AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING,
             )
+        } else {
+            // Deterministically release PLAYER immediately so AlbumDetail re-acquire never drops.
+            videoPool.releaseOwner(
+                owner = AnimatedArtworkOwner.PLAYER,
+                reason = AnimatedArtworkVideoPoolPolicy.REASON_NO_VISIBLE_OWNER,
+            )
         }
     }
 
@@ -134,6 +140,7 @@ internal data class AnimatedArtworkPageState(
     val albumMeltSpec: AlbumDetailMeltGradientSpec?,
     val nowPlayingMeltSpec: NowPlayingMeltGradientSpec?,
     val videoAspectRatio: Float?,
+    val isDecoderFirstFrameLive: Boolean = false,
 ) {
     val snapshot: AnimatedArtworkHandoffSnapshot
         get() = AnimatedArtworkTransitionMath.evaluateHandoff(handoffProgress)
@@ -289,8 +296,7 @@ internal fun rememberAnimatedArtworkPageState(
     val preserveVisualOnPause = owner == AnimatedArtworkOwner.ALBUM &&
         prefs.enabled &&
         !reduceMotion &&
-        resolvedSpec?.hasPlayableVideo == true &&
-        (isExiting || !isVisible || nowPlayingExpanded || !isAppForeground)
+        resolvedSpec?.hasPlayableVideo == true
     val effectiveOwnerEligible = isOwnerEligible && !isExiting
     LaunchedEffect(effectiveOwnerEligible, preserveVisualOnPause, resolvedSpec, preferredUrl, transition.requestGeneration) {
         transition = AnimatedArtworkTransitionMath.onEligibilityChanged(
@@ -352,6 +358,7 @@ internal fun rememberAnimatedArtworkPageState(
         transition.phase,
         transition.hasAsset,
         isVisible,
+        nowPlayingExpanded,
         isOwnerEligible,
         decision.activeOwner,
         decision.pauseReason,
@@ -369,7 +376,8 @@ internal fun rememberAnimatedArtworkPageState(
             AnimatedArtworkTransitionPhase.PAUSED_FALLBACK -> AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK
             AnimatedArtworkTransitionPhase.ERROR -> AnimatedArtworkPlaybackPhase.ERROR
         }
-        if (isVisible) {
+        val ownsForegroundTelemetry = isVisible && (owner != AnimatedArtworkOwner.ALBUM || !nowPlayingExpanded)
+        if (ownsForegroundTelemetry) {
             val reconciled = AnimatedArtworkVideoPoolPolicy.reconcilePublishedState(
                 owner = owner,
                 requestedPhase = bridgePhase,
@@ -391,6 +399,12 @@ internal fun rememberAnimatedArtworkPageState(
         }
     }
 
+    val isDecoderFirstFrameLive = decoderState.owner == owner &&
+        decoderState.requestKey == requestKey &&
+        decoderState.requestGeneration == transition.requestGeneration &&
+        decoderState.firstFrameRendered &&
+        decoderState.hasAttachedSurface &&
+        !decoderState.hasError
     val albumMelt = remember(edgeSample) { edgeSample?.let(AnimatedArtworkEdgeSampler::buildAlbumDetailMeltSpec) }
     val playerMelt = remember(edgeSample) { edgeSample?.let(AnimatedArtworkEdgeSampler::buildNowPlayingMeltSpec) }
     return AnimatedArtworkPageState(
@@ -401,6 +415,7 @@ internal fun rememberAnimatedArtworkPageState(
         albumMeltSpec = albumMelt,
         nowPlayingMeltSpec = playerMelt,
         videoAspectRatio = decoderState.videoAspectRatio ?: resolvedSpec?.normalizedAspectRatio,
+        isDecoderFirstFrameLive = isDecoderFirstFrameLive,
     )
 }
 

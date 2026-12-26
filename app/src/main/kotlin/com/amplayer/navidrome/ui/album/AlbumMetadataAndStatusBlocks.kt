@@ -79,6 +79,7 @@ import com.amplayer.navidrome.ui.DetailCornerBackButton
 import com.amplayer.navidrome.ui.DetailCornerGlassSpec
 import com.amplayer.navidrome.ui.DetailCornerMoreButton
 import com.amplayer.navidrome.ui.DetailCornerTopBar
+import com.amplayer.navidrome.ui.artwork.resolveAlbumDetailTopBarTitleHorizontalClearance
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
@@ -727,7 +728,7 @@ internal fun AlbumDetailTopBar(
     downloadedSongIds: ImmutableSet<String>,
     isLightBackdrop: Boolean,
     ambientPalette: ArtworkPalette,
-    cornerGlassSpec: DetailCornerGlassSpec,
+    cornerGlassSpecProvider: () -> DetailCornerGlassSpec,
     animatedTopBarIconInk: Color,
     topScrimBaseColor: Color,
     topScrimAlphaProvider: () -> Float,
@@ -754,6 +755,7 @@ internal fun AlbumDetailTopBar(
     val context = LocalContext.current
     val view = LocalView.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val cornerGlassSpec = cornerGlassSpecProvider()
 
     Box(modifier = Modifier.fillMaxWidth()) {
         AmTopProgressiveScrim(
@@ -773,28 +775,19 @@ internal fun AlbumDetailTopBar(
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
         DetailCornerBackButton(
-            onClick = onBack,
-            spec = cornerGlassSpec,
-            iconTint = animatedTopBarIconInk,
-            backdrop = activeGlassBackdrop,
-            glassTier = glassTier,
-            canSampleBackdrop = { true },
-            testTag = "album_detail_back",
+            onClick = onBack, spec = cornerGlassSpec, iconTint = animatedTopBarIconInk,
+            backdrop = activeGlassBackdrop, glassTier = glassTier, canSampleBackdrop = { true },
+            liveSpecProvider = cornerGlassSpecProvider, testTag = "album_detail_back",
             modifier = Modifier.align(Alignment.CenterStart),
         )
 
         MochiText(
             text = album?.title ?: "",
-            style = AmTheme.typography.navInlineTitle.copy(
-                textAlign = TextAlign.Center,
-            ),
-            color = animatedTopBarIconInk,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            minFontScale = 0.85f,
+            style = AmTheme.typography.navInlineTitle.copy(textAlign = TextAlign.Center),
+            color = animatedTopBarIconInk, maxLines = 1, overflow = TextOverflow.Ellipsis, minFontScale = 0.85f,
             modifier = Modifier
                 .align(Alignment.Center)
-                .fillMaxWidth(0.44f)
+                .padding(horizontal = resolveAlbumDetailTopBarTitleHorizontalClearance(album != null && !album.serverId.isLocalFolderId))
                 .graphicsLayer { alpha = pinnedTitleAlphaState.value },
         )
 
@@ -868,30 +861,20 @@ internal fun AlbumDetailTopBar(
             }
             if (isLocalAlbum) {
                 DetailCornerMoreButton(
-                    spec = cornerGlassSpec,
-                    iconTint = animatedTopBarIconInk,
-                    backdrop = activeGlassBackdrop,
-                    anchorId = ALBUM_DETAIL_MORE_ANCHOR_ID,
-                    contentDescription = stringResource(R.string.bm_more_options),
-                    testTag = "album_detail_more",
-                    onOpenMenu = { _, bounds -> openAlbumMoreMenu(bounds) },
-                    glassTier = glassTier,
-                    canSampleBackdrop = { true },
+                    spec = cornerGlassSpec, iconTint = animatedTopBarIconInk, backdrop = activeGlassBackdrop,
+                    anchorId = ALBUM_DETAIL_MORE_ANCHOR_ID, contentDescription = stringResource(R.string.bm_more_options),
+                    testTag = "album_detail_more", onOpenMenu = { _, bounds -> openAlbumMoreMenu(bounds) },
+                    glassTier = glassTier, canSampleBackdrop = { true }, liveSpecProvider = cornerGlassSpecProvider,
                     modifier = Modifier.align(Alignment.CenterEnd),
                 )
             } else {
                 DetailCornerActionCapsule(
-                    spec = cornerGlassSpec,
-                    backdrop = activeGlassBackdrop,
-                    glassTier = glassTier,
-                    canSampleBackdrop = { true },
+                    spec = cornerGlassSpec, backdrop = activeGlassBackdrop, glassTier = glassTier,
+                    canSampleBackdrop = { true }, liveSpecProvider = cornerGlassSpecProvider,
                     primaryActionContentDescription = stringResource(R.string.bm_album_share_a11y),
-                    primaryActionTestTag = "album_detail_share",
-                    onPrimaryActionClick = { songActions.shareAlbum(album) },
-                    moreAnchorId = ALBUM_DETAIL_MORE_ANCHOR_ID,
-                    moreTestTag = "album_detail_more",
-                    moreIconTint = animatedTopBarIconInk,
-                    onOpenMoreMenu = openAlbumMoreMenu,
+                    primaryActionTestTag = "album_detail_share", onPrimaryActionClick = { songActions.shareAlbum(album) },
+                    moreAnchorId = ALBUM_DETAIL_MORE_ANCHOR_ID, moreTestTag = "album_detail_more",
+                    moreIconTint = animatedTopBarIconInk, onOpenMoreMenu = openAlbumMoreMenu,
                     modifier = Modifier.align(Alignment.CenterEnd),
                 ) {
                     Image(

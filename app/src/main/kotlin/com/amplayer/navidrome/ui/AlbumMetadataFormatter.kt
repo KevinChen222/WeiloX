@@ -29,6 +29,10 @@ internal object AlbumMetadataFormatter {
     private val MULTIPLE_SPACES_REGEX = Regex("""\s+""")
     private val MULTIPLE_NEWLINES_REGEX = Regex("""\n{3,}""")
 
+    /** Caps header genres to 1 under dual quality badges so metadata fits without truncation. */
+    fun resolveAlbumHeaderMaxGenres(qualityBadgeCount: Int): Int =
+        if (qualityBadgeCount >= 2) 1 else MAX_DISPLAY_GENRES
+
     /**
      * Resolves at most [maxGenres] clean, deduplicated genre labels from [albumGenres] (falling
      * back to [fallbackSongGenres] when the album carries no genres). Multi-genre entries joined
@@ -36,8 +40,7 @@ internal object AlbumMetadataFormatter {
      * preserving original casing and first-seen order.
      */
     fun resolveDisplayGenres(
-        albumGenres: List<String>,
-        fallbackSongGenres: List<String> = emptyList(),
+        albumGenres: List<String>, fallbackSongGenres: List<String> = emptyList(),
         maxGenres: Int = MAX_DISPLAY_GENRES,
     ): List<String> {
         val cap = maxGenres.coerceAtLeast(0)

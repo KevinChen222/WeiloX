@@ -156,12 +156,18 @@ class AnimatedArtworkTransitionMathTest {
 
         val quarter = AnimatedArtworkTransitionMath.evaluateHandoff(0.25f)
         // With LinearEasing in host + single smoothstep here, 25% elapsed time must not already slam to near-1f.
-        assertTrue("dynamicArtworkAlpha at 25% ($quarter) should ramp gently", quarter.dynamicArtworkAlpha in 0.10f..0.30f)
-        assertTrue("staticArtworkAlpha at 25% should still be mostly opaque", quarter.staticArtworkAlpha > 0.85f)
+        assertTrue("dynamicArtworkAlpha at 25% ($quarter) should ramp gently", quarter.dynamicArtworkAlpha in 0.15f..0.35f)
+        assertTrue("staticArtworkAlpha at 25% ($quarter) should be mid-dissolve", quarter.staticArtworkAlpha in 0.35f..0.65f)
+        assertTrue("staticCardChromeAlpha dissolves ahead of staticArtworkAlpha", quarter.staticCardChromeAlpha < quarter.staticArtworkAlpha)
 
-        val nearEnd = AnimatedArtworkTransitionMath.evaluateHandoff(0.94f)
+        val postMid = AnimatedArtworkTransitionMath.evaluateHandoff(0.55f)
+        assertEquals("Static square card must finish dissolving by 0.52 to prevent ghosting", 0f, postMid.staticArtworkAlpha, 1e-4f)
+        assertEquals("Static card border/shadow must be fully dissolved by 0.42", 0f, postMid.staticCardChromeAlpha, 1e-4f)
+        assertTrue("Dynamic artwork should be strongly visible past midpoint", postMid.dynamicArtworkAlpha > 0.75f)
+
+        val nearEnd = AnimatedArtworkTransitionMath.evaluateHandoff(0.80f)
         assertEquals(1f, nearEnd.dynamicArtworkAlpha, 1e-4f)
-        assertEquals("Static card must finish dissolving before 1f to avoid ghosting", 0f, nearEnd.staticArtworkAlpha, 1e-4f)
+        assertEquals("Static card must remain 0f after dissolving", 0f, nearEnd.staticArtworkAlpha, 1e-4f)
     }
 
     @Test
@@ -231,6 +237,16 @@ class AnimatedArtworkTransitionMathTest {
         assertEquals(AnimatedArtworkTransitionPhase.PLAYING, resumed.phase)
         assertEquals(1f, resumed.targetHandoffProgress, 1e-4f)
         assertTrue(resumed.firstFrameRendered)
+
+        // If setting is disabled or Reduce Motion turns ON while already occluded, must still roll back!
+        val disabledWhileOccluded = AnimatedArtworkTransitionMath.onEligibilityChanged(
+            state = occluded,
+            isEligible = false,
+            preserveVisualState = false,
+        )
+        assertEquals(AnimatedArtworkTransitionPhase.PAUSED_FALLBACK, disabledWhileOccluded.phase)
+        assertEquals(0f, disabledWhileOccluded.targetHandoffProgress, 1e-4f)
+        assertFalse(disabledWhileOccluded.firstFrameRendered)
     }
 
     @Test

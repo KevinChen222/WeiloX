@@ -679,7 +679,7 @@ internal fun DetailCornerCircleButton(
                             isLightSurface = liveSpec.isLightSurface,
                             edgeBoost = def.edgeBoost,
                             tuning = pressHighlightTuning,
-                            lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                            lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                         )
                         drawLiquidInteractiveHighlight(
                             deformation = def,
@@ -711,7 +711,7 @@ internal fun DetailCornerCircleButton(
                                     isLightSurface = liveSpec.isLightSurface,
                                     edgeBoost = def.edgeBoost,
                                     tuning = pressHighlightTuning,
-                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                                 )
                                 drawLiquidInteractiveHighlight(
                                     deformation = def,
@@ -931,7 +931,7 @@ internal fun DetailCornerPillButton(
                             isLightSurface = liveSpec.isLightSurface,
                             edgeBoost = def.edgeBoost,
                             tuning = pressHighlightTuning,
-                            lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                            lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                         )
                         drawLiquidInteractiveHighlight(
                             deformation = def,
@@ -966,7 +966,7 @@ internal fun DetailCornerPillButton(
                                     isLightSurface = liveSpec.isLightSurface,
                                     edgeBoost = def.edgeBoost,
                                     tuning = pressHighlightTuning,
-                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                                 )
                                 drawLiquidInteractiveHighlight(
                                     deformation = def,
@@ -1178,7 +1178,7 @@ private fun DetailCornerMenuGlassSurface(
                             isLightSurface = liveSpec.isLightSurface,
                             edgeBoost = 0f,
                             tuning = pressHighlightTuning,
-                            lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                            lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                         )
                     },
                     fallback = {
@@ -1193,7 +1193,7 @@ private fun DetailCornerMenuGlassSurface(
                                     isLightSurface = liveSpec.isLightSurface,
                                     edgeBoost = 0f,
                                     tuning = pressHighlightTuning,
-                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                                 )
                             }
                     },
@@ -1397,7 +1397,7 @@ internal fun DetailCornerActionCapsule(
                         isLightSurface = liveSpec.isLightSurface,
                         edgeBoost = edgeBoost,
                         tuning = pressHighlightTuning,
-                        lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                        lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                     )
                 },
                 fallback = {
@@ -1422,7 +1422,7 @@ internal fun DetailCornerActionCapsule(
                                 isLightSurface = liveSpec.isLightSurface,
                                 edgeBoost = edgeBoost,
                                 tuning = pressHighlightTuning,
-                                lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                             )
                         }
                 },

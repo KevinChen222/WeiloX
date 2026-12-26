@@ -544,4 +544,22 @@ class AnimatedArtworkContractAndAutomationTest {
         resolver.resolve(albOther, emptyList(), prefs, true)
         assertEquals(2, otherCalls)
     }
+
+    @Test
+    fun `feathered frozen frame stop curve matches native TextureView feather stops`() {
+        assertEquals(
+            FeatheredAnimatedArtworkView.FEATHER_STOP_FRACTIONS.size,
+            FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS.size,
+        )
+        assertEquals(0f, FeatheredAnimatedArtworkView.FEATHER_STOP_FRACTIONS.first(), 1e-4f)
+        assertEquals(1f, FeatheredAnimatedArtworkView.FEATHER_STOP_FRACTIONS.last(), 1e-4f)
+        assertEquals(1f, FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS.first(), 1e-4f)
+        assertEquals(0f, FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS.last(), 1e-4f)
+        for (i in 1 until FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS.size) {
+            assertTrue(
+                "Feather alpha must decrease monotonically",
+                FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS[i] <= FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS[i - 1],
+            )
+        }
+    }
 }

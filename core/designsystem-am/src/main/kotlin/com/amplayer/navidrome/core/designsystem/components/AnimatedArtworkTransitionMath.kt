@@ -198,17 +198,21 @@ object AnimatedArtworkTransitionMath {
         isEligible: Boolean,
         preserveVisualState: Boolean = false,
     ): AnimatedArtworkTransitionState {
-        if (state.isEligible == isEligible) return state
         if (!isEligible) {
             val wasActive = state.handoffProgress > VISIBLE_THRESHOLD ||
                 state.phase == AnimatedArtworkTransitionPhase.HANDOFF ||
                 state.phase == AnimatedArtworkTransitionPhase.PLAYING
             if (preserveVisualState && wasActive) {
-                return state.copy(
-                    isEligible = false,
-                    holdLastRenderedFrame = true,
-                )
+                return if (!state.isEligible && state.holdLastRenderedFrame) {
+                    state
+                } else {
+                    state.copy(
+                        isEligible = false,
+                        holdLastRenderedFrame = true,
+                    )
+                }
             }
+            if (!state.isEligible && !wasActive) return state
             return state.copy(
                 isEligible = false,
                 firstFrameRendered = false,
@@ -220,6 +224,7 @@ object AnimatedArtworkTransitionMath {
                 holdLastRenderedFrame = state.handoffProgress > VISIBLE_THRESHOLD,
             )
         }
+        if (state.isEligible) return state
         val updated = state.copy(
             isEligible = true,
             phase = if (state.hasAsset) AnimatedArtworkTransitionPhase.LOADING else AnimatedArtworkTransitionPhase.IDLE,
@@ -269,13 +274,13 @@ object AnimatedArtworkTransitionMath {
     fun evaluateHandoff(rawProgress: Float): AnimatedArtworkHandoffSnapshot {
         val t = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
         val eased = smoothstep(t)
-        val chromeAlpha = (1f - smoothstep((t / 0.65f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+        val chromeAlpha = (1f - smoothstep((t / 0.42f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
         val staticArtAlpha = if (t >= COMPLETE_THRESHOLD) {
             0f
         } else {
-            (1f - smoothstep(((t - 0.12f) / 0.80f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+            (1f - smoothstep((t / 0.52f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
         }
-        val dynamicArtAlpha = smoothstep((t / 0.88f).coerceIn(0f, 1f))
+        val dynamicArtAlpha = smoothstep((t / 0.78f).coerceIn(0f, 1f))
         return AnimatedArtworkHandoffSnapshot(
             progress = t,
             viewportExpandProgress = eased,

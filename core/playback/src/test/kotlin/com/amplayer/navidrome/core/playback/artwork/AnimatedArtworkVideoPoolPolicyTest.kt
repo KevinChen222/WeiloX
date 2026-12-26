@@ -282,4 +282,56 @@ class AnimatedArtworkVideoPoolPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun `player preemption preserves album surface and queues album acquire for deterministic handback`() {
+        var session = AnimatedArtworkPoolSessionState()
+        // 1. Album Detail acquires and renders first frame
+        session = session.onAcquire(AnimatedArtworkOwner.ALBUM, "srv:alb:album", "https://cdn/alb.mp4", 1L)
+        session = session.onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+        session = session.onFirstFrameRendered()
+        assertEquals(1, session.activeDecoderCount)
+        assertTrue(session.hasValidSurfaceFor(AnimatedArtworkOwner.ALBUM))
+
+        // 2. Now Playing expands, preempts Album Detail, and attaches its own surface
+        session = session.onPause(AnimatedArtworkOwner.ALBUM)
+        session = session.onAcquire(AnimatedArtworkOwner.PLAYER, "srv:trk:player", "https://cdn/trk.mp4", 2L)
+        session = session.onSurfaceAttached(AnimatedArtworkOwner.PLAYER, valid = true)
+        session = session.onFirstFrameRendered()
+        assertEquals(AnimatedArtworkOwner.PLAYER, session.activeOwner)
+        assertEquals(1, session.activeDecoderCount)
+        assertTrue("Album surface must remain remembered while PLAYER owns decoder", session.hasValidSurfaceFor(AnimatedArtworkOwner.ALBUM))
+
+        // 3. Race: Album Detail re-acquires right before PLAYER disposes -> PLAYER stays exclusive, ALBUM is queued (not dropped!)
+        session = session.onAcquire(AnimatedArtworkOwner.ALBUM, "srv:alb:album", "https://cdn/alb.mp4", 1L)
+        assertEquals(AnimatedArtworkOwner.PLAYER, session.activeOwner)
+        assertEquals(1, session.activeDecoderCount)
+        val pending = session.pendingAlbumAcquire
+        assertEquals(AnimatedArtworkOwner.ALBUM, pending?.owner)
+        assertEquals("srv:alb:album", pending?.requestKey)
+
+        // 4. PLAYER detaches and releases -> pending ALBUM handback survives release with ALBUM surface intact
+        session = session.onSurfaceDetached(AnimatedArtworkOwner.PLAYER)
+        session = session.onRelease(AnimatedArtworkOwner.PLAYER, clearStoredSurface = true)
+        assertEquals(AnimatedArtworkOwner.NONE, session.activeOwner)
+        assertEquals(pending, session.pendingAlbumAcquire)
+        assertTrue(session.hasValidSurfaceFor(AnimatedArtworkOwner.ALBUM))
+
+        // 5. Pool replays pending ALBUM acquire -> immediately binds preserved ALBUM surface without needing re-attach
+        session = session.onAcquire(pending!!.owner, pending.requestKey, pending.mediaUrl, pending.generation)
+        assertEquals(AnimatedArtworkOwner.ALBUM, session.activeOwner)
+        assertEquals(AnimatedArtworkOwner.ALBUM, session.boundSurfaceOwner)
+        assertTrue(session.hasValidSurface)
+        assertEquals(null, session.pendingAlbumAcquire)
+        session = session.onFirstFrameRendered()
+        assertEquals(1, session.activeDecoderCount)
+        assertTrue(session.firstFrameReady)
+
+        // 6. If ALBUM pauses or releases while queued under PLAYER, pending handback is cleared cleanly
+        session = session.onAcquire(AnimatedArtworkOwner.PLAYER, "srv:trk2:player", "https://cdn/trk2.mp4", 3L)
+        session = session.onAcquire(AnimatedArtworkOwner.ALBUM, "srv:alb:album", "https://cdn/alb.mp4", 1L)
+        assertTrue(session.pendingAlbumAcquire != null)
+        session = session.onPause(AnimatedArtworkOwner.ALBUM)
+        assertEquals(null, session.pendingAlbumAcquire)
+    }
 }

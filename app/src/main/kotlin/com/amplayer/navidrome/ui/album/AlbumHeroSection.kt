@@ -75,7 +75,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
-import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -87,6 +86,7 @@ import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.AlbumCacheConfirmOutcome
+import com.amplayer.navidrome.ui.artwork.AlbumDetailInkPalette
 import com.amplayer.navidrome.ui.artwork.LocalAlbumHeroAnimatedHandoffProgress
 import com.amplayer.navidrome.ui.AlbumMetadataFormatter
 import com.amplayer.navidrome.ui.DetailCornerChromeMetrics
@@ -115,16 +115,8 @@ internal fun AlbumHeroSection(
     heroCoverSize: Dp,
     heroPainter: Painter?,
     heroShadowPainter: AmGaussianShadowPainter,
-    albumBackdrop: AlbumBackdropPalette,
     ambientPalette: ArtworkPalette,
-    isLightBackdrop: Boolean,
-    primaryInk: Color,
-    artistInk: Color,
-    metaInk: Color,
-    descriptionInk: Color,
-    secondaryInk: Color,
-    actionCircleFill: Color,
-    actionCircleBorder: Color,
+    inkPalette: AlbumDetailInkPalette,
     albumQualityBadge: AudioQualityBadge?,
     normalizedDescription: String?,
     downloadedSongIds: ImmutableSet<String>,
@@ -148,6 +140,13 @@ internal fun AlbumHeroSection(
 ) {
     val colors = AmTheme.colors
     val context = LocalContext.current
+    val primaryInk = inkPalette.primaryInk
+    val artistInk = inkPalette.artistInk
+    val metaInk = inkPalette.metaInk
+    val descriptionInk = inkPalette.descriptionInk
+    val secondaryInk = inkPalette.secondaryInk
+    val actionCircleFill = inkPalette.actionCircleFill
+    val actionCircleBorder = inkPalette.actionCircleBorder
 
     DisposableEffect(
         zoomController,
@@ -174,12 +173,8 @@ internal fun AlbumHeroSection(
     ) {
         // Centered G2 cover, seeded from the decoded transition or memory-cache painter.
         // Supports 2D cover-area swipe/fling-to-dismiss when opened via Album Zoom.
-        val heroBorderColor = if (isLightBackdrop) {
-            Color.Black.copy(alpha = 0.05f)
-        } else {
-            Color.White.copy(alpha = 0.10f)
-        }
-        val heroShadowBaseAlpha = if (isLightBackdrop) 0.34f else 0.42f
+        val heroBorderColor = inkPalette.heroBorderColor
+        val heroShadowBaseAlpha = inkPalette.heroShadowBaseAlpha
         val animatedHandoffProvider = LocalAlbumHeroAnimatedHandoffProgress.current
         val latestIsZoomTransitioning by rememberUpdatedState(isZoomTransitioning)
         val latestHeroCoverArtId by rememberUpdatedState(album.coverArtId)
@@ -216,8 +211,10 @@ internal fun AlbumHeroSection(
                     }
                     .graphicsLayer {
                         val snap = animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()) }
-                        alpha = if (hideHeroArtworkProvider?.invoke() == true) 0f else (snap?.staticArtworkAlpha ?: 1f)
-                        val scale = 1f + 0.04f * (snap?.viewportExpandProgress ?: 0f)
+                        val staticAlpha = snap?.staticArtworkAlpha ?: 1f
+                        alpha = if (hideHeroArtworkProvider?.invoke() == true) 0f else staticAlpha
+                        val dissolveProgress = (1f - staticAlpha).coerceIn(0f, 1f)
+                        val scale = 1f + 0.08f * dissolveProgress
                         scaleX = scale; scaleY = scale
                     }
                     .drawBehind {
@@ -324,11 +321,6 @@ internal fun AlbumHeroSection(
                 .padding(horizontal = 10.dp, vertical = 2.dp),
         )
 
-        val fallbackSongGenres = remember(songs) { songs.flatMap { it.genres } }
-        val genreLabel = remember(album.genres, fallbackSongGenres) {
-            AlbumMetadataFormatter.formatDisplayGenres(album.genres, fallbackSongGenres)
-        }
-        val yearLabel = album.year?.takeIf { it > 0 }?.let { stringResource(R.string.bm_year_label, it) }
         val qualityBadges = remember(album, songs, albumQualityBadge) {
             AlbumMetadataFormatter.resolveAlbumQualityBadges(songs, albumQualityBadge, album)
         }
@@ -338,11 +330,21 @@ internal fun AlbumHeroSection(
             }
         }
         val hasQualityBadges = qualityItems.isNotEmpty()
+        val maxHeaderGenres = AlbumMetadataFormatter.resolveAlbumHeaderMaxGenres(qualityItems.size)
+        val fallbackSongGenres = remember(songs) { songs.flatMap { it.genres } }
+        val genreLabel = remember(album.genres, fallbackSongGenres, maxHeaderGenres) {
+            AlbumMetadataFormatter.formatDisplayGenres(
+                albumGenres = album.genres,
+                fallbackSongGenres = fallbackSongGenres,
+                maxGenres = maxHeaderGenres,
+            )
+        }
+        val yearLabel = album.year?.takeIf { it > 0 }?.let { stringResource(R.string.bm_year_label, it) }
         if (genreLabel != null || yearLabel != null || hasQualityBadges) {
             Spacer(modifier = Modifier.height(5.dp))
             val metaStyle = AmTheme.typography.caption1.copy(
-                fontSize = 12.5.sp,
-                lineHeight = 16.sp,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Row(
@@ -375,7 +377,7 @@ internal fun AlbumHeroSection(
                             val fontScale = LocalDensity.current.fontScale
                             val atmosMetrics = remember(fontScale) {
                                 NowPlayingIcons.computeDolbyAtmosWordmarkMetrics(
-                                    referenceFontSizeSp = 12.5f, fontScale = fontScale,
+                                    referenceFontSizeSp = 11.0f, fontScale = fontScale,
                                     heightToFontRatio = 1.07f, extraBaselineBiasFraction = 0.035f,
                                 )
                             }
@@ -393,9 +395,9 @@ internal fun AlbumHeroSection(
                                 painter = rememberVectorPainter(NowPlayingIcons.Lossless),
                                 contentDescription = null,
                                 colorFilter = ColorFilter.tint(metaInk),
-                                modifier = Modifier.size(width = 19.dp, height = 10.dp),
+                                modifier = Modifier.size(width = 16.dp, height = 8.5.dp),
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(qualityLabel, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
                         }
                         else -> Text(qualityLabel, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
@@ -408,7 +410,7 @@ internal fun AlbumHeroSection(
 
         // Action Bar: centered [48dp shuffle] [160x48dp Play] [48dp +/check] inside one MochiButtonGroup
         val playEnabled = songs.isNotEmpty()
-        val actionHighlightColor = if (isLightBackdrop) Color.Black else Color.White
+        val actionHighlightColor = inkPalette.actionHighlightColor
         val baseTonal = weiloMochiButtonColors(style = MochiButtonStyle.Tonal)
         val secondaryActionColors = remember(
             baseTonal,
@@ -428,37 +430,17 @@ internal fun AlbumHeroSection(
                 disabledContent = primaryInk.copy(alpha = 0.45f),
             )
         }
-        val playColors = remember(
-            baseTonal,
-            isLightBackdrop,
-            primaryInk,
-            albumBackdrop.backgroundColor,
-        ) {
-            if (isLightBackdrop) {
-                baseTonal.copy(
-                    container = Color.Black.copy(alpha = 0.10f),
-                    content = primaryInk,
-                    outline = Color.Black.copy(alpha = 0.08f),
-                    glow = Color.Black.copy(alpha = 0.16f),
-                    disabledContainer = Color.Black.copy(alpha = 0.06f),
-                    disabledContent = primaryInk.copy(alpha = 0.45f),
-                )
-            } else {
-                baseTonal.copy(
-                    container = Color.White,
-                    content = albumBackdrop.backgroundColor,
-                    outline = Color.Transparent,
-                    glow = Color.White.copy(alpha = 0.28f),
-                    disabledContainer = Color.White.copy(alpha = 0.65f),
-                    disabledContent = albumBackdrop.backgroundColor.copy(alpha = 0.72f),
-                )
-            }
+        val playColors = remember(baseTonal, inkPalette) {
+            baseTonal.copy(
+                container = inkPalette.playContainer,
+                content = inkPalette.playContent,
+                outline = inkPalette.playOutline,
+                glow = inkPalette.playGlow,
+                disabledContainer = inkPalette.playDisabledContainer,
+                disabledContent = inkPalette.playDisabledContent,
+            )
         }
-        val playInk = if (isLightBackdrop) {
-            primaryInk.copy(alpha = if (playEnabled) 1f else 0.45f)
-        } else {
-            albumBackdrop.backgroundColor.copy(alpha = if (playEnabled) 1f else 0.72f)
-        }
+        val playInk = if (playEnabled) inkPalette.playContent else inkPalette.playDisabledContent
         val secondaryIconInk = if (playEnabled) primaryInk else primaryInk.copy(alpha = 0.45f)
         val playLabel = stringResource(R.string.bm_play)
         val shuffleLabel = stringResource(R.string.bm_shuffle)
@@ -478,7 +460,6 @@ internal fun AlbumHeroSection(
             AlbumHeroPlayButton(
                 label = playLabel,
                 enabled = playEnabled,
-                isLightBackdrop = isLightBackdrop,
                 colors = playColors,
                 iconInk = playInk,
                 onClick = { onPlayAlbum(album, songs, 0, false) },
@@ -556,7 +537,6 @@ private fun AlbumHeroShuffleButton(
 private fun AlbumHeroPlayButton(
     label: String,
     enabled: Boolean,
-    isLightBackdrop: Boolean,
     colors: ui.feice.mochi.basic.MochiButtonColors,
     iconInk: Color,
     onClick: () -> Unit,
@@ -564,7 +544,7 @@ private fun AlbumHeroPlayButton(
     WeiloMochiButton(
         onClick = onClick,
         enabled = enabled,
-        style = if (isLightBackdrop) MochiButtonStyle.Tonal else MochiButtonStyle.Filled,
+        style = MochiButtonStyle.Filled,
         yieldToScroll = true,
         minHeight = ALBUM_ACTION_BUTTON_HEIGHT,
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),

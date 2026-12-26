@@ -13,7 +13,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/SearchScreen.kt::SearchActiveConte
 app/src/main/kotlin/com/amplayer/navidrome/ui/ServerConnectionFormSection.kt::ServerConnectionFormCard=17
 app/src/main/kotlin/com/amplayer/navidrome/ui/ServerManagementSheet.kt::ServerManagementScreen=35
 app/src/main/kotlin/com/amplayer/navidrome/ui/SettingsCenterSheet.kt::SettingsCenterScreen=22
-app/src/main/kotlin/com/amplayer/navidrome/ui/album/AlbumHeroSection.kt::AlbumHeroSection=35
+app/src/main/kotlin/com/amplayer/navidrome/ui/album/AlbumHeroSection.kt::AlbumHeroSection=27
 app/src/main/kotlin/com/amplayer/navidrome/ui/album/AlbumMetadataAndStatusBlocks.kt::AlbumDetailTopBar=27
 app/src/main/kotlin/com/amplayer/navidrome/ui/album/ImmersiveAlbumTrackRow.kt::AlbumTrackSwipeRowItem=29
 app/src/main/kotlin/com/amplayer/navidrome/ui/common/CustomArtworkComponents.kt::CustomOverrideArtwork=16
