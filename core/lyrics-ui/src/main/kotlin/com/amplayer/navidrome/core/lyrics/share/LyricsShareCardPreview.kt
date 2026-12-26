@@ -74,6 +74,7 @@ internal fun LyricsShareCardPreview(
     val isLight = model.theme == LyricsShareCardTheme.FLUID_LIGHT
     val primaryColor = if (isLight) Color(0xFF121216) else Color.White
     val secondaryColor = if (isLight) Color(0xB3121216) else Color.White.copy(alpha = 0.72f)
+    val footerColor = if (isLight) Color(0x80121216) else Color(0x80FFFFFF)
     val anchors = model.palette.fluidAnchors
     val bgBrush = when (model.theme) {
         LyricsShareCardTheme.FLUID_DARK -> Brush.linearGradient(
@@ -134,48 +135,58 @@ internal fun LyricsShareCardPreview(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        for (line in model.selectedLines.take(4)) {
-            Text(
-                text = line.text,
-                color = primaryColor,
-                style = TextStyle(
-                    fontFamily = fontFamily,
-                    fontSize = 18.sp,
-                    lineHeight = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineBreak = LyricsWordLineBreak,
-                    hyphens = Hyphens.None,
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (model.includeTranslation && !line.translation.isNullOrBlank()) {
+        Column(modifier = Modifier.weight(1f)) {
+            for (line in model.selectedLines.take(4)) {
                 Text(
-                    text = line.translation!!,
-                    color = secondaryColor,
+                    text = line.text,
+                    color = primaryColor,
                     style = TextStyle(
                         fontFamily = fontFamily,
-                        fontSize = 12.sp,
+                        fontSize = 18.sp,
+                        lineHeight = 24.sp,
+                        fontWeight = FontWeight.Bold,
                         lineBreak = LyricsWordLineBreak,
                         hyphens = Hyphens.None,
                     ),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (model.includeTranslation && !line.translation.isNullOrBlank()) {
+                    Text(
+                        text = line.translation!!,
+                        color = secondaryColor,
+                        style = TextStyle(
+                            fontFamily = fontFamily,
+                            fontSize = 12.sp,
+                            lineBreak = LyricsWordLineBreak,
+                            hyphens = Hyphens.None,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            if (model.selectedLines.size > 4) {
+                Text(
+                    text = androidx.compose.ui.res.stringResource(
+                        com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_preview_more_lines,
+                        model.selectedLines.size,
+                    ),
+                    color = secondaryColor,
+                    fontSize = 11.sp,
+                    fontFamily = fontFamily,
+                )
+            }
         }
-        if (model.selectedLines.size > 4) {
-            Text(
-                text = androidx.compose.ui.res.stringResource(
-                    com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_preview_more_lines,
-                    model.selectedLines.size,
-                ),
-                color = secondaryColor,
-                fontSize = 11.sp,
-                fontFamily = fontFamily,
-            )
-        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        LyricsShareBrandFooter(
+            isLight = isLight,
+            textColor = footerColor,
+            fontFamily = fontFamily,
+        )
     }
 }
 

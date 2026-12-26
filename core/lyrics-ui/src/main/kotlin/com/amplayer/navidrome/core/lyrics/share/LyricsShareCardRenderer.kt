@@ -234,7 +234,14 @@ object LyricsShareCardRenderer {
             textSize = 26f * scale
             typeface = typefaces.bold
         }
-        canvas.drawText("${AppBrand.NAME} · Live Lyrics", pad, totalHeight - pad + 12f * scale, footerPaint)
+        drawLyricsShareBrandFooter(
+            canvas = canvas,
+            startX = pad,
+            baselineY = totalHeight - pad + 12f * scale,
+            textPaint = footerPaint,
+            isLight = isLight,
+            brandName = AppBrand.NAME,
+        )
         canvas.restore()
         return bitmap
     }
