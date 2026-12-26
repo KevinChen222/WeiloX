@@ -848,4 +848,146 @@ class AnimatedArtworkContractAndAutomationTest {
         assertNotNull(warmReloaded.lookupCachedSync(localAlbum, listOf(localSong), prefs, includePoster = true)?.posterBitmap)
         assertEquals("Lookup after trimMemory must re-decode cleanly from preserved disk poster", 2, decodeCalls)
     }
+
+    @Test
+    fun `player collapse and re-expand while audio paused keeps full-bleed visualActive true with zero active decoders`() {
+        val baseInput = com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkEligibilityInput(
+            featureEnabled = true,
+            reduceMotionEnabled = false,
+            isAppForeground = true,
+            isScreenInteractive = true,
+            wifiOnlyEnabled = true,
+            isWifiConnected = true,
+            nowPlayingExpanded = true,
+            nowPlayingHasAsset = true,
+            nowPlayingIsRemoteAsset = true,
+            nowPlayingIsDiskCached = true,
+            nowPlayingAudioPlaying = false,
+            nowPlayingSubViewBlocking = false,
+        )
+
+        // 1. Paused in-place on NowPlaying -> activeDecoders=0, pauseReason=audio_paused, preserveVisualOnPause=true
+        val pausedExpandedDecision = com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy.evaluate(baseInput)
+        assertEquals(0, pausedExpandedDecision.activeDecoderCount)
+        assertEquals(com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED, pausedExpandedDecision.pauseReason)
+        assertTrue(
+            shouldPreserveAnimatedVisualOnPause(
+                owner = AnimatedArtworkOwner.PLAYER,
+                prefsEnabled = true,
+                reduceMotion = false,
+                hasPlayableAsset = true,
+                hasCurrentDecoderError = false,
+                pauseReason = pausedExpandedDecision.pauseReason,
+            ),
+        )
+
+        // 2. Collapse NowPlaying to MiniPlayer while paused (isVisible=false) -> preserveVisualOnPause STAYS true, decoders=0
+        val collapsedDecision = com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy.evaluate(
+            baseInput.copy(nowPlayingExpanded = false),
+        )
+        assertEquals(0, collapsedDecision.activeDecoderCount)
+        val preserveDuringCollapse = shouldPreserveAnimatedVisualOnPause(
+            owner = AnimatedArtworkOwner.PLAYER,
+            prefsEnabled = true,
+            reduceMotion = false,
+            hasPlayableAsset = true,
+            hasCurrentDecoderError = false,
+            pauseReason = collapsedDecision.pauseReason,
+        )
+        assertTrue("PLAYER must preserve visual hold across collapse (isVisible=false) while paused", preserveDuringCollapse)
+
+        // Simulate Frame-0 re-expand mount while isExpanded is still false, then Frame-1 isExpanded=true while STILL paused
+        var transition = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath.beginCachedRequest(
+            previous = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionState(),
+            requestKey = "plugin:alb_reexpand:player",
+            isEligible = false,
+            pageTransitionSettled = false,
+        )
+        transition = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath.onPageTransitionSettled(
+            state = transition,
+            settled = false,
+            preserveActivePlayback = true,
+        )
+        transition = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath.onEligibilityChanged(
+            state = transition,
+            isEligible = false,
+            preserveVisualState = preserveDuringCollapse,
+        )
+        assertEquals(com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase.PLAYING, transition.phase)
+        assertEquals(1f, transition.handoffProgress, 1e-4f)
+        assertEquals(1f, transition.targetHandoffProgress, 1e-4f)
+
+        // 3. Re-expand settles while STILL paused -> visualDynamicActive=true, activeDecoders=0, pauseReason=audio_paused
+        transition = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath.onPageTransitionSettled(
+            state = transition,
+            settled = true,
+            preserveActivePlayback = true,
+        )
+        val visualActive = transition.hasAsset &&
+            (transition.phase == com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase.HANDOFF ||
+                transition.phase == com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase.PLAYING)
+        assertTrue(visualActive)
+        val reconciled = com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy.reconcilePublishedState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            requestedPhase = AnimatedArtworkPlaybackPhase.PLAYING,
+            isOwnerEligible = false,
+            isDecoding = false,
+            hasAttachedSurface = true,
+            hasFirstFrame = false,
+            hasError = false,
+            hasAsset = true,
+            pauseReason = pausedExpandedDecision.pauseReason,
+        )
+        assertEquals(0, reconciled.activeDecoders)
+        assertEquals(AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK, reconciled.phase)
+        assertEquals(com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED, reconciled.pauseReason)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = reconciled.owner,
+            phase = reconciled.phase,
+            activeDecoders = reconciled.activeDecoders,
+            firstFrameRendered = reconciled.firstFrameRendered,
+            pauseReason = reconciled.pauseReason,
+            cacheHit = true,
+            visualDynamicActive = visualActive,
+        )
+        val snap = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertTrue(snap.visualDynamicActive)
+        assertTrue(snap.cacheHit)
+        assertEquals(0, snap.activeDecoders)
+        assertEquals(com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED, snap.lastPauseReason)
+
+        // 4. Recovery guard: if transition was in PAUSED_FALLBACK on re-expand while paused, shouldRestorePausedPlayerHeldVisual triggers
+        assertTrue(
+            shouldRestorePausedPlayerHeldVisual(
+                owner = AnimatedArtworkOwner.PLAYER,
+                isVisible = true,
+                effectiveOwnerEligible = false,
+                preserveVisualOnPause = true,
+                hasAsset = true,
+                isCachedHit = true,
+                hasCachedPoster = true,
+                transitionPhase = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase.PAUSED_FALLBACK,
+                handoffProgress = 0f,
+            ),
+        )
+        // Cold uncached track while paused (IDLE, no cache, no poster) must NOT snap to blank 1f
+        assertFalse(
+            shouldRestorePausedPlayerHeldVisual(
+                owner = AnimatedArtworkOwner.PLAYER,
+                isVisible = true,
+                effectiveOwnerEligible = false,
+                preserveVisualOnPause = true,
+                hasAsset = true,
+                isCachedHit = false,
+                hasCachedPoster = false,
+                transitionPhase = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase.IDLE,
+                handoffProgress = 0f,
+            ),
+        )
+        // Wi-Fi-only block, Reduce Motion, disabled setting, or decoder error still disallow preserving visual
+        assertFalse(shouldPreserveAnimatedVisualOnPause(AnimatedArtworkOwner.PLAYER, true, false, true, false, com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy.REASON_WIFI_ONLY_BLOCKED))
+        assertFalse(shouldPreserveAnimatedVisualOnPause(AnimatedArtworkOwner.PLAYER, false, false, true, false, null))
+        assertFalse(shouldPreserveAnimatedVisualOnPause(AnimatedArtworkOwner.PLAYER, true, true, true, false, null))
+        assertFalse(shouldPreserveAnimatedVisualOnPause(AnimatedArtworkOwner.PLAYER, true, false, true, true, null))
+    }
 }

@@ -553,4 +553,54 @@ class AnimatedArtworkTransitionMathTest {
         assertEquals(AnimatedArtworkTransitionPhase.ERROR, errored.phase)
         assertEquals(0f, errored.targetHandoffProgress, 1e-4f)
     }
+
+    @Test
+    fun `collapse and re-expand while paused holds full-bleed 1f and restoreHeldVisualState recovers PAUSED_FALLBACK`() {
+        // 1. Cached track paused in place -> collapse (settled=false, isVisible=false) -> re-expand while STILL paused
+        var state = AnimatedArtworkTransitionMath.beginCachedRequest(
+            previous = AnimatedArtworkTransitionState(requestGeneration = 10L),
+            requestKey = "plugin:alb_pause_collapse:player",
+            isEligible = false,
+            pageTransitionSettled = true,
+        )
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, state.phase)
+        assertEquals(1f, state.handoffProgress, 1e-4f)
+        assertTrue(state.holdLastRenderedFrame)
+
+        // Collapse while paused with preserveVisualState = true and preserveActivePlayback = true
+        state = AnimatedArtworkTransitionMath.onPageTransitionSettled(state, settled = false, preserveActivePlayback = true)
+        state = AnimatedArtworkTransitionMath.onEligibilityChanged(state, isEligible = false, preserveVisualState = true)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, state.phase)
+        assertEquals(1f, state.handoffProgress, 1e-4f)
+        assertEquals(1f, state.targetHandoffProgress, 1e-4f)
+        assertTrue(state.holdLastRenderedFrame)
+
+        // Re-expand while STILL paused -> stays full-bleed 1f with zero static square pop
+        state = AnimatedArtworkTransitionMath.onPageTransitionSettled(state, settled = true, preserveActivePlayback = true)
+        state = AnimatedArtworkTransitionMath.onEligibilityChanged(state, isEligible = false, preserveVisualState = true)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, state.phase)
+        assertEquals(1f, state.handoffProgress, 1e-4f)
+        assertEquals(1f, state.targetHandoffProgress, 1e-4f)
+        assertTrue(state.holdLastRenderedFrame)
+
+        // 2. Even if state previously rolled into PAUSED_FALLBACK (e.g. transient block), restoreHeldVisualState snaps back to 1f held
+        var rolledBack = AnimatedArtworkTransitionMath.onEligibilityChanged(state, isEligible = false, preserveVisualState = false)
+        rolledBack = AnimatedArtworkTransitionMath.onProgressUpdated(rolledBack, 0f)
+        assertEquals(AnimatedArtworkTransitionPhase.PAUSED_FALLBACK, rolledBack.phase)
+        assertEquals(0f, rolledBack.handoffProgress, 1e-4f)
+
+        val restored = AnimatedArtworkTransitionMath.restoreHeldVisualState(rolledBack, isEligible = false)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, restored.phase)
+        assertEquals(1f, restored.handoffProgress, 1e-4f)
+        assertEquals(1f, restored.targetHandoffProgress, 1e-4f)
+        assertTrue(restored.firstFrameRendered)
+        assertTrue(restored.holdLastRenderedFrame)
+        assertFalse(restored.isEligible)
+
+        // Error or asset-less states must never be forced back to PLAYING
+        val errored = AnimatedArtworkTransitionMath.onError(restored, restored.requestGeneration)
+        assertEquals(AnimatedArtworkTransitionPhase.ERROR, AnimatedArtworkTransitionMath.restoreHeldVisualState(errored).phase)
+        val noAsset = AnimatedArtworkTransitionState(requestKey = "k", hasAsset = false, phase = AnimatedArtworkTransitionPhase.IDLE)
+        assertEquals(AnimatedArtworkTransitionPhase.IDLE, AnimatedArtworkTransitionMath.restoreHeldVisualState(noAsset).phase)
+    }
 }

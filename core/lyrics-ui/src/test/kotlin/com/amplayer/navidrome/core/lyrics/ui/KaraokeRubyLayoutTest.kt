@@ -232,4 +232,31 @@ class KaraokeRubyLayoutTest {
         assertEquals(listOf("とうきょう", null, "よる"), tokens.map { it.rubyText })
         assertNull(tokens[1].rubyText)
     }
+
+    @Test
+    fun `word-synced line with inline furigana AND whole-line romanization keeps furigana intact under both toggle states`() {
+        val line = LyricLine(
+            startTimeMs = 1_000L,
+            endTimeMs = 3_000L,
+            text = "最后のキスは",
+            words = persistentListOf(
+                LyricWord("最后", 1_000L, 1_700L, rubySpans = persistentListOf(LyricRubySpan(0, 2, "さいご"))),
+                LyricWord("の", 1_700L, 1_900L),
+                LyricWord("キ", 1_900L, 2_200L),
+                LyricWord("ス", 2_200L, 2_600L),
+                LyricWord("は", 2_600L, 3_000L),
+            ),
+            romanization = "sa i go no ki su wa",
+        )
+        assertTrue(line.hasInlineRuby)
+        assertFalse(line.hasWordRomanization)
+        assertTrue(shouldUseRubyLayout(line, showWordRomanization = false))
+        assertTrue(shouldUseRubyLayout(line, showWordRomanization = true))
+
+        val tokensOff = expandLineToRubyTokens(line, showWordRomanization = false, measureBaseWidth = ::measureBase)
+        val tokensOn = expandLineToRubyTokens(line, showWordRomanization = true, measureBaseWidth = ::measureBase)
+        assertEquals(listOf("最后", "の", "キ", "ス", "は"), tokensOff.map { it.text })
+        assertEquals(listOf("さいご", null, null, null, null), tokensOff.map { it.rubyText })
+        assertEquals(tokensOff, tokensOn)
+    }
 }

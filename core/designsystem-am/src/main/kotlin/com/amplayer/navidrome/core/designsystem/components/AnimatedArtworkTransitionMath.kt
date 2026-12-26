@@ -252,6 +252,15 @@ object AnimatedArtworkTransitionMath {
         return reconcilePhase(updated)
     }
 
+    /** Restores a paused cached/resolved asset to full-bleed held visual state (`1f`) without decoding. */
+    fun restoreHeldVisualState(state: AnimatedArtworkTransitionState, isEligible: Boolean = false): AnimatedArtworkTransitionState {
+        if (!state.hasAsset || state.phase == AnimatedArtworkTransitionPhase.ERROR) return state
+        return state.copy(
+            isEligible = isEligible, phase = AnimatedArtworkTransitionPhase.PLAYING,
+            firstFrameRendered = true, edgeGradientReady = true, handoffProgress = 1f, holdLastRenderedFrame = !isEligible,
+        )
+    }
+
     /** Records a decode or resolution error for [generation], triggering smooth rollback from current `t`. */
     fun onError(
         state: AnimatedArtworkTransitionState,
