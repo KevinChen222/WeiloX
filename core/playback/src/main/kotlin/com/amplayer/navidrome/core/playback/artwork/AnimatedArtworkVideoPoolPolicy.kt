@@ -232,6 +232,8 @@ data class AnimatedArtworkDiagnosticsSnapshot(
     val totalHandoffs: Int = 0,
     val totalErrors: Int = 0,
     val recentEvents: List<AnimatedArtworkDiagnosticEvent> = emptyList(),
+    val cacheHit: Boolean = false,
+    val visualDynamicActive: Boolean = false,
 )
 
 /**
@@ -251,6 +253,8 @@ object AnimatedArtworkDiagnosticsBridge {
     private var lastPauseReason: String? = null
     private var totalHandoffs: Int = 0
     private var totalErrors: Int = 0
+    private var cacheHit: Boolean = false
+    private var visualDynamicActive: Boolean = false
     private val events = ArrayDeque<AnimatedArtworkDiagnosticEvent>(MAX_RECENT_EVENTS)
 
     fun updateState(
@@ -261,6 +265,8 @@ object AnimatedArtworkDiagnosticsBridge {
         pauseReason: String? = null,
         eventName: String? = null,
         nowMs: Long = System.currentTimeMillis(),
+        cacheHit: Boolean? = null,
+        visualDynamicActive: Boolean? = null,
     ) {
         val clampedDecoders = activeDecoders.coerceIn(0, AnimatedArtworkVideoPoolPolicy.MAX_ACTIVE_DECODERS)
         val safeReason = sanitizeReason(pauseReason)
@@ -270,6 +276,23 @@ object AnimatedArtworkDiagnosticsBridge {
             this.phase = phase
             this.activeDecoders = clampedDecoders
             this.firstFrameRendered = firstFrameRendered
+            val isClearedState = owner == AnimatedArtworkOwner.NONE ||
+                phase == AnimatedArtworkPlaybackPhase.IDLE ||
+                phase == AnimatedArtworkPlaybackPhase.ERROR
+            if (cacheHit != null) {
+                this.cacheHit = cacheHit
+            } else if (isClearedState) {
+                this.cacheHit = false
+            }
+            if (visualDynamicActive != null) {
+                this.visualDynamicActive = visualDynamicActive
+            } else if (phase == AnimatedArtworkPlaybackPhase.PLAYING ||
+                phase == AnimatedArtworkPlaybackPhase.HANDOFF
+            ) {
+                this.visualDynamicActive = true
+            } else if (isClearedState) {
+                this.visualDynamicActive = false
+            }
             if (safeReason != null) {
                 this.lastPauseReason = safeReason
             } else if (phase == AnimatedArtworkPlaybackPhase.PLAYING) {
@@ -309,6 +332,8 @@ object AnimatedArtworkDiagnosticsBridge {
             totalHandoffs = totalHandoffs,
             totalErrors = totalErrors,
             recentEvents = events.toList(),
+            cacheHit = cacheHit,
+            visualDynamicActive = visualDynamicActive,
         )
     }
 
@@ -321,6 +346,8 @@ object AnimatedArtworkDiagnosticsBridge {
             lastPauseReason = null
             totalHandoffs = 0
             totalErrors = 0
+            cacheHit = false
+            visualDynamicActive = false
             events.clear()
         }
     }

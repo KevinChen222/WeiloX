@@ -1,8 +1,5 @@
 package com.amplayer.navidrome.ui.artwork
 
-import android.view.TextureView
-import android.view.View
-import android.view.ViewGroup
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.foundation.Image
@@ -28,7 +25,6 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
@@ -356,52 +352,4 @@ internal fun lerpRect(start: Rect, end: Rect, fraction: Float): Rect {
         right = lerp(start.right, end.right, t),
         bottom = lerp(start.bottom, end.bottom, t),
     )
-}
-
-/**
- * Captures the topmost visible [TextureView] overlapping [targetWindowBounds] in reverse Z-order
- * so expanded Now Playing always captures its own foreground video surface even when an occluded
- * Album Detail screen underneath also hosts a [TextureView].
- */
-internal fun captureTopmostVisibleTextureFrame(
-    rootView: View,
-    targetWindowBounds: Rect?,
-    videoAspectRatio: Float?,
-): ImageBitmap? {
-    val texture = findTopmostMatchingTextureView(rootView, targetWindowBounds)
-        ?: findMatchingTextureView(rootView, targetWindowBounds)
-        ?: return null
-    if (!texture.isAvailable || texture.width <= 0 || texture.height <= 0) return null
-    val (targetW, targetH) = computeFrozenFrameCaptureSize(
-        viewWidth = texture.width,
-        viewHeight = texture.height,
-        videoAspectRatio = videoAspectRatio,
-    )
-    return try {
-        texture.getBitmap(targetW, targetH)?.asImageBitmap()
-    } catch (_: Throwable) {
-        null
-    }
-}
-
-private fun findTopmostMatchingTextureView(view: View, targetWindowBounds: Rect?): TextureView? {
-    if (view is ViewGroup) {
-        for (i in view.childCount - 1 downTo 0) {
-            val found = findTopmostMatchingTextureView(view.getChildAt(i), targetWindowBounds)
-            if (found != null) return found
-        }
-    }
-    if (view is TextureView && view.isAvailable && view.isShown && view.width > 0 && view.height > 0) {
-        if (targetWindowBounds == null || targetWindowBounds.isEmpty) return view
-        val loc = IntArray(2)
-        view.getLocationInWindow(loc)
-        val viewRect = Rect(
-            left = loc[0].toFloat(),
-            top = loc[1].toFloat(),
-            right = (loc[0] + view.width).toFloat(),
-            bottom = (loc[1] + view.height).toFloat(),
-        )
-        if (viewRect.overlaps(targetWindowBounds)) return view
-    }
-    return null
 }

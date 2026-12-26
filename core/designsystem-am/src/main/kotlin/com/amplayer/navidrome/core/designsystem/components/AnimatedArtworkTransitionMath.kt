@@ -33,9 +33,8 @@ data class AnimatedArtworkTransitionState(
     val holdLastRenderedFrame: Boolean = false,
 ) {
     /**
-     * Strict Issue #12 handoff entry gate:
-     * Even on a hot cache hit, entry stays 100% static until [pageTransitionSettled],
-     * [firstFrameRendered] (strictly from `onRenderedFirstFrame`), and [edgeGradientReady] are all true.
+     * Cold handoff entry gate: entry stays static until [pageTransitionSettled],
+     * [firstFrameRendered] (`onRenderedFirstFrame`), and [edgeGradientReady] are all true.
      */
     val canStartHandoff: Boolean
         get() = hasAsset &&
@@ -103,18 +102,24 @@ object AnimatedArtworkTransitionMath {
             )
         }
         return AnimatedArtworkTransitionState(
-            requestKey = requestKey,
-            requestGeneration = nextGen,
+            requestKey = requestKey, requestGeneration = nextGen,
             phase = if (isEligible) AnimatedArtworkTransitionPhase.LOADING else AnimatedArtworkTransitionPhase.IDLE,
-            hasAsset = false,
-            isEligible = isEligible,
-            pageTransitionSettled = pageTransitionSettled,
-            firstFrameRendered = false,
-            edgeGradientReady = false,
-            handoffProgress = 0f,
-            holdLastRenderedFrame = false,
+            isEligible = isEligible, pageTransitionSettled = pageTransitionSettled,
         )
     }
+
+    /** Starts a Frame-0 cached artwork request directly at full-bleed (`handoffProgress = 1f`). */
+    fun beginCachedRequest(
+        previous: AnimatedArtworkTransitionState,
+        requestKey: String,
+        isEligible: Boolean,
+        pageTransitionSettled: Boolean,
+    ): AnimatedArtworkTransitionState = AnimatedArtworkTransitionState(
+        requestKey = requestKey, requestGeneration = previous.requestGeneration + 1L,
+        phase = AnimatedArtworkTransitionPhase.PLAYING, hasAsset = true, isEligible = isEligible,
+        pageTransitionSettled = pageTransitionSettled, firstFrameRendered = true, edgeGradientReady = true,
+        handoffProgress = 1f, holdLastRenderedFrame = !isEligible,
+    )
 
     /** Records whether an animated asset exists for [generation]; stale generations are ignored. */
     fun onAssetResolved(

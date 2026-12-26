@@ -148,6 +148,9 @@ class AppAutomationStateProvider internal constructor(
             put(EXTRA_ANIMATED_ARTWORK_OWNER, animatedArtwork.owner.wireKey)
             put(EXTRA_ANIMATED_ARTWORK_STATE, animatedArtwork.phase.wireKey)
             put(EXTRA_ANIMATED_ARTWORK_ACTIVE_DECODERS, animatedArtwork.activeDecoders.coerceIn(0, 1).toString())
+            put(EXTRA_ANIMATED_ARTWORK_CACHE_HIT, animatedArtwork.cacheHit.toString())
+            put(EXTRA_ANIMATED_ARTWORK_VISUAL_ACTIVE, animatedArtwork.visualDynamicActive.toString())
+            animatedArtwork.lastPauseReason?.let { put(EXTRA_ANIMATED_ARTWORK_PAUSE_REASON, it) }
             put(EXTRA_SCROBBLE_HISTORY_SYNC_ENABLED, scrobbleGlobalSyncEnabledProvider().toString())
         }
         val details = AutomationPlaybackStateDetails(
@@ -237,6 +240,9 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_ANIMATED_ARTWORK_OWNER: String = "animatedArtworkOwner"
         const val EXTRA_ANIMATED_ARTWORK_STATE: String = "animatedArtworkState"
         const val EXTRA_ANIMATED_ARTWORK_ACTIVE_DECODERS: String = "animatedArtworkActiveDecoders"
+        const val EXTRA_ANIMATED_ARTWORK_CACHE_HIT: String = "animatedArtworkCacheHit"
+        const val EXTRA_ANIMATED_ARTWORK_VISUAL_ACTIVE: String = "animatedArtworkVisualActive"
+        const val EXTRA_ANIMATED_ARTWORK_PAUSE_REASON: String = "animatedArtworkPauseReason"
         const val EXTRA_SCROBBLE_HISTORY_SYNC_ENABLED: String = "scrobbleHistorySyncEnabled"
 
         const val DSD_DELIVERY_MODE_NONE: String = "none"

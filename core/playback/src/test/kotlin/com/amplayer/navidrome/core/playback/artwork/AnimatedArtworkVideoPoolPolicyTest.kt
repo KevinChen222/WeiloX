@@ -379,4 +379,64 @@ class AnimatedArtworkVideoPoolPolicyTest {
             assertEquals(reason, transientDecode.pauseReason)
         }
     }
+
+    @Test
+    fun `diagnostics bridge tracks cacheHit and visualDynamicActive across live paused hold and idle reset`() {
+        // 1. Live cached playback
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.PLAYING,
+            activeDecoders = 1,
+            firstFrameRendered = true,
+            cacheHit = true,
+            visualDynamicActive = true,
+        )
+        var snap = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertTrue(snap.cacheHit)
+        assertTrue(snap.visualDynamicActive)
+        assertEquals(1, snap.activeDecoders)
+        assertEquals(null, snap.lastPauseReason)
+
+        // 2. Paused visual hold: activeDecoders = 0, PAUSED_FALLBACK + audio_paused, visualDynamicActive stays true
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED,
+            cacheHit = true,
+            visualDynamicActive = true,
+        )
+        snap = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertEquals(AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK, snap.phase)
+        assertEquals(0, snap.activeDecoders)
+        assertEquals(AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED, snap.lastPauseReason)
+        assertTrue(snap.cacheHit)
+        assertTrue(snap.visualDynamicActive)
+
+        // 3. Pool pause callback (omitting UI flags) preserves cacheHit & visualDynamicActive on PAUSED_FALLBACK
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_LYRICS_OR_QUEUE_ACTIVE,
+            eventName = "owner_paused",
+        )
+        snap = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertEquals(AnimatedArtworkVideoPoolPolicy.REASON_LYRICS_OR_QUEUE_ACTIVE, snap.lastPauseReason)
+        assertTrue(snap.cacheHit)
+        assertTrue(snap.visualDynamicActive)
+
+        // 4. Transition to IDLE clears both cacheHit and visualDynamicActive
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.NONE,
+            phase = AnimatedArtworkPlaybackPhase.IDLE,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+        )
+        snap = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertFalse(snap.cacheHit)
+        assertFalse(snap.visualDynamicActive)
+    }
 }

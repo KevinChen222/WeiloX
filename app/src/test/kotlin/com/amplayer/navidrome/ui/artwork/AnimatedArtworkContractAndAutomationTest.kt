@@ -245,12 +245,14 @@ class AnimatedArtworkContractAndAutomationTest {
         assertEquals("settings.appearance", edgeParents[TARGET_ANIMATED_ARTWORK_WIFI_ONLY])
         assertEquals("settings.appearance", edgeParents[TARGET_ANIMATED_ARTWORK_EXTERNAL_ENABLED])
 
-        // 2. /v1/state extras
+        // 2. /v1/state extras (live cached playing + paused visual hold with audio_paused)
         AnimatedArtworkDiagnosticsBridge.updateState(
             owner = AnimatedArtworkOwner.PLAYER,
             phase = AnimatedArtworkPlaybackPhase.PLAYING,
             activeDecoders = 1,
             firstFrameRendered = true,
+            cacheHit = true,
+            visualDynamicActive = true,
         )
         val stateProvider = AppAutomationStateProvider(
             activeServerIdProvider = { ServerId("local_folder:1") },
@@ -262,6 +264,9 @@ class AnimatedArtworkContractAndAutomationTest {
         assertEquals("player", stateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_OWNER])
         assertEquals("playing", stateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_STATE])
         assertEquals("1", stateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_ACTIVE_DECODERS])
+        assertEquals("true", stateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_CACHE_HIT])
+        assertEquals("true", stateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_VISUAL_ACTIVE])
+        assertNull(stateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_PAUSE_REASON])
 
         // 3. L2 DiagnosticsGate-gated source
         val diagSource = AnimatedArtworkDiagnosticsSource()
@@ -275,6 +280,24 @@ class AnimatedArtworkContractAndAutomationTest {
         assertTrue(onJson.contains("\"owner\":\"player\""))
         assertTrue(onJson.contains("\"state\":\"playing\""))
         assertTrue(onJson.contains("\"activeDecoders\":1"))
+        assertTrue(onJson.contains("\"cacheHit\":true"))
+        assertTrue(onJson.contains("\"visualDynamicActive\":true"))
+
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = "audio_paused",
+            cacheHit = true,
+            visualDynamicActive = true,
+        )
+        val pausedStateSnap = stateProvider.currentHostState()
+        assertEquals("paused_fallback", pausedStateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_STATE])
+        assertEquals("0", pausedStateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_ACTIVE_DECODERS])
+        assertEquals("true", pausedStateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_CACHE_HIT])
+        assertEquals("true", pausedStateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_VISUAL_ACTIVE])
+        assertEquals("audio_paused", pausedStateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_PAUSE_REASON])
 
         // 4. Backup v6 round-trip & v2 downgrade clear
         val payload = AmPlayerBackupPayload(
@@ -601,5 +624,129 @@ class AnimatedArtworkContractAndAutomationTest {
         assertNull(holder.frameFor("srv:a:player"))
         holder.clearFrame()
         assertEquals("Clearing frame on track skip must preserve measured heroArtworkRect", heroRect, holder.heroArtworkRect)
+    }
+
+    @Test
+    fun `warm cache persists metadata margins strips headers honors no-store gates disk cache and evicts on plugin hot reload`() = runTest {
+        val cacheDir = tempFolder.newFolder("warm_cache_root")
+        val cachedRemoteUrls = mutableSetOf("https://nas.example.com/1989.mp4")
+        val prefs = AnimatedArtworkPrefsSnapshot(enabled = true)
+        val homeServer = ServerId("plugin:weilox.navidrome@home")
+        val officeServer = ServerId("plugin:weilox.navidrome@office")
+
+        val pluginHomeV1 = InstalledPlugin(
+            pluginId = "weilox.navidrome@home", serverId = homeServer, name = "Home",
+            version = "1.0.0", contentSha256 = "sha-v1", updatedAtEpochMs = 100L,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsAnimatedArtwork = true),
+            packageId = "weilox.navidrome", instanceId = "home",
+        )
+        val pluginOfficeV1 = InstalledPlugin(
+            pluginId = "weilox.navidrome@office", serverId = officeServer, name = "Office",
+            version = "1.0.0", contentSha256 = "sha-off", updatedAtEpochMs = 100L,
+            capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsAnimatedArtwork = true),
+            packageId = "weilox.navidrome", instanceId = "office",
+        )
+
+        val albumHome = Album(id = "alb_1989", serverId = homeServer, title = "1989", displayArtist = "Taylor Swift")
+        val albumOffice = Album(id = "alb_1989", serverId = officeServer, title = "1989", displayArtist = "Taylor Swift")
+        val songTrack1 = Song(id = "s1", serverId = homeServer, albumId = "alb_1989", title = "T1", displayArtist = "Taylor Swift", path = "Taylor/1989/01.flac")
+        val songTrack2 = Song(id = "s2", serverId = homeServer, albumId = "alb_1989", title = "T2", displayArtist = "Taylor Swift", path = "Taylor/1989/02.flac")
+
+        // Canonical key is identical across different plugin song tracks and isolated across instances
+        assertEquals(
+            AnimatedArtworkWarmCache.buildCacheKey(albumHome, listOf(songTrack1), prefs),
+            AnimatedArtworkWarmCache.buildCacheKey(albumHome, listOf(songTrack2), prefs),
+        )
+        assertFalse(
+            AnimatedArtworkWarmCache.buildCacheKey(albumHome, emptyList(), prefs) ==
+                AnimatedArtworkWarmCache.buildCacheKey(albumOffice, emptyList(), prefs),
+        )
+
+        val warm1 = AnimatedArtworkWarmCache(
+            cacheRootDir = cacheDir,
+            isVideoDiskCached = { it in cachedRemoteUrls },
+            persistAsync = false,
+        )
+        warm1.reconcileInstalledPlugins(listOf(pluginHomeV1, pluginOfficeV1))
+
+        val secretSpec = PluginAnimatedArtworkSpec(
+            squareVideoUrl = "https://nas.example.com/1989.mp4",
+            mimeType = "video/mp4",
+            headers = mapOf("Authorization" to "Bearer top-secret-token"),
+            sourceKind = AnimatedArtworkSourceKind.NATIVE_SERVER,
+        )
+        val margins = com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins(0.0395f, 0f)
+        warm1.recordWarmArtwork(
+            album = albumHome, songs = listOf(songTrack1), prefs = prefs, spec = secretSpec,
+            capturedBitmap = null, explicitEdgeMargins = margins,
+            pluginRevisionKey = AnimatedArtworkWarmCache.formatPluginRevisionKey(pluginHomeV1),
+        )
+
+        // no-store remote asset writes ZERO disk entries
+        val noStoreAlbum = Album(id = "alb_nostore", serverId = officeServer, title = "Private", displayArtist = "Artist")
+        val noStoreSpec = PluginAnimatedArtworkSpec(
+            squareVideoUrl = "https://cdn.example.com/ephemeral.mp4",
+            cacheControl = "no-store",
+            sourceKind = AnimatedArtworkSourceKind.PLUGIN_EXTERNAL,
+        )
+        warm1.recordWarmArtwork(album = noStoreAlbum, songs = emptyList(), prefs = prefs, spec = noStoreSpec, capturedBitmap = null)
+
+        val indexFile = File(cacheDir, AnimatedArtworkWarmCache.INDEX_FILE_NAME)
+        assertTrue(indexFile.isFile)
+        val rawJson = indexFile.readText()
+        assertFalse("HTTP auth headers must NEVER persist to disk", rawJson.contains("top-secret-token"))
+        assertFalse("no-store remote asset must NEVER persist to disk", rawJson.contains("ephemeral.mp4"))
+        assertTrue(rawJson.toByteArray(Charsets.UTF_8).size <= AnimatedArtworkWarmCache.MAX_INDEX_JSON_BYTES)
+
+        // Simulated cold restart: new WarmCache instance reads metadata_index_v1.json from disk
+        val warmColdRestart = AnimatedArtworkWarmCache(
+            cacheRootDir = cacheDir,
+            isVideoDiskCached = { it in cachedRemoteUrls },
+            persistAsync = false,
+        )
+        val hit = warmColdRestart.lookupCachedSync(albumHome, listOf(songTrack2), prefs)
+        assertNotNull("Cached remote MP4 should hit synchronously on Frame 0 after cold restart", hit)
+        assertEquals(0.0395f, hit!!.edgeMargins.trimTopFraction, 1e-4f)
+        assertTrue(hit.spec.headers.isEmpty())
+        assertNull("Multi-instance isolation: office instance must not see home entry", warmColdRestart.lookupCachedSync(albumOffice, emptyList(), prefs))
+        assertNull("Disabled prefs must bypass warm cache synchronously", warmColdRestart.lookupCachedSync(albumHome, listOf(songTrack2), prefs.copy(enabled = false)))
+
+        // If SimpleCache evicted the MP4, disk-restored remote entry is NOT Frame-0 eligible
+        cachedRemoteUrls.clear()
+        assertNull(warmColdRestart.lookupCachedSync(albumHome, listOf(songTrack2), prefs))
+        cachedRemoteUrls.add("https://nas.example.com/1989.mp4")
+
+        // Plugin hot-reload across restart (updated sha256) evicts stale disk entry immediately
+        val evicted = warmColdRestart.reconcileInstalledPlugins(
+            listOf(pluginHomeV1.copy(contentSha256 = "sha-v2", updatedAtEpochMs = 200L), pluginOfficeV1),
+        )
+        assertEquals(1, evicted)
+        assertNull(warmColdRestart.lookupCachedSync(albumHome, listOf(songTrack2), prefs))
+
+        // Local sidecar persists & restores cleanly without SimpleCache
+        val sidecarDir = tempFolder.newFolder("LocalSidecarAlbum")
+        val sidecarFile = File(sidecarDir, "animated_cover.mp4").apply { writeBytes(ByteArray(32)) }
+        val trackFile = File(sidecarDir, "01.flac").apply { writeBytes(ByteArray(16)) }
+        val localAlbum = Album(id = "loc_1", serverId = ServerId("${ServerId.LOCAL_PREFIX}1"), title = "Local", displayArtist = "Artist")
+        val localSong = Song(id = "ls1", serverId = localAlbum.serverId, albumId = localAlbum.id, title = "T1", displayArtist = "Artist", path = trackFile.absolutePath)
+        val localSpec = PluginAnimatedArtworkSpec(
+            squareVideoUrl = sidecarFile.toURI().toString(),
+            mimeType = "video/mp4",
+            cacheControl = "no-store",
+            sourceKind = AnimatedArtworkSourceKind.LOCAL_SIDECAR,
+        )
+        warmColdRestart.recordWarmArtwork(localAlbum, listOf(localSong), prefs, localSpec, capturedBitmap = null)
+        val warmLocalRestart = AnimatedArtworkWarmCache(cacheRootDir = cacheDir, isVideoDiskCached = { false }, persistAsync = false)
+        assertNotNull("LOCAL_SIDECAR restores on Frame 0 even with empty SimpleCache", warmLocalRestart.lookupCachedSync(localAlbum, emptyList(), prefs))
+
+        // Resolver wired with warmCache exposes peekCachedSync and propagates server invalidation
+        val wiredResolver = AnimatedArtworkResolver(
+            sourceRegistryProvider = { null },
+            externalHttpFetcher = { null },
+            warmCache = warmLocalRestart,
+        )
+        assertNotNull(wiredResolver.peekCachedSync(localAlbum, emptyList(), prefs))
+        assertEquals(1, wiredResolver.invalidateForServer(localAlbum.serverId))
+        assertNull(wiredResolver.peekCachedSync(localAlbum, emptyList(), prefs))
     }
 }

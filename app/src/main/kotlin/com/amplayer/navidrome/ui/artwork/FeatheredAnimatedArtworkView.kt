@@ -37,7 +37,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
+import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkTopBorderDetector
 import com.amplayer.navidrome.core.designsystem.theme.MeltGradientStop
+import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import kotlin.math.abs
 
@@ -69,6 +71,7 @@ internal class FeatheredAnimatedArtworkView(
     private var attachCallback: ((Surface) -> Unit)? = null
     private var detachCallback: ((Surface?) -> Unit)? = null
     private var videoAspectRatio: Float? = null
+    private var edgeMargins: VideoEdgeMargins = VideoEdgeMargins()
     private var featherBottomFraction: Float = DEFAULT_FEATHER_BOTTOM_FRACTION
     private var cachedShaderHeight: Int = -1
     private var cachedShaderFraction: Float = -1f
@@ -106,12 +109,14 @@ internal class FeatheredAnimatedArtworkView(
         featherBottomFraction: Float,
         onAttachSurface: (Surface) -> Unit,
         onDetachSurface: (Surface?) -> Unit,
+        edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
     ) {
-        val ratioChanged = this.videoAspectRatio != videoAspectRatio
+        val ratioChanged = this.videoAspectRatio != videoAspectRatio || this.edgeMargins != edgeMargins
         val clampedFeather = featherBottomFraction.coerceIn(0f, 0.45f)
         val featherChanged = abs(this.featherBottomFraction - clampedFeather) > 0.001f
 
         this.videoAspectRatio = videoAspectRatio
+        this.edgeMargins = edgeMargins
         this.featherBottomFraction = clampedFeather
         this.attachCallback = onAttachSurface
         this.detachCallback = onDetachSurface
@@ -239,13 +244,12 @@ internal class FeatheredAnimatedArtworkView(
     }
 
     private fun applyCenterCropTransform(viewWidth: Int, viewHeight: Int) {
-        val (scaleX, scaleY) = computeCenterCropScale(
-            viewWidth = viewWidth,
-            viewHeight = viewHeight,
-            videoAspectRatio = videoAspectRatio,
+        val t = AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(
+            viewWidth = viewWidth, viewHeight = viewHeight, videoAspectRatio = videoAspectRatio, margins = edgeMargins,
         )
         transformMatrix.reset()
-        transformMatrix.setScale(scaleX, scaleY, viewWidth * 0.5f, viewHeight * 0.5f)
+        transformMatrix.setScale(t.scaleX, t.scaleY, viewWidth * 0.5f, viewHeight * 0.5f)
+        if (t.translateYPx != 0f) transformMatrix.postTranslate(0f, t.translateYPx)
         textureView.setTransform(transformMatrix)
     }
 
@@ -292,25 +296,10 @@ internal class FeatheredAnimatedArtworkView(
             }
         """.trimIndent()
 
-        /**
-         * Computes center-crop `(scaleX, scaleY)` factors for `TextureView.setTransform` given a
-         * view box `(viewWidth, viewHeight)` and decoded [videoAspectRatio] (`width / height`).
-         */
-        fun computeCenterCropScale(
-            viewWidth: Int,
-            viewHeight: Int,
-            videoAspectRatio: Float?,
-        ): Pair<Float, Float> {
-            if (viewWidth <= 0 || viewHeight <= 0) return 1f to 1f
-            val videoRatio = videoAspectRatio?.takeIf { it.isFinite() && it > 0.05f } ?: return 1f to 1f
-            val viewRatio = viewWidth.toFloat() / viewHeight.toFloat()
-            if (abs(videoRatio - viewRatio) < 0.005f) return 1f to 1f
-            return if (videoRatio > viewRatio) {
-                (videoRatio / viewRatio) to 1f
-            } else {
-                1f to (viewRatio / videoRatio)
-            }
-        }
+        /** Computes center-crop `(scaleX, scaleY)` for `TextureView.setTransform` without edge trim. */
+        fun computeCenterCropScale(viewWidth: Int, viewHeight: Int, videoAspectRatio: Float?): Pair<Float, Float> =
+            AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(viewWidth, viewHeight, videoAspectRatio)
+                .let { it.scaleX to it.scaleY }
     }
 }
 
@@ -322,6 +311,7 @@ internal fun AnimatedArtworkTextureLayer(
     featherBottomFraction: Float,
     alphaProvider: () -> Float,
     modifier: Modifier = Modifier,
+    edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
 ) {
     val hostRef = remember { arrayOfNulls<FeatheredAnimatedArtworkView>(1) }
     DisposableEffect(runtime, owner) {
@@ -339,6 +329,7 @@ internal fun AnimatedArtworkTextureLayer(
                     featherBottomFraction = featherBottomFraction,
                     onAttachSurface = { surface -> runtime.videoPool.attachSurface(owner, surface) },
                     onDetachSurface = { surface -> runtime.videoPool.detachSurface(owner, surface) },
+                    edgeMargins = edgeMargins,
                 )
             }
         },
@@ -349,6 +340,7 @@ internal fun AnimatedArtworkTextureLayer(
                 featherBottomFraction = featherBottomFraction,
                 onAttachSurface = { surface -> runtime.videoPool.attachSurface(owner, surface) },
                 onDetachSurface = { surface -> runtime.videoPool.detachSurface(owner, surface) },
+                edgeMargins = edgeMargins,
             )
         },
         modifier = modifier.graphicsLayer {

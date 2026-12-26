@@ -494,4 +494,63 @@ class AnimatedArtworkTransitionMathTest {
         assertEquals(AnimatedArtworkTransitionPhase.HANDOFF, revealed.phase)
         assertEquals(1f, revealed.targetHandoffProgress, 1e-4f)
     }
+
+    @Test
+    fun `beginCachedRequest starts at full-bleed 1f on Frame 0 and holds across pause and cached opening`() {
+        // 1. Frame-0 cached hit while playing (even before pageTransitionSettled)
+        var cachedPlaying = AnimatedArtworkTransitionMath.beginCachedRequest(
+            previous = AnimatedArtworkTransitionState(requestGeneration = 4L),
+            requestKey = "plugin:alb_cached:album",
+            isEligible = true,
+            pageTransitionSettled = false,
+        )
+        assertEquals(5L, cachedPlaying.requestGeneration)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, cachedPlaying.phase)
+        assertEquals(1f, cachedPlaying.handoffProgress, 1e-4f)
+        assertEquals(1f, cachedPlaying.targetHandoffProgress, 1e-4f)
+        assertFalse(cachedPlaying.holdLastRenderedFrame)
+        assertTrue(cachedPlaying.hasAsset && cachedPlaying.firstFrameRendered && cachedPlaying.edgeGradientReady)
+
+        // Cached OPENING preserves PLAYING while pageTransitionSettled is false
+        cachedPlaying = AnimatedArtworkTransitionMath.onPageTransitionSettled(
+            state = cachedPlaying,
+            settled = false,
+            preserveActivePlayback = true,
+        )
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, cachedPlaying.phase)
+        assertEquals(1f, cachedPlaying.targetHandoffProgress, 1e-4f)
+
+        // 2. Frame-0 cached hit opened while ALREADY paused -> holds full-bleed 1f with holdLastRenderedFrame = true
+        var cachedPaused = AnimatedArtworkTransitionMath.beginCachedRequest(
+            previous = cachedPlaying,
+            requestKey = "plugin:alb_cached_paused:player",
+            isEligible = false,
+            pageTransitionSettled = true,
+        )
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, cachedPaused.phase)
+        assertEquals(1f, cachedPaused.handoffProgress, 1e-4f)
+        assertEquals(1f, cachedPaused.targetHandoffProgress, 1e-4f)
+        assertTrue(cachedPaused.holdLastRenderedFrame)
+
+        // Staying paused with preserveVisualState = true NEVER reverts to static
+        cachedPaused = AnimatedArtworkTransitionMath.onEligibilityChanged(cachedPaused, isEligible = false, preserveVisualState = true)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, cachedPaused.phase)
+        assertEquals(1f, cachedPaused.targetHandoffProgress, 1e-4f)
+        assertTrue(cachedPaused.holdLastRenderedFrame)
+
+        // Resuming playback clears holdLastRenderedFrame while staying at 1f
+        val resumed = AnimatedArtworkTransitionMath.onEligibilityChanged(cachedPaused, isEligible = true, preserveVisualState = true)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, resumed.phase)
+        assertEquals(1f, resumed.targetHandoffProgress, 1e-4f)
+        assertFalse(resumed.holdLastRenderedFrame)
+
+        // Setting OFF / Reduce Motion (preserveVisualState = false) or decode error still rolls back cleanly
+        val disabled = AnimatedArtworkTransitionMath.onEligibilityChanged(cachedPaused, isEligible = false, preserveVisualState = false)
+        assertEquals(AnimatedArtworkTransitionPhase.PAUSED_FALLBACK, disabled.phase)
+        assertEquals(0f, disabled.targetHandoffProgress, 1e-4f)
+
+        val errored = AnimatedArtworkTransitionMath.onError(resumed, resumed.requestGeneration)
+        assertEquals(AnimatedArtworkTransitionPhase.ERROR, errored.phase)
+        assertEquals(0f, errored.targetHandoffProgress, 1e-4f)
+    }
 }

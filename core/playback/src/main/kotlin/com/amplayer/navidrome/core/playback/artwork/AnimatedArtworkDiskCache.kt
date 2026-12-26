@@ -13,6 +13,7 @@ import androidx.media3.datasource.cache.SimpleCache
 import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -77,18 +78,48 @@ class AnimatedArtworkDiskCache @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     private val lock = Any()
+    private val clearListeners = CopyOnWriteArrayList<() -> Unit>()
 
     @Volatile
     private var simpleCache: SimpleCache? = null
 
+    init {
+        Thread(
+            {
+                if (mediaCacheDirectory().exists()) {
+                    getOrCreateCache()
+                }
+            },
+            "animated-artwork-cache-warm",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     fun cacheDirectory(): File = File(context.cacheDir, AnimatedArtworkCachePolicy.CACHE_DIR_NAME)
+
+    /**
+     * Dedicated subdirectory for Media3 [SimpleCache] spans so `SimpleCache.loadDirectory()`
+     * (which deletes unrecognized files/directories in its root) never removes warm-cache index or
+     * poster files under [cacheDirectory].
+     */
+    fun mediaCacheDirectory(): File = File(cacheDirectory(), MEDIA_SUBDIR_NAME)
+
+    fun addClearListener(listener: () -> Unit) {
+        clearListeners.addIfAbsent(listener)
+    }
+
+    fun removeClearListener(listener: () -> Unit) {
+        clearListeners.remove(listener)
+    }
 
     private fun getOrCreateCache(): SimpleCache? {
         simpleCache?.let { return it }
         return synchronized(lock) {
             simpleCache?.let { return@synchronized it }
             try {
-                val dir = cacheDirectory()
+                val dir = mediaCacheDirectory()
                 if (!dir.exists()) {
                     dir.mkdirs()
                 }
@@ -105,7 +136,10 @@ class AnimatedArtworkDiskCache @Inject constructor(
     /** Returns true when at least one cached byte span exists on disk for [mediaUrl]. */
     fun isCached(mediaUrl: String): Boolean {
         if (!AnimatedArtworkCachePolicy.isRemoteUrl(mediaUrl)) return false
-        val cache = simpleCache ?: return false
+        val cache = simpleCache ?: run {
+            if (!mediaCacheDirectory().exists()) return false
+            getOrCreateCache()
+        } ?: return false
         return try {
             cache.getCachedSpans(mediaUrl).any { it.isCached && it.length > 0L }
         } catch (_: Throwable) {
@@ -160,6 +194,12 @@ class AnimatedArtworkDiskCache @Inject constructor(
             } catch (_: Throwable) {
             }
         }
+        for (listener in clearListeners) {
+            try {
+                listener()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     fun release() {
@@ -181,5 +221,6 @@ class AnimatedArtworkDiskCache @Inject constructor(
 
     private companion object {
         const val TAG = "AnimatedArtworkCache"
+        const val MEDIA_SUBDIR_NAME = "media"
     }
 }

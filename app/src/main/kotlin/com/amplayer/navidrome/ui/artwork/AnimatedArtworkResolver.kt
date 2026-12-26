@@ -44,6 +44,7 @@ class AnimatedArtworkResolver internal constructor(
         LocalAnimatedArtworkSidecarResolver.resolveDirectFileOnly(album, songs)
     },
     private val pluginManagerProvider: () -> PluginManager? = { null },
+    private val warmCache: AnimatedArtworkWarmCache? = null,
 ) {
     @Inject
     constructor(
@@ -51,6 +52,7 @@ class AnimatedArtworkResolver internal constructor(
         optionalSourceRegistry: Optional<SourceRegistry>,
         optionalPluginManager: Optional<PluginManager>,
         @SharedOkHttpClient okHttpClient: OkHttpClient,
+        warmCache: AnimatedArtworkWarmCache,
     ) : this(
         sourceRegistryProvider = { optionalSourceRegistry.orElse(null) },
         externalHttpFetcher = { requestUrl ->
@@ -60,6 +62,7 @@ class AnimatedArtworkResolver internal constructor(
             LocalAnimatedArtworkSidecarResolver.resolve(appContext, album, songs)
         },
         pluginManagerProvider = { optionalPluginManager.orElse(null) },
+        warmCache = warmCache,
     )
 
     private val cacheLock = Any()
@@ -84,6 +87,27 @@ class AnimatedArtworkResolver internal constructor(
         synchronized(cacheLock) {
             resolvedCache.clear()
         }
+        warmCache?.clearCache()
+    }
+
+    /** Synchronous Frame-0 peek against the persistent warm cache after reconciling plugin revisions. */
+    fun peekCachedSync(
+        album: Album,
+        songs: List<Song>,
+        prefs: AnimatedArtworkPrefsSnapshot,
+    ): WarmCachedArtwork? {
+        if (!prefs.enabled) return null
+        if (!album.serverId.isLocalFolderId) {
+            pluginManagerProvider()?.installedPlugins?.value?.let(::reconcileInstalledPlugins)
+        }
+        return warmCache?.lookupCachedSync(album, songs, prefs)
+    }
+
+    /** Returns the latest plugin revision fingerprint for [serverId], if installed. */
+    fun currentPluginRevisionKey(serverId: ServerId): String? {
+        val plugin = pluginManagerProvider()?.installedPlugins?.value
+            ?.firstOrNull { it.serverId == serverId } ?: return null
+        return AnimatedArtworkWarmCache.formatPluginRevisionKey(plugin)
     }
 
     /**
@@ -91,9 +115,11 @@ class AnimatedArtworkResolver internal constructor(
      */
     fun invalidateForServer(serverId: ServerId): Int {
         val prefix = "${serverId.value}|"
-        return synchronized(cacheLock) {
+        val memRemoved = synchronized(cacheLock) {
             removeMatchingKeysLocked { key -> key.startsWith(prefix) }
         }
+        val warmRemoved = warmCache?.invalidateForServer(serverId) ?: 0
+        return maxOf(memRemoved, warmRemoved)
     }
 
     /**
@@ -109,11 +135,13 @@ class AnimatedArtworkResolver internal constructor(
         if (normalizedPackageId.isEmpty()) return 0
         val exactServerPrefix = "${ServerId.PLUGIN_PREFIX}$normalizedPackageId|"
         val instancePrefix = "${ServerId.PLUGIN_PREFIX}$normalizedPackageId${ServerId.INSTANCE_SEPARATOR}"
-        return synchronized(cacheLock) {
+        val memRemoved = synchronized(cacheLock) {
             removeMatchingKeysLocked { key ->
                 key.startsWith(exactServerPrefix) || key.startsWith(instancePrefix)
             }
         }
+        val warmRemoved = warmCache?.invalidateForPluginPackage(normalizedPackageId) ?: 0
+        return maxOf(memRemoved, warmRemoved)
     }
 
     /**
@@ -121,39 +149,40 @@ class AnimatedArtworkResolver internal constructor(
      * revisions, automatically evicting cached entries for any plugin that was hot-updated,
      * reloaded, toggled, added over a stale negative cache, or uninstalled.
      */
-    fun reconcileInstalledPlugins(plugins: List<InstalledPlugin>): Int = synchronized(cacheLock) {
-        val nextRevisions = HashMap<ServerId, PluginCacheRevision>(plugins.size)
-        for (plugin in plugins) {
-            nextRevisions[plugin.serverId] = PluginCacheRevision(
-                packageId = plugin.packageId,
-                version = plugin.version,
-                contentSha256 = plugin.contentSha256,
-                updatedAtEpochMs = plugin.updatedAtEpochMs,
-                enabled = plugin.enabled,
-                supportsAnimatedArtwork = plugin.capabilities.supportsAnimatedArtwork,
-            )
-        }
-        val invalidatedServers = HashSet<ServerId>()
-        for ((serverId, previous) in observedPluginRevisions) {
-            val next = nextRevisions[serverId]
-            if (next == null || next != previous) {
-                invalidatedServers += serverId
+    fun reconcileInstalledPlugins(plugins: List<InstalledPlugin>): Int {
+        val memRemoved = synchronized(cacheLock) {
+            val nextRevisions = HashMap<ServerId, PluginCacheRevision>(plugins.size)
+            for (plugin in plugins) {
+                nextRevisions[plugin.serverId] = PluginCacheRevision(
+                    packageId = plugin.packageId,
+                    version = plugin.version,
+                    contentSha256 = plugin.contentSha256,
+                    updatedAtEpochMs = plugin.updatedAtEpochMs,
+                    enabled = plugin.enabled,
+                    supportsAnimatedArtwork = plugin.capabilities.supportsAnimatedArtwork,
+                )
             }
-        }
-        if (resolvedCache.isNotEmpty()) {
-            for (serverId in nextRevisions.keys) {
-                if (serverId !in observedPluginRevisions) {
+            val invalidatedServers = HashSet<ServerId>()
+            for ((serverId, previous) in observedPluginRevisions) {
+                val next = nextRevisions[serverId]
+                if (next == null || next != previous) {
                     invalidatedServers += serverId
                 }
             }
+            if (resolvedCache.isNotEmpty()) {
+                for (serverId in nextRevisions.keys) {
+                    if (serverId !in observedPluginRevisions) {
+                        invalidatedServers += serverId
+                    }
+                }
+            }
+            observedPluginRevisions.clear()
+            observedPluginRevisions.putAll(nextRevisions)
+            if (invalidatedServers.isEmpty()) 0
+            else removeMatchingKeysLocked { key -> ServerId(key.substringBefore('|')) in invalidatedServers }
         }
-        observedPluginRevisions.clear()
-        observedPluginRevisions.putAll(nextRevisions)
-        if (invalidatedServers.isEmpty()) return@synchronized 0
-        removeMatchingKeysLocked { key ->
-            val serverValue = key.substringBefore('|')
-            ServerId(serverValue) in invalidatedServers
-        }
+        val warmRemoved = warmCache?.reconcileInstalledPlugins(plugins) ?: 0
+        return maxOf(memRemoved, warmRemoved)
     }
 
     private fun removeMatchingKeysLocked(predicate: (String) -> Boolean): Int {
@@ -185,18 +214,13 @@ class AnimatedArtworkResolver internal constructor(
         }
 
         val endpoint = if (prefs.externalSourceEnabled) prefs.sanitizedExternalEndpointUrl else null
-        val firstSongPath = songs.firstOrNull()?.path?.trim().orEmpty()
-        val hasLocalPathHint = firstSongPath.isNotEmpty() &&
-            !firstSongPath.startsWith("http://", ignoreCase = true) &&
-            !firstSongPath.startsWith("https://", ignoreCase = true)
-        val localHint = when {
-            hasLocalPathHint -> firstSongPath
-            album.serverId.isLocalFolderId -> album.coverArtId.orEmpty()
-            else -> ""
-        }
-        val cacheKey = buildCacheKey(album, endpoint, localHint)
+        val cacheKey = AnimatedArtworkWarmCache.buildCacheKey(album, songs, prefs)
         synchronized(cacheLock) {
             resolvedCache[cacheKey]?.let { return it.spec }
+        }
+        warmCache?.lookupCachedSync(album, songs, prefs)?.spec?.let { warmSpec ->
+            synchronized(cacheLock) { resolvedCache[cacheKey] = CacheEntry(warmSpec) }
+            return warmSpec
         }
 
         val resolved = resolveUncached(
@@ -351,8 +375,5 @@ class AnimatedArtworkResolver internal constructor(
                     bytes.toString(Charsets.UTF_8)
                 }
             }
-
-        private fun buildCacheKey(album: Album, endpoint: String?, localHint: String): String =
-            "${album.serverId.value}|${album.id}|${endpoint.orEmpty()}|$localHint"
     }
 }

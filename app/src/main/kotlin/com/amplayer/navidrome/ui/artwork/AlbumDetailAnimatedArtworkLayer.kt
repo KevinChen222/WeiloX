@@ -1,10 +1,6 @@
 package com.amplayer.navidrome.ui.artwork
 
 import android.graphics.Bitmap
-import android.view.TextureView
-import android.view.View
-import android.view.ViewGroup
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,19 +17,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -296,115 +286,4 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
             )
         }
     }
-}
-
-@Composable
-internal fun AnimatedArtworkFeatheredFrozenFrame(
-    bitmap: ImageBitmap,
-    featherBottomFraction: Float,
-    alphaProvider: () -> Float,
-    modifier: Modifier = Modifier,
-) {
-    val clampedFeather = featherBottomFraction.coerceIn(0f, 0.45f)
-    Box(
-        modifier = modifier
-            .graphicsLayer {
-                compositingStrategy = CompositingStrategy.Offscreen
-                alpha = alphaProvider().coerceIn(0f, 1f)
-            }
-            .drawWithCache {
-                val maskBrush = if (clampedFeather > 0.005f && size.height > 1f) {
-                    val startFrac = (1f - clampedFeather).coerceIn(0f, 1f)
-                    val stops = Array(FeatheredAnimatedArtworkView.FEATHER_STOP_FRACTIONS.size + 1) { idx ->
-                        if (idx == 0) {
-                            0f to Color.White
-                        } else {
-                            val sIdx = idx - 1
-                            val frac = (startFrac + FeatheredAnimatedArtworkView.FEATHER_STOP_FRACTIONS[sIdx] * clampedFeather)
-                                .coerceIn(0f, 1f)
-                            frac to Color.White.copy(alpha = FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS[sIdx])
-                        }
-                    }
-                    Brush.verticalGradient(colorStops = stops, startY = 0f, endY = size.height)
-                } else {
-                    null
-                }
-                onDrawWithContent {
-                    drawContent()
-                    if (maskBrush != null) {
-                        drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
-                    }
-                }
-            },
-    ) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
-}
-
-internal fun computeFrozenFrameCaptureSize(
-    viewWidth: Int,
-    viewHeight: Int,
-    videoAspectRatio: Float?,
-    maxDim: Int = 720,
-): Pair<Int, Int> {
-    val safeW = viewWidth.coerceAtLeast(1)
-    val safeH = viewHeight.coerceAtLeast(1)
-    val ratio = videoAspectRatio?.takeIf { it.isFinite() && it > 0.05f }
-        ?: (safeW.toFloat() / safeH.toFloat())
-    val cap = maxDim.coerceAtLeast(1)
-    return if (ratio >= 1f) {
-        val targetW = minOf(safeW, cap)
-        val targetH = (targetW / ratio).toInt().coerceAtLeast(1)
-        targetW to targetH
-    } else {
-        val targetH = minOf(safeH, cap)
-        val targetW = (targetH * ratio).toInt().coerceAtLeast(1)
-        targetW to targetH
-    }
-}
-
-internal fun captureVisibleTextureFrame(
-    rootView: View,
-    targetWindowBounds: Rect?,
-    videoAspectRatio: Float?,
-): ImageBitmap? {
-    val texture = findMatchingTextureView(rootView, targetWindowBounds) ?: return null
-    if (!texture.isAvailable || texture.width <= 0 || texture.height <= 0) return null
-    val (targetW, targetH) = computeFrozenFrameCaptureSize(
-        viewWidth = texture.width,
-        viewHeight = texture.height,
-        videoAspectRatio = videoAspectRatio,
-    )
-    return try {
-        texture.getBitmap(targetW, targetH)?.asImageBitmap()
-    } catch (_: Throwable) {
-        null
-    }
-}
-
-internal fun findMatchingTextureView(view: View, targetWindowBounds: Rect?): TextureView? {
-    if (view is TextureView && view.isAvailable && view.isShown && view.width > 0 && view.height > 0) {
-        if (targetWindowBounds == null || targetWindowBounds.isEmpty) return view
-        val loc = IntArray(2)
-        view.getLocationInWindow(loc)
-        val viewRect = Rect(
-            left = loc[0].toFloat(),
-            top = loc[1].toFloat(),
-            right = (loc[0] + view.width).toFloat(),
-            bottom = (loc[1] + view.height).toFloat(),
-        )
-        if (viewRect.overlaps(targetWindowBounds)) return view
-    }
-    if (view is ViewGroup) {
-        for (i in 0 until view.childCount) {
-            val found = findMatchingTextureView(view.getChildAt(i), targetWindowBounds)
-            if (found != null) return found
-        }
-    }
-    return null
 }

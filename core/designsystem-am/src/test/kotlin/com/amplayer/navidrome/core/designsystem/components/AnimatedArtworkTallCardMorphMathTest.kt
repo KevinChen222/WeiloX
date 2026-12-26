@@ -1,0 +1,165 @@
+package com.amplayer.navidrome.core.designsystem.components
+
+import androidx.compose.ui.geometry.Rect
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AnimatedArtworkTallCardMorphMathTest {
+
+    private val startRect = Rect(0f, 0f, 1080f, 2400f)
+    private val endRect = Rect(60f, 180f, 234f, 354f) // 174x174 compact 1:1 square
+
+    @Test
+    fun `collapse morph keeps resting flush 0dp detaches to 44dp and crossfades anchored square over 0_70-0_98`() {
+        val rest = AnimatedArtworkTallCardMorphMath.evaluate(
+            collapseProgress = 0f,
+            direction = TallCardMorphDirection.COLLAPSE_TO_SQUARE,
+            startRect = startRect,
+            endRect = endRect,
+        )
+        assertEquals(0f, rest.cornerRadiusDp, 1e-4f)
+        assertEquals(startRect, rest.cardRect)
+        assertEquals(1f, rest.tallCardAlpha, 1e-4f)
+        assertEquals(0f, rest.squareArtworkAlpha, 1e-4f)
+        assertEquals(1f, rest.fullBleedChromeAlpha, 1e-4f)
+        assertEquals(1f, rest.tallCardContentScale, 1e-4f)
+        assertEquals(0f, rest.borderAlpha, 1e-4f)
+
+        val detached = AnimatedArtworkTallCardMorphMath.evaluate(
+            collapseProgress = 0.05f,
+            direction = TallCardMorphDirection.COLLAPSE_TO_SQUARE,
+            startRect = startRect,
+            endRect = endRect,
+        )
+        assertTrue("Detached corner (${detached.cornerRadiusDp}) should match ~44dp display radius", detached.cornerRadiusDp in 40f..44f)
+        assertEquals(1f, detached.tallCardAlpha, 1e-4f)
+        assertEquals(0f, detached.squareArtworkAlpha, 1e-4f)
+
+        // Mid-flight: tall card stays opaque, square stays hidden until 0.70
+        val mid = AnimatedArtworkTallCardMorphMath.evaluate(0.50f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect)
+        assertEquals(26f, mid.cornerRadiusDp, 0.5f)
+        assertEquals(1f, mid.tallCardAlpha, 1e-4f)
+        assertEquals(0f, mid.squareArtworkAlpha, 1e-4f)
+        assertEquals(0f, mid.fullBleedChromeAlpha, 1e-4f)
+        // Square anchored strictly to (cardRect.left, cardRect.top, cardRect.width)
+        assertEquals(mid.cardRect.left, mid.squareRect.left, 1e-4f)
+        assertEquals(mid.cardRect.top, mid.squareRect.top, 1e-4f)
+        assertEquals(mid.cardRect.width, mid.squareRect.width, 1e-4f)
+        assertEquals(mid.cardRect.width, mid.squareRect.height, 1e-4f)
+        assertEquals(mid.cardRect.width / startRect.width, mid.tallCardContentScale, 1e-4f)
+
+        // Crossfade overlap window [0.70, 0.98]: square fades in [0.70, 0.96], tall fades out [0.74, 0.98]
+        val at70 = AnimatedArtworkTallCardMorphMath.evaluate(0.70f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect)
+        assertEquals(0f, at70.squareArtworkAlpha, 1e-4f)
+        assertEquals(1f, at70.tallCardAlpha, 1e-4f)
+
+        val at84 = AnimatedArtworkTallCardMorphMath.evaluate(0.84f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect)
+        assertTrue("Square should be mid fade-in at 0.84 (${at84.squareArtworkAlpha})", at84.squareArtworkAlpha in 0.45f..0.65f)
+        assertTrue("Tall card should still be strongly visible at 0.84 (${at84.tallCardAlpha})", at84.tallCardAlpha in 0.55f..0.80f)
+
+        val at96 = AnimatedArtworkTallCardMorphMath.evaluate(0.96f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect)
+        assertEquals(1f, at96.squareArtworkAlpha, 1e-4f)
+        assertTrue("Tall card finishes fading out at 0.98", at96.tallCardAlpha in 0f..0.10f)
+
+        val landed = AnimatedArtworkTallCardMorphMath.evaluate(1f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect)
+        assertEquals(endRect, landed.cardRect)
+        assertEquals(endRect, landed.squareRect)
+        assertEquals(8f, landed.cornerRadiusDp, 1e-4f)
+        assertEquals(0f, landed.tallCardAlpha, 1e-4f)
+        assertEquals(1f, landed.squareArtworkAlpha, 1e-4f)
+        assertEquals(AnimatedArtworkTallCardMorphMath.DEFAULT_END_BORDER_ALPHA, landed.borderAlpha, 1e-4f)
+    }
+
+    @Test
+    fun `expand morph fades tall card in across 0_85-0_45 fades square out across 0_80-0_42 and reveals chrome near landing`() {
+        val startCompact = AnimatedArtworkTallCardMorphMath.evaluate(
+            collapseProgress = 1f,
+            direction = TallCardMorphDirection.EXPAND_TO_FULL_BLEED,
+            startRect = startRect,
+            endRect = endRect,
+        )
+        assertEquals(0f, startCompact.tallCardAlpha, 1e-4f)
+        assertEquals(1f, startCompact.squareArtworkAlpha, 1e-4f)
+        assertEquals(0f, startCompact.fullBleedChromeAlpha, 1e-4f)
+
+        // Tall card begins fade-in at 0.85, midpoint at 0.65, full by 0.45
+        val at85 = AnimatedArtworkTallCardMorphMath.evaluate(0.85f, TallCardMorphDirection.EXPAND_TO_FULL_BLEED, startRect, endRect)
+        assertEquals(0f, at85.tallCardAlpha, 1e-4f)
+        assertEquals(1f, at85.squareArtworkAlpha, 1e-4f)
+
+        val at65 = AnimatedArtworkTallCardMorphMath.evaluate(0.65f, TallCardMorphDirection.EXPAND_TO_FULL_BLEED, startRect, endRect)
+        assertEquals(0.5f, at65.tallCardAlpha, 1e-3f)
+        assertTrue("Square should still be visible mid-crossfade (${at65.squareArtworkAlpha})", at65.squareArtworkAlpha in 0.50f..0.75f)
+        assertEquals(0f, at65.fullBleedChromeAlpha, 1e-4f)
+
+        val at45 = AnimatedArtworkTallCardMorphMath.evaluate(0.45f, TallCardMorphDirection.EXPAND_TO_FULL_BLEED, startRect, endRect)
+        assertEquals(1f, at45.tallCardAlpha, 1e-4f)
+        assertTrue("Square almost gone at 0.45 (${at45.squareArtworkAlpha})", at45.squareArtworkAlpha in 0f..0.05f)
+
+        val at42 = AnimatedArtworkTallCardMorphMath.evaluate(0.42f, TallCardMorphDirection.EXPAND_TO_FULL_BLEED, startRect, endRect)
+        assertEquals(0f, at42.squareArtworkAlpha, 1e-4f)
+        assertEquals(0f, at42.fullBleedChromeAlpha, 1e-4f)
+
+        // Chrome reveals near landing across [0.35, 0.05]
+        val at20 = AnimatedArtworkTallCardMorphMath.evaluate(0.20f, TallCardMorphDirection.EXPAND_TO_FULL_BLEED, startRect, endRect)
+        assertEquals(0.5f, at20.fullBleedChromeAlpha, 1e-3f)
+        val at05 = AnimatedArtworkTallCardMorphMath.evaluate(0.05f, TallCardMorphDirection.EXPAND_TO_FULL_BLEED, startRect, endRect)
+        assertEquals(1f, at05.fullBleedChromeAlpha, 1e-4f)
+
+        // Open-progress wrapper maps openProgress = 0.35 identically to collapseProgress = 0.65
+        val openFrame = AnimatedArtworkTallCardMorphMath.evaluateFromOpenProgress(
+            openProgress = 0.35f,
+            isOpening = true,
+            startRect = startRect,
+            endRect = endRect,
+        )
+        assertEquals(at65.tallCardAlpha, openFrame.tallCardAlpha, 1e-4f)
+        assertEquals(at65.squareArtworkAlpha, openFrame.squareArtworkAlpha, 1e-4f)
+    }
+
+    @Test
+    fun `dynamic shared cover and tall card helpers cover cached opening dragging closing and static no-op`() {
+        // Static album/song (dynamicBlend = 0f) keeps shared cover at 1f and tall card at 0f
+        for (p in listOf(0f, 0.25f, 0.5f, 0.75f, 1f)) {
+            assertEquals(1f, AnimatedArtworkTallCardMorphMath.computeDynamicSharedCoverAlpha(p, 0f, true, false, false), 1e-5f)
+            assertEquals(1f, AnimatedArtworkTallCardMorphMath.computeDynamicSharedCoverAlpha(p, 0f, false, true, false), 1e-5f)
+            assertEquals(1f, AnimatedArtworkTallCardMorphMath.computeDynamicSharedCoverAlpha(p, 0f, false, false, true), 1e-5f)
+            assertEquals(0f, AnimatedArtworkTallCardMorphMath.computeDynamicTallCardAlpha(p, 0f, true, false, false), 1e-5f)
+        }
+
+        // Cached OPENING (openProgress: 0 -> 1): tall card IN [0.15, 0.55], 1:1 square OUT [0.20, 0.58]
+        assertEquals(1f, AnimatedArtworkTallCardMorphMath.computeDynamicSharedCoverAlpha(0.10f, 1f, true, false, false), 1e-4f)
+        assertEquals(0f, AnimatedArtworkTallCardMorphMath.computeDynamicTallCardAlpha(0.10f, 1f, true, false, false), 1e-4f)
+        assertTrue(AnimatedArtworkTallCardMorphMath.computeDynamicTallCardAlpha(0.35f, 1f, true, false, false) in 0.45f..0.55f)
+        assertEquals(0f, AnimatedArtworkTallCardMorphMath.computeDynamicSharedCoverAlpha(0.60f, 1f, true, false, false), 1e-4f)
+        assertEquals(1f, AnimatedArtworkTallCardMorphMath.computeDynamicTallCardAlpha(0.60f, 1f, true, false, false), 1e-4f)
+
+        // DRAGGING: static square suppressed (0f), tall card fully visible (1f)
+        assertEquals(0f, AnimatedArtworkTallCardMorphMath.computeDynamicSharedCoverAlpha(0.82f, 1f, false, true, false), 1e-4f)
+        assertEquals(1f, AnimatedArtworkTallCardMorphMath.computeDynamicTallCardAlpha(0.82f, 1f, false, true, false), 1e-4f)
+
+        // CLOSING (openProgress: 1 -> 0): square stays 0f down to 0.30, fades in [0.30, 0.04]; tall fades out [0.26, 0.02]
+        assertEquals(0f, AnimatedArtworkTallCardMorphMath.computeDynamicSharedCoverAlpha(0.35f, 1f, false, false, true), 1e-4f)
+        assertEquals(1f, AnimatedArtworkTallCardMorphMath.computeDynamicTallCardAlpha(0.35f, 1f, false, false, true), 1e-4f)
+        assertEquals(1f, AnimatedArtworkTallCardMorphMath.computeDynamicSharedCoverAlpha(0.03f, 1f, false, false, true), 1e-4f)
+        assertEquals(0f, AnimatedArtworkTallCardMorphMath.computeDynamicTallCardAlpha(0.01f, 1f, false, false, true), 1e-4f)
+
+        // NaN safety
+        val nanFrame = AnimatedArtworkTallCardMorphMath.evaluate(Float.NaN, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect)
+        assertEquals(0f, nanFrame.collapseProgress, 1e-5f)
+        assertEquals(0f, nanFrame.cornerRadiusDp, 1e-5f)
+    }
+
+    @Test
+    fun `no transparency dip occurs across full 100-step sweep in either direction`() {
+        for (dir in TallCardMorphDirection.entries) {
+            for (step in 0..100) {
+                val p = step / 100f
+                val f = AnimatedArtworkTallCardMorphMath.evaluate(p, dir, startRect, endRect)
+                assertTrue("max(tall=${f.tallCardAlpha}, square=${f.squareArtworkAlpha}) must stay >= 0.55 at p=$p ($dir)", maxOf(f.tallCardAlpha, f.squareArtworkAlpha) >= 0.55f)
+                assertTrue(f.tallCardAlpha in 0f..1f && f.squareArtworkAlpha in 0f..1f && f.fullBleedChromeAlpha in 0f..1f)
+            }
+        }
+    }
+}

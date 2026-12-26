@@ -9,14 +9,19 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
  * Immutable preference snapshot for Apple Music-style animated album artwork.
@@ -75,10 +80,14 @@ class AnimatedArtworkPreferencesRepository internal constructor(
 ) {
     @Inject
     constructor(@ApplicationContext context: Context) : this(
-        dataStore = PreferenceDataStoreFactory.create {
-            context.preferencesDataStoreFile(DATASTORE_FILE_NAME)
-        },
+        dataStore = PreferenceDataStoreFactory.create { context.preferencesDataStoreFile(DATASTORE_FILE_NAME) },
     )
+
+    private val warmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    var latestSnapshot: AnimatedArtworkPrefsSnapshot = AnimatedArtworkPrefsSnapshot()
+        private set
 
     val preferences: Flow<AnimatedArtworkPrefsSnapshot> = dataStore.data
         .catch { emit(androidx.datastore.preferences.core.emptyPreferences()) }
@@ -86,39 +95,32 @@ class AnimatedArtworkPreferencesRepository internal constructor(
             AnimatedArtworkPrefsSnapshot(
                 enabled = prefs[KEY_ENABLED] ?: AnimatedArtworkPrefsSnapshot.DEFAULT_ENABLED,
                 wifiOnly = prefs[KEY_WIFI_ONLY] ?: AnimatedArtworkPrefsSnapshot.DEFAULT_WIFI_ONLY,
-                externalSourceEnabled = prefs[KEY_EXTERNAL_ENABLED]
-                    ?: AnimatedArtworkPrefsSnapshot.DEFAULT_EXTERNAL_SOURCE_ENABLED,
-                externalEndpointUrl = prefs[KEY_EXTERNAL_ENDPOINT_URL]
-                    ?: AnimatedArtworkPrefsSnapshot.DEFAULT_EXTERNAL_ENDPOINT_URL,
-            )
+                externalSourceEnabled = prefs[KEY_EXTERNAL_ENABLED] ?: AnimatedArtworkPrefsSnapshot.DEFAULT_EXTERNAL_SOURCE_ENABLED,
+                externalEndpointUrl = prefs[KEY_EXTERNAL_ENDPOINT_URL] ?: AnimatedArtworkPrefsSnapshot.DEFAULT_EXTERNAL_ENDPOINT_URL,
+            ).also { latestSnapshot = it }
         }
+
+    init { warmScope.launch { runSuspendCatching { preferences.first() } } }
 
     suspend fun currentSnapshot(): AnimatedArtworkPrefsSnapshot = preferences.first()
 
     suspend fun setEnabled(enabled: Boolean) {
-        dataStore.edit { it[KEY_ENABLED] = enabled }
+        dataStore.edit { it[KEY_ENABLED] = enabled }; latestSnapshot = latestSnapshot.copy(enabled = enabled)
     }
 
     suspend fun setWifiOnly(wifiOnly: Boolean) {
-        dataStore.edit { it[KEY_WIFI_ONLY] = wifiOnly }
+        dataStore.edit { it[KEY_WIFI_ONLY] = wifiOnly }; latestSnapshot = latestSnapshot.copy(wifiOnly = wifiOnly)
     }
 
     suspend fun setExternalSourceEnabled(enabled: Boolean) {
-        dataStore.edit { it[KEY_EXTERNAL_ENABLED] = enabled }
+        dataStore.edit { it[KEY_EXTERNAL_ENABLED] = enabled }; latestSnapshot = latestSnapshot.copy(externalSourceEnabled = enabled)
     }
 
-    /**
-     * Persists a validated HTTP(S) external endpoint URL, or clears it when [rawUrl] is blank.
-     * Returns `true` if persisted/cleared, or `false` if [rawUrl] is non-blank and invalid.
-     */
     suspend fun setExternalEndpointUrl(rawUrl: String): Boolean {
         val trimmed = rawUrl.trim()
-        if (trimmed.isEmpty()) {
-            dataStore.edit { it[KEY_EXTERNAL_ENDPOINT_URL] = "" }
-            return true
-        }
-        val sanitized = AnimatedArtworkPrefsSnapshot.sanitizeExternalEndpointUrl(trimmed) ?: return false
+        val sanitized = if (trimmed.isEmpty()) "" else AnimatedArtworkPrefsSnapshot.sanitizeExternalEndpointUrl(trimmed) ?: return false
         dataStore.edit { it[KEY_EXTERNAL_ENDPOINT_URL] = sanitized }
+        latestSnapshot = latestSnapshot.copy(externalEndpointUrl = sanitized)
         return true
     }
 
@@ -133,6 +135,11 @@ class AnimatedArtworkPreferencesRepository internal constructor(
             wifiOnly?.let { prefs[KEY_WIFI_ONLY] = it }
             externalSourceEnabled?.let { prefs[KEY_EXTERNAL_ENABLED] = it }
         }
+        latestSnapshot = latestSnapshot.copy(
+            enabled = enabled ?: latestSnapshot.enabled,
+            wifiOnly = wifiOnly ?: latestSnapshot.wifiOnly,
+            externalSourceEnabled = externalSourceEnabled ?: latestSnapshot.externalSourceEnabled,
+        )
     }
 
     private companion object {
