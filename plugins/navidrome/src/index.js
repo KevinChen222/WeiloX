@@ -21,6 +21,7 @@ module.exports = {
   getArtistWorks: catalog.getArtistWorks,
   getArtistInfo: catalog.getArtistInfo,
   getArtistSections: catalog.getArtistSections,
+  getArtistSectionItems: catalog.getArtistSectionItems,
   getMusicSheetInfo: catalog.getMusicSheetInfo,
 
   // Media Streams, Artwork & Rich Structured Lyrics

@@ -63,6 +63,12 @@ function mapSubsonicErrorCode(subsonicCode, httpStatus, retryAfterMs) {
   if (subsonicCode === SUBSONIC_ERR_TRIAL_OVER) {
     return "SUBSCRIPTION_REQUIRED";
   }
+  if (
+    subsonicCode === SUBSONIC_ERR_INCOMPATIBLE_CLIENT ||
+    subsonicCode === SUBSONIC_ERR_INCOMPATIBLE_SERVER
+  ) {
+    return "UNSUPPORTED";
+  }
   if (subsonicCode === SUBSONIC_ERR_NOT_FOUND) {
     return "UNAVAILABLE";
   }
@@ -195,7 +201,7 @@ function normalizeTransportError(err) {
     });
   }
   const rawCode = String(err.code || "").toUpperCase();
-  if (rawCode === "TIMEOUT" || rawCode === "ETIMEDOUT" || err.name === "TimeoutError") {
+  if (rawCode === "TIMEOUT" || rawCode === "ETIMEDOUT" || err.name === "TimeoutError" || err.name === "AbortError") {
     return auth.createPluginError("TIMEOUT", err.message || "Request timed out", {
       httpStatus: err.httpStatus,
       retryAfterMs: err.retryAfterMs
@@ -276,7 +282,8 @@ async function executeSubsonicRequest(options) {
   const authenticated = opts.authenticated !== false;
   const allowFailover = opts.allowFailover !== false && !opts.singleAttemptEndpoint;
   const followRedirects = opts.followRedirects !== false;
-  const timeoutMs = typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? opts.timeoutMs : 15000;
+  const explicitTimeoutMs = typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? opts.timeoutMs : null;
+  const defaultTimeoutMs = explicitTimeoutMs || 12000;
 
   const authConfig = authenticated ? auth.getAuthConfig() : null;
   const candidateList = opts.singleAttemptEndpoint
@@ -294,6 +301,10 @@ async function executeSubsonicRequest(options) {
   for (let i = 0; i < maxAttempts; i++) {
     const ep = candidateList[i];
     const startMs = Date.now();
+    const attemptTimeoutMs =
+      !explicitTimeoutMs && maxAttempts > 1 && i < maxAttempts - 1
+        ? Math.min(defaultTimeoutMs, 7500)
+        : defaultTimeoutMs;
     try {
       const baseParams = authenticated
         ? auth.buildAuthenticatedParams(authConfig)
@@ -309,7 +320,7 @@ async function executeSubsonicRequest(options) {
           Accept: "application/json"
         },
         redirect: followRedirects ? "follow" : "manual",
-        timeout: timeoutMs
+        timeout: attemptTimeoutMs
       };
       if (useFormPost) {
         fetchOpts.headers["Content-Type"] = "application/x-www-form-urlencoded; charset=utf-8";

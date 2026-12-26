@@ -92,7 +92,9 @@ async function search(query, page, type) {
   const songs = [];
   for (let i = 0; i < rawSongs.length; i++) {
     const child = rawSongs[i];
-    if (!child || child.isDir === true) continue;
+    if (!child || child.isDir === true || child.isVideo === true) continue;
+    const ct = String(child.contentType || "").trim().toLowerCase();
+    if (ct.startsWith("video/")) continue;
     const mapped = mappers.mapSong(child);
     if (mapped) songs.push(mapped);
   }

@@ -41,7 +41,18 @@ async function getShareLink(itemType, item, options) {
   }
 
   const share = mapped[0];
-  const out = { url: share.url };
+  let resolvedUrl = share.url;
+  if (!/^https?:\/\//i.test(resolvedUrl) && res.endpoint && res.endpoint.normalizedUrl) {
+    try {
+      const origin = new URL(res.endpoint.normalizedUrl).origin;
+      if (resolvedUrl.startsWith("/")) {
+        resolvedUrl = origin + resolvedUrl;
+      } else {
+        resolvedUrl = res.endpoint.normalizedUrl.replace(/\/+$/, "") + "/" + resolvedUrl;
+      }
+    } catch (_) {}
+  }
+  const out = { url: resolvedUrl };
   const title = mappers.nonBlankString(item && (item.title || item.name));
   if (title) out.title = title;
   if (share.description) out.text = share.description;

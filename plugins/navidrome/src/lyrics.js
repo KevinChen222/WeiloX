@@ -561,10 +561,21 @@ async function getLyric(musicItem) {
   if (artist) legacyParams.push(["artist", artist]);
   if (title) legacyParams.push(["title", title]);
 
-  const legacyRes = await http.executeSubsonicRequest({
-    endpoint: "getLyrics",
-    params: legacyParams
-  });
+  let legacyRes;
+  try {
+    legacyRes = await http.executeSubsonicRequest({
+      endpoint: "getLyrics",
+      params: legacyParams
+    });
+  } catch (err) {
+    if (
+      (err && err.subsonicCode === http.SUBSONIC_ERR_NOT_FOUND) ||
+      (err && err.isHttpStatusError && err.httpStatus === 404)
+    ) {
+      return null;
+    }
+    throw err;
+  }
   const legacyText = mappers.nonBlankString(
     legacyRes.response && legacyRes.response.lyrics && legacyRes.response.lyrics.value
   );
