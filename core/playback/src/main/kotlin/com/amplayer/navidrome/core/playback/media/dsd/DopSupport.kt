@@ -125,6 +125,11 @@ internal data class DopGateInput(
     val negotiatedMixerEncoding: Int? = null,
     val isOffload: Boolean = false,
     val isTunneling: Boolean = false,
+    val isUsbExclusiveActive: Boolean = false,
+    val usbSupportsVerifiedDop: Boolean = false,
+    val usbSupportsVerifiedNativeDsd: Boolean = false,
+    val usbHasActiveDsp: Boolean = false,
+    val sourceSupportsBitPerfect: Boolean = true,
 )
 
 internal data class DopGateDecision(
@@ -142,7 +147,13 @@ internal data class DopGateDecision(
 internal object DopSafetyGate {
 
     fun evaluate(input: DopGateInput): DopGateDecision {
-        if (input.dsdOutputMode != DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT) {
+        if (!input.sourceSupportsBitPerfect) {
+            return fallback("Source does not allow bit-perfect output")
+        }
+        if (input.isUsbExclusiveActive) {
+            return evaluateUsbExclusive(input)
+        }
+        if (input.dsdOutputMode != DsdOutputMode.PREFER_DOP) {
             return fallback("DoP output mode disabled")
         }
         if (!input.directBypass) {
@@ -192,6 +203,66 @@ internal object DopSafetyGate {
             reason = "Verified Bit-Perfect DoP $requiredDopRate Hz",
         )
     }
+
+    private fun evaluateUsbExclusive(input: DopGateInput): DopGateDecision {
+        if (input.dsdOutputMode == DsdOutputMode.ALWAYS_PCM) {
+            return fallback("DSD output mode set to Always PCM")
+        }
+        if (input.usbHasActiveDsp) {
+            return fallback("EQ enabled; converted to PCM")
+        }
+        if (abs(input.playbackSpeed - 1.0f) > 1e-5f) {
+            return fallback("Non-unity playback speed incompatible with DSD direct output")
+        }
+        if (abs(input.playerVolume - 1.0f) > 1e-5f) {
+            return fallback("Non-unity software volume incompatible with DSD direct output")
+        }
+        if (input.isOffload || input.isTunneling) {
+            return fallback("Offload/tunneling incompatible with USB exclusive direct output")
+        }
+        if (input.dsdSampleRateHz <= 0 || input.dsdSampleRateHz % 16 != 0) {
+            return fallback("Invalid DSD sample rate: ${input.dsdSampleRateHz}")
+        }
+        val carrierRate = input.dsdSampleRateHz / 16
+        if (carrierRate < 176_400) {
+            return fallback("Carrier rate $carrierRate Hz below minimum 176.4 kHz")
+        }
+        val canNative = input.usbSupportsVerifiedNativeDsd &&
+            (input.dsdOutputMode == DsdOutputMode.AUTO || input.dsdOutputMode == DsdOutputMode.PREFER_NATIVE_DSD)
+        if (canNative) {
+            return DopGateDecision(
+                allowed = true,
+                targetSampleRateHz = carrierRate,
+                targetPcmEncoding = C.ENCODING_PCM_32BIT,
+                deliveryMode = DsdDeliveryMode.NATIVE_DSD,
+                reason = "USB Exclusive Native DSD (${input.dsdSampleRateHz} Hz)",
+            )
+        }
+        val canDop = input.usbSupportsVerifiedDop &&
+            (input.dsdOutputMode == DsdOutputMode.AUTO ||
+                input.dsdOutputMode == DsdOutputMode.PREFER_DOP ||
+                input.dsdOutputMode == DsdOutputMode.PREFER_NATIVE_DSD)
+        if (!canDop) {
+            return fallback("DAC unverified for DoP")
+        }
+        if (carrierRate !in input.supportedSampleRatesHz) {
+            return fallback("Device does not support ${formatKhz(carrierRate)}")
+        }
+        val targetEncoding = resolveHighPrecisionIntegerEncoding(
+            negotiatedMixerEncoding = input.negotiatedMixerEncoding,
+            supportedPcmEncodings = input.supportedPcmEncodings,
+        ) ?: return fallback("USB DAC lacks >=24-bit integer PCM support for DoP")
+        return DopGateDecision(
+            allowed = true,
+            targetSampleRateHz = carrierRate,
+            targetPcmEncoding = targetEncoding,
+            deliveryMode = DsdDeliveryMode.DOP,
+            reason = "USB Exclusive DoP ${formatKhz(carrierRate)}",
+        )
+    }
+
+    private fun formatKhz(rateHz: Int): String =
+        if (rateHz % 1000 == 0) "${rateHz / 1000} kHz" else "${rateHz / 1000.0} kHz"
 
     private fun resolveHighPrecisionIntegerEncoding(
         negotiatedMixerEncoding: Int?,

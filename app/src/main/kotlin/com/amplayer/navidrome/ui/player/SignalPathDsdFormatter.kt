@@ -5,9 +5,11 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.DitherMode
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
 import com.amplayer.navidrome.core.model.OutputBackendKind
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.UsbExclusiveConnectionState
 import com.amplayer.navidrome.core.playback.PlaybackAudioOutput
 import com.amplayer.navidrome.core.playback.PlaybackAudioTelemetry
 import com.amplayer.navidrome.core.playback.PlaybackOutputDevice
@@ -29,6 +31,9 @@ internal data class DsdSignalPathSummary(
     val fallbackReasonCode: String?,
     val isServerTranscoded: Boolean,
     val downmixedFromChannels: Int?,
+    val isUsbExclusive: Boolean = false,
+    val showUsbQuickActions: Boolean = false,
+    val currentDsdOutputMode: DsdOutputMode = DsdOutputMode.AUTO,
 )
 
 internal fun formatDsdChannelLayoutShort(channelCount: Int): String = when (channelCount) {
@@ -105,6 +110,7 @@ internal fun resolveDsdSignalPathSummary(
         )
     val isDsdTrack = scopedTelemetry?.dsdDeliveryMode == DsdDeliveryMode.DSD_TO_PCM ||
         scopedTelemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP ||
+        scopedTelemetry?.dsdDeliveryMode == DsdDeliveryMode.NATIVE_DSD ||
         song?.isDsdAudio == true ||
         suffix == "dsf" ||
         suffix == "dff" ||
@@ -142,9 +148,16 @@ internal fun resolveDsdSignalPathSummary(
             val rxSpec = formatReceivedTranscodeSpec(scopedTelemetry?.input?.mimeType, effectivePcm, scopedTelemetry?.input?.sampleRateHz)
             SignalPathText(resource = R.string.signal_dsd_processing_server_transcoded, args = listOf(rxSpec))
         }
+        deliveryMode == DsdDeliveryMode.NATIVE_DSD -> {
+            val rateSpec = sourceRateHz?.let(::resolveDsdTierLabel) ?: "DSD"
+            SignalPathText(resource = R.string.signal_dsd_processing_native, args = listOf(rateSpec))
+        }
         deliveryMode == DsdDeliveryMode.DOP -> {
-            if (effectivePcm != null) {
-                SignalPathText(resource = R.string.signal_dsd_processing_dop, args = listOf(formatPcmStageSpec(effectivePcm)))
+            val dopCarrier = effectivePcm ?: scopedTelemetry?.negotiatedSampleRateHz?.let { rate ->
+                PlaybackAudioOutput(rate, sourceChannels ?: 2, scopedTelemetry.negotiatedPcmEncoding ?: PlaybackPcmEncoding.PCM_24_BIT)
+            }
+            if (dopCarrier != null) {
+                SignalPathText(resource = R.string.signal_dsd_processing_dop, args = listOf(formatPcmStageSpec(dopCarrier)))
             } else {
                 SignalPathText(resource = R.string.signal_dsd_delivery_dop)
             }
@@ -167,9 +180,14 @@ internal fun resolveDsdSignalPathSummary(
         it == MixerNegotiationStatus.NOT_APPLICABLE && scopedTelemetry?.mixerStatus != null
     } ?: scopedTelemetry?.mixerStatus
     val backendKind = device?.backendKind ?: scopedTelemetry?.backendKind
-    val isBitPerfect = mixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE
+    val isUsbExclusive = backendKind == OutputBackendKind.USB_EXCLUSIVE || scopedTelemetry?.usbExclusiveActive == true
+    val isBitPerfect = mixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE ||
+        (isUsbExclusive && (deliveryMode == DsdDeliveryMode.NATIVE_DSD || deliveryMode == DsdDeliveryMode.DOP || scopedTelemetry?.usbBitPerfect == true))
 
     val outputBackendRes = when {
+        isUsbExclusive && deliveryMode == DsdDeliveryMode.NATIVE_DSD -> R.string.signal_dsd_backend_usb_native
+        isUsbExclusive && deliveryMode == DsdDeliveryMode.DOP -> R.string.signal_dsd_backend_usb_dop
+        isUsbExclusive -> R.string.signal_dsd_backend_usb_pcm
         isBitPerfect -> R.string.signal_dsd_backend_system_bit_perfect
         backendKind == OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE -> R.string.signal_dsd_backend_system_aaudio_exclusive
         backendKind == OutputBackendKind.AAUDIO_MMAP_SHARED ||
@@ -178,8 +196,13 @@ internal fun resolveDsdSignalPathSummary(
         else -> R.string.signal_dsd_backend_system_default
     }
 
-    val downstreamMixerUnknown = !isBitPerfect
+    val usbDopLockUnknown = isUsbExclusive && deliveryMode == DsdDeliveryMode.DOP && scopedTelemetry?.usbDacLockStatusKnown != true
+    val downstreamMixerUnknown = !isBitPerfect || usbDopLockUnknown
     val downstreamStatusRes = when {
+        isUsbExclusive && deliveryMode == DsdDeliveryMode.NATIVE_DSD -> R.string.signal_dsd_downstream_usb_native
+        usbDopLockUnknown -> R.string.signal_dsd_downstream_usb_dop_unknown
+        isUsbExclusive && scopedTelemetry?.usbBitPerfect == true -> R.string.signal_dsd_downstream_usb_pcm_bitperfect
+        isUsbExclusive -> R.string.signal_dsd_downstream_usb_pcm
         deliveryMode == DsdDeliveryMode.DOP -> R.string.signal_dsd_downstream_dop_unknown_lock
         isBitPerfect -> R.string.signal_dsd_downstream_bit_perfect
         else -> R.string.signal_dsd_downstream_unknown
@@ -193,7 +216,12 @@ internal fun resolveDsdSignalPathSummary(
         device = device,
         telemetry = scopedTelemetry,
         isBitPerfect = isBitPerfect,
+        isUsbExclusive = isUsbExclusive,
     )
+    val showUsbActions = isUsbExclusive || playbackState.usbExclusiveEnabled ||
+        playbackState.usbExclusiveState == UsbExclusiveConnectionState.BUSY_BY_OTHER_APP ||
+        playbackState.usbExclusiveState == UsbExclusiveConnectionState.PERMISSION_REQUIRED ||
+        playbackState.usbExclusiveState == UsbExclusiveConnectionState.ERROR
 
     return DsdSignalPathSummary(
         deliveryMode = deliveryMode,
@@ -206,6 +234,9 @@ internal fun resolveDsdSignalPathSummary(
         fallbackReasonCode = reasonCode,
         isServerTranscoded = isServerTranscoded,
         downmixedFromChannels = downmixedFromChannels,
+        isUsbExclusive = isUsbExclusive,
+        showUsbQuickActions = showUsbActions,
+        currentDsdOutputMode = playbackState.dsdOutputMode,
     )
 }
 
@@ -217,16 +248,28 @@ private fun resolveDsdConversionReason(
     device: PlaybackOutputDevice?,
     telemetry: PlaybackAudioTelemetry?,
     isBitPerfect: Boolean,
-): Pair<String, SignalPathText> {
+    isUsbExclusive: Boolean = false,
+): Pair<String?, SignalPathText?> {
     if (isServerTranscoded) {
         return "server_transcoded" to SignalPathText(resource = R.string.signal_dsd_reason_server_transcoded)
     }
+    if (deliveryMode == DsdDeliveryMode.NATIVE_DSD) {
+        return null to null
+    }
     if (deliveryMode == DsdDeliveryMode.DOP) {
-        return "dop_dac_lock_unknown" to SignalPathText(resource = R.string.signal_dsd_reason_dop_unverified_lock)
+        return if (isUsbExclusive && telemetry?.usbDacLockStatusKnown != true) {
+            "dop_dac_lock_unknown" to SignalPathText(resource = R.string.signal_dsd_reason_usb_dop_sent_unknown)
+        } else {
+            "dop_dac_lock_unknown" to SignalPathText(resource = R.string.signal_dsd_reason_dop_unverified_lock)
+        }
+    }
+    if (playbackState.usbExclusiveState == UsbExclusiveConnectionState.BUSY_BY_OTHER_APP) {
+        return "usb_interface_busy" to SignalPathText(resource = R.string.signal_dsd_reason_usb_busy)
     }
     val rawReason = telemetry?.dsdConversionReason
         ?: telemetry?.dopFallbackReason
         ?: device?.dopFallbackReason?.takeIf { deliveryMode == DsdDeliveryMode.DSD_TO_PCM }
+        ?: playbackState.usbFallbackReason
     if (downmixedFromChannels != null || rawReason == "multichannel_downmix_to_stereo") {
         val layout = formatDsdChannelLayoutShort(downmixedFromChannels ?: telemetry?.input?.channelCount ?: 6)
         return "multichannel_downmix" to SignalPathText(
@@ -236,6 +279,25 @@ private fun resolveDsdConversionReason(
     }
     if (!rawReason.isNullOrBlank()) {
         when {
+            rawReason.contains("unverified for DoP", ignoreCase = true) ||
+                rawReason.contains("dac_unverified_for_dop", ignoreCase = true) ->
+                return "dac_unverified_for_dop" to SignalPathText(resource = R.string.signal_dsd_reason_dac_unverified_dop)
+            rawReason.contains("interface busy", ignoreCase = true) ||
+                rawReason.contains("usb_interface_busy", ignoreCase = true) ->
+                return "usb_interface_busy" to SignalPathText(resource = R.string.signal_dsd_reason_usb_busy)
+            rawReason.contains("EQ enabled", ignoreCase = true) ||
+                rawReason.contains("eq_or_dsp_enabled", ignoreCase = true) ->
+                return "eq_dsp_active" to SignalPathText(resource = R.string.signal_dsd_reason_usb_eq_pcm)
+            rawReason.contains("Source does not allow", ignoreCase = true) ||
+                rawReason.contains("source_not_bit_perfect", ignoreCase = true) ->
+                return "source_not_bit_perfect" to SignalPathText(resource = R.string.signal_dsd_reason_usb_source_restricted)
+            rawReason.contains("Device does not support", ignoreCase = true) -> {
+                val missingRate = rawReason.substringAfter("Device does not support", "").trim().ifEmpty { "352.8 kHz" }
+                return "dac_rate_unsupported" to SignalPathText(
+                    resource = R.string.signal_dsd_reason_usb_rate_unsupported,
+                    args = listOf(missingRate),
+                )
+            }
             rawReason.contains("Direct bypass", ignoreCase = true) ->
                 return "direct_bypass_off" to SignalPathText(resource = R.string.signal_dsd_reason_direct_bypass_off)
             rawReason.contains("speed", ignoreCase = true) ->

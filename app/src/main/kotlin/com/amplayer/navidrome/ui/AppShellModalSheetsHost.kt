@@ -96,6 +96,7 @@ import com.amplayer.navidrome.ui.settings.SettingsAppearanceState
 import com.amplayer.navidrome.ui.settings.SettingsSourceState
 import com.amplayer.navidrome.ui.settings.SettingsStorageState
 import com.amplayer.navidrome.ui.settings.bindSettingsAppearanceActions
+import com.amplayer.navidrome.ui.settings.LocalUsbAudioOutputUiState
 import com.amplayer.navidrome.ui.settings.bindSettingsAudioActions
 import com.amplayer.navidrome.ui.settings.bindSettingsLyricsActions
 import com.amplayer.navidrome.ui.settings.bindSettingsNavigationActions
@@ -624,6 +625,7 @@ private fun SettingsModalHost(
     val glassTier by uiSettingsViewModel.glassTier.collectAsStateWithLifecycle()
     val glassBlurStrength by uiSettingsViewModel.glassBlurStrength.collectAsStateWithLifecycle()
     val playbackSettings by uiSettingsViewModel.playbackSettings.collectAsStateWithLifecycle()
+    val usbOutputUiState by uiSettingsViewModel.usbOutputUiState.collectAsStateWithLifecycle()
     val lyricsPreferences by lyricsViewModel.preferences.collectAsStateWithLifecycle()
     val storageStats by downloadsViewModel.storageStats.collectAsStateWithLifecycle()
     val perSourceStorageStats by uiSettingsViewModel.perSourceStorageStats.collectAsStateWithLifecycle()
@@ -668,41 +670,39 @@ private fun SettingsModalHost(
         downloadsViewModel.refreshStorageStats()
     }
     val activeSupportsFullSync by libraryBrowseViewModel.activeSupportsFullCatalogSync.collectAsStateWithLifecycle()
-    SettingsCenterScreen(
-        sourceState = SettingsSourceState(
-            activeServer = activeServer, serverCount = servers.size,
-            activeRouteRuntime = activeServer?.let { routeRuntimeStates[it.id] }, isLocalScanning = isRefreshing,
-            activeServerSupportsFullCatalogSync = activeServer?.let { !it.isLocalFolder } == true && activeSupportsFullSync,
-        ),
-        appearanceState = SettingsAppearanceState(
-            themeMode = themeMode,
-            glassTier = glassTier,
-            glassBlurStrength = glassBlurStrength,
-        ),
-        appearanceActions = appearanceActions,
-        playbackSettings = playbackSettings,
-        audioActions = audioActions,
-        lyricsPreferences = lyricsPreferences,
-        lyricsActions = lyricsActions,
-        storageState = SettingsStorageState(
-            storageStats = storageStats,
-            perSourceStorageStats = perSourceStorageStats,
-            otherCacheLimitMb = uiPrefs.otherCacheLimitMb,
-            cacheRefreshPreset = uiPrefs.cacheRefreshPreset,
-        ),
-        storageActions = storageActions,
-        navigationActions = navigationActions,
-        personalizationState = personalizationState,
-        personalizationActions = personalizationActions,
-        pluginDiagnostics = pluginDiagnostics,
-        updateCheckStatus = updateUiState.checkStatus,
-        onCheckForUpdatesManually = appUpdateViewModel::checkForUpdatesManually,
-        avatarSection = { CustomAvatarSettingsSection(viewModel = uiSettingsViewModel) },
-        fontSection = { CustomFontSettingsSection(viewModel = uiSettingsViewModel) },
-        listState = listState,
-        showBackdropScrim = false,
-        onDismissDragProgress = onDismissDragProgress,
-    )
+    androidx.compose.runtime.CompositionLocalProvider(LocalUsbAudioOutputUiState provides usbOutputUiState) {
+        SettingsCenterScreen(
+            sourceState = SettingsSourceState(
+                activeServer = activeServer, serverCount = servers.size,
+                activeRouteRuntime = activeServer?.let { routeRuntimeStates[it.id] }, isLocalScanning = isRefreshing,
+                activeServerSupportsFullCatalogSync = activeServer?.let { !it.isLocalFolder } == true && activeSupportsFullSync,
+            ),
+            appearanceState = SettingsAppearanceState(themeMode = themeMode, glassTier = glassTier, glassBlurStrength = glassBlurStrength),
+            appearanceActions = appearanceActions,
+            playbackSettings = playbackSettings,
+            audioActions = audioActions,
+            lyricsPreferences = lyricsPreferences,
+            lyricsActions = lyricsActions,
+            storageState = SettingsStorageState(
+                storageStats = storageStats,
+                perSourceStorageStats = perSourceStorageStats,
+                otherCacheLimitMb = uiPrefs.otherCacheLimitMb,
+                cacheRefreshPreset = uiPrefs.cacheRefreshPreset,
+            ),
+            storageActions = storageActions,
+            navigationActions = navigationActions,
+            personalizationState = personalizationState,
+            personalizationActions = personalizationActions,
+            pluginDiagnostics = pluginDiagnostics,
+            updateCheckStatus = updateUiState.checkStatus,
+            onCheckForUpdatesManually = appUpdateViewModel::checkForUpdatesManually,
+            avatarSection = { CustomAvatarSettingsSection(viewModel = uiSettingsViewModel) },
+            fontSection = { CustomFontSettingsSection(viewModel = uiSettingsViewModel) },
+            listState = listState,
+            showBackdropScrim = false,
+            onDismissDragProgress = onDismissDragProgress,
+        )
+    }
 }
 
 @Composable

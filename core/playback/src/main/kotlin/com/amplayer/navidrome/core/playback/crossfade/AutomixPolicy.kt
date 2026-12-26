@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.core.playback.usb.UsbExclusiveOutputBridge
 
 /**
  * Reason why Automix / Crossfade was strictly bypassed or degraded to fallback.
@@ -87,7 +88,8 @@ object AutomixPolicy {
         outputBackendPreference: AudioOutputBackendPreference,
         activeMixerStatus: MixerNegotiationStatus,
     ): Boolean = outputBackendPreference == AudioOutputBackendPreference.ANDROID14_BIT_PERFECT ||
-        activeMixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE
+        activeMixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE ||
+        UsbExclusiveOutputBridge.isDirectDsdOrDopActive
 
     fun evaluate(input: AutomixPolicyInput): AutomixTransitionDecision {
         if (input.mode == CrossfadeMode.OFF) {

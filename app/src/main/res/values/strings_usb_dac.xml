@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- DSD Output Modes & USB Device Modes -->
+    <string name="model_dsd_output_auto">Auto</string>
+    <string name="model_dsd_output_prefer_native">Prefer Native DSD</string>
+    <string name="model_dsd_output_prefer_dop">Prefer DoP</string>
+    <string name="model_dsd_output_always_pcm">Always PCM</string>
+
+    <string name="model_output_device_system">System Output</string>
+    <string name="model_output_device_usb_exclusive">USB DAC Exclusive</string>
+
+    <!-- USB Exclusive Connection States -->
+    <string name="usb_state_disabled">Not Connected</string>
+    <string name="usb_state_permission_required">Permission Required</string>
+    <string name="usb_state_authorized">Authorized</string>
+    <string name="usb_state_connected">Connected</string>
+    <string name="usb_state_playing">USB Exclusive Playing</string>
+    <string name="usb_state_busy">Busy</string>
+    <string name="usb_state_error">Failed</string>
+    <string name="usb_state_released">Released</string>
+
+    <!-- USB DAC Exclusive Settings Section -->
+    <string name="usb_dac_section_title">Output Device</string>
+    <string name="usb_dac_exclusive_toggle_title">USB DAC Exclusive</string>
+    <string name="usb_dac_exclusive_toggle_subtitle">Stream directly to an external USB DAC, bypassing Android system audio mixing</string>
+    <string name="usb_dac_status_label">USB DAC Status</string>
+    <string name="usb_dac_device_picker_title">USB DAC Device</string>
+    <string name="usb_dac_device_none">No USB DAC detected</string>
+    <string name="usb_dac_connect_action">Connect</string>
+    <string name="usb_dac_retry_action">Retry</string>
+    <string name="usb_dac_release_action">Release Device</string>
+    <string name="usb_dac_release_subtitle">Return USB DAC control to Android system audio and other apps</string>
+    <string name="usb_dac_picker_dialog_title">Select USB DAC</string>
+    <string name="usb_dac_picker_empty_body">Connect a USB Audio Class DAC via USB-C/OTG, then tap Refresh.</string>
+    <string name="usb_dac_refresh_action">Refresh</string>
+    <string name="usb_dac_cancel_action">Cancel</string>
+    <string name="usb_dac_capability_native_dsd">Native DSD</string>
+    <string name="usb_dac_capability_verified_dop">Verified DoP</string>
+    <string name="usb_dac_capability_pcm_only">PCM Only</string>
+
+    <!-- DSD Output Policy Settings -->
+    <string name="usb_dsd_section_title">DSD Output</string>
+    <string name="usb_dsd_mode_auto_desc">Use verified Native DSD or DoP when supported; unverified DACs safely convert to PCM.</string>
+    <string name="usb_dsd_mode_native_desc">Prefer direct 1-bit Native DSD over USB Exclusive when the DAC exposes a raw DSD interface.</string>
+    <string name="usb_dsd_mode_dop_desc">Encapsulate DSD inside 24/32-bit PCM with DoP v1.1 markers on verified DACs.</string>
+    <string name="usb_dsd_mode_pcm_desc">Always convert DSD to high-precision PCM so EQ, ReplayGain, and volume work normally.</string>
+    <string name="usb_pause_on_direct_fail_title">Pause on Direct Output Failure</string>
+    <string name="usb_pause_on_direct_fail_subtitle">Pause instead of converting to PCM when Native DSD or DoP cannot activate</string>
+
+    <!-- Hardware Volume & EQ/DSP Conflict Warnings -->
+    <string name="usb_volume_warning_title">Hardware Volume Notice</string>
+    <string name="usb_volume_warning_body">USB DAC Exclusive and direct DSD/DoP bypass software volume attenuation. Lower your external DAC or amplifier volume before playback to protect your hearing.</string>
+    <string name="usb_volume_warning_confirm">I Understand</string>
+
+    <string name="usb_dsp_conflict_title">Direct DSD / DoP Active</string>
+    <string name="usb_dsp_conflict_body">Parametric EQ and software DSP cannot run during direct Native DSD or DoP playback. Switch DSD output to PCM to apply these effects?</string>
+    <string name="usb_dsp_conflict_switch_pcm">Switch to PCM</string>
+
+    <!-- Signal Path USB Exclusive Modes & Reasons -->
+    <string name="signal_backend_usb_exclusive">USB DAC Exclusive</string>
+    <string name="signal_badge_native_dsd">Native DSD</string>
+    <string name="signal_badge_usb_exclusive">USB Exclusive</string>
+    <string name="signal_dsd_delivery_native">Native DSD (1-bit Direct)</string>
+    <string name="signal_dsd_processing_native">Native DSD · %1$s</string>
+    <string name="signal_dsd_backend_usb_native">USB Exclusive · Native DSD</string>
+    <string name="signal_dsd_backend_usb_dop">USB Exclusive · DoP</string>
+    <string name="signal_dsd_backend_usb_pcm">USB Exclusive · PCM</string>
+    <string name="signal_dsd_downstream_usb_native">USB Exclusive direct (software DSP &amp; volume bypassed)</string>
+    <string name="signal_dsd_downstream_usb_dop_unknown">DoP sent; DAC lock status unknown</string>
+    <string name="signal_dsd_downstream_usb_pcm_bitperfect">USB Exclusive PCM (Bit-Perfect)</string>
+    <string name="signal_dsd_downstream_usb_pcm">USB Exclusive PCM</string>
+
+    <string name="signal_dsd_reason_dac_unverified_dop">DAC unverified for DoP; safely converted to PCM on USB DAC</string>
+    <string name="signal_dsd_reason_usb_busy">USB interface busy by another app; retry after releasing other audio apps</string>
+    <string name="signal_dsd_reason_usb_rate_unsupported">Device does not support %1$s; converted to PCM</string>
+    <string name="signal_dsd_reason_usb_eq_pcm">EQ enabled; converted to PCM</string>
+    <string name="signal_dsd_reason_usb_source_restricted">Current source does not allow bit-perfect output; converted to PCM</string>
+    <string name="signal_dsd_reason_usb_dop_sent_unknown">DoP sent; DAC lock status unknown</string>
+
+    <string name="signal_usb_action_retry">Retry</string>
+    <string name="signal_usb_action_switch_mode">Switch Mode</string>
+    <string name="signal_usb_action_release">Release Device</string>
+</resources>

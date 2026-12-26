@@ -586,19 +586,19 @@ fun SettingsCenterScreen(
                                     onBack = { sheetController.popBack() },
                                     onCloseSettings = dismissSettings,
                                 )
-                                SettingsSubPage.HIFI_DSP -> HifiDspSettingsPage(
-                                    dspSettings = playbackSettings.dspSettings,
-                                    directBypass = playbackSettings.directBypass,
-                                    perDeviceProfilesEnabled = playbackSettings.perDeviceProfilesEnabled,
-                                    perDeviceProfiles = playbackSettings.perDeviceProfiles,
-                                    onDirectBypassChange = audioActions.onDirectBypass,
-                                    onUpdateDspSettings = audioActions.onUpdateDspSettings,
-                                    onSetPerDeviceProfilesEnabled = audioActions.onSetPerDeviceProfilesEnabled,
-                                    onUpdatePerDeviceProfile = audioActions.onUpdatePerDeviceProfile,
-                                    onBack = { sheetController.popBack() },
-                                    onCloseSettings = dismissSettings,
-                                    listState = sheetController.listStateFor(page),
-                                )
+                                SettingsSubPage.HIFI_DSP -> {
+                                    val guardedDsp = com.amplayer.navidrome.ui.player.rememberDirectDsdConflictGuardedDspUpdater(
+                                        currentDsp = playbackSettings.dspSettings, onUpdateDspSettings = audioActions.onUpdateDspSettings,
+                                        onSwitchDsdToPcm = { audioActions.onUpdateDsdOutputMode(com.amplayer.navidrome.core.model.DsdOutputMode.ALWAYS_PCM) },
+                                    )
+                                    HifiDspSettingsPage(
+                                        dspSettings = playbackSettings.dspSettings, directBypass = playbackSettings.directBypass,
+                                        perDeviceProfilesEnabled = playbackSettings.perDeviceProfilesEnabled, perDeviceProfiles = playbackSettings.perDeviceProfiles,
+                                        onDirectBypassChange = audioActions.onDirectBypass, onUpdateDspSettings = guardedDsp,
+                                        onSetPerDeviceProfilesEnabled = audioActions.onSetPerDeviceProfilesEnabled, onUpdatePerDeviceProfile = audioActions.onUpdatePerDeviceProfile,
+                                        onBack = { sheetController.popBack() }, onCloseSettings = dismissSettings, listState = sheetController.listStateFor(page),
+                                    )
+                                }
                                 SettingsSubPage.AUDIO_OUTPUT -> SettingsAudioOutputSubPage(
                                     playbackSettings = playbackSettings,
                                     audioActions = audioActions,

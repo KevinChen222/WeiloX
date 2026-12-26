@@ -119,9 +119,13 @@ class AppAutomationStateProvider internal constructor(
             val dsdDeliveryModeWire = when (currentTelemetry?.dsdDeliveryMode) {
                 DsdDeliveryMode.DSD_TO_PCM -> DSD_DELIVERY_MODE_DSD_TO_PCM
                 DsdDeliveryMode.DOP -> DSD_DELIVERY_MODE_DOP
+                DsdDeliveryMode.NATIVE_DSD -> DSD_DELIVERY_MODE_NATIVE_DSD
                 DsdDeliveryMode.NONE, null -> DSD_DELIVERY_MODE_NONE
             }
             put(EXTRA_DSD_DELIVERY_MODE, dsdDeliveryModeWire)
+            put(EXTRA_USB_EXCLUSIVE_STATE, playback.usbExclusiveState.wireKey)
+            put(EXTRA_DSD_OUTPUT_MODE_PREFERENCE, playback.dsdOutputMode.wireKey)
+            put(EXTRA_PAUSE_ON_DIRECT_OUTPUT_FAILURE, playback.pauseOnDirectOutputFailure.toString())
             val dsdSampleRateHz = currentTelemetry?.takeIf { it.dsdDeliveryMode != DsdDeliveryMode.NONE }
                 ?.input?.sampleRateHz?.takeIf { it > 0 }
                 ?: currentSong?.takeIf { it.isDsdAudio }?.samplingRateHz?.takeIf { it > 0 }
@@ -210,6 +214,9 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_DSD_DELIVERY_MODE: String = "dsdDeliveryMode"
         const val EXTRA_DSD_SAMPLE_RATE_HZ: String = "dsdSampleRateHz"
         const val EXTRA_OUTPUT_BACKEND_KIND: String = "outputBackendKind"
+        const val EXTRA_USB_EXCLUSIVE_STATE: String = "usbExclusiveState"
+        const val EXTRA_DSD_OUTPUT_MODE_PREFERENCE: String = "dsdOutputModePreference"
+        const val EXTRA_PAUSE_ON_DIRECT_OUTPUT_FAILURE: String = "pauseOnDirectOutputFailure"
         const val EXTRA_PLAY_PAUSE_FADE_ENABLED: String = "playPauseFadeEnabled"
         const val EXTRA_PLAY_PAUSE_FADE_DURATION_MS: String = "playPauseFadeDurationMs"
         const val EXTRA_PLAY_PAUSE_FADING: String = "playPauseFading"

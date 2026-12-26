@@ -16,6 +16,7 @@ import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.playback.cache.ResolvedPluginStreamTelemetry
 import com.amplayer.navidrome.core.playback.dsp.CodecFloatRepackedTo24
+import com.amplayer.navidrome.core.playback.usb.UsbExclusiveOutputBridge
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime
@@ -151,6 +152,7 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             else -> null
         }
         val routeSnapshot = PlaybackOutputRoutes.currentTelemetrySnapshot()
+        val usbStream = UsbExclusiveOutputBridge.activeStream.value
         val isSourceOriginal = when {
             isLocal -> true
             pluginTelemetry?.isServerTranscoded == true -> false
@@ -186,6 +188,10 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
                 resolvedQualityTier = pluginTelemetry?.actualQuality,
                 isPreview = pluginTelemetry?.isPreview == true,
                 pluginSourceFormat = pluginTelemetry?.sourceFormat,
+                usbExclusiveActive = usbStream != null,
+                usbBitPerfect = usbStream?.isBitPerfect,
+                usbDacLockStatusKnown = usbStream?.dacLockStatusKnown,
+                usbDeviceName = usbStream?.deviceName,
             )
         }
         val telemetry = tracker.snapshot(
@@ -196,15 +202,18 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
         )
             ?: return null
         val (mode, decoderName) = resolveObservedDecoder(telemetry)
-        val dsdFallbackReason = if (telemetry.dsdDeliveryMode == DsdDeliveryMode.DSD_TO_PCM) {
-            telemetry.dsdConversionReason ?: routeSnapshot?.dopFallbackReason
+        val resolvedDsdMode = usbStream?.dsdDeliveryMode?.takeIf { it != DsdDeliveryMode.NONE }
+            ?: telemetry.dsdDeliveryMode
+        val dsdFallbackReason = if (resolvedDsdMode == DsdDeliveryMode.DSD_TO_PCM) {
+            usbStream?.fallbackDetail ?: telemetry.dsdConversionReason ?: routeSnapshot?.dopFallbackReason
         } else {
-            null
+            usbStream?.fallbackDetail
         }
         return telemetry.copy(
             input = mergePluginStreamTelemetry(observed = telemetry.input, pluginTelemetry = pluginTelemetry),
             decoderName = decoderName,
             decoderMode = mode,
+            dsdDeliveryMode = resolvedDsdMode,
             isSourceOriginal = isSourceOriginal,
             sourceKind = sourceKind,
             backendKind = routeSnapshot?.backendKind,
@@ -222,6 +231,10 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             resolvedQualityTier = pluginTelemetry?.actualQuality,
             isPreview = pluginTelemetry?.isPreview == true,
             pluginSourceFormat = pluginTelemetry?.sourceFormat,
+            usbExclusiveActive = usbStream != null,
+            usbBitPerfect = usbStream?.isBitPerfect,
+            usbDacLockStatusKnown = usbStream?.dacLockStatusKnown,
+            usbDeviceName = usbStream?.deviceName,
         )
     }
 

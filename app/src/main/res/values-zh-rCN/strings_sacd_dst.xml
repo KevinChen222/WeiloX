@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_banner_error_sacd_encrypted">不支持加密的 SACD ISO 镜像，请使用未加密的 SACD ISO 文件。</string>
+    <string name="playback_banner_error_dst_corrupted">DST 压缩的 DSD 音频帧已损坏或截断，无法解码播放。</string>
+    <string name="sacd_area_stereo">立体声</string>
+    <string name="sacd_area_multichannel">多声道</string>
+    <string name="sacd_badge_stereo">SACD 立体声</string>
+    <string name="sacd_badge_multichannel">SACD 多声道</string>
+    <string name="sacd_format_label">SACD ISO</string>
+    <string name="sacd_dst_format_label">DSD64 (DST)</string>
+</resources>

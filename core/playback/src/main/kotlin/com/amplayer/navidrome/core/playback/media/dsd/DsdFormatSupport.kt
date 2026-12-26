@@ -5,19 +5,20 @@ import androidx.media3.common.ParserException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.SeekPoint
+import com.amplayer.navidrome.core.mediacontainer.DstDecodeException
+import com.amplayer.navidrome.core.mediacontainer.SacdEncryptedIsoException
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
 
 /**
- * Typed cause attached to Media3 [ParserException] when encountering DST-compressed DSDIFF
- * containers, enabling localized user-facing error reporting.
+ * Typed cause attached to Media3 [ParserException] when encountering unsupported DST variants.
  */
 internal class DsdDstUnsupportedException(
-    message: String = "DST-compressed DSDIFF (.dff) playback is not yet supported",
+    message: String = "DST-compressed DSDIFF (.dff) playback is not supported",
 ) : IllegalStateException(message)
 
 /**
- * Typed cause attached to Media3 [ParserException] when a DSF or DFF container is corrupted or
- * truncated before valid stream headers can be decoded.
+ * Typed cause attached to Media3 [ParserException] when a DSF, DFF, DST, or SACD container is
+ * corrupted or truncated before valid stream headers or frames can be decoded.
  */
 internal class DsdMalformedContainerException(
     message: String,
@@ -27,10 +28,12 @@ internal class DsdMalformedContainerException(
 internal object DsdErrorClassifier {
     const val ERROR_CODE_DSD_DST_UNSUPPORTED: String = "ERROR_CODE_DSD_DST_UNSUPPORTED"
     const val ERROR_CODE_DSD_MALFORMED: String = "ERROR_CODE_DSD_MALFORMED"
+    const val ERROR_CODE_SACD_ENCRYPTED: String = "ERROR_CODE_SACD_ENCRYPTED"
 
     fun classifyCauseChain(chain: List<Throwable>): String? = when {
+        chain.any { it is SacdEncryptedIsoException } -> ERROR_CODE_SACD_ENCRYPTED
         chain.any { it is DsdDstUnsupportedException } -> ERROR_CODE_DSD_DST_UNSUPPORTED
-        chain.any { it is DsdMalformedContainerException } -> ERROR_CODE_DSD_MALFORMED
+        chain.any { it is DsdMalformedContainerException || it is DstDecodeException } -> ERROR_CODE_DSD_MALFORMED
         else -> null
     }
 }
@@ -97,7 +100,7 @@ internal object DsdFormatSupport {
         val target = clamped / C.MICROS_PER_SECOND * pcmSampleRateHz +
             ((clamped % C.MICROS_PER_SECOND + 1) * pcmSampleRateHz - 1) / C.MICROS_PER_SECOND
         val frame = minOf(target, totalPcmFrames)
-        if (kind == DsdExtractor.ContainerKind.DFF) return frame
+        if (kind != DsdExtractor.ContainerKind.DSF) return frame
         val framesPerBlock = blockSizePerChannel / decimationBytesPerSample
         return frame / framesPerBlock * framesPerBlock
     }

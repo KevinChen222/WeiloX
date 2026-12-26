@@ -39,6 +39,7 @@ internal class LocalFolderScanPipeline(private val workers: LocalScanWorkers) {
         }
         val cueSheets = mutableListOf<LocalCueInput>()
         val playlistFiles = mutableListOf<LocalPlaylistFile>()
+        val sacdInputs = mutableListOf<LocalSacdIsoInput>()
         for ((index, file) in sidecarFiles.withIndex()) {
             when (val parsed = sidecars.values[index]) {
                 is ParsedLibrarySidecar.Cue -> cueSheets += LocalCueInput(
@@ -47,7 +48,24 @@ internal class LocalFolderScanPipeline(private val workers: LocalScanWorkers) {
                 is ParsedLibrarySidecar.Playlist -> playlistFiles += LocalPlaylistFile(
                     file.uri, file.displayName, file.relativeDir, file.sourceFolderUri, parsed.entries,
                 )
-                ParsedLibrarySidecar.TooLarge, null -> Unit
+                is ParsedLibrarySidecar.SacdIso -> sacdInputs += LocalSacdIsoInput(
+                    uriString = file.uri,
+                    relativeKey = file.relativeKey,
+                    relativeDir = file.relativeDir,
+                    displayName = file.displayName,
+                    parentFolderName = file.parentFolderName,
+                    sourceFolderUri = file.sourceFolderUri,
+                    sizeBytes = file.fileStamp.sizeBytes,
+                    lastModifiedMs = file.fileStamp.lastModifiedMs,
+                    folderCoverUri = file.folderCoverUri,
+                    sidecarCoverUri = file.sidecarCoverUri,
+                    disc = parsed.disc,
+                )
+                is ParsedLibrarySidecar.EncryptedSacdIso,
+                ParsedLibrarySidecar.NonSacdIso,
+                ParsedLibrarySidecar.TooLarge,
+                null,
+                -> Unit
             }
         }
 
@@ -66,8 +84,15 @@ internal class LocalFolderScanPipeline(private val workers: LocalScanWorkers) {
             emptyList()
         }
         val expansion = LocalCueExpander.expand(physicalFiles, cueSheets + embeddedCueSheets)
-        val built = expansion.applyPlaybackPaths(
-            LocalAudioTagParser.buildLibrary(serverId = serverId, files = expansion.files, config = config),
+        val sacdExpansion = LocalSacdIsoExpander.expand(sacdInputs)
+        val built = sacdExpansion.applyPlaybackPaths(
+            expansion.applyPlaybackPaths(
+                LocalAudioTagParser.buildLibrary(
+                    serverId = serverId,
+                    files = expansion.files + sacdExpansion.files,
+                    config = config,
+                ),
+            ),
         )
         val playlists = LocalPlaylistCatalog.build(serverId, playlistFiles, physicalFiles, built.songs, expansion, onExternalMembers)
         currentCoroutineContext().ensureActive()

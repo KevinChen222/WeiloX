@@ -156,7 +156,7 @@ internal class PlaybackEffectsCoordinator(
 
     fun applyPlaybackSpeed(snapshot: PlaybackQueueSnapshot): Boolean {
         val previousSpeed = currentSpeedConfig
-        val targetSpeed = settings.effectiveSpeedConfigFor(snapshot.currentItem?.song)
+        val targetSpeed = if (com.amplayer.navidrome.core.playback.usb.UsbExclusiveOutputBridge.isDirectDsdOrDopActive) PlaybackSpeedConfig() else settings.effectiveSpeedConfigFor(snapshot.currentItem?.song)
         currentSpeedConfig = targetSpeed
         val targetParams = targetSpeed.toPlaybackParameters()
         val player = primary?.player
@@ -170,7 +170,7 @@ internal class PlaybackEffectsCoordinator(
     fun onAudioSessionIdChanged(sessionId: Int) = sessionEffects.onAudioSessionIdChanged(sessionId)
 
     fun onPlaybackParametersChanged(parameters: PlaybackParameters) {
-        if (settings.directBypass && parameters != PlaybackParameters.DEFAULT) {
+        if ((settings.directBypass || com.amplayer.navidrome.core.playback.usb.UsbExclusiveOutputBridge.isDirectDsdOrDopActive) && parameters != PlaybackParameters.DEFAULT) {
             primary?.player?.setPlaybackParameters(PlaybackParameters.DEFAULT)
         } else {
             crossfade?.syncPlaybackParameters(parameters)
@@ -178,7 +178,7 @@ internal class PlaybackEffectsCoordinator(
     }
 
     fun onFocusRecovered() {
-        if (settings.directBypass || sleepTimer.isFadingOut) return
+        if (settings.directBypass || com.amplayer.navidrome.core.playback.usb.UsbExclusiveOutputBridge.isDirectDsdOrDopActive || sleepTimer.isFadingOut) return
         primary?.player?.takeIf { it.isPlaying }?.let { crossfade?.fadeInAfterTransientFocusLoss(it) }
     }
 
@@ -192,7 +192,7 @@ internal class PlaybackEffectsCoordinator(
     }
 
     fun setSleepTimerVolume(volume: Float) {
-        if (settings.directBypass) return
+        if (settings.directBypass || com.amplayer.navidrome.core.playback.usb.UsbExclusiveOutputBridge.isDirectDsdOrDopActive) return
         if (volume < 1f) onPlaybackInterrupted()
         gainCompositor.setSleepTimerGain(primary?.player, volume)
     }

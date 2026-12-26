@@ -20,6 +20,7 @@ import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.UsbDacDevicePreference
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.sync.PodcastResumeCheckpoint
@@ -348,6 +349,30 @@ internal class DefaultPlaybackController(
 
     override fun setDsdOutputMode(mode: DsdOutputMode) =
         playbackEngine.setDsdOutputMode(mode)
+
+    override fun setUsbExclusiveEnabled(enabled: Boolean) =
+        playbackEngine.setUsbExclusiveEnabled(enabled)
+
+    override fun setPauseOnDirectOutputFailure(enabled: Boolean) =
+        playbackEngine.setPauseOnDirectOutputFailure(enabled)
+
+    override fun selectAndConnectUsbDevice(deviceKey: String?) =
+        playbackEngine.selectAndConnectUsbDevice(deviceKey)
+
+    override fun retryUsbDeviceConnection() =
+        playbackEngine.retryUsbDeviceConnection()
+
+    override fun releaseUsbDevice(disableExclusive: Boolean) =
+        playbackEngine.releaseUsbDevice(disableExclusive)
+
+    override fun refreshUsbDevices() =
+        playbackEngine.refreshUsbDevices()
+
+    override fun acknowledgeUsbVolumeWarning() =
+        playbackEngine.acknowledgeUsbVolumeWarning()
+
+    override fun updateUsbDevicePreference(preference: UsbDacDevicePreference) =
+        playbackEngine.updateUsbDevicePreference(preference)
 
     override fun setStreamingQualityCeiling(tier: AudioQualityTier) =
         playbackEngine.setStreamingQualityCeiling(tier)

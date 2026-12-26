@@ -25,7 +25,9 @@ import com.amplayer.navidrome.core.model.PeqBand
 import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.model.UsbDacDevicePreference
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
+import com.amplayer.navidrome.core.playback.usb.UsbSettingsCodec
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -186,21 +188,17 @@ internal class DataStorePlaybackSettingsRepository(
     }
 
     override suspend fun updateDsdOutputMode(mode: DsdOutputMode) {
-        dataStore.edit { prefs -> prefs[KEY_DSD_OUTPUT_MODE] = mode.name }
+        dataStore.edit { it[KEY_DSD_OUTPUT_MODE] = mode.wireKey }
     }
-
-    override suspend fun updateStreamingQualityCeiling(tier: AudioQualityTier) {
-        dataStore.edit { prefs -> prefs[KEY_STREAMING_QUALITY_CEILING] = tier.wireKey }
+    override suspend fun updateUsbExclusiveEnabled(enabled: Boolean) {
+        dataStore.edit { it[UsbSettingsCodec.KEY_USB_EXCLUSIVE_ENABLED] = enabled }
     }
-
-    override suspend fun updatePlayPauseFadeEnabled(enabled: Boolean) {
-        dataStore.edit { prefs -> prefs[KEY_PLAY_PAUSE_FADE_ENABLED] = enabled }
-    }
-
-    override suspend fun updatePlayPauseFadeDurationMs(durationMs: Int) {
-        val sanitized = PlaybackSettings.sanitizePlayPauseFadeDurationMs(durationMs)
-        dataStore.edit { prefs -> prefs[KEY_PLAY_PAUSE_FADE_DURATION_MS] = sanitized }
-    }
+    override suspend fun updatePauseOnDirectOutputFailure(enabled: Boolean) { dataStore.edit { it[UsbSettingsCodec.KEY_PAUSE_ON_DIRECT_OUTPUT_FAILURE] = enabled } }
+    override suspend fun updateSelectedUsbDeviceKey(deviceKey: String?) { dataStore.edit { prefs -> UsbSettingsCodec.sanitizeDeviceKey(deviceKey)?.let { prefs[UsbSettingsCodec.KEY_SELECTED_USB_DEVICE_KEY] = it } ?: prefs.remove(UsbSettingsCodec.KEY_SELECTED_USB_DEVICE_KEY) } }
+    override suspend fun updateUsbDevicePreference(preference: UsbDacDevicePreference) { dataStore.edit { UsbSettingsCodec.upsertDevicePreference(it, preference) } }
+    override suspend fun updateStreamingQualityCeiling(tier: AudioQualityTier) { dataStore.edit { it[KEY_STREAMING_QUALITY_CEILING] = tier.wireKey } }
+    override suspend fun updatePlayPauseFadeEnabled(enabled: Boolean) { dataStore.edit { it[KEY_PLAY_PAUSE_FADE_ENABLED] = enabled } }
+    override suspend fun updatePlayPauseFadeDurationMs(durationMs: Int) { dataStore.edit { it[KEY_PLAY_PAUSE_FADE_DURATION_MS] = PlaybackSettings.sanitizePlayPauseFadeDurationMs(durationMs) } }
 
     override suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) {
         dataStore.edit { prefs ->
@@ -231,7 +229,8 @@ internal class DataStorePlaybackSettingsRepository(
             prefs.writeDspSettings(updated.dspSettings)
             prefs[KEY_PER_DEVICE_PROFILES_ENABLED] = updated.perDeviceProfilesEnabled
             prefs[KEY_PER_DEVICE_PROFILES] = encodePerDeviceProfiles(updated.perDeviceProfiles)
-            prefs[KEY_DSD_OUTPUT_MODE] = updated.dsdOutputMode.name
+            prefs[KEY_DSD_OUTPUT_MODE] = updated.dsdOutputMode.wireKey
+            UsbSettingsCodec.writeAll(prefs, updated)
             prefs[KEY_STREAMING_QUALITY_CEILING] = updated.streamingQualityCeiling.wireKey
             prefs[KEY_PLAY_PAUSE_FADE_ENABLED] = updated.playPauseFadeEnabled
             prefs[KEY_PLAY_PAUSE_FADE_DURATION_MS] =
@@ -349,8 +348,12 @@ internal class DataStorePlaybackSettingsRepository(
             dspSettings = dspSettings,
             perDeviceProfilesEnabled = this[KEY_PER_DEVICE_PROFILES_ENABLED] ?: false,
             perDeviceProfiles = decodePerDeviceProfiles(this[KEY_PER_DEVICE_PROFILES]),
-            dsdOutputMode = this[KEY_DSD_OUTPUT_MODE]?.let(::parseDsdOutputMode)
-                ?: DsdOutputMode.PCM_CONVERSION,
+            dsdOutputMode = DsdOutputMode.fromWireOrLegacy(this[KEY_DSD_OUTPUT_MODE])
+                ?: DsdOutputMode.AUTO,
+            usbExclusiveEnabled = UsbSettingsCodec.readExclusiveEnabled(this),
+            pauseOnDirectOutputFailure = UsbSettingsCodec.readPauseOnDirectFailure(this),
+            selectedUsbDeviceKey = UsbSettingsCodec.readSelectedDeviceKey(this),
+            usbDevicePreferences = UsbSettingsCodec.readDevicePreferences(this),
             streamingQualityCeiling = this[KEY_STREAMING_QUALITY_CEILING]
                 ?.let(AudioQualityTier::fromWireKey)
                 ?: AudioQualityTier.HI_RES,
@@ -361,9 +364,6 @@ internal class DataStorePlaybackSettingsRepository(
                 ?: PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS,
         )
     }
-
-    private fun parseDsdOutputMode(raw: String): DsdOutputMode? =
-        DsdOutputMode.entries.firstOrNull { it.name == raw }
 
     private fun parseAudioFormat(raw: String): AudioFormat? =
         AudioFormat.entries.firstOrNull { it.name == raw }

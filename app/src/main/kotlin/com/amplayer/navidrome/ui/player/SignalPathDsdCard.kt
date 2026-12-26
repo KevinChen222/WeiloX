@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui.player
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiTheme
@@ -38,8 +40,9 @@ internal fun SignalPathDsdCard(
     summary: DsdSignalPathSummary,
     modifier: Modifier = Modifier,
 ) {
+    val usbActions = LocalSignalPathUsbActions.current
     val processingColor = when {
-        summary.deliveryMode == DsdDeliveryMode.DOP -> DsdEmeraldAccent
+        summary.deliveryMode == DsdDeliveryMode.NATIVE_DSD || summary.deliveryMode == DsdDeliveryMode.DOP -> DsdEmeraldAccent
         summary.isServerTranscoded || summary.deliveryMode == DsdDeliveryMode.DSD_TO_PCM -> DsdAmberAccent
         else -> Color.White.copy(alpha = 0.92f)
     }
@@ -121,8 +124,76 @@ internal fun SignalPathDsdCard(
                     )
                 }
             }
+
+            if (summary.showUsbQuickActions &&
+                (usbActions.onRetryUsb != null || usbActions.onCycleDsdMode != null || usbActions.onReleaseUsb != null)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    usbActions.onRetryUsb?.let { onRetry ->
+                        SignalPathUsbActionPill(
+                            label = stringResource(R.string.signal_usb_action_retry),
+                            testTag = "player.signal_path.usb_retry",
+                            onClick = onRetry,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    usbActions.onCycleDsdMode?.let { onCycle ->
+                        val nextMode = nextDsdMode(summary.currentDsdOutputMode)
+                        SignalPathUsbActionPill(
+                            label = stringResource(R.string.signal_usb_action_switch_mode),
+                            testTag = "player.signal_path.usb_switch_mode",
+                            onClick = { onCycle(nextMode) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    usbActions.onReleaseUsb?.let { onRelease ->
+                        SignalPathUsbActionPill(
+                            label = stringResource(R.string.signal_usb_action_release),
+                            testTag = "player.signal_path.usb_release",
+                            onClick = onRelease,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun SignalPathUsbActionPill(
+    label: String,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .clip(DsdReasonBannerShape)
+            .background(Color.White.copy(alpha = 0.12f), DsdReasonBannerShape)
+            .border(0.6.dp, Color.White.copy(alpha = 0.24f), DsdReasonBannerShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MochiTheme.textStyles.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = Color.White,
+            maxLines = 1,
+        )
+    }
+}
+
+private fun nextDsdMode(current: DsdOutputMode): DsdOutputMode {
+    val list = DsdOutputMode.entries
+    return list[(list.indexOf(current) + 1) % list.size]
 }
 
 @Composable

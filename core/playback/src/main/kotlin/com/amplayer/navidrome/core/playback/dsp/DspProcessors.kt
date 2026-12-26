@@ -465,7 +465,7 @@ internal class DspProcessorChain(
         private set
 
     val isDirectBypassed: Boolean
-        get() = directBypass || replayGain.directBypass
+        get() = directBypass || replayGain.directBypass || com.amplayer.navidrome.core.playback.usb.UsbExclusiveOutputBridge.isDirectDsdOrDopActive
 
     @Volatile
     var settings: DspSettings = DspSettings()

@@ -293,10 +293,13 @@ object DsdAudioHeaderReader {
         val rate = samplingRateHz ?: return null
         val channels = channelCount ?: return null
         val isCompressed = compressionType.equals("DST", ignoreCase = true)
-        val sampleCountPerChannel = if (!isCompressed && soundDataBytes != null && soundDataBytes > 0L) {
-            (soundDataBytes * 8L) / channels.toLong()
-        } else {
-            0L
+        val sampleCountPerChannel = when {
+            !isCompressed && soundDataBytes != null && soundDataBytes > 0L ->
+                (soundDataBytes * 8L) / channels.toLong()
+            isCompressed && dstNumFrames != null && dstFrameRate != null ->
+                (dstNumFrames / dstFrameRate.toLong()) * rate.toLong() +
+                    ((dstNumFrames % dstFrameRate.toLong()) * rate.toLong()) / dstFrameRate.toLong()
+            else -> 0L
         }
         val durationMs = when {
             !isCompressed && sampleCountPerChannel > 0L ->

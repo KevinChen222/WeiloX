@@ -188,22 +188,26 @@ class DsdPlaybackHardeningTest {
     }
 
     @Test
-    fun reportsLocalizedErrorCodesForDstCompressedAndMalformedTruncatedDsdFiles() {
-        // 1. DST-compressed DFF throws ParserException carrying DsdDstUnsupportedException
-        val dstDff = buildDstDff()
+    fun reportsLocalizedErrorCodesForCorruptedDstAndMalformedTruncatedDsdFiles() {
+        // 1. Corrupted/empty DST-compressed DFF (missing FRTE/DSTF) throws ParserException carrying DsdMalformedContainerException
+        val corruptedDstDff = buildDstDff()
         val dstEx = assertThrows(ParserException::class.java) {
             val extractor = DsdExtractor()
             extractor.init(RecordingExtractorOutput())
-            runExtractorToEnd(extractor, dstDff)
+            runExtractorToEnd(extractor, corruptedDstDff)
         }
         val dstPlaybackEx = object : PlaybackException(
-            "DST unsupported",
+            "Corrupted DST",
             dstEx,
-            ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            ERROR_CODE_PARSING_CONTAINER_MALFORMED,
             android.os.Bundle.EMPTY,
             0L,
         ) {}
-        assertEquals(DsdErrorClassifier.ERROR_CODE_DSD_DST_UNSUPPORTED, dstPlaybackEx.safePlaybackMessage())
+        assertEquals(DsdErrorClassifier.ERROR_CODE_DSD_MALFORMED, dstPlaybackEx.safePlaybackMessage())
+        assertEquals(
+            DsdErrorClassifier.ERROR_CODE_DSD_DST_UNSUPPORTED,
+            DsdErrorClassifier.classifyCauseChain(listOf(DsdDstUnsupportedException())),
+        )
 
         // 2. Truncated DSF header throws ParserException carrying DsdMalformedContainerException
         val truncatedDsf = "DSD \u001c\u0000\u0000\u0000\u0000\u0000\u0000\u0000".toByteArray(Charsets.ISO_8859_1)

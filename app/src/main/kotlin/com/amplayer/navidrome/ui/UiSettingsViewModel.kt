@@ -18,6 +18,7 @@ import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.CrossfadeMode
+import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
@@ -29,6 +30,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackCacheController
+import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.source.AudioQualityTier
@@ -60,6 +62,7 @@ import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
 import com.amplayer.navidrome.ui.browse.mapBrowseState
 import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
+import com.amplayer.navidrome.ui.settings.UsbAudioOutputUiState
 import com.amplayer.navidrome.widget.GlanceWidgetSync
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -107,6 +110,7 @@ class UiSettingsViewModel internal constructor(
     private val appContext: Context? = null,
     private val optionalPluginManager: Optional<PluginManager> = Optional.empty(),
     private val glanceWidgetSync: GlanceWidgetSync? = null,
+    private val playbackController: PlaybackController? = null,
 ) : ViewModel() {
 
     @Inject
@@ -119,6 +123,7 @@ class UiSettingsViewModel internal constructor(
         artworkManager: CustomArtworkManager,
         serverRepository: ServerRepository,
         playbackCacheController: PlaybackCacheController,
+        playbackController: PlaybackController,
         coverArtworkCache: CoverArtworkCache,
         otherCacheRepository: OtherCacheRepository,
         optionalPluginManager: Optional<PluginManager>,
@@ -141,6 +146,7 @@ class UiSettingsViewModel internal constructor(
         appContext = context,
         optionalPluginManager = optionalPluginManager,
         glanceWidgetSync = glanceWidgetSync,
+        playbackController = playbackController,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -151,6 +157,14 @@ class UiSettingsViewModel internal constructor(
         appContext = appContext,
     )
     val perSourceStorageStats: StateFlow<PerSourceStorageUiState> = perSourceStorage.stats
+    val usbOutputUiState: StateFlow<UsbAudioOutputUiState> = playbackController?.playbackState?.mapBrowseState { s ->
+        UsbAudioOutputUiState(
+            connectionState = s.usbExclusiveState, attachedDevices = s.usbAttachedDevices,
+            activeDeviceName = s.activeUsbDeviceName, volumeWarningAcknowledged = s.usbVolumeWarningAcknowledged,
+            fallbackReason = s.usbFallbackReason,
+            isDirectDsdOrDopActive = s.audioTelemetry?.dsdDeliveryMode.let { it == DsdDeliveryMode.DOP || it == DsdDeliveryMode.NATIVE_DSD },
+        )
+    } ?: MutableStateFlow(UsbAudioOutputUiState())
     private val avatarOperations = CustomAvatarOperations(scope, appContext)
     internal val customAvatarOperation = avatarOperations.state
     private val artworkOperations = CustomArtworkOperations(scope)
@@ -575,36 +589,22 @@ class UiSettingsViewModel internal constructor(
         scope.launch { playbackSettingsRepository.setDirectBypass(enabled) }
     }
 
-    fun updateCrossfadeDurationSec(seconds: Int) {
-        scope.launch { playbackSettingsRepository.updateCrossfadeDurationSec(seconds) }
-    }
-
-    fun updateCrossfadeMode(mode: CrossfadeMode, fixedDurationSec: Int? = null) {
-        scope.launch { playbackSettingsRepository.updateCrossfadeMode(mode, fixedDurationSec) }
-    }
-
-    fun updateOutputBackendPreference(preference: AudioOutputBackendPreference) {
-        scope.launch { playbackSettingsRepository.updateOutputBackendPreference(preference) }
-    }
-
-    fun updateBufferProfile(profile: AudioBufferProfile) {
-        scope.launch { playbackSettingsRepository.updateBufferProfile(profile) }
-    }
-
-    fun updateDsdOutputMode(mode: DsdOutputMode) {
-        scope.launch { playbackSettingsRepository.updateDsdOutputMode(mode) }
-    }
-
-    fun updateDspSettings(dspSettings: DspSettings) {
-        scope.launch { playbackSettingsRepository.updateDspSettings(dspSettings) }
-    }
-
+    fun updateCrossfadeDurationSec(seconds: Int) { scope.launch { playbackSettingsRepository.updateCrossfadeDurationSec(seconds) } }
+    fun updateCrossfadeMode(mode: CrossfadeMode, fixedDurationSec: Int? = null) { scope.launch { playbackSettingsRepository.updateCrossfadeMode(mode, fixedDurationSec) } }
+    fun updateOutputBackendPreference(preference: AudioOutputBackendPreference) { scope.launch { playbackSettingsRepository.updateOutputBackendPreference(preference) } }
+    fun updateBufferProfile(profile: AudioBufferProfile) { scope.launch { playbackSettingsRepository.updateBufferProfile(profile) } }
+    fun updateDsdOutputMode(mode: DsdOutputMode) { scope.launch { playbackSettingsRepository.updateDsdOutputMode(mode) } }
+    fun setUsbExclusiveEnabled(enabled: Boolean) { playbackController?.setUsbExclusiveEnabled(enabled) ?: scope.launch { playbackSettingsRepository.updateUsbExclusiveEnabled(enabled) } }
+    fun setPauseOnDirectOutputFailure(enabled: Boolean) { playbackController?.setPauseOnDirectOutputFailure(enabled) ?: scope.launch { playbackSettingsRepository.updatePauseOnDirectOutputFailure(enabled) } }
+    fun selectAndConnectUsbDevice(deviceKey: String?) { playbackController?.selectAndConnectUsbDevice(deviceKey) ?: scope.launch { playbackSettingsRepository.updateSelectedUsbDeviceKey(deviceKey) } }
+    fun retryUsbDeviceConnection() { playbackController?.retryUsbDeviceConnection() }
+    fun releaseUsbDevice(disableExclusive: Boolean = false) { playbackController?.releaseUsbDevice(disableExclusive) }
+    fun refreshUsbDevices() { playbackController?.refreshUsbDevices() }
+    fun acknowledgeUsbVolumeWarning() { playbackController?.acknowledgeUsbVolumeWarning() }
+    fun updateDspSettings(dspSettings: DspSettings) { scope.launch { playbackSettingsRepository.updateDspSettings(dspSettings) } }
     fun setPerDeviceProfilesEnabled(enabled: Boolean) { scope.launch { playbackSettingsRepository.updatePerDeviceProfilesEnabled(enabled) } }
-
     fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) { scope.launch { playbackSettingsRepository.updatePerDeviceProfile(profile) } }
-
     fun updatePlayPauseFadeEnabled(enabled: Boolean) { scope.launch { playbackSettingsRepository.updatePlayPauseFadeEnabled(enabled) } }
-
     fun updatePlayPauseFadeDurationMs(durationMs: Int) { scope.launch { playbackSettingsRepository.updatePlayPauseFadeDurationMs(durationMs) } }
 
     // --- Per-Source Storage Breakdown & Scoped Cache Clearing ---

@@ -101,6 +101,7 @@ internal fun signalPathOutputRows(
 ): List<SignalPathRow> = buildList {
     val backendKind = device?.backendKind ?: telemetry?.backendKind
     val backendRes = when (backendKind) {
+        OutputBackendKind.USB_EXCLUSIVE -> R.string.signal_backend_usb_exclusive
         OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE -> R.string.signal_backend_aaudio_mmap_exclusive
         OutputBackendKind.AAUDIO_MMAP_SHARED -> R.string.signal_backend_aaudio_mmap_shared
         OutputBackendKind.AAUDIO_LEGACY_LOW_LATENCY -> R.string.signal_backend_aaudio_low_latency
@@ -133,6 +134,8 @@ internal fun signalPathOutputRows(
         }
         DsdDeliveryMode.DOP ->
             add(R.string.signal_dsd_delivery.localized(R.string.signal_dsd_delivery_dop))
+        DsdDeliveryMode.NATIVE_DSD ->
+            add(R.string.signal_dsd_delivery.localized(R.string.signal_dsd_delivery_native))
         DsdDeliveryMode.NONE, null -> Unit
     }
     if (output == null) {
@@ -371,7 +374,9 @@ internal fun resolveSignalPathOverallStatus(
     val outputTone = when {
         changes.precisionReduced == true || changes.channelsReduced == true || hasDopFallback || hasXruns ->
             SignalPathTone.WARNING
-        telemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP ||
+        telemetry?.dsdDeliveryMode == DsdDeliveryMode.NATIVE_DSD ||
+            telemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP ||
+            (backendKind == OutputBackendKind.USB_EXCLUSIVE && telemetry?.usbBitPerfect != false) ||
             backendKind == OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE ->
             SignalPathTone.BIT_PERFECT
         output != null -> SignalPathTone.ENHANCED
@@ -379,10 +384,12 @@ internal fun resolveSignalPathOverallStatus(
     }
     val outputSampleRateHz = output?.sampleRateHz
     val outputStatus: SignalPathText? = when {
+        telemetry?.dsdDeliveryMode == DsdDeliveryMode.NATIVE_DSD -> SignalPathText(resource = R.string.signal_badge_native_dsd)
         telemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP -> SignalPathText(resource = R.string.signal_badge_dop_direct)
         hasDopFallback -> SignalPathText(resource = R.string.signal_badge_dop_fallback)
         changes.precisionReduced == true -> SignalPathText(resource = R.string.signal_badge_precision_reduced)
         hasXruns -> SignalPathText(resource = R.string.signal_badge_xrun_alert)
+        backendKind == OutputBackendKind.USB_EXCLUSIVE -> SignalPathText(resource = R.string.signal_badge_usb_exclusive)
         backendKind == OutputBackendKind.AAUDIO_MMAP_EXCLUSIVE -> SignalPathText(resource = R.string.signal_badge_mmap_exclusive)
         outputSampleRateHz != null -> SignalPathText(literal = formatCompactSampleRate(outputSampleRateHz))
         else -> null
@@ -406,7 +413,9 @@ internal fun resolveSignalPathOverallStatus(
     val isDsdPcmConverted = telemetry?.dsdDeliveryMode == DsdDeliveryMode.DSD_TO_PCM
     val (overallLabelRes, overallTone) = when {
         (mixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE && !isDsdPcmConverted) ||
-            telemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP ->
+            telemetry?.dsdDeliveryMode == DsdDeliveryMode.NATIVE_DSD ||
+            telemetry?.dsdDeliveryMode == DsdDeliveryMode.DOP ||
+            (backendKind == OutputBackendKind.USB_EXCLUSIVE && telemetry?.usbBitPerfect == true && !isDsdPcmConverted) ->
             R.string.signal_status_bit_perfect to SignalPathTone.BIT_PERFECT
         changes.sampleRateChanged == true || changes.precisionReduced == true || hasDopFallback || isDsdPcmConverted ->
             R.string.signal_status_converted to SignalPathTone.WARNING

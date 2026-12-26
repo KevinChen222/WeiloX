@@ -88,8 +88,12 @@ class SettingsValueControlsTest {
 
     @Test
     fun dsdOutputModeDisplayNamesAreConcisePcmAndDop() {
-        assertEquals("PCM", DsdOutputMode.PCM_CONVERSION.displayName)
-        assertEquals("DoP", DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT.displayName)
+        assertEquals("Auto", DsdOutputMode.AUTO.displayName)
+        assertEquals("Prefer Native DSD", DsdOutputMode.PREFER_NATIVE_DSD.displayName)
+        assertEquals("Prefer DoP", DsdOutputMode.PREFER_DOP.displayName)
+        assertEquals("Always PCM", DsdOutputMode.ALWAYS_PCM.displayName)
+        assertEquals(DsdOutputMode.ALWAYS_PCM, DsdOutputMode.PCM_CONVERSION)
+        assertEquals(DsdOutputMode.PREFER_DOP, DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT)
     }
 
     @Test
@@ -97,24 +101,34 @@ class SettingsValueControlsTest {
         val options = DsdOutputMode.entries
         val actions = buildSettingsLiquidMenuActions(
             options = options,
-            current = DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT,
+            current = DsdOutputMode.PREFER_DOP,
             label = { it.displayName },
             optionTestTag = { "tag_${it.name}" },
             selectedIcon = null,
             unselectedIcon = null,
         )
 
-        assertEquals(2, actions.size)
-        assertEquals("PCM", actions[0].label)
+        assertEquals(4, actions.size)
+        assertEquals("Auto", actions[0].label)
         assertFalse(actions[0].isActive)
-        assertEquals("tag_PCM_CONVERSION", actions[0].testTag)
+        assertEquals("tag_AUTO", actions[0].testTag)
 
-        assertEquals("DoP", actions[1].label)
-        assertTrue(actions[1].isActive)
-        assertEquals("tag_DOP_WHEN_VERIFIED_BIT_PERFECT", actions[1].testTag)
+        assertEquals("Prefer Native DSD", actions[1].label)
+        assertFalse(actions[1].isActive)
+        assertEquals("tag_PREFER_NATIVE_DSD", actions[1].testTag)
 
-        assertEquals(DsdOutputMode.PCM_CONVERSION, resolveSettingsLiquidMenuSelection(options, actions[0].id))
-        assertEquals(DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT, resolveSettingsLiquidMenuSelection(options, actions[1].id))
+        assertEquals("Prefer DoP", actions[2].label)
+        assertTrue(actions[2].isActive)
+        assertEquals("tag_PREFER_DOP", actions[2].testTag)
+
+        assertEquals("Always PCM", actions[3].label)
+        assertFalse(actions[3].isActive)
+        assertEquals("tag_ALWAYS_PCM", actions[3].testTag)
+
+        assertEquals(DsdOutputMode.AUTO, resolveSettingsLiquidMenuSelection(options, actions[0].id))
+        assertEquals(DsdOutputMode.PREFER_NATIVE_DSD, resolveSettingsLiquidMenuSelection(options, actions[1].id))
+        assertEquals(DsdOutputMode.PREFER_DOP, resolveSettingsLiquidMenuSelection(options, actions[2].id))
+        assertEquals(DsdOutputMode.ALWAYS_PCM, resolveSettingsLiquidMenuSelection(options, actions[3].id))
         assertNull(resolveSettingsLiquidMenuSelection(options, "invalid"))
         assertNull(resolveSettingsLiquidMenuSelection(options, "opt_99"))
     }
