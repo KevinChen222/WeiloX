@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
@@ -60,7 +59,6 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import com.amplayer.navidrome.ui.player.NowPlayingSubViewCoverShadowMath
 import com.amplayer.navidrome.ui.player.SubViewMorphArtworkShape
-import kotlin.math.roundToInt
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
@@ -88,7 +86,7 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
     val frameHolder = binding.frameHolder
     if (isWideLayout || binding.runtime == null || !pageState.transition.hasAsset) return
     val heroRect = frameHolder.heroArtworkRect
-    val canMorph = heroRect != null && compactHeaderArtRect != null
+    val canMorph = compactHeaderArtRect != null
 
     val shouldMount by remember(detailProgress, canMorph, isTargetControls, pageState.handoffProgressProvider) {
         derivedStateOf {
@@ -144,7 +142,7 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
         val fullBleedHeightPx = (rootH * stageFraction).coerceAtLeast(1f)
         val fullBleedRect = Rect(0f, 0f, rootW, fullBleedHeightPx)
         val rootOrigin = rootCoordinatesProvider()?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
-        val heroRectLocal = heroRect!!.translate(-rootOrigin.x, -rootOrigin.y)
+        val heroRectLocal = heroRect?.translate(-rootOrigin.x, -rootOrigin.y) ?: fullBleedRect
         val compactRectLocal = compactHeaderArtRect!!.translate(-rootOrigin.x, -rootOrigin.y)
         // 1:1 base size for the static cover guarantees exact uncropped parity with the 58dp square
         // compact header thumbnail on landing, while the full-bleed base size for the captured video
@@ -189,6 +187,7 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
                     } else {
                         null
                     }
+                    val borderStroke = Stroke(width = NowPlayingSubViewCoverShadowMath.COMPACT_BORDER_WIDTH_DP.dp.toPx())
                     onDrawWithContent {
                         drawContent()
                         val dp = detailProgress.value.coerceIn(0f, 1f)
@@ -217,23 +216,17 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
                         val borderAlpha = AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicBorderAlpha(dp, blend)
                         if (borderAlpha > 0.002f) {
                             val cornerDp = AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicCornerDp(dp, blend)
-                            val w = curRect.width.coerceAtLeast(1f)
-                            val h = curRect.height.coerceAtLeast(1f)
-                            val qW = ((w * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
-                            val qH = ((h * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
                             val outline = MochiRoundedRectangle(cornerDp.dp).createOutline(
-                                size = Size(w, h),
+                                size = Size(curRect.width.coerceAtLeast(1f), curRect.height.coerceAtLeast(1f)),
                                 layoutDirection = layoutDirection,
                                 density = this,
                             )
                             translate(left = curRect.left, top = curRect.top) {
-                                scale(scaleX = w / qW, scaleY = h / qH, pivot = Offset.Zero) {
-                                    drawOutline(
-                                        outline = outline,
-                                        color = Color.White.copy(alpha = borderAlpha),
-                                        style = Stroke(width = NowPlayingSubViewCoverShadowMath.COMPACT_BORDER_WIDTH_DP.dp.toPx()),
-                                    )
-                                }
+                                drawOutline(
+                                    outline = outline,
+                                    color = Color.White.copy(alpha = borderAlpha),
+                                    style = borderStroke,
+                                )
                             }
                         }
                     }

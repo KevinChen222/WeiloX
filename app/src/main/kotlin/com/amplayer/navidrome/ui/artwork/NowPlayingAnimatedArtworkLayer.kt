@@ -256,7 +256,7 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     fun isRestingArtworkHiddenForSubView(): Boolean {
         if (isWideLayout) return false
         val dp = detailProgressProvider().coerceIn(0f, 1f)
-        val canMorph = frameHolder.heroArtworkRect != null && hasCompactRectProvider()
+        val canMorph = hasCompactRectProvider()
         return (canMorph && NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(dp)) ||
             dp >= 1f - NowPlayingSubViewCoverShadowMath.MORPH_HANDOFF_EPSILON
     }
