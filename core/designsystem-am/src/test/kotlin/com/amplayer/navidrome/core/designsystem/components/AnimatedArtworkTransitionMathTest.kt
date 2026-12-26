@@ -289,4 +289,209 @@ class AnimatedArtworkTransitionMathTest {
         assertTrue("Mid crossfade ($midCrossfade) should be ~0.5", midCrossfade in 0.35f..0.65f)
         assertEquals(0f, AnimatedArtworkTransitionMath.computeDynamicFrameToStaticCrossfade(0.15f, 1f), 1e-4f)
     }
+
+    @Test
+    fun `nowPlaying subview math channels are monotonic bounded and no-op when dynamicBlend is 0f`() {
+        // 1. Static cover (dynamicBlend = 0f): melt/frame/feather stay strictly 0f; corner & border stay linear static
+        for (dp in listOf(0f, 0.25f, 0.5f, 0.75f, 1f)) {
+            assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewMeltAlpha(dp, 0f), 1e-5f)
+            assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFrameAlpha(dp, 0f), 1e-5f)
+            assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFeatherStrength(dp, 0f), 1e-5f)
+        }
+        assertEquals(12f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicCornerDp(0f, 0f), 1e-4f)
+        assertEquals(10f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicCornerDp(0.5f, 0f), 1e-4f)
+        assertEquals(8f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicCornerDp(1f, 0f), 1e-4f)
+        assertEquals(0.10f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicBorderAlpha(0f, 0f), 1e-5f)
+        assertEquals(0.12f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicBorderAlpha(0.5f, 0f), 1e-5f)
+        assertEquals(0.14f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicBorderAlpha(1f, 0f), 1e-5f)
+
+        // 2. Full dynamic blend (dynamicBlend = 1f): exact boundary parity at 0f, midpoints, and 1f
+        assertEquals(1f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewMeltAlpha(0f, 1f), 1e-5f)
+        assertEquals(0.5f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewMeltAlpha(0.31f, 1f), 1e-4f)
+        assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewMeltAlpha(0.62f, 1f), 1e-5f)
+        assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewMeltAlpha(1f, 1f), 1e-5f)
+
+        assertEquals(1f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFrameAlpha(0f, 1f), 1e-5f)
+        assertEquals(1f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFrameAlpha(0.12f, 1f), 1e-5f)
+        assertEquals(0.5f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFrameAlpha(0.42f, 1f), 1e-4f)
+        assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFrameAlpha(0.72f, 1f), 1e-5f)
+        assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFrameAlpha(1f, 1f), 1e-5f)
+
+        assertEquals(1f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFeatherStrength(0f, 1f), 1e-5f)
+        assertEquals(0.5f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFeatherStrength(0.16f, 1f), 1e-4f)
+        assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFeatherStrength(0.32f, 1f), 1e-5f)
+        assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFeatherStrength(1f, 1f), 1e-5f)
+
+        assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicCornerDp(0f, 1f), 1e-5f)
+        assertEquals(4f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicCornerDp(0.5f, 1f), 1e-4f)
+        assertEquals(8f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicCornerDp(1f, 1f), 1e-5f)
+
+        assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicBorderAlpha(0f, 1f), 1e-5f)
+        assertEquals(0.07f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicBorderAlpha(0.5f, 1f), 1e-4f)
+        assertEquals(0.14f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicBorderAlpha(1f, 1f), 1e-5f)
+
+        // 3. Monotonic continuity across 100 steps and NaN/out-of-range safety
+        var prevMelt = 1f
+        var prevFrame = 1f
+        var prevFeather = 1f
+        var prevCorner = 0f
+        var prevBorder = 0f
+        for (step in 0..100) {
+            val dp = step / 100f
+            val melt = AnimatedArtworkTransitionMath.computeNowPlayingSubViewMeltAlpha(dp, 1f)
+            val frame = AnimatedArtworkTransitionMath.computeNowPlayingSubViewFrameAlpha(dp, 1f)
+            val feather = AnimatedArtworkTransitionMath.computeNowPlayingSubViewFeatherStrength(dp, 1f)
+            val corner = AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicCornerDp(dp, 1f)
+            val border = AnimatedArtworkTransitionMath.computeNowPlayingSubViewDynamicBorderAlpha(dp, 1f)
+            assertTrue(melt in 0f..1f && melt <= prevMelt + 1e-6f)
+            assertTrue(frame in 0f..1f && frame <= prevFrame + 1e-6f)
+            assertTrue(feather in 0f..1f && feather <= prevFeather + 1e-6f)
+            assertTrue(corner in 0f..8f && corner >= prevCorner - 1e-5f)
+            assertTrue(border in 0f..0.14f && border >= prevBorder - 1e-6f)
+            prevMelt = melt
+            prevFrame = frame
+            prevFeather = feather
+            prevCorner = corner
+            prevBorder = border
+        }
+        assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewMeltAlpha(Float.NaN, Float.NaN), 1e-5f)
+        assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFrameAlpha(Float.NaN, Float.NaN), 1e-5f)
+        assertEquals(0f, AnimatedArtworkTransitionMath.computeNowPlayingSubViewFeatherStrength(Float.NaN, Float.NaN), 1e-5f)
+    }
+
+    @Test
+    fun `player pause resume preserves full-bleed while cold-open paused stays static and collapse rolls back`() {
+        // 1. Cold-open while ALREADY paused -> stays static (0f) until Play
+        var coldPaused = AnimatedArtworkTransitionMath.beginRequest(
+            previous = AnimatedArtworkTransitionState(),
+            requestKey = "local:alb_p1:player",
+            isEligible = false,
+            pageTransitionSettled = true,
+        )
+        val gen = coldPaused.requestGeneration
+        coldPaused = AnimatedArtworkTransitionMath.onAssetResolved(coldPaused, gen, true)
+        coldPaused = AnimatedArtworkTransitionMath.onEdgeGradientReady(coldPaused, gen, true)
+        coldPaused = AnimatedArtworkTransitionMath.onEligibilityChanged(coldPaused, isEligible = false, preserveVisualState = true)
+        assertEquals(AnimatedArtworkTransitionPhase.IDLE, coldPaused.phase)
+        assertEquals(0f, coldPaused.targetHandoffProgress, 1e-4f)
+
+        // Tap Play -> decodes & renders first frame -> blooms into full-bleed PLAYING
+        var playing = AnimatedArtworkTransitionMath.onEligibilityChanged(coldPaused, isEligible = true, preserveVisualState = true)
+        playing = AnimatedArtworkTransitionMath.onFirstFrameRendered(playing, gen, true)
+        assertEquals(AnimatedArtworkTransitionPhase.HANDOFF, playing.phase)
+        playing = AnimatedArtworkTransitionMath.onProgressUpdated(playing, 1f)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, playing.phase)
+
+        // 2. Tap Pause while active -> visual state holds full-bleed (1f) with zero static rollback
+        val paused = AnimatedArtworkTransitionMath.onEligibilityChanged(playing, isEligible = false, preserveVisualState = true)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, paused.phase)
+        assertEquals(1f, paused.targetHandoffProgress, 1e-4f)
+        assertTrue(paused.firstFrameRendered)
+        assertTrue(paused.holdLastRenderedFrame)
+
+        // 3. Tap Resume -> stays PLAYING at 1f directly (zero bouncing square replay)
+        val resumed = AnimatedArtworkTransitionMath.onEligibilityChanged(paused, isEligible = true, preserveVisualState = true)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, resumed.phase)
+        assertEquals(1f, resumed.targetHandoffProgress, 1e-4f)
+        assertFalse(resumed.holdLastRenderedFrame)
+
+        // 4. Pause mid-handoff -> finishes promoting to PLAYING while keeping holdLastRenderedFrame while paused
+        var midHandoff = AnimatedArtworkTransitionMath.beginRequest(
+            previous = AnimatedArtworkTransitionState(),
+            requestKey = "local:alb_mid:player",
+            isEligible = true,
+            pageTransitionSettled = true,
+        )
+        val midGen = midHandoff.requestGeneration
+        midHandoff = AnimatedArtworkTransitionMath.onAssetResolved(midHandoff, midGen, true)
+        midHandoff = AnimatedArtworkTransitionMath.onEdgeGradientReady(midHandoff, midGen, true)
+        midHandoff = AnimatedArtworkTransitionMath.onFirstFrameRendered(midHandoff, midGen, true)
+        midHandoff = AnimatedArtworkTransitionMath.onProgressUpdated(midHandoff, 0.5f)
+        val pausedMid = AnimatedArtworkTransitionMath.onEligibilityChanged(midHandoff, isEligible = false, preserveVisualState = true)
+        assertEquals(AnimatedArtworkTransitionPhase.HANDOFF, pausedMid.phase)
+        val settledPausedMid = AnimatedArtworkTransitionMath.onProgressUpdated(pausedMid, 1f)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, settledPausedMid.phase)
+        assertTrue("Visual hold flag must remain true while still paused", settledPausedMid.holdLastRenderedFrame)
+
+        // 5. Collapse to MiniPlayer while paused OR playing (preserveActivePlayback = false) -> rolls back to static
+        val collapsedFromPaused = AnimatedArtworkTransitionMath.onPageTransitionSettled(
+            state = paused,
+            settled = false,
+            preserveActivePlayback = false,
+        )
+        assertEquals(AnimatedArtworkTransitionPhase.PAUSED_FALLBACK, collapsedFromPaused.phase)
+        assertEquals(0f, collapsedFromPaused.targetHandoffProgress, 1e-4f)
+
+        // 6. Setting OFF / Reduce Motion ON / Wi-Fi-only block (preserveVisualState = false) -> rolls back cleanly
+        val reduceMotionRollback = AnimatedArtworkTransitionMath.onEligibilityChanged(
+            state = paused,
+            isEligible = false,
+            preserveVisualState = false,
+        )
+        assertEquals(AnimatedArtworkTransitionPhase.PAUSED_FALLBACK, reduceMotionRollback.phase)
+        assertEquals(0f, reduceMotionRollback.targetHandoffProgress, 1e-4f)
+        assertFalse(reduceMotionRollback.firstFrameRendered)
+    }
+
+    @Test
+    fun `portrait subview close preserves warm full-bleed across playing and paused while gating cold track skips`() {
+        // Set up warm PLAYING song on Controls
+        var warm = AnimatedArtworkTransitionMath.beginRequest(
+            previous = AnimatedArtworkTransitionState(),
+            requestKey = "plugin:alb_warm:player",
+            isEligible = true,
+            pageTransitionSettled = true,
+        )
+        val warmGen = warm.requestGeneration
+        warm = AnimatedArtworkTransitionMath.onAssetResolved(warm, warmGen, true)
+        warm = AnimatedArtworkTransitionMath.onEdgeGradientReady(warm, warmGen, true)
+        warm = AnimatedArtworkTransitionMath.onFirstFrameRendered(warm, warmGen, true)
+        warm = AnimatedArtworkTransitionMath.onProgressUpdated(warm, 1f)
+
+        // 1. Open Lyrics -> unsettled with preserveActivePlayback = true + ineligible with preserveVisualState = true
+        var inLyrics = AnimatedArtworkTransitionMath.onPageTransitionSettled(warm, settled = false, preserveActivePlayback = true)
+        inLyrics = AnimatedArtworkTransitionMath.onEligibilityChanged(inLyrics, isEligible = false, preserveVisualState = true)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, inLyrics.phase)
+        assertEquals(1f, inLyrics.targetHandoffProgress, 1e-4f)
+
+        // 2. Close Lyrics while playing -> eligibility flips true & decoder emits firstFrame BEFORE detailProgress settles to 0f!
+        var closingPlaying = AnimatedArtworkTransitionMath.onEligibilityChanged(inLyrics, isEligible = true, preserveVisualState = true)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, closingPlaying.phase)
+        assertEquals(1f, closingPlaying.targetHandoffProgress, 1e-4f)
+        closingPlaying = AnimatedArtworkTransitionMath.onFirstFrameRendered(closingPlaying, warmGen, true)
+        assertEquals("Decoder callback mid-close must not demote preserved PLAYING back to LOADING", AnimatedArtworkTransitionPhase.PLAYING, closingPlaying.phase)
+        assertEquals(1f, closingPlaying.targetHandoffProgress, 1e-4f)
+        val landedPlaying = AnimatedArtworkTransitionMath.onPageTransitionSettled(closingPlaying, settled = true, preserveActivePlayback = true)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, landedPlaying.phase)
+        assertEquals(1f, landedPlaying.targetHandoffProgress, 1e-4f)
+
+        // 3. Paused inside Lyrics -> Close to Controls while STILL PAUSED -> lands at full-bleed frozen frame (1f)
+        val landedPaused = AnimatedArtworkTransitionMath.onPageTransitionSettled(inLyrics, settled = true, preserveActivePlayback = true)
+        assertEquals("Settling Controls while paused must hold full-bleed frozen frame", AnimatedArtworkTransitionPhase.PLAYING, landedPaused.phase)
+        assertEquals(1f, landedPaused.targetHandoffProgress, 1e-4f)
+        assertTrue(landedPaused.holdLastRenderedFrame)
+        val resumedAfterLand = AnimatedArtworkTransitionMath.onEligibilityChanged(landedPaused, isEligible = true, preserveVisualState = true)
+        assertEquals(AnimatedArtworkTransitionPhase.PLAYING, resumedAfterLand.phase)
+        assertEquals(1f, resumedAfterLand.targetHandoffProgress, 1e-4f)
+
+        // 4. Cold / track-skipped song inside Lyrics -> stays static during close flight, then triggers 520ms reveal on landing
+        var skipped = AnimatedArtworkTransitionMath.beginRequest(
+            previous = inLyrics,
+            requestKey = "plugin:alb_cold_skip:player",
+            isEligible = false,
+            pageTransitionSettled = false,
+        )
+        val skipGen = skipped.requestGeneration
+        skipped = AnimatedArtworkTransitionMath.onAssetResolved(skipped, skipGen, true)
+        skipped = AnimatedArtworkTransitionMath.onEdgeGradientReady(skipped, skipGen, true)
+        // Close starts: audio is playing -> ExoPlayer pre-decodes in background while detailProgress > 0
+        skipped = AnimatedArtworkTransitionMath.onEligibilityChanged(skipped, isEligible = true, preserveVisualState = true)
+        skipped = AnimatedArtworkTransitionMath.onFirstFrameRendered(skipped, skipGen, true)
+        assertEquals("Cold skipped song must stay LOADING (0f) until detailProgress lands", AnimatedArtworkTransitionPhase.LOADING, skipped.phase)
+        assertEquals(0f, skipped.targetHandoffProgress, 1e-4f)
+        // Landing at detailProgress = 0f flips pageTransitionSettled = true -> triggers clean 520ms reveal!
+        val revealed = AnimatedArtworkTransitionMath.onPageTransitionSettled(skipped, settled = true, preserveActivePlayback = true)
+        assertEquals(AnimatedArtworkTransitionPhase.HANDOFF, revealed.phase)
+        assertEquals(1f, revealed.targetHandoffProgress, 1e-4f)
+    }
 }

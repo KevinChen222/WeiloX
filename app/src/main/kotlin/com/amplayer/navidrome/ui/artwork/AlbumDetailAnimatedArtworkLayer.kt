@@ -368,7 +368,7 @@ internal fun computeFrozenFrameCaptureSize(
     }
 }
 
-private fun captureVisibleTextureFrame(
+internal fun captureVisibleTextureFrame(
     rootView: View,
     targetWindowBounds: Rect?,
     videoAspectRatio: Float?,
@@ -387,7 +387,7 @@ private fun captureVisibleTextureFrame(
     }
 }
 
-private fun findMatchingTextureView(view: View, targetWindowBounds: Rect?): TextureView? {
+internal fun findMatchingTextureView(view: View, targetWindowBounds: Rect?): TextureView? {
     if (view is TextureView && view.isAvailable && view.isShown && view.width > 0 && view.height > 0) {
         if (targetWindowBounds == null || targetWindowBounds.isEmpty) return view
         val loc = IntArray(2)

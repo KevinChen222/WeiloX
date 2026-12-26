@@ -562,4 +562,44 @@ class AnimatedArtworkContractAndAutomationTest {
             )
         }
     }
+
+    @Test
+    fun `inverted DstOut feather stops match native DstIn curve and lerpRect interpolates endpoints cleanly`() {
+        val stops = buildInvertedFeatherStops(FeatheredAnimatedArtworkView.DEFAULT_FEATHER_BOTTOM_FRACTION)
+        assertEquals(FeatheredAnimatedArtworkView.FEATHER_STOP_FRACTIONS.size + 1, stops.size)
+        assertEquals(0f, stops[0].first, 1e-5f)
+        assertEquals(0f, stops[0].second.alpha, 1e-5f)
+        for (i in FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS.indices) {
+            val expectedEraseAlpha = 1f - FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS[i]
+            assertEquals(
+                "DstOut stop $i must invert DstIn alpha 1:1",
+                expectedEraseAlpha,
+                stops[i + 1].second.alpha,
+                0.002f,
+            )
+            if (i > 0) {
+                assertTrue(
+                    "DstOut erase alpha must be monotonically non-decreasing",
+                    stops[i + 1].second.alpha >= stops[i].second.alpha - 1e-5f,
+                )
+            }
+        }
+
+        val start = androidx.compose.ui.geometry.Rect(0f, 0f, 1080f, 1300f)
+        val end = androidx.compose.ui.geometry.Rect(84f, 210f, 258f, 384f)
+        assertEquals(start, lerpRect(start, end, 0f))
+        assertEquals(end, lerpRect(start, end, 1f))
+        val mid = lerpRect(start, end, 0.5f)
+        assertEquals(42f, mid.left, 1e-4f)
+        assertEquals(105f, mid.top, 1e-4f)
+        assertEquals(669f, mid.right, 1e-4f)
+        assertEquals(842f, mid.bottom, 1e-4f)
+
+        val holder = NowPlayingAnimatedFrameHolder()
+        val heroRect = androidx.compose.ui.geometry.Rect(60f, 220f, 1020f, 1180f)
+        holder.heroArtworkRect = heroRect
+        assertNull(holder.frameFor("srv:a:player"))
+        holder.clearFrame()
+        assertEquals("Clearing frame on track skip must preserve measured heroArtworkRect", heroRect, holder.heroArtworkRect)
+    }
 }

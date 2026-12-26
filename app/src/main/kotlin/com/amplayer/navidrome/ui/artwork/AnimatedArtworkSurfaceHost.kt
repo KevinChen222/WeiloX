@@ -134,16 +134,20 @@ internal fun rememberAnimatedArtworkRuntime(): AnimatedArtworkRuntime? {
 @Immutable
 internal data class AnimatedArtworkPageState(
     val transition: AnimatedArtworkTransitionState,
-    val handoffProgress: Float,
+    val handoffProgressProvider: () -> Float = { 0f },
     val spec: PluginAnimatedArtworkSpec?,
     val edgeSample: AnimatedArtworkEdgeSample?,
     val albumMeltSpec: AlbumDetailMeltGradientSpec?,
     val nowPlayingMeltSpec: NowPlayingMeltGradientSpec?,
     val videoAspectRatio: Float?,
     val isDecoderFirstFrameLive: Boolean = false,
+    val isDecoderActivelyDecoding: Boolean = false,
 ) {
+    val handoffProgress: Float
+        get() = handoffProgressProvider()
+
     val snapshot: AnimatedArtworkHandoffSnapshot
-        get() = AnimatedArtworkTransitionMath.evaluateHandoff(handoffProgress)
+        get() = AnimatedArtworkTransitionMath.evaluateHandoff(handoffProgressProvider())
 }
 
 @Composable
@@ -293,10 +297,17 @@ internal fun rememberAnimatedArtworkPageState(
             preserveActivePlayback = preserveActivePlaybackDuringTransition,
         )
     }
-    val preserveVisualOnPause = owner == AnimatedArtworkOwner.ALBUM &&
-        prefs.enabled &&
-        !reduceMotion &&
-        resolvedSpec?.hasPlayableVideo == true
+    val preserveVisualOnPause = when (owner) {
+        AnimatedArtworkOwner.ALBUM ->
+            prefs.enabled && !reduceMotion && resolvedSpec?.hasPlayableVideo == true
+        AnimatedArtworkOwner.PLAYER ->
+            prefs.enabled &&
+                !reduceMotion &&
+                resolvedSpec?.hasPlayableVideo == true &&
+                isVisible &&
+                decision.pauseReason != AnimatedArtworkVideoPoolPolicy.REASON_WIFI_ONLY_BLOCKED
+        AnimatedArtworkOwner.NONE -> false
+    }
     val effectiveOwnerEligible = isOwnerEligible && !isExiting
     LaunchedEffect(effectiveOwnerEligible, preserveVisualOnPause, resolvedSpec, preferredUrl, transition.requestGeneration) {
         transition = AnimatedArtworkTransitionMath.onEligibilityChanged(
@@ -405,17 +416,20 @@ internal fun rememberAnimatedArtworkPageState(
         decoderState.firstFrameRendered &&
         decoderState.hasAttachedSurface &&
         !decoderState.hasError
+    val isDecoderActivelyDecoding = isDecoderFirstFrameLive && decoderState.isDecoding
+    val handoffProgressProvider = remember(handoffAnim) { { handoffAnim.value } }
     val albumMelt = remember(edgeSample) { edgeSample?.let(AnimatedArtworkEdgeSampler::buildAlbumDetailMeltSpec) }
     val playerMelt = remember(edgeSample) { edgeSample?.let(AnimatedArtworkEdgeSampler::buildNowPlayingMeltSpec) }
     return AnimatedArtworkPageState(
         transition = transition,
-        handoffProgress = handoffAnim.value,
+        handoffProgressProvider = handoffProgressProvider,
         spec = resolvedSpec,
         edgeSample = edgeSample,
         albumMeltSpec = albumMelt,
         nowPlayingMeltSpec = playerMelt,
         videoAspectRatio = decoderState.videoAspectRatio ?: resolvedSpec?.normalizedAspectRatio,
         isDecoderFirstFrameLive = isDecoderFirstFrameLive,
+        isDecoderActivelyDecoding = isDecoderActivelyDecoding,
     )
 }
 

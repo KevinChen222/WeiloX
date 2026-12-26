@@ -334,4 +334,49 @@ class AnimatedArtworkVideoPoolPolicyTest {
         session = session.onPause(AnimatedArtworkOwner.ALBUM)
         assertEquals(null, session.pendingAlbumAcquire)
     }
+
+    @Test
+    fun `reconcilePublishedState strictly publishes PAUSED_FALLBACK with zero active decoders during PLAYER visual hold`() {
+        val reasons = listOf(
+            AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED,
+            AnimatedArtworkVideoPoolPolicy.REASON_LYRICS_OR_QUEUE_ACTIVE,
+            AnimatedArtworkVideoPoolPolicy.REASON_BACKGROUND_OR_SCREEN_OFF,
+        )
+        for (reason in reasons) {
+            // Even when UI holds visual phase PLAYING on a frozen frame, telemetry MUST report PAUSED_FALLBACK & 0 decoders
+            val reconciled = AnimatedArtworkVideoPoolPolicy.reconcilePublishedState(
+                owner = AnimatedArtworkOwner.PLAYER,
+                requestedPhase = AnimatedArtworkPlaybackPhase.PLAYING,
+                isOwnerEligible = false,
+                isDecoding = false,
+                hasAttachedSurface = true,
+                hasFirstFrame = true,
+                hasError = false,
+                hasAsset = true,
+                pauseReason = reason,
+            )
+            assertEquals(AnimatedArtworkOwner.PLAYER, reconciled.owner)
+            assertEquals(AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK, reconciled.phase)
+            assertEquals(0, reconciled.activeDecoders)
+            assertFalse(reconciled.firstFrameRendered)
+            assertEquals(reason, reconciled.pauseReason)
+
+            // Even if decoder flag is transiently still true during pause tear-down, !isOwnerEligible forces 0 decoders
+            val transientDecode = AnimatedArtworkVideoPoolPolicy.reconcilePublishedState(
+                owner = AnimatedArtworkOwner.PLAYER,
+                requestedPhase = AnimatedArtworkPlaybackPhase.PLAYING,
+                isOwnerEligible = false,
+                isDecoding = true,
+                hasAttachedSurface = true,
+                hasFirstFrame = true,
+                hasError = false,
+                hasAsset = true,
+                pauseReason = reason,
+            )
+            assertEquals(AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK, transientDecode.phase)
+            assertEquals(0, transientDecode.activeDecoders)
+            assertFalse(transientDecode.firstFrameRendered)
+            assertEquals(reason, transientDecode.pauseReason)
+        }
+    }
 }

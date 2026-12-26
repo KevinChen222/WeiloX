@@ -225,9 +225,24 @@ object AnimatedArtworkTransitionMath {
             )
         }
         if (state.isEligible) return state
+        val wasPreservedActive = state.hasAsset &&
+            (state.phase == AnimatedArtworkTransitionPhase.PLAYING ||
+                state.phase == AnimatedArtworkTransitionPhase.HANDOFF)
+        if (wasPreservedActive && !state.pageTransitionSettled && preserveVisualState) {
+            return state.copy(
+                isEligible = true,
+                holdLastRenderedFrame = false,
+            )
+        }
         val updated = state.copy(
             isEligible = true,
-            phase = if (state.hasAsset) AnimatedArtworkTransitionPhase.LOADING else AnimatedArtworkTransitionPhase.IDLE,
+            phase = if (wasPreservedActive) {
+                state.phase
+            } else if (state.hasAsset) {
+                AnimatedArtworkTransitionPhase.LOADING
+            } else {
+                AnimatedArtworkTransitionPhase.IDLE
+            },
         )
         return reconcilePhase(updated)
     }
@@ -259,7 +274,9 @@ object AnimatedArtworkTransitionMath {
             else -> state.phase
         }
         val holdLast = state.holdLastRenderedFrame && clamped > VISIBLE_THRESHOLD &&
-            (nextPhase == AnimatedArtworkTransitionPhase.PAUSED_FALLBACK || nextPhase == AnimatedArtworkTransitionPhase.ERROR)
+            (nextPhase == AnimatedArtworkTransitionPhase.PAUSED_FALLBACK ||
+                nextPhase == AnimatedArtworkTransitionPhase.ERROR ||
+                !state.isEligible)
         return state.copy(
             phase = nextPhase,
             handoffProgress = clamped,
@@ -335,6 +352,90 @@ object AnimatedArtworkTransitionMath {
         return (smoothstep(((p - 0.18f) / 0.50f).coerceIn(0f, 1f)) * blend).coerceIn(0f, 1f)
     }
 
+    /**
+     * Final melt backdrop opacity (`[0f, 1f]`) for portrait Now Playing sub-view transitions.
+     * Dissolves smoothly to `0f` across `detailProgress in [0.00f, 0.62f]` in lockstep with
+     * `FluidArtworkBackground.darkenBoost`, and evaluates to `0f` when [dynamicBlend] is inactive.
+     */
+    fun computeNowPlayingSubViewMeltAlpha(
+        detailProgress: Float,
+        dynamicBlend: Float,
+    ): Float {
+        val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
+        if (blend <= VISIBLE_THRESHOLD) return 0f
+        val p = if (detailProgress.isFinite()) detailProgress.coerceIn(0f, 1f) else 0f
+        val fadeT = smoothstep((p / 0.62f).coerceIn(0f, 1f))
+        return (smoothstep(blend) * (1f - fadeT)).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Opacity (`[0f, 1f]`) of the captured dynamic video frame layered over the static cover
+     * during portrait Now Playing sub-view morphs (`1f` near Controls, crossfading to `0f` across
+     * `detailProgress in [0.12f, 0.72f]` so the compact header thumbnail lands purely static).
+     */
+    fun computeNowPlayingSubViewFrameAlpha(
+        detailProgress: Float,
+        dynamicBlend: Float,
+    ): Float {
+        val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
+        if (blend <= VISIBLE_THRESHOLD) return 0f
+        val p = if (detailProgress.isFinite()) detailProgress.coerceIn(0f, 1f) else 0f
+        val crossfadeT = smoothstep(((p - 0.12f) / 0.60f).coerceIn(0f, 1f))
+        return (smoothstep(blend) * (1f - crossfadeT)).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Strength (`[0f, 1f]`) of the bottom edge feather mask on the flying Now Playing dynamic
+     * cover (`1f` at full-bleed Controls parity, clearing smoothly across `detailProgress in
+     * [0.00f, 0.32f]` so the shrinking card gains a crisp bottom edge well before landing).
+     */
+    fun computeNowPlayingSubViewFeatherStrength(
+        detailProgress: Float,
+        dynamicBlend: Float,
+    ): Float {
+        val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
+        if (blend <= VISIBLE_THRESHOLD) return 0f
+        val p = if (detailProgress.isFinite()) detailProgress.coerceIn(0f, 1f) else 0f
+        val clearT = smoothstep((p / 0.32f).coerceIn(0f, 1f))
+        return (smoothstep(blend) * (1f - clearT)).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Dynamic corner radius in dp for the portrait Now Playing sub-view morph cover: interpolates
+     * `0dp -> compactCornerDp` when full-bleed dynamic artwork is active, and reduces to linear
+     * `staticHeroCornerDp -> compactCornerDp` when [dynamicBlend] is `0f`.
+     */
+    fun computeNowPlayingSubViewDynamicCornerDp(
+        detailProgress: Float,
+        dynamicBlend: Float,
+        staticHeroCornerDp: Float = 12f,
+        compactCornerDp: Float = 8f,
+    ): Float {
+        val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
+        val p = if (detailProgress.isFinite()) detailProgress.coerceIn(0f, 1f) else 0f
+        val startCorner = staticHeroCornerDp * (1f - smoothstep(blend))
+        val t = if (blend > VISIBLE_THRESHOLD) smoothstep(p) else p
+        return (startCorner + (compactCornerDp - startCorner) * t).coerceAtLeast(0f)
+    }
+
+    /**
+     * White hairline border alpha (`[0f, 1f]`) for the portrait Now Playing sub-view morph cover:
+     * interpolates `0f -> compactBorderAlpha` when full-bleed dynamic artwork is active, and
+     * reduces to linear `staticHeroBorderAlpha -> compactBorderAlpha` when [dynamicBlend] is `0f`.
+     */
+    fun computeNowPlayingSubViewDynamicBorderAlpha(
+        detailProgress: Float,
+        dynamicBlend: Float,
+        staticHeroBorderAlpha: Float = 0.10f,
+        compactBorderAlpha: Float = 0.14f,
+    ): Float {
+        val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
+        val p = if (detailProgress.isFinite()) detailProgress.coerceIn(0f, 1f) else 0f
+        val startAlpha = staticHeroBorderAlpha * (1f - smoothstep(blend))
+        val t = if (blend > VISIBLE_THRESHOLD) smoothstep(p) else p
+        return (startAlpha + (compactBorderAlpha - startAlpha) * t).coerceIn(0f, 1f)
+    }
+
     fun smoothstep(t: Float): Float {
         val x = t.coerceIn(0f, 1f)
         return x * x * (3f - 2f * x)
@@ -342,7 +443,12 @@ object AnimatedArtworkTransitionMath {
 
     private fun reconcilePhase(state: AnimatedArtworkTransitionState): AnimatedArtworkTransitionState {
         if (state.phase == AnimatedArtworkTransitionPhase.ERROR) return state
-        if (!state.isEligible || !state.hasAsset) {
+        val isActiveVisualPhase = state.phase == AnimatedArtworkTransitionPhase.PLAYING ||
+            state.phase == AnimatedArtworkTransitionPhase.HANDOFF
+        if (!state.isEligible) {
+            if (state.hasAsset && state.holdLastRenderedFrame && isActiveVisualPhase) {
+                return state
+            }
             return state.copy(
                 phase = if (state.handoffProgress > VISIBLE_THRESHOLD) {
                     AnimatedArtworkTransitionPhase.PAUSED_FALLBACK
@@ -351,7 +457,20 @@ object AnimatedArtworkTransitionMath {
                 },
             )
         }
-        return if (state.canStartHandoff) {
+        if (!state.hasAsset) {
+            return state.copy(
+                phase = if (state.handoffProgress > VISIBLE_THRESHOLD) {
+                    AnimatedArtworkTransitionPhase.PAUSED_FALLBACK
+                } else {
+                    AnimatedArtworkTransitionPhase.IDLE
+                },
+            )
+        }
+        val preservedActiveDuringTransition = !state.pageTransitionSettled &&
+            isActiveVisualPhase &&
+            state.firstFrameRendered &&
+            state.edgeGradientReady
+        return if (state.canStartHandoff || preservedActiveDuringTransition) {
             val next = if (state.handoffProgress >= COMPLETE_THRESHOLD) {
                 AnimatedArtworkTransitionPhase.PLAYING
             } else {

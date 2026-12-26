@@ -44,6 +44,7 @@ import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.components.computeAmbientShadowAlpha
 import com.amplayer.navidrome.core.designsystem.components.computeArtworkDropShadowParams
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -56,6 +57,7 @@ import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.ui.artwork.LocalNowPlayingAnimatedHandoffProgress
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
@@ -271,7 +273,7 @@ internal object NowPlayingSubViewCoverShadowMath {
  * curvature snap while keeping 120Hz motion strictly in the draw phase.
  */
 @Immutable
-private data class SubViewMorphArtworkShape(
+internal data class SubViewMorphArtworkShape(
     private val rect: Rect,
     private val cornerRadiusDp: Float,
 ) : Shape {
@@ -285,19 +287,10 @@ private data class SubViewMorphArtworkShape(
         val maxR = minOf(w, h) * 0.5f
         val rPx = with(density) { cornerRadiusDp.dp.toPx() }.coerceIn(0f, maxR)
         if (rPx <= 0.5f) {
-            return Outline.Rectangle(
-                Rect(
-                    left = rect.left,
-                    top = rect.top,
-                    right = rect.left + w,
-                    bottom = rect.top + h,
-                ),
-            )
+            return Outline.Rectangle(Rect(rect.left, rect.top, rect.left + w, rect.top + h))
         }
         val baseOutline = MochiRoundedRectangle(cornerRadiusDp.dp).createOutline(
-            size = Size(w, h),
-            layoutDirection = layoutDirection,
-            density = density,
+            size = Size(w, h), layoutDirection = layoutDirection, density = density,
         )
         return when (baseOutline) {
             is Outline.Generic -> {
@@ -358,6 +351,7 @@ internal fun NowPlayingSubViewArtworkShadowLayer(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
+    val animatedHandoffProvider = LocalNowPlayingAnimatedHandoffProgress.current
     val heroWidthDp = with(density) { heroRect.width.coerceAtLeast(1f).toDp() }
     val heroHeightDp = with(density) { heroRect.height.coerceAtLeast(1f).toDp() }
     val shadowColorStops = remember(shadowColor) {
@@ -380,7 +374,8 @@ internal fun NowPlayingSubViewArtworkShadowLayer(
             modifier = Modifier
                 .size(width = heroWidthDp, height = heroHeightDp)
                 .graphicsLayer {
-                    if (!visibleForSheetProvider() || !isMorphingProvider()) {
+                    val dynamicActive = (animatedHandoffProvider?.invoke() ?: 0f) > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
+                    if (!visibleForSheetProvider() || !isMorphingProvider() || dynamicActive) {
                         alpha = 0f
                         return@graphicsLayer
                     }
@@ -431,7 +426,8 @@ internal fun NowPlayingSubViewArtworkShadowLayer(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    if (!visibleForSheetProvider() || !isMorphingProvider()) return@drawBehind
+                    val dynamicActive = (animatedHandoffProvider?.invoke() ?: 0f) > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
+                    if (!visibleForSheetProvider() || !isMorphingProvider() || dynamicActive) return@drawBehind
                     val cp = coverProgressProvider()
                     val shadow = NowPlayingSubViewCoverShadowMath.computeShadowFrame(
                         coverProgress = cp,
@@ -480,6 +476,7 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
     val context = LocalContext.current
     val density = LocalDensity.current
     val colors = AmTheme.colors
+    val animatedHandoffProvider = LocalNowPlayingAnimatedHandoffProgress.current
     // Size the inner artwork box to the unscaled resting hero frame so GPU scaling matches
     // AmNowPlayingArtwork's breathScale sampling (1.0f playing / 0.78f paused) with zero rounding drift.
     val baseWidthDp = with(density) { heroRect.width.coerceAtLeast(1f).toDp() }
@@ -511,7 +508,8 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
-                if (!visibleForSheetProvider() || !isMorphingProvider()) {
+                val dynamicActive = (animatedHandoffProvider?.invoke() ?: 0f) > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
+                if (!visibleForSheetProvider() || !isMorphingProvider() || dynamicActive) {
                     alpha = 0f
                     clip = false
                 } else {
@@ -536,7 +534,8 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
             modifier = Modifier
                 .size(width = baseWidthDp, height = baseHeightDp)
                 .graphicsLayer {
-                    if (!visibleForSheetProvider() || !isMorphingProvider()) {
+                    val dynamicActive = (animatedHandoffProvider?.invoke() ?: 0f) > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
+                    if (!visibleForSheetProvider() || !isMorphingProvider() || dynamicActive) {
                         alpha = 0f
                     } else {
                         val geom = NowPlayingSubViewCoverShadowMath.computeCoverGeometry(
@@ -609,7 +608,8 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
                 .fillMaxSize()
                 .graphicsLayer {}
                 .drawBehind {
-                    if (!visibleForSheetProvider() || !isMorphingProvider()) return@drawBehind
+                    val dynamicActive = (animatedHandoffProvider?.invoke() ?: 0f) > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
+                    if (!visibleForSheetProvider() || !isMorphingProvider() || dynamicActive) return@drawBehind
                     val geom = NowPlayingSubViewCoverShadowMath.computeCoverGeometry(
                         coverProgress = coverProgressProvider(),
                         heroRect = heroRect,

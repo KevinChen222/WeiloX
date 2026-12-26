@@ -84,6 +84,7 @@ import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import com.amplayer.navidrome.ui.PrewarmQueueArtwork
 import com.amplayer.navidrome.ui.artwork.LocalNowPlayingAnimatedHandoffProgress
 import com.amplayer.navidrome.ui.artwork.NowPlayingAnimatedArtworkBackdropLayer
+import com.amplayer.navidrome.ui.artwork.NowPlayingAnimatedSubViewMorphOverlay
 import com.amplayer.navidrome.ui.artwork.rememberNowPlayingAnimatedArtworkState
 import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.toRemediationActionLabelRes
@@ -179,9 +180,7 @@ fun NowPlayingFullScreen(
     val nowPlayingMenuBackdrop = rememberLiquidBackdrop()
 
     val uiController = LocalNowPlayingUiController.current ?: rememberNowPlayingUiController()
-    val detailProgress = remember {
-        Animatable(if (uiController.subView == NowPlayingSubView.CONTROLS) 0f else 1f)
-    }
+    val detailProgress = remember { Animatable(if (uiController.subView == NowPlayingSubView.CONTROLS) 0f else 1f) }
     // Continuous panel switch progress between Live Lyrics (`0f`) and Queue (`1f`)
     val detailPanelProgress = remember {
         Animatable(NowPlayingDetailSwitchMath.targetProgressFor(uiController.lastDetailSubView.toDetailPanel()))
@@ -284,9 +283,7 @@ fun NowPlayingFullScreen(
         label = "lyrics_controls_fade_shift",
     )
 
-    LaunchedEffect(isSubViewActiveForSheet) {
-        morphCallbacks.onSubViewActiveChanged?.invoke(isSubViewActiveForSheet)
-    }
+    LaunchedEffect(isSubViewActiveForSheet) { morphCallbacks.onSubViewActiveChanged?.invoke(isSubViewActiveForSheet) }
 
     LaunchedEffect(isPortraitSubViewActive) {
         morphCallbacks.onCompactArtworkAnchorActiveChanged?.invoke(isPortraitSubViewActive)
@@ -522,26 +519,19 @@ fun NowPlayingFullScreen(
     val nowPlayingGlassEnv = remember(baseGlassEnv) {
         resolveNowPlayingLiquidGlassEnvironment(baseGlassEnv)
     }
-    val (animatedArtworkRuntime, animatedArtworkState) = rememberNowPlayingAnimatedArtworkState(
-        currentSong = currentSong, staticBitmap = ambient.bitmap?.bitmap,
-        isExpanded = isExpanded, isMorphSettled = isMorphSettled,
-        isAudioPlaying = playbackState.isPlaying, isSubViewBlocking = uiController.subView != NowPlayingSubView.CONTROLS,
+    val animatedArtwork = rememberNowPlayingAnimatedArtworkState(
+        currentSong = currentSong, staticBitmap = ambient.bitmap?.bitmap, isExpanded = isExpanded,
+        isMorphSettled = isMorphSettled, isAudioPlaying = playbackState.isPlaying,
+        isSubViewBlocking = isPortraitSubViewActive, isWideLayout = isWideLayout, detailProgress = detailProgress,
     )
     val stageMediaState = NowPlayingStageMediaState(currentSong, playbackState, playbackSettings, lyricsState, mediaInfo, ambient)
     CompositionLocalProvider(
         LocalLiquidGlassEnvironment provides nowPlayingGlassEnv,
         LocalLiquidGlassPalette provides glassPalette,
-        LocalNowPlayingAnimatedHandoffProgress provides { animatedArtworkState.handoffProgress },
+        LocalNowPlayingAnimatedHandoffProgress provides animatedArtwork.pageState.handoffProgressProvider,
     ) {
         ProvideWeiloMochiBackdrop(nowPlayingMenuBackdrop) {
-            Box(
-                modifier = modifier
-                    .fillMaxSize()
-                    .onGloballyPositioned { coords ->
-                        fullScreenRootCoords = coords
-                    }
-                    .testTag("now_playing_console"),
-            ) {
+            Box(modifier = modifier.fillMaxSize().onGloballyPositioned { fullScreenRootCoords = it }.testTag("now_playing_console")) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -578,7 +568,10 @@ fun NowPlayingFullScreen(
                             )
                             .testTag("fluid_artwork_background"),
                     )
-                    NowPlayingAnimatedArtworkBackdropLayer(animatedArtworkRuntime, animatedArtworkState, Modifier.fillMaxSize())
+                    NowPlayingAnimatedArtworkBackdropLayer(
+                        animatedArtwork, isWideLayout, playbackState.isPlaying, isPortraitSubViewActive,
+                        { detailProgress.value }, { compactHeaderArtRect != null }, Modifier.fillMaxSize(),
+                    )
 
                     CompositionLocalProvider(LocalLiquidBackdrop provides activeNowPlayingBackdrop) {
                         Column(
@@ -737,7 +730,7 @@ fun NowPlayingFullScreen(
                                         onLongPressFavorite = openFavoriteLongPressRating,
                                         onOpenGoToMenu = menuHandlers.openGoToMenu,
                                         onOpenGoToSheet = menuHandlers.openGoToSheet,
-                                        onHeroArtworkBoundsChanged = morphCallbacks.onHeroArtworkBoundsChanged,
+                                        onHeroArtworkBoundsChanged = { animatedArtwork.frameHolder.heroArtworkRect = it; morphCallbacks.onHeroArtworkBoundsChanged?.invoke(it) },
                                         onGoToAnchorBoundsChanged = { controlsGoToAnchorRect = it },
                                         onArtworkClick = {
                                             if (isMorphSettled && !currentSong?.coverArtId.isNullOrBlank()) {
@@ -780,7 +773,7 @@ fun NowPlayingFullScreen(
                                     lyricsActions = lyricsActions,
                                     stageActions = NowPlayingPortraitStageActions(
                                         onSubViewChange = uiController::openSubView,
-                                        onHeroArtworkBoundsChanged = morphCallbacks.onHeroArtworkBoundsChanged,
+                                        onHeroArtworkBoundsChanged = { animatedArtwork.frameHolder.heroArtworkRect = it; morphCallbacks.onHeroArtworkBoundsChanged?.invoke(it) },
                                         onCompactArtworkBoundsChanged = morphCallbacks.onCompactArtworkBoundsChanged,
                                         onCompactHeaderArtRectChanged = { compactHeaderArtRect = it },
                                         onControlsGoToAnchorRectChanged = { controlsGoToAnchorRect = it },
@@ -810,6 +803,13 @@ fun NowPlayingFullScreen(
                             }
                         }
                     }
+                    NowPlayingAnimatedSubViewMorphOverlay(
+                        binding = animatedArtwork, currentSong = currentSong,
+                        isTargetControls = uiController.subView == NowPlayingSubView.CONTROLS,
+                        isWideLayout = isWideLayout, detailProgress = detailProgress,
+                        expandProgress = expandProgress, rootCoordinatesProvider = { fullScreenRootCoords },
+                        compactHeaderArtRect = compactHeaderArtRect,
+                    )
                 }
 
                 // Mounted as a sibling outside nowPlayingMenuBackdrop so live glass samples and blurs
