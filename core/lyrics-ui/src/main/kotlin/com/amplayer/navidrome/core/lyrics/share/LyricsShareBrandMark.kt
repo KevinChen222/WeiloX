@@ -3,7 +3,7 @@ package com.amplayer.navidrome.core.lyrics.share
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint
 import android.graphics.Path as AndroidPath
-import androidx.compose.foundation.Canvas as ComposeCanvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path as ComposePath
 import androidx.compose.ui.platform.testTag
@@ -353,28 +354,40 @@ internal fun LyricsShareBrandFooter(
                         placeholderVerticalAlign = PlaceholderVerticalAlign.AboveBaseline,
                     ),
                 ) {
-                    ComposeCanvas(modifier = Modifier.fillMaxSize()) {
-                        val polygons = LyricsShareBrandMark.projectPolygons(
-                            left = 0f,
-                            top = 0f,
-                            heightPx = size.height,
-                            isLight = isLight,
-                        )
-                        for (polygon in polygons) {
-                            val coords = polygon.coordinates
-                            if (coords.size < 6) continue
-                            val path = ComposePath().apply {
-                                moveTo(coords[0], coords[1])
-                                var i = 2
-                                while (i < coords.size) {
-                                    lineTo(coords[i], coords[i + 1])
-                                    i += 2
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithCache {
+                                val cachedPaths = LyricsShareBrandMark.projectPolygons(
+                                    left = 0f,
+                                    top = 0f,
+                                    heightPx = size.height,
+                                    isLight = isLight,
+                                ).mapNotNull { polygon ->
+                                    val coords = polygon.coordinates
+                                    if (coords.size < 6) {
+                                        null
+                                    } else {
+                                        val path = ComposePath().apply {
+                                            moveTo(coords[0], coords[1])
+                                            var i = 2
+                                            while (i < coords.size) {
+                                                lineTo(coords[i], coords[i + 1])
+                                                i += 2
+                                            }
+                                            close()
+                                        }
+                                        path to Color(polygon.colorArgb)
+                                    }
                                 }
-                                close()
-                            }
-                            drawPath(path = path, color = Color(polygon.colorArgb))
-                        }
-                    }
+                                onDrawBehind {
+                                    for (i in cachedPaths.indices) {
+                                        val (path, color) = cachedPaths[i]
+                                        drawPath(path = path, color = color)
+                                    }
+                                }
+                            },
+                    )
                 },
             )
         }
