@@ -293,6 +293,10 @@ object PluginScriptVerifier {
             )
         }
 
+        if (preview.scrobblePolicy.isCustom && !preview.capabilities.supportsScrobble) {
+            warnings.add("scrobblePolicy is declared, but the plugin does not export a 'scrobble' hook")
+        }
+
         val netPolicy = preview.networkPolicy
         if (netPolicy.allowPrivateNetwork) {
             warnings.add("networkPolicy.allowPrivateNetwork is true (grants LAN/loopback access; user confirmation required on update)")

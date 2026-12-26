@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.model.UsbDacDevicePreference
@@ -61,6 +62,8 @@ data class PlaybackSettings(
     val streamingQualityCeiling: AudioQualityTier = AudioQualityTier.HI_RES,
     val playPauseFadeEnabled: Boolean = DEFAULT_PLAY_PAUSE_FADE_ENABLED,
     val playPauseFadeDurationMs: Int = DEFAULT_PLAY_PAUSE_FADE_MS,
+    val scrobbleHistorySyncEnabled: Boolean = DEFAULT_SCROBBLE_HISTORY_SYNC_ENABLED,
+    val disabledScrobbleServerIds: Set<String> = emptySet(),
 ) {
     init {
         require(replayGainPreAmpDb.isFinite() && replayGainPreAmpDb in MIN_PRE_AMP_DB..MAX_PRE_AMP_DB) {
@@ -91,6 +94,12 @@ data class PlaybackSettings(
 
     val outputDeviceMode: AudioOutputDeviceMode
         get() = if (usbExclusiveEnabled) AudioOutputDeviceMode.USB_EXCLUSIVE else AudioOutputDeviceMode.SYSTEM
+
+    fun isServerScrobbleSyncEnabled(serverId: ServerId): Boolean =
+        serverId.value !in disabledScrobbleServerIds
+
+    fun isScrobbleSyncEnabledFor(serverId: ServerId): Boolean =
+        scrobbleHistorySyncEnabled && isServerScrobbleSyncEnabled(serverId)
 
     fun resolvedDsdOutputModeForUsb(deviceKey: String?): DsdOutputMode =
         deviceKey?.let { usbDevicePreferences[it]?.preferredDsdMode } ?: dsdOutputMode
@@ -198,6 +207,7 @@ data class PlaybackSettings(
         const val MAX_PLAY_PAUSE_FADE_MS: Int = 1_000
         const val DEFAULT_PLAY_PAUSE_FADE_MS: Int = 200
         const val PLAY_PAUSE_FADE_STEP_MS: Int = 50
+        const val DEFAULT_SCROBBLE_HISTORY_SYNC_ENABLED: Boolean = true
 
         fun sanitizePlayPauseFadeDurationMs(durationMs: Int): Int {
             val clamped = durationMs.coerceIn(MIN_PLAY_PAUSE_FADE_MS, MAX_PLAY_PAUSE_FADE_MS)
@@ -307,6 +317,19 @@ interface PlaybackSettingsRepository {
 
     suspend fun updatePlayPauseFadeDurationMs(durationMs: Int) =
         updateSettings { it.copy(playPauseFadeDurationMs = PlaybackSettings.sanitizePlayPauseFadeDurationMs(durationMs)) }
+
+    suspend fun updateScrobbleHistorySyncEnabled(enabled: Boolean) =
+        updateSettings { it.copy(scrobbleHistorySyncEnabled = enabled) }
+
+    suspend fun updateServerScrobbleSyncEnabled(serverId: ServerId, enabled: Boolean) =
+        updateSettings { current ->
+            val nextDisabled = if (enabled) {
+                current.disabledScrobbleServerIds - serverId.value
+            } else {
+                current.disabledScrobbleServerIds + serverId.value
+            }
+            current.copy(disabledScrobbleServerIds = nextDisabled)
+        }
 
     suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings)
 }

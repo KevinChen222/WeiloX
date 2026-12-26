@@ -7,10 +7,12 @@ import com.amplayer.navidrome.core.source.PluginQrAuthSpec
 import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
+import com.amplayer.navidrome.core.source.PluginScrobblePolicy
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
 import com.amplayer.navidrome.core.source.PluginVariableOption
 import com.amplayer.navidrome.core.source.PluginVariableType
 import com.amplayer.navidrome.core.source.PluginWebAuthSpec
+import com.amplayer.navidrome.core.source.ScrobbleSubmissionTiming
 import java.util.Locale
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.serialization.Serializable
@@ -50,6 +52,37 @@ data class ManifestRequestPolicy(
         allowPreload = allowPreload,
         allowDownload = allowDownload,
         maxPlaylistBatchSize = maxPlaylistBatchSize,
+    )
+}
+
+@Serializable
+data class ManifestScrobblePolicy(
+    val supportsNowPlaying: Boolean? = null,
+    val submissionTiming: String? = null,
+    val maxBatchSize: Int? = null,
+    val minListenSeconds: Int? = null,
+    val minListenRatio: Double? = null,
+    val supportsPodcastProgress: Boolean? = null,
+    val podcastProgressIntervalSec: Int? = null,
+    val requiresAuth: Boolean? = null,
+) {
+    fun validateErrors(): List<String> = PluginScrobblePolicy.validateRaw(
+        submissionTimingRaw = submissionTiming,
+        maxBatchSize = maxBatchSize,
+        minListenSeconds = minListenSeconds,
+        minListenRatio = minListenRatio,
+        podcastProgressIntervalSec = podcastProgressIntervalSec,
+    )
+
+    fun toDomain(): PluginScrobblePolicy = PluginScrobblePolicy.createClamped(
+        supportsNowPlaying = supportsNowPlaying,
+        submissionTiming = submissionTiming?.let(ScrobbleSubmissionTiming::fromWireKey),
+        maxBatchSize = maxBatchSize,
+        minListenSeconds = minListenSeconds,
+        minListenRatio = minListenRatio,
+        supportsPodcastProgress = supportsPodcastProgress,
+        podcastProgressIntervalSec = podcastProgressIntervalSec,
+        requiresAuth = requiresAuth,
     )
 }
 
@@ -212,6 +245,7 @@ data class PluginPackageManifest(
     val primaryKey: List<String>? = null,
     val networkPolicy: ManifestNetworkPolicy? = null,
     val requestPolicy: ManifestRequestPolicy? = null,
+    val scrobblePolicy: ManifestScrobblePolicy? = null,
     val requestHeaders: List<ManifestRequestHeaderRule>? = null,
     val userVariables: List<ManifestUserVariable>? = null,
     val webAuth: ManifestWebAuth? = null,
@@ -266,6 +300,9 @@ data class PluginPackageManifest(
             require(qr.pollIntervalMs >= PluginQrAuthSpec.MIN_POLL_INTERVAL_MS) {
                 "plugin.json qrAuth.pollIntervalMs (${qr.pollIntervalMs}) must be >= ${PluginQrAuthSpec.MIN_POLL_INTERVAL_MS}"
             }
+        }
+        scrobblePolicy?.validateErrors()?.firstOrNull()?.let { err ->
+            throw IllegalArgumentException("plugin.json $err")
         }
     }
 

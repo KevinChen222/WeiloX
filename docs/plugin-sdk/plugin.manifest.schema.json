@@ -118,6 +118,9 @@
     "requestPolicy": {
       "$ref": "#/definitions/requestPolicy"
     },
+    "scrobblePolicy": {
+      "$ref": "#/definitions/scrobblePolicy"
+    },
     "requestHeaders": {
       "type": "array",
       "description": "Declarative media request header rules applied by WeiloX when fetching artwork (`\"image\"`) or audio streams (`\"audio\"`).",
@@ -244,6 +247,62 @@
           "maximum": 100,
           "default": 25,
           "description": "Optional maximum number of tracks sent per sequential playlist add/remove batch (host-clamped to 1..100, default 25)."
+        }
+      }
+    },
+    "scrobblePolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional listening history (scrobble) lifecycle, batching, podcast progress, and authentication gate policy. When omitted, legacy Subsonic/Navidrome threshold defaults apply.",
+      "properties": {
+        "supportsNowPlaying": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether the host sends real-time `submission: false` (`now_playing`) notifications when playback starts."
+        },
+        "submissionTiming": {
+          "type": "string",
+          "enum": ["threshold", "track_end"],
+          "default": "threshold",
+          "description": "Submission lifecycle mode: `\"threshold\"` emits once minimum listen threshold is crossed; `\"track_end\"` settles final `playedDurationMs`, `endPositionMs`, `endedAtEpochMs`, and `endReason` when a playback round finishes (with crash-safe local drafts)."
+        },
+        "maxBatchSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 50,
+          "description": "Maximum number of pending scrobble items sent per offline replay batch (`1..50`, default `50`)."
+        },
+        "minListenSeconds": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 240,
+          "default": 30,
+          "description": "Minimum effective listened seconds required before submitting (`5..240`, default `30`)."
+        },
+        "minListenRatio": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0,
+          "default": 0.5,
+          "description": "Minimum effective listened ratio of track duration (`0.0..1.0`, default `0.5`)."
+        },
+        "supportsPodcastProgress": {
+          "type": "boolean",
+          "default": false,
+          "description": "When `true`, lifts the default podcast scrobble filter and reports `eventType: \"progress\"` on pause/switch/interval and `\"ended\"` on completion."
+        },
+        "podcastProgressIntervalSec": {
+          "type": "integer",
+          "minimum": 15,
+          "maximum": 600,
+          "default": 60,
+          "description": "Periodic reporting interval in seconds for podcast progress updates (`15..600`, default `60`)."
+        },
+        "requiresAuth": {
+          "type": "boolean",
+          "default": true,
+          "description": "When `true` (default), skips `scrobble` calls and offline queueing while the plugin is unauthenticated."
         }
       }
     },

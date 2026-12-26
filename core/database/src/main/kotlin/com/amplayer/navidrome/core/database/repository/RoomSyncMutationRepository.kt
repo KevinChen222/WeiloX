@@ -33,17 +33,50 @@ class RoomSyncMutationRepository @Inject constructor(
         serverId: ServerId,
         songId: String,
         playedAtEpochMs: Long,
-    ): Long {
-        require(songId.isNotBlank()) { "songId must not be blank" }
-        return syncMutationDao.enqueueScrobble(
-            PendingScrobbleEntity(
-                serverId = serverId.value,
-                songId = songId,
-                playedAtEpochMs = playedAtEpochMs,
-                retryCount = 0,
-            ),
-        )
+    ): Long = enqueueScrobble(
+        PendingScrobbleRecord(
+            serverId = serverId,
+            songId = songId,
+            playedAtEpochMs = playedAtEpochMs,
+            retryCount = 0,
+        ),
+    )
+
+    override suspend fun enqueueScrobble(record: PendingScrobbleRecord): Long {
+        require(record.songId.isNotBlank()) { "songId must not be blank" }
+        return syncMutationDao.enqueueScrobble(record.toEntity())
     }
+
+    override suspend fun deleteScrobbleDraft(serverId: ServerId, sessionKey: String) {
+        if (sessionKey.isBlank()) return
+        syncMutationDao.deleteScrobbleDraft(serverId.value, sessionKey)
+    }
+
+    override suspend fun promoteOrphanScrobbleDrafts(activeSessionKeys: Set<String>): Int {
+        val cleanKeys = activeSessionKeys.filter { it.isNotBlank() }
+        return if (cleanKeys.isEmpty()) {
+            syncMutationDao.promoteAllOrphanScrobbleDrafts()
+        } else {
+            syncMutationDao.promoteOrphanScrobbleDraftsExcluding(cleanKeys.take(SQLITE_BIND_CHUNK_SIZE))
+        }
+    }
+
+    override suspend fun pruneScrobbles(
+        serverId: ServerId,
+        maxEntries: Int,
+        minTimestampEpochMs: Long,
+    ): Int {
+        var removed = 0
+        if (minTimestampEpochMs > 0L) {
+            removed += syncMutationDao.deleteExpiredScrobbles(serverId.value, minTimestampEpochMs)
+        }
+        val safeCap = maxEntries.coerceAtLeast(1)
+        removed += syncMutationDao.deleteExcessOldestScrobbles(serverId.value, safeCap)
+        return removed
+    }
+
+    override suspend fun countPendingScrobbles(serverId: ServerId): Int =
+        syncMutationDao.countPendingScrobbles(serverId.value)
 
     override suspend fun getPendingScrobbles(
         serverId: ServerId,
@@ -207,6 +240,44 @@ internal fun PendingScrobbleEntity.toDomain(): PendingScrobbleRecord = PendingSc
     songId = songId,
     playedAtEpochMs = playedAtEpochMs,
     retryCount = retryCount,
+    songSnapshotJson = songSnapshotJson,
+    startedAtEpochMs = startedAtEpochMs,
+    endedAtEpochMs = endedAtEpochMs,
+    playedDurationMs = playedDurationMs,
+    durationMs = durationMs,
+    startPositionMs = startPositionMs,
+    endPositionMs = endPositionMs,
+    playbackSpeed = playbackSpeed,
+    endReason = endReason,
+    eventType = eventType,
+    mediaType = mediaType,
+    sourceContextJson = sourceContextJson,
+    isOfflinePlayback = isOfflinePlayback,
+    sessionKey = sessionKey,
+    isDraft = isDraft,
+)
+
+internal fun PendingScrobbleRecord.toEntity(): PendingScrobbleEntity = PendingScrobbleEntity(
+    id = id,
+    serverId = serverId.value,
+    songId = songId,
+    playedAtEpochMs = playedAtEpochMs,
+    retryCount = retryCount,
+    songSnapshotJson = songSnapshotJson,
+    startedAtEpochMs = startedAtEpochMs,
+    endedAtEpochMs = endedAtEpochMs,
+    playedDurationMs = playedDurationMs,
+    durationMs = durationMs,
+    startPositionMs = startPositionMs,
+    endPositionMs = endPositionMs,
+    playbackSpeed = playbackSpeed,
+    endReason = endReason,
+    eventType = eventType,
+    mediaType = mediaType,
+    sourceContextJson = sourceContextJson,
+    isOfflinePlayback = isOfflinePlayback,
+    sessionKey = sessionKey,
+    isDraft = isDraft,
 )
 
 internal fun PendingStarMutationEntity.toDomainOrNull(): PendingStarMutation? {

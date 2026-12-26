@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginQrAuthSpec
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
+import com.amplayer.navidrome.core.source.PluginScrobblePolicy
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
 import com.amplayer.navidrome.core.source.PluginVariableType
@@ -50,6 +51,7 @@ internal data class InstalledPackageRecord(
     val authSpec: PluginAuthSpec = PluginAuthSpec(),
     val networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
     val requestPolicy: PluginRequestPolicy = PluginRequestPolicy.DEFAULT,
+    val scrobblePolicy: PluginScrobblePolicy = PluginScrobblePolicy.DEFAULT,
     val defaultAudioByteCachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
     val defaultUrlCachePolicy: StreamCachePolicy = StreamCachePolicy.NO_STORE,
     val requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
@@ -81,6 +83,7 @@ internal data class InstalledPackageRecord(
         authSpec = authSpec,
         networkPolicy = networkPolicy,
         requestPolicy = requestPolicy,
+        scrobblePolicy = scrobblePolicy,
         instanceScopeKeys = instanceScopeKeys.toImmutableList(),
         installedAtEpochMs = installedAtEpochMs,
         updatedAtEpochMs = updatedAtEpochMs,
@@ -103,6 +106,7 @@ internal data class InstalledPackageRecord(
         authState = authState, attachedEnhancerId = attachedEnhancerId,
         lxEnhancerInfo = lxEnhancerInfo?.copy(pluginId = scopeKey, enabled = enabled),
         installedAtEpochMs = installedAt, updatedAtEpochMs = updatedAt, requestPolicy = requestPolicy,
+        scrobblePolicy = scrobblePolicy,
         defaultAudioByteCachePolicy = defaultAudioByteCachePolicy, defaultUrlCachePolicy = defaultUrlCachePolicy,
         networkPolicy = networkPolicy, requestHeaders = requestHeaders, minHostVersion = minHostVersion,
         availableUpdateVersion = availableUpdateVersion, lastUpdateCheckMs = lastUpdateCheckMs,
@@ -119,6 +123,7 @@ internal data class InstalledPackageRecord(
             name = preservedName, author = author, version = version, description = description, srcUrl = srcUrl,
             kind = kind, capabilities = capabilities, supportedSearchTypes = supportedSearchTypes,
             declaredDomains = declaredDomains, authSpec = authSpec, requestPolicy = requestPolicy,
+            scrobblePolicy = scrobblePolicy,
             defaultAudioByteCachePolicy = defaultAudioByteCachePolicy, defaultUrlCachePolicy = defaultUrlCachePolicy,
             networkPolicy = networkPolicy, requestHeaders = requestHeaders, minHostVersion = minHostVersion,
             availableUpdateVersion = availableUpdateVersion, lastUpdateCheckMs = lastUpdateCheckMs,
@@ -143,6 +148,7 @@ internal data class InstalledPackageRecord(
         contentSha256 = contentSha256, iconFileName = iconFileName, packageFileCount = packageFileCount,
         minHostVersion = minHostVersion, capabilities = capabilities, authSpec = authSpec.toPersistedDto(),
         networkPolicy = networkPolicy.normalized(), requestPolicy = requestPolicy.normalized(),
+        scrobblePolicy = scrobblePolicy.normalized(),
         defaultAudioByteCachePolicy = defaultAudioByteCachePolicy.name,
         defaultUrlCachePolicy = defaultUrlCachePolicy.name, requestHeaders = requestHeaders,
         supportedSearchTypes = supportedSearchTypes.map { it.name }, declaredDomains = declaredDomains.toList(),
@@ -165,6 +171,7 @@ internal fun InstalledPlugin.toDto(
     srcUrl = srcUrl, kind = kind, enabled = enabled, capabilities = capabilities,
     supportedSearchTypes = supportedSearchTypes.map { it.name }, declaredDomains = declaredDomains.toList(),
     authSpec = authSpec.toPersistedDto(), requestPolicy = requestPolicy.normalized(),
+    scrobblePolicy = scrobblePolicy.normalized(),
     defaultAudioByteCachePolicy = defaultAudioByteCachePolicy.name,
     defaultUrlCachePolicy = defaultUrlCachePolicy.name, networkPolicy = networkPolicy.normalized(),
     requestHeaders = requestHeaders, minHostVersion = minHostVersion, etag = httpMeta?.etag,
@@ -188,7 +195,7 @@ internal fun PersistedPluginRecordDto.synthesizePackageDto(): PersistedPluginPac
         packageFormat = packageFormat, activeRevision = activeRevision, entryModulePath = entryModulePath,
         contentSha256 = contentSha256, iconFileName = iconFileName, packageFileCount = packageFileCount,
         minHostVersion = minHostVersion, capabilities = capabilities, authSpec = authSpec,
-        networkPolicy = networkPolicy, requestPolicy = requestPolicy,
+        networkPolicy = networkPolicy, requestPolicy = requestPolicy, scrobblePolicy = scrobblePolicy,
         defaultAudioByteCachePolicy = defaultAudioByteCachePolicy, defaultUrlCachePolicy = defaultUrlCachePolicy,
         requestHeaders = requestHeaders, supportedSearchTypes = supportedSearchTypes,
         declaredDomains = declaredDomains, librarySections = librarySections,
@@ -219,6 +226,7 @@ internal fun PersistedPluginPackageDto.toDomain(
         minHostVersion = minHostVersion, availableUpdateVersion = availableUpdateVersion,
         lastUpdateCheckMs = lastUpdateCheckMs, capabilities = domainCaps, authSpec = authSpec.toDomain(),
         networkPolicy = networkPolicy.normalized(), requestPolicy = normalizedPolicy,
+        scrobblePolicy = scrobblePolicy.normalized(),
         defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(defaultAudioByteCachePolicy) ?: StreamCachePolicy.ALLOW,
         defaultUrlCachePolicy = StreamCachePolicy.fromWireKey(defaultUrlCachePolicy) ?: StreamCachePolicy.NO_STORE,
         requestHeaders = requestHeaders,
@@ -255,6 +263,7 @@ internal fun PersistedPluginRecordDto.toDomain(
         supportedSearchTypes = supportedSearchTypes.mapNotNull { runCatching { PluginSearchType.valueOf(it) }.getOrNull() }.toImmutableSet(),
         declaredDomains = declaredDomains.toImmutableList(), authSpec = authSpec.toDomain(),
         authState = authState, requestPolicy = normalizedPolicy,
+        scrobblePolicy = scrobblePolicy.normalized(),
         defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(defaultAudioByteCachePolicy) ?: StreamCachePolicy.ALLOW,
         defaultUrlCachePolicy = StreamCachePolicy.fromWireKey(defaultUrlCachePolicy) ?: StreamCachePolicy.NO_STORE,
         networkPolicy = networkPolicy.normalized(), requestHeaders = requestHeaders,
@@ -292,6 +301,7 @@ internal fun buildPackageRecordFromPreview(
         lastUpdateCheckMs = if (existingPkg != null && resolvedSrcUrl != null) nowMs else (existingPkg?.lastUpdateCheckMs ?: 0L),
         capabilities = effectiveCapabilities, authSpec = preview.authSpec,
         networkPolicy = normalizedNetworkPolicy, requestPolicy = normalizedPolicy,
+        scrobblePolicy = preview.scrobblePolicy.normalized(),
         defaultAudioByteCachePolicy = preview.defaultAudioByteCachePolicy,
         defaultUrlCachePolicy = staged.resolvedUrlCachePolicy, requestHeaders = preview.requestHeaders,
         supportedSearchTypes = preview.supportedSearchTypes, declaredDomains = preview.declaredDomains,

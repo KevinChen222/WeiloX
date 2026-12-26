@@ -164,6 +164,7 @@ internal class PluginInspector(
         val searchTypes = parseSearchTypes(manifestTypes = null, root = root, methods = methods)
         val authSpec = parseAuthSpec(root, methods)
         val requestPolicy = parseRequestPolicy(root["requestPolicy"] as? JsonObject)
+        val scrobblePolicyParsed = PluginScrobblePolicyParser.parseFromJs(root["scrobblePolicy"] as? JsonObject)
         val networkPolicy = parseNetworkPolicy(root["networkPolicy"] as? JsonObject)
         val validatedRequestHeaders = PluginRequestHeadersMatcher.validateRules(
             rawRules = parseRawRequestHeaders(root["requestHeaders"] as? JsonArray),
@@ -206,7 +207,7 @@ internal class PluginInspector(
                 supportedSearchTypes = searchTypes.toImmutableSet(),
                 declaredDomains = extractedDomains.toImmutableList(),
                 authSpec = authSpec,
-                requestPolicy = requestPolicy,
+                requestPolicy = requestPolicy, scrobblePolicy = scrobblePolicyParsed.policy,
                 defaultAudioByteCachePolicy = defaultAudioByteCachePolicy,
                 defaultUrlCachePolicy = defaultUrlCachePolicy,
                 networkPolicy = networkPolicy,
@@ -221,7 +222,7 @@ internal class PluginInspector(
                 customSearchTabs = parsedExtensions.customSearchTabs.toImmutableList(),
                 supportsMultiInstance = root.bool("supportsMultiInstance") ?: false,
             ),
-            extensionSpecErrors = parsedExtensions.errors,
+            extensionSpecErrors = parsedExtensions.errors + scrobblePolicyParsed.errors,
             consoleLogs = evalResult.consoleLogs,
         )
     }
@@ -360,6 +361,7 @@ internal class PluginInspector(
 
         val requestPolicy = manifest.requestPolicy?.toDomain()
             ?: parseRequestPolicy(root["requestPolicy"] as? JsonObject)
+        val scrobblePolicyParsed = PluginScrobblePolicyParser.parseFromManifestOrJs(manifest.scrobblePolicy, root["scrobblePolicy"] as? JsonObject)
         val networkPolicy = manifest.networkPolicy?.toDomain()
             ?: parseNetworkPolicy(root["networkPolicy"] as? JsonObject)
         val rawHeaderRules = manifest.requestHeaders?.map { it.toDomain() }
@@ -422,7 +424,7 @@ internal class PluginInspector(
                 supportedSearchTypes = searchTypes.toImmutableSet(),
                 declaredDomains = extractedDomains.toImmutableList(),
                 authSpec = authSpec,
-                requestPolicy = requestPolicy,
+                requestPolicy = requestPolicy, scrobblePolicy = scrobblePolicyParsed.policy,
                 defaultAudioByteCachePolicy = defaultAudioByteCachePolicy,
                 defaultUrlCachePolicy = defaultUrlCachePolicy,
                 networkPolicy = networkPolicy,
@@ -441,7 +443,7 @@ internal class PluginInspector(
                 customSearchTabs = parsedExtensions.customSearchTabs.toImmutableList(),
                 supportsMultiInstance = manifest.supportsMultiInstance || (root.bool("supportsMultiInstance") == true),
             ),
-            extensionSpecErrors = parsedExtensions.errors,
+            extensionSpecErrors = parsedExtensions.errors + scrobblePolicyParsed.errors,
             consoleLogs = evalResult.consoleLogs,
         )
     }
@@ -774,12 +776,9 @@ internal class PluginInspector(
     private fun parseRequestPolicy(obj: JsonObject?): PluginRequestPolicy {
         if (obj == null) return PluginRequestPolicy.DEFAULT
         return PluginRequestPolicy.createClamped(
-            maxConcurrentRequests = obj.int("maxConcurrentRequests"),
-            minRequestIntervalMs = obj.long("minRequestIntervalMs"),
-            respectRetryAfter = obj.bool("respectRetryAfter"),
-            allowPreload = obj.bool("allowPreload"),
-            allowDownload = obj.bool("allowDownload"),
-            maxPlaylistBatchSize = obj.int("maxPlaylistBatchSize"),
+            maxConcurrentRequests = obj.int("maxConcurrentRequests"), minRequestIntervalMs = obj.long("minRequestIntervalMs"),
+            respectRetryAfter = obj.bool("respectRetryAfter"), allowPreload = obj.bool("allowPreload"),
+            allowDownload = obj.bool("allowDownload"), maxPlaylistBatchSize = obj.int("maxPlaylistBatchSize"),
         )
     }
 

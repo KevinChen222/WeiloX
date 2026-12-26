@@ -79,7 +79,6 @@ import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
 import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.list.MochiListDefaults
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiTheme
 
@@ -583,6 +582,11 @@ internal fun PluginDetailScreen(
                 }
             }
 
+            // Listening history (Scrobble) privacy & diagnostics section
+            item(key = "plugin_scrobble_section") {
+                PluginScrobbleSection(plugin = plugin)
+            }
+
             // Diagnostic Logs section
             val diagnosticLogCount = diagnosticActions.logCount
             item(key = "plugin_diagnostics_section") {
@@ -733,39 +737,5 @@ internal fun PluginDetailScreen(
                 ),
             )
         }
-    }
-}
-
-@Composable
-private fun PluginDetailMultilineInfoRow(
-    title: String,
-    subtitle: String,
-    modifier: Modifier = Modifier,
-    subtitleMaxLines: Int = 4,
-) {
-    val colors = AmTheme.colors
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(
-                horizontal = MochiListDefaults.RowPadding,
-                vertical = 12.dp,
-            ),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = title,
-            style = MochiTheme.textStyles.body,
-            color = colors.labelPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = subtitle,
-            style = MochiTheme.textStyles.subhead,
-            color = colors.labelSecondary,
-            maxLines = subtitleMaxLines,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }

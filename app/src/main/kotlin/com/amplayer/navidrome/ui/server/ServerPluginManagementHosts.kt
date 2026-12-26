@@ -72,7 +72,10 @@ internal fun ServerPluginDetailRouteHost(
         if (targetUri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val writeResult = runSuspendCatching {
-                val reportText = pluginViewModel.buildDiagnosticReport(targetPlugin.pluginId)
+                val baseReport = pluginViewModel.buildDiagnosticReport(targetPlugin.pluginId)
+                val reportText = withContext(Dispatchers.IO) {
+                    PluginDiagnosticLogExporter.appendScrobbleDiagnostics(context, baseReport, targetPlugin)
+                }
                 withContext(Dispatchers.IO) {
                     PluginDiagnosticLogExporter.writeReportToUri(context, targetUri, reportText).getOrThrow()
                 }
@@ -129,8 +132,9 @@ internal fun ServerPluginDetailRouteHost(
             scope.launch {
                 val shareResult = runSuspendCatching {
                     val fileName = pluginViewModel.suggestedDiagnosticFileName(targetPlugin.pluginId)
-                    val reportText = pluginViewModel.buildDiagnosticReport(targetPlugin.pluginId)
+                    val baseReport = pluginViewModel.buildDiagnosticReport(targetPlugin.pluginId)
                     withContext(Dispatchers.IO) {
+                        val reportText = PluginDiagnosticLogExporter.appendScrobbleDiagnostics(context, baseReport, targetPlugin)
                         PluginDiagnosticLogExporter.writeShareFileAndCreateIntent(
                             context = context,
                             fileName = fileName,

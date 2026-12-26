@@ -68,6 +68,8 @@ internal object BackupArchiveCodec {
         "animatedArtworkEnabled",
         "animatedArtworkWifiOnly",
         "animatedArtworkExternalEnabled",
+        "scrobbleHistorySyncEnabled",
+        "disabledScrobbleServerIds",
     )
 
     private val json = Json {

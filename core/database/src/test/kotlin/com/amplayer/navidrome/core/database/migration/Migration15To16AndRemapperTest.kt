@@ -109,7 +109,7 @@ class Migration15To16AndRemapperTest {
             )
 
             val dbProxy = connection.asSupportSqliteDatabase()
-            DatabaseMigrations.ALL.forEach { migration -> migration.migrate(dbProxy) }
+            DatabaseMigrations.ALL.filter { it.endVersion <= 17 }.forEach { migration -> migration.migrate(dbProxy) }
 
             val v17Entities = v17.getValue("database").jsonObject.getValue("entities").jsonArray
             for (elem in v17Entities) {

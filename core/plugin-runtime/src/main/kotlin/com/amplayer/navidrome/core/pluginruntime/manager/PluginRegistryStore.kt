@@ -751,7 +751,7 @@ internal class PluginRegistryStore(
                     supportedSearchTypes = preview.supportedSearchTypes,
                     declaredDomains = preview.declaredDomains,
                     authSpec = preview.authSpec,
-                    requestPolicy = normalizedPolicy,
+                    requestPolicy = normalizedPolicy, scrobblePolicy = preview.scrobblePolicy.normalized(),
                     defaultAudioByteCachePolicy = preview.defaultAudioByteCachePolicy,
                     networkPolicy = normalizedNetworkPolicy,
                     requestHeaders = preview.requestHeaders,

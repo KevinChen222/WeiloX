@@ -70,26 +70,6 @@ data class ResolvedStreamCandidate(
 }
 
 /**
- * Single play/submission entry sent to a source's `scrobble` hook.
- */
-data class PluginScrobbleItem(
-    val song: Song,
-    val playedAtEpochMs: Long? = null,
-)
-
-/**
- * Scrobble / now-playing batch request forwarded to [MusicScrobbleSource.scrobble].
- */
-data class PluginScrobbleRequest(
-    val items: List<PluginScrobbleItem>,
-    val submission: Boolean = true,
-) {
-    init {
-        require(items.isNotEmpty()) { "PluginScrobbleRequest items must not be empty" }
-    }
-}
-
-/**
  * Filter parameters for [MusicRadioDiscoverySource.getRandomSongs].
  */
 data class PluginRandomSongsRequest(

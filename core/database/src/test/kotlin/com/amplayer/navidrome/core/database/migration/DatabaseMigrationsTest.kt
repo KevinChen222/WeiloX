@@ -76,9 +76,9 @@ class DatabaseMigrationsTest {
     }
 
     @Test
-    fun `DatabaseMigrations ALL includes contiguous chain from v1 through v17`() {
+    fun `DatabaseMigrations ALL includes contiguous chain from v1 through v18`() {
         val pairs = DatabaseMigrations.ALL.map { it.startVersion to it.endVersion }
-        assertEquals((1..16).map { it to it + 1 }, pairs)
+        assertEquals((1..17).map { it to it + 1 }, pairs)
     }
 
     @Test

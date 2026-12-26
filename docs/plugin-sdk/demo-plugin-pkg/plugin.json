@@ -53,6 +53,16 @@
     "allowDownload": true,
     "maxPlaylistBatchSize": 25
   },
+  "scrobblePolicy": {
+    "supportsNowPlaying": true,
+    "submissionTiming": "track_end",
+    "maxBatchSize": 25,
+    "minListenSeconds": 30,
+    "minListenRatio": 0.5,
+    "supportsPodcastProgress": true,
+    "podcastProgressIntervalSec": 60,
+    "requiresAuth": false
+  },
   "requestHeaders": [
     {
       "hosts": ["img.example.com"],

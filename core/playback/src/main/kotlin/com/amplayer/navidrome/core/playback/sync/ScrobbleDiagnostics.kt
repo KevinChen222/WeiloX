@@ -1,27 +1,206 @@
 package com.amplayer.navidrome.core.playback.sync
 
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.network.InsecureHttpNotAllowedException
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginSourceException
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.SSLException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
-internal class ScrobbleDiagnostics(private val write: (String) -> Unit = {}) {
-    fun queued() = write("outbox_queued items=1")
+/**
+ * Per-server scrobble sync diagnostic snapshot surfaced to plugin detail UI and ADB diagnostics.
+ */
+data class ServerScrobbleDiagnosticsSnapshot(
+    val serverId: ServerId,
+    val lastFailureCode: String? = null,
+    val lastFailureMessage: String? = null,
+    val lastFailureEpochMs: Long? = null,
+    val isPausedForAuth: Boolean = false,
+    val isCoolingDown: Boolean = false,
+    val cooldownUntilElapsedMs: Long? = null,
+    val deliveredItemsCount: Long = 0L,
+    val queuedItemsCount: Long = 0L,
+    val quarantinedItemsCount: Long = 0L,
+)
 
-    fun delivered(batches: Int, items: Int) {
+/**
+ * Process-wide scrobble outbox and now-playing diagnostics ledger.
+ */
+class ScrobbleDiagnostics(
+    private val epochClockMs: () -> Long = System::currentTimeMillis,
+    private val write: (String) -> Unit = {},
+) {
+    constructor(write: (String) -> Unit) : this(epochClockMs = System::currentTimeMillis, write = write)
+
+    private val perServer = ConcurrentHashMap<ServerId, ServerScrobbleDiagnosticsSnapshot>()
+    private val _snapshots = MutableStateFlow<Map<ServerId, ServerScrobbleDiagnosticsSnapshot>>(emptyMap())
+    val snapshots: StateFlow<Map<ServerId, ServerScrobbleDiagnosticsSnapshot>> = _snapshots.asStateFlow()
+
+    @Volatile
+    var globalSyncEnabled: Boolean = true
+        private set
+
+    @Volatile
+    var disabledServerIds: Set<String> = emptySet()
+        private set
+
+    fun updateSettingsState(globalEnabled: Boolean, disabledServerIds: Set<String>) {
+        this.globalSyncEnabled = globalEnabled
+        this.disabledServerIds = disabledServerIds.toSet()
+    }
+
+    fun snapshotFor(serverId: ServerId): ServerScrobbleDiagnosticsSnapshot =
+        perServer[serverId] ?: ServerScrobbleDiagnosticsSnapshot(serverId = serverId)
+
+    fun allSnapshots(): Map<ServerId, ServerScrobbleDiagnosticsSnapshot> =
+        perServer.toMap()
+
+    fun queued(serverId: ServerId? = null) {
+        write("outbox_queued items=1")
+        if (serverId != null) {
+            mutateServer(serverId) { it.copy(queuedItemsCount = it.queuedItemsCount + 1L) }
+        }
+    }
+
+    fun delivered(batches: Int, items: Int, serverId: ServerId? = null) {
         if (batches > 0) write("outbox_delivered batches=$batches items=$items")
+        if (serverId != null && items > 0) {
+            recordServerDelivered(serverId, items)
+        }
     }
 
-    fun nowPlaying(error: Exception?) {
+    fun recordServerDelivered(serverId: ServerId, items: Int) {
+        if (items <= 0) return
+        mutateServer(serverId) {
+            it.copy(
+                lastFailureCode = null,
+                lastFailureMessage = null,
+                isPausedForAuth = false,
+                isCoolingDown = false,
+                cooldownUntilElapsedMs = null,
+                deliveredItemsCount = it.deliveredItemsCount + items.toLong(),
+            )
+        }
+    }
+
+    fun nowPlaying(error: Exception?, serverId: ServerId? = null) {
         write(if (error == null) "now_playing_delivered" else "now_playing_failed ${reason(error)}")
+        if (serverId != null && error != null) {
+            val code = classifyErrorCode(error)
+            mutateServer(serverId) {
+                it.copy(
+                    lastFailureCode = code,
+                    lastFailureMessage = error.message?.take(160),
+                    lastFailureEpochMs = epochClockMs(),
+                    isPausedForAuth = it.isPausedForAuth || isAuthFailure(error),
+                    isCoolingDown = it.isCoolingDown || isRateLimitFailure(error),
+                )
+            }
+        }
     }
 
-    fun retained(items: Int, error: Exception) = write("outbox_retained batches=1 items=$items ${reason(error)}")
+    fun retained(items: Int, error: Exception, serverId: ServerId? = null) {
+        write("outbox_retained batches=1 items=$items ${reason(error)}")
+        if (serverId != null) {
+            mutateServer(serverId) {
+                it.copy(
+                    lastFailureCode = classifyErrorCode(error),
+                    lastFailureMessage = error.message?.take(160),
+                    lastFailureEpochMs = epochClockMs(),
+                )
+            }
+        }
+    }
 
-    fun quarantined(error: Exception) = write("outbox_quarantined items=1 ${reason(error)}")
+    fun paused(
+        serverId: ServerId,
+        items: Int,
+        error: Exception,
+        isAuthPause: Boolean,
+        cooldownUntilElapsedMs: Long? = null,
+    ) {
+        write("outbox_retained batches=1 items=$items ${reason(error)}")
+        mutateServer(serverId) {
+            it.copy(
+                lastFailureCode = classifyErrorCode(error),
+                lastFailureMessage = error.message?.take(160),
+                lastFailureEpochMs = epochClockMs(),
+                isPausedForAuth = isAuthPause,
+                isCoolingDown = !isAuthPause,
+                cooldownUntilElapsedMs = cooldownUntilElapsedMs,
+            )
+        }
+    }
+
+    fun pausedForUnauthenticated(serverId: ServerId) {
+        write("outbox_paused kind=auth category=source_authentication source_code=AUTH_REQUIRED")
+        mutateServer(serverId) {
+            it.copy(
+                lastFailureCode = PluginErrorCode.AUTH_REQUIRED.name,
+                lastFailureMessage = "Authentication required",
+                lastFailureEpochMs = epochClockMs(),
+                isPausedForAuth = true,
+            )
+        }
+    }
+
+    fun clearPause(serverId: ServerId) {
+        if (!perServer.containsKey(serverId)) return
+        mutateServer(serverId) {
+            it.copy(
+                isPausedForAuth = false,
+                isCoolingDown = false,
+                cooldownUntilElapsedMs = null,
+            )
+        }
+    }
+
+    fun quarantined(error: Exception, serverId: ServerId? = null) {
+        write("outbox_quarantined items=1 ${reason(error)}")
+        if (serverId != null) {
+            mutateServer(serverId) {
+                it.copy(
+                    lastFailureCode = classifyErrorCode(error),
+                    lastFailureMessage = error.message?.take(160),
+                    lastFailureEpochMs = epochClockMs(),
+                    quarantinedItemsCount = it.quarantinedItemsCount + 1L,
+                )
+            }
+        }
+    }
+
+    private fun mutateServer(
+        serverId: ServerId,
+        transform: (ServerScrobbleDiagnosticsSnapshot) -> ServerScrobbleDiagnosticsSnapshot,
+    ) {
+        perServer.compute(serverId) { _, existing ->
+            transform(existing ?: ServerScrobbleDiagnosticsSnapshot(serverId = serverId))
+        }
+        _snapshots.value = perServer.toMap()
+    }
+
+    private fun isAuthFailure(error: Exception): Boolean =
+        error is PluginSourceException &&
+            (error.code == PluginErrorCode.AUTH_REQUIRED || error.code == PluginErrorCode.AUTH_EXPIRED)
+
+    private fun isRateLimitFailure(error: Exception): Boolean =
+        error is PluginSourceException && error.code == PluginErrorCode.RATE_LIMITED
+
+    private fun classifyErrorCode(error: Exception): String = when (error) {
+        is PluginSourceException -> error.code.name
+        is SSLException -> "TLS_ERROR"
+        is InsecureHttpNotAllowedException -> "INSECURE_HTTP"
+        is SocketTimeoutException -> "TIMEOUT"
+        is UnknownHostException -> "DNS_ERROR"
+        is IOException -> "NETWORK_IO"
+        else -> "UNEXPECTED"
+    }
 
     private fun reason(error: Exception): String = when (error) {
         is PluginSourceException -> {

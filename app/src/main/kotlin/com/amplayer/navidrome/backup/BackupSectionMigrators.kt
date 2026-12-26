@@ -137,6 +137,8 @@ internal object BackupSectionMigrators {
             animatedArtworkEnabled = null,
             animatedArtworkWifiOnly = null,
             animatedArtworkExternalEnabled = null,
+            scrobbleHistorySyncEnabled = null,
+            disabledScrobbleServerIds = null,
         )
         return if (issues.isEmpty()) {
             V2ExportAssessment.Lossless(baseV2.copy(servers = losslessServers))
@@ -237,6 +239,14 @@ internal object BackupSectionMigrators {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.let(::decodeBackupArtistPageStyle)
+        val disabledScrobbleServerIds = payload.disabledScrobbleServerIds?.let { rawList ->
+            rawList.asSequence()
+                .map { it.replace('\n', ' ').replace('\r', ' ').trim() }
+                .filter { it.isNotEmpty() && it.length <= 128 }
+                .distinct()
+                .take(256)
+                .toCollection(LinkedHashSet())
+        }
         val serverEntries = validatedEntries(payload)
         val plugins = validatedPlugins(payload)
         val instanceConfigs = BackupV6PluginCodec.validateInstanceConfigs(payload)
@@ -283,6 +293,8 @@ internal object BackupSectionMigrators {
             animatedArtworkEnabled = payload.animatedArtworkEnabled,
             animatedArtworkWifiOnly = payload.animatedArtworkWifiOnly,
             animatedArtworkExternalEnabled = payload.animatedArtworkExternalEnabled,
+            scrobbleHistorySyncEnabled = payload.scrobbleHistorySyncEnabled,
+            disabledScrobbleServerIds = disabledScrobbleServerIds,
             serverEntries = serverEntries,
             localScannerConfig = payload.localScannerConfig,
             plugins = plugins,

@@ -59,6 +59,8 @@ internal data class ValidatedBackupRestorePlan(
     val animatedArtworkEnabled: Boolean? = null,
     val animatedArtworkWifiOnly: Boolean? = null,
     val animatedArtworkExternalEnabled: Boolean? = null,
+    val scrobbleHistorySyncEnabled: Boolean? = null,
+    val disabledScrobbleServerIds: Set<String>? = null,
     val serverEntries: List<ServerBackupEntry>,
     val localScannerConfig: LocalScannerConfig? = null,
     val plugins: List<PluginBackupEntry> = emptyList(),

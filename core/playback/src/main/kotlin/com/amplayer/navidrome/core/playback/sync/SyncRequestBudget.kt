@@ -34,6 +34,17 @@ internal class SyncRequestBudget(
     fun delayMs(serverId: ServerId): Long = states[serverId]?.let { remaining(it, clockMs()) } ?: 0
 
     @Synchronized
+    fun cooldownUntilMs(serverId: ServerId): Long? = states[serverId]?.cooldownUntil
+
+    @Synchronized
+    fun clearCooldown(serverId: ServerId) {
+        states[serverId]?.let { state ->
+            state.cooldownUntil = null
+            state.failures = 0
+        }
+    }
+
+    @Synchronized
     fun succeeded(serverId: ServerId) {
         val state = states[serverId] ?: return
         if ((state.cooldownUntil ?: clockMs()) <= clockMs()) state.failures = 0
@@ -42,14 +53,23 @@ internal class SyncRequestBudget(
     @Synchronized
     fun failed(serverId: ServerId, error: Exception) {
         val state = states.getOrPut(serverId) { State() }
+        val now = clockMs()
+        if (error is PluginSourceException &&
+            error.code == PluginErrorCode.RATE_LIMITED &&
+            error.unknownRecovery
+        ) {
+            state.failures = (state.failures + 1).coerceAtMost(7)
+            state.cooldownUntil = maxOf(state.cooldownUntil ?: now, now + UNKNOWN_RECOVERY_COOLDOWN_MS)
+            return
+        }
         val baseMs = when {
             !error.isTransientSyncFailure() -> 60_000L
-            error.syncHttpStatus() == 429 -> 15_000L
+            error.syncHttpStatus() == 429 ||
+                (error is PluginSourceException && error.code == PluginErrorCode.RATE_LIMITED) -> 15_000L
             else -> 1_000L
         }
         val backoffMs = (baseMs shl state.failures).coerceAtMost(120_000L)
         state.failures = (state.failures + 1).coerceAtMost(7)
-        val now = clockMs()
         val requested = maxOf(backoffMs, error.syncRetryAfterMs() ?: 0L).coerceAtMost(Long.MAX_VALUE / 2)
         state.cooldownUntil = maxOf(state.cooldownUntil ?: now, now + requested)
     }
@@ -58,6 +78,10 @@ internal class SyncRequestBudget(
         while (state.requests.firstOrNull()?.let { now - it >= windowMs } == true) state.requests.removeFirst()
         val rateDelay = if (state.requests.size >= maxRequests) windowMs - (now - state.requests.first()) else 0L
         return maxOf(rateDelay, state.cooldownUntil?.let { it - now } ?: 0L)
+    }
+
+    companion object {
+        const val UNKNOWN_RECOVERY_COOLDOWN_MS: Long = 15L * 60L * 1_000L
     }
 }
 

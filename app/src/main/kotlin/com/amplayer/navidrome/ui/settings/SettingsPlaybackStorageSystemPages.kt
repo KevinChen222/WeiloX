@@ -119,6 +119,9 @@ internal fun SettingsPlaybackAudioSubPage(
                 onSetCloudQueueAutoResumeEnabled = personalizationActions.onSetCloudQueueAutoResumeEnabled,
             )
         }
+        item(key = "settings_scrobble_history") {
+            ScrobbleHistorySettingsSection()
+        }
     }
 }
 

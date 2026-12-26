@@ -90,7 +90,7 @@ import com.amplayer.navidrome.core.database.entity.SourceMigrationLedgerEntity
         LocalFolderNodeEntity::class,
         SourceMigrationLedgerEntity::class,
     ],
-    version = 17,
+    version = 18,
     exportSchema = true,
 )
 @TypeConverters(DatabaseConverters::class)

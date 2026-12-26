@@ -57,7 +57,7 @@
 | 分层 | 模块 | 职责与新代码落位 | 核心隔离约束 |
 | :--- | :--- | :--- | :--- |
 | **L0 纯 JVM 底座** | `:core:model`, `:core:source`, `:core:media-container` | 领域模型、音源/插件契约（63 主钩子 + 2 LX、`CatalogSyncFacet`）、容器解析 | **纯 JVM（0 Android/Compose/OkHttp/Room/Media3）**；`:core:model` 登记 `compose_stability_config.conf` |
-| **L1 0-Compose 引擎层** | `:core:common`, `:core:automation`, `:core:plugin-runtime`, `:core:network`, `:core:database`, `:core:playback`, `:core:lyrics`, `:core:local-scanner` | 协程/诊断门控、ADB 自动化、`isolatedProcess` QuickJS 沙箱、宿主 HTTP/TOFU/动态白名单/`PerSourceTrafficBudget`/封面缓存/音源存储、Room v17 SSOT/Paging/FTS4、Media3 播放/DSP/离线、歌词 `@IntoSet` 源、本地扫描 | **全部 0 Compose**；`:core:automation` 禁 Room/Media3/OkHttp；`:core:plugin-runtime`/`:core:network` 禁 Room/Media3；按 `serverId` 隔离 |
+| **L1 0-Compose 引擎层** | `:core:common`, `:core:automation`, `:core:plugin-runtime`, `:core:network`, `:core:database`, `:core:playback`, `:core:lyrics`, `:core:local-scanner` | 协程/诊断门控、ADB 自动化、`isolatedProcess` QuickJS 沙箱、宿主 HTTP/TOFU/动态白名单/`PerSourceTrafficBudget`/封面缓存/音源存储、Room v18 SSOT/Paging/FTS4、Media3 播放/DSP/离线、歌词 `@IntoSet` 源、本地扫描 | **全部 0 Compose**；`:core:automation` 禁 Room/Media3/OkHttp；`:core:plugin-runtime`/`:core:network` 禁 Room/Media3；按 `serverId` 隔离 |
 | **L2 光学与 UI 组件层** | `:core:jelly`, `:core:liquidglass`, `:core:liquidmenu`, `:core:designsystem-am`, `:core:miniplayer`, `:core:contextmenu`, `:core:lyrics-ui` | Layer-0 物理、液态玻璃与模糊池、液态菜单、Mochi iOS 26 主题/底栏/流体/封面、迷你播放器形变、上下文菜单、120Hz 歌词 UI | **仅 `:core:liquidglass` 可依赖 `io.github.kyant0:backdrop`**；除 `:core:designsystem-am` 外全 0 Hilt；全 0 Room/Media3 |
 | **L3 应用壳与基准层** | `:app`, `:benchmark` | 本地优先纯壳、导航转场状态机、ViewModel、多实例插件/设置/播放页 UI、Glance、Backup v6、Debug 工具；Macrobenchmark 与 Baseline Profile | `ui/browse`+`ui/plugin`+`ui/server`、`ui/settings`、`ui/player`、`ui/navigation`；`:benchmark` 不入正式 APK |
 
@@ -68,7 +68,7 @@
 ## 3. 跨模块硬不变量与扩展检查点
 
 ### 3.1 硬不变量
-1. **覆盖升级零损**：永不改 `applicationId`（`com.amplayer.navidrome`）、包名、`amplayer.*` 前缀与 Room 库名；Room v17 保留全量历史 Migration 链（含 `source_migration_ledger` 无损迁移旧服到 `plugin:<pkg>@<inst>`）；生产代码禁 `fallbackToDestructiveMigration()`（`CodeHygieneGuardTest` 硬锁）。
+1. **覆盖升级零损**：永不改 `applicationId`（`com.amplayer.navidrome`）、包名、`amplayer.*` 前缀与 Room 库名；Room v18 保留全量历史 Migration 链（含 `source_migration_ledger` 无损迁移旧服到 `plugin:<pkg>@<inst>`）；生产代码禁 `fallbackToDestructiveMigration()`（`CodeHygieneGuardTest` 硬锁）。
 2. **`:source_sandbox` 隔离安全**：`isolatedProcess="true"` 下 **`AmPlayerApp.onCreate()` 入口必先 `if (Process.isIsolated()) return` 且禁字段 `@Inject`**（`CodeHygieneGuardTest` 硬锁）。
 3. **并发、隐私与跨源隔离**：
    - `:core:network` 的 `PerSourceTrafficBudget` 按 `serverId` 跨通道限流（`PLAYBACK > INTERACTIVE > DOWNLOAD > BACKGROUND`，默认 4 并发并预留播放槽）；
@@ -85,7 +85,7 @@
 - **歌词源 / 状态栏 Sink**：`@IntoSet` 歌词源注册于 `core/lyrics/src/main/kotlin/com/amplayer/navidrome/core/lyrics/provider`（外部源加开关）；状态栏 Sink 注册于 `core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/lyrics/StatusBarLyricsSinks.kt`（IPC 容错且默认关闭）。
 
 ### 3.3 高风险改动与实机验收
-高风险范围：**插件认证/多实例/并发分页、跨音源与播客断点、播放队列/Media3/DSP/Direct Bypass、歌词时钟与分享手势、容器转场/预测性返回、液态玻璃/120Hz、缓存与永久下载保护、Room v17/Backup v6、跨模块公开 API 与 Gradle 依赖**。
+高风险范围：**插件认证/多实例/并发分页、跨音源与播客断点、播放队列/Media3/DSP/Direct Bypass、歌词时钟与分享手势、容器转场/预测性返回、液态玻璃/120Hz、缓存与永久下载保护、Room v18/Backup v6、跨模块公开 API 与 Gradle 依赖**。
 闭环：**可撤销基准 → 单步最小改 → 定向单测 → 核 `git diff` → 同签名真机实测（截帧/`gfxinfo`/`logcat`）→ 无回归再推进**，禁以 `git reset --hard`/卸载/清库掩盖回归。
 
 ---

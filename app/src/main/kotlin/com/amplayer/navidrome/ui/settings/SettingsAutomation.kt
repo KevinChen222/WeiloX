@@ -119,6 +119,14 @@ class SettingsAutomationContributor @Inject constructor() :
             type = AutomationTargetType.BUTTON.wireName,
         ),
         pageTarget("settings.playback_audio", "Playback and audio quality subpage", via = listOf("settings")),
+        UiTargetDescriptor(
+            id = TARGET_SCROBBLE_HISTORY_SYNC,
+            category = "settings",
+            description = "Global master switch for syncing playback listening history (scrobble) to plugins and servers (default ON)",
+            supportedActions = AutomationTargetType.SWITCH.defaultActions + listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.playback_audio"),
+            type = AutomationTargetType.SWITCH.wireName,
+        ),
         pageTarget("settings.hifi_dsp", "Hi-Fi audio and DSP settings subpage", via = listOf("settings", "settings.playback_audio")),
         pageTarget("settings.audio_output", "Audio output backend, buffer and DSD subpage", via = listOf("settings", "settings.playback_audio")),
         UiTargetDescriptor(
@@ -367,6 +375,11 @@ class SettingsAutomationContributor @Inject constructor() :
             NavigationNodeEdge(
                 nodeId = TARGET_PAUSE_ON_DIRECT_FAIL,
                 parentId = "settings.audio_output",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
+                nodeId = TARGET_SCROBBLE_HISTORY_SYNC,
+                parentId = "settings.playback_audio",
                 entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
             ),
         )

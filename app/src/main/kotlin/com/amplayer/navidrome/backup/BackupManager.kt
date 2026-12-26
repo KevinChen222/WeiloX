@@ -77,6 +77,8 @@ data class AmPlayerBackupPayload(
     val animatedArtworkEnabled: Boolean? = null,
     val animatedArtworkWifiOnly: Boolean? = null,
     val animatedArtworkExternalEnabled: Boolean? = null,
+    val scrobbleHistorySyncEnabled: Boolean? = null,
+    val disabledScrobbleServerIds: List<String>? = null,
     val pluginInstanceConfigs: List<BackupPluginInstanceConfig> = emptyList(),
 ) {
     companion object {

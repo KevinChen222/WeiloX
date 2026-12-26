@@ -189,6 +189,12 @@ internal class BackupTransfer internal constructor(
             animatedArtworkEnabled = animatedArt?.enabled,
             animatedArtworkWifiOnly = animatedArt?.wifiOnly,
             animatedArtworkExternalEnabled = animatedArt?.externalSourceEnabled,
+            scrobbleHistorySyncEnabled = if (selection.audioAndHiFi && audio != null) audio.scrobbleHistorySyncEnabled else null,
+            disabledScrobbleServerIds = if (selection.audioAndHiFi && audio != null) {
+                audio.disabledScrobbleServerIds.sorted()
+            } else {
+                null
+            },
             servers = backupServerProfiles,
             localScannerConfig = scannerConfig,
             plugins = plugins,

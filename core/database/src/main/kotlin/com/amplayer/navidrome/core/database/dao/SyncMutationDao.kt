@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Update
 import com.amplayer.navidrome.core.database.entity.PendingScrobbleEntity
 import com.amplayer.navidrome.core.database.entity.PendingStarMutationEntity
 
@@ -13,10 +14,40 @@ interface SyncMutationDao {
     @Insert
     suspend fun insertScrobble(entity: PendingScrobbleEntity): Long
 
+    @Update
+    suspend fun updateScrobble(entity: PendingScrobbleEntity)
+
     @Transaction
-    suspend fun enqueueScrobble(entity: PendingScrobbleEntity): Long =
-        findPendingScrobbleId(entity.serverId, entity.songId, entity.playedAtEpochMs)
+    suspend fun enqueueScrobble(entity: PendingScrobbleEntity): Long {
+        val key = entity.sessionKey?.takeIf { it.isNotBlank() }
+        if (key != null) {
+            val existing = findPendingScrobbleBySessionKey(entity.serverId, key)
+            if (existing != null) {
+                if (!existing.isDraft && entity.isDraft) return existing.id
+                if (!existing.isDraft && !entity.isDraft && entity.eventType != "progress") return existing.id
+                updateScrobble(
+                    entity.copy(
+                        id = existing.id,
+                        retryCount = existing.retryCount.coerceAtLeast(0),
+                    ),
+                )
+                return existing.id
+            }
+            return insertScrobble(entity)
+        }
+        return findPendingScrobbleId(entity.serverId, entity.songId, entity.playedAtEpochMs)
             ?: insertScrobble(entity)
+    }
+
+    @Query(
+        """
+        SELECT * FROM pending_scrobbles
+        WHERE serverId = :serverId AND sessionKey = :sessionKey
+        ORDER BY id ASC
+        LIMIT 1
+        """,
+    )
+    suspend fun findPendingScrobbleBySessionKey(serverId: String, sessionKey: String): PendingScrobbleEntity?
 
     @Query(
         """
@@ -31,7 +62,7 @@ interface SyncMutationDao {
     @Query(
         """
         SELECT * FROM pending_scrobbles
-        WHERE serverId = :serverId AND retryCount >= 0
+        WHERE serverId = :serverId AND retryCount >= 0 AND isDraft = 0
         ORDER BY retryCount ASC, playedAtEpochMs ASC, id ASC
         LIMIT :limit
         """,
@@ -41,10 +72,51 @@ interface SyncMutationDao {
     @Query(
         """
         SELECT COUNT(*) FROM pending_scrobbles
-        WHERE serverId = :serverId AND retryCount >= 0
+        WHERE serverId = :serverId AND retryCount >= 0 AND isDraft = 0
         """,
     )
     suspend fun countPendingScrobbles(serverId: String): Int
+
+    @Query(
+        """
+        DELETE FROM pending_scrobbles
+        WHERE serverId = :serverId AND sessionKey = :sessionKey AND isDraft = 1
+        """,
+    )
+    suspend fun deleteScrobbleDraft(serverId: String, sessionKey: String)
+
+    @Query("UPDATE pending_scrobbles SET isDraft = 0 WHERE isDraft = 1")
+    suspend fun promoteAllOrphanScrobbleDrafts(): Int
+
+    @Query(
+        """
+        UPDATE pending_scrobbles
+        SET isDraft = 0
+        WHERE isDraft = 1 AND (sessionKey IS NULL OR sessionKey NOT IN (:activeSessionKeys))
+        """,
+    )
+    suspend fun promoteOrphanScrobbleDraftsExcluding(activeSessionKeys: List<String>): Int
+
+    @Query(
+        """
+        DELETE FROM pending_scrobbles
+        WHERE serverId = :serverId AND isDraft = 0 AND playedAtEpochMs < :minTimestampEpochMs
+        """,
+    )
+    suspend fun deleteExpiredScrobbles(serverId: String, minTimestampEpochMs: Long): Int
+
+    @Query(
+        """
+        DELETE FROM pending_scrobbles
+        WHERE serverId = :serverId AND isDraft = 0 AND id NOT IN (
+            SELECT id FROM pending_scrobbles
+            WHERE serverId = :serverId AND isDraft = 0
+            ORDER BY playedAtEpochMs DESC, id DESC
+            LIMIT :keepCount
+        )
+        """,
+    )
+    suspend fun deleteExcessOldestScrobbles(serverId: String, keepCount: Int): Int
 
     @Query("DELETE FROM pending_scrobbles WHERE id IN (:ids)")
     suspend fun deleteScrobbles(ids: List<Long>)

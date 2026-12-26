@@ -20,6 +20,8 @@ interface MusicSourceIdentity {
     val serverId: ServerId
     val displayName: String
     val capabilities: SourceCapabilities
+    val requestPolicy: PluginRequestPolicy
+        get() = PluginRequestPolicy.DEFAULT
 }
 
 /**
@@ -388,6 +390,9 @@ interface MusicCoverArtSource : MusicSourceIdentity {
  * Play submission / now-playing scrobble facet backed by a plugin's `scrobble` hook.
  */
 interface MusicScrobbleSource : MusicSourceIdentity {
+    val scrobblePolicy: PluginScrobblePolicy
+        get() = PluginScrobblePolicy.DEFAULT
+
     suspend fun scrobble(request: PluginScrobbleRequest): Result<Boolean> =
         Result.failure(UnsupportedOperationException("scrobble is not supported by ${serverId.value}"))
 }
