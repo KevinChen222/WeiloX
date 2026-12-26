@@ -427,6 +427,34 @@ internal fun AnimatedArtworkMeltGradientCanvas(
                 } else {
                     null
                 }
+                val glowRadius = maxOf(size.width * 0.85f, size.height * 0.42f)
+                val baseGlowCenterY = size.height * 0.74f
+                val leftGlowBrush = if (hasHorizontalHueSplit && leftBottom != null && size.width > 1f && size.height > 1f) {
+                    Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to leftBottom.copy(alpha = 0.32f),
+                            0.55f to leftBottom.copy(alpha = 0.12f),
+                            1.00f to Color.Transparent,
+                        ),
+                        center = Offset(0f, baseGlowCenterY),
+                        radius = glowRadius,
+                    )
+                } else {
+                    null
+                }
+                val rightGlowBrush = if (hasHorizontalHueSplit && rightBottom != null && size.width > 1f && size.height > 1f) {
+                    Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to rightBottom.copy(alpha = 0.32f),
+                            0.55f to rightBottom.copy(alpha = 0.12f),
+                            1.00f to Color.Transparent,
+                        ),
+                        center = Offset(size.width, baseGlowCenterY),
+                        radius = glowRadius,
+                    )
+                } else {
+                    null
+                }
                 onDrawBehind {
                     if (size.width <= 1f || size.height <= 1f) return@onDrawBehind
                     if (topBrush != null) {
@@ -445,32 +473,17 @@ internal fun AnimatedArtworkMeltGradientCanvas(
                     }
                     val glowMult = (splitGlowAlphaMultiplierProvider?.invoke() ?: 1f)
                         .let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f }
-                    if (hasHorizontalHueSplit && leftBottom != null && rightBottom != null && glowMult > 0.002f) {
-                        val glowRadius = maxOf(size.width * 0.85f, size.height * 0.42f)
-                        val centerY = size.height * 0.74f - scrollShift
-                        if (centerY + glowRadius > 0f) {
-                            drawRect(
-                                brush = Brush.radialGradient(
-                                    colorStops = arrayOf(
-                                        0.00f to leftBottom.copy(alpha = 0.32f * glowMult),
-                                        0.55f to leftBottom.copy(alpha = 0.12f * glowMult),
-                                        1.00f to Color.Transparent,
-                                    ),
-                                    center = Offset(0f, centerY),
-                                    radius = glowRadius,
-                                ),
-                            )
-                            drawRect(
-                                brush = Brush.radialGradient(
-                                    colorStops = arrayOf(
-                                        0.00f to rightBottom.copy(alpha = 0.32f * glowMult),
-                                        0.55f to rightBottom.copy(alpha = 0.12f * glowMult),
-                                        1.00f to Color.Transparent,
-                                    ),
-                                    center = Offset(size.width, centerY),
-                                    radius = glowRadius,
-                                ),
-                            )
+                    if (leftGlowBrush != null && rightGlowBrush != null && glowMult > 0.002f &&
+                        baseGlowCenterY - scrollShift + glowRadius > 0f
+                    ) {
+                        if (scrollShift <= 0.5f) {
+                            drawRect(brush = leftGlowBrush, alpha = glowMult)
+                            drawRect(brush = rightGlowBrush, alpha = glowMult)
+                        } else {
+                            withTransform({ translate(top = -scrollShift) }) {
+                                drawRect(brush = leftGlowBrush, topLeft = Offset(0f, scrollShift), size = size, alpha = glowMult)
+                                drawRect(brush = rightGlowBrush, topLeft = Offset(0f, scrollShift), size = size, alpha = glowMult)
+                            }
                         }
                     }
                 }

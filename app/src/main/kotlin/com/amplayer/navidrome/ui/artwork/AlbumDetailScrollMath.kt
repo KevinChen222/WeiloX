@@ -20,21 +20,34 @@ internal data class AlbumDetailObservedItemMetric(
  * `graphicsLayer` phase for 120Hz scrolling with zero recompositions.
  */
 internal class AlbumDetailCumulativeScrollTracker {
-    private val measuredItemHeightsPx = HashMap<Int, Int>(16)
+    // Primitive backing storage (0 = unmeasured) avoids Int boxing on 120Hz draw-phase scroll frames.
+    private var measuredItemHeightsPx = IntArray(INITIAL_CAPACITY)
     private var lastNonHeroItemHeightPx: Int = 0
 
     fun reset() {
-        measuredItemHeightsPx.clear()
+        measuredItemHeightsPx.fill(0)
         lastNonHeroItemHeightPx = 0
     }
 
     fun observeItemHeight(index: Int, sizePx: Int) {
         if (index < 0 || sizePx <= 0) return
-        measuredItemHeightsPx[index] = sizePx
+        if (index >= measuredItemHeightsPx.size) {
+            var nextSize = measuredItemHeightsPx.size
+            while (nextSize <= index) {
+                nextSize *= 2
+            }
+            measuredItemHeightsPx = measuredItemHeightsPx.copyOf(nextSize)
+        }
+        if (measuredItemHeightsPx[index] != sizePx) {
+            measuredItemHeightsPx[index] = sizePx
+        }
         if (index > 0) {
             lastNonHeroItemHeightPx = sizePx
         }
     }
+
+    private fun measuredHeightOrZero(index: Int): Int =
+        if (index in 0 until measuredItemHeightsPx.size) measuredItemHeightsPx[index] else 0
 
     fun computeCumulativeScrollOffsetPx(
         firstVisibleItemIndex: Int,
@@ -65,14 +78,13 @@ internal class AlbumDetailCumulativeScrollTracker {
         }
         var cumulative = 0f
         for (idx in 0 until firstVisibleItemIndex) {
-            val itemHeight = measuredItemHeightsPx[idx]?.toFloat()
-                ?: if (idx == 0) {
-                    safeFallbackFirst
-                } else if (lastNonHeroItemHeightPx > 0) {
-                    lastNonHeroItemHeightPx.toFloat()
-                } else {
-                    safeFallbackOther
-                }
+            val cached = measuredHeightOrZero(idx)
+            val itemHeight = when {
+                cached > 0 -> cached.toFloat()
+                idx == 0 -> safeFallbackFirst
+                lastNonHeroItemHeightPx > 0 -> lastNonHeroItemHeightPx.toFloat()
+                else -> safeFallbackOther
+            }
             cumulative += itemHeight + safeSpacing
         }
         return (cumulative + safeOffset).coerceAtLeast(0f)
@@ -102,11 +114,19 @@ internal class AlbumDetailCumulativeScrollTracker {
         }
         var cumulative = 0f
         for (idx in 0 until firstIndex) {
-            val itemHeight = measuredItemHeightsPx[idx]?.toFloat()
-                ?: if (idx == 0) safeFallbackFirst else lastNonHeroItemHeightPx.toFloat()
+            val cached = measuredHeightOrZero(idx)
+            val itemHeight = when {
+                cached > 0 -> cached.toFloat()
+                idx == 0 -> safeFallbackFirst
+                else -> lastNonHeroItemHeightPx.toFloat()
+            }
             cumulative += itemHeight + safeSpacing
         }
         return (cumulative + safeOffset).coerceAtLeast(0f)
+    }
+
+    private companion object {
+        const val INITIAL_CAPACITY: Int = 32
     }
 }
 

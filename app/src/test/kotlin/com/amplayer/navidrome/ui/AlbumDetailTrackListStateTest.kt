@@ -287,6 +287,21 @@ class AlbumDetailTrackListStateTest {
         assertEquals(1485f, atIdx1Zero, 1e-4f)
         assertEquals(1484f, atIdx0Last, 1e-4f)
         assertEquals(1f, atIdx1Zero - atIdx0Last, 1e-4f)
+
+        // Growable primitive array handles large track lists (> 32 items) and resets cleanly
+        tracker.observeItemHeight(80, 150)
+        val deepOffset = tracker.computeCumulativeScrollOffsetPx(
+            firstVisibleItemIndex = 81,
+            firstVisibleItemScrollOffsetPx = 25,
+            visibleItems = listOf(AlbumDetailObservedItemMetric(81, 150)),
+        )
+        assertTrue("Expected cumulative offset across 81 items to stay positive and continuous", deepOffset > 12_000f)
+        tracker.reset()
+        assertEquals(
+            2400f,
+            tracker.computeCumulativeScrollOffsetPx(1, 0, emptyList(), fallbackFirstItemHeightPx = 2400f),
+            1e-4f,
+        )
     }
 
     @Test
