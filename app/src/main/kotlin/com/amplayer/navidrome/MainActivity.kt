@@ -16,16 +16,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.SingletonImageLoader
 import com.amplayer.navidrome.core.automation.session.AutomationLifecycleGuard
+import com.amplayer.navidrome.core.designsystem.cover.LocalNowPlayingLiveCoverPainterHolder
+import com.amplayer.navidrome.core.designsystem.cover.NowPlayingLiveCoverPainterHolder
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
@@ -100,55 +103,58 @@ class MainActivity : ComponentActivity() {
             val isWideLayout = windowSizeClass.widthSizeClass == WindowWidthSizeClass.Expanded ||
                 configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             val activeDeepLink by pendingPluginDeepLink.collectAsStateWithLifecycle()
+            val liveCoverPainterHolder = remember { NowPlayingLiveCoverPainterHolder() }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .semantics { testTagsAsResourceId = true },
-            ) {
-                AppleMusicAppShell(
-                    serverSessionViewModel = serverSessionViewModel,
-                    libraryBrowseViewModel = libraryBrowseViewModel,
-                    uiSettingsViewModel = uiSettingsViewModel,
-                    playlistEditorViewModel = playlistEditorViewModel,
-                    lyricsViewModel = lyricsViewModel,
-                    downloadsViewModel = downloadsViewModel,
-                    initialShortcutAction = launchShortcutAction,
-                    pendingPluginDeepLink = activeDeepLink,
-                    onConsumePluginDeepLink = { consumedToken ->
-                        if (pendingPluginDeepLink.value?.token == consumedToken) {
-                            pendingPluginDeepLink.value = null
-                        }
-                    },
-                    isWideLayout = isWideLayout,
-                    onDarkModeResolved = { isDark ->
-                        val style = if (isDark) {
-                            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                        } else {
-                            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                        }
-                        enableEdgeToEdge(
-                            statusBarStyle = style,
-                            navigationBarStyle = style,
-                        )
-                    },
-                    onSystemBarStylesResolved = { darkStatusBar, darkNavigationBar ->
-                        val statusStyle = if (darkStatusBar) {
-                            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                        } else {
-                            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                        }
-                        val navStyle = if (darkNavigationBar) {
-                            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                        } else {
-                            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                        }
-                        enableEdgeToEdge(
-                            statusBarStyle = statusStyle,
-                            navigationBarStyle = navStyle,
-                        )
-                    },
-                )
+            CompositionLocalProvider(LocalNowPlayingLiveCoverPainterHolder provides liveCoverPainterHolder) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .semantics { testTagsAsResourceId = true },
+                ) {
+                    AppleMusicAppShell(
+                        serverSessionViewModel = serverSessionViewModel,
+                        libraryBrowseViewModel = libraryBrowseViewModel,
+                        uiSettingsViewModel = uiSettingsViewModel,
+                        playlistEditorViewModel = playlistEditorViewModel,
+                        lyricsViewModel = lyricsViewModel,
+                        downloadsViewModel = downloadsViewModel,
+                        initialShortcutAction = launchShortcutAction,
+                        pendingPluginDeepLink = activeDeepLink,
+                        onConsumePluginDeepLink = { consumedToken ->
+                            if (pendingPluginDeepLink.value?.token == consumedToken) {
+                                pendingPluginDeepLink.value = null
+                            }
+                        },
+                        isWideLayout = isWideLayout,
+                        onDarkModeResolved = { isDark ->
+                            val style = if (isDark) {
+                                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                            } else {
+                                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                            }
+                            enableEdgeToEdge(
+                                statusBarStyle = style,
+                                navigationBarStyle = style,
+                            )
+                        },
+                        onSystemBarStylesResolved = { darkStatusBar, darkNavigationBar ->
+                            val statusStyle = if (darkStatusBar) {
+                                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                            } else {
+                                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                            }
+                            val navStyle = if (darkNavigationBar) {
+                                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                            } else {
+                                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                            }
+                            enableEdgeToEdge(
+                                statusBarStyle = statusStyle,
+                                navigationBarStyle = navStyle,
+                            )
+                        },
+                    )
+                }
             }
         }
     }
@@ -200,8 +206,6 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         updateAdaptiveRefreshRateHint(isActiveMotion = false)
         playbackController.disconnect()
-        // Proactively release non-essential decoded cover bitmaps when entering background
-        runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
         super.onStop()
     }
 }

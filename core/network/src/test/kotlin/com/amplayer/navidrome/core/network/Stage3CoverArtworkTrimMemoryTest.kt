@@ -32,7 +32,7 @@ class Stage3CoverArtworkTrimMemoryTest {
 
     @Suppress("DEPRECATION")
     @Test
-    fun `CoverArtworkMemoryStore trims to half capacity on RUNNING_LOW and clears on UI_HIDDEN or RUNNING_CRITICAL`() {
+    fun `CoverArtworkMemoryStore halves on RUNNING_LOW, UI_HIDDEN, and BACKGROUND and clears on RUNNING_CRITICAL, MODERATE, and COMPLETE`() {
         val store = CoverArtworkMemoryStore()
         for (i in 1..24) {
             store.put(
@@ -51,32 +51,65 @@ class Stage3CoverArtworkTrimMemoryTest {
         store.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE)
         assertEquals(24, store.entryCount())
 
-        // RUNNING_LOW (10) trims to half capacity (MAX_ENTRIES / 2 = 16)
-        store.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        // UI_HIDDEN (20) trims to half capacity (keeps hot MRU covers warm across lock/app-switch)
+        store.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
         assertEquals(CoverArtworkMemoryStore.MAX_ENTRIES / 2, store.entryCount())
         assertEquals(16 * 1024, store.usedBytes())
-        assertNotNull("MRU entry cov-1 must survive RUNNING_LOW trim", store.read(CoverArtworkKey(serverId, "cov-1", 300)))
-        assertNull("LRU entry cov-2 must be evicted on RUNNING_LOW", store.read(CoverArtworkKey(serverId, "cov-2", 300)))
+        assertNotNull("MRU entry cov-1 must survive UI_HIDDEN trim", store.read(CoverArtworkKey(serverId, "cov-1", 300)))
+        assertNull("LRU entry cov-2 must be evicted on UI_HIDDEN", store.read(CoverArtworkKey(serverId, "cov-2", 300)))
 
-        // RUNNING_CRITICAL (15) clears 100% of in-memory bytes
+        // Re-populate above half and verify RUNNING_LOW (10) & BACKGROUND (40) also halve cleanly
+        for (i in 25..32) {
+            store.put(
+                key = CoverArtworkKey(serverId, "cov-$i", 300),
+                album = null,
+                artwork = EncodedCoverArtwork(ByteArray(1024) { i.toByte() }, "image/png", fromDisk = false),
+            )
+        }
+        assertEquals(24, store.entryCount())
+        store.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        assertEquals(CoverArtworkMemoryStore.MAX_ENTRIES / 2, store.entryCount())
+        assertNotNull("MRU entry cov-32 must survive RUNNING_LOW", store.read(CoverArtworkKey(serverId, "cov-32", 300)))
+
+        for (i in 33..40) {
+            store.put(
+                key = CoverArtworkKey(serverId, "cov-$i", 300),
+                album = null,
+                artwork = EncodedCoverArtwork(ByteArray(1024) { i.toByte() }, "image/png", fromDisk = false),
+            )
+        }
+        assertEquals(24, store.entryCount())
+        store.trimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        assertEquals(CoverArtworkMemoryStore.MAX_ENTRIES / 2, store.entryCount())
+        assertNotNull("MRU entry cov-40 must survive BACKGROUND", store.read(CoverArtworkKey(serverId, "cov-40", 300)))
+
+        // RUNNING_CRITICAL (15), MODERATE (60), and COMPLETE (80) clear 100% of in-memory bytes
         store.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
         assertEquals(0, store.entryCount())
         assertEquals(0, store.usedBytes())
 
-        // Re-populate and verify UI_HIDDEN (20) & BACKGROUND (40) also clear completely
         store.put(
-            key = CoverArtworkKey(serverId, "cov-after", 300),
+            key = CoverArtworkKey(serverId, "cov-mod", 300),
             album = null,
             artwork = EncodedCoverArtwork(pngBytes, "image/png", fromDisk = false),
         )
-        assertEquals(1, store.entryCount())
-        store.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        store.trimMemory(ComponentCallbacks2.TRIM_MEMORY_MODERATE)
+        assertEquals(0, store.entryCount())
+        assertEquals(0, store.usedBytes())
+
+        store.put(
+            key = CoverArtworkKey(serverId, "cov-complete", 300),
+            album = null,
+            artwork = EncodedCoverArtwork(pngBytes, "image/png", fromDisk = false),
+        )
+        store.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
         assertEquals(0, store.entryCount())
         assertEquals(0, store.usedBytes())
     }
 
+    @Suppress("DEPRECATION")
     @Test
-    fun `CoverArtworkCache trimMemory frees RAM bytes while keeping disk cache warm with zero network re-fetch`() =
+    fun `CoverArtworkCache keeps hot RAM warm on UI_HIDDEN and clears RAM on MODERATE while keeping disk warm`() =
         runBlocking {
             MockWebServer().use { server ->
                 server.start()
@@ -118,23 +151,25 @@ class Stage3CoverArtworkTrimMemoryTest {
                 assertEquals(1, cache.memoryEntryCountForTest())
                 assertTrue(cache.diskUsedBytes() > 0L)
 
-                val secondFromRam = cache.load(key, client, urlProvider)
-                assertNotNull(secondFromRam)
-                assertTrue(secondFromRam!!.fromMemory)
+                // UI_HIDDEN retains hot entries under half capacity so unlock/return avoids disk I/O
+                cache.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+                assertEquals(1, cache.memoryEntryCountForTest())
+                val afterUiHidden = cache.load(key, client, urlProvider)
+                assertNotNull(afterUiHidden)
+                assertTrue(afterUiHidden!!.fromMemory)
                 assertEquals(1, networkHits.get())
 
-                // Trim memory on UI_HIDDEN: RAM is freed (0 entries / 0 bytes), disk stays warm!
-                cache.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+                // MODERATE clears RAM bytes completely while disk stays warm with 0 network calls
+                cache.trimMemory(ComponentCallbacks2.TRIM_MEMORY_MODERATE)
                 assertEquals(0, cache.memoryEntryCountForTest())
                 assertEquals(0, cache.memoryBytesForTest())
                 assertTrue(cache.diskUsedBytes() > 0L)
 
-                // Subsequent load hits warm disk cache with 0 network calls!
-                val afterTrim = cache.load(key, client, urlProvider)
-                assertNotNull(afterTrim)
-                assertTrue(afterTrim!!.fromDisk)
-                assertFalse(afterTrim.fromMemory)
-                assertArrayEquals(pngBytes, afterTrim.bytes)
+                val afterModerate = cache.load(key, client, urlProvider)
+                assertNotNull(afterModerate)
+                assertTrue(afterModerate!!.fromDisk)
+                assertFalse(afterModerate.fromMemory)
+                assertArrayEquals(pngBytes, afterModerate.bytes)
                 assertEquals(1, networkHits.get())
                 cache.close()
             }

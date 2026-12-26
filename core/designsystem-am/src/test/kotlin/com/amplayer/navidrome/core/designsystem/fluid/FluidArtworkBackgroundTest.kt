@@ -609,7 +609,7 @@ class FluidArtworkBackgroundTest {
 
     @Suppress("DEPRECATION")
     @Test
-    fun `Stage 3 trimMemory halves FluidTextureLruCache on RUNNING_LOW and clears on UI_HIDDEN or RUNNING_CRITICAL`() {
+    fun `trimMemory preserves FluidTextureLruCache on UI_HIDDEN, halves on RUNNING_LOW and BACKGROUND, and clears on CRITICAL or MODERATE`() {
         val cache = FluidTextureLruCache<String>(maxEntries = 16)
         for (i in 1..14) {
             cache.put("tex-$i", "val-$i")
@@ -620,16 +620,33 @@ class FluidArtworkBackgroundTest {
         FluidArtworkProcessor.trimCacheByLevel(cache, ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE, maxEntries = 16)
         assertEquals(14, cache.size())
 
+        // UI_HIDDEN preserves the tiny <=144 KB 48x48 fluid texture cache across lock/app-switch
+        FluidArtworkProcessor.trimCacheByLevel(cache, ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, maxEntries = 16)
+        assertEquals(14, cache.size())
+        assertEquals("val-1", cache.get("tex-1"))
+
         FluidArtworkProcessor.trimCacheByLevel(cache, ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW, maxEntries = 16)
         assertEquals(8, cache.size())
         assertEquals("val-1", cache.get("tex-1"))
         assertNull("LRU tex-2 must be evicted on RUNNING_LOW", cache.get("tex-2"))
 
+        for (i in 15..20) {
+            cache.put("tex-$i", "val-$i")
+        }
+        assertEquals(14, cache.size())
+        FluidArtworkProcessor.trimCacheByLevel(cache, ComponentCallbacks2.TRIM_MEMORY_BACKGROUND, maxEntries = 16)
+        assertEquals(8, cache.size())
+        assertEquals("val-20", cache.get("tex-20"))
+
         FluidArtworkProcessor.trimCacheByLevel(cache, ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL, maxEntries = 16)
         assertEquals(0, cache.size())
 
-        cache.put("tex-a", "val-a")
-        FluidArtworkProcessor.trimCacheByLevel(cache, ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, maxEntries = 16)
+        cache.put("tex-mod", "val-mod")
+        FluidArtworkProcessor.trimCacheByLevel(cache, ComponentCallbacks2.TRIM_MEMORY_MODERATE, maxEntries = 16)
+        assertEquals(0, cache.size())
+
+        cache.put("tex-complete", "val-complete")
+        FluidArtworkProcessor.trimCacheByLevel(cache, ComponentCallbacks2.TRIM_MEMORY_COMPLETE, maxEntries = 16)
         assertEquals(0, cache.size())
     }
 

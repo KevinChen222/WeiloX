@@ -137,8 +137,8 @@ object FluidArtworkProcessor {
 
     /**
      * Trims or clears cached `48x48` fluid textures under system memory pressure:
-     * - `TRIM_MEMORY_UI_HIDDEN (20)` / background (`>= 40`) / `RUNNING_CRITICAL (15)`: clears all slots.
-     * - `TRIM_MEMORY_RUNNING_LOW (10)`: trims to half capacity (`MAX_TEXTURE_CACHE_ENTRIES / 2`).
+     * - `RUNNING_CRITICAL (15)` / `MODERATE (60)` / `COMPLETE (80)`: clears all slots.
+     * - `RUNNING_LOW (10)` / `BACKGROUND (40)`: halves capacity; `UI_HIDDEN (20)` keeps slots warm.
      */
     fun trimMemory(level: Int) {
         trimCacheByLevel(textureCache, level, MAX_TEXTURE_CACHE_ENTRIES)
@@ -151,10 +151,10 @@ object FluidArtworkProcessor {
         maxEntries: Int = MAX_TEXTURE_CACHE_ENTRIES,
     ) {
         when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> cache.clear()
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ->
-                cache.trimToSize(maxEntries / 2)
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> cache.clear()
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> cache.trimToSize(maxEntries / 2)
         }
     }
 

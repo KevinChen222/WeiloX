@@ -41,15 +41,17 @@ import androidx.compose.ui.util.lerp
 import kotlin.math.roundToInt
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
-import coil3.compose.asPainter
 import coil3.memory.MemoryCache
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.computeAmbientShadowAlpha
 import com.amplayer.navidrome.core.designsystem.components.computeArtworkDropShadowParams
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.LocalNowPlayingLiveCoverPainterHolder
+import com.amplayer.navidrome.core.designsystem.cover.NowPlayingLiveCoverPainterHolder
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
+import com.amplayer.navidrome.core.designsystem.cover.rememberLiveNowPlayingCoverPainter
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -483,19 +485,14 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
     val baseWidthDp = with(density) { heroRect.width.coerceAtLeast(1f).toDp() }
     val baseHeightDp = with(density) { heroRect.height.coerceAtLeast(1f).toDp() }
 
-    val heroRequest = remember(currentSong) {
-        currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.ORIGINAL) }
-    }
+    val liveCoverHolder = LocalNowPlayingLiveCoverPainterHolder.current
+    val heroRequest = remember(currentSong) { currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.ORIGINAL) } }
     val preview = remember(context, heroRequest) { heroRequest?.cachedHeroPreview(context) }
+    val resolvedPainter = rememberLiveNowPlayingCoverPainter(context, heroRequest, preview, liveCoverHolder)
     val hasCachedOriginal = remember(context, heroRequest) {
-        if (heroRequest == null) {
-            false
-        } else {
-            runCatching {
-                SingletonImageLoader.get(context).memoryCache
-                    ?.get(MemoryCache.Key(heroRequest.stableCacheKey)) != null
-            }.getOrDefault(false)
-        }
+        heroRequest != null && runCatching {
+            SingletonImageLoader.get(context).memoryCache?.get(MemoryCache.Key(heroRequest.stableCacheKey)) != null
+        }.getOrDefault(false)
     }
     val originalUpgradeRequest = remember(context, heroRequest, hasCachedOriginal) {
         if (heroRequest != null && !hasCachedOriginal) {
@@ -504,14 +501,11 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
             null
         }
     }
-    val thumbFallbackRequest = if (preview == null) {
+    val thumbFallbackRequest = if (resolvedPainter == null) {
         remember(context, heroRequest) {
-            heroRequest?.copy(tier = CoverArtTier.THUMBNAIL_240)
-                ?.toCoilImageRequest(context = context, crossfadeMillis = 0)
+            heroRequest?.copy(tier = CoverArtTier.THUMBNAIL_240)?.toCoilImageRequest(context = context, crossfadeMillis = 0)
         }
-    } else {
-        null
-    }
+    } else null
 
     Box(
         modifier = modifier
@@ -569,9 +563,9 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
                 .background(colors.artworkPlaceholder),
             contentAlignment = Alignment.Center,
         ) {
-            if (preview != null) {
+            if (resolvedPainter != null) {
                 Image(
-                    painter = remember(context, preview) { preview.asPainter(context) },
+                    painter = resolvedPainter,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -588,6 +582,9 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
                         model = thumbFallbackRequest,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        onSuccess = { state ->
+                            liveCoverHolder?.publish(heroRequest?.artworkIdentityKey, state.painter, NowPlayingLiveCoverPainterHolder.PRIORITY_THUMBNAIL)
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -597,6 +594,9 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
                     model = originalUpgradeRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    onSuccess = { state ->
+                        liveCoverHolder?.publish(heroRequest?.artworkIdentityKey, state.painter, NowPlayingLiveCoverPainterHolder.PRIORITY_HERO)
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             }

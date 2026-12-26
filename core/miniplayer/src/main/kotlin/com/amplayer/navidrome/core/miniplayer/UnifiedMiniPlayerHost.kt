@@ -59,13 +59,15 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import coil3.compose.AsyncImage
-import coil3.compose.asPainter
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.computeArtworkDropShadowParams
 import com.amplayer.navidrome.core.designsystem.components.resolveEffectiveDockNavigationBarBottomPx
+import com.amplayer.navidrome.core.designsystem.cover.LocalNowPlayingLiveCoverPainterHolder
+import com.amplayer.navidrome.core.designsystem.cover.NowPlayingLiveCoverPainterHolder
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
+import com.amplayer.navidrome.core.designsystem.cover.rememberLiveNowPlayingCoverPainter
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -328,15 +330,17 @@ fun UnifiedMiniPlayerHost(
         hasNext = true,
     )
 
+    val liveCoverHolder = LocalNowPlayingLiveCoverPainterHolder.current ?: remember { NowPlayingLiveCoverPainterHolder() }
     val effectiveCoverRequest = sharedCoverRequest ?: resolvedMiniData.coverRequest
     // Prepare the first collapse/drag frame as soon as the latch releases, then let draw-phase
     // visibility choose the exact handoff frame without recomposing with spring progress.
     val mountFlyingArtwork = !sheetState.expandedHandoffLatched || sheetState.isDragging
     val flyingPreview = if (mountFlyingArtwork) {
         remember(context, effectiveCoverRequest) { effectiveCoverRequest?.cachedHeroPreview(context) }
-    } else {
-        null
-    }
+    } else null
+    val flyingPainter = if (mountFlyingArtwork) {
+        rememberLiveNowPlayingCoverPainter(context, effectiveCoverRequest, flyingPreview, liveCoverHolder)
+    } else null
 
     var overlayOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
@@ -398,13 +402,9 @@ fun UnifiedMiniPlayerHost(
             (maxWidth - 64.dp).coerceIn(220.dp, 356.dp).toPx()
         }
         val defaultHeroTopPx = with(density) { 112.dp.toPx() }
-        val cachedHeroAspectRatio = flyingPreview?.let { image ->
-            if (image.width > 0 && image.height > 0) {
-                (image.width.toFloat() / image.height).coerceIn(0.25f, 4f)
-            } else {
-                null
-            }
-        } ?: 1f
+        val cachedHeroAspectRatio = flyingPreview?.let { img ->
+            if (img.width > 0 && img.height > 0) (img.width.toFloat() / img.height).coerceIn(0.25f, 4f) else null
+        } ?: liveCoverHolder.aspectRatioFor(effectiveCoverRequest?.artworkIdentityKey) ?: 1f
         val resolvedHeroRect = heroArtworkBounds?.let { b ->
             Rect(
                 left = b.left - overlayOriginInRoot.x,
@@ -777,12 +777,9 @@ fun UnifiedMiniPlayerHost(
         ) {
             // Sub-layer 2: Full-Screen Now Playing UI with zero-recomposition reveal & atomic handoff providers
             CompositionLocalProvider(
+                LocalNowPlayingLiveCoverPainterHolder provides liveCoverHolder,
                 LocalMiniPlayerContentRevealProvider provides {
-                    if (sheetState.expandedHandoffLatched && !sheetState.isDragging) {
-                        1f
-                    } else {
-                        currentFrame().fullContentAlpha
-                    }
+                    if (sheetState.expandedHandoffLatched && !sheetState.isDragging) 1f else currentFrame().fullContentAlpha
                 },
                 LocalMiniPlayerHeroArtworkVisibleProvider provides {
                     currentFrame().isHeroArtworkVisible
@@ -900,7 +897,7 @@ fun UnifiedMiniPlayerHost(
             // horizontally or vertically and hand off pixel-identically to both `MiniPlayerBar`
             // (`p = 0`) and `AmNowPlayingArtwork` (`p = 1`).
             if (mountFlyingArtwork && activeTarget != null) {
-                val thumbFallbackRequest = if (flyingPreview == null) {
+                val thumbFallbackRequest = if (flyingPainter == null) {
                     remember(context, effectiveCoverRequest) {
                         MiniPlayerMorphEngine.resolveMiniPlayerCoverRequest(effectiveCoverRequest)
                             ?.toCoilImageRequest(context = context, crossfadeMillis = 0)
@@ -957,9 +954,9 @@ fun UnifiedMiniPlayerHost(
                             .background(colors.artworkPlaceholder),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (flyingPreview != null) {
+                        if (flyingPainter != null) {
                             Image(
-                                painter = remember(context, flyingPreview) { flyingPreview.asPainter(context) },
+                                painter = flyingPainter,
                                 contentDescription = resolvedMiniData.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
@@ -976,6 +973,9 @@ fun UnifiedMiniPlayerHost(
                                     model = thumbFallbackRequest,
                                     contentDescription = resolvedMiniData.title,
                                     contentScale = ContentScale.Crop,
+                                    onSuccess = { state ->
+                                        liveCoverHolder.publish(effectiveCoverRequest?.artworkIdentityKey, state.painter, NowPlayingLiveCoverPainterHolder.PRIORITY_THUMBNAIL)
+                                    },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }

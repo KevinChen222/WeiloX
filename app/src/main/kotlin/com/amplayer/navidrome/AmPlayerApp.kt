@@ -105,40 +105,43 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         entryPoint().imageLoaderFactory().create(context)
 
-    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (Process.isIsolated()) return
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-        ) {
-            SingletonImageLoader.get(this).memoryCache?.clear()
-            CoverArtworkCache.trimMemory(level)
-            FluidArtworkProcessor.trimMemory(level)
-            val deps = entryPoint()
-            deps.adaptivePrefetchCache().clear()
-            val aggressiveTrim = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-            deps.streamingDiagnosticsZipPackager().trimCache(aggressive = aggressiveTrim)
-            val keepActivePluginId = if (aggressiveTrim) {
-                null
-            } else {
-                deps.serverSessionCoordinator().currentServerId()?.pluginIdOrNull
-            }
-            deps.optionalPluginManager().ifPresent { it.trimMemory(keepActivePluginId = keepActivePluginId) }
-        }
+        val plan = AppMemoryTrimPolicy.planForTrimLevel(level)
+        if (!plan.shouldHandle) return
+        applyMemoryTrimPlan(plan = plan, artworkTrimLevel = level)
     }
 
+    @Suppress("DEPRECATION")
     override fun onLowMemory() {
         super.onLowMemory()
         if (Process.isIsolated()) return
-        SingletonImageLoader.get(this).memoryCache?.clear()
-        CoverArtworkCache.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
-        FluidArtworkProcessor.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        applyMemoryTrimPlan(
+            plan = AppMemoryTrimPolicy.planForLowMemory(),
+            artworkTrimLevel = ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+        )
+    }
+
+    private fun applyMemoryTrimPlan(plan: AppMemoryTrimPlan, artworkTrimLevel: Int) {
+        AppMemoryTrimPolicy.applyToCoilMemoryCache(
+            memoryCache = SingletonImageLoader.get(this).memoryCache,
+            action = plan.coilCacheAction,
+        )
+        if (plan.trimArtworkCaches) {
+            CoverArtworkCache.trimMemory(artworkTrimLevel)
+            FluidArtworkProcessor.trimMemory(artworkTrimLevel)
+        }
         val deps = entryPoint()
-        deps.adaptivePrefetchCache().clear()
-        deps.streamingDiagnosticsZipPackager().trimCache(aggressive = true)
-        deps.optionalPluginManager().ifPresent { it.trimMemory(keepActivePluginId = null) }
+        if (plan.clearAdaptivePrefetch) {
+            deps.adaptivePrefetchCache().clear()
+        }
+        deps.streamingDiagnosticsZipPackager().trimCache(aggressive = plan.aggressiveDiagnosticsTrim)
+        val keepActivePluginId = if (plan.keepActivePlugin) {
+            deps.serverSessionCoordinator().currentServerId()?.pluginIdOrNull
+        } else {
+            null
+        }
+        deps.optionalPluginManager().ifPresent { it.trimMemory(keepActivePluginId = keepActivePluginId) }
     }
 }

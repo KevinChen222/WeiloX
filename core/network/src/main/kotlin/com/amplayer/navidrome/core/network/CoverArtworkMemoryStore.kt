@@ -96,8 +96,8 @@ internal class CoverArtworkMemoryStore {
     @Synchronized
     fun trimMemory(level: Int) {
         when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> clear()
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> clear()
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> trimToLimitsLocked(
                 maxEntries = MAX_ENTRIES / 2,
                 maxBytes = MAX_BYTES / 2,

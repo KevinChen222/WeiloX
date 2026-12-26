@@ -44,11 +44,13 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import coil3.Image as CoilImage
 import coil3.compose.AsyncImage
-import coil3.compose.asPainter
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.LocalNowPlayingLiveCoverPainterHolder
+import com.amplayer.navidrome.core.designsystem.cover.NowPlayingLiveCoverPainterHolder
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
+import com.amplayer.navidrome.core.designsystem.cover.rememberLiveNowPlayingCoverPainter
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.diagnostics.ArtworkDiagnosticsBridge
 import com.amplayer.navidrome.core.designsystem.theme.AmMotionConfig
@@ -483,16 +485,16 @@ private fun ArtworkCrossfadeSlot(
 ) {
     if (coverRequest == null) return
     val context = LocalContext.current
+    val liveCoverHolder = LocalNowPlayingLiveCoverPainterHolder.current
     val preview = remember(context, coverRequest, hasPreResolvedPreview, preResolvedPreview) {
         if (hasPreResolvedPreview) preResolvedPreview else coverRequest.cachedHeroPreview(context)
     }
-    val thumbRequest = remember(context, coverRequest, preview) {
-        if (preview != null || coverRequest.tier == CoverArtTier.THUMBNAIL_240) {
-            null
-        } else {
-            coverRequest.copy(tier = CoverArtTier.THUMBNAIL_240)
-                .toCoilImageRequest(context = context, crossfadeMillis = 0)
-        }
+    val fallbackPainter = rememberLiveNowPlayingCoverPainter(
+        context, coverRequest, preview, liveCoverHolder)
+    val thumbRequest = remember(context, coverRequest, fallbackPainter) {
+        if (fallbackPainter != null || coverRequest.tier == CoverArtTier.THUMBNAIL_240) null
+        else coverRequest.copy(tier = CoverArtTier.THUMBNAIL_240)
+            .toCoilImageRequest(context = context, crossfadeMillis = 0)
     }
     var thumbnailFinished by remember(thumbRequest) { mutableStateOf(thumbRequest == null) }
     var retryAttempt by remember(coverRequest) { mutableIntStateOf(0) }
@@ -512,15 +514,15 @@ private fun ArtworkCrossfadeSlot(
         pendingRetry = false
         retryAttempt += 1
     }
-    LaunchedEffect(coverRequest, preview) {
-        if (preview != null && !primaryLoaded) {
-            resolveNaturalArtworkAspectRatio(preview.width, preview.height)?.let(onAspectRatioResolved)
+    LaunchedEffect(coverRequest, preview, fallbackPainter) {
+        if (fallbackPainter != null && !primaryLoaded) {
+            val ratio = preview?.let { resolveNaturalArtworkAspectRatio(it.width, it.height) }
+                ?: liveCoverHolder?.aspectRatioFor(coverRequest.artworkIdentityKey)
+            ratio?.let(onAspectRatioResolved)
             onReady()
         }
     }
-    LaunchedEffect(coverRequest, primaryFailed, thumbnailFinished) {
-        if (primaryFailed && thumbnailFinished) onReady()
-    }
+    LaunchedEffect(coverRequest, primaryFailed, thumbnailFinished) { if (primaryFailed && thumbnailFinished) onReady() }
 
     Box(
         modifier = modifier
@@ -541,9 +543,9 @@ private fun ArtworkCrossfadeSlot(
         contentAlignment = Alignment.Center,
     ) {
         if (!primaryLoaded) {
-            if (preview != null) {
+            if (fallbackPainter != null) {
                 Image(
-                    painter = remember(context, preview) { preview.asPainter(context) },
+                    painter = fallbackPainter,
                     contentDescription = contentDescription,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),
@@ -555,11 +557,10 @@ private fun ArtworkCrossfadeSlot(
                     contentScale = ContentScale.Fit,
                     onSuccess = { state ->
                         thumbnailFinished = true
+                        val ratio = resolveNaturalArtworkAspectRatio(state.result.image.width, state.result.image.height)
+                        liveCoverHolder?.publish(coverRequest.artworkIdentityKey, state.painter, NowPlayingLiveCoverPainterHolder.PRIORITY_THUMBNAIL, ratio)
                         if (!primaryLoaded) {
-                            resolveNaturalArtworkAspectRatio(
-                                widthPx = state.result.image.width,
-                                heightPx = state.result.image.height,
-                            )?.let(onAspectRatioResolved)
+                            ratio?.let(onAspectRatioResolved)
                             onReady()
                         }
                     },
@@ -576,7 +577,7 @@ private fun ArtworkCrossfadeSlot(
             key(coverRequest, retryAttempt) {
                 AsyncImage(
                     model = primaryRequest,
-                    contentDescription = if (primaryLoaded || (preview == null && thumbRequest == null)) {
+                    contentDescription = if (primaryLoaded || (fallbackPainter == null && thumbRequest == null)) {
                         contentDescription
                     } else {
                         null
@@ -585,10 +586,9 @@ private fun ArtworkCrossfadeSlot(
                     onSuccess = { state ->
                         pendingRetry = false
                         primaryLoaded = true
-                        resolveNaturalArtworkAspectRatio(
-                            widthPx = state.result.image.width,
-                            heightPx = state.result.image.height,
-                        )?.let(onAspectRatioResolved)
+                        val ratio = resolveNaturalArtworkAspectRatio(state.result.image.width, state.result.image.height)
+                        liveCoverHolder?.publish(coverRequest.artworkIdentityKey, state.painter, NowPlayingLiveCoverPainterHolder.PRIORITY_HERO, ratio)
+                        ratio?.let(onAspectRatioResolved)
                         onReady()
                     },
                     onError = {
