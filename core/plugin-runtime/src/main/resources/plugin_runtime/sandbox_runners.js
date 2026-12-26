@@ -141,6 +141,20 @@
       };
     }
 
+    var scrobblePolicy = null;
+    if (p.scrobblePolicy && typeof p.scrobblePolicy === 'object') {
+      scrobblePolicy = {
+        supportsNowPlaying: typeof p.scrobblePolicy.supportsNowPlaying === 'boolean' ? p.scrobblePolicy.supportsNowPlaying : null,
+        submissionTiming: typeof p.scrobblePolicy.submissionTiming === 'string' ? p.scrobblePolicy.submissionTiming : null,
+        maxBatchSize: typeof p.scrobblePolicy.maxBatchSize === 'number' ? p.scrobblePolicy.maxBatchSize : null,
+        minListenSeconds: typeof p.scrobblePolicy.minListenSeconds === 'number' ? p.scrobblePolicy.minListenSeconds : null,
+        minListenRatio: typeof p.scrobblePolicy.minListenRatio === 'number' ? p.scrobblePolicy.minListenRatio : null,
+        supportsPodcastProgress: typeof p.scrobblePolicy.supportsPodcastProgress === 'boolean' ? p.scrobblePolicy.supportsPodcastProgress : null,
+        podcastProgressIntervalSec: typeof p.scrobblePolicy.podcastProgressIntervalSec === 'number' ? p.scrobblePolicy.podcastProgressIntervalSec : null,
+        requiresAuth: typeof p.scrobblePolicy.requiresAuth === 'boolean' ? p.scrobblePolicy.requiresAuth : null
+      };
+    }
+
     var networkPolicy = null;
     if (p.networkPolicy && typeof p.networkPolicy === 'object') {
       networkPolicy = {
@@ -232,6 +246,7 @@
       webAuth: webAuth,
       qrAuth: qrAuth,
       requestPolicy: requestPolicy,
+      scrobblePolicy: scrobblePolicy,
       networkPolicy: networkPolicy,
       requestHeaders: requestHeaders,
       librarySections: librarySections,

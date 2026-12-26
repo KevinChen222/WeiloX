@@ -313,7 +313,7 @@ internal class QueueRestoreCoordinator(
         host.effects.cancelCrossfade()
         host.effects.resetCrossfadeAttempt()
         nextTrackPreloader?.cancel()
-        val exo = currentExo ?: return
+        val exo = currentExo ?: return; if (userSkip) host.scrobblePlaybackSync.onManualSkip(exo)
         val snapshot = host.queueManager.skipToIndex(index)
         host.withInternalMutation {
             var targetIndex = exo.indexOfMediaId(targetId)

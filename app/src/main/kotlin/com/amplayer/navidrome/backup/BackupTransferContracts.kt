@@ -57,4 +57,6 @@ internal fun restoredPlaybackSettings(
     dsdOutputMode = plan.dsdOutputMode ?: current.dsdOutputMode,
     pauseOnDirectOutputFailure = plan.pauseOnDirectOutputFailure ?: current.pauseOnDirectOutputFailure,
     perDeviceProfilesEnabled = plan.perDeviceProfilesEnabled ?: current.perDeviceProfilesEnabled,
+    scrobbleHistorySyncEnabled = plan.scrobbleHistorySyncEnabled ?: current.scrobbleHistorySyncEnabled,
+    disabledScrobbleServerIds = plan.disabledScrobbleServerIds ?: current.disabledScrobbleServerIds,
 )

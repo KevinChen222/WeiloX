@@ -6,6 +6,7 @@ import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
+import com.amplayer.navidrome.core.source.PluginScrobblePolicy
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestCapabilityEntry
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestContractCheck
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestHookCatalog
@@ -138,6 +139,12 @@ internal object PluginContractReportBuilder {
         attemptedUrls: List<String>,
     ): PluginTestStepReport {
         val policy = preview.requestPolicy
+        val scrobblePolicy = preview.scrobblePolicy
+        val scrobbleBoundsOk = scrobblePolicy.maxBatchSize in PluginScrobblePolicy.MIN_BATCH_SIZE..PluginScrobblePolicy.MAX_BATCH_SIZE &&
+            scrobblePolicy.minListenSeconds in PluginScrobblePolicy.MIN_LISTEN_SECONDS..PluginScrobblePolicy.MAX_LISTEN_SECONDS &&
+            scrobblePolicy.minListenRatio in PluginScrobblePolicy.MIN_LISTEN_RATIO..PluginScrobblePolicy.MAX_LISTEN_RATIO &&
+            scrobblePolicy.podcastProgressIntervalSec in
+            PluginScrobblePolicy.MIN_PODCAST_PROGRESS_INTERVAL_SEC..PluginScrobblePolicy.MAX_PODCAST_PROGRESS_INTERVAL_SEC
         val batchSizeOk = policy.maxPlaylistBatchSize == null ||
             policy.maxPlaylistBatchSize in PluginRequestPolicy.MIN_PLAYLIST_BATCH_SIZE..PluginRequestPolicy.MAX_PLAYLIST_BATCH_SIZE
         val netHosts = preview.networkPolicy.allowedHosts
@@ -150,6 +157,7 @@ internal object PluginContractReportBuilder {
             PluginTestContractCheck("manifest_identity", preview.pluginId.isNotBlank() && preview.name.isNotBlank(), "non-blank id/name", "${preview.pluginId}/${preview.name}"),
             PluginTestContractCheck("extension_specs_valid", extensionErrors.isEmpty(), "0 extension spec errors", "${extensionErrors.size} errors"),
             PluginTestContractCheck("request_policy_bounds", policy.maxConcurrentRequests in 1..8 && batchSizeOk, "valid requestPolicy bounds", "maxConcurrent=${policy.maxConcurrentRequests}, maxPlaylistBatchSize=${policy.maxPlaylistBatchSize ?: "default(25)"}"),
+            PluginTestContractCheck("scrobble_policy_bounds", scrobbleBoundsOk, "valid scrobblePolicy bounds", "timing=${scrobblePolicy.submissionTiming.wireKey}, maxBatchSize=${scrobblePolicy.effectiveMaxBatchSize}, podcastProgress=${scrobblePolicy.supportsPodcastProgress}"),
             PluginTestContractCheck("cache_policies_resolved", true, "resolved url/byte cache policies", "url=${preview.defaultUrlCachePolicy.name}, audioByte=${preview.defaultAudioByteCachePolicy.name}"),
             PluginTestContractCheck("network_policy_scope", true, "declared networkPolicy inspected", "allowedHosts=${netHosts.size}, deriveFromEndpoints=${preview.networkPolicy.deriveHostsFromEndpointVariables}, multiInstance=${preview.supportsMultiInstance}, uncovered=${uncoveredDomains.size}, offlineHttpBlocked=${attemptedUrls.size}"),
         )

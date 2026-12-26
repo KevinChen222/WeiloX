@@ -8,6 +8,7 @@ import com.amplayer.navidrome.automation.diagnostics.LiquidGlassDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.PlaybackCoreDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.PluginRuntimeDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.RuntimePerfDiagnosticSource
+import com.amplayer.navidrome.automation.diagnostics.ScrobbleDiagnosticsSource
 import com.amplayer.navidrome.automation.diagnostics.UsbAudioDiagnosticsSource
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsFrameSourceSampler
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
@@ -84,4 +85,8 @@ abstract class AppDiagnosticsSourcesModule {
     @Binds
     @IntoSet
     abstract fun bindAnimatedArtworkDiagnosticsSource(impl: AnimatedArtworkDiagnosticsSource): DiagnosticsSource
+
+    @Binds
+    @IntoSet
+    abstract fun bindScrobbleDiagnosticsSource(impl: ScrobbleDiagnosticsSource): DiagnosticsSource
 }

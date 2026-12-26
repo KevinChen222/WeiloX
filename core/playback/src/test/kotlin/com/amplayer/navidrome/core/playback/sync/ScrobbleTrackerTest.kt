@@ -459,6 +459,12 @@ class ScrobbleTrackerTest {
                 if (attempts.size == 1) throw IllegalStateException("Room write failed")
                 return room.enqueueScrobble(serverId, songId, playedAtEpochMs)
             }
+
+            override suspend fun enqueueScrobble(record: PendingScrobbleRecord): Long {
+                attempts.add(Submission(record.serverId, record.songId, record.playedAtEpochMs))
+                if (attempts.size == 1) throw IllegalStateException("Room write failed")
+                return room.enqueueScrobble(record)
+            }
         }
         var scheduledCount = 0
         var elapsedMs = 0L

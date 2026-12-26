@@ -172,7 +172,7 @@
 | 50 | `getLibrarySectionItems` | `extension` | 是 | 否 | 否 | 否 | `plugin_test_read` | `library`, `full` |
 | 51 | `getHomeSections` | `extension` | 否 | 否 | 否 | 否 | `plugin_test_read` | `smoke`, `library`, `compatibility`, `full` |
 | 52 | `getCoverArt` | `playback` | 是 | 否 | 否 | 否 | `plugin_test_read` | `smoke`, `playback`, `full` |
-| 53 | `scrobble` | `mutation` | 是 | 是 | 否 | 是 | `playlist_write` | `library`, `full` |
+| 53 | `scrobble` | `mutation` | 是 | 是 | 否 | 是 | `playlist_write` | `library`, `full`（可选参数：`submission`、`eventType`、`endReason`、`mediaType`、`playedDurationMs`、`durationMs`、`startPositionMs`、`endPositionMs`、`playbackSpeed`、`sourceType`/`sourceId`/`sourceTitle`、`isOfflinePlayback`；`verifyPluginScript` 同步校验 `scrobblePolicy` 字段范围） |
 | 54 | `getSimilarSongs` | `discovery` | 是 | 否 | 否 | 否 | `plugin_test_read` | `search`, `full` |
 | 55 | `getRandomSongs` | `discovery` | 否 | 否 | 否 | 否 | `plugin_test_read` | `smoke`, `search`, `full` |
 | 56 | `updatePlaylistMetadata` | `mutation` | 是 | 是 | 否 | 是 | `playlist_write` | `library`, `full` |

@@ -315,6 +315,43 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
         assertEquals(CachedLyricsRecord.MAX_USER_OFFSET_MS, userOffsetDao.getBySongId(serverA.value, "song-cached")?.userOffsetMs)
         assertEquals(-350L, userOffsetDao.getBySongId(serverA.value, "song-cold")?.userOffsetMs)
         assertNull(userOffsetDao.getBySongId(serverA.value, "song-zero"))
+
+        // 6. Scrobble drafts, finalization dedup, orphan promotion, and cap + TTL pruning
+        val draftRecord = com.amplayer.navidrome.core.database.PendingScrobbleRecord(
+            serverId = serverA,
+            songId = "song-draft",
+            playedAtEpochMs = 100_000L,
+            playedDurationMs = 35_000L,
+            eventType = "ended",
+            sessionKey = "song-draft:100000",
+            isDraft = true,
+        )
+        val draftId = repo.enqueueScrobble(draftRecord)
+        assertEquals(0, repo.countPendingScrobbles(serverA))
+        assertTrue(repo.getPendingScrobbles(serverA).isEmpty())
+
+        // Finalizing the same sessionKey updates in place and marks non-draft (at most one row).
+        val finalizedId = repo.enqueueScrobble(
+            draftRecord.copy(playedDurationMs = 180_000L, endReason = "completed", isDraft = false),
+        )
+        assertEquals(draftId, finalizedId)
+        assertEquals(1, repo.countPendingScrobbles(serverA))
+        assertEquals(180_000L, repo.getPendingScrobbles(serverA).single().playedDurationMs)
+
+        // Second draft survives crash until promoted as orphan.
+        repo.enqueueScrobble(
+            draftRecord.copy(songId = "song-orphan", playedAtEpochMs = 110_000L, sessionKey = "song-orphan:110000", isDraft = true),
+        )
+        assertEquals(1, repo.countPendingScrobbles(serverA))
+        assertEquals(1, repo.promoteOrphanScrobbleDrafts(activeSessionKeys = setOf("other:1")))
+        assertEquals(2, repo.countPendingScrobbles(serverA))
+
+        // TTL + max-entries cap pruning
+        repo.enqueueScrobble(serverA, "song-expired", playedAtEpochMs = 1_000L)
+        repo.enqueueScrobble(serverA, "song-newest", playedAtEpochMs = 200_000L)
+        val pruned = repo.pruneScrobbles(serverA, maxEntries = 2, minTimestampEpochMs = 50_000L)
+        assertTrue(pruned >= 2)
+        assertEquals(listOf("song-orphan", "song-newest"), repo.getPendingScrobbles(serverA).map { it.songId })
     }
 
     private class InMemoryOfflineDownloadDao : OfflineDownloadDao {
@@ -415,6 +452,17 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
             return id
         }
 
+        override suspend fun updateScrobble(entity: PendingScrobbleEntity) {
+            if (entity.id in scrobbles) {
+                scrobbles[entity.id] = entity
+            }
+        }
+
+        override suspend fun findPendingScrobbleBySessionKey(serverId: String, sessionKey: String): PendingScrobbleEntity? =
+            scrobbles.values
+                .filter { it.serverId == serverId && it.sessionKey == sessionKey }
+                .minByOrNull { it.id }
+
         override suspend fun findPendingScrobbleId(serverId: String, songId: String, playedAtEpochMs: Long): Long? =
             scrobbles.values.firstOrNull {
                 it.serverId == serverId && it.songId == songId && it.playedAtEpochMs == playedAtEpochMs
@@ -422,12 +470,74 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
 
         override suspend fun getPendingScrobbles(serverId: String, limit: Int): List<PendingScrobbleEntity> =
             scrobbles.values
-                .filter { it.serverId == serverId && it.retryCount >= 0 }
+                .filter { it.serverId == serverId && it.retryCount >= 0 && !it.isDraft }
                 .sortedWith(compareBy({ it.retryCount }, { it.playedAtEpochMs }, { it.id }))
                 .take(limit)
 
         override suspend fun countPendingScrobbles(serverId: String): Int =
-            scrobbles.values.count { it.serverId == serverId && it.retryCount >= 0 }
+            scrobbles.values.count { it.serverId == serverId && it.retryCount >= 0 && !it.isDraft }
+
+        override suspend fun deleteScrobbleDraft(serverId: String, sessionKey: String) {
+            scrobbles.entries.removeIf {
+                it.value.serverId == serverId && it.value.sessionKey == sessionKey && it.value.isDraft
+            }
+        }
+
+        override suspend fun promoteAllOrphanScrobbleDrafts(): Int {
+            var count = 0
+            scrobbles.entries.forEach { entry ->
+                if (entry.value.isDraft) {
+                    entry.setValue(entry.value.copy(isDraft = false))
+                    count++
+                }
+            }
+            return count
+        }
+
+        override suspend fun promoteOrphanScrobbleDraftsExcluding(activeSessionKeys: List<String>): Int {
+            val active = activeSessionKeys.toSet()
+            var count = 0
+            scrobbles.entries.forEach { entry ->
+                val v = entry.value
+                if (v.isDraft && (v.sessionKey == null || v.sessionKey !in active)) {
+                    entry.setValue(v.copy(isDraft = false))
+                    count++
+                }
+            }
+            return count
+        }
+
+        override suspend fun deleteExpiredScrobbles(serverId: String, minTimestampEpochMs: Long): Int {
+            var removed = 0
+            val iter = scrobbles.entries.iterator()
+            while (iter.hasNext()) {
+                val v = iter.next().value
+                if (v.serverId == serverId && !v.isDraft && v.playedAtEpochMs < minTimestampEpochMs) {
+                    iter.remove()
+                    removed++
+                }
+            }
+            return removed
+        }
+
+        override suspend fun deleteExcessOldestScrobbles(serverId: String, keepCount: Int): Int {
+            val keepIds = scrobbles.values
+                .filter { it.serverId == serverId && !it.isDraft }
+                .sortedWith(compareByDescending<PendingScrobbleEntity> { it.playedAtEpochMs }.thenByDescending { it.id })
+                .take(keepCount)
+                .map { it.id }
+                .toSet()
+            var removed = 0
+            val iter = scrobbles.entries.iterator()
+            while (iter.hasNext()) {
+                val v = iter.next().value
+                if (v.serverId == serverId && !v.isDraft && v.id !in keepIds) {
+                    iter.remove()
+                    removed++
+                }
+            }
+            return removed
+        }
 
         override suspend fun deleteScrobbles(ids: List<Long>) {
             ids.forEach { scrobbles.remove(it) }

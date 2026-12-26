@@ -13,6 +13,21 @@ data class PendingScrobbleRecord(
     val songId: String,
     val playedAtEpochMs: Long,
     val retryCount: Int = 0,
+    val songSnapshotJson: String? = null,
+    val startedAtEpochMs: Long? = null,
+    val endedAtEpochMs: Long? = null,
+    val playedDurationMs: Long? = null,
+    val durationMs: Long? = null,
+    val startPositionMs: Long? = null,
+    val endPositionMs: Long? = null,
+    val playbackSpeed: Float? = null,
+    val endReason: String? = null,
+    val eventType: String? = null,
+    val mediaType: String? = null,
+    val sourceContextJson: String? = null,
+    val isOfflinePlayback: Boolean? = null,
+    val sessionKey: String? = null,
+    val isDraft: Boolean = false,
 ) {
     init {
         require(songId.isNotBlank()) { "PendingScrobbleRecord songId must not be blank" }
@@ -53,6 +68,26 @@ interface SyncMutationRepository {
         songId: String,
         playedAtEpochMs: Long,
     ): Long
+
+    /** Atomically inserts or updates a rich scrobble submission or crash-safe track-end draft. */
+    suspend fun enqueueScrobble(record: PendingScrobbleRecord): Long =
+        enqueueScrobble(record.serverId, record.songId, record.playedAtEpochMs)
+
+    /** Deletes an in-progress draft when a session is cancelled or privacy sync is disabled. */
+    suspend fun deleteScrobbleDraft(serverId: ServerId, sessionKey: String) {}
+
+    /** Promotes orphaned draft rows left by a previous killed process into deliverable rows. */
+    suspend fun promoteOrphanScrobbleDrafts(activeSessionKeys: Set<String> = emptySet()): Int = 0
+
+    /** Enforces per-server pending scrobble queue cap and TTL pruning. */
+    suspend fun pruneScrobbles(
+        serverId: ServerId,
+        maxEntries: Int = DEFAULT_MAX_PENDING_SCROBBLES_PER_SERVER,
+        minTimestampEpochMs: Long = 0L,
+    ): Int = 0
+
+    /** Returns the count of pending (non-quarantined, finalized) scrobble rows for [serverId]. */
+    suspend fun countPendingScrobbles(serverId: ServerId): Int = countPendingSyncMutations(serverId)
 
     /** Returns least-retried events first, in chronological order within each retry count. */
     suspend fun getPendingScrobbles(
@@ -143,4 +178,9 @@ interface SyncMutationRepository {
         serverId: ServerId,
         offsetsBySongId: Map<String, Long>,
     )
+
+    companion object {
+        const val DEFAULT_MAX_PENDING_SCROBBLES_PER_SERVER: Int = 1_000
+        const val DEFAULT_PENDING_SCROBBLE_TTL_MS: Long = 30L * 24L * 60L * 60L * 1_000L
+    }
 }

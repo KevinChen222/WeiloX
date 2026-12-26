@@ -386,6 +386,7 @@ internal class PlaybackCrossfadeAndTicker(
         host.scrobblePlaybackSync.settleOutgoingTrackBeforeHandoff(
             outgoingQueueItemId = transition.currentId,
             outgoingFinalPositionMs = settledOutgoingPosMs,
+            userSkip = userSkip,
         )
 
         // 2. Detach listeners & analytics from the silent outgoing player.

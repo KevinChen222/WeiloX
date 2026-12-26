@@ -108,9 +108,81 @@ export interface CoverArtResultObject {
 
 export type CoverArtResult = string | CoverArtResultObject | null | undefined;
 
+export type ScrobbleSourceType =
+  | "album"
+  | "playlist"
+  | "artist"
+  | "genre"
+  | "liked_songs"
+  | "library_songs"
+  | "search"
+  | "radio"
+  | "offline_downloads"
+  | "daily_recommendations"
+  | "podcast";
+
+export interface ScrobbleSourceContext {
+  type: ScrobbleSourceType;
+  sourceId?: string;
+  title?: string;
+}
+
+export type ScrobbleEndReason = "completed" | "skipped" | "stopped" | "replaced" | "error";
+
+export type ScrobbleEventType = "now_playing" | "threshold" | "ended" | "progress";
+
+export type ScrobbleMediaType = "song" | "podcast_episode";
+
+export type ScrobbleSubmissionTiming = "threshold" | "track_end";
+
+export interface PluginScrobblePolicy {
+  /** Whether to send real-time `submission: false` (`now_playing`) notifications (default `true`). */
+  supportsNowPlaying?: boolean;
+  /** When to emit final playback submissions: `"threshold"` (default, Subsonic/Navidrome legacy) or `"track_end"`. */
+  submissionTiming?: ScrobbleSubmissionTiming;
+  /** Maximum number of items sent per offline replay batch (host-clamped to `1..50`, default `50`). */
+  maxBatchSize?: number;
+  /** Minimum effective listen seconds before a track qualifies (host-clamped to `5..240`, default `30`). */
+  minListenSeconds?: number;
+  /** Minimum effective listen ratio (`0.0..1.0`, default `0.5`). */
+  minListenRatio?: number;
+  /** When `true`, lifts the default podcast scrobble filter and emits `"progress"` / `"ended"` events for episodes. */
+  supportsPodcastProgress?: boolean;
+  /** Periodic interval in seconds for podcast `"progress"` syncs (host-clamped to `15..600`, default `60`). */
+  podcastProgressIntervalSec?: number;
+  /** When `true` (default), skips scrobble calls & outbox queueing while the plugin is unauthenticated. */
+  requiresAuth?: boolean;
+}
+
 export interface ScrobbleItem {
+  /** Full track or episode metadata including preserved `sourcePayloadJson` (both online and offline replay). */
   song: MusicItem;
+  /** Backward-compatible playback start timestamp in epoch milliseconds. */
   playedAtEpochMs?: number;
+  /** Explicit playback round start timestamp in epoch milliseconds. */
+  startedAtEpochMs?: number;
+  /** Explicit playback round end timestamp in epoch milliseconds. */
+  endedAtEpochMs?: number;
+  /** Effective listened duration in milliseconds (excludes pauses, buffering, and seek jumps). */
+  playedDurationMs?: number;
+  /** Total track or episode duration in milliseconds. */
+  durationMs?: number;
+  /** Playback start position in milliseconds. */
+  startPositionMs?: number;
+  /** Playback end or checkpoint position in milliseconds. */
+  endPositionMs?: number;
+  /** Effective playback speed multiplier (e.g. `1.0`, `1.5`). */
+  playbackSpeed?: number;
+  /** Why this playback round ended (populated for `"ended"` / `"track_end"` submissions). */
+  endReason?: ScrobbleEndReason;
+  /** Lifecycle event kind (`"now_playing"`, `"threshold"`, `"ended"`, or `"progress"`). */
+  eventType?: ScrobbleEventType;
+  /** Media classification (`"song"` or `"podcast_episode"`). */
+  mediaType?: ScrobbleMediaType;
+  /** Originating playback container context (omitted for priority queue inserts; `"radio"` without `sourceId` for autoplay). */
+  sourceContext?: ScrobbleSourceContext;
+  /** Whether the track was played from offline storage / offline mode. */
+  isOfflinePlayback?: boolean;
 }
 
 export interface ScrobbleRequest {
@@ -594,7 +666,7 @@ export interface PodcastItem {
  * - Host automatically namespaces `id` with `"ep_"` when missing to prevent collisions with music track IDs,
  *   and stamps `mediaType: "podcast_episode"` + `__weiloxMediaType: "podcast_episode"` into `sourcePayloadJson`.
  * - Podcast episodes automatically bypass attached LX stream/lyrics enhancers, disable crossfade, skip scrobble
- *   & music recommendation signals, unlock playback speed up to 3.0x with -15s/+30s skip controls, persist
+ *   by default (unless `scrobblePolicy.supportsPodcastProgress: true`), skip music recommendation signals, unlock playback speed up to 3.0x with -15s/+30s skip controls, persist
  *   per-episode resume progress, and fall back to Show Notes (`episodeDescription`) when no lyrics exist.
  */
 export interface PodcastEpisodeItem extends MusicItem {
@@ -1442,6 +1514,7 @@ export interface WeiloXPluginManifest {
   primaryKey?: string[];
   networkPolicy?: PluginNetworkPolicy;
   requestPolicy?: PluginRequestPolicy;
+  scrobblePolicy?: PluginScrobblePolicy;
   requestHeaders?: PluginRequestHeaderRule[];
   userVariables?: PluginUserVariableSpec[];
   webAuth?: PluginWebAuthSpec;
@@ -1482,6 +1555,8 @@ export interface WeiloXPlugin {
   requestHeaders?: PluginRequestHeaderRule[];
   /** Rate limiting and preload/download capability overrides. */
   requestPolicy?: PluginRequestPolicy;
+  /** Optional listening history (scrobble) lifecycle & podcast progress sync policy. */
+  scrobblePolicy?: PluginScrobblePolicy;
   supportedSearchType?: PluginSearchType[];
   /** Declarative custom Library sections (max 12, v2.0.36+; in `.zip` packages declare in `plugin.json`). */
   librarySections?: PluginLibrarySectionSpec[];

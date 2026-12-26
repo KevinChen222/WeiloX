@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_scrobble_section_header">Listening History</string>
+    <string name="settings_scrobble_section_footer">When turned off, WeiloX enters incognito listening mode and neither announces now-playing status nor queues play history for any plugin or server.</string>
+    <string name="settings_scrobble_sync_title">Sync Listening History</string>
+    <string name="settings_scrobble_sync_subtitle">Send play history and podcast progress to supported plugins and servers</string>
+
+    <string name="plugin_scrobble_section_header">Listening History Sync</string>
+    <string name="plugin_scrobble_section_footer_global_off">Global Sync Listening History is turned off in Playback settings. Turn it back on there for this source to sync.</string>
+    <string name="plugin_scrobble_section_footer_active">When turned off for this source, plays stay local and are not sent or queued.</string>
+    <string name="plugin_scrobble_sync_title">Sync Listening History</string>
+    <string name="plugin_scrobble_sync_subtitle">Allow this source to receive play history and progress updates</string>
+    <string name="plugin_scrobble_policy_title">Scrobble Policy</string>
+    <string name="plugin_scrobble_timing_threshold">Threshold</string>
+    <string name="plugin_scrobble_timing_track_end">Track End</string>
+    <string name="plugin_scrobble_policy_summary">%1$s · Batch %2$d</string>
+    <string name="plugin_scrobble_policy_summary_with_podcast">%1$s · Batch %2$d · Podcast %3$ds</string>
+    <string name="plugin_scrobble_pending_title">Pending Sync Queue</string>
+    <string name="plugin_scrobble_pending_count">%1$d pending</string>
+    <string name="plugin_scrobble_pending_empty">Up to date</string>
+    <string name="plugin_scrobble_status_title">Last Sync Error</string>
+    <string name="plugin_scrobble_status_auth_paused">Paused — sign in again (%1$s)</string>
+    <string name="plugin_scrobble_status_rate_limited">Cooling down — rate limited (%1$s)</string>
+    <string name="plugin_scrobble_status_failed">Retrying — %1$s</string>
+</resources>

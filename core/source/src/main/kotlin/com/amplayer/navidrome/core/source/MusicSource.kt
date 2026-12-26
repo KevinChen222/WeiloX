@@ -86,6 +86,14 @@ interface SourceRegistry : PluginSessionIsolator {
         else -> getSource(serverId)?.capabilities
     }
 
+    /** Non-blocking scrobble policy lookup defaulting to legacy threshold semantics when omitted. */
+    fun scrobblePolicyFor(serverId: ServerId): PluginScrobblePolicy =
+        getSource(serverId)?.scrobblePolicy ?: PluginScrobblePolicy.DEFAULT
+
+    /** Non-blocking request pacing policy lookup for outbound delivery throttling. */
+    fun requestPolicyFor(serverId: ServerId): PluginRequestPolicy =
+        getSource(serverId)?.requestPolicy ?: PluginRequestPolicy.DEFAULT
+
     suspend fun loadHomeFeed(serverId: ServerId): Result<PluginHomeShelfFeed> =
         withSource(serverId) { it.loadHomeFeed() }
 

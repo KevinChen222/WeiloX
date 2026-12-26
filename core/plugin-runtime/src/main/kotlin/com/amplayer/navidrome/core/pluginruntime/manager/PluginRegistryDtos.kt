@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.source.PluginPackageFormat
 import com.amplayer.navidrome.core.source.PluginQrAuthSpec
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
+import com.amplayer.navidrome.core.source.PluginScrobblePolicy
 import com.amplayer.navidrome.core.source.PluginVariableOption
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamCachePolicy
@@ -117,6 +118,7 @@ internal data class PersistedPluginPackageDto(
     val authSpec: PersistedAuthSpecDto = PersistedAuthSpecDto(),
     val networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
     val requestPolicy: PluginRequestPolicy = PluginRequestPolicy.DEFAULT,
+    val scrobblePolicy: PluginScrobblePolicy = PluginScrobblePolicy.DEFAULT,
     val defaultAudioByteCachePolicy: String = StreamCachePolicy.ALLOW.name,
     val defaultUrlCachePolicy: String? = null,
     val requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
@@ -150,6 +152,7 @@ internal data class PersistedPluginRecordDto(
     val declaredDomains: List<String> = emptyList(),
     val authSpec: PersistedAuthSpecDto = PersistedAuthSpecDto(),
     val requestPolicy: PluginRequestPolicy = PluginRequestPolicy.DEFAULT,
+    val scrobblePolicy: PluginScrobblePolicy = PluginScrobblePolicy.DEFAULT,
     val defaultAudioByteCachePolicy: String = StreamCachePolicy.ALLOW.name,
     val defaultUrlCachePolicy: String? = null,
     val networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,

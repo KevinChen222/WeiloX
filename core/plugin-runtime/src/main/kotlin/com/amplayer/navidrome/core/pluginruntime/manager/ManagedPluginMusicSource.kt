@@ -55,8 +55,10 @@ import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
 import com.amplayer.navidrome.core.source.PluginRemotePlayQueue
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
+import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginSavePlayQueueRequest
+import com.amplayer.navidrome.core.source.PluginScrobblePolicy
 import com.amplayer.navidrome.core.source.PluginScrobbleRequest
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
@@ -109,6 +111,8 @@ internal class ManagedPluginMusicSource(
     override val serverId: ServerId = pluginSnapshot.serverId
     override val displayName: String = pluginSnapshot.name
     override val capabilities: SourceCapabilities = pluginSnapshot.capabilities
+    override val requestPolicy: PluginRequestPolicy = pluginSnapshot.requestPolicy
+    override val scrobblePolicy: PluginScrobblePolicy = pluginSnapshot.scrobblePolicy
     override val supportedSearchTypes: ImmutableSet<PluginSearchType> = pluginSnapshot.supportedSearchTypes
     override val librarySections: ImmutableList<PluginLibrarySectionSpec> = pluginSnapshot.librarySections
     override val hiddenLibraryCategories: ImmutableList<String> = pluginSnapshot.hiddenLibraryCategories
@@ -1035,22 +1039,13 @@ internal class ManagedPluginMusicSource(
     override suspend fun getAvailableQualities(song: Song): Result<ImmutableList<AudioQualityTier>> = runSuspendCatching {
         val bundle = bundleProvider()
         val primaryTiers = musicFreeAdapter.getAvailableQualities(
-            pluginId = pluginSnapshot.pluginId,
-            scriptCode = bundle.entryCode,
-            userVariables = vars(),
-            song = song,
-            supportsQualityCatalog = capabilities.supportsQualityCatalog,
-            codeBundle = bundle,
+            pluginId = pluginSnapshot.pluginId, scriptCode = bundle.entryCode, userVariables = vars(),
+            song = song, supportsQualityCatalog = capabilities.supportsQualityCatalog, codeBundle = bundle,
         )
-        if (song.isPodcastEpisode) {
-            return@runSuspendCatching primaryTiers
-        }
-        val enhancer = resolveAttachedEnhancer(pluginSnapshot.pluginId)
-            ?: return@runSuspendCatching primaryTiers
+        if (song.isPodcastEpisode) return@runSuspendCatching primaryTiers
+        val enhancer = resolveAttachedEnhancer(pluginSnapshot.pluginId) ?: return@runSuspendCatching primaryTiers
         val enhancerTiers = resolveEnhancerQualitiesForSong(enhancer.info, song, json)
-        if (enhancerTiers.isEmpty()) {
-            return@runSuspendCatching primaryTiers
-        }
+        if (enhancerTiers.isEmpty()) return@runSuspendCatching primaryTiers
         val merged = (primaryTiers + enhancerTiers).toSet()
         AudioQualityTier.CEILING_ORDER.filter { it in merged }.toImmutableList()
     }

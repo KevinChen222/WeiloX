@@ -27,6 +27,7 @@ import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.model.UsbDacDevicePreference
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
+import com.amplayer.navidrome.core.playback.sync.ScrobbleSettingsCodec
 import com.amplayer.navidrome.core.playback.usb.UsbSettingsCodec
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlinx.coroutines.flow.Flow
@@ -233,8 +234,8 @@ internal class DataStorePlaybackSettingsRepository(
             UsbSettingsCodec.writeAll(prefs, updated)
             prefs[KEY_STREAMING_QUALITY_CEILING] = updated.streamingQualityCeiling.wireKey
             prefs[KEY_PLAY_PAUSE_FADE_ENABLED] = updated.playPauseFadeEnabled
-            prefs[KEY_PLAY_PAUSE_FADE_DURATION_MS] =
-                PlaybackSettings.sanitizePlayPauseFadeDurationMs(updated.playPauseFadeDurationMs)
+            prefs[KEY_PLAY_PAUSE_FADE_DURATION_MS] = PlaybackSettings.sanitizePlayPauseFadeDurationMs(updated.playPauseFadeDurationMs)
+            ScrobbleSettingsCodec.writeAll(prefs, updated)
         }
     }
 
@@ -357,11 +358,10 @@ internal class DataStorePlaybackSettingsRepository(
             streamingQualityCeiling = this[KEY_STREAMING_QUALITY_CEILING]
                 ?.let(AudioQualityTier::fromWireKey)
                 ?: AudioQualityTier.HI_RES,
-            playPauseFadeEnabled = this[KEY_PLAY_PAUSE_FADE_ENABLED]
-                ?: PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_ENABLED,
-            playPauseFadeDurationMs = this[KEY_PLAY_PAUSE_FADE_DURATION_MS]
-                ?.let(PlaybackSettings::sanitizePlayPauseFadeDurationMs)
-                ?: PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS,
+            playPauseFadeEnabled = this[KEY_PLAY_PAUSE_FADE_ENABLED] ?: PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_ENABLED,
+            playPauseFadeDurationMs = this[KEY_PLAY_PAUSE_FADE_DURATION_MS]?.let(PlaybackSettings::sanitizePlayPauseFadeDurationMs) ?: PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS,
+            scrobbleHistorySyncEnabled = ScrobbleSettingsCodec.readGlobalEnabled(this),
+            disabledScrobbleServerIds = ScrobbleSettingsCodec.readDisabledServerIds(this),
         )
     }
 

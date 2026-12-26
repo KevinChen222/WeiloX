@@ -82,8 +82,10 @@ internal class WorkManagerOfflineSyncScheduler(
             )
         }
         recoveryJob = scope.launch {
-            settingsRepository.settings.map { it.offlineMode }.distinctUntilChanged()
-                .filter { !it }
+            settingsRepository.settings
+                .map { Triple(it.offlineMode, it.scrobbleHistorySyncEnabled, it.disabledScrobbleServerIds) }
+                .distinctUntilChanged()
+                .filter { (offline, _, _) -> !offline }
                 .collect { scheduleSync() }
         }
     }

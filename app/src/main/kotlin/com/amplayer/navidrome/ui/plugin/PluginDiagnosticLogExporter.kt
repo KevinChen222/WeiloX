@@ -9,18 +9,25 @@ import android.os.Build
 import androidx.core.content.FileProvider
 import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.core.playback.sync.ScrobbleDiagnostics
 import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
+import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginDiagnosticDeviceInfo
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticPluginSummary
 import com.amplayer.navidrome.core.source.PluginDiagnosticReportFormatter
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SabrResolutionHints
+import com.amplayer.navidrome.ui.settings.ScrobbleUiEntryPoint
+import dagger.hilt.android.EntryPointAccessors
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.flow.first
 
 /**
  * Formats, saves, and shares privacy-redacted plugin runtime diagnostic reports (`.log`).
@@ -108,6 +115,60 @@ internal object PluginDiagnosticLogExporter {
             totalRecordedEntries = totalRecordedEntries,
             maxTimelineBytes = maxTimelineBytes,
         )
+    }
+
+    suspend fun appendScrobbleDiagnostics(
+        context: Context,
+        baseReport: String,
+        plugin: InstalledPlugin,
+    ): String {
+        val entryPoint = runSuspendCatching {
+            EntryPointAccessors.fromApplication(context.applicationContext, ScrobbleUiEntryPoint::class.java)
+        }.getOrNull() ?: return baseReport
+        val settings = entryPoint.playbackSettingsRepository().settings.first()
+        val diagnostics = entryPoint.scrobbleDiagnostics()
+        val repo = entryPoint.syncMutationRepository()
+        val section = formatScrobbleDiagnosticsSection(
+            plugin = plugin,
+            settings = settings,
+            diagnostics = diagnostics,
+            pendingCountProvider = { serverId ->
+                runSuspendCatching { repo.countPendingScrobbles(serverId) }.getOrDefault(0)
+            },
+        )
+        return "$baseReport\n$section"
+    }
+
+    suspend fun formatScrobbleDiagnosticsSection(
+        plugin: InstalledPlugin,
+        settings: PlaybackSettings,
+        diagnostics: ScrobbleDiagnostics,
+        pendingCountProvider: suspend (ServerId) -> Int,
+    ): String {
+        val snap = diagnostics.snapshotFor(plugin.serverId)
+        val pendingCount = pendingCountProvider(plugin.serverId)
+        val policy = plugin.scrobblePolicy
+        return buildString {
+            appendLine("=== Scrobble Sync Diagnostics ===")
+            appendLine("globalSyncEnabled=${settings.scrobbleHistorySyncEnabled}")
+            appendLine("pluginSyncEnabled=${settings.isServerScrobbleSyncEnabled(plugin.serverId)}")
+            appendLine("supportsScrobble=${plugin.capabilities.supportsScrobble}")
+            appendLine(
+                "policy=timing:${policy.submissionTiming.wireKey},nowPlaying:${policy.supportsNowPlaying}," +
+                    "maxBatch:${policy.effectiveMaxBatchSize},minSec:${policy.effectiveMinListenSeconds}," +
+                    "minRatio:${policy.effectiveMinListenRatio},podcastProgress:${policy.supportsPodcastProgress}," +
+                    "podcastIntervalSec:${policy.effectivePodcastProgressIntervalSec},requiresAuth:${policy.requiresAuth}",
+            )
+            appendLine("pendingQueueCount=$pendingCount")
+            appendLine(
+                "counters=queued:${snap.queuedItemsCount},delivered:${snap.deliveredItemsCount}," +
+                    "quarantined:${snap.quarantinedItemsCount}",
+            )
+            appendLine(
+                "state=pausedForAuth:${snap.isPausedForAuth},coolingDown:${snap.isCoolingDown}," +
+                    "lastFailureCode:${snap.lastFailureCode ?: "none"}",
+            )
+        }
     }
 
     fun writeShareFileAndCreateIntent(

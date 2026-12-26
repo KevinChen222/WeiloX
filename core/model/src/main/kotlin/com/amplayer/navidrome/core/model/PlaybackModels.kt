@@ -106,6 +106,7 @@ data class PlaybackQueueItem(
     val section: QueueSection,
     val originalIndex: Int,
     val addedAtEpochMs: Long = 0L,
+    val originSection: QueueSection = section,
 ) {
     init {
         require(queueItemId.isNotBlank()) { "PlaybackQueueItem queueItemId must not be blank" }

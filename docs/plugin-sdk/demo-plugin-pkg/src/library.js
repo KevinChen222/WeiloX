@@ -351,7 +351,36 @@ async function getLibrarySections() {
 
 async function scrobble(request) {
   const items = request && Array.isArray(request.items) ? request.items : [];
-  return { ok: items.length > 0 };
+  if (items.length === 0) return { ok: false, message: "No scrobble items" };
+  const normalized = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item || !item.song || !item.song.id) {
+      return { ok: false, message: "Each scrobble item must include song.id" };
+    }
+    normalized.push({
+      songId: String(item.song.id),
+      submission: Boolean(request.submission),
+      eventType: item.eventType || (request.submission ? "threshold" : "now_playing"),
+      endReason: item.endReason || null,
+      mediaType: item.mediaType || "song",
+      playedDurationMs: typeof item.playedDurationMs === "number" ? item.playedDurationMs : null,
+      durationMs: typeof item.durationMs === "number" ? item.durationMs : null,
+      startPositionMs: typeof item.startPositionMs === "number" ? item.startPositionMs : null,
+      endPositionMs: typeof item.endPositionMs === "number" ? item.endPositionMs : null,
+      playbackSpeed: typeof item.playbackSpeed === "number" ? item.playbackSpeed : null,
+      startedAtEpochMs: typeof item.startedAtEpochMs === "number" ? item.startedAtEpochMs : (item.playedAtEpochMs || null),
+      endedAtEpochMs: typeof item.endedAtEpochMs === "number" ? item.endedAtEpochMs : null,
+      sourceContext: item.sourceContext && item.sourceContext.type ? {
+        type: String(item.sourceContext.type),
+        sourceId: item.sourceContext.sourceId ? String(item.sourceContext.sourceId) : null,
+        title: item.sourceContext.title ? String(item.sourceContext.title) : null
+      } : null,
+      isOfflinePlayback: Boolean(item.isOfflinePlayback)
+    });
+  }
+  saveStateKey("lastScrobbleBatch", normalized.slice(0, 10));
+  return { ok: true };
 }
 
 async function updatePlaylistMetadata(sheetItem, patch) {

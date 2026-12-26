@@ -105,7 +105,7 @@ gradlew.bat :core:plugin-runtime:packPluginZip -PpluginDir=plugins\navidrome -Po
 
 - **一级音源钩子用例**（63 个钩子 × 2 层 = 126 个用例）：`contract.hook.<hookName>` 与 `runtime.hook.<hookName>`（如 `contract.hook.search`、`runtime.hook.getMediaSource`、`runtime.hook.syncCatalogPage`、`runtime.hook.getCoverArt`、`runtime.hook.getAnimatedArtwork`、`contract.hook.qrAuth.createQr`）。
 - **LX Music v2.0+ 增强器用例**（2 个动作 × 2 层 = 4 个用例）：`contract.lx.musicUrl`、`runtime.lx.musicUrl`、`contract.lx.lyric`、`runtime.lx.lyric`。
-- **非钩子契约用例**：`contract.manifest`、`contract.capabilities`、`contract.compatibility`、`contract.lx.manifest`、`contract.lx.capabilities`、`contract.lx.compatibility`。
+- **非钩子契约用例**：`contract.manifest`（含 `scrobblePolicy` 字段范围与 `scrobble` 钩子一致性静态校验）、`contract.capabilities`、`contract.compatibility`、`contract.lx.manifest`、`contract.lx.capabilities`、`contract.lx.compatibility`。
 - **专项运行时用例**：
   - `runtime.playback.e2e` — 真实 `PlaybackController` 播放验证（`entityRef`* 必填；可选 `seekTargetMs`、`verifyPauseResume` 默认 `true`、`verifyLyricsSync` 默认 `false`；需 `plugin_test_read` + `plugin_test_playback`）。
   - `runtime.lyrics.parse` — 调用 `getLyric` 并通过 `PluginLyricsParseInspector` 对比宿主解析结果（`entityRef`* 必填；需 `plugin_test_read`）。

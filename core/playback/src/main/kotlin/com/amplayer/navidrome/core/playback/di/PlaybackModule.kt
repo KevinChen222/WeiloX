@@ -2,7 +2,6 @@ package com.amplayer.navidrome.core.playback.di
 
 import android.content.Context
 import android.media.AudioManager
-import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -54,15 +53,10 @@ import com.amplayer.navidrome.core.playback.network.AndroidNetworkStreamPolicy
 import com.amplayer.navidrome.core.playback.network.NasResilientLoadErrorPolicy
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.playback.stream.SubsonicMediaSourceFactory
-import com.amplayer.navidrome.core.playback.sync.OfflineSyncDelivery
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
 import com.amplayer.navidrome.core.playback.sync.PodcastResumeTracker
-import com.amplayer.navidrome.core.playback.sync.ScrobbleDiagnostics
-import com.amplayer.navidrome.core.playback.sync.ScrobbleReporter
-import com.amplayer.navidrome.core.playback.sync.ScrobbleSubmissionSink
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
-import com.amplayer.navidrome.core.playback.sync.WorkManagerOfflineSyncScheduler
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
 import com.amplayer.navidrome.core.playback.usb.UsbExclusiveEngineCoordinator
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
@@ -95,8 +89,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.Closeable
@@ -419,59 +411,6 @@ internal object PlaybackModule {
         @ApplicationContext context: Context,
     ): StatusBarLyricsBridge = StatusBarLyricsBridge(
         initialSinks = BuiltInStatusBarLyricsSinks.createDefaults(context),
-    )
-
-    @Provides
-    @Singleton
-    fun provideOfflineSyncScheduler(
-        @ApplicationContext context: Context,
-        settingsRepository: PlaybackSettingsRepository,
-    ): OfflineSyncScheduler = WorkManagerOfflineSyncScheduler(context, settingsRepository)
-
-    @Provides
-    @Singleton
-    fun provideScrobbleDiagnostics(): ScrobbleDiagnostics =
-        ScrobbleDiagnostics { message -> Log.i(ScrobbleDiagnostics.TAG, message) }
-
-    @Provides
-    @Singleton
-    fun provideScrobbleSubmissionSink(
-        syncMutationRepository: SyncMutationRepository,
-        syncScheduler: OfflineSyncScheduler,
-        diagnostics: ScrobbleDiagnostics,
-        delivery: OfflineSyncDelivery,
-        settingsRepository: PlaybackSettingsRepository,
-        networkStreamPolicy: NetworkStreamPolicy,
-        sourceRegistry: Optional<SourceRegistry>,
-    ): ScrobbleSubmissionSink {
-        val registry = sourceRegistry.orElse(null)
-        return ScrobbleReporter(
-            repository = syncMutationRepository,
-            scheduler = syncScheduler,
-            diagnostics = diagnostics,
-            supportsScrobble = { serverId -> registry?.capabilitiesFor(serverId)?.supportsScrobble == true },
-        ) { serverId ->
-            delivery.sendOnlinePage(serverId) {
-                !settingsRepository.settings.first().offlineMode && networkStreamPolicy.hasNetwork.first()
-            }
-        }
-    }
-
-    @Provides
-    @Singleton
-    fun provideScrobbleTracker(
-        sourceRegistry: Optional<SourceRegistry>,
-        submissionSink: ScrobbleSubmissionSink,
-        diagnostics: ScrobbleDiagnostics,
-        settingsRepository: PlaybackSettingsRepository,
-        networkStreamPolicy: NetworkStreamPolicy,
-    ): ScrobbleTracker = ScrobbleTracker(
-        sourceRegistry = sourceRegistry.orElse(null),
-        submissionSink = submissionSink,
-        reportNowPlaying = diagnostics::nowPlaying,
-        canSendNowPlaying = combine(settingsRepository.settings, networkStreamPolicy.hasNetwork) { settings, hasNetwork ->
-            hasNetwork && !settings.offlineMode
-        },
     )
 
     @Provides

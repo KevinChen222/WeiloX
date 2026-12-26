@@ -276,7 +276,7 @@ internal class PlaybackEngine(
 
     private val scrobblePlaybackSync: ScrobblePlaybackSync = ScrobblePlaybackSync(
         scrobbleTracker = scrobbleTracker,
-        currentQueueItemProvider = { queueManager.currentSnapshot.currentItem },
+        currentQueueSnapshotProvider = { queueManager.currentSnapshot },
         resolveDurationMs = { exo, song -> audioOutputFallbackCoordinator.resolveDurationMs(exo, song) },
     )
 
@@ -543,7 +543,7 @@ internal class PlaybackEngine(
             }
             if (playbackState == Player.STATE_IDLE) audioAnalytics?.clear()
             if (!isInternalMutation && (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED)) {
-                scrobblePlaybackSync.onPlayerStoppedOrEnded(player)
+                scrobblePlaybackSync.onPlayerStoppedOrEnded(player, endedNaturally = playbackState == Player.STATE_ENDED)
             }
             if (playbackState == Player.STATE_ENDED) {
                 sleepTimerController.onCurrentTrackEnded()
@@ -610,7 +610,7 @@ internal class PlaybackEngine(
                 refreshUiState(forceSnapClock = true)
             }
             if (!isInternalMutation) {
-                scrobblePlaybackSync.onPositionDiscontinuity(oldPosition, newPosition)
+                scrobblePlaybackSync.onPositionDiscontinuity(oldPosition, newPosition, reason)
             }
         }
 
@@ -673,7 +673,7 @@ internal class PlaybackEngine(
         override fun onTracksChanged(tracks: Tracks) = audioOutputFallbackCoordinator.onTracksChanged(tracks)
 
         override fun onPlayerError(error: PlaybackException) {
-            playPauseFadeController.abortImmediate(player, "player_error")
+            scrobblePlaybackSync.onPlayerError(player); playPauseFadeController.abortImmediate(player, "player_error")
             audioOutputFallbackCoordinator.handlePlayerError(error)
         }
     }
@@ -928,7 +928,7 @@ internal class PlaybackEngine(
         initialPositionMs: Long = 0L,
     ) {
         runQueueMutationWithPlayer(isCurrent) {
-            queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
+            scrobblePlaybackSync.onQueueReplaced(player); queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
             effects.cancelCrossfade()
             val snapshot = queueManager.setQueue(
                 songs = songs,
@@ -976,7 +976,7 @@ internal class PlaybackEngine(
      */
     fun playSingleSongOnly(song: Song) {
         runQueueMutationWithPlayer {
-            queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
+            scrobblePlaybackSync.onQueueReplaced(player); queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
             effects.cancelCrossfade()
             autoplayQueueFeeder.cancel()
             queueManager.setAutoplayEnabled(false)

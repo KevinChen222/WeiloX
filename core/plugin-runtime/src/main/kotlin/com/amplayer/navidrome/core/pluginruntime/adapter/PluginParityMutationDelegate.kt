@@ -52,7 +52,34 @@ internal class PluginParityMutationDelegate(
                         add(
                             buildJsonObject {
                                 put("song", payloadCodec.restoreSongPayload(item.song))
-                                item.playedAtEpochMs?.let { put("playedAtEpochMs", JsonPrimitive(it)) }
+                                (item.playedAtEpochMs ?: item.startedAtEpochMs)?.let { put("playedAtEpochMs", JsonPrimitive(it)) }
+                                item.startedAtEpochMs?.let { put("startedAtEpochMs", JsonPrimitive(it)) }
+                                item.endedAtEpochMs?.let { put("endedAtEpochMs", JsonPrimitive(it)) }
+                                item.playedDurationMs?.let { put("playedDurationMs", JsonPrimitive(it)) }
+                                item.durationMs?.let { put("durationMs", JsonPrimitive(it)) }
+                                item.startPositionMs?.let { put("startPositionMs", JsonPrimitive(it)) }
+                                item.endPositionMs?.let { put("endPositionMs", JsonPrimitive(it)) }
+                                item.playbackSpeed?.takeIf { it.isFinite() && it > 0f }?.let {
+                                    put("playbackSpeed", JsonPrimitive(it))
+                                }
+                                item.endReason?.let { put("endReason", JsonPrimitive(it.wireKey)) }
+                                item.eventType?.let { put("eventType", JsonPrimitive(it.wireKey)) }
+                                item.mediaType?.let { put("mediaType", JsonPrimitive(it.wireKey)) }
+                                item.sourceContext?.let { ctx ->
+                                    put(
+                                        "sourceContext",
+                                        buildJsonObject {
+                                            put("type", JsonPrimitive(ctx.type.wireKey))
+                                            ctx.sourceId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                                                put("sourceId", JsonPrimitive(it))
+                                            }
+                                            ctx.title?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                                                put("title", JsonPrimitive(it))
+                                            }
+                                        },
+                                    )
+                                }
+                                item.isOfflinePlayback?.let { put("isOfflinePlayback", JsonPrimitive(it)) }
                             },
                         )
                     }

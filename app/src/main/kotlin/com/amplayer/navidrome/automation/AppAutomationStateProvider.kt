@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDiagnosticsBridge
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDiagnosticsSnapshot
+import com.amplayer.navidrome.core.playback.sync.ScrobbleDiagnostics
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
@@ -44,6 +45,7 @@ class AppAutomationStateProvider internal constructor(
     private val homeHeroCountProvider: () -> Int = { HomeAutomationSnapshotStore.heroCount },
     private val homeSectionCountProvider: () -> Int = { HomeAutomationSnapshotStore.sectionCount },
     private val animatedArtworkSnapshotProvider: () -> AnimatedArtworkDiagnosticsSnapshot = AnimatedArtworkDiagnosticsBridge::snapshot,
+    private val scrobbleGlobalSyncEnabledProvider: () -> Boolean = { true },
 ) : AutomationHostStateProvider {
 
     @Inject
@@ -56,6 +58,7 @@ class AppAutomationStateProvider internal constructor(
         optionalSourceRegistry: Optional<SourceRegistry>,
         optionalLegacyMigrationBridge: Optional<LegacyMigrationUiBridge>,
         appUpdateAutomationState: AppUpdateAutomationState,
+        scrobbleDiagnostics: ScrobbleDiagnostics,
     ) : this(
         activeServerIdProvider = serverSessionCoordinator::currentServerId,
         sessionEpochProvider = serverSessionCoordinator::currentEpoch,
@@ -86,6 +89,7 @@ class AppAutomationStateProvider internal constructor(
         lyricsTelemetryProvider = { uiAutomationRegistry.lyricsTelemetry },
         updateDialogKindProvider = appUpdateAutomationState::dialogKind,
         outputBackendKindProvider = PlaybackOutputRoutes::currentOutputBackendKind,
+        scrobbleGlobalSyncEnabledProvider = { scrobbleDiagnostics.globalSyncEnabled },
     )
 
     override fun currentHostState(): AutomationHostStateSnapshot {
@@ -144,6 +148,7 @@ class AppAutomationStateProvider internal constructor(
             put(EXTRA_ANIMATED_ARTWORK_OWNER, animatedArtwork.owner.wireKey)
             put(EXTRA_ANIMATED_ARTWORK_STATE, animatedArtwork.phase.wireKey)
             put(EXTRA_ANIMATED_ARTWORK_ACTIVE_DECODERS, animatedArtwork.activeDecoders.coerceIn(0, 1).toString())
+            put(EXTRA_SCROBBLE_HISTORY_SYNC_ENABLED, scrobbleGlobalSyncEnabledProvider().toString())
         }
         val details = AutomationPlaybackStateDetails(
             positionMs = playback.positionMs,
@@ -232,6 +237,7 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_ANIMATED_ARTWORK_OWNER: String = "animatedArtworkOwner"
         const val EXTRA_ANIMATED_ARTWORK_STATE: String = "animatedArtworkState"
         const val EXTRA_ANIMATED_ARTWORK_ACTIVE_DECODERS: String = "animatedArtworkActiveDecoders"
+        const val EXTRA_SCROBBLE_HISTORY_SYNC_ENABLED: String = "scrobbleHistorySyncEnabled"
 
         const val DSD_DELIVERY_MODE_NONE: String = "none"
         const val DSD_DELIVERY_MODE_DSD_TO_PCM: String = "dsd_to_pcm"

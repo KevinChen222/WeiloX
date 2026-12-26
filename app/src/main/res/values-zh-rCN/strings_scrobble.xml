@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_scrobble_section_header">播放记录同步</string>
+    <string name="settings_scrobble_section_footer">关闭后将进入无痕听歌模式，不再向任何插件或服务器发送正在播放状态，也不会缓存待同步的播放记录。</string>
+    <string name="settings_scrobble_sync_title">同步播放记录</string>
+    <string name="settings_scrobble_sync_subtitle">将听歌记录与播客进度回传至支持的插件与服务器</string>
+
+    <string name="plugin_scrobble_section_header">播放记录同步</string>
+    <string name="plugin_scrobble_section_footer_global_off">播放设置中的全局「同步播放记录」当前已关闭，重新开启后才会同步此音源。</string>
+    <string name="plugin_scrobble_section_footer_active">关闭此音源开关后，本源播放将保持无痕，不发送也不入队待同步记录。</string>
+    <string name="plugin_scrobble_sync_title">同步播放记录</string>
+    <string name="plugin_scrobble_sync_subtitle">允许此音源接收播放记录与进度回传</string>
+    <string name="plugin_scrobble_policy_title">回传策略</string>
+    <string name="plugin_scrobble_timing_threshold">阈值触发</string>
+    <string name="plugin_scrobble_timing_track_end">曲末结算</string>
+    <string name="plugin_scrobble_policy_summary">%1$s · 批量 %2$d</string>
+    <string name="plugin_scrobble_policy_summary_with_podcast">%1$s · 批量 %2$d · 播客 %3$d秒</string>
+    <string name="plugin_scrobble_pending_title">待同步队列</string>
+    <string name="plugin_scrobble_pending_count">%1$d 条待同步</string>
+    <string name="plugin_scrobble_pending_empty">已全部同步</string>
+    <string name="plugin_scrobble_status_title">最近同步异常</string>
+    <string name="plugin_scrobble_status_auth_paused">已暂停 — 请重新登录（%1$s）</string>
+    <string name="plugin_scrobble_status_rate_limited">冷却中 — 触发限流（%1$s）</string>
+    <string name="plugin_scrobble_status_failed">等待重试 — %1$s</string>
+</resources>

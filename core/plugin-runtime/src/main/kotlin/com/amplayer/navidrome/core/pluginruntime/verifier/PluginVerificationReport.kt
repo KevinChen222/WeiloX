@@ -61,6 +61,15 @@ data class PluginVerificationReport(
                     "allowDownload=${p.requestPolicy.allowDownload ?: "default"}, " +
                     "audioByteCache=${p.defaultAudioByteCachePolicy.name}",
             )
+            appendLine(
+                "ScrobblePol : timing=${p.scrobblePolicy.submissionTiming.wireKey}, " +
+                    "nowPlaying=${p.scrobblePolicy.supportsNowPlaying}, " +
+                    "maxBatch=${p.scrobblePolicy.effectiveMaxBatchSize}, " +
+                    "minSec=${p.scrobblePolicy.effectiveMinListenSeconds}, " +
+                    "minRatio=${p.scrobblePolicy.effectiveMinListenRatio}, " +
+                    "podcastProgress=${p.scrobblePolicy.supportsPodcastProgress} (${p.scrobblePolicy.effectivePodcastProgressIntervalSec}s), " +
+                    "requiresAuth=${p.scrobblePolicy.requiresAuth}",
+            )
             appendLine("ReqHeaders  : ${p.requestHeaders.size} validated rule(s)")
             for ((idx, rule) in p.requestHeaders.withIndex()) {
                 appendLine("  [$idx] kinds=${rule.kinds.map { it.wireKey }} hosts=${rule.hosts} headers=${rule.headers.keys}")
@@ -130,6 +139,19 @@ data class PluginVerificationReport(
                             buildJsonArray { p.networkPolicy.allowedHosts.forEach { add(JsonPrimitive(it)) } },
                         )
                         put("allowPrivateNetwork", JsonPrimitive(p.networkPolicy.allowPrivateNetwork))
+                        put(
+                            "scrobblePolicy",
+                            buildJsonObject {
+                                put("supportsNowPlaying", JsonPrimitive(p.scrobblePolicy.supportsNowPlaying))
+                                put("submissionTiming", JsonPrimitive(p.scrobblePolicy.submissionTiming.wireKey))
+                                put("maxBatchSize", JsonPrimitive(p.scrobblePolicy.effectiveMaxBatchSize))
+                                put("minListenSeconds", JsonPrimitive(p.scrobblePolicy.effectiveMinListenSeconds))
+                                put("minListenRatio", JsonPrimitive(p.scrobblePolicy.effectiveMinListenRatio))
+                                put("supportsPodcastProgress", JsonPrimitive(p.scrobblePolicy.supportsPodcastProgress))
+                                put("podcastProgressIntervalSec", JsonPrimitive(p.scrobblePolicy.effectivePodcastProgressIntervalSec))
+                                put("requiresAuth", JsonPrimitive(p.scrobblePolicy.requiresAuth))
+                            },
+                        )
                     }
                 } ?: JsonNull,
             )
