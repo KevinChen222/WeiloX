@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.network.ServerBackupEntry
 import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
+import com.amplayer.navidrome.data.AnimatedArtworkPreferencesRepository
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.local.LocalScannerConfig
 import com.amplayer.navidrome.local.LocalScannerConfigStore
@@ -28,6 +29,7 @@ internal class BackupTransfer internal constructor(
     private val pluginManager: PluginManager? = null,
     private val localScannerStore: LocalScannerBackupStore? = null,
     private val tofuCertificateRegistry: TofuCertificateRegistry? = null,
+    private val animatedArtworkPreferences: AnimatedArtworkPreferencesRepository? = null,
 ) {
     @Inject
     constructor(
@@ -38,6 +40,7 @@ internal class BackupTransfer internal constructor(
         optionalPluginManager: Optional<PluginManager>,
         localScannerConfigStore: LocalScannerConfigStore,
         tofuCertificateRegistry: TofuCertificateRegistry,
+        animatedArtworkPreferences: AnimatedArtworkPreferencesRepository,
     ) : this(
         uiPreferences = uiPreferences,
         playback = playback,
@@ -49,6 +52,7 @@ internal class BackupTransfer internal constructor(
             override suspend fun writeConfig(config: LocalScannerConfig) = localScannerConfigStore.update { config }
         },
         tofuCertificateRegistry = tofuCertificateRegistry,
+        animatedArtworkPreferences = animatedArtworkPreferences,
     )
 
     suspend fun inspectExportCounts(): BackupExportCounts {
@@ -80,6 +84,7 @@ internal class BackupTransfer internal constructor(
         require(selection.hasAnySelected) { "At least one backup section must be selected" }
         val exportedAt = nowMsProvider()
         val ui = if (selection.appearanceAndPrefs) uiPreferences.preferences.first() else null
+        val animatedArt = if (selection.appearanceAndPrefs) animatedArtworkPreferences?.currentSnapshot() else null
         val audio = if (selection.appearanceAndPrefs || selection.audioAndHiFi) playback.settings.first() else null
         val lyricsPrefs = if (selection.appearanceAndPrefs) lyrics.currentPreferences() else null
         val themeMode = ui?.let {
@@ -181,6 +186,9 @@ internal class BackupTransfer internal constructor(
             pinnedBottomBarTabs = ui?.pinnedBottomBarTabs?.let(::encodeBackupPinnedBottomBarTabs),
             includePrereleaseUpdates = ui?.includePrereleaseUpdates,
             artistPageStyle = ui?.artistPageStyle?.let(::encodeBackupArtistPageStyle),
+            animatedArtworkEnabled = animatedArt?.enabled,
+            animatedArtworkWifiOnly = animatedArt?.wifiOnly,
+            animatedArtworkExternalEnabled = animatedArt?.externalSourceEnabled,
             servers = backupServerProfiles,
             localScannerConfig = scannerConfig,
             plugins = plugins,
@@ -236,6 +244,11 @@ internal class BackupTransfer internal constructor(
                 plan.pinnedBottomBarTabs?.let { uiPreferences.setPinnedBottomBarTabs(it) }
                 plan.includePrereleaseUpdates?.let { uiPreferences.setIncludePrereleaseUpdates(it) }
                 plan.artistPageStyle?.let { uiPreferences.setArtistPageStyle(it) }
+                animatedArtworkPreferences?.restoreFromBackup(
+                    enabled = plan.animatedArtworkEnabled,
+                    wifiOnly = plan.animatedArtworkWifiOnly,
+                    externalSourceEnabled = plan.animatedArtworkExternalEnabled,
+                )
                 plan.audioCacheLimitMb?.let { playback.updateCacheSizeLimitMb(it) }
             }
             applied += BackupRestoreStage.APPEARANCE

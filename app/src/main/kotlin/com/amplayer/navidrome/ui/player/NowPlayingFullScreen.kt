@@ -82,6 +82,9 @@ import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import com.amplayer.navidrome.ui.PrewarmQueueArtwork
+import com.amplayer.navidrome.ui.artwork.LocalNowPlayingAnimatedHandoffProgress
+import com.amplayer.navidrome.ui.artwork.NowPlayingAnimatedArtworkBackdropLayer
+import com.amplayer.navidrome.ui.artwork.rememberNowPlayingAnimatedArtworkState
 import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.toRemediationActionLabelRes
 import com.amplayer.navidrome.ui.rememberHighRefreshBurstController
@@ -515,17 +518,16 @@ fun NowPlayingFullScreen(
     val nowPlayingGlassEnv = remember(baseGlassEnv) {
         resolveNowPlayingLiquidGlassEnvironment(baseGlassEnv)
     }
-    val stageMediaState = NowPlayingStageMediaState(
-        currentSong = currentSong,
-        playbackState = playbackState,
-        playbackSettings = playbackSettings,
-        lyricsState = lyricsState,
-        mediaInfo = mediaInfo,
-        ambient = ambient,
+    val (animatedArtworkRuntime, animatedArtworkState) = rememberNowPlayingAnimatedArtworkState(
+        currentSong = currentSong, staticBitmap = ambient.bitmap?.bitmap,
+        isExpanded = isExpanded, isMorphSettled = isMorphSettled,
+        isAudioPlaying = playbackState.isPlaying, isSubViewBlocking = uiController.subView != NowPlayingSubView.CONTROLS,
     )
+    val stageMediaState = NowPlayingStageMediaState(currentSong, playbackState, playbackSettings, lyricsState, mediaInfo, ambient)
     CompositionLocalProvider(
         LocalLiquidGlassEnvironment provides nowPlayingGlassEnv,
         LocalLiquidGlassPalette provides glassPalette,
+        LocalNowPlayingAnimatedHandoffProgress provides { animatedArtworkState.handoffProgress },
     ) {
         ProvideWeiloMochiBackdrop(nowPlayingMenuBackdrop) {
             Box(
@@ -559,20 +561,17 @@ fun NowPlayingFullScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .liquidGlassSource(
-                                backdrop = activeNowPlayingBackdrop,
-                                enabled = isInternalBackdropNeeded,
+                                backdrop = activeNowPlayingBackdrop, enabled = isInternalBackdropNeeded,
                                 freezeRecording = {
                                     shouldFreezeLyricsBackdropRecording(
-                                        isPortraitLyricsFocusFrozen = isPortraitLyricsFocusFrozen,
-                                        allowLyricsBackdropThrottleStatic = allowLyricsBackdropThrottleStatic,
-                                        isDetailProgressRunning = detailProgress.isRunning,
-                                        detailProgressValue = detailProgress.value,
-                                        elapsedNanos = System.nanoTime() - lyricsBackdropEpochNanos,
+                                        isPortraitLyricsFocusFrozen, allowLyricsBackdropThrottleStatic,
+                                        detailProgress.isRunning, detailProgress.value, System.nanoTime() - lyricsBackdropEpochNanos,
                                     )
                                 },
                             )
                             .testTag("fluid_artwork_background"),
                     )
+                    NowPlayingAnimatedArtworkBackdropLayer(animatedArtworkRuntime, animatedArtworkState, Modifier.fillMaxSize())
 
                     CompositionLocalProvider(LocalLiquidBackdrop provides activeNowPlayingBackdrop) {
                         Column(

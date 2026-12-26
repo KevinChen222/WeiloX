@@ -134,6 +134,9 @@ internal object BackupSectionMigrators {
             pinnedBottomBarTabs = null,
             includePrereleaseUpdates = null,
             artistPageStyle = null,
+            animatedArtworkEnabled = null,
+            animatedArtworkWifiOnly = null,
+            animatedArtworkExternalEnabled = null,
         )
         return if (issues.isEmpty()) {
             V2ExportAssessment.Lossless(baseV2.copy(servers = losslessServers))
@@ -277,6 +280,9 @@ internal object BackupSectionMigrators {
             pinnedBottomBarTabs = pinnedBottomBarTabs,
             includePrereleaseUpdates = payload.includePrereleaseUpdates,
             artistPageStyle = artistPageStyle,
+            animatedArtworkEnabled = payload.animatedArtworkEnabled,
+            animatedArtworkWifiOnly = payload.animatedArtworkWifiOnly,
+            animatedArtworkExternalEnabled = payload.animatedArtworkExternalEnabled,
             serverEntries = serverEntries,
             localScannerConfig = payload.localScannerConfig,
             plugins = plugins,

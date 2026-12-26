@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
@@ -84,6 +85,7 @@ import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.AlbumCacheConfirmOutcome
+import com.amplayer.navidrome.ui.artwork.LocalAlbumHeroAnimatedHandoffProgress
 import com.amplayer.navidrome.ui.AlbumMetadataFormatter
 import com.amplayer.navidrome.ui.DetailCornerChromeMetrics
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
@@ -176,6 +178,7 @@ internal fun AlbumHeroSection(
             Color.White.copy(alpha = 0.10f)
         }
         val heroShadowBaseAlpha = if (isLightBackdrop) 0.34f else 0.42f
+        val animatedHandoffProvider = LocalAlbumHeroAnimatedHandoffProgress.current
         val latestIsZoomTransitioning by rememberUpdatedState(isZoomTransitioning)
         val latestHeroCoverArtId by rememberUpdatedState(album.coverArtId)
         Box(
@@ -220,51 +223,33 @@ internal fun AlbumHeroSection(
                         }
                     }
                     .graphicsLayer {
-                        alpha = if (hideHeroArtworkProvider?.invoke() == true) 0f else 1f
+                        val animAlpha = animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()).staticArtworkAlpha } ?: 1f
+                        alpha = if (hideHeroArtworkProvider?.invoke() == true) 0f else animAlpha
                     }
                     .drawBehind {
-                        if (
-                            hideHeroArtworkProvider?.invoke() == true ||
-                            hideHeroShadowProvider?.invoke() == true
-                        ) {
-                            return@drawBehind
-                        }
-                        val strength = heroShadowStrengthProvider().let {
-                            if (it.isFinite()) it.coerceIn(0f, 1f) else 1f
-                        }
+                        if (hideHeroArtworkProvider?.invoke() == true || hideHeroShadowProvider?.invoke() == true) return@drawBehind
+                        val chromeAlpha = animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()).staticCardChromeAlpha } ?: 1f
+                        val strength = (heroShadowStrengthProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f }) * chromeAlpha
                         if (strength <= 0.002f) return@drawBehind
                         heroShadowPainter.draw(
-                            drawScope = this,
-                            rect = Rect(0f, 0f, size.width, size.height),
+                            drawScope = this, rect = Rect(0f, 0f, size.width, size.height),
                             cornerRadiusPx = AmArtworkRadii.DetailHeroDp.dp.toPx(),
-                            blurRadiusPx = 22.dp.toPx() * strength,
-                            offsetYPx = 10.dp.toPx() * strength,
+                            blurRadiusPx = 22.dp.toPx() * strength, offsetYPx = 10.dp.toPx() * strength,
                             alpha = heroShadowBaseAlpha * strength,
                         )
                     }
                     .clip(AmHardwareShapes.DetailHero)
-                    .then(
-                        if (heroPainter == null) {
-                            Modifier.background(colors.artworkPlaceholder, AmHardwareShapes.DetailHero)
-                        } else {
-                            Modifier
-                        },
-                    )
+                    .then(if (heroPainter == null) Modifier.background(colors.artworkPlaceholder, AmHardwareShapes.DetailHero) else Modifier)
                     .drawWithCache {
                         val outline = AmHardwareShapes.DetailHero.createOutline(size, layoutDirection, this)
                         val stroke = Stroke(width = 0.5.dp.toPx())
                         onDrawWithContent {
                             drawContent()
-                            val strength = heroShadowStrengthProvider().let {
-                                if (it.isFinite()) it.coerceIn(0f, 1f) else 1f
-                            }
+                            val chromeAlpha = animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()).staticCardChromeAlpha } ?: 1f
+                            val strength = (heroShadowStrengthProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f }) * chromeAlpha
                             val borderAlpha = heroBorderColor.alpha * strength
                             if (borderAlpha > 0.001f) {
-                                drawOutline(
-                                    outline = outline,
-                                    color = heroBorderColor.copy(alpha = borderAlpha),
-                                    style = stroke,
-                                )
+                                drawOutline(outline = outline, color = heroBorderColor.copy(alpha = borderAlpha), style = stroke)
                             }
                         }
                     },

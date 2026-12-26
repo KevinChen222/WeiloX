@@ -51,6 +51,7 @@ import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.AmElasticSlider
 import com.amplayer.navidrome.core.designsystem.components.AmFadingMarqueeText
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingArtwork
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.components.AmVolumeHighIcon
 import com.amplayer.navidrome.core.designsystem.components.AmVolumeLowIcon
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
@@ -65,6 +66,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
+import com.amplayer.navidrome.ui.artwork.LocalNowPlayingAnimatedHandoffProgress
 import ui.feice.mochi.effect.content.MochiBlurCrossfade
 import ui.feice.mochi.effect.content.MochiBlurTransitions
 import ui.feice.mochi.effect.content.mochiBounce
@@ -322,6 +324,7 @@ internal fun NowPlayingControlsView(
 
             val latestOnArtworkClick by rememberUpdatedState(chromeActions.onArtworkClick)
             val latestArtworkCoverId by rememberUpdatedState(currentSong?.coverArtId)
+            val animatedHandoffProvider = LocalNowPlayingAnimatedHandoffProgress.current
             AmNowPlayingArtwork(
                 coverRequest = currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.ORIGINAL) },
                 loadPrimaryArtwork = config.loadOriginalArtwork,
@@ -329,20 +332,16 @@ internal fun NowPlayingControlsView(
                 isPlaying = playbackState.isPlaying,
                 shadowColor = config.shadowColor,
                 expandProgress = expandProgress,
-                shadowStrengthProvider = artworkShadowStrengthProvider,
+                shadowStrengthProvider = {
+                    val chromeAlpha = animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()).staticCardChromeAlpha } ?: 1f
+                    artworkShadowStrengthProvider() * chromeAlpha
+                },
                 artworkFrameAlpha = {
-                    // Overlap handoff strictly on the clipped artwork frame (NOT on the outer ambient
-                    // shadow container) so the diffuse shadow ramps smoothly across expand [0.45..0.95]
-                    // while the cover itself reveals underneath the shared morph layer on expand and
-                    // hides atomically on collapse/drag to prevent double-cover ghosting.
                     val visibleForSheet = heroArtworkVisibleProvider?.invoke()
-                        ?: PlayerSheetMotionMath.isHeroArtworkVisible(
-                            progress = expandProgress(),
-                            hideForSubViewMorph = false,
-                        )
-                    val hideForSubView = hideArtworkForSubViewMorphProvider?.invoke()
-                        ?: hideArtworkForSubViewMorph
-                    if (visibleForSheet && !hideForSubView) 1f else 0f
+                        ?: PlayerSheetMotionMath.isHeroArtworkVisible(progress = expandProgress(), hideForSubViewMorph = false)
+                    val hideForSubView = hideArtworkForSubViewMorphProvider?.invoke() ?: hideArtworkForSubViewMorph
+                    if (!visibleForSheet || hideForSubView) 0f
+                    else animatedHandoffProvider?.let { AnimatedArtworkTransitionMath.evaluateHandoff(it()).staticArtworkAlpha } ?: 1f
                 },
                 onArtworkFramePositioned = { coords ->
                     val steadyRect = computeSteadyStateBoundsInRoot(

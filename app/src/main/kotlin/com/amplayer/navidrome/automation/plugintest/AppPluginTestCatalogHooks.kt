@@ -38,9 +38,9 @@ import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityKind
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRootCauseCategory
 
 /**
- * Executes the 32 canonical (33 including `getShareUrl` alias) catalog, discovery, playback-read,
- * cover-art, lyrics, podcast, radio, catalog-sync, and declarative extension primary plugin hooks
- * against real host [MusicSource] and media resolvers.
+ * Executes the 33 canonical (34 including `getShareUrl` alias) catalog, discovery, playback-read,
+ * cover-art, animated-artwork, lyrics, podcast, radio, catalog-sync, and declarative extension
+ * primary plugin hooks against real host [MusicSource] and media resolvers.
  */
 internal object AppPluginTestCatalogHooks {
 
@@ -66,6 +66,7 @@ internal object AppPluginTestCatalogHooks {
         "getLyric",
         "getAvailableQualities",
         "getCoverArt",
+        "getAnimatedArtwork",
         "getSimilarSongs",
         "getRandomSongs",
         "getMusicFolders",
@@ -303,6 +304,27 @@ internal object AppPluginTestCatalogHooks {
                     contractChecks = listOf(PluginTestContractCheck("cover_art_http_scheme", allHttp, "http(s):// candidates", firstSafe)),
                     failedStage = if (allHttp) null else "cover_art_contract",
                     rootCauseCategory = if (allHttp) null else PluginTestRootCauseCategory.CONTRACT_MISMATCH,
+                )
+            }
+            "getAnimatedArtwork" -> {
+                val album = reconstructAlbum(serverId, request.resolvedEntity, request.params)
+                    ?: return missingSeedOutcome("getAnimatedArtwork", "albumId")
+                val spec = source.getAnimatedArtwork(album).getOrThrow()
+                val urls = listOfNotNull(spec?.squareVideoUrl, spec?.tallVideoUrl, spec?.previewFrameUrl)
+                val validScheme = urls.all {
+                    it.startsWith("http://", true) || it.startsWith("https://", true) ||
+                        it.startsWith("file://", true) || it.startsWith("content://", true)
+                }
+                val safeUrl = spec?.preferredVideoUrl(preferTall = true)?.let(PluginDiagnosticRedactor::redactUrl) ?: "null"
+                PluginTestHookExecutionOutcome(
+                    ok = validScheme,
+                    actual = "hasSpec=${spec != null}, sourceKind=${spec?.sourceKind?.wireKey ?: "none"}, url=$safeUrl",
+                    durationMs = elapsed(),
+                    httpRequestCount = budgetTracker.httpRequestsUsed(),
+                    entityCount = if (spec?.hasPlayableVideo == true) 1 else 0,
+                    contractChecks = listOf(PluginTestContractCheck("animated_artwork_url_scheme", validScheme, "http(s):// or null", safeUrl)),
+                    failedStage = if (validScheme) null else "animated_artwork_contract",
+                    rootCauseCategory = if (validScheme) null else PluginTestRootCauseCategory.CONTRACT_MISMATCH,
                 )
             }
             "getSimilarSongs" -> {

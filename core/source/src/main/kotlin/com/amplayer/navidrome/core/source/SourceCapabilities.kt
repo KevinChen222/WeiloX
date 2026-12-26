@@ -24,6 +24,7 @@ data class PlaybackCapabilities(
     val supportsCrossfade: Boolean,
     val supportsQualityCatalog: Boolean,
     val supportsCoverArtResolution: Boolean = false,
+    val supportsAnimatedArtwork: Boolean = false,
 )
 
 data class DiscoveryCapabilities(
@@ -159,6 +160,7 @@ data class SourceCapabilities(
     val supportsShareManagement: Boolean = false,
     val supportsMusicFolders: Boolean = false,
     val supportsGenres: Boolean = false,
+    val supportsAnimatedArtwork: Boolean = false,
 ) {
     val isDelegatedDrm: Boolean
         get() = playbackBackendMode == PlaybackBackendMode.DELEGATED_DRM
@@ -186,6 +188,7 @@ data class SourceCapabilities(
             supportsCrossfade = supportsCrossfade,
             supportsQualityCatalog = supportsQualityCatalog,
             supportsCoverArtResolution = supportsCoverArtResolution,
+            supportsAnimatedArtwork = supportsAnimatedArtwork,
         )
 
     val discovery: DiscoveryCapabilities
@@ -303,6 +306,7 @@ data class SourceCapabilities(
             supportsCrossfade = true,
             supportsSongRating = true,
             supportsArtistAppearsOn = true,
+            supportsAnimatedArtwork = true,
         )
 
         val PLUGIN_DEFAULT = SourceCapabilities(

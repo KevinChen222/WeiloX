@@ -156,7 +156,7 @@ class PluginArtistInfoAndReleaseTypesContractTest {
             };
         """.trimIndent()
 
-        assertEquals(60, PluginHookRegistry.ALL_HOOKS.size)
+        assertEquals(61, PluginHookRegistry.ALL_HOOKS.size)
         assertTrue(PluginHookRegistry.GET_ARTIST_INFO in PluginHookRegistry.ALL_HOOKS)
 
         val report = PluginScriptVerifier.verifySource(script)

@@ -237,6 +237,10 @@ internal fun SettingsAppearanceSubPage(
             }
         }
 
+        item(key = "appearance_animated_artwork") {
+            AnimatedArtworkSettingsSection()
+        }
+
         item(key = "appearance_subpages") {
             WeiloMochiListSection(header = stringResource(R.string.settings_appearance_section_customization)) {
                 SettingsCategoryEntryRow(

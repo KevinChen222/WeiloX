@@ -105,7 +105,7 @@ class PluginPlayQueueContractTest {
 
         val preview = manager.previewPluginFromSource(script).getOrThrow()
         assertTrue(preview.capabilities.supportsRemotePlayQueue)
-        assertEquals(60, PluginHookRegistry.ALL_HOOKS.size)
+        assertEquals(61, PluginHookRegistry.ALL_HOOKS.size)
 
         val installed = manager.confirmInstallPlugin(preview).getOrThrow().plugin
 

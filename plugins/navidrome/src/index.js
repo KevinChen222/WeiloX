@@ -27,6 +27,7 @@ module.exports = {
   getMediaSource: media.getMediaSource,
   getAvailableQualities: media.getAvailableQualities,
   getCoverArt: media.getCoverArt,
+  getAnimatedArtwork: media.getAnimatedArtwork,
   getLyric: lyrics.getLyric,
 
   // Account Status & User Library

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_animated_artwork_section_header">动态专辑封面</string>
+    <string name="settings_animated_artwork_section_footer">在专辑详情页和全屏播放页播放循环动态封面，优先使用本地目录动态封面或插件原生接口，也支持按需配置外部元数据源。暂停播放、切换歌词或队列、退至后台或开启系统减少动态效果时将立即暂停解码以节省电量。</string>
+    <string name="settings_animated_artwork_enabled_title">动态专辑封面</string>
+    <string name="settings_animated_artwork_enabled_subtitle">专辑具备动态封面时，入场完成后从静态封面平滑过渡至动态画面</string>
+    <string name="settings_animated_artwork_wifi_only_title">仅在 Wi-Fi 下加载动态封面</string>
+    <string name="settings_animated_artwork_wifi_only_subtitle">仅在 Wi-Fi 网络下加载远端动态封面；已缓存和本地目录的动态封面仍可离线播放</string>
+    <string name="settings_animated_artwork_external_enabled_title">启用外部动态封面元数据源</string>
+    <string name="settings_animated_artwork_external_enabled_subtitle">默认关闭。仅当原生或插件未提供动态封面时，向自定义 HTTP(S) 元数据接口查询</string>
+    <string name="settings_animated_artwork_external_url_label">元数据接口地址</string>
+    <string name="settings_animated_artwork_external_url_placeholder">https://example.com/animated-artwork</string>
+    <string name="settings_animated_artwork_external_url_save">保存</string>
+    <string name="settings_animated_artwork_external_url_clear">清除</string>
+    <string name="settings_animated_artwork_external_url_saved">已保存外部动态封面接口地址</string>
+    <string name="settings_animated_artwork_external_url_cleared">已清除外部动态封面接口地址</string>
+    <string name="settings_animated_artwork_external_url_invalid">请输入有效的 HTTP 或 HTTPS 地址，且不包含内嵌账号密码</string>
+</resources>

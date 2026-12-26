@@ -1,7 +1,7 @@
 # WeiloX 插件测试框架参考（矩阵、Schema 与扩展）
 
 > **插件测试文档导航（按用途查阅）**
-> - **深度参考与框架扩展（本文）**：架构与安全保证、三层/五类能力/九大套件/根因分类体系、完整 62 钩子 + 2 LX 增强器（共 64 项）矩阵、多实例与自建服集成检查、不透明 `entityRef` 链式引用、播放上下文恢复、`PluginLyricsParseInspector`、JSON Schema，以及贡献者新增钩子 6 文件对齐清单。
+> - **深度参考与框架扩展（本文）**：架构与安全保证、三层/五类能力/九大套件/根因分类体系、完整 63 钩子 + 2 LX 增强器（共 65 项）矩阵、多实例与自建服集成检查、不透明 `entityRef` 链式引用、播放上下文恢复、`PluginLyricsParseInspector`、JSON Schema，以及贡献者新增钩子 6 文件对齐清单。
 > - **日常测试与工作流**：[PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)
 > - **相关指南**：[ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md) · [ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md) · [PLUGIN_DEVELOPMENT_GUIDE.md](./PLUGIN_DEVELOPMENT_GUIDE.md) / [EN](./PLUGIN_DEVELOPMENT_GUIDE.en.md) · [DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)。
 
@@ -15,7 +15,7 @@
 
 | 模块 | 在插件测试中的职责 |
 | :--- | :--- |
-| `:core:source` | 纯 JVM 共享契约（`PluginTestCoreContracts.kt`、`PluginTestReportContracts.kt`）、规范 62 项一级钩子 + 2 项 LX 增强器动作目录（`PluginTestHookCatalog`）与隐私脱敏器（`PluginTestSanitizer`）。 |
+| `:core:source` | 纯 JVM 共享契约（`PluginTestCoreContracts.kt`、`PluginTestReportContracts.kt`）、规范 63 项一级钩子 + 2 项 LX 增强器动作目录（`PluginTestHookCatalog`）与隐私脱敏器（`PluginTestSanitizer`）。 |
 | `:core:plugin-runtime` | 离线 JVM QuickJS 契约测试 CLI（`PluginContractTestCli` / `PluginContractTestRunner`，Gradle 任务 `:core:plugin-runtime:testPluginContract`）与 `PluginRuntimeTestBridge`。 |
 | `:core:lyrics` | 真实宿主歌词解析检查器（`PluginLyricsParseInspector`），对比原始 `PluginRawLyrics` 与解析后的 `LyricsTrack` 并检测时间戳异常。 |
 | `:core:automation` | 0-Compose 引擎，承载 `PluginTestCaseRegistry`（`@IntoSet PluginTestCaseContributor`）、`PluginTestPlanValidator`、`PluginTestEntityRefCache`、串行 `PluginTestRunner`、`PluginTestToolDispatcher`，以及全部 `12` 个多重绑定的 `plugin.*` `AutomationToolContributor` 工具。 |
@@ -112,11 +112,11 @@
 
 ---
 
-## 3. 完整钩子覆盖矩阵（62 项一级钩子 + 2 项 LX 增强器动作 = 共 64 项）
+## 3. 完整钩子覆盖矩阵（63 项一级钩子 + 2 项 LX 增强器动作 = 共 65 项）
 
 唯一数据源为 `PluginTestHookCatalog`（`core/source/src/main/kotlin/com/amplayer/navidrome/core/source/plugin/testing/PluginTestHookCatalog.kt`），由 `PluginTestingFrameworkCoverageGuardTest` 持续与 `docs/plugin-sdk/weilox-plugin.d.ts`、`PluginHookRegistry.kt`、`AppPluginTestRuntimeSpi` 及 `docs/plugin-sdk/demo-plugin-pkg` 交叉守护对齐。多实例插件（`supportsMultiInstance: true`，如 [`plugins/navidrome/`](../plugins/navidrome/plugin.json)）的每个实例按 `scopeKey`（`<packageId>@<instanceId>`）在 `plugin.inspect`、`plugin.capabilities` 与 `PluginTestEntityRefCache` 中独立隔离校验，并覆盖自建服全库同步（`syncCatalogPage` / `getMusicFolders` / `getGenres`）、`getCoverArt`、`scrobble`、`savePlayQueue` 与 `listShares`/`deleteShare` 等完整自建能力链路。
 
-### 3.1 62 项一级插件钩子（60 顶层 + 2 项 `qrAuth` 嵌套）
+### 3.1 63 项一级插件钩子（61 顶层 + 2 项 `qrAuth` 嵌套）
 
 | # | 钩子名（别名） | 领域 | 种子 | 登录 | 人工 | 写操作 | 必需 Scope | 默认套件 |
 | :-: | :--- | :--- | :-: | :-: | :-: | :-: | :--- | :--- |
@@ -182,6 +182,7 @@
 | 60 | `getMusicFolders` | `catalog` | 否 | 否 | 否 | 否 | `plugin_test_read` | `search`, `library`, `full` |
 | 61 | `getGenres` | `catalog` | 否 | 否 | 否 | 否 | `plugin_test_read` | `search`, `library`, `full` |
 | 62 | `syncCatalogPage` | `catalog` | 否 | 否 | 否 | 否 | `plugin_test_read` | `smoke`, `search`, `library`, `full` |
+| 63 | `getAnimatedArtwork` | `playback` | 是 | 否 | 否 | 否 | `plugin_test_read` | `playback`, `compatibility`, `full` |
 
 ### 3.2 2 项 LX Music v2.0+ 增强器动作
 

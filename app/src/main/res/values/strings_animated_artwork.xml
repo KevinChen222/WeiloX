@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_animated_artwork_section_header">Animated Album Artwork</string>
+    <string name="settings_animated_artwork_section_footer">Plays looping motion artwork on Album Detail and full-screen Now Playing from local folder sidecars, supported plugins, or an optional external metadata endpoint. Automatically pauses when music pauses, when viewing lyrics or queue, in background, or when Reduce Motion is enabled.</string>
+    <string name="settings_animated_artwork_enabled_title">Animated Album Artwork</string>
+    <string name="settings_animated_artwork_enabled_subtitle">Smoothly hand off from static covers when an album provides motion artwork</string>
+    <string name="settings_animated_artwork_wifi_only_title">Wi-Fi Only for Animated Artwork</string>
+    <string name="settings_animated_artwork_wifi_only_subtitle">Only download remote motion covers on Wi-Fi; cached and local folder covers still play offline</string>
+    <string name="settings_animated_artwork_external_enabled_title">External Animated Artwork Source</string>
+    <string name="settings_animated_artwork_external_enabled_subtitle">Off by default. Query a custom HTTP(S) metadata endpoint when native or plugin artwork is unavailable</string>
+    <string name="settings_animated_artwork_external_url_label">Metadata Endpoint URL</string>
+    <string name="settings_animated_artwork_external_url_placeholder">https://example.com/animated-artwork</string>
+    <string name="settings_animated_artwork_external_url_save">Save</string>
+    <string name="settings_animated_artwork_external_url_clear">Clear</string>
+    <string name="settings_animated_artwork_external_url_saved">External animated artwork endpoint saved</string>
+    <string name="settings_animated_artwork_external_url_cleared">External animated artwork endpoint cleared</string>
+    <string name="settings_animated_artwork_external_url_invalid">Enter a valid HTTP or HTTPS URL without embedded credentials</string>
+</resources>

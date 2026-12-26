@@ -1384,6 +1384,33 @@ export interface LyricResult {
   lang?: string;
 }
 
+export type AnimatedArtworkSourceKind = "native_server" | "local_sidecar" | "plugin_external";
+
+/**
+ * Optional animated album artwork descriptor returned by `getAnimatedArtwork(albumItem)`.
+ * Ordinary static albums should return `null` so the host preserves its static artwork pipeline.
+ */
+export interface AnimatedArtworkResult {
+  /** Square (1:1) looping motion artwork video URL (`http://` or `https://`, MP4 or HLS). */
+  squareVideoUrl?: string;
+  /** Tall / portrait (e.g. 3:4) looping motion artwork video URL (`http://` or `https://`). */
+  tallVideoUrl?: string;
+  /** Convenience alias for `squareVideoUrl`. */
+  url?: string;
+  /** Natural video width/height aspect ratio (e.g. `1.0` or `0.75`). */
+  aspectRatio?: number;
+  /** Video MIME type such as `"video/mp4"` or `"application/x-mpegURL"`. */
+  mimeType?: string;
+  /** Optional per-request HTTP headers merged over declarative `requestHeaders`. */
+  headers?: Record<string, string>;
+  /** Optional first-frame poster image URL for pre-handoff edge sampling. */
+  previewFrameUrl?: string;
+  /** Cache policy (`"allow"` default; `"no-store"` bypasses `cacheDir/animated_artwork_cache`). */
+  cacheControl?: UrlCachePolicy;
+  /** Provenance classification (`"native_server"` default or `"plugin_external"`). */
+  sourceKind?: AnimatedArtworkSourceKind;
+}
+
 // ============================================================================
 // 5. Primary MusicFree + WeiloX Plugin Definition (`module.exports`)
 // ============================================================================
@@ -1748,6 +1775,11 @@ export interface WeiloXPlugin {
   getMusicFolders?(): Promise<PluginMusicFolder[] | { data?: PluginMusicFolder[]; folders?: PluginMusicFolder[] }> | PluginMusicFolder[] | { data?: PluginMusicFolder[]; folders?: PluginMusicFolder[] };
   getGenres?(): Promise<PluginGenre[] | { data?: PluginGenre[]; genres?: PluginGenre[] }> | PluginGenre[] | { data?: PluginGenre[]; genres?: PluginGenre[] };
   syncCatalogPage?(request: CatalogSyncPageRequest): Promise<CatalogSyncPageResult> | CatalogSyncPageResult;
+  /**
+   * Optional hook resolving looping animated album artwork video URLs (MP4/HLS) for Album Detail
+   * and full-screen Now Playing. Return `null` for ordinary static albums.
+   */
+  getAnimatedArtwork?(albumItem: AlbumItem): Promise<AnimatedArtworkResult | null | undefined> | AnimatedArtworkResult | null | undefined;
 }
 
 /** Alias matching MusicFree ecosystem naming. */

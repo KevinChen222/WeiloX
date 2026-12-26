@@ -18,11 +18,11 @@ class PluginTestContractsTest {
     }
 
     @Test
-    fun `hook catalog covers all 62 primary hooks and 2 lx enhancer actions with unique names`() {
-        assertEquals(62, PluginTestHookCatalog.PRIMARY_HOOKS.size)
+    fun `hook catalog covers all 63 primary hooks and 2 lx enhancer actions with unique names`() {
+        assertEquals(63, PluginTestHookCatalog.PRIMARY_HOOKS.size)
         assertEquals(2, PluginTestHookCatalog.LX_ENHANCER_ACTIONS.size)
-        assertEquals(64, PluginTestHookCatalog.ALL_HOOKS.size)
-        assertEquals(64, PluginTestHookCatalog.ALL_HOOKS.map { it.hookName }.toSet().size)
+        assertEquals(65, PluginTestHookCatalog.ALL_HOOKS.size)
+        assertEquals(65, PluginTestHookCatalog.ALL_HOOKS.map { it.hookName }.toSet().size)
 
         assertNotNull(PluginTestHookCatalog.findHook("qrAuth.createQr"))
         assertNotNull(PluginTestHookCatalog.findHook("qrAuth.pollQr"))

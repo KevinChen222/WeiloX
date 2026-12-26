@@ -372,7 +372,7 @@ class AppPluginTestRuntimeSpiTest {
             "shareId" to "sh_1",
         )
 
-        assertEquals(62, PluginTestHookCatalog.PRIMARY_HOOKS.size)
+        assertEquals(63, PluginTestHookCatalog.PRIMARY_HOOKS.size)
         for (descriptor in PluginTestHookCatalog.PRIMARY_HOOKS) {
             val isPlaylistTrackEdit = descriptor.hookName == "addSongsToPlaylist" ||
                 descriptor.hookName == "removeSongsFromPlaylist" ||

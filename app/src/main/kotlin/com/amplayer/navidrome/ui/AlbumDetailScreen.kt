@@ -83,6 +83,10 @@ import com.amplayer.navidrome.ui.album.AlbumHeroSection
 import com.amplayer.navidrome.ui.album.AlbumSongsPaginationFooter
 import com.amplayer.navidrome.ui.album.AlbumTrackSwipeRowItem
 import com.amplayer.navidrome.ui.album.resolveAlbumTrackNumberSlotWidthForDiscGroups
+import com.amplayer.navidrome.ui.artwork.AlbumDetailAnimatedArtworkBackdropLayer
+import com.amplayer.navidrome.ui.artwork.LocalAlbumHeroAnimatedHandoffProgress
+import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailAnimatedArtworkState
+import com.amplayer.navidrome.ui.artwork.resolveAlbumBackdropWithAnimatedHandoff
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
@@ -287,12 +291,15 @@ fun AlbumDetailScreen(
     val extractedAlbumBackdrop = ambient.palette.albumBackdrop?.takeIf { it != AlbumBackdropPalette.Default }
     val hasCoverArt = !album?.coverArtId.isNullOrBlank()
     val hasExtractedBackdrop = extractedAlbumBackdrop != null || (album != null && !hasCoverArt)
-    val albumBackdrop = remember(ambient.palette, isDarkTheme, colors.bgCanvas) {
-        resolveAlbumBackdropFallback(
-            palette = ambient.palette,
-            isDarkTheme = isDarkTheme,
-            lightFallbackColor = colors.bgCanvas,
-        )
+    val (animatedArtworkRuntime, animatedArtworkState) = rememberAlbumDetailAnimatedArtworkState(
+        album = album, songs = songs, staticBitmap = ambient.bitmap?.bitmap,
+        isZoomTransitioning = isZoomTransitioning, isNavTransitioning = isNavTransitioning,
+    )
+    val staticAlbumBackdrop = remember(ambient.palette, isDarkTheme, colors.bgCanvas) {
+        resolveAlbumBackdropFallback(ambient.palette, isDarkTheme, colors.bgCanvas)
+    }
+    val albumBackdrop = remember(staticAlbumBackdrop, animatedArtworkState.albumMeltSpec, animatedArtworkState.handoffProgress) {
+        resolveAlbumBackdropWithAnimatedHandoff(staticAlbumBackdrop, animatedArtworkState)
     }
     val isLightBackdrop = albumBackdrop.isLightBackdrop
 
@@ -466,6 +473,7 @@ fun AlbumDetailScreen(
 
     CompositionLocalProvider(
         LocalLiquidGlassPalette provides glassPalette,
+        LocalAlbumHeroAnimatedHandoffProgress provides { animatedArtworkState.handoffProgress },
     ) {
         BoxWithConstraints(
             modifier = modifier
@@ -505,18 +513,21 @@ fun AlbumDetailScreen(
                     ),
             ) {
                 AmImmersiveColorBackdrop(
-                    palette = ambient.palette,
-                    albumBackdrop = albumBackdrop,
+                    palette = ambient.palette, albumBackdrop = albumBackdrop,
                     onColorSettled = {
                         isBackdropCrossfading = false
-                        if (zoomController?.phase != JellyZoomPhase.CLOSING) {
-                            dockBackdropSignal?.requestSettledSample()
-                        }
+                        if (zoomController?.phase != JellyZoomPhase.CLOSING) dockBackdropSignal?.requestSettledSample()
                     },
-                    isDarkTheme = isDarkTheme,
-                    isOledMode = colors.isOled,
-                    modifier = Modifier.fillMaxSize(),
+                    isDarkTheme = isDarkTheme, isOledMode = colors.isOled, modifier = Modifier.fillMaxSize(),
                 ) {}
+                AlbumDetailAnimatedArtworkBackdropLayer(
+                    runtime = animatedArtworkRuntime, pageState = animatedArtworkState,
+                    viewportWidth = this@BoxWithConstraints.maxWidth, viewportHeight = this@BoxWithConstraints.maxHeight,
+                    scrollOffsetPxProvider = {
+                        if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else viewportHeightPx
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
 
                 // Layer B: Scrolling Hero + Action Bar + Track List
                 // Gate Mochi overscroll while AlbumZoomTransition pull-to-dismiss or flight is active.
@@ -799,16 +810,12 @@ internal fun SongDownloadActionOutcome.showNotice(
     when (this) {
         SongDownloadActionOutcome.START_DOWNLOAD -> toastController.showSuccess(msg)
         SongDownloadActionOutcome.DOWNLOAD_UNAVAILABLE -> toastController.showError(msg)
-        SongDownloadActionOutcome.LOCAL_SONG_ALREADY_ON_DEVICE,
-        SongDownloadActionOutcome.ALREADY_DOWNLOADED,
-        -> toastController.showInfo(msg)
+        SongDownloadActionOutcome.LOCAL_SONG_ALREADY_ON_DEVICE, SongDownloadActionOutcome.ALREADY_DOWNLOADED -> toastController.showInfo(msg)
     }
 }
 
 internal fun resolveSongDownloadActionOutcome(
-    isLocalFolder: Boolean,
-    isDownloaded: Boolean,
-    canDownload: Boolean,
+    isLocalFolder: Boolean, isDownloaded: Boolean, canDownload: Boolean,
 ): SongDownloadActionOutcome = when {
     isLocalFolder -> SongDownloadActionOutcome.LOCAL_SONG_ALREADY_ON_DEVICE
     isDownloaded -> SongDownloadActionOutcome.ALREADY_DOWNLOADED
@@ -817,8 +824,7 @@ internal fun resolveSongDownloadActionOutcome(
 }
 
 internal enum class AlbumCacheConfirmOutcome(
-    val toastMessage: String,
-    @androidx.annotation.StringRes val toastMessageRes: Int,
+    val toastMessage: String, @androidx.annotation.StringRes val toastMessageRes: Int,
 ) {
     START_DOWNLOAD("Started downloading album", R.string.bm_download_album_started),
     LOCAL_ALBUM_ALREADY_ON_DEVICE("Local music is already on this device", R.string.bm_download_local_album_already),
@@ -834,20 +840,13 @@ internal fun AlbumCacheConfirmOutcome.showNotice(
     val msg = context?.getString(toastMessageRes) ?: toastMessage
     when (this) {
         AlbumCacheConfirmOutcome.START_DOWNLOAD -> toastController.showSuccess(msg)
-        AlbumCacheConfirmOutcome.EMPTY_ALBUM,
-        AlbumCacheConfirmOutcome.DOWNLOAD_UNAVAILABLE,
-        -> toastController.showError(msg)
-        AlbumCacheConfirmOutcome.LOCAL_ALBUM_ALREADY_ON_DEVICE,
-        AlbumCacheConfirmOutcome.ALREADY_DOWNLOADED,
-        -> toastController.showInfo(msg)
+        AlbumCacheConfirmOutcome.EMPTY_ALBUM, AlbumCacheConfirmOutcome.DOWNLOAD_UNAVAILABLE -> toastController.showError(msg)
+        AlbumCacheConfirmOutcome.LOCAL_ALBUM_ALREADY_ON_DEVICE, AlbumCacheConfirmOutcome.ALREADY_DOWNLOADED -> toastController.showInfo(msg)
     }
 }
 
 internal fun resolveAlbumCacheConfirmOutcome(
-    isLocalFolder: Boolean,
-    allDownloaded: Boolean,
-    hasSongs: Boolean,
-    canDownload: Boolean,
+    isLocalFolder: Boolean, allDownloaded: Boolean, hasSongs: Boolean, canDownload: Boolean,
 ): AlbumCacheConfirmOutcome = when {
     isLocalFolder -> AlbumCacheConfirmOutcome.LOCAL_ALBUM_ALREADY_ON_DEVICE
     !hasSongs -> AlbumCacheConfirmOutcome.EMPTY_ALBUM
