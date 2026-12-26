@@ -135,6 +135,7 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
 
         val subdirs = mutableListOf<Pair<String, String>>()
         val dirAudio = mutableListOf<RawSafEntry>()
+        val dirSacdSidecars = mutableListOf<LocalLibrarySidecar>()
         val dirLyrics = HashMap<String, SidecarLyricsEntry>()
         val dirImages = mutableListOf<Pair<String, String>>()
 
@@ -171,7 +172,12 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
                     val libraryKind = LocalLibrarySidecarKind.fromExtension(ext)
                     when {
                         libraryKind != null -> {
-                            if (libraryKind != LocalLibrarySidecarKind.CUE || parseCue) {
+                            if (libraryKind == LocalLibrarySidecarKind.SACD_ISO) {
+                                dirSacdSidecars += LocalLibrarySidecar(
+                                    docUri, displayName, relativeDir, sourceFolderUri, libraryKind, LocalFileStamp(size, lastMod),
+                                    parentFolderName = parentFolderName,
+                                )
+                            } else if (libraryKind != LocalLibrarySidecarKind.CUE || parseCue) {
                                 librarySidecarsOut += LocalLibrarySidecar(
                                     docUri, displayName, relativeDir, sourceFolderUri, libraryKind, LocalFileStamp(size, lastMod),
                                 )
@@ -196,14 +202,22 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
             if (c.hasIncompleteResults()) return false
         }
 
-        val audioBaseNames = dirAudio.map {
-            LocalAudioTagParser.stripAudioExtension(it.displayName).lowercase()
+        val audioBaseNames = (dirAudio.map { it.displayName } + dirSacdSidecars.map { it.displayName }).map {
+            LocalAudioTagParser.stripAudioExtension(it).lowercase()
         }.toHashSet()
         val resolvedCovers = LocalFolderLibraryManager.resolveDirectoryCovers(
             images = dirImages,
             audioBaseNames = audioBaseNames,
             allowFallbackNonStandardCover = relativeDir.isNotEmpty(),
         )
+
+        for (sacd in dirSacdSidecars) {
+            val base = LocalAudioTagParser.stripAudioExtension(sacd.displayName).lowercase()
+            librarySidecarsOut += sacd.copy(
+                folderCoverUri = resolvedCovers.folderCoverUri,
+                sidecarCoverUri = resolvedCovers.sidecarByBaseName[base],
+            )
+        }
 
         for (item in dirAudio) {
             val relKey = if (relativeDir.isEmpty()) item.displayName else "$relativeDir/${item.displayName}"
@@ -261,6 +275,7 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
         val children = dir.listFiles() ?: return false
         val subdirs = mutableListOf<File>()
         val dirAudio = mutableListOf<File>()
+        val dirSacdSidecars = mutableListOf<LocalLibrarySidecar>()
         val dirLyrics = HashMap<String, SidecarLyricsEntry>()
         val dirImages = mutableListOf<Pair<String, String>>()
 
@@ -275,7 +290,13 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
                 val libraryKind = LocalLibrarySidecarKind.fromExtension(ext)
                 when {
                     libraryKind != null -> {
-                        if (libraryKind != LocalLibrarySidecarKind.CUE || parseCue) {
+                        if (libraryKind == LocalLibrarySidecarKind.SACD_ISO) {
+                            dirSacdSidecars += LocalLibrarySidecar(
+                                Uri.fromFile(child).toString(), name, relativeDir, sourceFolderUri,
+                                libraryKind, LocalFileStamp(child.length(), child.lastModified()),
+                                parentFolderName = dir.name,
+                            )
+                        } else if (libraryKind != LocalLibrarySidecarKind.CUE || parseCue) {
                             librarySidecarsOut += LocalLibrarySidecar(
                                 Uri.fromFile(child).toString(), name, relativeDir, sourceFolderUri,
                                 libraryKind, LocalFileStamp(child.length(), child.lastModified()),
@@ -303,14 +324,22 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
             }
         }
 
-        val audioBaseNames = dirAudio.map {
-            LocalAudioTagParser.stripAudioExtension(it.name).lowercase()
+        val audioBaseNames = (dirAudio.map { it.name } + dirSacdSidecars.map { it.displayName }).map {
+            LocalAudioTagParser.stripAudioExtension(it).lowercase()
         }.toHashSet()
         val resolvedCovers = LocalFolderLibraryManager.resolveDirectoryCovers(
             images = dirImages,
             audioBaseNames = audioBaseNames,
             allowFallbackNonStandardCover = relativeDir.isNotEmpty(),
         )
+
+        for (sacd in dirSacdSidecars) {
+            val base = LocalAudioTagParser.stripAudioExtension(sacd.displayName).lowercase()
+            librarySidecarsOut += sacd.copy(
+                folderCoverUri = resolvedCovers.folderCoverUri,
+                sidecarCoverUri = resolvedCovers.sidecarByBaseName[base],
+            )
+        }
 
         for (file in dirAudio) {
             val fileUri = Uri.fromFile(file).toString()

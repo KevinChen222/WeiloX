@@ -12,11 +12,13 @@ import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.ContentMetadata
+import com.amplayer.navidrome.core.mediacontainer.SacdIsoPlaybackPath
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
 import com.amplayer.navidrome.core.playback.cache.ResolvedPluginStreamTelemetry
+import com.amplayer.navidrome.core.playback.media.dsd.SacdIsoDataSource
 import java.io.File
 import java.io.IOException
 import java.net.URI
@@ -155,6 +157,25 @@ class UnifiedAudioDataSourceFactory internal constructor(
      * Resolves the exact routing plan for [rawUri] without performing any network I/O.
      */
     fun resolvePlan(rawUri: String): AudioRoutePlan {
+        SacdIsoPlaybackPath.decode(rawUri)?.let { sacd ->
+            val target = if (sacd.sourceUri.startsWith("content://", ignoreCase = true)) {
+                AudioRouteTarget.LOCAL_CONTENT_URI
+            } else {
+                AudioRouteTarget.LOCAL_OFFLINE_FILE
+            }
+            val file = if (target == AudioRouteTarget.LOCAL_OFFLINE_FILE) {
+                runCatching { File(URI(sacd.sourceUri)) }.getOrNull()
+                    ?: File(sacd.sourceUri.removePrefix("file://").removePrefix("file:"))
+            } else {
+                null
+            }
+            return AudioRoutePlan(
+                target = target,
+                localFile = file,
+                localUri = rawUri,
+                isSourceOriginal = true,
+            )
+        }
         if (rawUri.startsWith("content://", ignoreCase = true)) {
             return AudioRoutePlan(
                 target = AudioRouteTarget.LOCAL_CONTENT_URI,
@@ -297,9 +318,18 @@ private class UnifiedRoutingDataSource(
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        val plan = planResolver(dataSpec.uri.toString(), dataSpec.position, dataSpec.key)
+        val rawUri = dataSpec.uri.toString()
+        val plan = planResolver(rawUri, dataSpec.position, dataSpec.key)
 
-        val (delegate, effectiveSpec) = when (plan.target) {
+        val (delegate, effectiveSpec) = if (SacdIsoPlaybackPath.isSacdUri(rawUri)) {
+            val sacdSpec = dataSpec.buildUpon()
+                .setKey(null)
+                .build()
+            SacdIsoDataSource(
+                fileDataSourceFactory = fileDataSourceFactory,
+                contentDataSourceFactory = contentDataSourceFactory,
+            ) to sacdSpec
+        } else when (plan.target) {
             AudioRouteTarget.LOCAL_CONTENT_URI -> {
                 val factory = contentDataSourceFactory
                     ?: throw IOException("ContentDataSource factory is not configured")

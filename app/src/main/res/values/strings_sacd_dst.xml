@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_banner_error_sacd_encrypted">Encrypted SACD ISO images are not supported. Please use an unencrypted SACD ISO image.</string>
+    <string name="playback_banner_error_dst_corrupted">DST-compressed DSD frame is corrupted or truncated and cannot be decoded.</string>
+    <string name="sacd_area_stereo">Stereo</string>
+    <string name="sacd_area_multichannel">Multi-Ch</string>
+    <string name="sacd_badge_stereo">SACD Stereo</string>
+    <string name="sacd_badge_multichannel">SACD Multi-Ch</string>
+    <string name="sacd_format_label">SACD ISO</string>
+    <string name="sacd_dst_format_label">DSD64 (DST)</string>
+</resources>
