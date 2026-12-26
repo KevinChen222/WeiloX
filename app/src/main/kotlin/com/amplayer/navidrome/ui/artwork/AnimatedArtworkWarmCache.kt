@@ -83,7 +83,7 @@ class AnimatedArtworkWarmCache internal constructor(
     private data class StoredEntry(
         val key: String, val spec: PluginAnimatedArtworkSpec, val edgeSample: AnimatedArtworkEdgeSample?,
         val edgeMargins: VideoEdgeMargins, val posterHash: String?, val pluginRevisionKey: String?,
-        val restoredFromDisk: Boolean, var lastAccessMs: Long,
+        val restoredFromDisk: Boolean, var localFileVerified: Boolean, var lastAccessMs: Long,
     )
 
     private val lock = Any()
@@ -99,8 +99,13 @@ class AnimatedArtworkWarmCache internal constructor(
 
     init { if (persistAsync) ioScope.launch { runSuspendCatching { ensureLoaded() } } }
 
-    /** Synchronous Frame-0 warm lookup. Returns `null` on miss, disabled prefs, or evicted media. */
-    fun lookupCachedSync(album: Album, songs: List<Song>, prefs: AnimatedArtworkPrefsSnapshot): WarmCachedArtwork? {
+    /** Synchronous Frame-0 warm lookup. Pass [includePoster] = `false` for zero-I/O metadata checks. */
+    fun lookupCachedSync(
+        album: Album,
+        songs: List<Song>,
+        prefs: AnimatedArtworkPrefsSnapshot,
+        includePoster: Boolean = true,
+    ): WarmCachedArtwork? {
         if (!prefs.enabled) return null
         ensureLoaded()
         val exactKey = buildCacheKey(album, songs, prefs)
@@ -113,9 +118,12 @@ class AnimatedArtworkWarmCache internal constructor(
         }
         val preferredUrl = candidate.spec.preferredVideoUrl(preferTall = true) ?: return null
         if (candidate.spec.sourceKind == AnimatedArtworkSourceKind.LOCAL_SIDECAR) {
-            if (preferredUrl.startsWith("file://", true) && !isLocalFilePresent(preferredUrl)) { evictKey(candidate.key); return null }
+            if (!candidate.localFileVerified && preferredUrl.startsWith("file://", true)) {
+                if (!isLocalFilePresent(preferredUrl)) { evictKey(candidate.key); return null }
+                candidate.localFileVerified = true
+            }
         } else if (candidate.restoredFromDisk && !isVideoDiskCached(preferredUrl)) return null
-        val posterBitmap = loadPosterSync(candidate.posterHash)
+        val posterBitmap = if (includePoster) loadPosterSync(candidate.posterHash) else null
         synchronized(lock) { candidate.lastAccessMs = System.currentTimeMillis() }
         return WarmCachedArtwork(candidate.key, candidate.spec, candidate.edgeSample, candidate.edgeMargins, posterBitmap, candidate.pluginRevisionKey)
     }
@@ -132,10 +140,11 @@ class AnimatedArtworkWarmCache internal constructor(
         val (detectedMargins, detectedEdge) = capturedBitmap?.let { analyzeBitmap(it, explicitEdgeMargins, edgeSample) }
             ?: (VideoEdgeMargins() to edgeSample)
         val margins = explicitEdgeMargins ?: detectedMargins
-        val posterHash = if (capturedBitmap != null) sha256Hex16(key) else null
+        val existing = synchronized(lock) { entries[key] }
+        val posterHash = if (capturedBitmap != null) sha256Hex16(key) else existing?.posterHash
         val ramBitmap = capturedBitmap?.let { downscaleForPoster(it, MAX_POSTER_DIM_PX) }
         val effectiveRev = pluginRevisionKey ?: synchronized(lock) { activePluginRevisions[album.serverId] }
-        val entry = StoredEntry(key, spec, edgeSample ?: detectedEdge, margins, posterHash, effectiveRev, false, System.currentTimeMillis())
+        val entry = StoredEntry(key, spec, edgeSample ?: detectedEdge ?: existing?.edgeSample, margins, posterHash, effectiveRev, false, true, System.currentTimeMillis())
         synchronized(lock) {
             entries[key] = entry; trimEntriesLocked()
             if (posterHash != null && ramBitmap != null) runCatching { ramBitmap.asImageBitmap() }.getOrNull()?.let { ramPosters[posterHash] = it }
@@ -212,7 +221,7 @@ class AnimatedArtworkWarmCache internal constructor(
             for (item in dto.entries) {
                 if (item.key.isBlank() || !item.spec.hasPlayableVideo) continue
                 entries[item.key] = StoredEntry(item.key, item.spec.copy(headers = emptyMap()), item.edgeSample?.toModel(),
-                    VideoEdgeMargins(item.trimTop, item.trimBottom), item.posterHash, item.pluginRevisionKey, true, item.lastAccessMs)
+                    VideoEdgeMargins(item.trimTop, item.trimBottom), item.posterHash, item.pluginRevisionKey, true, false, item.lastAccessMs)
             }
             trimEntriesLocked()
         }

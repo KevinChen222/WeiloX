@@ -104,12 +104,21 @@ class AnimatedArtworkRuntime @Inject constructor(
         album: Album?,
         songs: List<Song> = emptyList(),
         prefs: AnimatedArtworkPrefsSnapshot = preferencesRepository.latestSnapshot,
-    ): WarmCachedArtwork? = if (album == null || !prefs.enabled) null else resolver.peekCachedSync(album, songs, prefs)
+        includePoster: Boolean = true,
+    ): WarmCachedArtwork? = if (album == null || !prefs.enabled) null else resolver.peekCachedSync(album, songs, prefs, includePoster)
+
+    /** Zero-I/O metadata-only warm-cache presence check for an album (never decodes disk JPEGs). */
+    fun hasCachedSync(
+        album: Album?,
+        songs: List<Song> = emptyList(),
+        prefs: AnimatedArtworkPrefsSnapshot = preferencesRepository.latestSnapshot,
+    ): Boolean = lookupCachedSync(album, songs, prefs, includePoster = false) != null
 
     /** Synchronous Frame-0 warm-cache lookup for a currently playing song (MiniPlayer / NowPlaying). */
     fun lookupCachedForSongSync(
         song: Song?,
         prefs: AnimatedArtworkPrefsSnapshot = preferencesRepository.latestSnapshot,
+        includePoster: Boolean = true,
     ): WarmCachedArtwork? {
         if (song == null || !prefs.enabled) return null
         val album = Album(
@@ -117,28 +126,33 @@ class AnimatedArtworkRuntime @Inject constructor(
             title = song.albumTitle?.takeIf { it.isNotBlank() } ?: song.title, displayArtist = song.displayArtist,
             artistId = song.artistId, coverArtId = song.coverArtId, year = song.year, sourcePayloadJson = song.sourcePayloadJson,
         )
-        return resolver.peekCachedSync(album, listOf(song), prefs)
+        return resolver.peekCachedSync(album, listOf(song), prefs, includePoster)
     }
 
-    /** Persists a captured live frame + detected border margins + edge sample into warm cache. */
-    fun recordWarmArtwork(
+    /** Zero-I/O metadata-only warm-cache presence check for a song (never decodes disk JPEGs). */
+    fun hasCachedForSongSync(
+        song: Song?,
+        prefs: AnimatedArtworkPrefsSnapshot = preferencesRepository.latestSnapshot,
+    ): Boolean = lookupCachedForSongSync(song, prefs, includePoster = false) != null
+
+    /** Persists a captured live frame + detected border margins + edge sample off the main thread. */
+    suspend fun recordWarmArtwork(
         album: Album, songs: List<Song>, spec: PluginAnimatedArtworkSpec, capturedBitmap: Bitmap?,
         edgeSample: AnimatedArtworkEdgeSample? = null, explicitEdgeMargins: VideoEdgeMargins? = null,
         prefs: AnimatedArtworkPrefsSnapshot = preferencesRepository.latestSnapshot,
-    ): VideoEdgeMargins {
+    ): VideoEdgeMargins = withContext(Dispatchers.Default) {
         val revKey = if (!album.serverId.isLocalFolderId) resolver.currentPluginRevisionKey(album.serverId) else null
-        return warmCache.recordWarmArtwork(album, songs, prefs, spec, capturedBitmap, edgeSample, explicitEdgeMargins, revKey)
+        warmCache.recordWarmArtwork(album, songs, prefs, spec, capturedBitmap, edgeSample, explicitEdgeMargins, revKey)
     }
 
-    /** Overload accepting Compose [ImageBitmap] directly from UI layers. */
-    fun recordWarmArtwork(
+    /** Overload accepting Compose [ImageBitmap] directly from UI layers (analyzes off main thread). */
+    suspend fun recordWarmArtwork(
         album: Album, songs: List<Song>, spec: PluginAnimatedArtworkSpec, capturedImageBitmap: ImageBitmap?,
         edgeSample: AnimatedArtworkEdgeSample? = null, explicitEdgeMargins: VideoEdgeMargins? = null,
         prefs: AnimatedArtworkPrefsSnapshot = preferencesRepository.latestSnapshot,
-    ): VideoEdgeMargins = recordWarmArtwork(
-        album, songs, spec, capturedImageBitmap?.let { runCatching { it.asAndroidBitmap() }.getOrNull() },
-        edgeSample, explicitEdgeMargins, prefs,
-    )
+    ): VideoEdgeMargins = withContext(Dispatchers.Default) {
+        recordWarmArtwork(album, songs, spec, capturedImageBitmap?.toAndroidBitmapOrNull(), edgeSample, explicitEdgeMargins, prefs)
+    }
 
     fun trimMemory() { warmCache.trimMemory() }
 
@@ -344,10 +358,14 @@ internal fun rememberAnimatedArtworkPageState(
         }
     }
 
-    // 2. Sample seam-aware edge colors off main thread from the static cover bitmap.
+    // 2. Sample seam-aware edge colors off main thread from the static cover bitmap when absent.
     LaunchedEffect(requestKey, staticBitmap, transition.requestGeneration) {
         val gen = transition.requestGeneration
         if (staticBitmap == null || staticBitmap.isRecycled) return@LaunchedEffect
+        if (isCachedHit && edgeSample != null) {
+            transition = AnimatedArtworkTransitionMath.onEdgeGradientReady(transition, gen, true)
+            return@LaunchedEffect
+        }
         withContext(Dispatchers.Default) { extractEdgeSampleFromBitmap(staticBitmap) }?.let { sample ->
             edgeSample = sample
             transition = AnimatedArtworkTransitionMath.onEdgeGradientReady(transition, gen, true)
@@ -399,13 +417,16 @@ internal fun rememberAnimatedArtworkPageState(
         transition = AnimatedArtworkTransitionMath.onProgressUpdated(transition, handoffAnim.value)
     }
 
-    val isVisualDynamicActive = transition.hasAsset && prefs.enabled && !reduceMotion && !decoderState.hasError &&
+    val hasCurrentDecoderError = decoderState.owner == owner && decoderState.requestKey == requestKey &&
+        decoderState.requestGeneration == transition.requestGeneration && decoderState.hasError
+    val isVisualDynamicActive = transition.hasAsset && prefs.enabled && !reduceMotion &&
+        !hasCurrentDecoderError && transition.phase != AnimatedArtworkTransitionPhase.ERROR &&
         (transition.phase == AnimatedArtworkTransitionPhase.HANDOFF || transition.phase == AnimatedArtworkTransitionPhase.PLAYING)
     lastVisibleRef[0] = isVisualDynamicActive || handoffAnim.value > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
 
     LaunchedEffect(
         transition.phase, transition.hasAsset, isVisible, nowPlayingExpanded, isOwnerEligible, isCachedHit,
-        isVisualDynamicActive, decision.activeOwner, decision.pauseReason, decoderState.owner,
+        isVisualDynamicActive, hasCurrentDecoderError, decision.activeOwner, decision.pauseReason, decoderState.owner,
         decoderState.isDecoding, decoderState.hasAttachedSurface, decoderState.firstFrameRendered, decoderState.hasError,
     ) {
         val bridgePhase = when (transition.phase) {
@@ -422,7 +443,7 @@ internal fun rememberAnimatedArtworkPageState(
                 isDecoding = decoderState.owner == owner && decoderState.isDecoding,
                 hasAttachedSurface = decoderState.owner == owner && decoderState.hasAttachedSurface,
                 hasFirstFrame = decoderState.owner == owner && decoderState.firstFrameRendered,
-                hasError = decoderState.owner == owner && decoderState.hasError,
+                hasError = hasCurrentDecoderError || transition.phase == AnimatedArtworkTransitionPhase.ERROR,
                 hasAsset = transition.hasAsset, pauseReason = decision.pauseReason,
             )
             AnimatedArtworkDiagnosticsBridge.updateState(
@@ -448,6 +469,8 @@ internal fun rememberAnimatedArtworkPageState(
         isVisualDynamicActive = isVisualDynamicActive, onEdgeMarginsDetected = onMarginsDetected,
     )
 }
+
+private fun ImageBitmap.toAndroidBitmapOrNull(): Bitmap? = try { asAndroidBitmap() } catch (_: Throwable) { null }
 
 private fun extractEdgeSampleFromBitmap(bitmap: Bitmap): AnimatedArtworkEdgeSample? {
     val safeBitmap = if (bitmap.config == Bitmap.Config.HARDWARE) bitmap.copy(Bitmap.Config.ARGB_8888, false) else bitmap

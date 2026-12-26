@@ -739,13 +739,38 @@ class AnimatedArtworkContractAndAutomationTest {
         val warmLocalRestart = AnimatedArtworkWarmCache(cacheRootDir = cacheDir, isVideoDiskCached = { false }, persistAsync = false)
         assertNotNull("LOCAL_SIDECAR restores on Frame 0 even with empty SimpleCache", warmLocalRestart.lookupCachedSync(localAlbum, emptyList(), prefs))
 
-        // Resolver wired with warmCache exposes peekCachedSync and propagates server invalidation
+        // Resolver wired with warmCache exposes peekCachedSync (with includePoster = false skipping disk decode) and propagates server invalidation
+        var decodeCount = 0
+        val posterCheckDir = File(cacheDir, AnimatedArtworkWarmCache.POSTERS_DIR_NAME).apply { mkdirs() }
+        val localKey = AnimatedArtworkWarmCache.buildCacheKey(localAlbum, listOf(localSong), prefs)
+        val fakePosterHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(localKey.toByteArray(Charsets.UTF_8)).take(8).joinToString("") { "%02x".format(it) }
+        File(posterCheckDir, "$fakePosterHash.jpg").writeBytes(byteArrayOf(1, 2, 3))
+        // Re-save index with explicit posterHash via raw JSON to exercise includePoster = false vs true cleanly
+        val indexText = File(cacheDir, AnimatedArtworkWarmCache.INDEX_FILE_NAME).readText()
+        File(cacheDir, AnimatedArtworkWarmCache.INDEX_FILE_NAME).writeText(
+            indexText.replace("\"key\":\"$localKey\"", "\"key\":\"$localKey\",\"posterHash\":\"$fakePosterHash\""),
+        )
+        val warmWithDecoderProbe = AnimatedArtworkWarmCache(
+            cacheRootDir = cacheDir,
+            isVideoDiskCached = { false },
+            bitmapDecoder = { decodeCount++; null },
+            persistAsync = false,
+        )
         val wiredResolver = AnimatedArtworkResolver(
             sourceRegistryProvider = { null },
             externalHttpFetcher = { null },
-            warmCache = warmLocalRestart,
+            warmCache = warmWithDecoderProbe,
         )
-        assertNotNull(wiredResolver.peekCachedSync(localAlbum, emptyList(), prefs))
+        assertNotNull(wiredResolver.peekCachedSync(localAlbum, emptyList(), prefs, includePoster = false))
+        assertEquals("includePoster = false must NEVER invoke disk JPEG decoder", 0, decodeCount)
+        assertNotNull(wiredResolver.peekCachedSync(localAlbum, emptyList(), prefs, includePoster = true))
+        assertEquals(1, decodeCount)
+
+        // Metadata update with capturedBitmap = null preserves existing posterHash on disk
+        warmWithDecoderProbe.recordWarmArtwork(localAlbum, listOf(localSong), prefs, localSpec, capturedBitmap = null)
+        assertTrue(File(cacheDir, AnimatedArtworkWarmCache.INDEX_FILE_NAME).readText().contains(fakePosterHash))
+
         assertEquals(1, wiredResolver.invalidateForServer(localAlbum.serverId))
         assertNull(wiredResolver.peekCachedSync(localAlbum, emptyList(), prefs))
     }

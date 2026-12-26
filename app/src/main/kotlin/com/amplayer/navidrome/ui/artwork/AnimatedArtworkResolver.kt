@@ -71,6 +71,7 @@ class AnimatedArtworkResolver internal constructor(
             size > MAX_CACHE_ENTRIES
     }
     private val observedPluginRevisions = HashMap<ServerId, PluginCacheRevision>()
+    private var lastReconciledPluginsRef: List<InstalledPlugin>? = null
 
     private data class CacheEntry(val spec: PluginAnimatedArtworkSpec?)
 
@@ -86,6 +87,7 @@ class AnimatedArtworkResolver internal constructor(
     fun clearCache() {
         synchronized(cacheLock) {
             resolvedCache.clear()
+            lastReconciledPluginsRef = null
         }
         warmCache?.clearCache()
     }
@@ -95,12 +97,13 @@ class AnimatedArtworkResolver internal constructor(
         album: Album,
         songs: List<Song>,
         prefs: AnimatedArtworkPrefsSnapshot,
+        includePoster: Boolean = true,
     ): WarmCachedArtwork? {
         if (!prefs.enabled) return null
         if (!album.serverId.isLocalFolderId) {
             pluginManagerProvider()?.installedPlugins?.value?.let(::reconcileInstalledPlugins)
         }
-        return warmCache?.lookupCachedSync(album, songs, prefs)
+        return warmCache?.lookupCachedSync(album, songs, prefs, includePoster = includePoster)
     }
 
     /** Returns the latest plugin revision fingerprint for [serverId], if installed. */
@@ -151,6 +154,7 @@ class AnimatedArtworkResolver internal constructor(
      */
     fun reconcileInstalledPlugins(plugins: List<InstalledPlugin>): Int {
         val memRemoved = synchronized(cacheLock) {
+            if (lastReconciledPluginsRef === plugins) return 0
             val nextRevisions = HashMap<ServerId, PluginCacheRevision>(plugins.size)
             for (plugin in plugins) {
                 nextRevisions[plugin.serverId] = PluginCacheRevision(
@@ -178,6 +182,7 @@ class AnimatedArtworkResolver internal constructor(
             }
             observedPluginRevisions.clear()
             observedPluginRevisions.putAll(nextRevisions)
+            lastReconciledPluginsRef = plugins
             if (invalidatedServers.isEmpty()) 0
             else removeMatchingKeysLocked { key -> ServerId(key.substringBefore('|')) in invalidatedServers }
         }
@@ -218,7 +223,7 @@ class AnimatedArtworkResolver internal constructor(
         synchronized(cacheLock) {
             resolvedCache[cacheKey]?.let { return it.spec }
         }
-        warmCache?.lookupCachedSync(album, songs, prefs)?.spec?.let { warmSpec ->
+        warmCache?.lookupCachedSync(album, songs, prefs, includePoster = false)?.spec?.let { warmSpec ->
             synchronized(cacheLock) { resolvedCache[cacheKey] = CacheEntry(warmSpec) }
             return warmSpec
         }
