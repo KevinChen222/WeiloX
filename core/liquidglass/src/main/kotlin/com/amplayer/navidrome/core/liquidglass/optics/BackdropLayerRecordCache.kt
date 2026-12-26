@@ -358,6 +358,9 @@ internal class BackdropLayerRecordCache {
         )
     }
 
+    fun matchesLayer0DrawEpoch(layer0DrawEpoch: Long): Boolean =
+        hasRecorded && lastLayer0DrawEpoch == layer0DrawEpoch
+
     fun invalidate() {
         hasRecorded = false
         lastLayerIdentity = null

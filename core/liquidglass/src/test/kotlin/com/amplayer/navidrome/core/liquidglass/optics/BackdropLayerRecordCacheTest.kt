@@ -238,6 +238,7 @@ class BackdropLayerRecordCacheTest {
 
         // Explicit invalidate forces re-record on identical inputs.
         cache.invalidate()
+        assertFalse(cache.matchesLayer0DrawEpoch(10L))
         assertTrue(
             cache.needsRecord(
                 layerIdentity = layer1,
@@ -257,5 +258,98 @@ class BackdropLayerRecordCacheTest {
                 variantFlag = true,
             ),
         )
+    }
+
+    @Test
+    fun `matchesLayer0DrawEpoch and Layer0DrawObserverRegistry keep multiple standalone pills synchronized`() {
+        val starCache = BackdropLayerRecordCache()
+        val moreCache = BackdropLayerRecordCache()
+        val token = Any()
+        val layerA = Any()
+        val layerB = Any()
+
+        assertFalse(starCache.matchesLayer0DrawEpoch(0L))
+        starCache.markRecorded(
+            layerIdentity = layerA,
+            secondaryLayerIdentity = null,
+            backdropToken = token,
+            layer0DrawEpoch = 5L,
+            topLeft = Offset(10f, 20f),
+            bottomRight = Offset(42f, 52f),
+            layerW = 32,
+            layerH = 32,
+        )
+        moreCache.markRecorded(
+            layerIdentity = layerB,
+            secondaryLayerIdentity = null,
+            backdropToken = token,
+            layer0DrawEpoch = 5L,
+            topLeft = Offset(56f, 20f),
+            bottomRight = Offset(88f, 52f),
+            layerW = 32,
+            layerH = 32,
+        )
+        assertTrue(starCache.matchesLayer0DrawEpoch(5L))
+        assertFalse(starCache.matchesLayer0DrawEpoch(6L))
+
+        val registry = Layer0DrawObserverRegistry()
+        val starDrawnEpochs = mutableListOf<Long>()
+        val moreDrawnEpochs = mutableListOf<Long>()
+        var starInvalidations = 0
+        var moreInvalidations = 0
+
+        val starConsumer = object : Layer0BackdropConsumer {
+            override fun onLayer0Draw(layer0DrawEpoch: Long) {
+                if (!starCache.matchesLayer0DrawEpoch(layer0DrawEpoch)) {
+                    starDrawnEpochs += layer0DrawEpoch
+                }
+            }
+
+            override fun onLayer0Invalidated() {
+                starCache.invalidate()
+                starInvalidations += 1
+            }
+        }
+        val moreConsumer = object : Layer0BackdropConsumer {
+            override fun onLayer0Draw(layer0DrawEpoch: Long) {
+                if (!moreCache.matchesLayer0DrawEpoch(layer0DrawEpoch)) {
+                    moreDrawnEpochs += layer0DrawEpoch
+                }
+            }
+
+            override fun onLayer0Invalidated() {
+                moreCache.invalidate()
+                moreInvalidations += 1
+            }
+        }
+
+        // Duplicate registration is deduplicated by identity.
+        registry.register(starConsumer)
+        registry.register(starConsumer)
+        registry.register(moreConsumer)
+        assertTrue(registry.size == 2)
+
+        // Matching epoch does not schedule redundant redraws.
+        registry.notifyDraw(5L)
+        assertTrue(starDrawnEpochs.isEmpty())
+        assertTrue(moreDrawnEpochs.isEmpty())
+
+        // Advancing Layer-0 draw epoch notifies both circular pills.
+        registry.notifyDraw(6L)
+        assertTrue(starDrawnEpochs == listOf(6L))
+        assertTrue(moreDrawnEpochs == listOf(6L))
+
+        // Wake invalidation clears both caches so both pills re-bake on the next draw.
+        registry.notifyInvalidated()
+        assertTrue(starInvalidations == 1 && moreInvalidations == 1)
+        assertFalse(starCache.matchesLayer0DrawEpoch(5L))
+        assertFalse(moreCache.matchesLayer0DrawEpoch(5L))
+
+        // Unregister stops notifications cleanly.
+        registry.unregister(starConsumer)
+        assertTrue(registry.size == 1)
+        registry.notifyDraw(7L)
+        assertTrue(starDrawnEpochs == listOf(6L))
+        assertTrue(moreDrawnEpochs == listOf(6L, 7L))
     }
 }

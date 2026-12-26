@@ -61,8 +61,9 @@ class HighRefreshRateTest {
             ),
         )
 
-        // Focus Mode (controls hidden, settled) freezes completely to eliminate continuous full-screen copies
-        assertTrue(
+        // Focus Mode (controls hidden, settled): stays unfrozen during warmup so song changes and
+        // screen wakes re-record cleanly, then freezes completely once warmup completes.
+        assertFalse(
             shouldFreezeLyricsBackdropRecording(
                 isPortraitLyricsFocusFrozen = true,
                 allowLyricsBackdropThrottleStatic = true,
@@ -71,8 +72,26 @@ class HighRefreshRateTest {
                 elapsedNanos = 0L,
             ),
         )
+        assertFalse(
+            shouldFreezeLyricsBackdropRecording(
+                isPortraitLyricsFocusFrozen = true,
+                allowLyricsBackdropThrottleStatic = true,
+                isDetailProgressRunning = false,
+                detailProgressValue = 1f,
+                elapsedNanos = LYRICS_BACKDROP_WARMUP_NANOS - 1L,
+            ),
+        )
+        assertTrue(
+            shouldFreezeLyricsBackdropRecording(
+                isPortraitLyricsFocusFrozen = true,
+                allowLyricsBackdropThrottleStatic = true,
+                isDetailProgressRunning = false,
+                detailProgressValue = 1f,
+                elapsedNanos = LYRICS_BACKDROP_WARMUP_NANOS,
+            ),
+        )
 
-        // Controls visible: unfreezes during initial 1.1s warmup, then captures 34ms window every 400ms
+        // Controls visible: unfreezes during initial warmup, then captures 34ms window every 400ms
         assertFalse(
             shouldFreezeLyricsBackdropRecording(
                 isPortraitLyricsFocusFrozen = false,

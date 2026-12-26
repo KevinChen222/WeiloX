@@ -68,14 +68,21 @@ internal class HalfResLiquidBackdropElement(
     )
 
     override fun update(node: HalfResLiquidBackdropNode) {
-        val backdropChanged = node.backdrop !== backdrop ||
+        val sourceBackdropChanged = node.backdrop !== backdrop
+        val backdropChanged = sourceBackdropChanged ||
             node.sharedBlurredBackdrop !== sharedBlurredBackdrop ||
             node.defaultIsDark != defaultIsDark ||
             node.defaultIsOled != defaultIsOled
+        if (sourceBackdropChanged) {
+            node.backdrop.raw.consumerRegistry.unregister(node)
+        }
         if (node.sharedBlurredBackdrop !== sharedBlurredBackdrop) {
             node.sharedBlurredBackdrop?.unregisterCapsule(node)
         }
         node.backdrop = backdrop
+        if (sourceBackdropChanged && node.isAttached) {
+            backdrop.raw.consumerRegistry.register(node)
+        }
         node.sharedBlurredBackdrop = sharedBlurredBackdrop
         node.shape = shape
         node.effects = effects
@@ -140,11 +147,12 @@ internal class HalfResLiquidBackdropNode(
     var onDrawBehind: (DrawScope.() -> Unit)?,
     var onDrawSurface: (DrawScope.() -> Unit)?,
     var onDrawFront: (DrawScope.() -> Unit)?,
-) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode, Layer0BackdropConsumer {
 
     private val bakedBackdropLayers = BakedOffscreenLayerPair()
     private var halfBlurLayer: GraphicsLayer? = null
     private val standaloneRecordCache = BackdropLayerRecordCache()
+    private var registeredInSharedStripOnLastDraw: Boolean = false
     private var targetCoordinates: LayoutCoordinates? = null
     private var lastPosInWindow: Offset = Offset.Unspecified
     private var lastCoordSize: IntSize = IntSize.Zero
@@ -213,11 +221,13 @@ internal class HalfResLiquidBackdropNode(
     private var cachedEffectC3Key: Int = -1
 
     override fun onAttach() {
-        // Lazily allocate backdropLayer only if the direct SharedBlurredBackdrop blit cannot be used.
+        backdrop.raw.consumerRegistry.register(this)
     }
 
     override fun onDetach() {
+        backdrop.raw.consumerRegistry.unregister(this)
         sharedBlurredBackdrop?.unregisterCapsule(this)
+        registeredInSharedStripOnLastDraw = false
         val graphicsContext = requireGraphicsContext()
         bakedBackdropLayers.release(graphicsContext)
         halfBlurLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
@@ -253,6 +263,18 @@ internal class HalfResLiquidBackdropNode(
         standaloneRecordCache.invalidate()
     }
 
+    override fun onLayer0Draw(layer0DrawEpoch: Long) {
+        if (!isAttached || registeredInSharedStripOnLastDraw) return
+        if (standaloneRecordCache.matchesLayer0DrawEpoch(layer0DrawEpoch)) return
+        invalidateDraw()
+    }
+
+    override fun onLayer0Invalidated() {
+        if (!isAttached || registeredInSharedStripOnLastDraw) return
+        standaloneRecordCache.invalidate()
+        invalidateDraw()
+    }
+
     private fun obtainOrCreateHalfBlurLayer(): GraphicsLayer? {
         val existing = halfBlurLayer
         if (existing != null && !existing.isReleased) return existing
@@ -286,6 +308,7 @@ internal class HalfResLiquidBackdropNode(
             height.isFinite() &&
             min(width, height) >= LIQUID_GLASS_MIN_DIMENSION_PX
         if (!validBounds) {
+            registeredInSharedStripOnLastDraw = false
             sharedBlurredBackdrop?.unregisterCapsule(this)
             drawContent()
             onDrawFront?.invoke(this)
@@ -579,6 +602,7 @@ internal class HalfResLiquidBackdropNode(
                     }
                 }
             }
+            registeredInSharedStripOnLastDraw = registeredInSharedStrip
             val sharedStrip = sharedBlurredBackdrop
             if (
                 sharedStrip != null &&
@@ -993,29 +1017,5 @@ internal class HalfResLiquidBackdropNode(
         cachedEffectC2Key = c2Key
         cachedEffectC3Key = c3Key
         return composed
-    }
-
-    private fun configurePyramidMaskShader(
-        shader: RuntimeShader,
-        widthPx: Float,
-        heightPx: Float,
-        padPx: Float,
-        c0: Float,
-        c1: Float,
-        c2: Float,
-        c3: Float,
-        layerW: Int,
-        layerH: Int,
-        edgeClearPx: Float,
-        edgeFadeEndPx: Float,
-        level: Float,
-    ) {
-        shader.setFloatUniform("uSize", widthPx, heightPx)
-        shader.setFloatUniform("uOffset", -padPx, -padPx)
-        shader.setFloatUniform("uCornerRadii", c0, c1, c2, c3)
-        shader.setFloatUniform("uLayerBounds", layerW - 1f, layerH - 1f)
-        shader.setFloatUniform("uEdgeClearPx", edgeClearPx)
-        shader.setFloatUniform("uEdgeFadeEndPx", edgeFadeEndPx)
-        shader.setFloatUniform("uLevel", level)
     }
 }

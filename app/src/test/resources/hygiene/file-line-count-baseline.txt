@@ -55,7 +55,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/player/HifiDspPeqControls.kt=561
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/HifiDspSheet.kt=545
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingCompactHeader.kt=508
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingControlsView.kt=712
-app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingFullScreen.kt=955
+app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingFullScreen.kt=935
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingGlassOverlayHost.kt=1165
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingGoToSheet.kt=687
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingIcons.kt=932
@@ -120,7 +120,7 @@ core/jelly/src/main/kotlin/com/amplayer/navidrome/core/jelly/JellyZoomTransition
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/components/LiquidGlassButton.kt=712
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/BackdropLuminanceSampler.kt=770
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/HalfResLiquidBackdropNode.kt=1021
-core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidBackdropHost.kt=658
+core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidBackdropHost.kt=604
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidGlassLensPrimitive.kt=629
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidMorphVesselBackdropNode.kt=816
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidProgressiveBlur.kt=688

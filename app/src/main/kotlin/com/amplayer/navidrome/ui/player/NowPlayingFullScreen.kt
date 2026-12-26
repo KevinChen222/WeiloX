@@ -229,9 +229,13 @@ fun NowPlayingFullScreen(
     var isHostStarted by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
+    var lyricsBackdropWakeState by remember(lifecycleOwner) {
+        mutableStateOf(LyricsBackdropWakeState())
+    }
     DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, _ ->
+        val observer = LifecycleEventObserver { _, event ->
             isHostStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            lyricsBackdropWakeState = reduceLyricsBackdropWakeState(lyricsBackdropWakeState, event)
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         isHostStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
@@ -503,17 +507,17 @@ fun NowPlayingFullScreen(
         !uiController.isLyricsControlsOverlayMounted && !isLyricsAutoHideBlocked && !isAnchoredOverlayMounted &&
         playbackState.errorMessage == null && lyricsState.track?.isEmpty != true
     val isPortraitLyricsFocusFrozen = allowLyricsBackdropThrottleStatic && !lyricsControlsShown
-    val lyricsBackdropEpochNanos = remember(
-        ambient.palette,
-        ambient.bitmap,
-        colors.isDark,
-        colors.isOled,
-        uiController.subView,
-        allowLyricsBackdropThrottleStatic,
-        lyricsControlsShown,
-    ) {
-        System.nanoTime()
-    }
+    val lyricsBackdropEpochTracker = remember { LyricsBackdropEpochTracker() }
+    val lyricsBackdropInvalidationEpoch = lyricsBackdropEpochTracker.sync(
+        LyricsBackdropRefreshKey(
+            songKey = currentSongKey, coverArtId = currentSong?.coverArtId,
+            palette = ambient.palette, bitmap = ambient.bitmap,
+            isDark = colors.isDark, isOled = colors.isOled,
+            subView = uiController.subView, allowThrottleStatic = allowLyricsBackdropThrottleStatic,
+            lyricsControlsShown = lyricsControlsShown, isHostStarted = isHostStarted,
+            lifecycleResumeEpoch = lyricsBackdropWakeState.resumeEpoch,
+        ),
+    )
     val baseGlassEnv = LocalLiquidGlassEnvironment.current
     val nowPlayingGlassEnv = remember(baseGlassEnv) {
         resolveNowPlayingLiquidGlassEnvironment(baseGlassEnv)
@@ -562,10 +566,13 @@ fun NowPlayingFullScreen(
                             .fillMaxSize()
                             .liquidGlassSource(
                                 backdrop = activeNowPlayingBackdrop, enabled = isInternalBackdropNeeded,
+                                invalidationEpoch = lyricsBackdropInvalidationEpoch,
+                                syncStandaloneConsumers = true,
                                 freezeRecording = {
                                     shouldFreezeLyricsBackdropRecording(
                                         isPortraitLyricsFocusFrozen, allowLyricsBackdropThrottleStatic,
-                                        detailProgress.isRunning, detailProgress.value, System.nanoTime() - lyricsBackdropEpochNanos,
+                                        detailProgress.isRunning, detailProgress.value,
+                                        System.nanoTime() - lyricsBackdropEpochTracker.epochNanos,
                                     )
                                 },
                             )
@@ -577,6 +584,7 @@ fun NowPlayingFullScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .graphicsLayer()
                                 .statusBarsPadding(),
                         ) {
                             // Top sheet drag handle bar + collapse target
@@ -925,31 +933,3 @@ private fun NowPlayingBackdropLayer(
 
 internal const val SUBVIEW_TRANSITION_DAMPING: Float = 0.94f
 internal const val SUBVIEW_TRANSITION_STIFFNESS: Float = 210f
-
-internal const val LYRICS_BACKDROP_WARMUP_NANOS: Long = 1_100_000_000L
-internal const val LYRICS_BACKDROP_THROTTLE_PERIOD_NANOS: Long = 400_000_000L
-internal const val LYRICS_BACKDROP_CAPTURE_WINDOW_NANOS: Long = 34_000_000L
-
-/**
- * Gates offscreen [activeNowPlayingBackdrop] recording on the Lyrics screen:
- * - Freezes completely in Portrait Lyrics Focus Mode (`!lyricsControlsShown`) when no glass console
- *   or modal needs live backdrop refraction.
- * - While controls are visible and settled on Lyrics, throttles full-screen backdrop capture to
- *   `2.5Hz` (`34ms` window every `400ms`) after the initial `1.1s` warmup so slow fluid drift stays
- *   smooth behind glass controls with minimal GPU bandwidth.
- */
-internal fun shouldFreezeLyricsBackdropRecording(
-    isPortraitLyricsFocusFrozen: Boolean,
-    allowLyricsBackdropThrottleStatic: Boolean,
-    isDetailProgressRunning: Boolean,
-    detailProgressValue: Float,
-    elapsedNanos: Long,
-): Boolean {
-    if (isDetailProgressRunning || detailProgressValue < 0.995f) return false
-    if (isPortraitLyricsFocusFrozen) return true
-    if (!allowLyricsBackdropThrottleStatic) return false
-    val safeElapsed = elapsedNanos.coerceAtLeast(0L)
-    if (safeElapsed < LYRICS_BACKDROP_WARMUP_NANOS) return false
-    return ((safeElapsed - LYRICS_BACKDROP_WARMUP_NANOS) % LYRICS_BACKDROP_THROTTLE_PERIOD_NANOS) >=
-        LYRICS_BACKDROP_CAPTURE_WINDOW_NANOS
-}

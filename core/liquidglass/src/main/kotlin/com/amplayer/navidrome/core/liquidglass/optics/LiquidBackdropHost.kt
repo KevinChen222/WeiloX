@@ -11,20 +11,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.DefaultShadowColor
 import androidx.compose.ui.graphics.GraphicsLayerScope
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.RenderEffect
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.DrawTransform
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -52,7 +41,6 @@ import androidx.compose.ui.unit.Velocity
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import com.amplayer.navidrome.core.liquidglass.diagnostics.LiquidGlassDiagnosticsBridge
 import com.kyant.backdrop.Backdrop
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -148,14 +136,23 @@ internal class FreezableLayerBackdrop(
     internal var hasRecorded: Boolean by mutableStateOf(false)
     internal var isSourceEnabled: Boolean by mutableStateOf(true)
     internal var isRecordingFrozen: Boolean = false
+    internal var syncStandaloneConsumers: Boolean = false
     internal var layer0DrawEpoch: Long = 0L
     internal var layer0ActiveUntilNs: Long = 0L
+    internal val consumerRegistry = Layer0DrawObserverRegistry()
     private var inverseLayerScope: BackdropInverseLayerScope? = null
 
     internal fun markLayer0Draw(nowNs: Long = System.nanoTime()) {
         layer0DrawEpoch += 1L
         layer0ActiveUntilNs = max(layer0ActiveUntilNs, nowNs + LAYER0_DRAW_ACTIVITY_GRACE_NS)
+        if (syncStandaloneConsumers) {
+            consumerRegistry.notifyDraw(layer0DrawEpoch)
+        }
         if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordLayer0Draw(LiquidGlassDiagnosticsBridge.backdropIdFor(recordingToken), layer0DrawEpoch, nowNs)
+    }
+
+    internal fun invalidateConsumers() {
+        consumerRegistry.notifyInvalidated()
     }
 
     internal fun markLayer0Active(
@@ -197,91 +194,14 @@ internal class FreezableLayerBackdrop(
     }
 }
 
-internal class BackdropInverseLayerScope : GraphicsLayerScope {
-    override var size: Size = Size.Unspecified
-    override var density: Float = 1f
-    override var fontScale: Float = 1f
-    override var scaleX: Float = 1f
-    override var scaleY: Float = 1f
-    override var alpha: Float = 1f
-    override var translationX: Float = 0f
-    override var translationY: Float = 0f
-    override var shadowElevation: Float = 0f
-    override var ambientShadowColor: Color = DefaultShadowColor
-    override var spotShadowColor: Color = DefaultShadowColor
-    override var rotationX: Float = 0f
-    override var rotationY: Float = 0f
-    override var rotationZ: Float = 0f
-    override var cameraDistance: Float = 8f
-    override var transformOrigin: TransformOrigin = TransformOrigin.Center
-    override var shape: Shape = RectangleShape
-    override var clip: Boolean = false
-    override var renderEffect: RenderEffect? = null
-    override var compositingStrategy: CompositingStrategy = CompositingStrategy.Auto
-    override var colorFilter: ColorFilter? = null
-    override var blendMode: BlendMode = BlendMode.SrcOver
-
-    fun reset() {
-        size = Size.Unspecified
-        density = 1f
-        fontScale = 1f
-        scaleX = 1f
-        scaleY = 1f
-        alpha = 1f
-        translationX = 0f
-        translationY = 0f
-        shadowElevation = 0f
-        ambientShadowColor = DefaultShadowColor
-        spotShadowColor = DefaultShadowColor
-        rotationX = 0f
-        rotationY = 0f
-        rotationZ = 0f
-        cameraDistance = 8f
-        transformOrigin = TransformOrigin.Center
-        shape = RectangleShape
-        clip = false
-        renderEffect = null
-        compositingStrategy = CompositingStrategy.Auto
-        colorFilter = null
-        blendMode = BlendMode.SrcOver
-    }
-}
-
-internal fun applyInverseLayerTransform(
-    drawTransform: DrawTransform,
-    scope: BackdropInverseLayerScope,
-    density: Density,
-    layerBlock: GraphicsLayerScope.() -> Unit,
-) {
-    val layerSize = drawTransform.size
-    scope.size = layerSize
-    scope.density = density.density
-    scope.fontScale = density.fontScale
-    scope.layerBlock()
-
-    val sx = scope.scaleX
-    val sy = scope.scaleY
-    val rz = scope.rotationZ
-    if (sx == 1f && sy == 1f && rz == 0f) return
-
-    // `DrawBackdropNode` sits inside `Modifier.graphicsLayer(layerBlock)`, so
-    // `sourceCoords.localPositionOf(targetCoords, Offset.Zero)` already includes translation and
-    // transformOrigin pivot shift. Invert only the linear scale/rotation at top-left, matching
-    // `com.kyant.backdrop.InverseLayerScope.inverseTransformAtTopLeft`.
-    if ((sx != 1f || sy != 1f) && abs(sx) > 1e-4f && abs(sy) > 1e-4f) {
-        drawTransform.scale(1f / sx, 1f / sy, pivot = Offset.Zero)
-    }
-    if (rz != 0f) {
-        drawTransform.rotate(-rz, pivot = Offset.Zero)
-    }
-}
-
 internal class FreezableLayerBackdropElement(
     val backdrop: FreezableLayerBackdrop?,
     val enabled: Boolean,
     val freezeRecording: (() -> Boolean)?,
     val onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)?,
     val maxRecordHeightPxProvider: (() -> Int)? = null,
+    val invalidationEpoch: Int = 0,
+    val syncStandaloneConsumers: Boolean = false,
 ) : ModifierNodeElement<FreezableLayerBackdropNode>() {
     override fun create(): FreezableLayerBackdropNode =
         FreezableLayerBackdropNode(
@@ -290,6 +210,8 @@ internal class FreezableLayerBackdropElement(
             freezeRecording = freezeRecording,
             onDrawOverlay = onDrawOverlay,
             maxRecordHeightPxProvider = maxRecordHeightPxProvider,
+            invalidationEpoch = invalidationEpoch,
+            syncStandaloneConsumers = syncStandaloneConsumers,
         )
 
     override fun update(node: FreezableLayerBackdropNode) {
@@ -297,12 +219,14 @@ internal class FreezableLayerBackdropElement(
         val backdropChanged = previousBackdrop !== backdrop
         val enabledChanged = node.enabled != enabled
         val heightCapChanged = node.maxRecordHeightPxProvider != maxRecordHeightPxProvider
+        val invalidationEpochChanged = node.invalidationEpoch != invalidationEpoch
         val nextFrozen = freezeRecording?.invoke() == true
         val unfroze = node.lastFreezeState && !nextFrozen
         if (backdropChanged && previousBackdrop != null) {
             if (previousBackdrop.isSourceEnabled) {
                 previousBackdrop.isSourceEnabled = false
             }
+            previousBackdrop.syncStandaloneConsumers = false
             previousBackdrop.layerCoordinates = null
         }
         node.backdrop = backdrop
@@ -310,17 +234,23 @@ internal class FreezableLayerBackdropElement(
         node.freezeRecording = freezeRecording
         node.onDrawOverlay = onDrawOverlay
         node.maxRecordHeightPxProvider = maxRecordHeightPxProvider
+        node.invalidationEpoch = invalidationEpoch
+        node.syncStandaloneConsumers = syncStandaloneConsumers
         node.lastFreezeState = nextFrozen
         if (backdrop != null) {
             if (backdrop.isSourceEnabled != enabled) backdrop.isSourceEnabled = enabled
             backdrop.isRecordingFrozen = nextFrozen
+            backdrop.syncStandaloneConsumers = enabled && syncStandaloneConsumers
             val coords = node.latestCoordinates
             if (backdropChanged && coords != null && coords.isAttached) backdrop.layerCoordinates = coords
-            if (enabled && (enabledChanged || backdropChanged || unfroze || heightCapChanged)) {
+            if (enabled && (enabledChanged || backdropChanged || unfroze || heightCapChanged || invalidationEpochChanged)) {
                 backdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
             }
+            if (enabled && (unfroze || invalidationEpochChanged)) {
+                backdrop.invalidateConsumers()
+            }
         }
-        if (backdropChanged || enabledChanged || unfroze || heightCapChanged) {
+        if (backdropChanged || enabledChanged || unfroze || heightCapChanged || invalidationEpochChanged) {
             node.invalidateDraw()
         }
     }
@@ -337,7 +267,9 @@ internal class FreezableLayerBackdropElement(
             enabled == other.enabled &&
             freezeRecording == other.freezeRecording &&
             onDrawOverlay == other.onDrawOverlay &&
-            maxRecordHeightPxProvider == other.maxRecordHeightPxProvider
+            maxRecordHeightPxProvider == other.maxRecordHeightPxProvider &&
+            invalidationEpoch == other.invalidationEpoch &&
+            syncStandaloneConsumers == other.syncStandaloneConsumers
     }
 
     override fun hashCode(): Int {
@@ -346,6 +278,8 @@ internal class FreezableLayerBackdropElement(
         result = 31 * result + (freezeRecording?.hashCode() ?: 0)
         result = 31 * result + (onDrawOverlay?.hashCode() ?: 0)
         result = 31 * result + (maxRecordHeightPxProvider?.hashCode() ?: 0)
+        result = 31 * result + invalidationEpoch
+        result = 31 * result + syncStandaloneConsumers.hashCode()
         return result
     }
 }
@@ -356,6 +290,8 @@ internal class FreezableLayerBackdropNode(
     var freezeRecording: (() -> Boolean)?,
     var onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)?,
     var maxRecordHeightPxProvider: (() -> Int)? = null,
+    var invalidationEpoch: Int = 0,
+    var syncStandaloneConsumers: Boolean = false,
 ) : DelegatingNode(),
     DrawModifierNode,
     GlobalPositionAwareModifierNode,
@@ -416,6 +352,7 @@ internal class FreezableLayerBackdropNode(
         if (current.isSourceEnabled != enabled) {
             current.isSourceEnabled = enabled
         }
+        current.syncStandaloneConsumers = enabled && syncStandaloneConsumers
         if (enabled) {
             current.markLayer0Active(LAYER0_INITIAL_WARMUP_GRACE_NS)
         }
@@ -538,6 +475,7 @@ internal class FreezableLayerBackdropNode(
     override fun onDetach() {
         backdrop?.let {
             it.isSourceEnabled = false
+            it.syncStandaloneConsumers = false
             it.layerCoordinates = null
         }
         latestCoordinates = null
@@ -621,12 +559,16 @@ fun Modifier.liquidGlassSource(
     freezeRecording: (() -> Boolean)? = null,
     onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)? = null,
     maxRecordHeightPxProvider: (() -> Int)? = null,
+    invalidationEpoch: Int = 0,
+    syncStandaloneConsumers: Boolean = false,
 ): Modifier = liquidGlassSourceForSdk(
     backdrop = backdrop,
     enabled = enabled,
     freezeRecording = freezeRecording,
     onDrawOverlay = onDrawOverlay,
     maxRecordHeightPxProvider = maxRecordHeightPxProvider,
+    invalidationEpoch = invalidationEpoch,
+    syncStandaloneConsumers = syncStandaloneConsumers,
     sdkInt = Build.VERSION.SDK_INT,
 )
 
@@ -641,6 +583,8 @@ internal fun Modifier.liquidGlassSourceForSdk(
     freezeRecording: (() -> Boolean)? = null,
     onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)? = null,
     maxRecordHeightPxProvider: (() -> Int)? = null,
+    invalidationEpoch: Int = 0,
+    syncStandaloneConsumers: Boolean = false,
     sdkInt: Int = Build.VERSION.SDK_INT,
 ): Modifier =
     if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
@@ -651,6 +595,8 @@ internal fun Modifier.liquidGlassSourceForSdk(
                 freezeRecording = freezeRecording,
                 onDrawOverlay = onDrawOverlay,
                 maxRecordHeightPxProvider = maxRecordHeightPxProvider,
+                invalidationEpoch = invalidationEpoch,
+                syncStandaloneConsumers = syncStandaloneConsumers,
             ),
         )
     } else {
