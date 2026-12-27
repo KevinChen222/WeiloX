@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.playback
 
 import android.content.Intent
 import android.media.AudioManager
+import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.MainThread
 import androidx.media3.common.Format
@@ -41,6 +42,7 @@ import com.amplayer.navidrome.core.playback.usb.UsbExclusiveSessionManager
 import com.amplayer.navidrome.core.playback.usb.UsbHostGateway
 import com.amplayer.navidrome.core.playback.usb.UsbNegotiationResult
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
+import com.amplayer.navidrome.core.playback.cache.EncryptedSegmentCacheController
 import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
 import com.amplayer.navidrome.core.playback.crossfade.AutomixTransitionAnalyzer
 import com.amplayer.navidrome.core.playback.download.OfflineDownloadManager
@@ -126,14 +128,7 @@ internal class PlaybackEngine(
     queuePersistenceErrorLogger: ((operation: String, error: Throwable) -> Unit)? = null,
     private val audioManager: AudioManager? = null,
     private val reportPlaybackFailure: (String, Throwable, Format?) -> Unit = ::logPlaybackFailure,
-    private val songMetadataBuilder: (
-        song: Song,
-        artworkBytes: ByteArray?,
-        artworkUri: String?,
-        lyricInfoJson: String?,
-        lyricInfoRevision: Int?,
-        artistOverride: String?,
-    ) -> MediaMetadata = mediaMetadataMapper::buildSongMetadata,
+    private val songMetadataBuilder: (Song, ByteArray?, String?, String?, Int?, String?) -> MediaMetadata = mediaMetadataMapper::buildSongMetadata,
     private val artworkFetcher: suspend (Song) -> Pair<ByteArray?, String?> = mediaMetadataMapper::fetchBoundedArtworkBytes,
     private val isOplusNativeLyricsPlatform: Boolean = OplusNativeLyricsSupport.isSupported,
     private val nextTrackPreloader: NextTrackStreamPreloader? = null,
@@ -145,9 +140,7 @@ internal class PlaybackEngine(
     private val onPluginAuthRevisionChanged: (() -> Unit)? = null,
     private val resolveString: PlaybackStringResolver? = null,
     private val onPluginRetryCurrentTrack: ((serverId: ServerId, songId: String) -> Unit)? = null,
-    private val onPluginCompatibleFallback: (
-        (serverId: ServerId, songId: String, excludeCodecs: List<String>, qualityOverride: AudioQualityTier?) -> Unit
-    )? = null,
+    private val onPluginCompatibleFallback: ((ServerId, String, List<String>, AudioQualityTier?) -> Unit)? = null,
     private val onNetworkSwitched: (() -> Unit)? = null,
     private val pluginSandboxKeepAlive: PluginSandboxKeepAlive? = null,
     private val pluginDiagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
@@ -155,6 +148,8 @@ internal class PlaybackEngine(
     private val localQueueUpdatedAtProvider: (suspend (ServerId) -> Long)? = null,
     private val automixAnalyzer: AutomixTransitionAnalyzer? = null,
     private val usbHostGateway: UsbHostGateway? = null,
+    private val encryptedSegmentCacheController: EncryptedSegmentCacheController? = null,
+    private val onPlaybackLooperChanged: ((Looper?) -> Unit)? = null,
 ) {
     private val mainScope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -164,6 +159,8 @@ internal class PlaybackEngine(
         settingsRepository = settingsRepository,
         updateStreamCacheQuota = streamCacheController::updateQuotaMb,
         clearStreamCacheAction = streamCacheController::clearStreamCache,
+        updateEncryptedSegmentCacheQuota = { limitMb -> encryptedSegmentCacheController?.updateQuotaMb(limitMb) },
+        clearEncryptedSegmentCacheAction = { encryptedSegmentCacheController?.clearAll() },
         recordPlayHistoryAction = persistenceRepository::recordPlayHistory,
     )
 
@@ -455,6 +452,7 @@ internal class PlaybackEngine(
         bindPromotedPrimary = { normalizedPromoted ->
             primaryChain = normalizedPromoted
             player = normalizedPromoted.player
+            onPlaybackLooperChanged?.invoke(normalizedPromoted.player.playbackLooper)
             playPauseFadeController.onPrimaryPlayerPromoted(normalizedPromoted.player)
             updateCachedPlayerVolume(normalizedPromoted.player.volume)
             audioAnalytics = normalizedPromoted.audioAnalytics
@@ -710,6 +708,7 @@ internal class PlaybackEngine(
                     lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
                 }
                 ioCoordinator.syncStreamCacheQuotaFromSettings(updated.cacheSizeLimitMb)
+                ioCoordinator.syncEncryptedSegmentCacheQuotaFromSettings(updated.encryptedSegmentCacheQuotaMb)
                 audioOutputFallbackCoordinator.onSettingsUpdated(
                     previous = previous,
                     updated = updated,
@@ -801,20 +800,16 @@ internal class PlaybackEngine(
             player?.removeListener(playerListener)
             player?.removeAnalyticsListener(audioOutputFallbackCoordinator.preloadErrorListener)
             this@PlaybackEngine.audioAnalytics?.onTelemetryChanged = null
-            val resolvedAnalytics = audioAnalytics ?: primary.audioAnalytics
-            val resolvedDecoderRetry = primary.decoderRetry ?: decoderRetry
-            val normalizedPrimary = primary.copy(
-                audioAnalytics = resolvedAnalytics,
-                decoderRetry = resolvedDecoderRetry,
-            )
+            val normalizedPrimary = primary.copy(audioAnalytics = audioAnalytics ?: primary.audioAnalytics, decoderRetry = primary.decoderRetry ?: decoderRetry)
             val exoPlayer = normalizedPrimary.player
             primaryChain = normalizedPrimary
             player = exoPlayer
+            onPlaybackLooperChanged?.invoke(exoPlayer.playbackLooper)
             updateCachedPlayerVolume(exoPlayer.volume)
             onPrimaryPlayerPromotedCallback = onPrimaryPlayerPromoted
-            this@PlaybackEngine.audioAnalytics = resolvedAnalytics
-            resolvedAnalytics?.onTelemetryChanged = { refreshUiState() }
-            this@PlaybackEngine.decoderRetry = resolvedDecoderRetry
+            this@PlaybackEngine.audioAnalytics = normalizedPrimary.audioAnalytics
+            normalizedPrimary.audioAnalytics?.onTelemetryChanged = { refreshUiState() }
+            this@PlaybackEngine.decoderRetry = normalizedPrimary.decoderRetry
             sessionLayoutUpdater = onSessionLayoutChanged
             crossfadeAndTicker.setScreenInteractiveProvider(isScreenInteractive)
             val attachedSnapshot = queueManager.currentSnapshot
@@ -830,22 +825,8 @@ internal class PlaybackEngine(
             exoPlayer.repeatMode = queueManager.currentSnapshot.repeatMode.toMedia3RepeatMode()
 
             sleepTimerController.bindPlayerCallbacks(
-                setPlayerVolume = { volume ->
-                    mainScope.launch {
-                        if (attachGeneration == generation && player != null) {
-                            effects.setSleepTimerVolume(volume)
-                            updateCachedPlayerVolume(player?.volume ?: volume)
-                        }
-                    }
-                },
-                pausePlayback = {
-                    mainScope.launch {
-                        if (attachGeneration == generation) {
-                            playPauseFadeController.abortImmediate(player, "sleep_timer")
-                            player?.pause()
-                        }
-                    }
-                },
+                setPlayerVolume = { volume -> mainScope.launch { if (attachGeneration == generation && player != null) { effects.setSleepTimerVolume(volume); updateCachedPlayerVolume(player?.volume ?: volume) } } },
+                pausePlayback = { mainScope.launch { if (attachGeneration == generation) { playPauseFadeController.abortImmediate(player, "sleep_timer"); player?.pause() } } },
             )
 
             var appliedAction = false
@@ -886,6 +867,7 @@ internal class PlaybackEngine(
         audioAnalytics = null
         decoderRetry = null
         audioOutputFallbackCoordinator.onServicePlayerDetached()
+        onPlaybackLooperChanged?.invoke(null)
         primaryChain = null
         player = null
         cachedPlayerVolume = 1f
@@ -1448,6 +1430,10 @@ internal class PlaybackEngine(
     fun clearStreamCache() { autoplayQueueFeeder.cancelNextTrackPreload(clearPrefetch = true); ioCoordinator.clearStreamCache() }
     suspend fun clearStreamCacheForServer(serverId: ServerId): Long { autoplayQueueFeeder.cancelNextTrackPreload(clearServerId = serverId); return streamCacheController.clearStreamCacheForServer(serverId) }
     fun updateStreamCacheQuotaMb(limitMb: Int) { if (limitMb <= 0) autoplayQueueFeeder.cancelNextTrackPreload(); ioCoordinator.updateStreamCacheQuotaMb(limitMb) }
+    fun getEncryptedSegmentCacheUsedBytes(): Long = encryptedSegmentCacheController?.getUsedBytes() ?: 0L
+    fun clearEncryptedSegmentCache() { ioCoordinator.clearEncryptedSegmentCache() }
+    suspend fun clearEncryptedSegmentCacheForServer(serverId: ServerId): Long = encryptedSegmentCacheController?.clearServer(serverId) ?: 0L
+    fun updateEncryptedSegmentCacheQuotaMb(limitMb: Int) = ioCoordinator.updateEncryptedSegmentCacheQuotaMb(limitMb)
     fun triggerOfflineSync() = syncScheduler.scheduleSync()
     fun setStatusBarLyricsEnabled(enabled: Boolean) { statusBarLyricsBridge.setEnabled(enabled); ioCoordinator.setStatusBarLyricsEnabled(enabled) }
     fun setLockscreenLyricsEnabled(enabled: Boolean) = ioCoordinator.setLockscreenLyricsEnabled(enabled)

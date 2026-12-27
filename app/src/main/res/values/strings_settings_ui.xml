@@ -71,6 +71,9 @@
     <string name="settings_storage_offline_mode">Offline Playback</string>
     <string name="settings_storage_audio_cache_limit">Song Cache Limit</string>
     <string name="settings_storage_audio_cache_label">Song Cache</string>
+    <string name="settings_storage_encrypted_cache_limit">Encrypted Stream Segment Cache</string>
+    <string name="settings_storage_encrypted_cache_label">Encrypted Segment Cache</string>
+    <string name="settings_storage_encrypted_cache_note">Caches raw encrypted HLS stream segments only (never decrypted audio or playlists). Live DRM licenses are still verified online; cleared automatically on sign-out, account switch, or plugin uninstall.</string>
     <string name="settings_storage_other_cache_limit">Other Cache Limit</string>
     <string name="settings_storage_other_cache_label">Other Cache</string>
     <string name="settings_storage_manage_downloads">Manage Downloaded Music</string>

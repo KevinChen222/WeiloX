@@ -757,6 +757,13 @@ class AdaptiveNextTrackPrewarmerTest {
                 cachePolicy = StreamCachePolicy.NO_STORE,
                 audioByteCachePolicy = StreamCachePolicy.NO_STORE,
                 drm = PluginDrmConfig(scheme = PluginDrmScheme.WIDEVINE),
+            ),
+            "drm-hls-optout" to ResolvedStreamMedia(
+                uri = "http://127.0.0.1:${server.port}/drm/media.m3u8",
+                streamFormat = StreamMediaFormat.HLS,
+                cachePolicy = StreamCachePolicy.NO_STORE,
+                audioByteCachePolicy = StreamCachePolicy.NO_STORE,
+                drm = PluginDrmConfig(scheme = PluginDrmScheme.WIDEVINE),
                 allowPreload = false,
             ),
             "preview-hls" to ResolvedStreamMedia(
@@ -819,6 +826,25 @@ class AdaptiveNextTrackPrewarmerTest {
             assertEquals("Expected media + init + seg1 + seg2 = 4 RAM entries", 4, prefetchCache.entryCount())
             assertEquals("DRM/HLS prewarm must NEVER touch SimpleCache executor", 0, diskExecutorCalls.size)
             assertEquals("SimpleCache must have 0 write calls", 0, simpleCache.writeAttempts.get())
+            assertEquals(1, retainedStreams.size)
+
+            // 1b. Explicit allowPreload=false opt-out on DRM HLS -> strictly skipped!
+            preloader.clearPrefetchCache()
+            preloader.updatePlaybackContext(
+                NextTrackPreloadContext(
+                    isReadyAndPlaying = true,
+                    currentQueueItemId = "q0",
+                    currentSong = current,
+                    nextQueueItemId = "q1b",
+                    nextSong = pluginSong("drm-hls-optout"),
+                    transcodeProfile = TranscodeProfile.WiFiDefault,
+                    isStreamCacheEnabled = false,
+                    qualityTier = AudioQualityTier.LOSSLESS,
+                ),
+            )
+            advanceTimeBy(1_500L)
+            runCurrent()
+            assertEquals("Explicit allowPreload=false must skip DRM prewarm", 0L, prefetchCache.currentTotalBytes())
             assertEquals(1, retainedStreams.size)
 
             // 2. Preview HLS stream -> skipped completely!

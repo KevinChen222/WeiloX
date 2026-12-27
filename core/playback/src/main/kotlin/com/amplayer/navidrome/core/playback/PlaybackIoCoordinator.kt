@@ -35,12 +35,15 @@ internal class PlaybackIoCoordinator(
     private val settingsRepository: PlaybackSettingsRepository,
     private val updateStreamCacheQuota: suspend (limitMb: Int) -> Unit,
     private val clearStreamCacheAction: suspend () -> Unit,
+    private val updateEncryptedSegmentCacheQuota: suspend (limitMb: Int) -> Unit = {},
+    private val clearEncryptedSegmentCacheAction: suspend () -> Unit = {},
     private val recordPlayHistoryAction: suspend (
         song: Song,
         playedAtEpochMs: Long,
         durationPlayedMs: Long,
     ) -> Unit,
     initialAppliedCacheQuotaMb: Int = PlaybackSettings.DEFAULT_CACHE_SIZE_LIMIT_MB,
+    initialAppliedEncryptedCacheQuotaMb: Int = PlaybackSettings.DEFAULT_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val onError: (operation: String, error: Throwable) -> Unit = ::defaultErrorLogger,
 ) {
@@ -73,6 +76,7 @@ internal class PlaybackIoCoordinator(
         data class UpdateStatusBarLyricsEnabled(val enabled: Boolean) : SettingsCommand
         data class UpdateLockscreenLyricsEnabled(val enabled: Boolean) : SettingsCommand
         data class UpdateCacheSizeLimitMb(val limitMb: Int) : SettingsCommand
+        data class UpdateEncryptedSegmentCacheQuotaMb(val limitMb: Int) : SettingsCommand
         data class UpdateDirectBypass(val enabled: Boolean) : SettingsCommand
         data class UpdateOutputBackendPreference(val preference: AudioOutputBackendPreference) : SettingsCommand
         data class UpdateBufferProfile(val profile: AudioBufferProfile) : SettingsCommand
@@ -87,6 +91,8 @@ internal class PlaybackIoCoordinator(
     private sealed interface CacheCommand {
         data class UpdateQuota(val limitMb: Int) : CacheCommand
         data object ClearStreamCache : CacheCommand
+        data class UpdateEncryptedQuota(val limitMb: Int) : CacheCommand
+        data object ClearEncryptedSegmentCache : CacheCommand
     }
 
     private data class HistoryCommand(
@@ -97,6 +103,7 @@ internal class PlaybackIoCoordinator(
 
     // Owned exclusively by cacheLane's single consumer coroutine.
     private var lastAppliedCacheQuotaMb: Int = clampCacheQuotaMb(initialAppliedCacheQuotaMb)
+    private var lastAppliedEncryptedCacheQuotaMb: Int = clampEncryptedQuotaMb(initialAppliedEncryptedCacheQuotaMb)
 
     private val starLane = SequentialLane<StarCommand>(
         laneName = "star",
@@ -128,6 +135,7 @@ internal class PlaybackIoCoordinator(
                 is SettingsCommand.UpdateStatusBarLyricsEnabled -> "updateStatusBarLyricsEnabled(${cmd.enabled})"
                 is SettingsCommand.UpdateLockscreenLyricsEnabled -> "setLockscreenLyricsEnabled(${cmd.enabled})"
                 is SettingsCommand.UpdateCacheSizeLimitMb -> "updateCacheSizeLimitMb(${cmd.limitMb})"
+                is SettingsCommand.UpdateEncryptedSegmentCacheQuotaMb -> "updateEncryptedSegmentCacheQuotaMb(${cmd.limitMb})"
                 is SettingsCommand.UpdateDirectBypass -> "setDirectBypass(${cmd.enabled})"
                 is SettingsCommand.UpdateOutputBackendPreference -> "updateOutputBackendPreference(${cmd.preference})"
                 is SettingsCommand.UpdateBufferProfile -> "updateBufferProfile(${cmd.profile})"
@@ -180,6 +188,7 @@ internal class PlaybackIoCoordinator(
                 is SettingsCommand.UpdateLockscreenLyricsEnabled ->
                     settingsRepository.setLockscreenLyricsEnabled(cmd.enabled)
                 is SettingsCommand.UpdateCacheSizeLimitMb -> settingsRepository.updateCacheSizeLimitMb(cmd.limitMb)
+                is SettingsCommand.UpdateEncryptedSegmentCacheQuotaMb -> settingsRepository.updateEncryptedSegmentCacheQuotaMb(cmd.limitMb)
                 is SettingsCommand.UpdateDirectBypass -> settingsRepository.setDirectBypass(cmd.enabled)
                 is SettingsCommand.UpdateOutputBackendPreference ->
                     settingsRepository.updateOutputBackendPreference(cmd.preference)
@@ -204,6 +213,8 @@ internal class PlaybackIoCoordinator(
             when (cmd) {
                 is CacheCommand.UpdateQuota -> "updateStreamCacheQuotaMb(${cmd.limitMb})"
                 CacheCommand.ClearStreamCache -> "clearStreamCache"
+                is CacheCommand.UpdateEncryptedQuota -> "updateEncryptedSegmentCacheQuotaMb(${cmd.limitMb})"
+                CacheCommand.ClearEncryptedSegmentCache -> "clearEncryptedSegmentCache"
             }
         },
         execute = { cmd ->
@@ -214,10 +225,14 @@ internal class PlaybackIoCoordinator(
                         lastAppliedCacheQuotaMb = cmd.limitMb
                     }
                 }
-
-                CacheCommand.ClearStreamCache -> {
-                    clearStreamCacheAction()
+                CacheCommand.ClearStreamCache -> clearStreamCacheAction()
+                is CacheCommand.UpdateEncryptedQuota -> {
+                    if (cmd.limitMb != lastAppliedEncryptedCacheQuotaMb) {
+                        updateEncryptedSegmentCacheQuota(cmd.limitMb)
+                        lastAppliedEncryptedCacheQuotaMb = cmd.limitMb
+                    }
                 }
+                CacheCommand.ClearEncryptedSegmentCache -> clearEncryptedSegmentCacheAction()
             }
         },
     )
@@ -351,6 +366,18 @@ internal class PlaybackIoCoordinator(
         cacheLane.enqueue(CacheCommand.UpdateQuota(clampCacheQuotaMb(limitMb)))
     }
 
+    fun clearEncryptedSegmentCache() { cacheLane.enqueue(CacheCommand.ClearEncryptedSegmentCache) }
+
+    fun updateEncryptedSegmentCacheQuotaMb(limitMb: Int) {
+        val clampedMb = clampEncryptedQuotaMb(limitMb)
+        settingsLane.enqueue(SettingsCommand.UpdateEncryptedSegmentCacheQuotaMb(clampedMb))
+        cacheLane.enqueue(CacheCommand.UpdateEncryptedQuota(clampedMb))
+    }
+
+    fun syncEncryptedSegmentCacheQuotaFromSettings(limitMb: Int) {
+        cacheLane.enqueue(CacheCommand.UpdateEncryptedQuota(clampEncryptedQuotaMb(limitMb)))
+    }
+
     fun recordPlayHistory(song: Song, durationPlayedMs: Long = 0L) {
         // Freeze the timestamp on the calling thread so delayed IO never records a stale time.
         val playedAtEpochMs = clockMs()
@@ -444,6 +471,11 @@ internal class PlaybackIoCoordinator(
         fun clampCacheQuotaMb(limitMb: Int): Int = limitMb.coerceIn(
             PlaybackSettings.MIN_CACHE_SIZE_LIMIT_MB,
             PlaybackSettings.MAX_CACHE_SIZE_LIMIT_MB,
+        )
+
+        fun clampEncryptedQuotaMb(limitMb: Int): Int = limitMb.coerceIn(
+            PlaybackSettings.MIN_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB,
+            PlaybackSettings.MAX_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB,
         )
 
         fun defaultErrorLogger(operation: String, error: Throwable) {

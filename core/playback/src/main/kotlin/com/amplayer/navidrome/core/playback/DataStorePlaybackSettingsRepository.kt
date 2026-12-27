@@ -26,6 +26,7 @@ import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.model.UsbDacDevicePreference
+import com.amplayer.navidrome.core.playback.cache.EncryptedSegmentCacheSettingsCodec
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
 import com.amplayer.navidrome.core.playback.sync.ScrobbleSettingsCodec
 import com.amplayer.navidrome.core.playback.usb.UsbSettingsCodec
@@ -103,11 +104,10 @@ internal class DataStorePlaybackSettingsRepository(
     }
 
     override suspend fun updateCacheSizeLimitMb(limitMb: Int) {
-        val clamped = limitMb.coerceIn(
-            PlaybackSettings.MIN_CACHE_SIZE_LIMIT_MB,
-            PlaybackSettings.MAX_CACHE_SIZE_LIMIT_MB,
-        )
-        dataStore.edit { prefs -> prefs[KEY_CACHE_LIMIT_MB] = clamped }
+        dataStore.edit { it[KEY_CACHE_LIMIT_MB] = limitMb.coerceIn(PlaybackSettings.MIN_CACHE_SIZE_LIMIT_MB, PlaybackSettings.MAX_CACHE_SIZE_LIMIT_MB) }
+    }
+    override suspend fun updateEncryptedSegmentCacheQuotaMb(limitMb: Int) {
+        dataStore.edit { EncryptedSegmentCacheSettingsCodec.writeQuotaMb(it, limitMb) }
     }
 
     override suspend fun updateOfflineMode(enabled: Boolean) {
@@ -169,11 +169,8 @@ internal class DataStorePlaybackSettingsRepository(
     }
 
     override suspend fun updateLockPitch(lockPitch: Boolean) { dataStore.edit { it[KEY_LOCK_PITCH] = lockPitch } }
-
     override suspend fun updateStatusBarLyricsEnabled(enabled: Boolean) { dataStore.edit { it[KEY_STATUS_BAR_LYRICS_ENABLED] = enabled } }
-
     override suspend fun setLockscreenLyricsEnabled(enabled: Boolean) { dataStore.edit { it[KEY_LOCKSCREEN_LYRICS_ENABLED] = enabled } }
-
     override suspend fun setDirectBypass(enabled: Boolean) { dataStore.edit { it[KEY_DIRECT_BYPASS] = enabled } }
 
     override suspend fun updateOutputBackendPreference(preference: AudioOutputBackendPreference) { dataStore.edit { it[KEY_OUTPUT_BACKEND_PREFERENCE] = preference.name } }
@@ -215,6 +212,7 @@ internal class DataStorePlaybackSettingsRepository(
             prefs[KEY_CROSSFADE_SEC] = updated.crossfadeDurationSec
             prefs[KEY_CROSSFADE_MODE] = updated.crossfadeMode.wireKey
             prefs[KEY_CACHE_LIMIT_MB] = updated.cacheSizeLimitMb
+            EncryptedSegmentCacheSettingsCodec.writeQuotaMb(prefs, updated.encryptedSegmentCacheQuotaMb)
             prefs[KEY_OFFLINE_MODE] = updated.offlineMode
             prefs[KEY_WIFI_ONLY_DOWNLOADS] = updated.wifiOnlyDownloads
             prefs[KEY_OFFLINE_DOWNLOAD_QUALITY] = updated.offlineDownloadQuality.name
@@ -333,6 +331,7 @@ internal class DataStorePlaybackSettingsRepository(
             crossfadeDurationSec = crossfadeSec,
             crossfadeMode = crossfadeMode,
             cacheSizeLimitMb = cacheLimitMb,
+            encryptedSegmentCacheQuotaMb = EncryptedSegmentCacheSettingsCodec.readQuotaMb(this),
             offlineMode = this[KEY_OFFLINE_MODE] ?: false,
             wifiOnlyDownloads = this[KEY_WIFI_ONLY_DOWNLOADS] ?: true,
             offlineDownloadQuality = downloadQuality,

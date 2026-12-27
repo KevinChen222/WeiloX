@@ -3,6 +3,7 @@ package com.amplayer.navidrome.automation
 import com.amplayer.navidrome.automation.diagnostics.AnimatedArtworkDiagnosticsSource
 import com.amplayer.navidrome.automation.diagnostics.ArtworkCoverDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.ArtworkFluidDiagnosticSource
+import com.amplayer.navidrome.automation.diagnostics.DrmCacheDiagnosticsSource
 import com.amplayer.navidrome.automation.diagnostics.GestureNavDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.LiquidGlassDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.PlaybackCoreDiagnosticSource
@@ -89,4 +90,8 @@ abstract class AppDiagnosticsSourcesModule {
     @Binds
     @IntoSet
     abstract fun bindScrobbleDiagnosticsSource(impl: ScrobbleDiagnosticsSource): DiagnosticsSource
+
+    @Binds
+    @IntoSet
+    abstract fun bindDrmCacheDiagnosticsSource(impl: DrmCacheDiagnosticsSource): DiagnosticsSource
 }

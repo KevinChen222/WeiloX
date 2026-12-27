@@ -36,6 +36,7 @@ import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.settings.AudioCacheBreakdownExpandable
+import com.amplayer.navidrome.ui.settings.EncryptedSegmentCacheSettingsBlock
 import com.amplayer.navidrome.ui.settings.OtherCacheBreakdownExpandable
 import com.amplayer.navidrome.ui.settings.SettingsCacheQuotaBlock
 import com.amplayer.navidrome.ui.settings.SettingsCacheRefreshPolicyBlock
@@ -192,6 +193,20 @@ internal fun SettingsStorageAndCacheSection(
         )
         AudioCacheBreakdownExpandable(
             perSourceUsage = displayState.streamUsageBySource,
+        )
+        EncryptedSegmentCacheSettingsBlock(
+            usedBytes = displayState.displayEncryptedSegmentBytes,
+            selectedQuotaMb = displayState.encryptedSegmentCacheQuotaMb,
+            isClearing = displayState.isClearingEncryptedSegmentCache,
+            lastFreedBytes = displayState.lastEncryptedSegmentFreedBytes,
+            onSelectQuotaMb = { quotaMb ->
+                DebugEventRecorder.log("SETTINGS", "EncryptedSegmentCacheQuotaMb -> $quotaMb")
+                actions.setEncryptedSegmentCacheQuotaMb(quotaMb)
+            },
+            onClear = {
+                DebugEventRecorder.log("SETTINGS", "ClearEncryptedSegmentCache")
+                actions.clearEncryptedSegmentCache()
+            },
         )
         SettingsCacheQuotaBlock(
             title = stringResource(R.string.settings_storage_other_cache_limit),

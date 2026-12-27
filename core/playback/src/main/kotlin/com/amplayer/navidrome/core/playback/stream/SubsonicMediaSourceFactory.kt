@@ -17,7 +17,9 @@ import androidx.media3.extractor.ogg.OggExtractor
 import androidx.media3.extractor.text.SubtitleParser
 import com.amplayer.navidrome.core.playback.PlaybackAudioSourceObservation
 import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
+import com.amplayer.navidrome.core.playback.cache.EncryptedSegmentCacheController
 import com.amplayer.navidrome.core.playback.cache.InMemoryAdaptivePrefetchCache
+import com.amplayer.navidrome.core.playback.cache.NextTrackDrmPrewarmer
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.download.AudioRouteTarget
@@ -48,16 +50,41 @@ import okhttp3.OkHttpClient
  *    `Content-Length` still expose a catalog duration until the extractor reports one.
  */
 @UnstableApi
-class SubsonicMediaSourceFactory(
+class SubsonicMediaSourceFactory internal constructor(
     private val unifiedDataSourceFactory: DataSource.Factory,
     private var loadErrorHandlingPolicy: LoadErrorHandlingPolicy = NasResilientLoadErrorPolicy(),
     private val streamResolvingFactory: StreamResolvingDataSourceFactory? = null,
     private val pluginOkHttpClient: OkHttpClient? = null,
     private val drmLicenseResolver: PluginDrmLicenseResolver? = null,
     private val adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
+    private val encryptedSegmentCacheController: EncryptedSegmentCacheController? = null,
+    private val drmPrewarmer: NextTrackDrmPrewarmer? = null,
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
     private val outboundUrlGuard: PluginOutboundUrlGuard = PluginOutboundUrlGuard.DEFAULT,
 ) : MediaSource.Factory {
+
+    constructor(
+        unifiedDataSourceFactory: DataSource.Factory,
+        loadErrorHandlingPolicy: LoadErrorHandlingPolicy = NasResilientLoadErrorPolicy(),
+        streamResolvingFactory: StreamResolvingDataSourceFactory? = null,
+        pluginOkHttpClient: OkHttpClient? = null,
+        drmLicenseResolver: PluginDrmLicenseResolver? = null,
+        adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
+        encryptedSegmentCacheController: EncryptedSegmentCacheController? = null,
+        diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+        outboundUrlGuard: PluginOutboundUrlGuard = PluginOutboundUrlGuard.DEFAULT,
+    ) : this(
+        unifiedDataSourceFactory = unifiedDataSourceFactory,
+        loadErrorHandlingPolicy = loadErrorHandlingPolicy,
+        streamResolvingFactory = streamResolvingFactory,
+        pluginOkHttpClient = pluginOkHttpClient,
+        drmLicenseResolver = drmLicenseResolver,
+        adaptivePrefetchCache = adaptivePrefetchCache,
+        encryptedSegmentCacheController = encryptedSegmentCacheController,
+        drmPrewarmer = null,
+        diagnosticLogger = diagnosticLogger,
+        outboundUrlGuard = outboundUrlGuard,
+    )
 
     private var drmSessionManagerProvider: DrmSessionManagerProvider? = null
     private val extractorsFactory = AudioExtractorsFactory()
@@ -161,6 +188,8 @@ class SubsonicMediaSourceFactory(
                     extractorsFactory = extractorsFactory,
                     sourceObservation = sourceObservation,
                     adaptivePrefetchCache = adaptivePrefetchCache,
+                    encryptedSegmentCacheController = encryptedSegmentCacheController,
+                    drmPrewarmer = drmPrewarmer,
                     diagnosticLogger = diagnosticLogger,
                     outboundUrlGuard = outboundUrlGuard,
                 )

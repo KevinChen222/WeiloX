@@ -1,10 +1,8 @@
 package com.amplayer.navidrome.ui.downloads
 
 import android.content.Context
-import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.database.dao.SongDao
@@ -39,7 +37,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -53,32 +50,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-@Immutable
-data class StorageStatsSnapshot(
-    val streamCacheBytes: Long = 0L,
-    val offlineDownloadsBytes: Long = 0L,
-    val otherCacheBreakdown: OtherCacheUsageBreakdown = OtherCacheUsageBreakdown(),
-    val isClearingStreamCache: Boolean = false,
-    val isClearingOtherCache: Boolean = false,
-    val lastStreamCacheFreedBytes: Long? = null,
-    val lastOtherCacheFreedBytes: Long? = null,
-    val statsGeneration: Long = 0L,
-) {
-    val otherCacheBytes: Long
-        get() = otherCacheBreakdown.totalOtherCacheBytes
-
-    val imageCacheBytes: Long
-        get() = otherCacheBytes
-}
-
-@Immutable
-data class DownloadItemUi(
-    val record: OfflineDownloadRecord,
-    val title: String,
-    val artistName: String? = null,
-    val albumTitle: String? = null,
-)
 
 /**
  * Dedicated Hilt ViewModel for offline downloads, pure offline mode, storage quotas,
@@ -130,6 +101,7 @@ class DownloadsViewModel internal constructor(
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
     private val streamCacheClearInFlight = AtomicBoolean(false)
+    private val encryptedCacheClearInFlight = AtomicBoolean(false)
     private val otherCacheClearInFlight = AtomicBoolean(false)
 
     val playbackSettings: StateFlow<PlaybackSettings> = playbackSettingsRepository.settings
@@ -218,6 +190,7 @@ class DownloadsViewModel internal constructor(
         _storageStats.update { current ->
             current.copy(
                 lastStreamCacheFreedBytes = if (current.isClearingStreamCache) current.lastStreamCacheFreedBytes else null,
+                lastEncryptedSegmentCacheFreedBytes = if (current.isClearingEncryptedSegmentCache) current.lastEncryptedSegmentCacheFreedBytes else null,
                 lastOtherCacheFreedBytes = if (current.isClearingOtherCache) current.lastOtherCacheFreedBytes else null,
             )
         }
@@ -226,14 +199,7 @@ class DownloadsViewModel internal constructor(
     fun refreshStorageStats() {
         scope.launch(ioDispatcher) {
             val measured = measureStorageStats()
-            _storageStats.update { current ->
-                current.copy(
-                    streamCacheBytes = measured.streamCacheBytes,
-                    offlineDownloadsBytes = measured.offlineDownloadsBytes,
-                    otherCacheBreakdown = measured.otherCacheBreakdown,
-                    statsGeneration = current.statsGeneration + 1L,
-                )
-            }
+            _storageStats.update { measured.applyTo(it) }
         }
     }
 
@@ -261,48 +227,55 @@ class DownloadsViewModel internal constructor(
                 awaitStreamCacheEviction(beforeBytes)
             }
             val measured = measureStorageStats()
-            _storageStats.update { current ->
-                current.copy(
-                    streamCacheBytes = measured.streamCacheBytes,
-                    offlineDownloadsBytes = measured.offlineDownloadsBytes,
-                    otherCacheBreakdown = measured.otherCacheBreakdown,
-                    lastStreamCacheFreedBytes = null,
-                    statsGeneration = current.statsGeneration + 1L,
-                )
-            }
+            _storageStats.update { measured.applyTo(it, lastStreamCacheFreedBytes = null) }
         }
     }
 
     fun clearStreamCache() {
         if (!streamCacheClearInFlight.compareAndSet(false, true)) return
         scope.launch(ioDispatcher) {
-            _storageStats.update {
-                it.copy(
-                    isClearingStreamCache = true,
-                    lastStreamCacheFreedBytes = null,
-                )
-            }
+            _storageStats.update { it.copy(isClearingStreamCache = true, lastStreamCacheFreedBytes = null) }
             try {
                 val beforeBytes = playbackController.getStreamCacheUsedBytes().coerceAtLeast(0L)
                 playbackController.clearStreamCache()
                 awaitStreamCacheEviction(beforeBytes)
                 val after = measureStorageStats()
                 val freedBytes = (beforeBytes - after.streamCacheBytes).coerceAtLeast(0L)
-                _storageStats.update { current ->
-                    current.copy(
-                        streamCacheBytes = after.streamCacheBytes,
-                        offlineDownloadsBytes = after.offlineDownloadsBytes,
-                        otherCacheBreakdown = after.otherCacheBreakdown,
-                        isClearingStreamCache = false,
-                        lastStreamCacheFreedBytes = freedBytes,
-                        statsGeneration = current.statsGeneration + 1L,
-                    )
-                }
+                _storageStats.update { after.applyTo(it, isClearingStreamCache = false, lastStreamCacheFreedBytes = freedBytes) }
             } finally {
                 streamCacheClearInFlight.set(false)
-                _storageStats.update { current ->
-                    if (current.isClearingStreamCache) current.copy(isClearingStreamCache = false) else current
-                }
+                _storageStats.update { if (it.isClearingStreamCache) it.copy(isClearingStreamCache = false) else it }
+            }
+        }
+    }
+
+    fun updateEncryptedSegmentCacheQuotaMb(limitMb: Int) {
+        scope.launch(ioDispatcher) {
+            val beforeBytes = playbackController.getEncryptedSegmentCacheUsedBytes().coerceAtLeast(0L)
+            playbackController.updateEncryptedSegmentCacheQuotaMb(limitMb)
+            val targetBytes = limitMb.coerceAtLeast(0).toLong() * OtherCacheQuotaAllocation.BYTES_PER_MB
+            if (beforeBytes > targetBytes) {
+                awaitCacheEviction(beforeBytes) { playbackController.getEncryptedSegmentCacheUsedBytes() }
+            }
+            val measured = measureStorageStats()
+            _storageStats.update { measured.applyTo(it, lastEncryptedSegmentCacheFreedBytes = null) }
+        }
+    }
+
+    fun clearEncryptedSegmentCache() {
+        if (!encryptedCacheClearInFlight.compareAndSet(false, true)) return
+        scope.launch(ioDispatcher) {
+            _storageStats.update { it.copy(isClearingEncryptedSegmentCache = true, lastEncryptedSegmentCacheFreedBytes = null) }
+            try {
+                val beforeBytes = playbackController.getEncryptedSegmentCacheUsedBytes().coerceAtLeast(0L)
+                playbackController.clearEncryptedSegmentCache()
+                awaitCacheEviction(beforeBytes) { playbackController.getEncryptedSegmentCacheUsedBytes() }
+                val after = measureStorageStats()
+                val freedBytes = (beforeBytes - after.encryptedSegmentCacheBytes).coerceAtLeast(0L)
+                _storageStats.update { after.applyTo(it, isClearingEncryptedSegmentCache = false, lastEncryptedSegmentCacheFreedBytes = freedBytes) }
+            } finally {
+                encryptedCacheClearInFlight.set(false)
+                _storageStats.update { if (it.isClearingEncryptedSegmentCache) it.copy(isClearingEncryptedSegmentCache = false) else it }
             }
         }
     }
@@ -313,15 +286,7 @@ class DownloadsViewModel internal constructor(
             uiPreferencesRepository.setOtherCacheLimitMb(clamped)
             otherCacheRepository.evictToQuota(OtherCacheQuotaAllocation.forLimitMb(clamped))
             val measured = measureStorageStats()
-            _storageStats.update { current ->
-                current.copy(
-                    streamCacheBytes = measured.streamCacheBytes,
-                    offlineDownloadsBytes = measured.offlineDownloadsBytes,
-                    otherCacheBreakdown = measured.otherCacheBreakdown,
-                    lastOtherCacheFreedBytes = null,
-                    statsGeneration = current.statsGeneration + 1L,
-                )
-            }
+            _storageStats.update { measured.applyTo(it, lastOtherCacheFreedBytes = null) }
         }
     }
 
@@ -449,49 +414,24 @@ class DownloadsViewModel internal constructor(
         playbackController.setLockscreenLyricsEnabled(enabled)
     }
 
-    private data class MeasuredStorageStats(
-        val streamCacheBytes: Long,
-        val offlineDownloadsBytes: Long,
-        val otherCacheBreakdown: OtherCacheUsageBreakdown,
+    private suspend fun measureStorageStats(): MeasuredStorageStats = measureAllStorageStats(
+        playbackController = playbackController,
+        otherCacheRepository = otherCacheRepository,
+        remoteCoverCacheBytesProvider = remoteCoverCacheBytesProvider,
+        localPreviewCacheBytesProvider = localPreviewCacheBytesProvider,
     )
 
-    private suspend fun measureStorageStats(): MeasuredStorageStats = MeasuredStorageStats(
-        streamCacheBytes = playbackController.getStreamCacheUsedBytes().coerceAtLeast(0L),
-        offlineDownloadsBytes = playbackController.getOfflineDownloadsUsedBytes().coerceAtLeast(0L),
-        otherCacheBreakdown = measureOtherCacheBreakdown(),
+    private suspend fun measureOtherCacheBreakdown(): OtherCacheUsageBreakdown = measureOtherCacheBreakdownSnapshot(
+        otherCacheRepository = otherCacheRepository,
+        remoteCoverCacheBytesProvider = remoteCoverCacheBytesProvider,
+        localPreviewCacheBytesProvider = localPreviewCacheBytesProvider,
     )
 
-    private suspend fun measureOtherCacheBreakdown(): OtherCacheUsageBreakdown {
-        val remoteArtwork = remoteCoverCacheBytesProvider().coerceAtLeast(0L)
-        val localPreview = localPreviewCacheBytesProvider().coerceAtLeast(0L)
-        val dbBytes = otherCacheRepository.estimateDatabaseOtherCacheBytes(serverId = null)
-        return OtherCacheUsageBreakdown(
-            remoteArtworkBytes = remoteArtwork,
-            metadataBytes = dbBytes.metadataBytes.coerceAtLeast(0L),
-            lyricsBytes = dbBytes.lyricsBytes.coerceAtLeast(0L),
-            probeBytes = dbBytes.probeBytes.coerceAtLeast(0L),
-            localPreviewBytes = localPreview,
-        )
-    }
+    private suspend fun awaitStreamCacheEviction(beforeBytes: Long) =
+        awaitPlaybackCacheEviction(beforeBytes, streamClearSettleDelaysMs) { playbackController.getStreamCacheUsedBytes() }
 
-    private suspend fun awaitStreamCacheEviction(beforeBytes: Long) {
-        if (beforeBytes <= 0L) return
-        var lastSeen = playbackController.getStreamCacheUsedBytes().coerceAtLeast(0L)
-        if (lastSeen == 0L) return
-        var decreased = lastSeen < beforeBytes
-        for (delayMs in streamClearSettleDelaysMs) {
-            delay(delayMs)
-            val current = playbackController.getStreamCacheUsedBytes().coerceAtLeast(0L)
-            if (current == 0L) return
-            if (decreased && current >= lastSeen) {
-                return
-            }
-            if (current < lastSeen) {
-                decreased = true
-            }
-            lastSeen = current
-        }
-    }
+    private suspend fun awaitCacheEviction(beforeBytes: Long, readUsedBytes: () -> Long) =
+        awaitPlaybackCacheEviction(beforeBytes, streamClearSettleDelaysMs, readUsedBytes)
 
     private companion object {
         val DEFAULT_STREAM_CLEAR_SETTLE_DELAYS_MS: List<Long> = listOf(50L, 100L, 150L, 250L, 400L, 600L)

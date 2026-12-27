@@ -320,6 +320,18 @@ internal class DefaultPlaybackController(
     override fun updateStreamCacheQuotaMb(limitMb: Int) =
         playbackEngine.updateStreamCacheQuotaMb(limitMb)
 
+    override fun getEncryptedSegmentCacheUsedBytes(): Long =
+        playbackEngine.getEncryptedSegmentCacheUsedBytes()
+
+    override fun clearEncryptedSegmentCache() =
+        playbackEngine.clearEncryptedSegmentCache()
+
+    override suspend fun clearEncryptedSegmentCacheForServer(serverId: ServerId): Long =
+        playbackEngine.clearEncryptedSegmentCacheForServer(serverId)
+
+    override fun updateEncryptedSegmentCacheQuotaMb(limitMb: Int) =
+        playbackEngine.updateEncryptedSegmentCacheQuotaMb(limitMb)
+
     override fun triggerOfflineSync() = playbackEngine.triggerOfflineSync()
 
     override fun setStatusBarLyricsEnabled(enabled: Boolean) =

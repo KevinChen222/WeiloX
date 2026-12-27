@@ -180,6 +180,38 @@ class SettingsAutomationContributor @Inject constructor() :
         ),
         pageTarget("settings.lyrics", "Lyrics display, system and online sources subpage", via = listOf("settings")),
         pageTarget("settings.storage", "Offline downloads and cache storage subpage", via = listOf("settings")),
+        UiTargetDescriptor(
+            id = TARGET_ENCRYPTED_SEGMENT_CACHE_QUOTA,
+            category = "settings",
+            description = "Encrypted HLS transport segment cache quota selector (0=Off, 256, 512, 1024, 2048 MB)",
+            params = listOf(
+                UiTargetParamSpec(
+                    name = "option",
+                    type = "enum",
+                    description = "Quota limit in MB (0 disables encrypted segment cache)",
+                    allowedValues = listOf("0", "256", "512", "1024", "2048"),
+                ),
+            ),
+            supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SET_OPTION, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.storage"),
+            type = AutomationTargetType.BUTTON.wireName,
+        ),
+        UiTargetDescriptor(
+            id = TARGET_ENCRYPTED_SEGMENT_CACHE_CLEAR,
+            category = "settings",
+            description = "Clear isolated encrypted HLS segment cache directory",
+            supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.storage"),
+            type = AutomationTargetType.BUTTON.wireName,
+        ),
+        UiTargetDescriptor(
+            id = TARGET_ENCRYPTED_SEGMENT_CACHE_USAGE,
+            category = "settings",
+            description = "Read-only byte usage indicator for encrypted HLS segment cache",
+            supportedActions = listOf("read", UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.storage"),
+            type = AutomationTargetType.CUSTOM.wireName,
+        ),
         pageTarget("settings.system", "System compatibility and plugin diagnostics subpage", via = listOf("settings")),
         protectedAdbPageTarget("settings.adb_test_session", "ADB Test Session read-only status screen", via = listOf("settings")),
         protectedAdbPageTarget(
@@ -382,6 +414,9 @@ class SettingsAutomationContributor @Inject constructor() :
                 parentId = "settings.playback_audio",
                 entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
             ),
+            NavigationNodeEdge(nodeId = TARGET_ENCRYPTED_SEGMENT_CACHE_QUOTA, parentId = "settings.storage", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_ENCRYPTED_SEGMENT_CACHE_CLEAR, parentId = "settings.storage", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_ENCRYPTED_SEGMENT_CACHE_USAGE, parentId = "settings.storage", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
         )
 
     private fun pageTarget(id: String, description: String, via: List<String> = emptyList()) =
@@ -439,5 +474,8 @@ class SettingsAutomationContributor @Inject constructor() :
         const val TARGET_USB_RELEASE: String = "settings.audio_output.usb_release"
         const val TARGET_DSD_MODE: String = "settings.audio_output.dsd_mode"
         const val TARGET_PAUSE_ON_DIRECT_FAIL: String = "settings.audio_output.pause_on_direct_fail"
+        const val TARGET_ENCRYPTED_SEGMENT_CACHE_QUOTA: String = "settings.storage.encrypted_segment_cache_quota"
+        const val TARGET_ENCRYPTED_SEGMENT_CACHE_CLEAR: String = "settings.storage.encrypted_segment_cache_clear"
+        const val TARGET_ENCRYPTED_SEGMENT_CACHE_USAGE: String = "settings.storage.encrypted_segment_cache_usage"
     }
 }

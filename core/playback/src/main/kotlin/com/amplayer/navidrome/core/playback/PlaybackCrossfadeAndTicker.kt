@@ -244,7 +244,10 @@ internal class PlaybackCrossfadeAndTicker(
                         MIN_PRE_HANDOFF_PRELOAD_WINDOW_MS,
                     )
                     if (remainingAtSpeedMs <= preloadCheckWindowMs) {
-                        autoplayQueueFeeder.syncNextTrackPreload(approachingTransition = true)
+                        autoplayQueueFeeder.syncNextTrackPreload(
+                            approachingTransition = true,
+                            remainingMs = remainingAtSpeedMs,
+                        )
                     }
                 }
                 val nowElapsed = elapsedRealtimeMsProvider()

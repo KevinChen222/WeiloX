@@ -33,7 +33,10 @@ import com.amplayer.navidrome.core.playback.auto.AndroidAutoMediaTree
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
 import com.amplayer.navidrome.core.playback.cache.AdaptiveNextTrackPrewarmer
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
+import com.amplayer.navidrome.core.playback.cache.EncryptedSegmentCacheController
+import com.amplayer.navidrome.core.playback.cache.EncryptedSegmentCacheLifecycleObserver
 import com.amplayer.navidrome.core.playback.cache.InMemoryAdaptivePrefetchCache
+import com.amplayer.navidrome.core.playback.cache.NextTrackDrmPrewarmer
 import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.crossfade.AndroidMediaCodecAutomixDecoder
@@ -229,9 +232,11 @@ internal object PlaybackModule {
     internal fun provideAdaptiveNextTrackPrewarmer(
         @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
         adaptivePrefetchCache: InMemoryAdaptivePrefetchCache,
+        encryptedSegmentCacheController: EncryptedSegmentCacheController,
     ): AdaptiveNextTrackPrewarmer = AdaptiveNextTrackPrewarmer(
         pluginOkHttpClient = pluginOkHttpClient,
         prefetchCache = adaptivePrefetchCache,
+        encryptedSegmentCacheController = encryptedSegmentCacheController,
     )
 
     @Provides
@@ -354,21 +359,21 @@ internal object PlaybackModule {
         streamCacheController: StreamCacheController,
         sourceRegistry: Optional<SourceRegistry>,
         adaptiveNextTrackPrewarmer: AdaptiveNextTrackPrewarmer,
+        drmPrewarmer: NextTrackDrmPrewarmer,
     ): NextTrackStreamPreloader {
         val registry = sourceRegistry.orElse(null)
         return NextTrackStreamPreloader(
             cache = simpleCache,
             backgroundUpstreamFactory = upstreamFactory.createBackgroundPreloadFactory(pluginOkHttpClient),
             cacheKeyFactory = cacheKeyFactory,
-            offlineFileLookup = { serverId, songId ->
-                offlineDownloadManager.resolveCompletedOfflineFile(serverId, songId)
-            },
+            offlineFileLookup = { serverId, songId -> offlineDownloadManager.resolveCompletedOfflineFile(serverId, songId) },
             isStreamCacheEnabled = { streamCacheController.isStreamCacheEnabled },
             sourceCapabilitiesLookup = { serverId -> registry?.capabilitiesFor(serverId) },
             onPluginSongPrepared = upstreamFactory::registerSong,
             pluginStreamResolver = upstreamFactory::resolvePluginStream,
             onAdaptiveStreamPrewarmed = upstreamFactory::retainPrewarmedAdaptiveStream,
             adaptivePrewarmer = adaptiveNextTrackPrewarmer,
+            drmPrewarmer = drmPrewarmer,
         )
     }
 
@@ -380,6 +385,8 @@ internal object PlaybackModule {
         @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
         drmLicenseResolver: Optional<PluginDrmLicenseResolver>,
         adaptivePrefetchCache: InMemoryAdaptivePrefetchCache,
+        encryptedSegmentCacheController: EncryptedSegmentCacheController,
+        drmPrewarmer: NextTrackDrmPrewarmer,
         diagnosticLogger: Optional<PluginDiagnosticLogger>,
         outboundUrlGuard: Optional<PluginOutboundUrlGuard>,
     ): SubsonicMediaSourceFactory = SubsonicMediaSourceFactory(
@@ -389,6 +396,8 @@ internal object PlaybackModule {
         pluginOkHttpClient = pluginOkHttpClient,
         drmLicenseResolver = drmLicenseResolver.orElse(null),
         adaptivePrefetchCache = adaptivePrefetchCache,
+        encryptedSegmentCacheController = encryptedSegmentCacheController,
+        drmPrewarmer = drmPrewarmer,
         diagnosticLogger = diagnosticLogger.orElse(NoOpPluginDiagnosticLogger),
         outboundUrlGuard = outboundUrlGuard.orElse(PluginOutboundUrlGuard.DEFAULT),
     )
@@ -526,7 +535,12 @@ internal object PlaybackModule {
         sourceRegistry: Optional<SourceRegistry>,
         playbackPersistenceDao: PlaybackPersistenceDao,
         automixAnalysisCoordinator: AutomixAnalysisCoordinator,
-    ): PlaybackEngine = PlaybackEngine(
+        encryptedSegmentCacheController: EncryptedSegmentCacheController,
+        encryptedSegmentCacheLifecycleObserver: EncryptedSegmentCacheLifecycleObserver,
+        playbackLooperRegistry: PlaybackLooperRegistry,
+    ): PlaybackEngine {
+        encryptedSegmentCacheLifecycleObserver.ensureStarted()
+        return PlaybackEngine(
         settingsRepository = settingsRepository,
         networkStreamPolicy = networkStreamPolicy,
         autoplayRadioController = autoplayRadioController,
@@ -582,43 +596,16 @@ internal object PlaybackModule {
         },
         automixAnalyzer = automixAnalysisCoordinator,
         usbHostGateway = UsbExclusiveEngineCoordinator.createAndroidGateway(context),
+        encryptedSegmentCacheController = encryptedSegmentCacheController,
+        onPlaybackLooperChanged = playbackLooperRegistry::set,
     )
+    }
 
-    @Provides
-    @Singleton
-    fun providePlaybackController(
-        @ApplicationContext context: Context,
-        playbackEngine: PlaybackEngine,
-    ): PlaybackController = DefaultPlaybackController(
-        context = context,
-        playbackEngine = playbackEngine,
-    )
-
-    @Provides
-    fun providePlaybackTransportController(
-        controller: PlaybackController,
-    ): PlaybackTransportController = controller
-
-    @Provides
-    fun providePlaybackDownloadController(
-        controller: PlaybackController,
-    ): PlaybackDownloadController = controller
-
-    @Provides
-    fun providePlaybackCacheController(
-        controller: PlaybackController,
-    ): PlaybackCacheController = controller
-
-    @Provides
-    fun providePlaybackAudioOutputController(
-        controller: PlaybackController,
-    ): PlaybackAudioOutputController = controller
-
-    @Provides
-    fun providePlaybackLyricsBridgeController(
-        controller: PlaybackController,
-    ): PlaybackLyricsBridgeController = controller
-
-    @Provides
-    fun providePlaybackRemoteQueueSyncController(controller: PlaybackController): PlaybackRemoteQueueSyncController = controller
+    @Provides @Singleton fun providePlaybackController(@ApplicationContext context: Context, playbackEngine: PlaybackEngine): PlaybackController = DefaultPlaybackController(context = context, playbackEngine = playbackEngine)
+    @Provides fun providePlaybackTransportController(controller: PlaybackController): PlaybackTransportController = controller
+    @Provides fun providePlaybackDownloadController(controller: PlaybackController): PlaybackDownloadController = controller
+    @Provides fun providePlaybackCacheController(controller: PlaybackController): PlaybackCacheController = controller
+    @Provides fun providePlaybackAudioOutputController(controller: PlaybackController): PlaybackAudioOutputController = controller
+    @Provides fun providePlaybackLyricsBridgeController(controller: PlaybackController): PlaybackLyricsBridgeController = controller
+    @Provides fun providePlaybackRemoteQueueSyncController(controller: PlaybackController): PlaybackRemoteQueueSyncController = controller
 }

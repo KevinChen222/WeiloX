@@ -181,6 +181,10 @@ internal object AppUiAutomationActionHandlers {
             )
         }
 
+        if (normalizedId == SettingsAutomationContributor.TARGET_ENCRYPTED_SEGMENT_CACHE_QUOTA) {
+            return StorageAutomationActionHandlers.handleEncryptedSegmentCacheQuotaOption(bindings, rawOption, visible, boundsDp)
+        }
+
         if (normalizedId == SettingsAutomationContributor.TARGET_DSD_MODE) {
             if (bindings == null) {
                 return UiActionExecutionOutcome(

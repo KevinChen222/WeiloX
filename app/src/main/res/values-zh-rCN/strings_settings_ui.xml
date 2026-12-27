@@ -70,6 +70,9 @@
     <string name="settings_storage_offline_mode">离线播放</string>
     <string name="settings_storage_audio_cache_limit">歌曲缓存上限</string>
     <string name="settings_storage_audio_cache_label">歌曲缓存</string>
+    <string name="settings_storage_encrypted_cache_limit">加密流媒体分片缓存</string>
+    <string name="settings_storage_encrypted_cache_label">加密分片缓存</string>
+    <string name="settings_storage_encrypted_cache_note">仅缓存原始加密 HLS 传输分片（绝不保存解密音频或播放清单），仍需在线校验 DRM 许可；退出登录、切换账号或卸载插件时自动清理。</string>
     <string name="settings_storage_other_cache_limit">其他缓存上限</string>
     <string name="settings_storage_other_cache_label">其他缓存</string>
     <string name="settings_storage_manage_downloads">管理下载的音乐</string>

@@ -12,9 +12,11 @@ import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 data class SettingsStorageActions(
     val setOfflineMode: (Boolean) -> Unit = {},
     val setCacheSizeLimitMb: (Int) -> Unit = {},
+    val setEncryptedSegmentCacheQuotaMb: (Int) -> Unit = {},
     val setOtherCacheLimitMb: (Int) -> Unit = {},
     val setCacheRefreshPreset: (CacheRefreshPreset) -> Unit = {},
     val clearGlobalStreamCache: () -> Unit = {},
+    val clearEncryptedSegmentCache: () -> Unit = {},
     val clearGlobalOtherCache: () -> Unit = {},
     val clearAllPluginSnapshotCache: () -> Unit = {},
     val openDownloads: () -> Unit = {},
@@ -39,14 +41,18 @@ internal fun bindSettingsStorageActions(
     onRefreshStorageStats: () -> Unit,
     onOpenDownloads: () -> Unit,
     onRequestRebuildIndex: () -> Unit,
+    onSetEncryptedSegmentCacheQuotaMb: (Int) -> Unit = {},
+    onClearEncryptedSegmentCache: () -> Unit = {},
 ): SettingsStorageActions {
     val hasOwner = perSourceStorageViewModel != null
     return SettingsStorageActions(
         setOfflineMode = onSetOfflineMode,
         setCacheSizeLimitMb = onSetCacheSizeLimitMb,
+        setEncryptedSegmentCacheQuotaMb = onSetEncryptedSegmentCacheQuotaMb,
         setOtherCacheLimitMb = onSetOtherCacheLimitMb,
         setCacheRefreshPreset = onSetCacheRefreshPreset,
         clearGlobalStreamCache = onClearGlobalStreamCache,
+        clearEncryptedSegmentCache = onClearEncryptedSegmentCache,
         clearGlobalOtherCache = onClearGlobalOtherCache,
         clearAllPluginSnapshotCache = {
             perSourceStorageViewModel?.clearAllPluginSnapshotCache()
@@ -99,6 +105,8 @@ internal fun bindSettingsStorageActions(
     onRefreshStorageStats = downloadsViewModel::refreshStorageStats,
     onOpenDownloads = onOpenDownloads,
     onRequestRebuildIndex = onRequestRebuildIndex,
+    onSetEncryptedSegmentCacheQuotaMb = downloadsViewModel::updateEncryptedSegmentCacheQuotaMb,
+    onClearEncryptedSegmentCache = downloadsViewModel::clearEncryptedSegmentCache,
 )
 
 @Composable

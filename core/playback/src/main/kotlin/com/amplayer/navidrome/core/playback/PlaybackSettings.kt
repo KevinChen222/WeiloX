@@ -40,6 +40,7 @@ data class PlaybackSettings(
     val crossfadeDurationSec: Int = DEFAULT_CROSSFADE_DURATION_SEC,
     val crossfadeMode: CrossfadeMode = CrossfadeMode.fromLegacyDurationSec(crossfadeDurationSec),
     val cacheSizeLimitMb: Int = DEFAULT_CACHE_SIZE_LIMIT_MB,
+    val encryptedSegmentCacheQuotaMb: Int = DEFAULT_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB,
     val offlineMode: Boolean = false,
     val wifiOnlyDownloads: Boolean = true,
     val offlineDownloadQuality: OfflineDownloadQuality = OfflineDownloadQuality.ORIGINAL_LOSSLESS,
@@ -75,6 +76,12 @@ data class PlaybackSettings(
         require(cacheSizeLimitMb in MIN_CACHE_SIZE_LIMIT_MB..MAX_CACHE_SIZE_LIMIT_MB) {
             "cacheSizeLimitMb must be in $MIN_CACHE_SIZE_LIMIT_MB..$MAX_CACHE_SIZE_LIMIT_MB"
         }
+        require(
+            encryptedSegmentCacheQuotaMb in MIN_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB..MAX_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB,
+        ) {
+            "encryptedSegmentCacheQuotaMb must be in " +
+                "$MIN_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB..$MAX_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB"
+        }
         require(playbackSpeed.isFinite() && playbackSpeed in PlaybackSpeedConfig.MIN_SPEED..PlaybackSpeedConfig.MAX_SPEED) {
             "playbackSpeed must be in ${PlaybackSpeedConfig.MIN_SPEED}..${PlaybackSpeedConfig.MAX_SPEED}"
         }
@@ -91,6 +98,9 @@ data class PlaybackSettings(
 
     val cacheSizeLimitBytes: Long
         get() = cacheSizeLimitMb.toLong() * 1024L * 1024L
+
+    val encryptedSegmentCacheQuotaBytes: Long
+        get() = encryptedSegmentCacheQuotaMb.toLong() * 1024L * 1024L
 
     val outputDeviceMode: AudioOutputDeviceMode
         get() = if (usbExclusiveEnabled) AudioOutputDeviceMode.USB_EXCLUSIVE else AudioOutputDeviceMode.SYSTEM
@@ -202,6 +212,10 @@ data class PlaybackSettings(
         const val MAX_CACHE_SIZE_LIMIT_MB: Int = 16_384
         const val DEFAULT_CACHE_SIZE_LIMIT_MB: Int = 1024
 
+        const val MIN_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB: Int = 0
+        const val MAX_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB: Int = 4_096
+        const val DEFAULT_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB: Int = 512
+
         const val DEFAULT_PLAY_PAUSE_FADE_ENABLED: Boolean = true
         const val MIN_PLAY_PAUSE_FADE_MS: Int = 50
         const val MAX_PLAY_PAUSE_FADE_MS: Int = 1_000
@@ -240,6 +254,15 @@ interface PlaybackSettingsRepository {
     ) = updateSettings { it.withCrossfadeMode(mode = mode, fixedDurationSec = fixedDurationSec) }
 
     suspend fun updateCacheSizeLimitMb(limitMb: Int)
+
+    suspend fun updateEncryptedSegmentCacheQuotaMb(limitMb: Int) = updateSettings {
+        it.copy(
+            encryptedSegmentCacheQuotaMb = limitMb.coerceIn(
+                PlaybackSettings.MIN_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB,
+                PlaybackSettings.MAX_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB,
+            ),
+        )
+    }
 
     suspend fun updateOfflineMode(enabled: Boolean)
 

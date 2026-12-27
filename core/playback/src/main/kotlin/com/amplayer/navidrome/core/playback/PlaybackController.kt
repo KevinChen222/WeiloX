@@ -264,6 +264,14 @@ interface PlaybackCacheController {
     suspend fun clearStreamCacheForServer(serverId: ServerId): Long = 0L
 
     fun updateStreamCacheQuotaMb(limitMb: Int)
+
+    fun getEncryptedSegmentCacheUsedBytes(): Long = 0L
+
+    fun clearEncryptedSegmentCache() = Unit
+
+    suspend fun clearEncryptedSegmentCacheForServer(serverId: ServerId): Long = 0L
+
+    fun updateEncryptedSegmentCacheQuotaMb(limitMb: Int) = Unit
 }
 
 /**

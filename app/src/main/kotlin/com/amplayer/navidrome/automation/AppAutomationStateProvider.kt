@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDiagnosticsBridge
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDiagnosticsSnapshot
+import com.amplayer.navidrome.core.playback.cache.EncryptedSegmentCacheInspector
 import com.amplayer.navidrome.core.playback.sync.ScrobbleDiagnostics
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
@@ -46,6 +47,8 @@ class AppAutomationStateProvider internal constructor(
     private val homeSectionCountProvider: () -> Int = { HomeAutomationSnapshotStore.sectionCount },
     private val animatedArtworkSnapshotProvider: () -> AnimatedArtworkDiagnosticsSnapshot = AnimatedArtworkDiagnosticsBridge::snapshot,
     private val scrobbleGlobalSyncEnabledProvider: () -> Boolean = { true },
+    private val encryptedSegmentCacheQuotaBytesProvider: () -> Long = { 0L },
+    private val encryptedSegmentCacheUsedBytesProvider: () -> Long = { 0L },
 ) : AutomationHostStateProvider {
 
     @Inject
@@ -59,6 +62,7 @@ class AppAutomationStateProvider internal constructor(
         optionalLegacyMigrationBridge: Optional<LegacyMigrationUiBridge>,
         appUpdateAutomationState: AppUpdateAutomationState,
         scrobbleDiagnostics: ScrobbleDiagnostics,
+        encryptedSegmentCacheInspector: EncryptedSegmentCacheInspector,
     ) : this(
         activeServerIdProvider = serverSessionCoordinator::currentServerId,
         sessionEpochProvider = serverSessionCoordinator::currentEpoch,
@@ -90,6 +94,8 @@ class AppAutomationStateProvider internal constructor(
         updateDialogKindProvider = appUpdateAutomationState::dialogKind,
         outputBackendKindProvider = PlaybackOutputRoutes::currentOutputBackendKind,
         scrobbleGlobalSyncEnabledProvider = { scrobbleDiagnostics.globalSyncEnabled },
+        encryptedSegmentCacheQuotaBytesProvider = { encryptedSegmentCacheInspector.quotaBytes },
+        encryptedSegmentCacheUsedBytesProvider = { encryptedSegmentCacheInspector.getUsedBytes() },
     )
 
     override fun currentHostState(): AutomationHostStateSnapshot {
@@ -152,6 +158,8 @@ class AppAutomationStateProvider internal constructor(
             put(EXTRA_ANIMATED_ARTWORK_VISUAL_ACTIVE, animatedArtwork.visualDynamicActive.toString())
             animatedArtwork.lastPauseReason?.let { put(EXTRA_ANIMATED_ARTWORK_PAUSE_REASON, it) }
             put(EXTRA_SCROBBLE_HISTORY_SYNC_ENABLED, scrobbleGlobalSyncEnabledProvider().toString())
+            put(EXTRA_ENCRYPTED_SEGMENT_CACHE_QUOTA_BYTES, encryptedSegmentCacheQuotaBytesProvider().toString())
+            put(EXTRA_ENCRYPTED_SEGMENT_CACHE_USED_BYTES, encryptedSegmentCacheUsedBytesProvider().toString())
         }
         val details = AutomationPlaybackStateDetails(
             positionMs = playback.positionMs,
@@ -244,6 +252,8 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_ANIMATED_ARTWORK_VISUAL_ACTIVE: String = "animatedArtworkVisualActive"
         const val EXTRA_ANIMATED_ARTWORK_PAUSE_REASON: String = "animatedArtworkPauseReason"
         const val EXTRA_SCROBBLE_HISTORY_SYNC_ENABLED: String = "scrobbleHistorySyncEnabled"
+        const val EXTRA_ENCRYPTED_SEGMENT_CACHE_QUOTA_BYTES: String = "encryptedSegmentCacheQuotaBytes"
+        const val EXTRA_ENCRYPTED_SEGMENT_CACHE_USED_BYTES: String = "encryptedSegmentCacheUsedBytes"
 
         const val DSD_DELIVERY_MODE_NONE: String = "none"
         const val DSD_DELIVERY_MODE_DSD_TO_PCM: String = "dsd_to_pcm"

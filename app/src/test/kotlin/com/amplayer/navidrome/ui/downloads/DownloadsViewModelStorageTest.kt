@@ -232,6 +232,53 @@ class DownloadsViewModelStorageTest {
         }
     }
 
+    @Test
+    fun `clearEncryptedSegmentCache and updateEncryptedSegmentCacheQuotaMb isolate encrypted cache from stream and offline storage`() = runBlocking {
+        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val prefsFile = File(folder.root, "downloads_vm_enc_storage.preferences_pb")
+            val dataStore = PreferenceDataStoreFactory.create(scope = vmScope) { prefsFile }
+            val uiPrefs = AppUiPreferencesRepository(dataStore = dataStore, context = null)
+            val playback = FakeStoragePlaybackController(
+                streamBytes = 30_000_000L,
+                offlineBytes = 150_000_000L,
+                encryptedSegmentBytes = 18_500_000L,
+            )
+            val vm = DownloadsViewModel(
+                serverRepository = EmptyServerRepository(),
+                playbackController = playback,
+                playbackSettingsRepository = InMemoryPlaybackSettingsRepository(),
+                uiPreferencesRepository = uiPrefs,
+                otherCacheRepository = FakeOtherCacheRepository(metadataBytes = 0L, lyricsBytes = 0L, probeBytes = 0L),
+                songDao = unusedProxy(),
+                remoteCoverCacheBytesProvider = { 0L },
+                localPreviewCacheBytesProvider = { 0L },
+                clearRemoteCoverCacheAction = {},
+                scopeOverride = vmScope,
+                ioDispatcher = Dispatchers.Default,
+                streamClearSettleDelaysMs = listOf(1L),
+            )
+
+            val initial = withTimeout(5_000L) { vm.storageStats.first { it.statsGeneration > 0L } }
+            assertEquals(18_500_000L, initial.encryptedSegmentCacheBytes)
+
+            vm.clearEncryptedSegmentCache()
+            val afterClear = withTimeout(5_000L) {
+                vm.storageStats.first { !it.isClearingEncryptedSegmentCache && it.lastEncryptedSegmentCacheFreedBytes != null }
+            }
+            assertEquals(0L, afterClear.encryptedSegmentCacheBytes)
+            assertEquals(18_500_000L, afterClear.lastEncryptedSegmentCacheFreedBytes)
+            assertEquals("Clearing encrypted cache must preserve audio stream cache", 30_000_000L, afterClear.streamCacheBytes)
+            assertEquals("Clearing encrypted cache must preserve permanent offline downloads", 150_000_000L, afterClear.offlineDownloadsBytes)
+
+            vm.updateEncryptedSegmentCacheQuotaMb(1024)
+            withTimeout(5_000L) { vm.storageStats.first { it.statsGeneration > afterClear.statsGeneration } }
+            assertEquals(listOf(1024), playback.encryptedQuotaCalls)
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
     private class FakeOtherCacheRepository(
         @Volatile var metadataBytes: Long,
         @Volatile var lyricsBytes: Long,
@@ -269,8 +316,11 @@ class DownloadsViewModelStorageTest {
     private class FakeStoragePlaybackController(
         streamBytes: Long,
         private val offlineBytes: Long,
+        encryptedSegmentBytes: Long = 0L,
     ) : PlaybackController {
         private val streamUsed = AtomicLong(streamBytes)
+        private val encryptedUsed = AtomicLong(encryptedSegmentBytes)
+        val encryptedQuotaCalls = mutableListOf<Int>()
         override val playbackState: StateFlow<PlaybackUiState> = MutableStateFlow(PlaybackUiState())
         override val sleepTimerState: StateFlow<SleepTimerState> = MutableStateFlow(SleepTimerState())
         override val eqState: StateFlow<EqualizerState> = MutableStateFlow(EqualizerState())
@@ -280,6 +330,14 @@ class DownloadsViewModelStorageTest {
             streamUsed.set(0L)
         }
         override fun updateStreamCacheQuotaMb(limitMb: Int) = Unit
+        override fun getEncryptedSegmentCacheUsedBytes(): Long = encryptedUsed.get()
+        override fun clearEncryptedSegmentCache() {
+            encryptedUsed.set(0L)
+        }
+        override fun updateEncryptedSegmentCacheQuotaMb(limitMb: Int) {
+            encryptedQuotaCalls += limitMb
+            if (limitMb <= 0) encryptedUsed.set(0L)
+        }
         override fun connect() = Unit
         override fun disconnect() = Unit
         override fun playSongs(songs: List<Song>, startIndex: Int, sourceContext: QueueSourceContext?, shuffle: Boolean) = Unit

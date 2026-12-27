@@ -79,6 +79,7 @@ class PluginSourceViewModel internal constructor(
     private val readUriBytes: suspend (Uri) -> Result<ByteArray>,
     private val getString: (Int, Array<out Any>) -> String,
     private val clearStreamCacheForServer: suspend (ServerId) -> Long = { 0L },
+    private val clearEncryptedSegmentCacheForServer: suspend (ServerId) -> Long = { 0L },
     private val clearCoverCacheForServer: (ServerId) -> Long = { 0L },
     private val clearOtherCacheForServer: suspend (ServerId) -> Long = { 0L },
     private val clearImageMemoryCache: () -> Unit = {},
@@ -106,6 +107,7 @@ class PluginSourceViewModel internal constructor(
         readUriBytes = { uri -> PluginImportIoHelpers.readPluginBytesSafely(context, uri) },
         getString = { resId, args -> context.getString(resId, *args) },
         clearStreamCacheForServer = playbackCacheController::clearStreamCacheForServer,
+        clearEncryptedSegmentCacheForServer = playbackCacheController::clearEncryptedSegmentCacheForServer,
         clearCoverCacheForServer = coverArtworkCache::clearForServer,
         clearOtherCacheForServer = { serverId -> otherCacheRepository.clearRemoteOtherCache(serverId) },
         clearImageMemoryCache = { PluginImportIoHelpers.clearCoilMemoryCache(context) },
@@ -462,15 +464,14 @@ class PluginSourceViewModel internal constructor(
         }
     }
 
-    private suspend fun clearAllCachesForServer(manager: PluginManager, serverId: ServerId) {
-        withContext(Dispatchers.IO) {
-            runSuspendCatching { libraryRepository.clearServerData(serverId) }
-            runSuspendCatching { clearStreamCacheForServer(serverId) }
-            runSuspendCatching { clearCoverCacheForServer(serverId) }
-            runSuspendCatching { clearOtherCacheForServer(serverId) }
-            runSuspendCatching { manager.clearSnapshotCache(serverId) }
-            runSuspendCatching { clearImageMemoryCache() }
-        }
+    private suspend fun clearAllCachesForServer(manager: PluginManager, serverId: ServerId) = withContext(ioDispatcher) {
+        runSuspendCatching { libraryRepository.clearServerData(serverId) }
+        runSuspendCatching { clearStreamCacheForServer(serverId) }
+        runSuspendCatching { clearEncryptedSegmentCacheForServer(serverId) }
+        runSuspendCatching { clearCoverCacheForServer(serverId) }
+        runSuspendCatching { clearOtherCacheForServer(serverId) }
+        runSuspendCatching { manager.clearSnapshotCache(serverId) }
+        runSuspendCatching { clearImageMemoryCache() }
     }
 
     private suspend fun detachPluginServerIfPresent(serverId: ServerId) {
@@ -508,12 +509,11 @@ class PluginSourceViewModel internal constructor(
     suspend fun getUserVariables(pluginId: String): Map<String, String> =
         pluginManager?.getUserVariables(pluginId).orEmpty()
 
-    suspend fun saveUserVariables(
-        pluginId: String,
-        values: Map<String, String>,
-    ): Result<PluginAuthState> {
+    suspend fun saveUserVariables(pluginId: String, values: Map<String, String>): Result<PluginAuthState> {
         val manager = pluginManager ?: return Result.failure(IllegalStateException("Plugin runtime unavailable"))
-        return manager.saveUserVariables(pluginId, values)
+        return manager.saveUserVariables(pluginId, values).also { res ->
+            if (res.isSuccess) runSuspendCatching { clearEncryptedSegmentCacheForServer(ServerId.forPlugin(pluginId)) }
+        }
     }
 
     suspend fun refreshAuthStatus(pluginId: String): Result<PluginAuthState> {
@@ -523,27 +523,20 @@ class PluginSourceViewModel internal constructor(
 
     suspend fun logoutPlugin(pluginId: String): Result<PluginAuthState> {
         val manager = pluginManager ?: return Result.failure(IllegalStateException("Plugin runtime unavailable"))
-        return manager.logoutPlugin(pluginId)
+        return manager.logoutPlugin(pluginId).also {
+            runSuspendCatching { clearEncryptedSegmentCacheForServer(ServerId.forPlugin(pluginId)) }
+        }
     }
 
-    suspend fun getDiagnosticLogCount(pluginId: String? = null): Int = withContext(ioDispatcher) {
-        diagnosticLogger?.entryCount(pluginId) ?: 0
-    }
+    suspend fun getDiagnosticLogCount(pluginId: String? = null): Int = withContext(ioDispatcher) { diagnosticLogger?.entryCount(pluginId) ?: 0 }
 
     suspend fun buildDiagnosticReport(pluginId: String? = null): String = withContext(ioDispatcher) {
-        PluginDiagnosticLogExporter.buildReportText(
-            pluginManager = pluginManager,
-            diagnosticLogger = diagnosticLogger,
-            targetPluginId = pluginId,
-        )
+        PluginDiagnosticLogExporter.buildReportText(pluginManager = pluginManager, diagnosticLogger = diagnosticLogger, targetPluginId = pluginId)
     }
 
-    suspend fun clearDiagnosticLogs(pluginId: String? = null) = withContext(ioDispatcher) {
-        diagnosticLogger?.clear(pluginId)
-    }
+    suspend fun clearDiagnosticLogs(pluginId: String? = null) = withContext(ioDispatcher) { diagnosticLogger?.clear(pluginId) }
 
-    fun suggestedDiagnosticFileName(pluginId: String? = null): String =
-        PluginDiagnosticLogExporter.suggestedFileName(pluginId)
+    fun suggestedDiagnosticFileName(pluginId: String? = null): String = PluginDiagnosticLogExporter.suggestedFileName(pluginId)
 
     internal class PluginImportTooLargeException :
         IllegalArgumentException("Plugin file exceeds max size")
