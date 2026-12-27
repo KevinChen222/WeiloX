@@ -587,8 +587,8 @@ fun PlaylistDetailScreen(
                                     yieldToScroll = true,
                                     minHeight = 48.dp,
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
+                                    modifier = Modifier.weight(1f)
+                                        .uiAutomationTarget("library.playlist.detail.play", label = playLabel, enabled = actionEnabled, onClick = { onPlayPlaylist(playlist, songs, 0, false) })
                                         .semantics { contentDescription = playLabel },
                                 ) {
                                     val playInk = if (actionEnabled) colors.onBrandPrimary else colors.labelTertiary
@@ -613,8 +613,8 @@ fun PlaylistDetailScreen(
                                     yieldToScroll = true,
                                     minHeight = 48.dp,
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
+                                    modifier = Modifier.weight(1f)
+                                        .uiAutomationTarget("library.playlist.detail.shuffle", label = shuffleLabel, enabled = actionEnabled, onClick = { onPlayPlaylist(playlist, songs, 0, true) })
                                         .semantics { contentDescription = shuffleLabel },
                                 ) {
                                     val shuffleInk = if (actionEnabled) colors.brandText else colors.labelTertiary

@@ -35,6 +35,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
@@ -417,19 +419,14 @@ internal fun QuickSwitcherRow(
     leading: (@Composable () -> Unit)? = null,
     onClick: (String) -> Unit,
 ) {
+    val cleanEntryId = target.removePrefix("server:")
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .heightIn(min = 50.dp)
+            .fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 50.dp)
             .testTag(testTag)
+            .automationTarget("servers.quick_switcher.item", AutomationTargetType.BUTTON, label = title, dataId = cleanEntryId, entryId = cleanEntryId, selected = isActive, onClick = { onClick(target) })
             .mochiMenuTarget(key = target, enabled = true, onSelect = { onClick(target) })
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClick = { onClick(target) },
-            )
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = { onClick(target) })
             .semantics { contentDescription = "$title, $subtitle" }
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,

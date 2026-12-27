@@ -65,6 +65,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
@@ -304,18 +306,10 @@ internal fun AlbumHeroSection(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .testTag("album_detail_artist")
+                .automationTarget("library.album.detail.artist", AutomationTargetType.BUTTON, label = album.displayArtist, enabled = album.effectiveArtists.isNotEmpty(), onClick = { onGoToArtists(album.serverId, album.effectiveArtists) })
                 .clip(AmHardwareShapes.SearchField)
-                .weiloTrackRowPressFeedback(
-                    shape = AmHardwareShapes.SearchField,
-                    interactionSource = artistInteractionSource,
-                    tint = artistInk,
-                    enabled = album.effectiveArtists.isNotEmpty(),
-                )
-                .clickable(
-                    interactionSource = artistInteractionSource,
-                    indication = null,
-                    enabled = album.effectiveArtists.isNotEmpty(),
-                ) {
+                .weiloTrackRowPressFeedback(shape = AmHardwareShapes.SearchField, interactionSource = artistInteractionSource, tint = artistInk, enabled = album.effectiveArtists.isNotEmpty())
+                .clickable(interactionSource = artistInteractionSource, indication = null, enabled = album.effectiveArtists.isNotEmpty()) {
                     onGoToArtists(album.serverId, album.effectiveArtists)
                 }
                 .padding(horizontal = 10.dp, vertical = 2.dp),
@@ -522,7 +516,9 @@ private fun AlbumHeroShuffleButton(
         style = MochiButtonStyle.Tonal,
         yieldToScroll = true,
         colors = colors,
-        modifier = Modifier.testTag("album_shuffle_button"),
+        modifier = Modifier
+            .testTag("album_shuffle_button")
+            .automationTarget("library.album.detail.shuffle", AutomationTargetType.BUTTON, label = contentDescription, enabled = enabled, onClick = onClick),
     ) {
         Image(
             painter = rememberVectorPainter(AlbumDetailIcons.Shuffle),
@@ -550,9 +546,9 @@ private fun AlbumHeroPlayButton(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         colors = colors,
         modifier = Modifier
-            .width(ALBUM_PLAY_BUTTON_WIDTH)
-            .height(ALBUM_ACTION_BUTTON_HEIGHT)
+            .width(ALBUM_PLAY_BUTTON_WIDTH).height(ALBUM_ACTION_BUTTON_HEIGHT)
             .testTag("album_play_button")
+            .automationTarget("library.album.detail.play", AutomationTargetType.BUTTON, label = label, enabled = enabled, onClick = onClick)
             .semantics { contentDescription = label },
     ) {
         Image(

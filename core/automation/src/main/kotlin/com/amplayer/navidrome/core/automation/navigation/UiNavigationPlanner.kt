@@ -270,6 +270,10 @@ object UiNavigationPlanner {
                 ensureTabRoot(b, s, "home")
                 b.add(STEP_SCROLL_TO_SECTION, target, target, sectionSubset(args))
             }
+            target == "home.hero.card" -> {
+                ensureTabRoot(b, s, "home")
+                b.add(STEP_SCROLL_TO_TARGET, target, target, itemSubset(args))
+            }
             target == "home.section.item" -> {
                 ensureTabRoot(b, s, "home")
                 if (hasAny(args, "sectionId", "sectionTitle")) {
@@ -311,7 +315,15 @@ object UiNavigationPlanner {
             target == "library.edit" || target.startsWith("library.row.") -> { ensureTabRoot(b, s, "library"); b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args)) }
             target.startsWith("tab.") || target.startsWith("mini_player.") -> Unit
             target.startsWith("library.playlist.") -> planPlaylistTarget(b, s, target, args, via, keepMenu)
-            target == "library.album.detail" -> planDetailVia(b, s, target, "library.albums", "albumId", args, via)
+            target == "library.album.detail" || target.startsWith("library.album.detail.") -> {
+                planDetailVia(b, s, "library.album.detail", "library.albums", "albumId", args, via?.takeUnless { it == "library.album.detail" })
+                when (target) {
+                    "library.album.detail.track", "library.album.detail.track_more" ->
+                        b.add(STEP_SCROLL_TO_ITEM, target, target, itemSubset(args))
+                    "library.album.detail" -> Unit
+                    else -> b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args))
+                }
+            }
             target == "library.artist.detail" || target.startsWith("library.artist.detail.") -> {
                 planDetailVia(b, s, "library.artist.detail", "library.artists", "artistId", args, via?.takeUnless { it == "library.artist.detail" })
                 if (target != "library.artist.detail") UiNavigationPlannerOverlays.planArtistSubTarget(s, target, args, b::add)
@@ -336,7 +348,9 @@ object UiNavigationPlanner {
             if (!isOnEntity(s, "library.playlist.detail", playlistId)) {
                 planDetailVia(b, s, "library.playlist.detail", "library.playlists", "playlistId", args, via)
             }
-            if (target != "library.playlist.detail") {
+            if (target == "library.playlist.detail.play" || target == "library.playlist.detail.shuffle") {
+                b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args))
+            } else if (target != "library.playlist.detail") {
                 b.add(STEP_SCROLL_TO_ITEM, "library.playlist.track", "library.playlist.track", itemSubset(args))
             }
             if (target == "library.playlist.track.more" || isMenuItem) {
