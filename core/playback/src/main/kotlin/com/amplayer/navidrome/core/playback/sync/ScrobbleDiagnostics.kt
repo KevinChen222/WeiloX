@@ -14,6 +14,27 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
+ * Marker exception thrown when a plugin's `scrobble` hook resolves without throwing but explicitly
+ * returns `false`, so delivery and now-playing paths treat it as a rejection rather than success.
+ */
+internal class ScrobbleRejectedFalseException(
+    message: String = "Scrobble hook returned false",
+) : Exception(message)
+
+/**
+ * Redacted active scrobble tracking progress surfaced to L2 diagnostics (zero song titles, IDs,
+ * URLs, tokens, or PII).
+ */
+data class ActiveScrobbleSessionSnapshot(
+    val hasActiveSession: Boolean = false,
+    val serverId: ServerId? = null,
+    val accumulatedListenMs: Long = 0L,
+    val thresholdMs: Long = 0L,
+    val submissionTriggered: Boolean = false,
+    val submissionTiming: String? = null,
+)
+
+/**
  * Per-server scrobble sync diagnostic snapshot surfaced to plugin detail UI and ADB diagnostics.
  */
 data class ServerScrobbleDiagnosticsSnapshot(
@@ -27,6 +48,7 @@ data class ServerScrobbleDiagnosticsSnapshot(
     val deliveredItemsCount: Long = 0L,
     val queuedItemsCount: Long = 0L,
     val quarantinedItemsCount: Long = 0L,
+    val lastOutcome: String? = null,
 )
 
 /**
@@ -85,23 +107,31 @@ class ScrobbleDiagnostics(
                 isCoolingDown = false,
                 cooldownUntilElapsedMs = null,
                 deliveredItemsCount = it.deliveredItemsCount + items.toLong(),
+                lastOutcome = OUTCOME_OK,
             )
         }
     }
 
     fun nowPlaying(error: Exception?, serverId: ServerId? = null) {
         write(if (error == null) "now_playing_delivered" else "now_playing_failed ${reason(error)}")
-        if (serverId != null && error != null) {
-            val code = classifyErrorCode(error)
+        if (serverId == null) return
+        if (error == null) {
             mutateServer(serverId) {
-                it.copy(
-                    lastFailureCode = code,
-                    lastFailureMessage = error.message?.take(160),
-                    lastFailureEpochMs = epochClockMs(),
-                    isPausedForAuth = it.isPausedForAuth || isAuthFailure(error),
-                    isCoolingDown = it.isCoolingDown || isRateLimitFailure(error),
-                )
+                if (it.lastFailureCode == null) it.copy(lastOutcome = OUTCOME_OK) else it
             }
+            return
+        }
+        val code = classifyErrorCode(error)
+        val outcome = classifyOutcome(error)
+        mutateServer(serverId) {
+            it.copy(
+                lastFailureCode = code,
+                lastFailureMessage = error.message?.take(160),
+                lastFailureEpochMs = epochClockMs(),
+                isPausedForAuth = it.isPausedForAuth || isAuthFailure(error),
+                isCoolingDown = it.isCoolingDown || isRateLimitFailure(error),
+                lastOutcome = outcome,
+            )
         }
     }
 
@@ -113,6 +143,7 @@ class ScrobbleDiagnostics(
                     lastFailureCode = classifyErrorCode(error),
                     lastFailureMessage = error.message?.take(160),
                     lastFailureEpochMs = epochClockMs(),
+                    lastOutcome = classifyOutcome(error),
                 )
             }
         }
@@ -134,6 +165,7 @@ class ScrobbleDiagnostics(
                 isPausedForAuth = isAuthPause,
                 isCoolingDown = !isAuthPause,
                 cooldownUntilElapsedMs = cooldownUntilElapsedMs,
+                lastOutcome = classifyOutcome(error),
             )
         }
     }
@@ -146,6 +178,7 @@ class ScrobbleDiagnostics(
                 lastFailureMessage = "Authentication required",
                 lastFailureEpochMs = epochClockMs(),
                 isPausedForAuth = true,
+                lastOutcome = PluginErrorCode.AUTH_REQUIRED.name,
             )
         }
     }
@@ -170,6 +203,7 @@ class ScrobbleDiagnostics(
                     lastFailureMessage = error.message?.take(160),
                     lastFailureEpochMs = epochClockMs(),
                     quarantinedItemsCount = it.quarantinedItemsCount + 1L,
+                    lastOutcome = classifyOutcome(error),
                 )
             }
         }
@@ -192,7 +226,13 @@ class ScrobbleDiagnostics(
     private fun isRateLimitFailure(error: Exception): Boolean =
         error is PluginSourceException && error.code == PluginErrorCode.RATE_LIMITED
 
+    private fun classifyOutcome(error: Exception): String = when (error) {
+        is ScrobbleRejectedFalseException -> OUTCOME_RETURNED_FALSE
+        else -> classifyErrorCode(error)
+    }
+
     private fun classifyErrorCode(error: Exception): String = when (error) {
+        is ScrobbleRejectedFalseException -> CODE_SCROBBLE_REJECTED_FALSE
         is PluginSourceException -> error.code.name
         is SSLException -> "TLS_ERROR"
         is InsecureHttpNotAllowedException -> "INSECURE_HTTP"
@@ -203,6 +243,7 @@ class ScrobbleDiagnostics(
     }
 
     private fun reason(error: Exception): String = when (error) {
+        is ScrobbleRejectedFalseException -> "category=rejected_false source_code=$CODE_SCROBBLE_REJECTED_FALSE"
         is PluginSourceException -> {
             val category = when (error.code) {
                 PluginErrorCode.AUTH_REQUIRED, PluginErrorCode.AUTH_EXPIRED -> "source_authentication"
@@ -224,5 +265,8 @@ class ScrobbleDiagnostics(
 
     companion object {
         const val TAG = "WeiloXScrobble"
+        const val CODE_SCROBBLE_REJECTED_FALSE = "SCROBBLE_REJECTED_FALSE"
+        const val OUTCOME_OK = "ok"
+        const val OUTCOME_RETURNED_FALSE = "returned_false"
     }
 }

@@ -45,7 +45,9 @@ import com.amplayer.navidrome.core.source.SourceRegistry
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -490,6 +492,205 @@ class ScrobbleLifecycleAndDeliveryTest {
             assertEquals("""{"vendorMid":"mid_tr_2","opaque":42}""", firstReplayed.song.sourcePayloadJson)
         }
 
+    @Test
+    fun `scrobble returning false is never swallowed, retains row with retry backoff, recovers on true, or quarantines after retries`() =
+        runTest {
+            val harness = createHarness(policy = PluginScrobblePolicy(maxBatchSize = 10, requiresAuth = false))
+            val song = richSong(id = "tr_false_recover", durationMs = 120_000L)
+            harness.reporter.submitEvent(
+                ScrobbleSubmissionEvent(
+                    song = song,
+                    playedAtEpochMs = harness.epochMs,
+                    eventType = ScrobbleEventType.THRESHOLD,
+                ),
+            )
+            assertEquals(1, harness.repo.countPendingScrobbles(serverId))
+
+            // 1. Plugin returns false -> row must NOT be deleted and deliveredItemsCount stays 0.
+            harness.api.returnFalsePredicate = { true }
+            assertEquals(OfflineSyncDelivery.Outcome.RETRY, harness.drain())
+            assertEquals(1, harness.repo.countPendingScrobbles(serverId))
+            assertEquals(1, harness.repo.getPendingScrobbles(serverId).single().retryCount)
+            val rejectedSnap = harness.diagnostics.snapshotFor(serverId)
+            assertEquals(0L, rejectedSnap.deliveredItemsCount)
+            assertEquals(ScrobbleDiagnostics.OUTCOME_RETURNED_FALSE, rejectedSnap.lastOutcome)
+            assertEquals(ScrobbleDiagnostics.CODE_SCROBBLE_REJECTED_FALSE, rejectedSnap.lastFailureCode)
+
+            // 2. After cooldown, plugin accepts (returns true) -> row delivered & cleared.
+            harness.advance(120_000L)
+            harness.api.returnFalsePredicate = { false }
+            assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, harness.drain())
+            assertEquals(0, harness.repo.countPendingScrobbles(serverId))
+            assertEquals(1, harness.api.submittedItems.size)
+            val okSnap = harness.diagnostics.snapshotFor(serverId)
+            assertEquals(1L, okSnap.deliveredItemsCount)
+            assertEquals(ScrobbleDiagnostics.OUTCOME_OK, okSnap.lastOutcome)
+            assertNull(okSnap.lastFailureCode)
+
+            // 3. Persistent false across retry limit quarantines the single item instead of dropping or looping forever.
+            harness.advance(5_000L)
+            harness.reporter.submitEvent(
+                ScrobbleSubmissionEvent(
+                    song = richSong(id = "tr_false_quarantine", durationMs = 120_000L),
+                    playedAtEpochMs = harness.epochMs,
+                    eventType = ScrobbleEventType.THRESHOLD,
+                ),
+            )
+            harness.api.returnFalsePredicate = { true }
+            assertEquals(OfflineSyncDelivery.Outcome.RETRY, harness.drain()) // retryCount 0 -> 1
+            harness.advance(120_000L)
+            assertEquals(OfflineSyncDelivery.Outcome.RETRY, harness.drain()) // retryCount 1 -> 2
+            harness.advance(120_000L)
+            assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, harness.drain()) // retryCount 2 -> quarantined
+            assertEquals(0, harness.repo.countPendingScrobbles(serverId))
+            val quarantinedSnap = harness.diagnostics.snapshotFor(serverId)
+            assertEquals(1L, quarantinedSnap.deliveredItemsCount) // unchanged from earlier recovery
+            assertEquals(1L, quarantinedSnap.quarantinedItemsCount)
+            assertEquals(ScrobbleDiagnostics.OUTCOME_RETURNED_FALSE, quarantinedSnap.lastOutcome)
+            assertEquals(ScrobbleDiagnostics.CODE_SCROBBLE_REJECTED_FALSE, quarantinedSnap.lastFailureCode)
+        }
+
+    @Test
+    fun `multi-item batch returning false isolates bad item while delivering healthy siblings`() = runTest {
+        val harness = createHarness(policy = PluginScrobblePolicy(maxBatchSize = 10, requiresAuth = false))
+        for (id in listOf("good_1", "bad_item", "good_2")) {
+            harness.advance(1_000L)
+            harness.reporter.submitEvent(
+                ScrobbleSubmissionEvent(
+                    song = richSong(id = id, durationMs = 120_000L),
+                    playedAtEpochMs = harness.epochMs,
+                    eventType = ScrobbleEventType.THRESHOLD,
+                ),
+            )
+        }
+        harness.api.returnFalsePredicate = { req -> req.items.any { it.song.id == "bad_item" } }
+
+        // First drain isolates batch, delivers good_1, then hits bad_item and pauses for retry.
+        assertEquals(OfflineSyncDelivery.Outcome.RETRY, harness.drain())
+        assertEquals(listOf("good_1"), harness.api.submittedItems.map { it.song.id })
+        assertEquals(2, harness.repo.countPendingScrobbles(serverId))
+
+        // After cooldown, good_2 (retryCount=0) is picked ahead of bad_item (retryCount=1) and delivered!
+        harness.advance(120_000L)
+        assertEquals(OfflineSyncDelivery.Outcome.RETRY, harness.drain())
+        assertEquals(listOf("good_1", "good_2"), harness.api.submittedItems.map { it.song.id })
+        assertEquals(listOf("bad_item"), harness.repo.getPendingScrobbles(serverId).map { it.songId })
+        assertEquals(2L, harness.diagnostics.snapshotFor(serverId).deliveredItemsCount)
+        assertEquals(ScrobbleDiagnostics.OUTCOME_RETURNED_FALSE, harness.diagnostics.snapshotFor(serverId).lastOutcome)
+    }
+
+    @Test
+    fun `nowPlaying returning false is recorded as SCROBBLE_REJECTED_FALSE rather than silent success`() = runTest {
+        val harness = createHarness(policy = trackEndPolicy)
+        harness.api.nowPlayingReturnFalse = true
+        val song = richSong(id = "tr_np_false", durationMs = 120_000L)
+
+        harness.tracker.onTrackSelected(song)
+        harness.tracker.onPlaybackSample(positionMs = 0L, isPlaying = true, durationMs = 120_000L)
+        runCurrent()
+
+        assertEquals(1, harness.api.nowPlayingRequests.size)
+        val snap = harness.diagnostics.snapshotFor(serverId)
+        assertEquals(ScrobbleDiagnostics.OUTCOME_RETURNED_FALSE, snap.lastOutcome)
+        assertEquals(ScrobbleDiagnostics.CODE_SCROBBLE_REJECTED_FALSE, snap.lastFailureCode)
+    }
+
+    @Test
+    fun `late duration resolution recalculates threshold, nextPollDelayMs, and triggers submission even on rebase sample while preserving payload and context`() =
+        runTest {
+            val harness = createHarness(policy = PluginScrobblePolicy.DEFAULT)
+            val song = richSong(id = "tr_late_dur", durationMs = 0L)
+            val ctx = ScrobbleSourceContext(ScrobbleSourceType.PLAYLIST, "pl_99", "Late Duration Mix")
+
+            harness.tracker.onTrackSelected(song, sourceContext = ctx, initialPositionMs = 0L)
+            harness.tracker.onPlaybackSample(positionMs = 0L, isPlaying = true, durationMs = 0L)
+            runCurrent()
+
+            // Unknown duration -> fallback threshold 240_000ms.
+            val initialSnap = harness.tracker.activeSessionSnapshot()
+            assertTrue(initialSnap.hasActiveSession)
+            assertEquals(serverId, initialSnap.serverId)
+            assertEquals(240_000L, initialSnap.thresholdMs)
+            assertFalse(initialSnap.submissionTriggered)
+            assertEquals("threshold", initialSnap.submissionTiming)
+            assertEquals(240_000L, harness.tracker.nextPollDelayMs(song, resolvedDurationMs = 0L, minPollIntervalMs = 250L))
+
+            // Listen 65s with duration still unknown -> not submitted yet.
+            harness.advance(65_000L)
+            harness.tracker.onPlaybackSample(positionMs = 65_000L, isPlaying = true, durationMs = 0L)
+            assertFalse(harness.tracker.hasSubmittedCurrentTrack)
+            assertEquals(175_000L, harness.tracker.nextPollDelayMs(song, resolvedDurationMs = 0L, minPollIntervalMs = 250L))
+
+            // Duration resolves late to 120s (threshold drops to 60s) during a rebase sample -> triggers immediately!
+            harness.tracker.onPlaybackSample(
+                positionMs = 65_000L,
+                isPlaying = false,
+                wantsPlayback = true,
+                durationMs = 120_000L,
+                rebasePosition = true,
+            )
+            runCurrent()
+            assertTrue(harness.tracker.hasSubmittedCurrentTrack)
+            val postSnap = harness.tracker.activeSessionSnapshot()
+            assertEquals(65_000L, postSnap.accumulatedListenMs)
+            assertEquals(60_000L, postSnap.thresholdMs)
+            assertTrue(postSnap.submissionTriggered)
+            assertNull(harness.tracker.nextPollDelayMs(song, resolvedDurationMs = 120_000L, minPollIntervalMs = 250L))
+
+            harness.drain()
+            val submitted = harness.api.submittedItems.single()
+            assertEquals(120_000L, submitted.durationMs)
+            assertEquals(120_000L, submitted.song.durationMs)
+            assertEquals("""{"vendorMid":"mid_tr_late_dur","opaque":42}""", submitted.song.sourcePayloadJson)
+            assertEquals(ctx, submitted.sourceContext)
+
+            harness.tracker.onTrackEnded(finalPositionMs = 65_000L, endReason = ScrobbleEndReason.STOPPED)
+            assertFalse(harness.tracker.activeSessionSnapshot().hasActiveSession)
+        }
+
+    @Test
+    fun `track_end serializes draft upsert before final submission and protects active draft from concurrent drain duplication`() =
+        runTest {
+            val draftEntered = CompletableDeferred<Unit>()
+            val releaseDraft = CompletableDeferred<Unit>()
+            val harness = createHarness(
+                policy = trackEndPolicy,
+                onUpsertDraftHook = {
+                    draftEntered.complete(Unit)
+                    releaseDraft.await()
+                },
+                deliverOnlinePageOnSubmit = true,
+            )
+            val song = richSong(id = "tr_fifo", durationMs = 120_000L)
+            harness.tracker.onTrackSelected(song, initialPositionMs = 0L)
+            harness.tracker.onPlaybackSample(positionMs = 0L, isPlaying = true, durationMs = 120_000L)
+            harness.advance(65_000L)
+            // Crosses threshold -> starts upsertDraft which suspends on releaseDraft.
+            harness.tracker.onPlaybackSample(positionMs = 65_000L, isPlaying = true, durationMs = 120_000L)
+            runCurrent()
+            draftEntered.await()
+
+            // Track ends immediately while upsertDraft is still suspended!
+            harness.advance(5_000L)
+            harness.tracker.onTrackEnded(finalPositionMs = 70_000L, endReason = ScrobbleEndReason.COMPLETED)
+            runCurrent()
+
+            // A concurrent drain() during in-flight settlement MUST NOT promote the draft or emit a duplicate!
+            assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, harness.drain())
+            assertTrue("Concurrent drain must not deliver in-flight draft", harness.api.submittedItems.isEmpty())
+
+            // Release the suspended draft write -> FIFO queue finishes upsertDraft, then promotes via submitEvent + sendOnlinePage!
+            releaseDraft.complete(Unit)
+            runCurrent()
+
+            assertEquals(1, harness.api.submittedItems.size)
+            val delivered = harness.api.submittedItems.single()
+            assertEquals(70_000L, delivered.playedDurationMs)
+            assertEquals(ScrobbleEndReason.COMPLETED, delivered.endReason)
+            assertTrue("No orphaned drafts or pending rows may remain", harness.repo.allRows().isEmpty())
+            assertTrue("Active draft key must be released after settlement", harness.activeDrafts.snapshot().isEmpty())
+        }
+
     private fun richSong(id: String, durationMs: Long): Song = Song(
         id = id,
         serverId = serverId,
@@ -511,6 +712,8 @@ class ScrobbleLifecycleAndDeliveryTest {
         delayFn: suspend (Long) -> Unit = {},
         maxPendingPerServer: Int = SyncMutationRepository.DEFAULT_MAX_PENDING_SCROBBLES_PER_SERVER,
         pendingTtlMs: Long = SyncMutationRepository.DEFAULT_PENDING_SCROBBLE_TTL_MS,
+        onUpsertDraftHook: (suspend () -> Unit)? = null,
+        deliverOnlinePageOnSubmit: Boolean = false,
     ): Harness {
         var epochMs = 1_760_000_000_000L
         var elapsedMs = 10_000L
@@ -552,10 +755,34 @@ class ScrobbleLifecycleAndDeliveryTest {
             epochClockMs = { epochMs },
             maxPendingPerServer = maxPendingPerServer,
             pendingTtlMs = pendingTtlMs,
+            deliverOnlinePage = { srv ->
+                if (deliverOnlinePageOnSubmit) {
+                    delivery.sendOnlinePage(srv) { true }
+                }
+            },
         )
+        val sink: ScrobbleSubmissionSink = if (onUpsertDraftHook == null) {
+            reporter
+        } else {
+            object : ScrobbleSubmissionSink {
+                override suspend fun submit(serverId: ServerId, songId: String, playedAtEpochMs: Long) =
+                    reporter.submit(serverId, songId, playedAtEpochMs)
+
+                override suspend fun submitEvent(event: ScrobbleSubmissionEvent) =
+                    reporter.submitEvent(event)
+
+                override suspend fun upsertDraft(event: ScrobbleSubmissionEvent) {
+                    onUpsertDraftHook()
+                    reporter.upsertDraft(event)
+                }
+
+                override suspend fun deleteDraft(serverId: ServerId, sessionKey: String) =
+                    reporter.deleteDraft(serverId, sessionKey)
+            }
+        }
         val tracker = ScrobbleTracker(
             sourceRegistry = api,
-            submissionSink = reporter,
+            submissionSink = sink,
             canSendNowPlaying = flowOf(true),
             epochClockMs = { epochMs },
             elapsedClockMs = { elapsedMs },
@@ -615,6 +842,8 @@ class ScrobbleLifecycleAndDeliveryTest {
         val deliveredBatchSizes = mutableListOf<Int>()
         val submittedItems = mutableListOf<PluginScrobbleItem>()
         var failWith: Exception? = null
+        var returnFalsePredicate: (PluginScrobbleRequest) -> Boolean = { false }
+        var nowPlayingReturnFalse: Boolean = false
 
         override fun capabilitiesFor(serverId: ServerId): SourceCapabilities =
             SourceCapabilities.PLUGIN_DEFAULT.copy(supportsScrobble = true)
@@ -626,10 +855,13 @@ class ScrobbleLifecycleAndDeliveryTest {
         override suspend fun scrobble(serverId: ServerId, request: PluginScrobbleRequest): Result<Boolean> {
             if (!request.submission) {
                 nowPlayingRequests += request
-                return Result.success(true)
+                return Result.success(!nowPlayingReturnFalse)
             }
             batchCalls += request
             failWith?.let { return Result.failure(it) }
+            if (returnFalsePredicate(request)) {
+                return Result.success(false)
+            }
             deliveredBatchSizes += request.items.size
             submittedItems += request.items
             return Result.success(true)

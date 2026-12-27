@@ -34,16 +34,19 @@ internal class TrackScrobbleSession(
 ) {
     val mediaType: ScrobbleMediaType =
         if (song.isPodcastEpisode) ScrobbleMediaType.PODCAST_EPISODE else ScrobbleMediaType.SONG
+    @Volatile
     var durationMs: Long = song.durationMs
     var startedAtEpochMs: Long? = null
     var startPositionMs: Long? = initialPositionMs
     var lastObservedPositionMs: Long = initialPositionMs ?: 0L
     var lastDiscontinuityOldPositionMs: Long? = null
     var lastSpeed: Float = 1f
+    @Volatile
     var accumulatedListenMs: Double = 0.0
     var sample: TrackScrobbleSample? = null
     val isPlaying = MutableStateFlow(false)
     val nowPlayingFailures = AtomicInteger()
+    @Volatile
     var submissionTriggered: Boolean = false
     var draftPersisted: Boolean = false
     var draftSessionKey: String? = null
@@ -54,6 +57,9 @@ internal class TrackScrobbleSession(
 
     fun sessionKeyFor(startedAt: Long): String = "${song.id}:$startedAt"
 
+    fun songWithResolvedDuration(): Song =
+        if (song.durationMs <= 0L && durationMs > 0L) song.copy(durationMs = durationMs) else song
+
     fun toSubmissionEvent(
         startedAt: Long,
         endedAt: Long?,
@@ -63,7 +69,7 @@ internal class TrackScrobbleSession(
         sessionKey: String,
         isDraft: Boolean,
     ): ScrobbleSubmissionEvent = ScrobbleSubmissionEvent(
-        song = song,
+        song = songWithResolvedDuration(),
         playedAtEpochMs = startedAt,
         startedAtEpochMs = startedAt,
         endedAtEpochMs = endedAt,
@@ -154,12 +160,12 @@ internal suspend fun publishTrackNowPlaying(
         }
         try {
             val registry = sourceRegistry ?: return
-            registry.scrobble(
+            val accepted = registry.scrobble(
                 serverId = serverId,
                 request = PluginScrobbleRequest(
                     items = listOf(
                         PluginScrobbleItem(
-                            song = session.song,
+                            song = session.songWithResolvedDuration(),
                             playedAtEpochMs = epochClockMs(),
                             startedAtEpochMs = session.startedAtEpochMs,
                             durationMs = session.durationMs.takeIf { it > 0L },
@@ -175,6 +181,9 @@ internal suspend fun publishTrackNowPlaying(
                     submission = false,
                 ),
             ).getOrThrow()
+            if (!accepted) {
+                throw ScrobbleRejectedFalseException("Now-playing hook returned false")
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {

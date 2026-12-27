@@ -74,6 +74,9 @@ internal class OfflineSyncDelivery internal constructor(
 
     suspend fun sendOnlinePage(serverId: ServerId, canSend: suspend () -> Boolean) {
         if (!supportsScrobble(serverId) || !isHistorySyncEnabled(serverId) || !canSend()) return
+        runSuspendCatching {
+            repository.promoteOrphanScrobbleDrafts(activeDraftSessionKeysProvider())
+        }
         val delivered = sendScrobblePage(serverId, canSend)
         if (delivered.deliveredItems > 0) {
             diagnostics.delivered(batches = 1, items = delivered.deliveredItems)
@@ -174,13 +177,16 @@ internal class OfflineSyncDelivery internal constructor(
         val ids = batch.map { it.id }
         try {
             val registry = sourceRegistry ?: return PageResult(Outcome.COMPLETE)
-            registry.scrobble(
+            val accepted = registry.scrobble(
                 serverId = serverId,
                 request = PluginScrobbleRequest(
                     items = batch.map { record -> record.toPluginScrobbleItem(serverId) },
                     submission = true,
                 ),
             ).getOrThrow()
+            if (!accepted) {
+                throw ScrobbleRejectedFalseException()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -263,6 +269,25 @@ internal class OfflineSyncDelivery internal constructor(
                 else -> Unit
             }
         }
+        if (error is ScrobbleRejectedFalseException) {
+            if (batch.size != 1) {
+                diagnostics.retained(batch.size, error, serverId)
+                isolateScrobbles.add(serverId)
+                return Outcome.MORE
+            }
+            if (batch.single().retryCount >= MAX_FALSE_REJECTION_RETRIES) {
+                withContext(NonCancellable) { repository.quarantineScrobble(batch.single().id) }
+                diagnostics.quarantined(error, serverId)
+                budget.succeeded(serverId)
+                if (hasMore) return Outcome.MORE
+                isolateScrobbles.remove(serverId)
+                return Outcome.COMPLETE
+            }
+            budget.failed(serverId, error)
+            diagnostics.retained(batch.size, error, serverId)
+            repository.incrementScrobbleRetry(ids)
+            return Outcome.RETRY
+        }
         if (error.isDefinitiveItemRejection()) {
             // A rejected batch does not identify a row. Probe individually, at the same request rate.
             if (batch.size != 1) {
@@ -316,5 +341,6 @@ internal class OfflineSyncDelivery internal constructor(
 
     private companion object {
         const val MAX_ROUNDS = 8
+        const val MAX_FALSE_REJECTION_RETRIES = 2
     }
 }

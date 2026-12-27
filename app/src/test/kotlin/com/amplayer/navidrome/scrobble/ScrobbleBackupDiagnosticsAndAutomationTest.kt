@@ -14,10 +14,12 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.playback.sync.ActiveScrobbleSessionSnapshot
 import com.amplayer.navidrome.core.playback.sync.ScrobbleDiagnostics
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
+import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginScrobblePolicy
@@ -42,10 +44,12 @@ import com.amplayer.navidrome.ui.settings.TARGET_SCROBBLE_HISTORY_SYNC
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -204,6 +208,154 @@ class ScrobbleBackupDiagnosticsAndAutomationTest {
             assertTrue(section.contains("pendingQueueCount=7"))
             assertTrue(section.contains("lastFailureCode:RATE_LIMITED"))
             assertFalse(section.contains("token=abc"))
+        }
+
+    @Test
+    fun `ScrobbleDiagnosticsSource enumerates all installed scrobble sources with policy, auth, outcome, and redacted active session`() =
+        runTest {
+            val activeServerId = ServerId.forPlugin("alpha.music@main")
+            val idleServerId = ServerId.forPlugin("beta.music@main")
+            val nonScrobbleServerId = ServerId.forPlugin("gamma.plain@main")
+            val disabledServerId = ServerId.forPlugin("delta.disabled@main")
+
+            val installedPlugins = listOf(
+                InstalledPlugin(
+                    pluginId = "alpha.music@main",
+                    name = "Alpha Music",
+                    kind = PluginKind.PRIMARY,
+                    capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                        supportsScrobble = true,
+                        supportsUserAuth = true,
+                    ),
+                    authState = PluginAuthState(loggedIn = true),
+                    scrobblePolicy = PluginScrobblePolicy(
+                        supportsNowPlaying = true,
+                        submissionTiming = ScrobbleSubmissionTiming.TRACK_END,
+                        minListenSeconds = 45,
+                        minListenRatio = 0.6,
+                        maxBatchSize = 20,
+                    ),
+                ),
+                InstalledPlugin(
+                    pluginId = "beta.music@main",
+                    name = "Beta Music",
+                    kind = PluginKind.PRIMARY,
+                    capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                        supportsScrobble = true,
+                        supportsUserAuth = true,
+                    ),
+                    authState = PluginAuthState(loggedIn = false),
+                    scrobblePolicy = PluginScrobblePolicy(
+                        supportsNowPlaying = false,
+                        submissionTiming = ScrobbleSubmissionTiming.THRESHOLD,
+                        minListenSeconds = 30,
+                        minListenRatio = 0.5,
+                        maxBatchSize = 10,
+                    ),
+                ),
+                InstalledPlugin(
+                    pluginId = "gamma.plain@main",
+                    name = "Gamma Plain",
+                    kind = PluginKind.PRIMARY,
+                    capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsScrobble = false),
+                ),
+                InstalledPlugin(
+                    pluginId = "delta.disabled@main",
+                    name = "Delta Disabled",
+                    kind = PluginKind.PRIMARY,
+                    capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                        supportsScrobble = true,
+                        supportsUserAuth = false,
+                    ),
+                ),
+            )
+
+            val diag = ScrobbleDiagnostics()
+            diag.recordServerDelivered(activeServerId, items = 3)
+            diag.retained(
+                items = 1,
+                error = PluginSourceException(
+                    code = PluginErrorCode.NETWORK,
+                    message = "https://secret.example/scrobble?cookie=xyz&title=SecretSong",
+                ),
+                serverId = disabledServerId,
+            )
+
+            val settings = PlaybackSettings(
+                scrobbleHistorySyncEnabled = true,
+                disabledScrobbleServerIds = setOf(disabledServerId.value),
+            )
+            val source = ScrobbleDiagnosticsSource(
+                settingsProvider = { settings },
+                snapshotsProvider = diag::allSnapshots,
+                pendingCountProvider = { id -> if (id == disabledServerId) 2 else 0 },
+                installedPluginsProvider = { installedPlugins },
+                activeSessionProvider = {
+                    ActiveScrobbleSessionSnapshot(
+                        hasActiveSession = true,
+                        serverId = activeServerId,
+                        accumulatedListenMs = 38_000L,
+                        thresholdMs = 60_000L,
+                        submissionTriggered = false,
+                        submissionTiming = ScrobbleSubmissionTiming.TRACK_END.wireKey,
+                    )
+                },
+            )
+
+            // Gate OFF -> servers empty and activeSession.hasActiveSession == false.
+            val gatedOff = Json.parseToJsonElement(source.collectSnapshotJson("corr-off", 4096)).jsonObject
+            assertFalse(gatedOff["active"]!!.jsonPrimitive.boolean)
+            assertTrue(gatedOff["servers"]!!.jsonArray.isEmpty())
+            assertFalse(gatedOff["activeSession"]!!.jsonObject["hasActiveSession"]!!.jsonPrimitive.boolean)
+
+            // Gate ON -> enumerates alpha, beta (even with zero snapshot events!), delta; excludes non-scrobble gamma.
+            DiagnosticsGate.enable(DiagnosticsGate.BIT_PLAYBACK)
+            val rawJson = source.collectSnapshotJson("corr-on", 4096)
+            assertFalse(rawJson.contains("cookie=xyz"))
+            assertFalse(rawJson.contains("SecretSong"))
+            assertFalse(rawJson.contains("https://"))
+
+            val parsed = Json.parseToJsonElement(rawJson).jsonObject
+            val servers = parsed["servers"]!!.jsonArray.associateBy { it.jsonObject["serverId"]!!.jsonPrimitive.content }
+            assertEquals(setOf(activeServerId.value, idleServerId.value, disabledServerId.value), servers.keys)
+            assertFalse(nonScrobbleServerId.value in servers)
+
+            val alpha = servers[activeServerId.value]!!.jsonObject
+            assertTrue(alpha["supportsScrobble"]!!.jsonPrimitive.boolean)
+            assertTrue(alpha["isAuthenticated"]!!.jsonPrimitive.boolean)
+            assertTrue(alpha["serverSyncEnabled"]!!.jsonPrimitive.boolean)
+            assertEquals("ok", alpha["lastOutcome"]!!.jsonPrimitive.content)
+            assertNull(alpha["lastFailureCode"])
+            assertEquals(3L, alpha["deliveredItemsCount"]!!.jsonPrimitive.long)
+            val alphaPolicy = alpha["policySummary"]!!.jsonObject
+            assertEquals("track_end", alphaPolicy["timing"]!!.jsonPrimitive.content)
+            assertTrue(alphaPolicy["supportsNowPlaying"]!!.jsonPrimitive.boolean)
+            assertEquals(45, alphaPolicy["minListenSec"]!!.jsonPrimitive.int)
+            assertEquals(0.6, alphaPolicy["minListenRatio"]!!.jsonPrimitive.double, 0.0001)
+            assertEquals(20, alphaPolicy["maxBatchSize"]!!.jsonPrimitive.int)
+
+            val beta = servers[idleServerId.value]!!.jsonObject
+            assertTrue(beta["supportsScrobble"]!!.jsonPrimitive.boolean)
+            assertFalse(beta["isAuthenticated"]!!.jsonPrimitive.boolean)
+            assertEquals("threshold", beta["policySummary"]!!.jsonObject["timing"]!!.jsonPrimitive.content)
+            assertFalse(beta["policySummary"]!!.jsonObject["supportsNowPlaying"]!!.jsonPrimitive.boolean)
+            assertNull(beta["lastOutcome"])
+
+            val delta = servers[disabledServerId.value]!!.jsonObject
+            assertTrue(delta["supportsScrobble"]!!.jsonPrimitive.boolean)
+            assertTrue(delta["isAuthenticated"]!!.jsonPrimitive.boolean)
+            assertFalse(delta["serverSyncEnabled"]!!.jsonPrimitive.boolean)
+            assertEquals(2, delta["pendingQueueCount"]!!.jsonPrimitive.int)
+            assertEquals("NETWORK", delta["lastOutcome"]!!.jsonPrimitive.content)
+            assertEquals("NETWORK", delta["lastFailureCode"]!!.jsonPrimitive.content)
+
+            val activeSession = parsed["activeSession"]!!.jsonObject
+            assertTrue(activeSession["hasActiveSession"]!!.jsonPrimitive.boolean)
+            assertEquals(activeServerId.value, activeSession["serverId"]!!.jsonPrimitive.content)
+            assertEquals(38_000L, activeSession["accumulatedListenMs"]!!.jsonPrimitive.long)
+            assertEquals(60_000L, activeSession["thresholdMs"]!!.jsonPrimitive.long)
+            assertFalse(activeSession["submissionTriggered"]!!.jsonPrimitive.boolean)
+            assertEquals("track_end", activeSession["submissionTiming"]!!.jsonPrimitive.content)
         }
 
     @Test

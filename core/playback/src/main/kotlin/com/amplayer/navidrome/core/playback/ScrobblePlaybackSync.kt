@@ -91,6 +91,9 @@ internal class ScrobblePlaybackSync(
                     else -> ScrobbleEndReason.SKIPPED
                 }
                 endScrobbleTrack(oldPosition.positionMs, endReason)
+            } else if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                // Single-track repeat wraps to the same mediaId; settle the completed round with its exact end position.
+                endScrobbleTrack(oldPosition.positionMs, ScrobbleEndReason.COMPLETED)
             } else {
                 scrobbleTracker.onPositionDiscontinuity(oldPosition.positionMs, newPosition.positionMs)
             }
@@ -129,14 +132,15 @@ internal class ScrobblePlaybackSync(
             endScrobbleTrack(scrobblePosition(exo), reason)
             return
         }
-        if (scrobbleQueueItemId != item.queueItemId) {
+        if (scrobbleQueueItemId != item.queueItemId || !scrobbleTracker.hasActiveSessionFor(item.song)) {
             scrobbleTracker.onTrackSelected(
                 song = item.song,
                 sourceContext = resolveScrobbleSourceContext(item, snapshot.sourceContext),
                 initialPositionMs = exo.currentPosition.coerceAtLeast(0L),
             )
-            scrobbleQueueItemId = item.queueItemId
+            scrobbleQueueItemId = item.queueItemId.takeIf { scrobbleTracker.hasActiveSessionFor(item.song) }
         }
+        if (scrobbleQueueItemId == null) return
         samplePlayback(exo, rebasePosition)
     }
 
@@ -147,12 +151,23 @@ internal class ScrobblePlaybackSync(
         song: Song?,
         minPollIntervalMs: Long,
     ): Long? {
-        if (isInternalMutation || scrobblePosition(exo) == null) return null
-        samplePlayback(exo)
-        return if (song != null && scrobbleTracker.shouldTrackSong(song)) {
+        if (isInternalMutation) return null
+        val currentItem = currentQueueSnapshotProvider().currentItem
+        val needsResync = scrobblePosition(exo) == null ||
+            currentItem == null ||
+            currentItem.queueItemId != scrobbleQueueItemId ||
+            !scrobbleTracker.hasActiveSessionFor(currentItem.song)
+        if (needsResync) {
+            syncPlayback(exo)
+            if (scrobblePosition(exo) == null) return null
+        } else {
+            samplePlayback(exo)
+        }
+        val activeSong = song ?: currentItem?.song
+        return if (activeSong != null && scrobbleTracker.shouldTrackSong(activeSong)) {
             scrobbleTracker.nextPollDelayMs(
-                song = song,
-                resolvedDurationMs = resolveDurationMs(exo, song),
+                song = activeSong,
+                resolvedDurationMs = resolveDurationMs(exo, activeSong),
                 minPollIntervalMs = minPollIntervalMs,
             )
         } else {
@@ -176,7 +191,9 @@ internal class ScrobblePlaybackSync(
     }
 
     private fun samplePlayback(exo: Player, rebasePosition: Boolean = false) {
-        val song = currentQueueSnapshotProvider().currentItem?.song ?: return
+        val item = currentQueueSnapshotProvider().currentItem ?: return
+        if (exo.currentMediaItem?.mediaId != item.queueItemId) return
+        val song = item.song
         val positionMs = exo.currentPosition
         val durationMs = resolveDurationMs(exo, song)
         val speed = exo.playbackParameters.speed
