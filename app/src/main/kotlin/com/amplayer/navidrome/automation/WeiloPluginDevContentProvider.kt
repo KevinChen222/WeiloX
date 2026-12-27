@@ -25,7 +25,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 class WeiloPluginDevContentProvider : ContentProvider() {
 
@@ -100,9 +99,11 @@ class WeiloPluginDevContentProvider : ContentProvider() {
                 Binder.restoreCallingIdentity(token)
             }
         }
-        val idCheck = AdbCallerGuard.validateRequestId(route.requestId)
-        if (idCheck is RequestIdValidationResult.Invalid) {
-            throw IllegalArgumentException(idCheck.reason)
+        if (route !is PluginDevUriRoute.PendingList) {
+            val idCheck = AdbCallerGuard.validateRequestId(route.requestId)
+            if (idCheck is RequestIdValidationResult.Invalid) {
+                throw IllegalArgumentException(idCheck.reason)
+            }
         }
 
         val token = Binder.clearCallingIdentity()
@@ -128,14 +129,20 @@ class WeiloPluginDevContentProvider : ContentProvider() {
                         )
                     }
                     val timeoutMs = extractTimeoutMs(uri)
-                    val resultJson = runBlocking(Dispatchers.IO) {
-                        coordinator.awaitResultJson(
-                            requestId = route.requestId,
-                            timeoutMs = timeoutMs,
+                    openAsyncResultReadPipe(
+                        coordinator = coordinator,
+                        requestId = route.requestId,
+                        timeoutMs = timeoutMs,
+                    )
+                }
+                is PluginDevUriRoute.PendingList -> {
+                    if (mode != MODE_READ_ONLY) {
+                        throw UnsupportedOperationException(
+                            "Pending list endpoint requires read mode ('r'), received '$mode'",
                         )
                     }
                     AdbCallerGuard.openUtf8ReadPipe(
-                        payload = resultJson,
+                        payload = coordinator.listPendingJson(),
                         ioDispatcher = Dispatchers.IO,
                         coroutineScope = ioScope,
                     )
@@ -171,7 +178,17 @@ class WeiloPluginDevContentProvider : ContentProvider() {
             }
         }
 
-        val pipe = ParcelFileDescriptor.createPipe()
+        val pipe = try {
+            ParcelFileDescriptor.createPipe()
+        } catch (err: IOException) {
+            coordinator.reportUploadFailure(
+                requestId = route.requestId,
+                errorCode = AdbPluginInstallErrorCodes.UPLOAD_FAILED,
+                failedStage = AdbPluginInstallErrorCodes.STAGE_UPLOAD,
+                hint = err.message ?: err.javaClass.simpleName,
+            )
+            throw err
+        }
         val readEnd = pipe[0]
         val writeEnd = pipe[1]
 
@@ -241,10 +258,41 @@ class WeiloPluginDevContentProvider : ContentProvider() {
         return exceeded
     }
 
+    private fun openAsyncResultReadPipe(
+        coordinator: AdbPluginInstallCoordinator,
+        requestId: String,
+        timeoutMs: Long,
+    ): ParcelFileDescriptor {
+        val pipe = ParcelFileDescriptor.createPipe()
+        val readEnd = pipe[0]
+        val writeEnd = pipe[1]
+        ioScope.launch {
+            var streamClosed = false
+            try {
+                val resultJson = coordinator.awaitResultJson(
+                    requestId = requestId,
+                    timeoutMs = timeoutMs,
+                )
+                ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { output ->
+                    streamClosed = true
+                    output.write(resultJson.toByteArray(Charsets.UTF_8))
+                    output.flush()
+                }
+            } catch (_: IOException) {
+                // Peer closed the read side before draining completed.
+            } finally {
+                if (!streamClosed) closeQuietly(writeEnd)
+            }
+        }
+        return readEnd
+    }
+
     private fun extractTimeoutMs(uri: Uri): Long {
         if (!uri.isHierarchical) return AdbPluginInstallCoordinator.DEFAULT_AWAIT_RESULT_TIMEOUT_MS
-        val raw = uri.getQueryParameter(QUERY_TIMEOUT_MS)?.trim()?.toLongOrNull()
-        return raw ?: AdbPluginInstallCoordinator.DEFAULT_AWAIT_RESULT_TIMEOUT_MS
+        return resolveWaitOrTimeoutMs(
+            waitMsParam = uri.getQueryParameter(QUERY_WAIT_MS),
+            timeoutMsParam = uri.getQueryParameter(QUERY_TIMEOUT_MS),
+        )
     }
 
     private fun requireAuthorizedCaller() {
@@ -282,9 +330,23 @@ class WeiloPluginDevContentProvider : ContentProvider() {
         const val MODE_WRITE_ONLY: String = "w"
         const val HARD_UPLOAD_CAP_BYTES: Int = AdbPluginInstallCoordinator.MAX_ZIP_BYTES + 65_536
         private const val STREAM_BUFFER_BYTES: Int = 16 * 1024
+        private const val QUERY_WAIT_MS: String = "waitMs"
         private const val QUERY_TIMEOUT_MS: String = "timeoutMs"
         private const val TEMP_PREFIX: String = "adb_plugin_upload_"
         private const val TEMP_SUFFIX: String = ".bin"
+
+        internal fun resolveWaitOrTimeoutMs(
+            waitMsParam: String?,
+            timeoutMsParam: String?,
+        ): Long {
+            val raw = waitMsParam?.trim()?.toLongOrNull()
+                ?: timeoutMsParam?.trim()?.toLongOrNull()
+                ?: return AdbPluginInstallCoordinator.DEFAULT_AWAIT_RESULT_TIMEOUT_MS
+            return raw.coerceIn(
+                AdbPluginInstallCoordinator.MIN_AWAIT_RESULT_TIMEOUT_MS,
+                AdbPluginInstallCoordinator.MAX_AWAIT_RESULT_TIMEOUT_MS,
+            )
+        }
     }
 }
 
@@ -302,6 +364,11 @@ internal sealed interface PluginDevUriRoute {
         override val previewOnly: Boolean,
     ) : PluginDevUriRoute
 
+    data object PendingList : PluginDevUriRoute {
+        override val requestId: String = ""
+        override val previewOnly: Boolean = false
+    }
+
     data object PluginExport : PluginDevUriRoute {
         override val requestId: String = ""
         override val previewOnly: Boolean = false
@@ -315,19 +382,33 @@ internal sealed interface PluginDevUriRoute {
                 ?.split('/')
                 ?.filter { it.isNotEmpty() }
                 .orEmpty()
-            if (segments.size == 3 && segments[0] == "v1" && segments[1] == "plugins" && segments[2] == "export") {
+            if (segments.size < 3 || segments[0] != "v1") return null
+            if (segments.size == 3 && segments[1] == "plugins" && segments[2] == "export") {
                 return PluginExport
             }
-            if (segments.size !in 3..4 || segments[0] != "v1") return null
-            val previewOnly = when (segments[1]) {
+            val normalized = if (
+                segments.size >= 4 &&
+                segments[1] == "plugins" &&
+                (segments[2] == "install" || segments[2] == "preview")
+            ) {
+                segments.subList(2, segments.size)
+            } else {
+                segments.subList(1, segments.size)
+            }
+            if (normalized.size !in 2..3) return null
+            val kind = normalized[0]
+            if (kind == "install" && normalized.size == 2 && normalized[1] == "pending") {
+                return PendingList
+            }
+            val previewOnly = when (kind) {
                 "install" -> false
                 "preview" -> true
                 else -> return null
             }
-            val requestId = segments[2]
-            return when (segments.size) {
-                3 -> Upload(requestId = requestId, previewOnly = previewOnly)
-                4 -> if (segments[3] == "result") {
+            val requestId = normalized[1]
+            return when (normalized.size) {
+                2 -> Upload(requestId = requestId, previewOnly = previewOnly)
+                3 -> if (normalized[2] == "result") {
                     Result(requestId = requestId, previewOnly = previewOnly)
                 } else {
                     null

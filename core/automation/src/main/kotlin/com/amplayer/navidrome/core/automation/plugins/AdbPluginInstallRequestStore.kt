@@ -109,23 +109,56 @@ internal class AdbPluginInstallRequestStore(
         record to entry
     }
 
-    fun snapshotAfterWait(
+    fun terminalResultOf(record: PluginInstallRequestRecord): AdbPluginInstallResult? = synchronized(lock) {
+        record.terminalResult
+    }
+
+    fun snapshotCurrent(
         record: PluginInstallRequestRecord,
         buildConfirmationResult: (PendingInstallEntry) -> AdbPluginInstallResult,
+        buildPendingResult: (PluginInstallRequestRecord) -> AdbPluginInstallResult,
     ): Pair<AdbPluginInstallResult, Boolean> = synchronized(lock) {
         record.terminalResult?.let { return@synchronized (it to false) }
-        if (isRecordExpiredLocked(record, clock.elapsedRealtimeMillis())) {
+        val now = clock.elapsedRealtimeMillis()
+        if (isRecordExpiredLocked(record, now)) {
             val hadPending = expireRecordLocked(record)
             val result = record.terminalResult ?: Redactor.expiredResult(record.requestId)
             return@synchronized (result to hadPending)
         }
         val pending = record.pending
-        val outcome = if (pending != null) {
-            buildConfirmationResult(pending)
-        } else {
-            Redactor.expiredResult(record.requestId)
+        if (pending != null) {
+            if (now >= pending.uiModel.expiresAtElapsedMs) {
+                val hadPending = expireRecordLocked(record)
+                val result = record.terminalResult ?: Redactor.expiredResult(
+                    record.requestId,
+                    pending.preview,
+                    pending.existing,
+                    pending.securityDelta,
+                )
+                return@synchronized (result to hadPending)
+            }
+            return@synchronized (buildConfirmationResult(pending) to false)
         }
-        outcome to false
+        buildPendingResult(record) to false
+    }
+
+    fun listActivePendingSnapshots(
+        buildConfirmationItem: (PluginInstallRequestRecord, PendingInstallEntry) -> AdbPendingPluginInstallItemDto,
+        buildInFlightItem: (PluginInstallRequestRecord) -> AdbPendingPluginInstallItemDto,
+    ): List<AdbPendingPluginInstallItemDto> = synchronized(lock) {
+        val now = clock.elapsedRealtimeMillis()
+        val active = ArrayList<AdbPendingPluginInstallItemDto>()
+        for (record in records.values) {
+            if (record.terminalResult != null || isRecordExpiredLocked(record, now)) continue
+            val pending = record.pending
+            if (pending != null) {
+                if (now >= pending.uiModel.expiresAtElapsedMs) continue
+                active += buildConfirmationItem(record, pending)
+            } else {
+                active += buildInFlightItem(record)
+            }
+        }
+        active
     }
 
     fun completeIfRegistered(requestId: String, result: AdbPluginInstallResult) {

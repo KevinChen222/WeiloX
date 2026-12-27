@@ -17,6 +17,9 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 enum class AdbPluginInstallStatus {
+    @SerialName("pending")
+    PENDING,
+
     @SerialName("installed")
     INSTALLED,
 
@@ -43,7 +46,7 @@ enum class AdbPluginInstallStatus {
     ;
 
     val isTerminal: Boolean
-        get() = this != CONFIRMATION_REQUIRED
+        get() = this != PENDING && this != CONFIRMATION_REQUIRED
 }
 
 /**
@@ -75,6 +78,8 @@ data class AdbPluginInstallResult(
     val contentChanged: Boolean? = null,
     val enabled: Boolean? = null,
     val securityDelta: AdbPluginSecurityDeltaDto? = null,
+    val remainingTtlMs: Long? = null,
+    val isForeground: Boolean? = null,
     val warnings: List<String> = emptyList(),
     val errorCode: String? = null,
     val failedStage: String? = null,
@@ -84,6 +89,45 @@ data class AdbPluginInstallResult(
         const val SCHEMA_VERSION: Int = 1
     }
 }
+
+/**
+ * Redacted summary of an active in-flight upload or confirmation-waiting install request returned
+ * by `GET /v1/install/pending`. Contains zero local paths, script source, cookies, or credentials.
+ */
+@Serializable
+data class AdbPendingPluginInstallItemDto(
+    val requestId: String,
+    val status: AdbPluginInstallStatus,
+    val previewOnly: Boolean = false,
+    val pluginId: String? = null,
+    val packageId: String? = null,
+    val pluginName: String? = null,
+    val previousVersion: String? = null,
+    val version: String? = null,
+    val contentSha256: String? = null,
+    val supportsMultiInstance: Boolean? = null,
+    val isUpdate: Boolean? = null,
+    val securityDelta: AdbPluginSecurityDeltaDto? = null,
+    val warnings: List<String> = emptyList(),
+    val remainingTtlMs: Long,
+    val isForeground: Boolean,
+    val hint: String? = null,
+)
+
+/**
+ * Redacted wire payload for `GET /v1/install/pending`.
+ */
+@Serializable
+data class AdbPendingPluginInstallsResponse(
+    val schemaVersion: Int = AdbPluginInstallResult.SCHEMA_VERSION,
+    val ok: Boolean = true,
+    val isForeground: Boolean,
+    val totalCount: Int,
+    val items: List<AdbPendingPluginInstallItemDto> = emptyList(),
+    val errorCode: String? = null,
+    val failedStage: String? = null,
+    val hint: String? = null,
+)
 
 /**
  * Redacted confirmation payload exposed to the local UI confirmation dialog.
@@ -164,6 +208,8 @@ object AdbPluginInstallErrorCodes {
 
     const val HINT_APP_NOT_IN_FOREGROUND: String = "app_not_in_foreground"
     const val HINT_AWAITING_USER_CONFIRMATION: String = "awaiting_user_confirmation"
+    const val HINT_UPLOAD_IN_PROGRESS: String = "upload_in_progress"
+    const val HINT_PROCESSING_IN_PROGRESS: String = "processing_in_progress"
 }
 
 /**

@@ -11,7 +11,6 @@ import com.amplayer.navidrome.core.automation.session.MonotonicClock
 import com.amplayer.navidrome.core.automation.transport.AdbCallerGuard
 import com.amplayer.navidrome.core.automation.transport.RequestIdValidationResult
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
-import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginInstallOptions
 import com.amplayer.navidrome.core.source.PluginInstallSecurityDelta
@@ -39,7 +38,7 @@ class AdbPluginInstallCoordinator private constructor(
     private val lifecycleGuard: AutomationLifecycleGuard,
     private val clock: MonotonicClock,
     private val confirmationTimeoutMs: Long,
-    resultTtlMs: Long,
+    private val resultTtlMs: Long,
 ) {
     @Inject
     constructor(
@@ -171,8 +170,9 @@ class AdbPluginInstallCoordinator private constructor(
 
     /**
      * Read-only result waiter for `/v1/install/<requestId>/result` and `/v1/preview/<requestId>/result`.
-     * Never triggers or retries installation; returns `confirmation_required` without cancelling
-     * a pending confirmation if the user has not responded before [timeoutMs] elapses.
+     * Never triggers or retries installation; returns `pending` while uploading/staging or
+     * `confirmation_required` when awaiting user confirmation without cancelling either state.
+     * Supports `timeoutMs = 0` (`?waitMs=0`) for immediate non-blocking status polling.
      */
     suspend fun awaitResultJson(requestId: String, timeoutMs: Long = DEFAULT_AWAIT_RESULT_TIMEOUT_MS): String =
         AutomationJson.encodeToString(awaitResult(requestId = requestId, timeoutMs = timeoutMs))
@@ -189,30 +189,57 @@ class AdbPluginInstallCoordinator private constructor(
             return Redactor.failedResult(requestId, Codes.REQUEST_NOT_FOUND, Codes.STAGE_VALIDATE)
         }
 
+        if (clampedTimeoutMs == 0L) {
+            return snapshotRecord(record)
+        }
+        store.terminalResultOf(record)?.let { return it }
+
         val startMs = clock.elapsedRealtimeMillis()
         val uploadDone = withTimeoutOrNull(clampedTimeoutMs) {
             record.uploadBarrier.await()
             true
         }
         if (uploadDone == null) {
-            return Redactor.failedResult(requestId, Codes.UPLOAD_TIMEOUT, Codes.STAGE_UPLOAD)
+            clearAwaitingConfirmations(store.expireStaleConfirmations())
+            return snapshotRecord(record)
         }
-        record.terminalResult?.let { return it }
+        store.terminalResultOf(record)?.let { return it }
 
         val remainingWaitMs = (clampedTimeoutMs - (clock.elapsedRealtimeMillis() - startMs).coerceAtLeast(0L)).coerceAtLeast(0L)
         val terminal = if (remainingWaitMs > 0L) {
             withTimeoutOrNull(remainingWaitMs) { record.terminalDeferred.await() }
         } else {
-            record.terminalResult
+            store.terminalResultOf(record)
         }
         if (terminal != null) return terminal
 
         clearAwaitingConfirmations(store.expireStaleConfirmations())
-        val (result, clearedAfterWait) = store.snapshotAfterWait(record) { pending ->
-            buildConfirmationRequiredResult(requestId, pending)
+        return snapshotRecord(record)
+    }
+
+    /** Redacted list of active in-flight uploads and confirmation-waiting requests (`GET /v1/install/pending`). */
+    fun listPendingJson(): String = AutomationJson.encodeToString(listPending())
+
+    /** Typed counterpart to [listPendingJson]. */
+    fun listPending(): AdbPendingPluginInstallsResponse {
+        clearAwaitingConfirmations(store.expireStaleConfirmations())
+        val isForeground = lifecycleGuard.state.value.isForeground
+        val denied = when {
+            !sessionManager.isSessionActive() -> Codes.SESSION_INACTIVE
+            !sessionManager.hasScope(AdbAutomationScope.PLUGIN_INSTALL) -> Codes.SCOPE_DENIED
+            else -> null
         }
-        if (clearedAfterWait) lifecycleGuard.endAwaitingUserConfirmation(requestId)
-        return result
+        if (denied != null) {
+            return AdbPendingPluginInstallsResponse(
+                ok = false, isForeground = isForeground, totalCount = 0,
+                errorCode = denied, failedStage = Codes.STAGE_AUTH,
+            )
+        }
+        val items = store.listActivePendingSnapshots(
+            buildConfirmationItem = { record, pending -> buildPendingConfirmationItem(record, pending) },
+            buildInFlightItem = { record -> buildInFlightPendingItem(record) },
+        )
+        return AdbPendingPluginInstallsResponse(ok = true, isForeground = isForeground, totalCount = items.size, items = items)
     }
 
     private suspend fun processClaimedUpload(
@@ -237,48 +264,17 @@ class AdbPluginInstallCoordinator private constructor(
                 store.completeTerminal(record, failed)
                 return@withLock failed
             }
-            val existing = findExistingForPreview(manager, preview)
+            val existing = AdbPluginInstallResultBuilder.findExistingForPreview(manager, preview)
             val delta = PluginInstallSecurityDelta.evaluate(existing, preview)
-            val deltaDto = delta.toAdbDto()
-            val safeWarnings = Redactor.sanitizeWarnings(preview.warnings)
-            val packageId = preview.pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR)
 
             if (previewOnly) {
-                val validated = AdbPluginInstallResult(
-                    requestId = requestId,
-                    ok = true,
-                    status = AdbPluginInstallStatus.VALIDATED,
-                    pluginId = preview.pluginId,
-                    packageId = packageId,
-                    supportsMultiInstance = preview.supportsMultiInstance,
-                    previousVersion = existing?.version,
-                    version = preview.version,
-                    contentSha256 = preview.sha256Digest,
-                    contentChanged = !PluginInstallSecurityDelta.isContentUnchanged(existing, preview.sha256Digest),
-                    enabled = existing?.enabled,
-                    securityDelta = deltaDto,
-                    warnings = safeWarnings,
-                )
+                val validated = AdbPluginInstallResultBuilder.buildValidatedResult(requestId, preview, existing, delta)
                 store.completeTerminal(record, validated)
                 return@withLock validated
             }
 
             if (PluginInstallSecurityDelta.isContentUnchanged(existing, preview.sha256Digest)) {
-                val unchanged = AdbPluginInstallResult(
-                    requestId = requestId,
-                    ok = true,
-                    status = AdbPluginInstallStatus.UNCHANGED,
-                    pluginId = preview.pluginId,
-                    packageId = packageId,
-                    supportsMultiInstance = preview.supportsMultiInstance,
-                    previousVersion = existing?.version,
-                    version = existing?.version ?: preview.version,
-                    contentSha256 = preview.sha256Digest,
-                    contentChanged = false,
-                    enabled = existing?.enabled,
-                    securityDelta = deltaDto,
-                    warnings = safeWarnings,
-                )
+                val unchanged = AdbPluginInstallResultBuilder.buildUnchangedResult(requestId, preview, existing, delta)
                 store.completeTerminal(record, unchanged)
                 return@withLock unchanged
             }
@@ -352,27 +348,7 @@ class AdbPluginInstallCoordinator private constructor(
                     -> Unit
                 }
                 lifecycleGuard.recordCommittedMutation(requestId)
-                val resolvedPkgId = imported.installedPackage?.packageId ?: imported.plugin.packageId
-                val resolvedMulti = imported.installedPackage?.supportsMultiInstance ?: preview.supportsMultiInstance
-                val result = AdbPluginInstallResult(
-                    requestId = requestId,
-                    ok = true,
-                    status = if (imported.replacedExisting || existing != null) {
-                        AdbPluginInstallStatus.UPDATED
-                    } else {
-                        AdbPluginInstallStatus.INSTALLED
-                    },
-                    pluginId = imported.plugin.pluginId,
-                    packageId = resolvedPkgId,
-                    supportsMultiInstance = resolvedMulti,
-                    previousVersion = existing?.version,
-                    version = imported.plugin.version ?: preview.version,
-                    contentSha256 = imported.plugin.contentSha256 ?: preview.sha256Digest,
-                    contentChanged = true,
-                    enabled = if (imported.createdInstance) imported.plugin.enabled else null,
-                    securityDelta = delta.toAdbDto(),
-                    warnings = Redactor.sanitizeWarnings(imported.warnings.ifEmpty { preview.warnings }),
-                )
+                val result = AdbPluginInstallResultBuilder.buildCommittedResult(requestId, imported, preview, existing, delta)
                 store.completeTerminal(record, result)
                 result
             },
@@ -410,50 +386,54 @@ class AdbPluginInstallCoordinator private constructor(
         for (id in requestIds) lifecycleGuard.endAwaitingUserConfirmation(id)
     }
 
-    private fun buildConfirmationRequiredResult(requestId: String, pending: PendingInstallEntry): AdbPluginInstallResult {
-        val lifecycle = lifecycleGuard.state.value
-        val hint = if (!lifecycle.isForeground || lifecycle.isKeyguardLocked || !lifecycle.isInteractive) {
-            Codes.HINT_APP_NOT_IN_FOREGROUND
-        } else {
-            Codes.HINT_AWAITING_USER_CONFIRMATION
-        }
-        return AdbPluginInstallResult(
-            requestId = requestId,
-            ok = false,
-            status = AdbPluginInstallStatus.CONFIRMATION_REQUIRED,
-            pluginId = pending.preview.pluginId,
-            packageId = pending.preview.pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR),
-            supportsMultiInstance = pending.preview.supportsMultiInstance,
-            previousVersion = pending.existing?.version,
-            version = pending.preview.version,
-            contentSha256 = pending.preview.sha256Digest,
-            contentChanged = true,
-            securityDelta = pending.securityDelta.toAdbDto(),
-            warnings = Redactor.sanitizeWarnings(pending.preview.warnings),
-            hint = hint,
+    private fun snapshotRecord(record: PluginInstallRequestRecord): AdbPluginInstallResult {
+        val (result, cleared) = store.snapshotCurrent(
+            record = record,
+            buildConfirmationResult = { pending -> buildConfirmationRequiredResult(record.requestId, pending) },
+            buildPendingResult = { current ->
+                AdbPluginInstallResultBuilder.buildPendingResult(
+                    record = current,
+                    nowMs = clock.elapsedRealtimeMillis(),
+                    resultTtlMs = resultTtlMs,
+                    lifecycle = lifecycleGuard.state.value,
+                )
+            },
         )
+        if (cleared) lifecycleGuard.endAwaitingUserConfirmation(record.requestId)
+        return result
     }
 
-    private fun findExistingForPreview(manager: PluginManager, preview: PluginPreviewInfo): InstalledPlugin? {
-        val direct = manager.installedPlugins.value.firstOrNull { it.pluginId == preview.pluginId }
-        if (direct != null) return direct
-        val packageId = preview.pluginId.substringBefore(ServerId.INSTANCE_SEPARATOR)
-        val pkg = manager.installedPackages.value.firstOrNull { it.packageId == packageId } ?: return null
-        return InstalledPlugin(
-            pluginId = pkg.packageId, serverId = ServerId.forPlugin(pkg.packageId), name = pkg.name,
-            author = pkg.author, version = pkg.version, srcUrl = pkg.srcUrl, kind = pkg.kind,
-            capabilities = pkg.capabilities, authSpec = pkg.authSpec, networkPolicy = pkg.networkPolicy,
-            requestPolicy = pkg.requestPolicy, packageFormat = pkg.packageFormat,
-            packageFileCount = pkg.packageFileCount, contentSha256 = pkg.contentSha256,
-            packageId = pkg.packageId, supportsMultiInstance = pkg.supportsMultiInstance,
+    private fun buildConfirmationRequiredResult(requestId: String, pending: PendingInstallEntry): AdbPluginInstallResult =
+        AdbPluginInstallResultBuilder.buildConfirmationRequiredResult(
+            requestId = requestId,
+            pending = pending,
+            nowMs = clock.elapsedRealtimeMillis(),
+            lifecycle = lifecycleGuard.state.value,
         )
-    }
+
+    private fun buildPendingConfirmationItem(
+        record: PluginInstallRequestRecord,
+        pending: PendingInstallEntry,
+    ): AdbPendingPluginInstallItemDto = AdbPluginInstallResultBuilder.buildPendingConfirmationItem(
+        record = record,
+        pending = pending,
+        nowMs = clock.elapsedRealtimeMillis(),
+        lifecycle = lifecycleGuard.state.value,
+    )
+
+    private fun buildInFlightPendingItem(record: PluginInstallRequestRecord): AdbPendingPluginInstallItemDto =
+        AdbPluginInstallResultBuilder.buildInFlightPendingItem(
+            record = record,
+            nowMs = clock.elapsedRealtimeMillis(),
+            resultTtlMs = resultTtlMs,
+            lifecycle = lifecycleGuard.state.value,
+        )
 
     companion object {
         const val MAX_SINGLE_JS_BYTES: Int = 2 * 1024 * 1024
         const val MAX_ZIP_BYTES: Int = 4_456_448
         const val DEFAULT_AWAIT_RESULT_TIMEOUT_MS: Long = 30_000L
-        const val MIN_AWAIT_RESULT_TIMEOUT_MS: Long = 50L
+        const val MIN_AWAIT_RESULT_TIMEOUT_MS: Long = 0L
         const val MAX_AWAIT_RESULT_TIMEOUT_MS: Long = 30_000L
         const val DEFAULT_CONFIRMATION_TIMEOUT_MS: Long = 120_000L
         const val DEFAULT_RESULT_TTL_MS: Long = 15L * 60_000L
