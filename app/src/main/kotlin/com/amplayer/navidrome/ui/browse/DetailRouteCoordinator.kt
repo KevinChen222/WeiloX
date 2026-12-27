@@ -46,7 +46,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Coordinates route-scoped Album, Artist, Playlist, and Podcast detail caches, optimistic star
- * overlays, and bounded pagination/sort maps (`<= 16` entries via [RouteDetailStateCache]).
+ * overlays, and bounded pagination/sort maps (`<= 48` entries via [RouteDetailStateCache]).
  */
 internal class DetailRouteCoordinator(
     private val scope: CoroutineScope,
@@ -77,10 +77,10 @@ internal class DetailRouteCoordinator(
     },
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
-    val albumDetailCache = RouteDetailStateCache<Album, AlbumWithSongs>(maxEntries = BROWSE_DETAIL_CACHE_LIMIT)
-    val artistDetailCache = RouteDetailStateCache<Artist, ArtistWithAlbums>(maxEntries = BROWSE_DETAIL_CACHE_LIMIT)
-    val playlistDetailCache = RouteDetailStateCache<Playlist, PlaylistWithSongs>(maxEntries = BROWSE_DETAIL_CACHE_LIMIT)
-    val podcastDetailCache = RouteDetailStateCache<Podcast, PluginPodcastDetail>(maxEntries = BROWSE_DETAIL_CACHE_LIMIT)
+    val albumDetailCache = RouteDetailStateCache<Album, AlbumWithSongs>(maxEntries = BROWSE_DETAIL_CACHE_LIMIT, clockMs = clockMs)
+    val artistDetailCache = RouteDetailStateCache<Artist, ArtistWithAlbums>(maxEntries = BROWSE_DETAIL_CACHE_LIMIT, clockMs = clockMs)
+    val playlistDetailCache = RouteDetailStateCache<Playlist, PlaylistWithSongs>(maxEntries = BROWSE_DETAIL_CACHE_LIMIT, clockMs = clockMs)
+    val podcastDetailCache = RouteDetailStateCache<Podcast, PluginPodcastDetail>(maxEntries = BROWSE_DETAIL_CACHE_LIMIT, clockMs = clockMs)
     val albumStarOverlay = DetailRouteStarOverlay()
     val artistStarOverlay = DetailRouteStarOverlay()
     val savedCheckCache = PluginCollectionSavedCheckCache(clockMs = clockMs)
@@ -89,14 +89,14 @@ internal class DetailRouteCoordinator(
         scope = scope, libraryRepository = libraryRepository,
         sessionCoordinator = sessionCoordinator, sourceRegistry = sourceRegistry,
         isOfflineMode = isOfflineMode, cacheLimit = BROWSE_DETAIL_CACHE_LIMIT,
-        onPluginArtistAvatarResolved = ::hydrateArtistAvatar,
+        onPluginArtistAvatarResolved = ::hydrateArtistAvatar, clockMs = clockMs,
     )
     private val pluginArtistSectionsCoordinator = PluginArtistSectionsCoordinator(
         scope = scope, sessionCoordinator = sessionCoordinator, sourceRegistry = sourceRegistry,
         isOfflineMode = isOfflineMode,
         currentAuthScope = { sid -> currentPluginLibraryState().takeIf { it.serverId == sid }?.let { it.authRevision to it.isLoggedIn } ?: (0L to false) },
         formatError = { error -> ErrorMessages.formatDetailLoadError(error, getString) },
-        cacheLimit = BROWSE_DETAIL_CACHE_LIMIT,
+        cacheLimit = BROWSE_DETAIL_CACHE_LIMIT, clockMs = clockMs,
     )
 
     private val detailRefreshEngine = DetailRefreshEngine(
@@ -111,6 +111,12 @@ internal class DetailRouteCoordinator(
 
     fun invalidateDetailFreshness(type: DetailRefreshEngine.DetailType, key: DetailRouteKey) {
         detailRefreshEngine.invalidate(type, key)
+        when (type) {
+            DetailRefreshEngine.DetailType.ALBUM -> albumDetailCache.invalidateFreshness(key)
+            DetailRefreshEngine.DetailType.ARTIST -> artistDetailCache.invalidateFreshness(key)
+            DetailRefreshEngine.DetailType.PLAYLIST -> playlistDetailCache.invalidateFreshness(key)
+            DetailRefreshEngine.DetailType.PODCAST -> podcastDetailCache.invalidateFreshness(key)
+        }
     }
 
     val commitLock: Any
@@ -182,7 +188,7 @@ internal class DetailRouteCoordinator(
                     if (reconciled.songs.isNotEmpty()) {
                         albumDetailCache.clearError(key)
                     }
-                    albumDetailCache.putDetail(key, reconciled, AlbumWithSongs::album)
+                    albumDetailCache.putDetailWithFreshness(key, reconciled, AlbumWithSongs::album, recordFresh = false)
                 }
             },
         )
@@ -211,7 +217,7 @@ internal class DetailRouteCoordinator(
                     if (reconciled.albums.isNotEmpty()) {
                         artistDetailCache.clearError(key)
                     }
-                    artistDetailCache.putDetail(key, reconciled, ArtistWithAlbums::artist)
+                    artistDetailCache.putDetailWithFreshness(key, reconciled, ArtistWithAlbums::artist, recordFresh = false)
                 }
             },
         )
@@ -247,8 +253,28 @@ internal class DetailRouteCoordinator(
     fun retryPluginArtistSection(serverId: ServerId, artist: Artist, sectionId: String) =
         pluginArtistSectionsCoordinator.retrySection(serverId, artist, sectionId)
 
-    fun onPluginAuthStateChanged(serverId: ServerId) = pluginArtistSectionsCoordinator.onAuthStateChanged(serverId)
-        .also { artistExtrasCoordinator.onAuthStateChanged(serverId) }
+    fun onPluginAuthStateChanged(serverId: ServerId) {
+        detailRefreshEngine.invalidateByServer(serverId)
+        pluginArtistSectionsCoordinator.onAuthStateChanged(serverId)
+        artistExtrasCoordinator.onAuthStateChanged(serverId)
+        savedCheckCache.invalidateByServer(serverId)
+        listOf(artistAlbumsLoadMoreJobs, artistSongsLoadMoreJobs, playlistSongsLoadMoreJobs, albumSongsLoadMoreJobs, podcastEpisodesLoadMoreJobs)
+            .forEach { jobs -> jobs.keys.filter { it.serverId == serverId }.forEach { jobs.remove(it)?.cancel() } }
+        albumDetailCache.invalidateByServer(serverId); artistDetailCache.invalidateByServer(serverId)
+        playlistDetailCache.invalidateByServer(serverId); podcastDetailCache.invalidateByServer(serverId)
+        artistPaginationStates.update { it.filterKeys { k -> k.serverId != serverId } }
+        playlistPaginationStates.update { it.filterKeys { k -> k.serverId != serverId } }
+        albumPaginationStates.update { it.filterKeys { k -> k.serverId != serverId } }
+        podcastPaginationStates.update { it.filterKeys { k -> k.serverId != serverId } }
+        podcastSortOrders.update { it.filterKeys { k -> k.serverId != serverId } }
+    }
+
+    fun evictDeletedPlaylist(key: DetailRouteKey) {
+        playlistSongsLoadMoreJobs.remove(key)?.cancel()
+        detailRefreshEngine.invalidate(DetailRefreshEngine.DetailType.PLAYLIST, key)
+        playlistDetailCache.invalidateKey(key)
+        playlistPaginationStates.update { if (key in it) it - key else it }
+    }
 
     fun loadMorePluginArtistAlbums(serverId: ServerId, artistId: String) {
         if (!serverId.isPluginId) return
@@ -527,7 +553,7 @@ internal class DetailRouteCoordinator(
                 if (observed.songs.isNotEmpty()) {
                     playlistDetailCache.clearError(key)
                 }
-                playlistDetailCache.putDetail(key, observed, PlaylistWithSongs::playlist)
+                playlistDetailCache.putDetailWithFreshness(key, observed, PlaylistWithSongs::playlist, recordFresh = false)
             },
         )
     }
@@ -550,18 +576,9 @@ internal class DetailRouteCoordinator(
         launchAlbumRefresh(key = key)
     }
 
-    fun ensureAlbumPrepared(
-        serverId: ServerId,
-        albumId: String,
-        fallbackSummary: Album? = null,
-    ) {
+    fun ensureAlbumPrepared(serverId: ServerId, albumId: String, fallbackSummary: Album? = null) {
         val key = DetailRouteKey(serverId = serverId, entityId = albumId)
-        if (fallbackSummary != null) {
-            albumDetailCache.seedSummary(key = key, summary = fallbackSummary, overwrite = false)
-        }
-        if (serverId.isPluginId && albumDetailCache.snapshot(key, AlbumWithSongs::album).detail?.songs?.isNotEmpty() == true) {
-            return
-        }
+        if (fallbackSummary != null) albumDetailCache.seedSummary(key = key, summary = fallbackSummary, overwrite = false)
         launchAlbumRefresh(key)
     }
 
@@ -601,9 +618,6 @@ internal class DetailRouteCoordinator(
             ?.let { mergeArtistSummary(existing = baseSeed, incoming = it) } ?: baseSeed
         val resolvedArtist = seedArtistCache(key = key, incoming = enrichedSeed)
         ensureArtistAuxiliaryData(serverId, resolvedArtist)
-        if (serverId.isPluginId && artistDetailCache.snapshot(key, ArtistWithAlbums::artist).detail?.albums?.isNotEmpty() == true) {
-            return
-        }
         launchArtistRefresh(key)
     }
 
@@ -700,13 +714,7 @@ internal class DetailRouteCoordinator(
     }
 
     fun ensurePlaylistPrepared(serverId: ServerId, playlistId: String) {
-        val key = DetailRouteKey(serverId = serverId, entityId = playlistId)
-        if (isRemotePluginPlaylist(serverId, playlistId) &&
-            playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).detail?.songs?.isNotEmpty() == true
-        ) {
-            return
-        }
-        launchPlaylistRefresh(key)
+        launchPlaylistRefresh(DetailRouteKey(serverId = serverId, entityId = playlistId))
     }
 
     fun refreshPlaylistRoute(serverId: ServerId, playlistId: String) {
@@ -771,22 +779,11 @@ internal class DetailRouteCoordinator(
         launchPodcastRefresh(key = key)
     }
 
-    fun ensurePodcastPrepared(
-        serverId: ServerId,
-        podcastId: String,
-        fallbackPodcast: Podcast? = null,
-    ) {
+    fun ensurePodcastPrepared(serverId: ServerId, podcastId: String, fallbackPodcast: Podcast? = null) {
         val key = DetailRouteKey(serverId = serverId, entityId = podcastId)
         if (fallbackPodcast != null) {
-            val normalized = if (fallbackPodcast.serverId == null) {
-                fallbackPodcast.copy(serverId = serverId)
-            } else {
-                fallbackPodcast
-            }
+            val normalized = if (fallbackPodcast.serverId == null) fallbackPodcast.copy(serverId = serverId) else fallbackPodcast
             podcastDetailCache.seedSummary(key = key, summary = normalized, overwrite = false)
-        }
-        if (podcastDetailCache.snapshot(key, PluginPodcastDetail::podcast).detail?.episodes?.isNotEmpty() == true) {
-            return
         }
         launchPodcastRefresh(key = key)
     }

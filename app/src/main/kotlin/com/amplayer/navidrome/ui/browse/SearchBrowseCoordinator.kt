@@ -4,10 +4,14 @@ import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.SearchSource
 import com.amplayer.navidrome.core.database.SearchUiResult
+import com.amplayer.navidrome.core.model.CacheResourceKind
+import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.ui.RouteDetailFreshness
+import com.amplayer.navidrome.ui.RouteDetailStateCache
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
@@ -54,6 +58,8 @@ internal class SearchBrowseCoordinator(
     private val sessionCoordinator: ServerSessionCoordinator,
     private val sourceRegistry: SourceRegistry?,
     private val getString: (Int, Array<out Any>) -> String,
+    private val authRevisionProvider: () -> Long = { 0L },
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private data class SearchRequestTuple(
         val serverId: ServerId?,
@@ -74,6 +80,7 @@ internal class SearchBrowseCoordinator(
     private val attemptedGenreCoverKeys: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private val genreCoverSemaphore = Semaphore(permits = GENRE_COVER_FETCH_CONCURRENCY)
     private val searchRefresh = MutableStateFlow(0L)
+    private val pluginSearchCache = PluginSearchSnapshotCache(clockMs = clockMs)
 
     private val _genreCoverArtIds = MutableStateFlow<ImmutableMap<String, String>>(persistentMapOf())
     val genreCoverArtIds: StateFlow<ImmutableMap<String, String>> = _genreCoverArtIds.asStateFlow()
@@ -156,100 +163,84 @@ internal class SearchBrowseCoordinator(
                     return@collectLatest
                 }
                 val current = _pluginSearchState.value
+                val authRev = authRevisionProvider()
                 val sameQuery = current.query == trimmed
-                val alreadyLoaded = if (activeCustomTab != null) {
-                    current.pageForCustomTab(activeCustomTab.id) > 0
-                } else {
-                    current.pageFor(effectiveType) > 0
-                }
+                val alreadyLoaded = if (activeCustomTab != null) current.pageForCustomTab(activeCustomTab.id) > 0 else current.pageFor(effectiveType) > 0
                 if (sameQuery && alreadyLoaded) {
                     _pluginSearchState.value = current.copy(
-                        activeType = effectiveType,
-                        supportedTypes = supported,
-                        customTabs = customTabs,
-                        activeCustomTabId = activeCustomTab?.id,
-                        supportsSuggestions = supportsSuggestions,
-                        isLoadingInitial = false,
-                        errorMessage = null,
-                        errorRemediation = null,
+                        activeType = effectiveType, supportedTypes = supported, customTabs = customTabs,
+                        activeCustomTabId = activeCustomTab?.id, supportsSuggestions = supportsSuggestions,
+                        isLoadingInitial = false, errorMessage = null, errorRemediation = null,
                     )
                     return@collectLatest
                 }
-                if (!sameQuery) {
-                    _pluginSearchState.value = PluginSearchUiState(
-                        query = trimmed,
-                        activeType = effectiveType,
-                        supportedTypes = supported,
-                        customTabs = customTabs,
-                        activeCustomTabId = activeCustomTab?.id,
-                        supportsSuggestions = supportsSuggestions,
+                val cachedLookup = if (!sameQuery) {
+                    val freshTtl = minOf(CacheRuntimePolicy.ttlMs(CacheResourceKind.SEARCH_SNAPSHOT), RouteDetailStateCache.FRESH_TTL_MS)
+                    pluginSearchCache.lookup(pluginServerId, authRev, trimmed, freshTtlMs = freshTtl)
+                } else null
+                val cachedTabLoaded = cachedLookup?.state?.let { snap ->
+                    if (activeCustomTab != null) snap.pageForCustomTab(activeCustomTab.id) > 0 else snap.pageFor(effectiveType) > 0
+                } == true
+                if (cachedLookup != null && cachedTabLoaded) {
+                    _pluginSearchState.value = cachedLookup.state.copy(
+                        query = trimmed, activeType = effectiveType, supportedTypes = supported,
+                        customTabs = customTabs, activeCustomTabId = activeCustomTab?.id,
+                        supportsSuggestions = supportsSuggestions, isLoadingInitial = false,
+                        isLoadingMore = false, errorMessage = null, errorRemediation = null,
+                    )
+                    if (cachedLookup.freshness == RouteDetailFreshness.FRESH) return@collectLatest
+                } else if (!sameQuery) {
+                    val base = cachedLookup?.state ?: PluginSearchUiState(
                         suggestions = if (current.suggestionsQuery == trimmed) current.suggestions else persistentListOf(),
                         suggestionsQuery = if (current.suggestionsQuery == trimmed) current.suggestionsQuery else "",
-                        isLoadingInitial = true,
+                    )
+                    _pluginSearchState.value = base.copy(
+                        query = trimmed, activeType = effectiveType, supportedTypes = supported,
+                        customTabs = customTabs, activeCustomTabId = activeCustomTab?.id,
+                        supportsSuggestions = supportsSuggestions, isLoadingInitial = true,
+                        isLoadingMore = false, errorMessage = null, errorRemediation = null,
                     )
                     delay(PLUGIN_SEARCH_DEBOUNCE_MS)
                 } else {
                     _pluginSearchState.value = current.copy(
-                        activeType = effectiveType,
-                        supportedTypes = supported,
-                        customTabs = customTabs,
-                        activeCustomTabId = activeCustomTab?.id,
-                        supportsSuggestions = supportsSuggestions,
-                        isLoadingInitial = true,
-                        isLoadingMore = false,
-                        errorMessage = null,
-                        errorRemediation = null,
+                        activeType = effectiveType, supportedTypes = supported, customTabs = customTabs,
+                        activeCustomTabId = activeCustomTab?.id, supportsSuggestions = supportsSuggestions,
+                        isLoadingInitial = true, isLoadingMore = false, errorMessage = null, errorRemediation = null,
                     )
                 }
+                val silentRevalidate = cachedLookup != null && cachedTabLoaded
                 val epoch = sessionCoordinator.currentEpoch()
                 val result = runSuspendCatching {
                     if (activeCustomTab != null) {
-                        sourceRegistry?.searchCustomTab(
-                            serverId = pluginServerId,
-                            tab = activeCustomTab,
-                            query = trimmed,
-                            page = 1,
-                        )?.getOrThrow()
+                        sourceRegistry?.searchCustomTab(pluginServerId, activeCustomTab, trimmed, page = 1)?.getOrThrow()
                     } else {
-                        sourceRegistry?.search(
-                            serverId = pluginServerId,
-                            query = trimmed,
-                            type = effectiveType,
-                            page = 1,
-                        )?.getOrThrow()
+                        sourceRegistry?.search(pluginServerId, trimmed, effectiveType, page = 1)?.getOrThrow()
                     }
                 }
-                if (!sessionCoordinator.isSessionCurrent(epoch, pluginServerId) ||
-                    _searchQuery.value.trim() != trimmed
-                ) {
+                if (!sessionCoordinator.isSessionCurrent(epoch, pluginServerId) || _searchQuery.value.trim() != trimmed) {
                     return@collectLatest
                 }
                 result.onSuccess { pageResult ->
                     if (pageResult != null) {
+                        var committed: PluginSearchUiState? = null
                         _pluginSearchState.update { state ->
-                            if (state.query != trimmed) {
-                                state
-                            } else if (activeCustomTab != null) {
-                                state.mergeCustomTabPage(activeCustomTab, pageResult)
-                            } else {
-                                state.mergePage(pageResult)
-                            }
+                            if (state.query != trimmed) state
+                            else (if (activeCustomTab != null) state.mergeCustomTabPage(activeCustomTab, pageResult) else state.mergePage(pageResult)).also { committed = it }
                         }
+                        committed?.let { pluginSearchCache.put(pluginServerId, authRev, trimmed, it) }
                     } else {
                         _pluginSearchState.update { it.copy(isLoadingInitial = false) }
                     }
                 }.onFailure { err ->
+                    if (silentRevalidate) return@onFailure
                     _pluginSearchState.update { state ->
                         if (state.query == trimmed) {
                             state.copy(
-                                isLoadingInitial = false,
-                                isLoadingMore = false,
+                                isLoadingInitial = false, isLoadingMore = false,
                                 errorMessage = ErrorMessages.formatDetailLoadError(err, getString),
                                 errorRemediation = resolvePluginErrorRemediation(err),
                             )
-                        } else {
-                            state
-                        }
+                        } else state
                     }
                 }
             }
@@ -507,15 +498,12 @@ internal class SearchBrowseCoordinator(
                 return@launch
             }
             result.onSuccess { pageResult ->
+                var committed: PluginSearchUiState? = null
                 _pluginSearchState.update { state ->
-                    if (state.query != query) {
-                        state
-                    } else if (activeCustomTab != null) {
-                        state.mergeCustomTabPage(activeCustomTab, pageResult)
-                    } else {
-                        state.mergePage(pageResult)
-                    }
+                    if (state.query != query) state
+                    else (if (activeCustomTab != null) state.mergeCustomTabPage(activeCustomTab, pageResult) else state.mergePage(pageResult)).also { committed = it }
                 }
+                committed?.let { pluginSearchCache.put(server.id, authRevisionProvider(), query, it) }
             }.onFailure { err ->
                 _pluginSearchState.update { state ->
                     if (state.query == query) {
@@ -535,21 +523,21 @@ internal class SearchBrowseCoordinator(
     fun refreshSearch() {
         val serverId = activeServer.value?.id ?: return
         if (serverId.isPluginId) {
+            pluginSearchCache.invalidateQuery(serverId, _searchQuery.value)
             _pluginSearchState.update {
                 it.copy(
-                    songsPage = 0,
-                    albumsPage = 0,
-                    artistsPage = 0,
-                    playlistsPage = 0,
-                    podcastsPage = 0,
-                    podcastEpisodesPage = 0,
-                    customTabResults = persistentMapOf(),
+                    songsPage = 0, albumsPage = 0, artistsPage = 0, playlistsPage = 0,
+                    podcastsPage = 0, podcastEpisodesPage = 0, customTabResults = persistentMapOf(),
                 )
             }
         } else {
             libraryRepository.invalidateSearch(serverId)
         }
         searchRefresh.update { it + 1 }
+    }
+
+    fun onPluginAuthStateChanged(serverId: ServerId) {
+        pluginSearchCache.invalidateByServer(serverId)
     }
 
     fun cancelJobs() {
@@ -562,6 +550,7 @@ internal class SearchBrowseCoordinator(
 
     fun resetSessionState() {
         cancelJobs()
+        pluginSearchCache.clear()
         activeGenreCoverScope = null
         attemptedGenreCoverKeys.clear()
         _genreCoverArtIds.value = persistentMapOf()

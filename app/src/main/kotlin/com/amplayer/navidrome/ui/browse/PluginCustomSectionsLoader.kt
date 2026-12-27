@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.ui.RouteDetailStateCache
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
@@ -29,9 +30,11 @@ internal class PluginCustomSectionsLoader(
     private val updateState: ((PluginLibraryState) -> PluginLibraryState) -> Unit,
     private val getString: (Int, Array<out Any>) -> String,
     private val currentAuthRevision: (() -> Long?)? = null,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val requestTokens = ConcurrentHashMap<String, AtomicLong>()
+    private val freshnessIndex = PluginSwrTimestampIndex<PluginListSwrKey>(clockMs = clockMs)
 
     fun ensureLoaded(
         section: PluginLibrarySectionSpec,
@@ -43,12 +46,19 @@ internal class PluginCustomSectionsLoader(
         if (state.serverId != server.id) return
         if (section.requiresAuth && state.supportsUserAuth && !state.isLoggedIn) return
         val existing = state.customSectionState(section.id)
-        if (!force && (existing.page > 0 || existing.isLoading)) return
+        val swrKey = PluginListSwrKey(server.id, state.authRevision, state.isLoggedIn, section.id)
+        if (!force && (existing.isLoading || activeJobs[section.id]?.isActive == true)) return
+        if (!force && existing.page > 0) {
+            if (existing.page > 1 || freshnessIndex.isFresh(swrKey, freshTtlMs = RouteDetailStateCache.FRESH_TTL_MS)) {
+                return
+            }
+        }
         loadPage(
             serverId = server.id,
             section = section,
             page = 1,
             expectedAuthRevision = state.authRevision,
+            expectedLoggedIn = state.isLoggedIn,
             registry = registry,
             force = force,
         )
@@ -67,6 +77,7 @@ internal class PluginCustomSectionsLoader(
             section = section,
             page = existing.page + 1,
             expectedAuthRevision = state.authRevision,
+            expectedLoggedIn = state.isLoggedIn,
             registry = registry,
             force = false,
         )
@@ -77,6 +88,7 @@ internal class PluginCustomSectionsLoader(
         requestTokens.values.forEach { it.incrementAndGet() }
         val snapshot = activeJobs.values.toList()
         activeJobs.clear()
+        freshnessIndex.clear()
         snapshot.forEach { it.cancel() }
     }
 
@@ -102,6 +114,7 @@ internal class PluginCustomSectionsLoader(
         section: PluginLibrarySectionSpec,
         page: Int,
         expectedAuthRevision: Long,
+        expectedLoggedIn: Boolean,
         registry: SourceRegistry,
         force: Boolean,
     ) {
@@ -110,15 +123,23 @@ internal class PluginCustomSectionsLoader(
         if (!force && existingJob?.isActive == true) return
         val token = nextToken(section.id)
         if (force) existingJob?.cancel()
-        updateState { cur ->
-            if (cur.serverId == serverId &&
+        val hasHydrated = page == 1 && readState().let { cur ->
+            cur.serverId == serverId &&
                 cur.authRevision == expectedAuthRevision &&
-                (!section.requiresAuth || !cur.supportsUserAuth || cur.isLoggedIn) &&
-                isCurrentToken(section.id, token)
-            ) {
-                cur.withCustomSectionLoading(section.id, true)
-            } else {
-                cur
+                !cur.customSectionState(section.id).isEmptyFor(section.itemType)
+        }
+        val showLoading = page > 1 || !hasHydrated || force
+        if (showLoading) {
+            updateState { cur ->
+                if (cur.serverId == serverId &&
+                    cur.authRevision == expectedAuthRevision &&
+                    (!section.requiresAuth || !cur.supportsUserAuth || cur.isLoggedIn) &&
+                    isCurrentToken(section.id, token)
+                ) {
+                    cur.withCustomSectionLoading(section.id, true)
+                } else {
+                    cur
+                }
             }
         }
         val job = scope.launch {
@@ -130,6 +151,7 @@ internal class PluginCustomSectionsLoader(
                 if (!isCurrentToken(section.id, token)) return@launch
                 if (currentAuthRevision?.invoke()?.let { it != expectedAuthRevision } == true) return@launch
                 res.onSuccess { pageResult ->
+                    var didCommit = false
                     updateState { cur ->
                         if (cur.serverId == serverId &&
                             cur.authRevision == expectedAuthRevision &&
@@ -137,12 +159,24 @@ internal class PluginCustomSectionsLoader(
                             isCurrentToken(section.id, token) &&
                             (currentAuthRevision?.invoke()?.let { it == expectedAuthRevision } ?: true)
                         ) {
-                            cur.mergeCustomSectionPage(section, pageResult)
+                            // Guard against silent empty overwrite during background SWR refresh.
+                            if (!force && page == 1 && hasHydrated && pageResult.isEmpty) {
+                                cur
+                            } else {
+                                didCommit = true
+                                cur.mergeCustomSectionPage(section, pageResult)
+                            }
                         } else {
                             cur
                         }
                     }
+                    if (page == 1 && didCommit) {
+                        freshnessIndex.record(
+                            PluginListSwrKey(serverId, expectedAuthRevision, expectedLoggedIn, section.id),
+                        )
+                    }
                 }.onFailure { err ->
+                    if (!force && page == 1 && hasHydrated) return@onFailure
                     updateState { cur ->
                         if (cur.serverId == serverId &&
                             cur.authRevision == expectedAuthRevision &&

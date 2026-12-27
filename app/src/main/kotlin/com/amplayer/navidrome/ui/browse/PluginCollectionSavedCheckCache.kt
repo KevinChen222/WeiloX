@@ -137,6 +137,14 @@ internal class PluginCollectionSavedCheckCache(
         }
     }
 
+    fun invalidateByServer(serverId: ServerId) {
+        synchronized(lock) {
+            entries.keys.removeAll { it.serverId == serverId }
+            failedAtMs.keys.removeAll { it.serverId == serverId }
+            inFlight.keys.removeAll { it.serverId == serverId }
+        }
+    }
+
     fun clear() {
         synchronized(lock) {
             entries.clear()

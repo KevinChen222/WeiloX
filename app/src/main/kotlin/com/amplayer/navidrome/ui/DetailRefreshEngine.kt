@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
+import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -48,6 +49,7 @@ internal class DetailRefreshEngine(
     internal val commitLock = Any()
     private val lanes = mutableMapOf<DetailRefreshKey, DetailRefreshLane>()
     private val freshDetails = LinkedHashMap<DetailRefreshKey, FreshDetail>(16, 0.75f, true)
+    private val registeredCaches = EnumMap<DetailType, RouteDetailStateCache<*, *>>(DetailType::class.java)
 
     fun <S, D> launch(
         type: DetailType,
@@ -71,6 +73,7 @@ internal class DetailRefreshEngine(
         val refreshKey = DetailRefreshKey(type, key)
         val job = synchronized(commitLock) {
             if (!sessionCoordinator.isSessionCurrent(epoch, key.serverId)) return
+            registeredCaches[type] = cache
             val latest = lanes[refreshKey]?.latest
             if (latest?.epoch == epoch && !latest.job.isCompleted && !latest.job.isCancelled) {
                 if (!force) return
@@ -128,7 +131,7 @@ internal class DetailRefreshEngine(
                                         withStarred = withStarred,
                                         isAuthoritativeServerRefresh = false,
                                     )
-                                    cache.putDetail(key, reconciled, summary)
+                                    cache.putDetailWithFreshness(key, reconciled, summary, recordFresh = false)
                                     cachedDetail = reconciled
                                 }
                             }
@@ -145,14 +148,16 @@ internal class DetailRefreshEngine(
                             return
                         }
 
-                        // In-memory freshness gate (for plugin details & podcasts) and persistent
+                        // In-memory SWR freshness gate (for plugin details & podcasts) and persistent
                         // lazy-TTL gate (for Room-backed Subsonic details): serve directly with 0 network calls.
                         val hasCompleteCache = currentCached != null && isDetailComplete(currentCached)
                         if (!force && hasCompleteCache) {
                             val ttlMs = inMemoryFreshTtlMs()
+                            val nowMs = clockMs()
                             val freshInMemory = if (ttlMs > 0L) {
                                 synchronized(commitLock) {
-                                    isFreshInMemoryLocked(refreshKey, epoch, ttlMs)
+                                    isFreshInMemoryLocked(refreshKey, epoch, ttlMs, nowMs) ||
+                                        cache.isDetailFresh(key, freshTtlMs = ttlMs, nowMs = nowMs)
                                 }
                             } else {
                                 false
@@ -170,7 +175,9 @@ internal class DetailRefreshEngine(
                             if (freshInLedger) {
                                 commitIfCurrent {
                                     cache.clearError(key)
-                                    recordFreshDetailLocked(refreshKey, epoch)
+                                    val verifiedNowMs = clockMs()
+                                    cache.markDetailFresh(key, nowMs = verifiedNowMs)
+                                    recordFreshDetailLocked(refreshKey, epoch, verifiedNowMs)
                                 }
                                 return
                             }
@@ -216,9 +223,10 @@ internal class DetailRefreshEngine(
                             if (!force && hasContent && !hasDisplayableContent(committed) && !isDetailComplete(committed)) {
                                 return@commitIfCurrent
                             }
+                            val committedNowMs = clockMs()
                             cache.clearError(key)
-                            cache.putDetail(key, committed, summary)
-                            recordFreshDetailLocked(refreshKey, epoch)
+                            cache.putDetailWithFreshness(key, committed, summary, recordFresh = true, cachedAtElapsedMs = committedNowMs)
+                            recordFreshDetailLocked(refreshKey, epoch, committedNowMs)
                         }
                     } finally {
                         if (starOverlay != null && starRefreshHandle != null) {
@@ -269,6 +277,21 @@ internal class DetailRefreshEngine(
     fun invalidate(type: DetailType, key: DetailRouteKey) {
         synchronized(commitLock) {
             freshDetails.remove(DetailRefreshKey(type, key))
+            registeredCaches[type]?.invalidateFreshness(key)
+        }
+    }
+
+    fun invalidateByServer(serverId: ServerId) {
+        synchronized(commitLock) {
+            val freshIter = freshDetails.keys.iterator()
+            while (freshIter.hasNext()) {
+                if (freshIter.next().route.serverId == serverId) freshIter.remove()
+            }
+            for ((refreshKey, lane) in lanes) {
+                if (refreshKey.route.serverId == serverId) {
+                    lane.latest?.job?.cancel()
+                }
+            }
         }
     }
 
@@ -283,11 +306,12 @@ internal class DetailRefreshEngine(
         refreshKey: DetailRefreshKey,
         epoch: Long,
         ttlMs: Long,
+        nowMs: Long = clockMs(),
     ): Boolean {
         if (ttlMs <= 0L) return false
         val entry = freshDetails[refreshKey] ?: return false
         if (entry.epoch != epoch) return false
-        val ageMs = clockMs() - entry.loadedAtMs
+        val ageMs = nowMs - entry.loadedAtMs
         return if (ageMs in 0L until ttlMs) {
             true
         } else {
@@ -296,8 +320,12 @@ internal class DetailRefreshEngine(
         }
     }
 
-    private fun recordFreshDetailLocked(refreshKey: DetailRefreshKey, epoch: Long) {
-        freshDetails[refreshKey] = FreshDetail(epoch, clockMs())
+    private fun recordFreshDetailLocked(
+        refreshKey: DetailRefreshKey,
+        epoch: Long,
+        nowMs: Long = clockMs(),
+    ) {
+        freshDetails[refreshKey] = FreshDetail(epoch, nowMs)
         if (freshDetails.size > cacheLimit * DetailType.entries.size) {
             freshDetails.remove(freshDetails.keys.first())
         }

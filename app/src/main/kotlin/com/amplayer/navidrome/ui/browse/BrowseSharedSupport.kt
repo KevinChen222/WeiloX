@@ -3,12 +3,13 @@ package com.amplayer.navidrome.ui.browse
 import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.ui.RouteDetailStateCache
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 
-internal const val BROWSE_DETAIL_CACHE_LIMIT: Int = 32
+internal const val BROWSE_DETAIL_CACHE_LIMIT: Int = RouteDetailStateCache.DEFAULT_MAX_ENTRIES
 
 internal fun isRemotePluginPlaylist(serverId: ServerId, playlistId: String): Boolean =
     serverId.isPluginId &&

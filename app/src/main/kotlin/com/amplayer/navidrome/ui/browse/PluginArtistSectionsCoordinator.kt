@@ -92,12 +92,14 @@ internal class PluginArtistSectionsCoordinator(
     private val currentAuthScope: (ServerId) -> Pair<Long, Boolean> = { 0L to false },
     private val formatError: (Throwable) -> String = { it.message ?: "Failed to load artist sections" },
     private val cacheLimit: Int = BROWSE_DETAIL_CACHE_LIMIT,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private data class CacheKey(val serverId: ServerId, val artistId: String, val authRevision: Long, val isLoggedIn: Boolean)
     private data class SectionJobKey(val serverId: ServerId, val artistId: String, val sectionId: String)
     private data class CacheSnapshot(val entries: Map<CacheKey, PluginArtistSectionsLoadState> = emptyMap(), val generation: Long = 0L)
 
     private val cacheFlow = MutableStateFlow(CacheSnapshot())
+    private val freshnessIndex = PluginSwrTimestampIndex<CacheKey>(maxEntries = cacheLimit, clockMs = clockMs)
     private val sectionJobs = ConcurrentHashMap<DetailRouteKey, Job>()
     private val sectionTokens = ConcurrentHashMap<DetailRouteKey, AtomicLong>()
     private val pageJobs = ConcurrentHashMap<SectionJobKey, Job>()
@@ -126,20 +128,26 @@ internal class PluginArtistSectionsCoordinator(
         }
 
         val routeKey = DetailRouteKey(serverId = serverId, entityId = artist.id)
+        val existing = cacheFlow.value.entries[cacheKey]
         if (!force) {
-            val existing = cacheFlow.value.entries[cacheKey]
-            if (existing is PluginArtistSectionsLoadState.Loaded || existing is PluginArtistSectionsLoadState.Empty) return
-            if (sectionJobs[routeKey]?.isActive == true && existing is PluginArtistSectionsLoadState.Loading) return
+            val fresh = freshnessIndex.isFresh(cacheKey, freshTtlMs = RouteDetailStateCache.FRESH_TTL_MS)
+            if ((existing is PluginArtistSectionsLoadState.Loaded || existing is PluginArtistSectionsLoadState.Empty) && fresh) return
+            if (sectionJobs[routeKey]?.isActive == true && (existing is PluginArtistSectionsLoadState.Loading || existing is PluginArtistSectionsLoadState.Loaded)) return
         }
+        val preserveLoadedDuringRefresh = existing is PluginArtistSectionsLoadState.Loaded
         if (isOfflineMode()) {
-            putState(cacheKey, PluginArtistSectionsLoadState.Error(formatError(IllegalStateException("Offline"))))
+            if (!preserveLoadedDuringRefresh) {
+                putState(cacheKey, PluginArtistSectionsLoadState.Error(formatError(IllegalStateException("Offline"))))
+            }
             return
         }
 
         cancelSectionPages(serverId, artist.id)
         val token = sectionTokens.computeIfAbsent(routeKey) { AtomicLong(0L) }.incrementAndGet()
         sectionJobs.remove(routeKey)?.cancel()
-        putState(cacheKey, PluginArtistSectionsLoadState.Loading)
+        if (!preserveLoadedDuringRefresh) {
+            putState(cacheKey, PluginArtistSectionsLoadState.Loading)
+        }
 
         val job = scope.launch {
             try {
@@ -151,9 +159,15 @@ internal class PluginArtistSectionsCoordinator(
                     } else {
                         PluginArtistSectionsLoadState.Loaded(result, buildInitialSectionStates(result.sections))
                     }
+                    if (!force && preserveLoadedDuringRefresh && next is PluginArtistSectionsLoadState.Empty) {
+                        return@onSuccess
+                    }
+                    freshnessIndex.record(cacheKey)
                     putState(cacheKey, next)
                 }.onFailure { err ->
-                    putState(cacheKey, PluginArtistSectionsLoadState.Error(formatError(err)))
+                    if (!preserveLoadedDuringRefresh || force) {
+                        putState(cacheKey, PluginArtistSectionsLoadState.Error(formatError(err)))
+                    }
                 }
             } finally {
                 clearRootLoadingIfCurrent(cacheKey, routeKey, token)
@@ -252,6 +266,7 @@ internal class PluginArtistSectionsCoordinator(
     }
 
     fun onAuthStateChanged(serverId: ServerId) {
+        freshnessIndex.invalidateWhere { it.serverId == serverId }
         sectionTokens.forEach { (key, token) -> if (key.serverId == serverId) token.incrementAndGet() }
         pageTokens.forEach { (key, token) -> if (key.serverId == serverId) token.incrementAndGet() }
         sectionJobs.keys.filter { it.serverId == serverId }.forEach { sectionJobs.remove(it)?.cancel() }
@@ -278,6 +293,7 @@ internal class PluginArtistSectionsCoordinator(
 
     fun clearAll() {
         cancelAll()
+        freshnessIndex.clear()
         cacheFlow.value = CacheSnapshot(generation = cacheFlow.value.generation + 1L)
     }
 

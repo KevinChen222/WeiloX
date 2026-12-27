@@ -474,7 +474,7 @@ internal class CatalogMutationCoordinator(
         }
         val epoch = sessionCoordinator.currentEpoch()
         val routeKey = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
-        detailCoordinator.invalidateDetailFreshness(DetailRefreshEngine.DetailType.PLAYLIST, routeKey)
+        detailCoordinator.evictDeletedPlaylist(routeKey)
         detailCoordinator.savedCheckCache.invalidate(playlist.serverId, PluginCollectionType.PLAYLIST, playlist.id)
         pluginCoordinator.updateState { state ->
             if (state.serverId == playlist.serverId) state.withCreatedPlaylistRemoved(playlist.id) else state

@@ -404,12 +404,9 @@ class LibraryBrowseViewModel internal constructor(
     )
 
     private val searchCoordinator = SearchBrowseCoordinator(
-        scope = scope,
-        activeServer = activeServer,
-        libraryRepository = libraryRepository,
-        sessionCoordinator = sessionCoordinator,
-        sourceRegistry = sourceRegistry,
-        getString = getString,
+        scope = scope, activeServer = activeServer, libraryRepository = libraryRepository,
+        sessionCoordinator = sessionCoordinator, sourceRegistry = sourceRegistry, getString = getString,
+        authRevisionProvider = { pluginManager?.authRevision?.value ?: 0L },
     )
 
     private val pluginCoordinator = PluginLibraryCoordinator(
@@ -615,6 +612,7 @@ class LibraryBrowseViewModel internal constructor(
                 val (isLoggedIn, supportsSync) = flags
                 if (sid != null && sid.isPluginId) {
                     detailCoordinator.onPluginAuthStateChanged(sid)
+                    searchCoordinator.onPluginAuthStateChanged(sid)
                     val active = activeServer.value
                     val caps = pluginLibraryState.value.capabilities
                     if (active != null && active.id == sid && supportsSync && (!caps.supportsUserAuth || isLoggedIn)) {

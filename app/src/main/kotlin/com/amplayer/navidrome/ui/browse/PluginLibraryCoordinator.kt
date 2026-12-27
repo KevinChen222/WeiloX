@@ -171,11 +171,11 @@ internal class PluginLibraryCoordinator(
     )
     private val recommendPodcastsLoader = PluginRecommendPodcastsLoader(
         scope, activeServer, sessionCoordinator, sourceRegistry,
-        readLibraryState, _pluginLibraryState::update, getString, currentAuthRev,
+        readLibraryState, _pluginLibraryState::update, getString, currentAuthRev, clockMs,
     )
     private val customSectionsLoader = PluginCustomSectionsLoader(
         scope, activeServer, sessionCoordinator, sourceRegistry,
-        readLibraryState, _pluginLibraryState::update, getString, currentAuthRev,
+        readLibraryState, _pluginLibraryState::update, getString, currentAuthRev, clockMs,
     )
     private val mutationSnapshotWriter = PluginMutationSnapshotWriter(
         scope, sessionCoordinator, snapshotStorage,

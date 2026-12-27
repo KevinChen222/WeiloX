@@ -55,6 +55,7 @@ data class ArtistExtrasState(
     val hasLoaded: Boolean = false,
     internal val loadedArtistName: String? = null,
     internal val loadedOffline: Boolean = false,
+    internal val loadedAtMs: Long = 0L,
 )
 
 /**
@@ -75,6 +76,7 @@ internal class ArtistExtrasCoordinator(
     private val isOfflineMode: () -> Boolean,
     private val cacheLimit: Int = BROWSE_DETAIL_CACHE_LIMIT,
     private val onPluginArtistAvatarResolved: (ServerId, String, String) -> Unit = { _, _, _ -> },
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private data class InFlightRequest(
         val job: Job,
@@ -144,7 +146,9 @@ internal class ArtistExtrasCoordinator(
                     normalizedName != artistId &&
                     (existing.loadedArtistName.isNullOrBlank() || existing.loadedArtistName == artistId)
                 val cameOnline = existing.loadedOffline && !offlineNow && !serverId.isLocalFolderId
-                if (!upgradedName && !cameOnline) {
+                val ageMs = clockMs() - existing.loadedAtMs
+                val isFresh = existing.loadedAtMs > 0L && ageMs in 0L until RouteDetailStateCache.FRESH_TTL_MS
+                if (!upgradedName && !cameOnline && isFresh) {
                     if (serverId.isPluginId && !supportsFullSync) {
                         existing.artistAvatarUrl?.takeUnless(String::isBlank)?.let { cachedAvatar ->
                             onPluginArtistAvatarResolved(serverId, artistId, cachedAvatar)
@@ -155,6 +159,7 @@ internal class ArtistExtrasCoordinator(
             }
         }
 
+        val silentRevalidate = !force && extrasStates.value[key]?.hasLoaded == true
         inFlightJobs.remove(key)?.job?.cancel()
 
         val job = scope.launch {
@@ -166,6 +171,7 @@ internal class ArtistExtrasCoordinator(
                         artistId = artistId,
                         artistName = normalizedName,
                         epoch = epoch,
+                        silentRevalidate = silentRevalidate,
                     )
 
                     supportsFullSync -> loadCatalogArtistExtras(
@@ -176,6 +182,7 @@ internal class ArtistExtrasCoordinator(
                         artistSeed = artistSeed,
                         offlineNow = offlineNow,
                         epoch = epoch,
+                        silentRevalidate = silentRevalidate,
                     )
 
                     serverId.isPluginId -> loadPluginArtistInfo(
@@ -190,6 +197,7 @@ internal class ArtistExtrasCoordinator(
                         epoch = epoch,
                         authRevision = authRevision,
                         offlineNow = offlineNow,
+                        silentRevalidate = silentRevalidate,
                     )
 
                     else -> loadCatalogArtistExtras(
@@ -200,6 +208,7 @@ internal class ArtistExtrasCoordinator(
                         artistSeed = artistSeed,
                         offlineNow = offlineNow,
                         epoch = epoch,
+                        silentRevalidate = silentRevalidate,
                     )
                 }
             } finally {
@@ -223,8 +232,11 @@ internal class ArtistExtrasCoordinator(
         artistId: String,
         artistName: String,
         epoch: Long,
+        silentRevalidate: Boolean = false,
     ) {
-        updateState(key) { it.copy(isLoadingTopSongs = true, isLoadingInfo = false) }
+        if (!silentRevalidate) {
+            updateState(key) { it.copy(isLoadingTopSongs = true, isLoadingInfo = false) }
+        }
         val localTopSongs = runSuspendCatching {
             libraryRepository.getTopSongsByArtist(serverId, artistId, limit = TOP_SONGS_LIMIT)
         }.getOrDefault(persistentListOf())
@@ -239,6 +251,7 @@ internal class ArtistExtrasCoordinator(
                 hasLoaded = true,
                 loadedArtistName = artistName.ifEmpty { null },
                 loadedOffline = false,
+                loadedAtMs = clockMs(),
             )
         }
     }
@@ -251,6 +264,7 @@ internal class ArtistExtrasCoordinator(
         epoch: Long,
         authRevision: Long,
         offlineNow: Boolean,
+        silentRevalidate: Boolean = false,
     ) {
         val registry = sourceRegistry
         val supportsArtistInfo = registry?.getSource(serverId)?.capabilities?.supportsArtistInfo == true
@@ -262,12 +276,15 @@ internal class ArtistExtrasCoordinator(
                     hasLoaded = true,
                     loadedArtistName = artistSeed.name,
                     loadedOffline = offlineNow,
+                    loadedAtMs = clockMs(),
                 )
             }
             return
         }
 
-        updateState(key) { it.copy(isLoadingInfo = true) }
+        if (!silentRevalidate) {
+            updateState(key) { it.copy(isLoadingInfo = true) }
+        }
         val info = runSuspendCatching {
             registry.getArtistInfo(serverId, artistSeed).getOrNull()
         }.getOrNull()
@@ -306,6 +323,7 @@ internal class ArtistExtrasCoordinator(
                 hasLoaded = true,
                 loadedArtistName = artistSeed.name,
                 loadedOffline = false,
+                loadedAtMs = clockMs(),
             )
         }
         if (resolvedAvatarUrl != null) {
@@ -321,8 +339,11 @@ internal class ArtistExtrasCoordinator(
         artistSeed: Artist?,
         offlineNow: Boolean,
         epoch: Long,
+        silentRevalidate: Boolean = false,
     ) {
-        updateState(key) { it.copy(isLoadingTopSongs = true, isLoadingInfo = !offlineNow) }
+        if (!silentRevalidate) {
+            updateState(key) { it.copy(isLoadingTopSongs = true, isLoadingInfo = !offlineNow) }
+        }
         val registry = sourceRegistry
         val canFetchInfo = !offlineNow &&
             registry != null &&
@@ -387,6 +408,7 @@ internal class ArtistExtrasCoordinator(
                 hasLoaded = true,
                 loadedArtistName = artistName.ifEmpty { null },
                 loadedOffline = offlineNow,
+                loadedAtMs = clockMs(),
             )
         }
         if (serverId.isPluginId && resolvedAvatarUrl != null) {

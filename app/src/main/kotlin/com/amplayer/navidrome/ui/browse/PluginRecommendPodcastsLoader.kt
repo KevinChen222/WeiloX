@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.ui.RouteDetailStateCache
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
@@ -27,20 +28,31 @@ internal class PluginRecommendPodcastsLoader(
     private val updateState: ((PluginLibraryState) -> PluginLibraryState) -> Unit,
     private val getString: (Int, Array<out Any>) -> String,
     private val currentAuthRevision: (() -> Long?)? = null,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private var activeJob: Job? = null
     private val requestToken = AtomicLong(0L)
+    private val freshnessIndex = PluginSwrTimestampIndex<PluginListSwrKey>(clockMs = clockMs)
 
     fun ensureLoaded(force: Boolean = false) {
         val server = activeServer.value?.takeIf { it.isPlugin } ?: return
         val registry = sourceRegistry ?: return
         val state = readState()
         if (state.serverId != server.id || !state.capabilities.supportsRecommendPodcasts) return
-        if (!force && (state.recommendPodcastsPage > 0 || state.isLoadingRecommendPodcasts)) return
+        if (!force && (state.isLoadingRecommendPodcasts || activeJob?.isActive == true)) return
+        val swrKey = PluginListSwrKey(server.id, state.authRevision, state.isLoggedIn, RECOMMEND_PODCASTS_LIST_ID)
+        if (!force && state.recommendPodcastsPage > 0) {
+            if (state.recommendPodcastsPage > 1 ||
+                freshnessIndex.isFresh(swrKey, freshTtlMs = RouteDetailStateCache.FRESH_TTL_MS)
+            ) {
+                return
+            }
+        }
         loadPage(
             serverId = server.id,
             page = 1,
             expectedAuthRevision = state.authRevision,
+            expectedLoggedIn = state.isLoggedIn,
             registry = registry,
             force = force,
         )
@@ -56,6 +68,7 @@ internal class PluginRecommendPodcastsLoader(
             serverId = server.id,
             page = state.recommendPodcastsPage + 1,
             expectedAuthRevision = state.authRevision,
+            expectedLoggedIn = state.isLoggedIn,
             registry = registry,
             force = false,
         )
@@ -66,6 +79,7 @@ internal class PluginRecommendPodcastsLoader(
         requestToken.incrementAndGet()
         activeJob?.cancel()
         activeJob = null
+        freshnessIndex.clear()
     }
 
     private fun clearLoadingIfCurrent(serverId: ServerId, token: Long) {
@@ -83,6 +97,7 @@ internal class PluginRecommendPodcastsLoader(
         serverId: ServerId,
         page: Int,
         expectedAuthRevision: Long,
+        expectedLoggedIn: Boolean,
         registry: SourceRegistry,
         force: Boolean,
     ) {
@@ -90,18 +105,26 @@ internal class PluginRecommendPodcastsLoader(
         if (!force && activeJob?.isActive == true) return
         val token = requestToken.incrementAndGet()
         if (force) activeJob?.cancel()
-        updateState { cur ->
-            if (cur.serverId == serverId &&
-                cur.authRevision == expectedAuthRevision &&
-                requestToken.get() == token
-            ) {
-                cur.copy(
-                    isLoadingRecommendPodcasts = true,
-                    recommendPodcastsError = null,
-                    recommendPodcastsRemediation = null,
-                )
-            } else {
-                cur
+        val hasHydrated = page == 1 && readState().let {
+            it.serverId == serverId &&
+                it.authRevision == expectedAuthRevision &&
+                it.recommendPodcasts.isNotEmpty()
+        }
+        val showLoading = page > 1 || !hasHydrated || force
+        if (showLoading) {
+            updateState { cur ->
+                if (cur.serverId == serverId &&
+                    cur.authRevision == expectedAuthRevision &&
+                    requestToken.get() == token
+                ) {
+                    cur.copy(
+                        isLoadingRecommendPodcasts = true,
+                        recommendPodcastsError = null,
+                        recommendPodcastsRemediation = null,
+                    )
+                } else {
+                    cur
+                }
             }
         }
         val job = scope.launch {
@@ -113,18 +136,30 @@ internal class PluginRecommendPodcastsLoader(
                 if (requestToken.get() != token) return@launch
                 if (currentAuthRevision?.invoke()?.let { it != expectedAuthRevision } == true) return@launch
                 res.onSuccess { pageResult ->
+                    var didCommit = false
                     updateState { cur ->
                         if (cur.serverId == serverId &&
                             cur.authRevision == expectedAuthRevision &&
                             requestToken.get() == token &&
                             (currentAuthRevision?.invoke()?.let { it == expectedAuthRevision } ?: true)
                         ) {
-                            cur.mergeRecommendPodcastsPage(pageResult)
+                            if (!force && page == 1 && hasHydrated && pageResult.items.isEmpty()) {
+                                cur
+                            } else {
+                                didCommit = true
+                                cur.mergeRecommendPodcastsPage(pageResult)
+                            }
                         } else {
                             cur
                         }
                     }
+                    if (page == 1 && didCommit) {
+                        freshnessIndex.record(
+                            PluginListSwrKey(serverId, expectedAuthRevision, expectedLoggedIn, RECOMMEND_PODCASTS_LIST_ID),
+                        )
+                    }
                 }.onFailure { err ->
+                    if (!force && page == 1 && hasHydrated) return@onFailure
                     updateState { cur ->
                         if (cur.serverId == serverId &&
                             cur.authRevision == expectedAuthRevision &&
@@ -150,5 +185,9 @@ internal class PluginRecommendPodcastsLoader(
             clearLoadingIfCurrent(serverId, token)
         }
         activeJob = job
+    }
+
+    companion object {
+        private const val RECOMMEND_PODCASTS_LIST_ID = "recommend_podcasts"
     }
 }
