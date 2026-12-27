@@ -52,6 +52,7 @@ internal class PluginDirectSegmentDataSource(
         runCatching { Log.i(TAG, message) }
     },
     private val pluginDiagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val onPrefetchHit: () -> Unit = {},
 ) : DataSource {
 
     private val transferListeners = ArrayList<TransferListener>(2)
@@ -94,6 +95,7 @@ internal class PluginDirectSegmentDataSource(
                     listener.onTransferStart(this, dataSpec, /* isNetwork = */ false)
                 }
                 diagnosticsLogger("prefetch_hit bytes=${hit.length}")
+                onPrefetchHit()
                 return hit.length.toLong()
             }
         }

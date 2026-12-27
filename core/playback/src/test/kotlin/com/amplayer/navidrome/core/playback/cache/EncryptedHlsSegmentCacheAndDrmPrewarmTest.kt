@@ -1,11 +1,13 @@
 package com.amplayer.navidrome.core.playback.cache
 
 import android.net.TestStringUri
+import android.net.Uri
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.ContentMetadata
@@ -653,6 +655,53 @@ class EncryptedHlsSegmentCacheAndDrmPrewarmTest {
         assertEquals(2048, repo.settings.first().encryptedSegmentCacheQuotaMb)
         repo.updateEncryptedSegmentCacheQuotaMb(99_999)
         assertEquals(PlaybackSettings.MAX_ENCRYPTED_SEGMENT_CACHE_QUOTA_MB, repo.settings.first().encryptedSegmentCacheQuotaMb)
+    }
+
+    @Test
+    fun directSegmentDataSource_recordsPrewarmHitWhenDiskCacheBypassed() {
+        val cacheDir = tempFolder.newFolder("direct_prewarm_hit")
+        val controller = EncryptedSegmentCacheController(
+            cache = DiskBackedTestCache(cacheDir),
+            evictor = DynamicLruCacheEvictor(16L * 1024L * 1024L),
+            cacheDir = cacheDir,
+        )
+        val ramCache = InMemoryAdaptivePrefetchCache()
+        val segUrl = "https://cdn.example/hls/seg_01.m4s?sig=abc"
+        val payload = ByteArray(1024) { (it % 127).toByte() }
+        ramCache.put(
+            trackKey = InMemoryAdaptivePrefetchCache.TrackKey(
+                serverId = appleServerId,
+                songId = "song-p1",
+                qualityTier = AudioQualityTier.LOSSLESS,
+            ),
+            url = segUrl,
+            entry = InMemoryAdaptivePrefetchCache.CachedSegmentEntry(
+                bytes = payload,
+                expiresAtMs = System.currentTimeMillis() + 60_000L,
+            ),
+        )
+        val unusedDelegate = object : DataSource {
+            override fun addTransferListener(transferListener: TransferListener) = Unit
+            override fun open(dataSpec: DataSpec): Long = error("Network delegate must not be called on RAM prefetch hit")
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = C.RESULT_END_OF_INPUT
+            override fun getUri(): Uri? = null
+            override fun close() = Unit
+        }
+        val direct = PluginDirectSegmentDataSource(
+            delegate = unusedDelegate,
+            serverId = appleServerId,
+            manifestOrigin = "https://cdn.example",
+            resolvedHeaders = emptyMap(),
+            streamFormat = StreamMediaFormat.HLS,
+            songId = "song-p1",
+            qualityTier = AudioQualityTier.LOSSLESS,
+            prefetchCache = ramCache,
+            onPrefetchHit = { controller.recordPrewarmHit() },
+        )
+
+        val actual = readAll(direct, DataSpec(TestStringUri(segUrl)))
+        assertArrayEquals(payload, actual)
+        assertEquals(1L, controller.stats().prewarmHitCount)
     }
 
     // --- Helpers ---

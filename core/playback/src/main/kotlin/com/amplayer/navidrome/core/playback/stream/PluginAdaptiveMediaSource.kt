@@ -535,9 +535,7 @@ internal class PluginAdaptiveMediaSource(
         resolved: ResolvedStreamMedia,
         streamFormat: StreamMediaFormat,
     ): DataSource.Factory {
-        val baseOkHttpFactory = OkHttpDataSource.Factory(
-            Call.Factory { httpRequest -> pluginOkHttpClient.newCall(httpRequest) },
-        )
+        val baseOkHttpFactory = OkHttpDataSource.Factory(Call.Factory { pluginOkHttpClient.newCall(it) })
         val manifestOrigin = parseOriginKey(resolved.uri)
         return DataSource.Factory {
             PluginDirectSegmentDataSource(
@@ -550,6 +548,7 @@ internal class PluginAdaptiveMediaSource(
                 qualityTier = request.effectiveQualityTier,
                 prefetchCache = adaptivePrefetchCache,
                 pluginDiagnosticLogger = diagnosticLogger,
+                onPrefetchHit = { encryptedSegmentCacheController?.recordPrewarmHit() },
             )
         }
     }
