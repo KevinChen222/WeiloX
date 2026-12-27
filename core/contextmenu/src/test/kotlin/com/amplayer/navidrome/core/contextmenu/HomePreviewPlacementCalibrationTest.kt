@@ -122,4 +122,34 @@ class HomePreviewPlacementCalibrationTest {
         assertEquals(1f, closingMid.scaleMultiplier, 1e-4f)
         assertEquals(0f, closingMid.extraTranslationYDp, 1e-4f)
     }
+
+    @Test
+    fun `small list thumbnails compute accurate startScale down to 0_10 without clipping at 0_20`() {
+        val density = 3f
+        val coverSizePx = 324f * density
+
+        // 46dp search/playlist thumbnail -> 46 / 324 ≈ 0.14198 (previously clipped at 0.20f)
+        val startScale46 = computePreviewArtworkStartScale(
+            sourceWidthPx = 46f * density,
+            localArtSizePx = coverSizePx,
+        )
+        assertEquals(46f / 324f, startScale46, 1e-4f)
+        val compensatedCorner46 = (6f / startScale46).coerceIn(0f, 324f * 0.5f)
+        assertEquals(6f, compensatedCorner46 * startScale46, 1e-3f)
+
+        // 60dp album list thumbnail -> 60 / 324 ≈ 0.18519 (previously clipped at 0.20f)
+        val startScale60 = computePreviewArtworkStartScale(
+            sourceWidthPx = 60f * density,
+            localArtSizePx = coverSizePx,
+        )
+        assertEquals(60f / 324f, startScale60, 1e-4f)
+
+        // Ultra-small bounds still clamp safely at AM_CONTEXT_MENU_PREVIEW_MIN_START_SCALE (0.10f)
+        assertEquals(
+            AM_CONTEXT_MENU_PREVIEW_MIN_START_SCALE,
+            computePreviewArtworkStartScale(sourceWidthPx = 12f * density, localArtSizePx = coverSizePx),
+            1e-4f,
+        )
+        assertEquals(1f, computePreviewArtworkStartScale(sourceWidthPx = 0f, localArtSizePx = coverSizePx), 1e-4f)
+    }
 }

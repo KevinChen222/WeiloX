@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
@@ -60,6 +59,7 @@ import com.amplayer.navidrome.ui.buildLibraryAlbumSortMenuActions
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.pillLabelRes
+import com.amplayer.navidrome.ui.common.toPreviewCard
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.libraryAllAlbumsGridItems
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -399,25 +399,25 @@ internal fun LibraryAlbumsScreen(
                             key = { album -> "plugin_al_${album.id}" },
                             contentType = { "plugin_album_card" },
                         ) { album ->
+                            val sourceKey = "library_plugin_albums_${album.id}"
                             LibraryGridAlbumCard(
                                 album = album,
-                                sourceKey = "library_plugin_albums_${album.id}",
+                                sourceKey = sourceKey,
                                 onOpenAlbum = openAlbumPreservingScroll,
                                 onOpenAlbumWithAnchor = openAlbumWithAnchorPreservingScroll,
                                 deferColdLoad = isNavTransitioning,
-                                onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
+                                onLongPress = { triggerBounds, openDetail, openFromPreview ->
                                     contextMenu?.showAlbumMenu(
                                         album = album,
-                                        anchorYFraction = anchorY,
-                                        anchorBoundsInRoot = anchorBounds,
+                                        anchorYFraction = triggerBounds.anchorY, anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
+                                        anchorId = sourceKey,
                                         isDarkSurface = colors.isDark,
                                         backdrop = appMenuBackdrop,
                                         accentColor = colors.brandPrimary,
-                                        previewCard = AmContextMenuAlbumPreview(
+                                        previewCard = triggerBounds.toPreviewCard(
                                             title = album.title,
                                             subtitle = formatLibraryGridAlbumSubtitle(album),
                                             coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
-                                            sourceArtworkBoundsInRoot = artworkBounds,
                                             sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                                             onPreviewClick = openFromPreview,
                                         ),

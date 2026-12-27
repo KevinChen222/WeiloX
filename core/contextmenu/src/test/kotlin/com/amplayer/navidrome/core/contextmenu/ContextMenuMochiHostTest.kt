@@ -227,84 +227,113 @@ class ContextMenuMochiHostTest {
     }
 
     @Test
-    fun albumPreviewUsesDetachWithTenDpGapSourceHidingAndDimmedScrim() {
+    fun albumPreviewDefaultsToHomeProminentSquareAndLegacyFramedSquareRetainsTenDpGap() {
         val gridCardBounds = Rect(left = 60f, top = 420f, right = 540f, bottom = 900f)
-        val preview = AmContextMenuAlbumPreview(
+        val defaultPreview = AmContextMenuAlbumPreview(
             title = "In Rainbows",
             subtitle = "Radiohead",
             coverRequest = null,
             sourceArtworkBoundsInRoot = gridCardBounds,
         )
-        val request = AmContextMenuRequest(
+        assertEquals(AmContextMenuAlbumPreviewStyle.HOME_PROMINENT_SQUARE, defaultPreview.style)
+        val defaultRequest = AmContextMenuRequest(
             actions = persistentListOf(AmContextMenuAction(id = "play", label = "播放")),
             anchorBoundsInRoot = gridCardBounds,
             anchorGapDp = 0f,
             verticalPreference = LiquidMenuVerticalPreference.PREFER_ABOVE,
             hideTriggerSource = true,
-            albumPreview = preview,
+            albumPreview = defaultPreview,
             onAction = {},
         )
 
-        val darkSpec = resolveAmMochiMenuPlacementSpec(
-            request = request,
+        val defaultDarkSpec = resolveAmMochiMenuPlacementSpec(
+            request = defaultRequest,
             anchorBoundsInWindow = gridCardBounds,
             hostWidthPx = 1080f,
             density = 3f,
             isDarkSurface = true,
         )
-        assertEquals(MochiOpenMode.Detach, darkSpec.openMode)
-        assertEquals(10f, darkSpec.anchorGapDp, 1e-4f)
-        assertFalse(darkSpec.preferAbove)
-        assertTrue(darkSpec.shouldHideTriggerSource)
-        assertEquals(Color.Black.copy(alpha = 0.46f), darkSpec.scrimColor)
+        assertEquals(MochiOpenMode.Detach, defaultDarkSpec.openMode)
+        assertEquals(HOME_PREVIEW_MENU_GAP_DP, defaultDarkSpec.anchorGapDp, 1e-4f)
+        assertFalse(defaultDarkSpec.preferAbove)
+        assertTrue(defaultDarkSpec.shouldHideTriggerSource)
+        assertEquals(Color.Black.copy(alpha = HOME_PREVIEW_DARK_SCRIM_ALPHA), defaultDarkSpec.scrimColor)
 
-        val lightSpec = resolveAmMochiMenuPlacementSpec(
-            request = request,
+        val defaultLightSpec = resolveAmMochiMenuPlacementSpec(
+            request = defaultRequest,
             anchorBoundsInWindow = gridCardBounds,
             hostWidthPx = 1080f,
             density = 3f,
             isDarkSurface = false,
         )
-        assertEquals(MochiOpenMode.Detach, lightSpec.openMode)
-        assertEquals(10f, lightSpec.anchorGapDp, 1e-4f)
-        assertTrue(lightSpec.shouldHideTriggerSource)
-        assertEquals(Color.Black.copy(alpha = 0.36f), lightSpec.scrimColor)
+        assertEquals(MochiOpenMode.Detach, defaultLightSpec.openMode)
+        assertEquals(HOME_PREVIEW_MENU_GAP_DP, defaultLightSpec.anchorGapDp, 1e-4f)
+        assertTrue(defaultLightSpec.shouldHideTriggerSource)
+        assertEquals(Color.Black.copy(alpha = HOME_PREVIEW_LIGHT_SCRIM_ALPHA), defaultLightSpec.scrimColor)
+
+        val framedRequest = defaultRequest.copy(
+            albumPreview = defaultPreview.copy(style = AmContextMenuAlbumPreviewStyle.FRAMED_SQUARE),
+        )
+        val framedDarkSpec = resolveAmMochiMenuPlacementSpec(
+            request = framedRequest,
+            anchorBoundsInWindow = gridCardBounds,
+            hostWidthPx = 1080f,
+            density = 3f,
+            isDarkSurface = true,
+        )
+        assertEquals(10f, framedDarkSpec.anchorGapDp, 1e-4f)
+        assertEquals(Color.Black.copy(alpha = 0.46f), framedDarkSpec.scrimColor)
+
+        val framedLightSpec = resolveAmMochiMenuPlacementSpec(
+            request = framedRequest,
+            anchorBoundsInWindow = gridCardBounds,
+            hostWidthPx = 1080f,
+            density = 3f,
+            isDarkSurface = false,
+        )
+        assertEquals(10f, framedLightSpec.anchorGapDp, 1e-4f)
+        assertEquals(Color.Black.copy(alpha = 0.36f), framedLightSpec.scrimColor)
     }
 
     @Test
-    fun resolvePreferredPreviewWidthDpHandlesGridHeroWideRowAndNullBounds() {
+    fun resolvePreferredPreviewWidthDpHandlesDefaultHomeProminentAndFramedSquareBounds() {
         val density = 3f
+        val framedStyle = AmContextMenuAlbumPreviewStyle.FRAMED_SQUARE
 
-        // Small carousel card (150dp x 190dp): 150 * 1.15 = 172.5 -> clamped to 216dp
+        // Default style resolves to HOME_PROMINENT_SQUARE (356dp on 420W reference viewport)
         val carouselCard = Rect(left = 0f, top = 0f, right = 150f * density, bottom = 190f * density)
-        assertEquals(216.dp, resolvePreferredPreviewWidthDp(carouselCard, density))
+        assertEquals(356.dp, resolvePreferredPreviewWidthDp(carouselCard, density, hostWidthDp = 420f))
+        assertEquals(356.dp, resolvePreferredPreviewWidthDp(null, density, hostWidthDp = 420f))
+
+        // Explicit FRAMED_SQUARE retains legacy compact sizing
+        assertEquals(216.dp, resolvePreferredPreviewWidthDp(carouselCard, density, style = framedStyle))
 
         // Mid grid card (200dp x 240dp): 200 * 1.15 = 230dp
         val midGridCard = Rect(left = 0f, top = 0f, right = 200f * density, bottom = 240f * density)
-        assertEquals(230.dp, resolvePreferredPreviewWidthDp(midGridCard, density))
+        assertEquals(230.dp, resolvePreferredPreviewWidthDp(midGridCard, density, style = framedStyle))
 
         // Large grid card (236dp x 260dp): 236 * 1.15 = 271.4 -> clamped to 256dp
         val largeGridCard = Rect(left = 0f, top = 0f, right = 236f * density, bottom = 260f * density)
-        assertEquals(256.dp, resolvePreferredPreviewWidthDp(largeGridCard, density))
+        assertEquals(256.dp, resolvePreferredPreviewWidthDp(largeGridCard, density, style = framedStyle))
 
         // Hero cards (> 240dp): min(sourceW, 272dp)
         val mediumHeroCard = Rect(left = 0f, top = 0f, right = 255f * density, bottom = 300f * density)
-        assertEquals(255.dp, resolvePreferredPreviewWidthDp(mediumHeroCard, density))
+        assertEquals(255.dp, resolvePreferredPreviewWidthDp(mediumHeroCard, density, style = framedStyle))
 
         val wideHeroCard = Rect(left = 0f, top = 0f, right = 310f * density, bottom = 360f * density)
-        assertEquals(272.dp, resolvePreferredPreviewWidthDp(wideHeroCard, density))
+        assertEquals(272.dp, resolvePreferredPreviewWidthDp(wideHeroCard, density, style = framedStyle))
 
         // Wide list row (360dp x 68dp, height < width * 0.6): fixed 224dp even though width > 240dp
         val wideListRow = Rect(left = 0f, top = 0f, right = 360f * density, bottom = 68f * density)
-        assertEquals(224.dp, resolvePreferredPreviewWidthDp(wideListRow, density))
+        assertEquals(224.dp, resolvePreferredPreviewWidthDp(wideListRow, density, style = framedStyle))
 
         // Narrower list row (220dp x 60dp, height < width * 0.6): fixed 224dp
         val compactListRow = Rect(left = 0f, top = 0f, right = 220f * density, bottom = 60f * density)
-        assertEquals(224.dp, resolvePreferredPreviewWidthDp(compactListRow, density))
+        assertEquals(224.dp, resolvePreferredPreviewWidthDp(compactListRow, density, style = framedStyle))
 
-        // Null and empty bounds fall back cleanly to 224dp
-        assertEquals(224.dp, resolvePreferredPreviewWidthDp(null, density))
-        assertEquals(224.dp, resolvePreferredPreviewWidthDp(Rect.Zero, density))
+        // Null and empty bounds fall back cleanly to 224dp for explicit FRAMED_SQUARE
+        assertEquals(224.dp, resolvePreferredPreviewWidthDp(null, density, style = framedStyle))
+        assertEquals(224.dp, resolvePreferredPreviewWidthDp(Rect.Zero, density, style = framedStyle))
     }
 
     @Test
@@ -477,14 +506,14 @@ class ContextMenuMochiHostTest {
         val derivedHeroPreview = heroPreview.copy(artworkAspectRatio = 1f)
         assertEquals(272f / 320f, resolvePreviewArtworkAspectRatio(derivedHeroPreview, heroBounds), 1e-4f)
 
-        // Standard framed square album cards always stay 1:1 square
+        // Standard square album cards default to HOME_PROMINENT_SQUARE and stay 1:1 square
         val squarePreview = AmContextMenuAlbumPreview(
             title = "In Rainbows",
             subtitle = "Radiohead",
             coverRequest = null,
             sourceArtworkBoundsInRoot = heroBounds,
         )
-        assertEquals(AmContextMenuAlbumPreviewStyle.FRAMED_SQUARE, squarePreview.style)
+        assertEquals(AmContextMenuAlbumPreviewStyle.HOME_PROMINENT_SQUARE, squarePreview.style)
         assertEquals(1f, resolvePreviewArtworkAspectRatio(squarePreview, heroBounds), 1e-4f)
         assertEquals(20f, AM_CONTEXT_MENU_PREVIEW_CARD_CORNER_DP, 1e-4f)
     }

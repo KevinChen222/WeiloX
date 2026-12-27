@@ -32,7 +32,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -63,6 +62,7 @@ import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
+import com.amplayer.navidrome.ui.common.toPreviewCard
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -285,26 +285,22 @@ internal fun LibraryPlaylistsScreen(
                                     isNavTransitioning = isNavTransitioning,
                                     leadingBadgeIcon = likedHeartIcon,
                                     onTap = { onOpenPlaylist(likedPlaylist) },
-                                    onOpenMenu = { anchorY, anchorBounds, artworkBounds ->
+                                    onOpenMenu = { triggerBounds ->
                                         contextMenu?.showPlaylistMenu(
                                             playlist = likedPlaylist,
-                                            anchorYFraction = anchorY,
-                                            anchorBoundsInRoot = anchorBounds,
+                                            anchorYFraction = triggerBounds.anchorY,
+                                            anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
                                             anchorId = sourceKey,
                                             isDarkSurface = colors.isDark,
                                             backdrop = appMenuBackdrop,
                                             accentColor = colors.brandPrimary,
-                                            previewCard = AmContextMenuAlbumPreview(
+                                            previewCard = triggerBounds.toPreviewCard(
                                                 title = likedPlaylist.name,
                                                 subtitle = likedSubtitle,
                                                 coverRequest = SubsonicCoverRequest.from(likedPlaylist, CoverArtTier.THUMBNAIL_240),
                                                 customCoverFilePath = customArtworkState.playlistCoverPath(likedPlaylist.serverId, likedPlaylist.id),
-                                                sourceArtworkBoundsInRoot = artworkBounds,
                                                 sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
-                                                onPreviewClick = { _ ->
-                                                    onOpenPlaylist(likedPlaylist)
-                                                    false
-                                                },
+                                                onPreviewClick = { _ -> onOpenPlaylist(likedPlaylist); false },
                                             ),
                                             onPlayNow = { onPlayPlaylistQuick(it, false) },
                                             onShuffle = { onPlayPlaylistQuick(it, true) },
@@ -346,26 +342,22 @@ internal fun LibraryPlaylistsScreen(
                                     subtitleText = subtitle,
                                     isNavTransitioning = isNavTransitioning,
                                     onTap = { onOpenPlaylist(playlist) },
-                                    onOpenMenu = { anchorY, anchorBounds, artworkBounds ->
+                                    onOpenMenu = { triggerBounds ->
                                         contextMenu?.showPlaylistMenu(
                                             playlist = playlist,
-                                            anchorYFraction = anchorY,
-                                            anchorBoundsInRoot = anchorBounds,
+                                            anchorYFraction = triggerBounds.anchorY,
+                                            anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
                                             anchorId = sourceKey,
                                             isDarkSurface = colors.isDark,
                                             backdrop = appMenuBackdrop,
                                             accentColor = colors.brandPrimary,
-                                            previewCard = AmContextMenuAlbumPreview(
+                                            previewCard = triggerBounds.toPreviewCard(
                                                 title = playlist.name,
                                                 subtitle = subtitle,
                                                 coverRequest = SubsonicCoverRequest.from(playlist, CoverArtTier.THUMBNAIL_240),
                                                 customCoverFilePath = customArtworkState.playlistCoverPath(playlist.serverId, playlist.id),
-                                                sourceArtworkBoundsInRoot = artworkBounds,
                                                 sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
-                                                onPreviewClick = { _ ->
-                                                    onOpenPlaylist(playlist)
-                                                    false
-                                                },
+                                                onPreviewClick = { _ -> onOpenPlaylist(playlist); false },
                                             ),
                                             onPlayNow = { onPlayPlaylistQuick(it, false) },
                                             onShuffle = { onPlayPlaylistQuick(it, true) },
@@ -420,26 +412,22 @@ internal fun LibraryPlaylistsScreen(
                                     subtitleText = subtitle,
                                     isNavTransitioning = isNavTransitioning,
                                     onTap = { onOpenPlaylist(playlist) },
-                                    onOpenMenu = { anchorY, anchorBounds, artworkBounds ->
+                                    onOpenMenu = { triggerBounds ->
                                         contextMenu?.showPlaylistMenu(
                                             playlist = playlist,
-                                            anchorYFraction = anchorY,
-                                            anchorBoundsInRoot = anchorBounds,
+                                            anchorYFraction = triggerBounds.anchorY,
+                                            anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
                                             anchorId = sourceKey,
                                             isDarkSurface = colors.isDark,
                                             backdrop = appMenuBackdrop,
                                             accentColor = colors.brandPrimary,
-                                            previewCard = AmContextMenuAlbumPreview(
+                                            previewCard = triggerBounds.toPreviewCard(
                                                 title = playlist.name,
                                                 subtitle = subtitle,
                                                 coverRequest = SubsonicCoverRequest.from(playlist, CoverArtTier.THUMBNAIL_240),
                                                 customCoverFilePath = customArtworkState.playlistCoverPath(playlist.serverId, playlist.id),
-                                                sourceArtworkBoundsInRoot = artworkBounds,
                                                 sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
-                                                onPreviewClick = { _ ->
-                                                    onOpenPlaylist(playlist)
-                                                    false
-                                                },
+                                                onPreviewClick = { _ -> onOpenPlaylist(playlist); false },
                                             ),
                                             onPlayNow = { onPlayPlaylistQuick(it, false) },
                                             onShuffle = { onPlayPlaylistQuick(it, true) },
@@ -515,26 +503,22 @@ internal fun LibraryPlaylistsScreen(
                             subtitleText = subtitle,
                             isNavTransitioning = isNavTransitioning,
                             onTap = { onOpenPlaylist(playlist) },
-                            onOpenMenu = { anchorY, anchorBounds, artworkBounds ->
+                            onOpenMenu = { triggerBounds ->
                                 contextMenu?.showPlaylistMenu(
                                     playlist = playlist,
-                                    anchorYFraction = anchorY,
-                                    anchorBoundsInRoot = anchorBounds,
+                                    anchorYFraction = triggerBounds.anchorY,
+                                    anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
                                     anchorId = sourceKey,
                                     isDarkSurface = colors.isDark,
                                     backdrop = appMenuBackdrop,
                                     accentColor = colors.brandPrimary,
-                                    previewCard = AmContextMenuAlbumPreview(
+                                    previewCard = triggerBounds.toPreviewCard(
                                         title = playlist.name,
                                         subtitle = subtitle,
                                         coverRequest = SubsonicCoverRequest.from(playlist, CoverArtTier.THUMBNAIL_240),
                                         customCoverFilePath = customArtworkState.playlistCoverPath(playlist.serverId, playlist.id),
-                                        sourceArtworkBoundsInRoot = artworkBounds,
                                         sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
-                                        onPreviewClick = { _ ->
-                                            onOpenPlaylist(playlist)
-                                            false
-                                        },
+                                        onPreviewClick = { _ -> onOpenPlaylist(playlist); false },
                                     ),
                                     onPlayNow = { onPlayPlaylistQuick(it, false) },
                                     onShuffle = { onPlayPlaylistQuick(it, true) },
@@ -599,26 +583,22 @@ internal fun LibraryPlaylistsScreen(
                         subtitleText = subtitle,
                         isNavTransitioning = isNavTransitioning,
                         onTap = { onOpenPlaylist(playlist) },
-                        onOpenMenu = { anchorY, anchorBounds, artworkBounds ->
+                        onOpenMenu = { triggerBounds ->
                             contextMenu?.showPlaylistMenu(
                                 playlist = playlist,
-                                anchorYFraction = anchorY,
-                                anchorBoundsInRoot = anchorBounds,
+                                anchorYFraction = triggerBounds.anchorY,
+                                anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
                                 anchorId = sourceKey,
                                 isDarkSurface = colors.isDark,
                                 backdrop = appMenuBackdrop,
                                 accentColor = colors.brandPrimary,
-                                previewCard = AmContextMenuAlbumPreview(
+                                previewCard = triggerBounds.toPreviewCard(
                                     title = playlist.name,
                                     subtitle = subtitle,
                                     coverRequest = SubsonicCoverRequest.from(playlist, CoverArtTier.THUMBNAIL_240),
                                     customCoverFilePath = customArtworkState.playlistCoverPath(playlist.serverId, playlist.id),
-                                    sourceArtworkBoundsInRoot = artworkBounds,
                                     sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
-                                    onPreviewClick = { _ ->
-                                        onOpenPlaylist(playlist)
-                                        false
-                                    },
+                                    onPreviewClick = { _ -> onOpenPlaylist(playlist); false },
                                 ),
                                 onPlayNow = { onPlayPlaylistQuick(it, false) },
                                 onShuffle = { onPlayPlaylistQuick(it, true) },

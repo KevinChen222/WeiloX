@@ -162,6 +162,12 @@ interface MusicCatalogSource : MusicSourceIdentity {
         targetId = targetId,
         targetPayloadJson = targetPayloadJson,
     )
+
+    suspend fun getPlaybackContinuation(
+        song: Song,
+        context: PluginPlaybackContinuationContext = PluginPlaybackContinuationContext(),
+    ): Result<PluginPlaybackContinuationResult> =
+        Result.failure(UnsupportedOperationException("getPlaybackContinuation is not supported by ${serverId.value}"))
 }
 
 /**

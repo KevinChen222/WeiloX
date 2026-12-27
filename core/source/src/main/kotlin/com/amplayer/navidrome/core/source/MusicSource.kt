@@ -425,6 +425,13 @@ interface SourceRegistry : PluginSessionIsolator {
 
     suspend fun getAnimatedArtwork(serverId: ServerId, album: Album): Result<PluginAnimatedArtworkSpec?> =
         withSource(serverId) { it.getAnimatedArtwork(album = album) }
+
+    suspend fun getPlaybackContinuation(
+        serverId: ServerId,
+        song: Song,
+        context: PluginPlaybackContinuationContext = PluginPlaybackContinuationContext(),
+    ): Result<PluginPlaybackContinuationResult> =
+        withSource(serverId) { it.getPlaybackContinuation(song = song, context = context) }
 }
 
 inline fun <reified T : Any> SourceRegistry.facet(serverId: ServerId): T? =

@@ -133,6 +133,7 @@ internal class PluginEntityMapper(
             musicBrainzId = raw.str("musicBrainzId"),
             bpm = raw.int("bpm")?.takeIf { it > 0 },
             playedAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "playedAtEpochMs", "playedAt", "played"),
+            expandAlbumOnSinglePlay = raw.bool("expandAlbumOnSinglePlay") ?: false,
             sourcePayloadJson = payloadCodec.encodePayloadSafely(raw),
         )
     }

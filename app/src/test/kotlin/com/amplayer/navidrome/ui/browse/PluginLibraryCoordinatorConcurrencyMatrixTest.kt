@@ -1326,4 +1326,197 @@ class PluginLibraryCoordinatorConcurrencyMatrixTest {
                 h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
             }
         }
+
+    @Test
+    fun `stalled cancelled home refresh never blocks forced refresh or source switch from invoking loadHomeFeed`() =
+        runTest(StandardTestDispatcher()) {
+            val aCalls = AtomicInteger(0)
+            val a1Started = CompletableDeferred<Unit>()
+            val a1StalledGate = CompletableDeferred<Result<PluginHomeShelfFeed>>()
+            val a2Started = CompletableDeferred<Unit>()
+            val a2Gate = CompletableDeferred<Result<PluginHomeShelfFeed>>()
+            val a3Started = CompletableDeferred<Unit>()
+            val a3StalledGate = CompletableDeferred<Result<PluginHomeShelfFeed>>()
+            val bCalls = AtomicInteger(0)
+
+            val sourceA = object : FakePluginMusicSource(serverAId, fullCapabilities) {
+                override suspend fun loadHomeFeed(): Result<PluginHomeShelfFeed> = when (aCalls.incrementAndGet()) {
+                    1 -> {
+                        a1Started.complete(Unit)
+                        withContext(NonCancellable) { a1StalledGate.await() }
+                    }
+                    2 -> {
+                        a2Started.complete(Unit)
+                        a2Gate.await()
+                    }
+                    else -> {
+                        a3Started.complete(Unit)
+                        withContext(NonCancellable) { a3StalledGate.await() }
+                    }
+                }
+            }
+            val sourceB = object : FakePluginMusicSource(serverBId, fullCapabilities) {
+                override suspend fun loadHomeFeed(): Result<PluginHomeShelfFeed> {
+                    bCalls.incrementAndGet()
+                    return Result.success(homeFeed("B-fresh", serverBId))
+                }
+            }
+
+            val h = createPluginCoordinatorHarness(
+                sources = listOf(sourceA, sourceB),
+                initialServer = serverA,
+                startObservers = false,
+            )
+            try {
+                // 1. Call #1 stalls inside NonCancellable (mimicking blocking Binder IPC).
+                h.coordinator.launchPluginHomeRefresh(serverA, h.initialEpoch, force = true)
+                runCurrent()
+                a1Started.await()
+                assertTrue(h.isRefreshing.value)
+
+                // 2. Forced refresh (e.g., user taps Refresh) MUST NOT block behind stalled call #1.
+                h.coordinator.launchPluginHomeRefresh(serverA, h.initialEpoch, force = true)
+                runCurrent()
+                a2Started.await()
+                assertEquals(2, aCalls.get())
+                assertTrue(h.isRefreshing.value)
+
+                a2Gate.complete(Result.success(homeFeed("A-retry", serverAId)))
+                runCurrent()
+                assertFalse(h.isRefreshing.value)
+                assertEquals(listOf("plugin_shelf-A-retry"), h.listenNowSections.value.customSections.map { it.id })
+                assertNull(h.coordinator.pluginHomeError.value)
+
+                // Late failure from stalled call #1 must not clobber A-retry or isRefreshing or pluginHomeError.
+                a1StalledGate.complete(Result.failure(IOException("stale-A1-failure")))
+                runCurrent()
+                assertFalse(h.isRefreshing.value)
+                assertEquals(listOf("plugin_shelf-A-retry"), h.listenNowSections.value.customSections.map { it.id })
+                assertNull(h.coordinator.pluginHomeError.value)
+
+                // 3. Call #3 stalls on serverA, then user switches to serverB.
+                h.coordinator.launchPluginHomeRefresh(serverA, h.initialEpoch, force = true)
+                runCurrent()
+                a3Started.await()
+
+                h.refreshSlot.cancelActive()
+                val epochB = h.sessionCoordinator.prepareSwitch(serverBId)
+                h.activeServer.value = serverB
+                h.listenNowSections.value = ListenNowSectionsState()
+                h.coordinator.launchPluginHomeRefresh(serverB, epochB, force = true)
+                runCurrent()
+
+                // Source B's loadHomeFeed must run and populate Home immediately while A3 is still stalled!
+                assertEquals(1, bCalls.get())
+                assertFalse(h.isRefreshing.value)
+                assertEquals(listOf("plugin_shelf-B-fresh"), h.listenNowSections.value.customSections.map { it.id })
+
+                // Releasing stale A3 afterwards must not overwrite B's sections or error state.
+                a3StalledGate.complete(Result.success(homeFeed("A-stale-3", serverAId)))
+                advanceUntilIdle()
+                assertEquals(listOf("plugin_shelf-B-fresh"), h.listenNowSections.value.customSections.map { it.id })
+                assertFalse(h.isRefreshing.value)
+                assertNull(h.coordinator.pluginHomeError.value)
+            } finally {
+                h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
+            }
+        }
+
+    @Test
+    fun `same-version same-digest hot-reload bumping updatedAtEpochMs forces home refresh via startObservers`() =
+        runTest(StandardTestDispatcher()) {
+            val homeCalls = AtomicInteger(0)
+            val source = object : FakePluginMusicSource(serverAId, fullCapabilities) {
+                override suspend fun loadHomeFeed(): Result<PluginHomeShelfFeed> {
+                    val n = homeCalls.incrementAndGet()
+                    return Result.success(homeFeed("reload-$n", serverAId))
+                }
+            }
+            val initialPlugin = installedPlugin(serverAId, loggedIn = true, accountId = "acc-1", version = "1.0.0")
+                .copy(contentSha256 = "deadbeef", updatedAtEpochMs = 1_000L)
+            val pmHolder = FakePluginManagerHolder(
+                initialPlugins = listOf(initialPlugin),
+                initialAuthRevision = 1L,
+            )
+            val h = createPluginCoordinatorHarness(
+                sources = listOf(source),
+                initialServer = serverA,
+                pluginManagerHolder = pmHolder,
+                startObservers = true,
+            )
+            try {
+                advanceUntilIdle()
+                assertEquals(1, homeCalls.get())
+                assertEquals(listOf("plugin_shelf-reload-1"), h.listenNowSections.value.customSections.map { it.id })
+
+                // Hot-reload same version & same contentSha256, only updatedAtEpochMs bumps.
+                pmHolder.installedPluginsFlow.value = persistentListOf(
+                    initialPlugin.copy(updatedAtEpochMs = 2_000L),
+                )
+                advanceUntilIdle()
+
+                assertEquals(
+                    "Same-version/same-digest hot-reload must force a fresh loadHomeFeed call",
+                    2,
+                    homeCalls.get(),
+                )
+                assertEquals(listOf("plugin_shelf-reload-2"), h.listenNowSections.value.customSections.map { it.id })
+            } finally {
+                h.coordinatorScope.coroutineContext[Job]?.cancelChildren()
+            }
+        }
+
+    @Test
+    fun `ListenNowLoader loadPluginSections logs start skip and completion counts`() =
+        runTest(StandardTestDispatcher()) {
+            val logs = mutableListOf<String>()
+            val source = object : FakePluginMusicSource(serverAId, fullCapabilities) {
+                override suspend fun loadHomeFeed(): Result<PluginHomeShelfFeed> =
+                    Result.success(homeFeed("diag", serverAId))
+            }
+            val sessionCoordinator = com.amplayer.navidrome.ui.ServerSessionCoordinator(
+                disconnectAllConnections = {},
+                stopLocalWatching = {},
+                currentPlaybackServerId = { null },
+                stopAndClearPlaybackQueue = {},
+            )
+            val epoch = sessionCoordinator.activateServerSession(serverAId, isLocalFolder = false) {}
+            val loader = com.amplayer.navidrome.ui.ListenNowLoader(
+                libraryRepository = PluginConcurrencyTestFixtures.unusedProxy(),
+                sessionCoordinator = sessionCoordinator,
+                sourceRegistry = MultiPluginSourceRegistry(listOf(source)),
+                snapshotStorage = null,
+                onDiagnosticLog = logs::add,
+            )
+
+            var sections = ListenNowSectionsState()
+            loader.loadPluginSections(
+                serverId = serverAId,
+                epoch = epoch,
+                force = true,
+                updateSections = { transform -> sections = transform(sections) },
+                onRefreshingChanged = {},
+                isRequestCurrent = { false },
+            )
+            assertTrue(logs.any { it.contains("loadPluginSections start") })
+            assertTrue(logs.any { it.contains("loadPluginSections skip(start)") && it.contains("token=false") })
+            assertTrue(sections.customSections.isEmpty())
+
+            logs.clear()
+            loader.loadPluginSections(
+                serverId = serverAId,
+                epoch = epoch,
+                force = true,
+                updateSections = { transform -> sections = transform(sections) },
+                onRefreshingChanged = {},
+                isRequestCurrent = { true },
+            )
+            assertTrue(logs.any { it.contains("loadPluginSections start") })
+            assertTrue(
+                "Completion log must report heroCount and sectionCount: $logs",
+                logs.any { it.contains("loadPluginSections complete") && it.contains("heroCount=1") && it.contains("sectionCount=1") },
+            )
+            assertEquals(1, sections.heroItems.size)
+            assertEquals(1, sections.customSections.size)
+        }
 }

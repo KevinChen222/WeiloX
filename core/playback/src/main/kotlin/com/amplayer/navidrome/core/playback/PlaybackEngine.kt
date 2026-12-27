@@ -982,6 +982,25 @@ internal class PlaybackEngine(
     fun playLater(songs: List<Song>, isCurrent: () -> Boolean = { true }) =
         enqueueSongs(songs, isCurrent) { queueManager.playLater(songs) }
 
+    fun appendContinuationSongs(
+        expectedCurrentQueueItemId: String,
+        songs: List<Song>,
+        sourceContextUpdate: QueueSourceContext? = null,
+        isCurrent: () -> Boolean = { true },
+    ) {
+        if (songs.isEmpty()) return
+        runQueueMutationWithPlayer(isCurrent) {
+            val before = queueManager.currentSnapshot
+            val snapshot = queueManager.appendContinuationSongs(expectedCurrentQueueItemId, songs, sourceContextUpdate)
+            if (snapshot === before) return@runQueueMutationWithPlayer
+            queueRestoreCoordinator.syncMediaItemsWithPlayer(snapshot)
+            if (before.sourceContext == null && snapshot.sourceContext != null) effects.applyReplayGain(snapshot)
+            autoplayQueueFeeder.maybeFetchAutoplayTracks(snapshot)
+            queueRestoreCoordinator.persistSnapshotAsync(snapshot)
+            refreshUiState()
+        }
+    }
+
     private inline fun enqueueSongs(
         songs: List<Song>,
         crossinline isCurrent: () -> Boolean,
@@ -1192,38 +1211,19 @@ internal class PlaybackEngine(
     }
 
     fun toggleFavoriteAlbum(album: Album) {
-        ioCoordinator.enqueueStarMutation(
-            serverId = album.serverId,
-            targetType = StarTargetType.ALBUM,
-            targetId = album.id,
-            isStarred = !album.isStarred,
-        )
+        ioCoordinator.enqueueStarMutation(album.serverId, StarTargetType.ALBUM, album.id, !album.isStarred)
     }
 
     fun toggleFavoriteArtist(artist: Artist) {
-        ioCoordinator.enqueueStarMutation(
-            serverId = artist.serverId,
-            targetType = StarTargetType.ARTIST,
-            targetId = artist.id,
-            isStarred = !artist.isStarred,
-        )
+        ioCoordinator.enqueueStarMutation(artist.serverId, StarTargetType.ARTIST, artist.id, !artist.isStarred)
     }
 
     fun dismissRemotePlayQueuePrompt() = remotePlayQueueSyncCoordinator.dismissRemotePlayQueuePrompt()
-
-    fun adoptRemotePlayQueue(prompt: RemotePlayQueuePrompt) =
-        remotePlayQueueSyncCoordinator.adoptRemotePlayQueue(prompt = prompt, autoPlay = false)
-
+    fun adoptRemotePlayQueue(prompt: RemotePlayQueuePrompt) = remotePlayQueueSyncCoordinator.adoptRemotePlayQueue(prompt, autoPlay = false)
     fun syncRemotePlayQueueNow() = remotePlayQueueSyncCoordinator.syncRemotePlayQueueNow()
-
     fun setCloudQueueSyncConfig(enabled: Boolean, autoResumeOnPause: Boolean) =
-        remotePlayQueueSyncCoordinator.setCloudQueueSyncConfig(
-            enabled = enabled,
-            autoResumeOnPause = autoResumeOnPause,
-        )
-
+        remotePlayQueueSyncCoordinator.setCloudQueueSyncConfig(enabled, autoResumeOnPause)
     fun onAppBackgrounded() = remotePlayQueueSyncCoordinator.onAppBackgrounded()
-
     fun onAppForegrounded(serverId: ServerId) = remotePlayQueueSyncCoordinator.onAppForegrounded(serverId)
 
     @MainThread

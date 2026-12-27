@@ -45,7 +45,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
 
 internal fun resolveNewlyEnabledHomeSections(
     previousEnabled: Set<HomeSectionKey>?,
@@ -332,22 +331,19 @@ internal class CatalogSyncAndLocalCoordinator(
         }
     }
 
-    fun launchOnlineHomeRefresh(
-        server: ServerConfig,
-        epoch: Long,
-        force: Boolean = false,
-    ) {
+    fun launchOnlineHomeRefresh(server: ServerConfig, epoch: Long, force: Boolean = false) {
         if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
         val previous = refreshSlot.activeJob
-        if (previous?.isActive == true) {
-            if (!force) return
-            previous.cancel()
-        }
+        if (previous?.isActive == true && !force) return
+        val token = refreshSlot.nextToken()
+        previous?.cancel()
         val next = scope.launch(start = CoroutineStart.LAZY) {
-            refreshSlot.homeRefreshLock.withLock {
-                refreshMetadataAndListenNow(server.id, server.musicFolderId, epoch, force = force)
-            }
+            refreshMetadataAndListenNow(
+                server.id, server.musicFolderId, epoch, force = force,
+                isRequestCurrent = { refreshSlot.isCurrentToken(token) },
+            )
         }
+        next.invokeOnCompletion { if (refreshSlot.isCurrentToken(token) && sessionCoordinator.isSessionCurrent(epoch, server.id)) isRefreshing.value = false }
         refreshSlot.activeJob = next
         next.start()
     }
@@ -404,20 +400,24 @@ internal class CatalogSyncAndLocalCoordinator(
         detailCoordinator.clearCatalogCachesOnly()
         listenNowSections.value = ListenNowSectionsState()
         libraryRepository.invalidateSearch(server.id)
-        refreshSlot.activeJob = scope.launch {
+        val token = refreshSlot.nextToken()
+        val next = scope.launch(start = CoroutineStart.LAZY) {
+            if (!refreshSlot.isCurrentToken(token) || !sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
             isRefreshing.value = true
             try {
                 libraryRepository.rebuildServerCatalogIndex(server.id)
-                if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
+                if (!refreshSlot.isCurrentToken(token) || !sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
                 if (server.isPlugin) {
+                    if (refreshSlot.activeJob === coroutineContext[Job]) refreshSlot.activeJob = null
                     onPluginRebuildHomeRefresh(server, epoch)
                     syncRemoteCatalogDirectoryMetadata(libraryRepository, server.id, server.musicFolderId, force = true) {
                         sessionCoordinator.isSessionCurrent(epoch, server.id)
                     }
                 } else {
-                    refreshSlot.homeRefreshLock.withLock {
-                        refreshMetadataAndListenNow(server.id, server.musicFolderId, epoch, force = true)
-                    }
+                    refreshMetadataAndListenNow(
+                        server.id, server.musicFolderId, epoch, force = true,
+                        isRequestCurrent = { refreshSlot.isCurrentToken(token) },
+                    )
                 }
                 val current = activeServer.value
                 if (current != null && current.id == server.id && supportsRemoteFullCatalogSync(current) &&
@@ -426,49 +426,51 @@ internal class CatalogSyncAndLocalCoordinator(
                     launchFullCatalogSync(current, epoch)
                 }
             } finally {
-                if (sessionCoordinator.isSessionCurrent(epoch, server.id)) isRefreshing.value = false
+                if (refreshSlot.isCurrentToken(token) && sessionCoordinator.isSessionCurrent(epoch, server.id)) isRefreshing.value = false
             }
         }
+        refreshSlot.activeJob = next
+        next.start()
     }
 
     fun activateLocalFolderSession(server: ServerConfig, epoch: Long) {
-        refreshSlot.activeJob = scope.launch {
+        val token = refreshSlot.nextToken()
+        val next = scope.launch(start = CoroutineStart.LAZY) {
             loadLocalListenNowSections(server.id, epoch)
-            scanAndLoadLocalFolder(server = server, epoch = epoch, force = false)
+            scanAndLoadLocalFolder(server, epoch, force = false) { refreshSlot.isCurrentToken(token) }
             if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
                 localFolderLibraryManager.startWatching(server) {
-                    if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
-                        loadLocalListenNowSections(server.id, epoch)
-                    }
+                    if (sessionCoordinator.isSessionCurrent(epoch, server.id)) loadLocalListenNowSections(server.id, epoch)
                 }
             }
         }
+        refreshSlot.activeJob = next
+        next.start()
     }
 
     fun launchForceLocalScan(server: ServerConfig, epoch: Long) {
         refreshSlot.cancelActive()
-        refreshSlot.activeJob = scope.launch {
-            scanAndLoadLocalFolder(server = server, epoch = epoch, force = true)
+        val token = refreshSlot.nextToken()
+        val next = scope.launch(start = CoroutineStart.LAZY) {
+            scanAndLoadLocalFolder(server, epoch, force = true) { refreshSlot.isCurrentToken(token) }
         }
+        refreshSlot.activeJob = next; next.start()
     }
 
     suspend fun scanAndLoadLocalFolder(
-        server: ServerConfig,
-        epoch: Long,
-        force: Boolean,
+        server: ServerConfig, epoch: Long, force: Boolean, isRequestCurrent: () -> Boolean = { true },
     ) {
-        if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
+        if (!isRequestCurrent() || !sessionCoordinator.isSessionCurrent(epoch, server.id)) return
         isRefreshing.value = true
         _localScanStatus.value = getString(R.string.bm_local_scanning_status, emptyArray())
         try {
             localFolderLibraryManager.scanFolder(server, force = force)
-            if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+            if (isRequestCurrent() && sessionCoordinator.isSessionCurrent(epoch, server.id)) {
                 loadLocalListenNowSections(server.id, epoch, force = force)
             }
         } finally {
-            if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
-                isRefreshing.value = false
-                _localScanStatus.value = null
+            if (isRequestCurrent() && sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                isRefreshing.value = false; _localScanStatus.value = null
             }
         }
     }
@@ -640,17 +642,15 @@ internal class CatalogSyncAndLocalCoordinator(
         musicFolderId: String?,
         epoch: Long,
         force: Boolean = false,
+        isRequestCurrent: () -> Boolean = { true },
     ) {
         listenNowLoader.refreshMetadataAndListenNow(
-            serverId = serverId,
-            musicFolderId = musicFolderId,
-            epoch = epoch,
-            force = force,
-            enabledSections = enabledHomeSectionsState.value,
-            isOfflineMode = playbackState.value.offlineMode,
+            serverId = serverId, musicFolderId = musicFolderId, epoch = epoch, force = force,
+            enabledSections = enabledHomeSectionsState.value, isOfflineMode = playbackState.value.offlineMode,
             currentSections = listenNowSections::value,
-            updateSections = listenNowSections::update,
-            onRefreshingChanged = { isRefreshing.value = it },
+            updateSections = { if (isRequestCurrent()) listenNowSections.update(it) },
+            onRefreshingChanged = { if (isRequestCurrent()) isRefreshing.value = it },
+            isRequestCurrent = isRequestCurrent,
         )
     }
 

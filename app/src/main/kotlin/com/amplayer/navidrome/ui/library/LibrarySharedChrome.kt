@@ -14,8 +14,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -34,8 +32,12 @@ import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuPressAnticipation
+import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuPressAnticipationState
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.ui.common.EntityPreviewTriggerBounds
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
+import com.amplayer.navidrome.ui.common.captureEntityPreviewTriggerBounds
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
 import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
@@ -58,13 +60,14 @@ internal fun LibraryPlaylistRow(
     subtitleText: String,
     isNavTransitioning: Boolean,
     onTap: () -> Unit,
-    onOpenMenu: (Float, Rect, Rect) -> Unit,
+    onOpenMenu: (EntityPreviewTriggerBounds) -> Unit,
     leadingBadgeIcon: ImageVector? = null,
 ) {
     val colors = AmTheme.colors
     val mochiCardRegistry = LocalMochiCardExpandRegistry.current
     val parentRoute = LocalMochiCardExpandParentRoute.current
     val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+    val anticipationState = rememberLiquidMenuPressAnticipationState()
     val expandKey = remember(playlist.serverId, playlist.id) {
         MochiCardExpandKey.PlaylistRow(playlist.serverId, playlist.id)
     }
@@ -78,7 +81,6 @@ internal fun LibraryPlaylistRow(
                 cornerRadius = 14.dp,
                 containerColor = colors.bgCanvas,
             )
-            .clip(AmHardwareShapes.ListThumb)
             .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
             .amContextMenuAnchorTrigger(
                 onTap = {
@@ -86,10 +88,17 @@ internal fun LibraryPlaylistRow(
                     onTap()
                 },
                 anchorId = sourceKey,
+                anticipationState = anticipationState,
                 onOpenMenu = { anchorY, anchorBounds ->
                     mochiCardRegistry?.selectSourceForNextTransition(expandKey, parentRoute, sourceKey)
-                    val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
-                    onOpenMenu(anchorY, anchorBounds, artworkBounds)
+                    val triggerBounds = captureEntityPreviewTriggerBounds(
+                        anchorY = anchorY,
+                        anchorBounds = anchorBounds,
+                        boundsRef = boundsRef,
+                        anticipationState = anticipationState,
+                        squareFallbackFromTop = false,
+                    )
+                    onOpenMenu(triggerBounds)
                 },
             )
             .padding(vertical = 8.dp),
@@ -113,7 +122,8 @@ internal fun LibraryPlaylistRow(
                     slot = MochiCardExpandSharedSlot.COVER,
                     cornerRadius = AmArtworkRadii.ListThumbDp.dp,
                 )
-                .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef),
+                .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
+                .liquidMenuPressAnticipation(anticipationState, AmShapes.ArtworkThumb, colors.isDark),
             placeholderContent = {
                 Image(
                     painter = rememberVectorPainter(leadingBadgeIcon ?: AmIcons.MusicNote),

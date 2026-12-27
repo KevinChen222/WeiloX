@@ -50,10 +50,10 @@ import org.junit.Test
  * Permanent CI coverage and extensibility guard verifying real parity across:
  * - `docs/plugin-sdk/weilox-plugin.d.ts`
  * - `PluginHookRegistry.kt`
- * - `PluginTestHookCatalog` (62 primary hooks + 2 LX enhancer actions)
+ * - `PluginTestHookCatalog` (64 primary hooks + 2 LX enhancer actions)
  * - Built-in `CONTRACT` and `RUNTIME` test contributors
  * - `AppPluginTestRuntimeSpi` dispatch tables
- * - `docs/plugin-sdk/demo-plugin-pkg` 62-hook export coverage
+ * - `docs/plugin-sdk/demo-plugin-pkg` 64-hook export coverage
  * - Zero-central-edit extensibility via `@IntoSet PluginTestCaseContributor`
  */
 class PluginTestingFrameworkCoverageGuardTest {
@@ -77,7 +77,7 @@ class PluginTestingFrameworkCoverageGuardTest {
 
         val dtsPrimaryAll = canonicalDtsTopLevel + dtsQrMethods
         val dtsLxActions = extractLxActionsFromDts(dtsText).map { "lx.$it" }.toSet()
-        assertEquals("Expected exact 63 primary hooks in weilox-plugin.d.ts", 63, dtsPrimaryAll.size)
+        assertEquals("Expected exact 64 primary hooks in weilox-plugin.d.ts", 64, dtsPrimaryAll.size)
         assertEquals(setOf("lx.musicUrl", "lx.lyric"), dtsLxActions)
 
         // Cross-check against PluginHookRegistry.kt in :core:plugin-runtime.
@@ -106,7 +106,7 @@ class PluginTestingFrameworkCoverageGuardTest {
             dtsLxActions,
             catalogLx,
         )
-        assertEquals(65, PluginTestHookCatalog.ALL_HOOKS.size)
+        assertEquals(66, PluginTestHookCatalog.ALL_HOOKS.size)
         assertEquals("getShareLink", PluginTestHookCatalog.findHook("getShareUrl")?.hookName)
 
         // Cross-check against built-in CONTRACT and RUNTIME contributors.
@@ -142,7 +142,7 @@ class PluginTestingFrameworkCoverageGuardTest {
     }
 
     @Test
-    fun `demo-plugin-pkg exports all 62 primary hooks with zero real third-party domains`() {
+    fun `demo-plugin-pkg exports all 64 primary hooks with zero real third-party domains`() {
         val repoRoot = KotlinHygieneScanner.resolveRepoRoot()
         val demoDir = File(repoRoot, "docs/plugin-sdk/demo-plugin-pkg")
         val indexFile = File(demoDir, "src/index.js")

@@ -272,7 +272,7 @@ class MochiFloatingPreviewPlacementTest {
         val target = Rect(left = 372f, top = 460f, right = 1032f, bottom = 1258f)
         val insetPx = 12f * density
         val localArtSize = target.width - 2f * insetPx
-        val expectedStartScale = (source.width / localArtSize).coerceIn(0.20f, 1.80f)
+        val expectedStartScale = (source.width / localArtSize).coerceIn(0.10f, 1.80f)
         val expectedStartTx = (source.left - target.left) - insetPx * expectedStartScale
         val expectedStartTy = (source.top - target.top) - insetPx * expectedStartScale
 
@@ -336,6 +336,17 @@ class MochiFloatingPreviewPlacementTest {
         val openAt04 = computeFloatingPreviewFlightProgress(0.4f, closeFrom = null, reduceMotion = false)
         val closeStartAt04 = computeFloatingPreviewFlightProgress(0.4f, closeFrom = 0.4f, reduceMotion = false)
         assertEquals("No position jump when closing mid-open", openAt04, closeStartAt04, 1e-4f)
+
+        // Small 46dp list thumbnail against 356dp prominent preview (324dp cover) starts at exact 46/324 scale
+        val thumbSource = Rect(left = 60f, top = 420f, right = 60f + 46f * density, bottom = 420f + 46f * density)
+        val prominentTarget = Rect(left = 96f, top = 420f, right = 96f + 356f * density, bottom = 420f + 429f * density)
+        val thumbStart = computeFloatingPreviewTransform(
+            sourceBoundsInOverlay = thumbSource,
+            targetBoundsInOverlay = prominentTarget,
+            flightProgress = 0f,
+            artworkInsetPx = 16f * density,
+        )
+        assertEquals(46f / 324f, thumbStart.scale, 1e-4f)
 
         // Empty/invalid source gracefully fades in place
         val invalidStart = computeFloatingPreviewTransform(Rect.Zero, target, 0f, artworkInsetPx = insetPx)

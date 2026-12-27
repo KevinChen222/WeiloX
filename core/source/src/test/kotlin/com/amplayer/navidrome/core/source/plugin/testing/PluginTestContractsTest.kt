@@ -18,12 +18,13 @@ class PluginTestContractsTest {
     }
 
     @Test
-    fun `hook catalog covers all 63 primary hooks and 2 lx enhancer actions with unique names`() {
-        assertEquals(63, PluginTestHookCatalog.PRIMARY_HOOKS.size)
+    fun `hook catalog covers all 64 primary hooks and 2 lx enhancer actions with unique names`() {
+        assertEquals(64, PluginTestHookCatalog.PRIMARY_HOOKS.size)
         assertEquals(2, PluginTestHookCatalog.LX_ENHANCER_ACTIONS.size)
-        assertEquals(65, PluginTestHookCatalog.ALL_HOOKS.size)
-        assertEquals(65, PluginTestHookCatalog.ALL_HOOKS.map { it.hookName }.toSet().size)
+        assertEquals(66, PluginTestHookCatalog.ALL_HOOKS.size)
+        assertEquals(66, PluginTestHookCatalog.ALL_HOOKS.map { it.hookName }.toSet().size)
 
+        assertNotNull(PluginTestHookCatalog.findHook("getPlaybackContinuation"))
         assertNotNull(PluginTestHookCatalog.findHook("qrAuth.createQr"))
         assertNotNull(PluginTestHookCatalog.findHook("qrAuth.pollQr"))
         assertEquals("getShareLink", PluginTestHookCatalog.findHook("getShareUrl")?.hookName)

@@ -44,6 +44,8 @@ import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
+import com.amplayer.navidrome.core.source.PluginPlaybackContinuationContext
+import com.amplayer.navidrome.core.source.PluginPlaybackContinuationResult
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
 import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
@@ -461,22 +463,15 @@ internal class ManagedPluginMusicSource(
     }
 
     override suspend fun getShareLink(
-        targetType: PluginShareTargetType,
-        targetId: String,
-        targetPayloadJson: String?,
-        options: PluginShareCreateOptions?,
-    ): Result<PluginShareLinkResult?> {
-        if (capabilities.supportsShareLink) {
-            return paritySupport.getShareLink(targetType, targetId, targetPayloadJson, options)
-        }
-        return Result.success(PluginShareUrlExtractor.extractShareUrl(targetPayloadJson)?.let { PluginShareLinkResult(url = it) })
+        targetType: PluginShareTargetType, targetId: String, targetPayloadJson: String?, options: PluginShareCreateOptions?,
+    ): Result<PluginShareLinkResult?> = if (capabilities.supportsShareLink) {
+        paritySupport.getShareLink(targetType, targetId, targetPayloadJson, options)
+    } else {
+        Result.success(PluginShareUrlExtractor.extractShareUrl(targetPayloadJson)?.let { PluginShareLinkResult(url = it) })
     }
 
-    override suspend fun getShareLink(
-        targetType: PluginShareTargetType,
-        targetId: String,
-        targetPayloadJson: String?,
-    ): Result<PluginShareLinkResult?> = getShareLink(targetType, targetId, targetPayloadJson, options = null)
+    override suspend fun getShareLink(targetType: PluginShareTargetType, targetId: String, targetPayloadJson: String?): Result<PluginShareLinkResult?> =
+        getShareLink(targetType, targetId, targetPayloadJson, options = null)
 
     override suspend fun resolveStream(
         song: Song,
@@ -1035,6 +1030,8 @@ internal class ManagedPluginMusicSource(
         if (!capabilities.supportsFullCatalogSync) super.syncCatalogPage(request) else paritySupport.syncCatalogPage(request)
     override suspend fun getAnimatedArtwork(album: Album): Result<PluginAnimatedArtworkSpec?> =
         if (!capabilities.supportsAnimatedArtwork) super.getAnimatedArtwork(album) else paritySupport.getAnimatedArtwork(album)
+    override suspend fun getPlaybackContinuation(song: Song, context: PluginPlaybackContinuationContext): Result<PluginPlaybackContinuationResult> =
+        if (!capabilities.supportsPlaybackContinuation) super.getPlaybackContinuation(song, context) else paritySupport.getPlaybackContinuation(song, context)
 
     override suspend fun getAvailableQualities(song: Song): Result<ImmutableList<AudioQualityTier>> = runSuspendCatching {
         val bundle = bundleProvider()

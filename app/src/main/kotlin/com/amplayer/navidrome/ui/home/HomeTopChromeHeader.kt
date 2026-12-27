@@ -100,7 +100,7 @@ internal fun HomeTopChromeHeader(
                 top = metrics.headerTopOffset,
                 end = metrics.avatarEndPadding,
             )
-            .defaultMinSize(minHeight = metrics.avatarSize),
+            .defaultMinSize(minHeight = metrics.headerRowMinHeight),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {

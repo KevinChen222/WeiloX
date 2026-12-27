@@ -37,7 +37,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -53,6 +52,8 @@ import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuPressAnticipation
+import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuPressAnticipationState
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Genre
@@ -68,10 +69,12 @@ import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
+import com.amplayer.navidrome.ui.common.captureEntityPreviewTriggerBounds
 import com.amplayer.navidrome.ui.common.formatEpisodeMetaLine
 import com.amplayer.navidrome.ui.common.formatPodcastCompactMeta
 import com.amplayer.navidrome.ui.common.formatPodcastSubtitle
 import com.amplayer.navidrome.ui.common.fromPodcast
+import com.amplayer.navidrome.ui.common.toPreviewCard
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomPodcastOpener
@@ -82,7 +85,6 @@ import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedSlot
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedSource
 import com.amplayer.navidrome.ui.navigation.mochiCardExpandSource
-import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
 import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
@@ -561,41 +563,37 @@ internal fun LazyListScope.pluginSearchAlbumItems(
         val contextMenu = LocalAmContextMenuState.current
         val playlistActions = LocalPlaylistActions.current
         val songActions = LocalSongActions.current
-        val coverCoordsRef = remember(album.id) { arrayOfNulls<LayoutCoordinates>(1) }
+        val sourceKey = "${keyPrefix}_${index}_${album.id}"
+        val coverCoordsRef = remember(sourceKey) { arrayOfNulls<LayoutCoordinates>(1) }
+        val anticipationState = rememberLiquidMenuPressAnticipationState()
         Row(
             modifier = Modifier.fillMaxWidth().weiloTrackRowPressFeedback()
-                .automationTarget("search.result.item", AutomationTargetType.BUTTON, label = album.title, dataId = album.id, entryId = "${keyPrefix}_${index}_${album.id}", onClick = { onOpenAlbum(album) })
+                .automationTarget("search.result.item", AutomationTargetType.BUTTON, label = album.title, dataId = album.id, entryId = sourceKey, onClick = { onOpenAlbum(album) })
                 .amContextMenuAnchorTrigger(
                     onTap = { onOpenAlbum(album) },
+                    anchorId = sourceKey,
+                    anticipationState = anticipationState,
                     onOpenMenu = { anchorY, anchorBounds ->
-                        val artworkBounds = coverCoordsRef[0]
-                            ?.takeIf { it.isAttached }
-                            ?.unclippedBoundsInRoot()
-                            ?.takeIf { !it.isEmpty }
-                            ?: anchorBounds
+                        val triggerBounds = captureEntityPreviewTriggerBounds(
+                            anchorY, anchorBounds, coverCoordsRef[0], anticipationState, squareFallbackFromTop = false,
+                        )
                         contextMenu?.showAlbumMenu(
                             album = album,
-                            anchorYFraction = anchorY,
-                            anchorBoundsInRoot = anchorBounds,
-                            previewCard = AmContextMenuAlbumPreview(
+                            anchorYFraction = triggerBounds.anchorY,
+                            anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
+                            anchorId = sourceKey,
+                            previewCard = triggerBounds.toPreviewCard(
                                 title = album.title,
                                 subtitle = album.displayArtist,
                                 coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
-                                sourceArtworkBoundsInRoot = artworkBounds,
                                 sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
-                                onPreviewClick = { _ ->
-                                    onOpenAlbum(album)
-                                    false
-                                },
+                                onPreviewClick = { _ -> onOpenAlbum(album); false },
                             ),
                             onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                             onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                             onOpenDetail = onOpenAlbum,
                             onToggleFavorite = songActions::toggleStarAlbum,
-                            onAddToPlaylist = { target ->
-                                onDismissKeyboard()
-                                playlistActions.addAlbum(target)
-                            },
+                            onAddToPlaylist = { target -> onDismissKeyboard(); playlistActions.addAlbum(target) },
                             onGoToArtists = songActions::goToArtists,
                         )
                     },
@@ -610,11 +608,8 @@ internal fun LazyListScope.pluginSearchAlbumItems(
                 shape = AmShapes.ArtworkThumb,
                 modifier = Modifier
                     .size(46.dp)
-                    .onPlaced { coords ->
-                        if (coords.isAttached) {
-                            coverCoordsRef[0] = coords
-                        }
-                    },
+                    .onPlaced { coords -> if (coords.isAttached) coverCoordsRef[0] = coords }
+                    .liquidMenuPressAnticipation(anticipationState, AmShapes.ArtworkThumb, colors.isDark),
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -752,11 +747,9 @@ internal fun LazyListScope.pluginSearchPodcastItems(
         val openPodcastWithZoom = LocalAlbumZoomPodcastOpener.current
         val sourceKey = "${keyPrefix}_${index}_${podcast.id}"
         val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+        val anticipationState = rememberLiquidMenuPressAnticipationState()
         val openPodcastRow: (Podcast) -> Unit = { target ->
-            val anchor = boundsRef.toAnchor(
-                sourceKey = sourceKey,
-                cornerRadiusDp = AmArtworkRadii.ListThumbDp,
-            )
+            val anchor = boundsRef.toAnchor(sourceKey = sourceKey, cornerRadiusDp = AmArtworkRadii.ListThumbDp)
             if (openPodcastWithZoom != null && anchor != null) {
                 onBeforeOpenPodcast?.invoke(target)
                 openPodcastWithZoom(target, anchor)
@@ -765,13 +758,8 @@ internal fun LazyListScope.pluginSearchPodcastItems(
             }
         }
         val openPodcastFromPreview: (Rect) -> Boolean = { liveArtworkBounds ->
-            val anchor = boundsRef.toAnchor(
-                sourceKey = sourceKey,
-                cornerRadiusDp = AmArtworkRadii.ListThumbDp,
-            )?.withFloatingPreviewOpening(
-                liveArtworkBoundsInRoot = liveArtworkBounds,
-                cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
-            )
+            val anchor = boundsRef.toAnchor(sourceKey = sourceKey, cornerRadiusDp = AmArtworkRadii.ListThumbDp)
+                ?.withFloatingPreviewOpening(liveArtworkBounds, AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP)
             if (openPodcastWithZoom != null && anchor != null) {
                 onBeforeOpenPodcast?.invoke(podcast)
                 openPodcastWithZoom(podcast, anchor)
@@ -783,25 +771,27 @@ internal fun LazyListScope.pluginSearchPodcastItems(
         }
         Row(
             modifier = Modifier.fillMaxWidth().weiloTrackRowPressFeedback()
-                .automationTarget("search.result.item", AutomationTargetType.BUTTON, label = podcast.title, dataId = podcast.id, entryId = "${keyPrefix}_${index}_${podcast.id}", onClick = { onOpenPodcast(podcast) })
+                .automationTarget("search.result.item", AutomationTargetType.BUTTON, label = podcast.title, dataId = podcast.id, entryId = sourceKey, onClick = { onOpenPodcast(podcast) })
                 .amContextMenuAnchorTrigger(
                     onTap = { openPodcastRow(podcast) },
                     anchorId = sourceKey,
+                    anticipationState = anticipationState,
                     onOpenMenu = { anchorY, anchorBounds ->
-                        val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
+                        val triggerBounds = captureEntityPreviewTriggerBounds(
+                            anchorY, anchorBounds, boundsRef, anticipationState, squareFallbackFromTop = false,
+                        )
                         contextMenu?.showPodcastMenu(
                             podcast = podcast,
-                            anchorYFraction = anchorY,
-                            anchorBoundsInRoot = anchorBounds,
+                            anchorYFraction = triggerBounds.anchorY,
+                            anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
                             anchorId = sourceKey,
                             isDarkSurface = colors.isDark,
                             backdrop = appMenuBackdrop,
                             accentColor = colors.brandPrimary,
-                            previewCard = AmContextMenuAlbumPreview(
+                            previewCard = triggerBounds.toPreviewCard(
                                 title = podcast.title,
                                 subtitle = formatPodcastCompactMeta(podcast, context = rowContext),
                                 coverRequest = SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.THUMBNAIL_240),
-                                sourceArtworkBoundsInRoot = artworkBounds,
                                 sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
                                 onPreviewClick = openPodcastFromPreview,
                             ),
@@ -821,15 +811,11 @@ internal fun LazyListScope.pluginSearchPodcastItems(
                 request = SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.THUMBNAIL_240),
                 contentDescription = podcast.title,
                 shape = AmShapes.ArtworkThumb,
-                onPainterLoaded = { painter ->
-                    zoomController?.registerSourceCoverPainter(sourceKey, painter)
-                },
+                onPainterLoaded = { painter -> zoomController?.registerSourceCoverPainter(sourceKey, painter) },
                 modifier = Modifier
                     .size(46.dp)
-                    .albumZoomSourceArtwork(
-                        sourceKey = sourceKey,
-                        boundsRef = boundsRef,
-                    ),
+                    .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
+                    .liquidMenuPressAnticipation(anticipationState, AmShapes.ArtworkThumb, colors.isDark),
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(

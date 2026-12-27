@@ -30,6 +30,10 @@ internal object PluginContentRefreshPolicy {
             previous.pluginVersion != next.pluginVersion
         val contentDigestChanged = previous.sourceReady &&
             hasContentDigestChanged(previous.contentSha256, next.contentSha256)
-        return capabilitiesChanged || versionChanged || contentDigestChanged
+        val updatedAtChanged = previous.sourceReady &&
+            previous.pluginUpdatedAtEpochMs != null &&
+            next.pluginUpdatedAtEpochMs != null &&
+            previous.pluginUpdatedAtEpochMs != next.pluginUpdatedAtEpochMs
+        return capabilitiesChanged || versionChanged || contentDigestChanged || updatedAtChanged
     }
 }

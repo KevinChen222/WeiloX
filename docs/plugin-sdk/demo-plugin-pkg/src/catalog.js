@@ -282,6 +282,22 @@ async function getSimilarSongs(musicItem, count) {
   return { songs: list.slice(0, max) };
 }
 
+async function getPlaybackContinuation(musicItem, context) {
+  const max = Math.max(1, Math.min(100, Number((context && context.maxItems) || 50)));
+  const seedId = musicItem && musicItem.id ? String(musicItem.id) : "";
+  const seedTrack = data.tracks.find(function (t) { return t.id === seedId; }) || musicItem;
+  const albumId = seedTrack && seedTrack.albumId ? String(seedTrack.albumId) : "";
+  if (!albumId) return { songs: [] };
+  const albumTracks = data.tracks.filter(function (t) { return t.albumId === albumId; });
+  const seedIdx = albumTracks.findIndex(function (t) { return t.id === seedId; });
+  const trailing = seedIdx >= 0 ? albumTracks.slice(seedIdx + 1, seedIdx + 1 + max) : [];
+  const album = data.albums.find(function (a) { return a.id === albumId; });
+  return {
+    songs: trailing,
+    sourceContext: album ? { title: album.title, type: "album", sourceId: album.id } : null
+  };
+}
+
 async function getRandomSongs(options) {
   const size = Math.max(1, Math.min(50, Number((options && options.size) || 10)));
   return { songs: data.tracks.slice(0, size) };
@@ -363,6 +379,7 @@ module.exports = {
   importMusicItem: importMusicItem,
   getShareLink: getShareLink,
   getSimilarSongs: getSimilarSongs,
+  getPlaybackContinuation: getPlaybackContinuation,
   getRandomSongs: getRandomSongs,
   getMusicFolders: getMusicFolders,
   getGenres: getGenres,

@@ -56,7 +56,6 @@ import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.computeOneBasedOccurrences
 import com.amplayer.navidrome.automation.ui.pluginSectionItemEntryId
 import com.amplayer.navidrome.automation.ui.uiAutomationTarget
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -71,7 +70,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicato
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
-import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
@@ -80,6 +78,8 @@ import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuPressAnticipation
+import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuPressAnticipationState
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
@@ -101,9 +101,11 @@ import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
+import com.amplayer.navidrome.ui.common.captureEntityPreviewTriggerBounds
 import com.amplayer.navidrome.ui.common.formatEpisodeMetaLine
 import com.amplayer.navidrome.ui.common.resolveCachedPlaylistCoverPainter
 import com.amplayer.navidrome.ui.common.resolvePlaylistCoverSignature
+import com.amplayer.navidrome.ui.common.toPreviewCard
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AnchorCardKey
@@ -115,7 +117,6 @@ import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
 import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
 import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.mochiCardExpandSource
-import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.showAlbumMenu
 import com.amplayer.navidrome.ui.showPlaylistMenu
@@ -627,25 +628,26 @@ internal fun LazyGridScope.pluginCustomLibrarySectionGridItems(
                 val songActions = LocalSongActions.current
                 val appMenuBackdrop = LocalLiquidBackdrop.current
                 val isNavTransitioning = LocalIsNavTransitioning.current
+                val sourceKey = "custom_sec_${section.id}_al_${album.id}"
                 LibraryGridAlbumCard(
                     album = album,
-                    sourceKey = "custom_sec_${section.id}_al_${album.id}",
+                    sourceKey = sourceKey,
                     onOpenAlbum = onOpenAlbum,
                     onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                     deferColdLoad = isNavTransitioning,
-                    onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
+                    onLongPress = { triggerBounds, openDetail, openFromPreview ->
                         contextMenu?.showAlbumMenu(
                             album = album,
-                            anchorYFraction = anchorY,
-                            anchorBoundsInRoot = anchorBounds,
+                            anchorYFraction = triggerBounds.anchorY,
+                            anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
+                            anchorId = sourceKey,
                             isDarkSurface = colors.isDark,
                             backdrop = appMenuBackdrop,
                             accentColor = colors.brandPrimary,
-                            previewCard = AmContextMenuAlbumPreview(
+                            previewCard = triggerBounds.toPreviewCard(
                                 title = album.title,
                                 subtitle = formatLibraryGridAlbumSubtitle(album),
                                 coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
-                                sourceArtworkBoundsInRoot = artworkBounds,
                                 sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                                 onPreviewClick = openFromPreview,
                             ),
@@ -817,6 +819,7 @@ private fun PluginPlaylistGridCard(
         anchorRegistry?.updatePainter(anchorKey, effectiveBridgePainter, sourceId = sourceKey)
     }
     val coverCoordsRef = remember(sourceKey) { arrayOfNulls<LayoutCoordinates>(1) }
+    val anticipationState = rememberLiquidMenuPressAnticipationState()
     val subtitle = remember(playlist.songCount, playlist.owner, playlist.comment) {
         HomeShelfItem.formatPlaylistShelfSubtitle(playlist)
     }
@@ -829,36 +832,28 @@ private fun PluginPlaylistGridCard(
                     anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
                     onOpenPlaylist(playlist)
                 },
+                anchorId = sourceKey,
+                anticipationState = anticipationState,
                 onOpenMenu = { anchorY, anchorBounds ->
                     anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
-                    val artworkBounds = coverCoordsRef[0]
-                        ?.takeIf { it.isAttached }
-                        ?.unclippedBoundsInRoot()
-                        ?.takeIf { !it.isEmpty }
-                        ?: Rect(
-                            anchorBounds.left,
-                            anchorBounds.top,
-                            anchorBounds.right,
-                            anchorBounds.top + anchorBounds.width,
-                        )
+                    val triggerBounds = captureEntityPreviewTriggerBounds(
+                        anchorY, anchorBounds, coverCoordsRef[0], anticipationState, squareFallbackFromTop = true,
+                    )
                     contextMenu?.showPlaylistMenu(
                         playlist = playlist,
-                        anchorYFraction = anchorY,
-                        anchorBoundsInRoot = anchorBounds,
+                        anchorYFraction = triggerBounds.anchorY,
+                        anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
                         anchorId = sourceKey,
                         isDarkSurface = colors.isDark,
                         backdrop = appMenuBackdrop,
                         accentColor = colors.brandPrimary,
-                        previewCard = AmContextMenuAlbumPreview(
+                        previewCard = triggerBounds.toPreviewCard(
                             title = playlist.name,
                             subtitle = subtitle,
                             coverRequest = SubsonicCoverRequest.from(playlist, CoverArtTier.GRID_400),
-                            sourceArtworkBoundsInRoot = artworkBounds,
+                            customCoverFilePath = customCoverPath,
                             sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
-                            onPreviewClick = { _ ->
-                                onOpenPlaylist(playlist)
-                                false
-                            },
+                            onPreviewClick = { _ -> onOpenPlaylist(playlist); false },
                         ),
                         onPlayNow = { onPlayPlaylistQuick(it, false) },
                         onShuffle = { onPlayPlaylistQuick(it, true) },
@@ -891,12 +886,8 @@ private fun PluginPlaylistGridCard(
                     hasEditorialBridge = false,
                     sourceId = sourceKey,
                 )
-                .onPlaced { coords ->
-                    if (coords.isAttached) {
-                        coverCoordsRef[0] = coords
-                    }
-                }
-                .weiloCardPressFeedback(shape = AmArtworkRadii.GridCardShape),
+                .onPlaced { coords -> if (coords.isAttached) coverCoordsRef[0] = coords }
+                .liquidMenuPressAnticipation(anticipationState, AmArtworkRadii.GridCardShape, colors.isDark),
         )
         Text(
             text = playlist.name,

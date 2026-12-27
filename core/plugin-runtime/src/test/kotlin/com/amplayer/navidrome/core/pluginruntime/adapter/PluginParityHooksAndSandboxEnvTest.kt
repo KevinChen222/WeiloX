@@ -26,6 +26,7 @@ import com.amplayer.navidrome.core.pluginruntime.verifier.PluginScriptVerifier
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
 import com.amplayer.navidrome.core.source.CatalogSyncScope
+import com.amplayer.navidrome.core.source.PluginPlaybackContinuationContext
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
 import com.amplayer.navidrome.core.source.PluginPlaylistReplaceRequest
@@ -605,5 +606,69 @@ class PluginParityHooksAndSandboxEnvTest {
         val normalLimits = invoker.resolveWatchdogLimits(PluginHookRegistry.GET_GENRES)
         assertEquals(3_000L, normalLimits.singleCallTimeoutMs)
         assertEquals(12_000L, normalLimits.totalTimeoutMs)
+    }
+
+    @Test
+    fun `getPlaybackContinuation hook and expandAlbumOnSinglePlay flag round-trip cleanly in QuickJS`() = runBlocking {
+        val script = """
+            module.exports = {
+              platform: "ContinuationDemo",
+              version: "1.0.0",
+              async search(query) {
+                return {
+                  isEnd: true,
+                  data: [
+                    { id: "bv_p1", title: "Part 1", artist: "Creator", album: "Series", albumId: "bv_series", expandAlbumOnSinglePlay: true, cid: "cid_1" }
+                  ]
+                };
+              },
+              async getPlaybackContinuation(item, ctx) {
+                if (item.cid !== "cid_1") throw new Error("Missing sourcePayloadJson cid");
+                if (ctx.entryPoint === "array_mode") {
+                  return [
+                    { id: "bv_p1", title: "Seed Dup", artist: "Creator" },
+                    { id: "bv_p2", title: "Part 2", artist: "Creator", cid: "cid_2" }
+                  ];
+                }
+                return {
+                  songs: [
+                    { id: "bv_p1", title: "Seed Dup", artist: "Creator" },
+                    { id: "bv_p2", title: "Part 2 (" + ctx.entryPoint + ")", artist: "Creator", cid: "cid_2" },
+                    { id: "bv_p3", title: "Part 3", artist: "Creator", cid: "cid_3" }
+                  ],
+                  sourceContext: { title: "Series Title", type: "album", sourceId: "bv_series" }
+                };
+              }
+            };
+        """.trimIndent()
+
+        assertTrue(PluginHookRegistry.GET_PLAYBACK_CONTINUATION in PluginHookRegistry.ALL_HOOKS)
+        val preview = manager.previewPluginFromSource(script).getOrThrow()
+        assertTrue(preview.capabilities.supportsPlaybackContinuation)
+        val installed = manager.confirmInstallPlugin(preview).getOrThrow().plugin
+
+        val searchSongs = manager.search(installed.serverId, "Series", com.amplayer.navidrome.core.source.PluginSearchType.SONG, 1)
+            .getOrThrow().songs
+        assertEquals(1, searchSongs.size)
+        assertTrue(searchSongs[0].expandAlbumOnSinglePlay)
+
+        val objRes = manager.getPlaybackContinuation(
+            installed.serverId,
+            searchSongs[0],
+            PluginPlaybackContinuationContext(entryPoint = "search", maxItems = 50),
+        ).getOrThrow()
+        assertEquals(listOf("bv_p2", "bv_p3"), objRes.songs.map { it.id })
+        assertEquals("Part 2 (search)", objRes.songs[0].title)
+        assertEquals("Series Title", objRes.sourceContext?.title)
+        assertEquals(com.amplayer.navidrome.core.model.QueueSourceType.ALBUM, objRes.sourceContext?.type)
+        assertEquals("bv_series", objRes.sourceContext?.sourceId)
+
+        val arrRes = manager.getPlaybackContinuation(
+            installed.serverId,
+            searchSongs[0],
+            PluginPlaybackContinuationContext(entryPoint = "array_mode", maxItems = 50),
+        ).getOrThrow()
+        assertEquals(listOf("bv_p2"), arrRes.songs.map { it.id })
+        assertNull(arrRes.sourceContext)
     }
 }

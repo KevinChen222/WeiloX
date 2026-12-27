@@ -2,6 +2,8 @@ package com.amplayer.navidrome.core.pluginruntime.adapter
 
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.MusicFolder
+import com.amplayer.navidrome.core.model.QueueSourceContext
+import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.StarredItems
@@ -9,7 +11,10 @@ import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
 import com.amplayer.navidrome.core.source.CatalogSyncPageResult
 import com.amplayer.navidrome.core.source.CatalogSyncScope
+import com.amplayer.navidrome.core.source.PluginPlaybackContinuationContext
+import com.amplayer.navidrome.core.source.PluginPlaybackContinuationResult
 import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
+import java.util.Locale
 import com.amplayer.navidrome.core.source.PluginShareCreateOptions
 import com.amplayer.navidrome.core.source.PluginShareLinkResult
 import com.amplayer.navidrome.core.source.PluginShareRecord
@@ -357,6 +362,67 @@ internal class PluginCatalogSyncDelegate(
             }
             else -> null
         }
+    }
+
+    suspend fun getPlaybackContinuation(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        song: Song,
+        context: PluginPlaybackContinuationContext = PluginPlaybackContinuationContext(),
+        codeBundle: PluginCodeBundle? = null,
+        allowOpaqueCoverArtId: Boolean = mapper.isOpaqueCoverArtEnabled(serverId),
+    ): PluginPlaybackContinuationResult {
+        val clampedMax = context.clampedMaxItems
+        val raw = invoker.callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = PluginHookRegistry.GET_PLAYBACK_CONTINUATION,
+            args = buildJsonArray {
+                add(payloadCodec.restoreSongPayload(song))
+                add(
+                    buildJsonObject {
+                        put("entryPoint", JsonPrimitive(context.entryPoint.trim().ifEmpty { "search" }))
+                        put("maxItems", JsonPrimitive(clampedMax))
+                    },
+                )
+            },
+            codeBundle = codeBundle,
+        )
+        val arr = extractArray(raw, "songs", "data", "items", "list")
+        val seenKeys = HashSet<Pair<ServerId, String>>(arr.size + 1).apply { add(song.serverId to song.id) }
+        val songs = buildList(minOf(arr.size, clampedMax)) {
+            for (elem in arr) {
+                if (size >= clampedMax) break
+                val obj = elem as? JsonObject ?: continue
+                val mapped = mapper.mapSong(serverId, obj, allowOpaqueCoverArtId = allowOpaqueCoverArtId) ?: continue
+                if (seenKeys.add(mapped.serverId to mapped.id)) add(mapped)
+            }
+        }.toImmutableList()
+        val sourceContext = (raw as? JsonObject)?.get("sourceContext")?.let { it as? JsonObject }?.let { ctxObj ->
+            val title = ctxObj.str("title")?.trim()?.takeIf { it.isNotEmpty() } ?: return@let null
+            val type = parseQueueSourceType(ctxObj.str("type"))
+            val sourceId = ctxObj.str("sourceId")?.trim()?.takeIf { it.isNotEmpty() }
+            QueueSourceContext(title = title, type = type, sourceId = sourceId)
+        }
+        return PluginPlaybackContinuationResult(songs = songs, sourceContext = sourceContext)
+    }
+
+    private fun parseQueueSourceType(raw: String?): QueueSourceType = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+        "album" -> QueueSourceType.ALBUM
+        "playlist", "sheet" -> QueueSourceType.PLAYLIST
+        "artist" -> QueueSourceType.ARTIST
+        "genre" -> QueueSourceType.GENRE
+        "liked_songs" -> QueueSourceType.LIKED_SONGS
+        "library_songs" -> QueueSourceType.LIBRARY_SONGS
+        "search" -> QueueSourceType.SEARCH
+        "radio" -> QueueSourceType.RADIO
+        "offline_downloads" -> QueueSourceType.OFFLINE_DOWNLOADS
+        "daily_recommendations" -> QueueSourceType.DAILY_RECOMMENDATIONS
+        "podcast" -> QueueSourceType.PODCAST
+        else -> QueueSourceType.PLAYLIST
     }
 
     private fun extractArray(raw: JsonElement, vararg keys: String): JsonArray = when (raw) {

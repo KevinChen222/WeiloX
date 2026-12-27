@@ -285,4 +285,87 @@ class DualTierQueueManagerTest {
         assertEquals(albumSongs.map { it.id }.toSet(), snapshot.items.map { it.song.id }.toSet())
         assertEquals(albumSongs.size, snapshot.items.size)
     }
+
+    @Test
+    fun appendContinuationSongs_insertsIntoContinuationBeforeAutoplayAndWorksWithAutoplayOff() {
+        val manager = createManager()
+        val p1 = song("p1", 1)
+        val p2 = song("p2", 2)
+        val p3 = song("p3", 3)
+        val prio = song("prio")
+        val auto1 = song("auto-1")
+
+        // Autoplay OFF path: single song -> append P2, P3 into CONTINUATION + set sourceContext
+        val initialOff = manager.setQueue(listOf(p1), startIndex = 0, sourceContext = null)
+        assertFalse(initialOff.isAutoplayEnabled)
+        val q1Id = initialOff.currentItem!!.queueItemId
+        val ctx = QueueSourceContext("Multi-P Series", QueueSourceType.ALBUM, "series-1")
+        val afterOff = manager.appendContinuationSongs(q1Id, listOf(p2, p3), sourceContextUpdate = ctx)
+
+        assertEquals(listOf("p1", "p2", "p3"), afterOff.items.map { it.song.id })
+        assertEquals(
+            listOf(QueueSection.CURRENT, QueueSection.CONTINUATION, QueueSection.CONTINUATION),
+            afterOff.items.map { it.section },
+        )
+        assertEquals(ctx, afterOff.sourceContext)
+
+        // Priority + existing Continuation + Autoplay ordering invariant
+        manager.playNext(listOf(prio))
+        manager.setAutoplayEnabled(true)
+        manager.appendAutoplaySongs(listOf(auto1))
+        val p4 = song("p4", 4)
+        val existingCtx = manager.currentSnapshot.sourceContext
+        val afterOrdering = manager.appendContinuationSongs(
+            expectedCurrentQueueItemId = q1Id,
+            songs = listOf(p4),
+            sourceContextUpdate = QueueSourceContext("Ignored Override", QueueSourceType.PLAYLIST, "other"),
+        )
+
+        assertEquals(listOf("p1", "prio", "p2", "p3", "p4", "auto-1"), afterOrdering.items.map { it.song.id })
+        assertEquals(
+            listOf(
+                QueueSection.CURRENT,
+                QueueSection.UP_NEXT_PRIORITY,
+                QueueSection.CONTINUATION,
+                QueueSection.CONTINUATION,
+                QueueSection.CONTINUATION,
+                QueueSection.AUTOPLAY,
+            ),
+            afterOrdering.items.map { it.section },
+        )
+        // Must not clobber existing non-null sourceContext
+        assertEquals(existingCtx, afterOrdering.sourceContext)
+    }
+
+    @Test
+    fun appendContinuationSongs_deduplicatesByServerIdAndIdRejectsMismatchedCurrentAndPreservesShuffleRestore() {
+        val manager = createManager()
+        val p1 = song("p1", 1)
+        val p2 = song("p2", 2)
+        val otherServerP1 = p1.copy(serverId = ServerId("srv-2"))
+
+        val started = manager.setQueue(listOf(p1), startIndex = 0, shuffle = true, random = Random(11))
+        val q1Id = started.currentItem!!.queueItemId
+
+        // Mismatched queueItemId is a strict no-op
+        val ignored = manager.appendContinuationSongs("wrong-id", listOf(p2))
+        assertEquals(started, ignored)
+
+        // Deduplicates against active item and incoming duplicates while preserving distinct serverId
+        val extra = (2..7).map { song("p$it", it) }
+        val appended = manager.appendContinuationSongs(
+            expectedCurrentQueueItemId = q1Id,
+            songs = listOf(p1, extra[0], extra[0], otherServerP1) + extra.drop(1),
+            random = Random(42),
+        )
+        assertEquals("p1", appended.currentItem?.song?.id)
+        val expectedOrderedIds = listOf("p2", "p1", "p3", "p4", "p5", "p6", "p7")
+        assertEquals(expectedOrderedIds.size, appended.continuationItems.size)
+        assertTrue(appended.continuationItems.any { it.song.serverId == ServerId("srv-2") && it.song.id == "p1" })
+
+        // Turning shuffle OFF restores appended items to exact sequential originalIndex order
+        val unshuffled = manager.toggleShuffle(random = Random(42))
+        assertFalse(unshuffled.isShuffleEnabled)
+        assertEquals(expectedOrderedIds, unshuffled.continuationItems.map { it.song.id })
+    }
 }

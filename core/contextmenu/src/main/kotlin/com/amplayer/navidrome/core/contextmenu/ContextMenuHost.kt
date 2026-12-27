@@ -169,7 +169,7 @@ internal data class AmMochiMenuPlacementSpec(
 internal fun resolvePreferredPreviewWidthDp(
     sourceBoundsInWindow: Rect?,
     density: Float = 1f,
-    style: AmContextMenuAlbumPreviewStyle = AmContextMenuAlbumPreviewStyle.FRAMED_SQUARE,
+    style: AmContextMenuAlbumPreviewStyle = AmContextMenuAlbumPreviewStyle.HOME_PROMINENT_SQUARE,
     hostWidthDp: Float = 0f,
 ): Dp {
     if (style == AmContextMenuAlbumPreviewStyle.HOME_PROMINENT_SQUARE) {

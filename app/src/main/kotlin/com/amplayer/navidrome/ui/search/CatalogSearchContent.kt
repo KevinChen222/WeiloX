@@ -43,7 +43,6 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.database.SearchSource
@@ -71,6 +70,8 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuPressAnticipation
+import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuPressAnticipationState
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Genre
@@ -85,11 +86,12 @@ import com.amplayer.navidrome.ui.UserAvatarButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
+import com.amplayer.navidrome.ui.common.captureEntityPreviewTriggerBounds
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
+import com.amplayer.navidrome.ui.common.toPreviewCard
 import com.amplayer.navidrome.ui.navigation.BindDockBackdropScrollState
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
-import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
 import com.amplayer.navidrome.ui.server.avatarInitial
 import com.amplayer.navidrome.ui.server.displayName
@@ -427,48 +429,38 @@ internal fun LazyListScope.catalogActiveSearchItems(
                 key = { _, al -> "sr_al_${al.id}" },
                 contentType = { _, _ -> "search_album_row" },
             ) { index, album ->
-                val coverCoordsRef = remember(album.id) { arrayOfNulls<LayoutCoordinates>(1) }
+                val sourceKey = "catalog_search_album_${index}_${album.id}"
+                val coverCoordsRef = remember(sourceKey) { arrayOfNulls<LayoutCoordinates>(1) }
+                val anticipationState = rememberLiquidMenuPressAnticipationState()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weiloTrackRowPressFeedback()
                         .amContextMenuAnchorTrigger(
-                            onTap = {
-                                dismissKeyboard()
-                                onCommitSearch(searchQuery)
-                                onOpenAlbum(album)
-                            },
+                            onTap = { dismissKeyboard(); onCommitSearch(searchQuery); onOpenAlbum(album) },
+                            anchorId = sourceKey,
+                            anticipationState = anticipationState,
                             onOpenMenu = { anchorY, anchorBounds ->
-                                val artworkBounds = coverCoordsRef[0]
-                                    ?.takeIf { it.isAttached }
-                                    ?.unclippedBoundsInRoot()
-                                    ?.takeIf { !it.isEmpty }
-                                    ?: anchorBounds
+                                val triggerBounds = captureEntityPreviewTriggerBounds(
+                                    anchorY, anchorBounds, coverCoordsRef[0], anticipationState, squareFallbackFromTop = false,
+                                )
                                 contextMenu?.showAlbumMenu(
                                     album = album,
-                                    anchorYFraction = anchorY,
-                                    anchorBoundsInRoot = anchorBounds,
-                                    previewCard = AmContextMenuAlbumPreview(
+                                    anchorYFraction = triggerBounds.anchorY,
+                                    anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
+                                    anchorId = sourceKey,
+                                    previewCard = triggerBounds.toPreviewCard(
                                         title = album.title,
                                         subtitle = album.displayArtist,
                                         coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
-                                        sourceArtworkBoundsInRoot = artworkBounds,
                                         sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
-                                        onPreviewClick = { _ ->
-                                            dismissKeyboard()
-                                            onCommitSearch(searchQuery)
-                                            onOpenAlbum(album)
-                                            false
-                                        },
+                                        onPreviewClick = { _ -> dismissKeyboard(); onCommitSearch(searchQuery); onOpenAlbum(album); false },
                                     ),
                                     onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                     onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                     onOpenDetail = onOpenAlbum,
                                     onToggleFavorite = songActions::toggleStarAlbum,
-                                    onAddToPlaylist = { target ->
-                                        dismissKeyboard()
-                                        playlistActions.addAlbum(target)
-                                    },
+                                    onAddToPlaylist = { target -> dismissKeyboard(); playlistActions.addAlbum(target) },
                                     onGoToArtists = songActions::goToArtists,
                                 )
                             },
@@ -483,11 +475,8 @@ internal fun LazyListScope.catalogActiveSearchItems(
                         shape = AmShapes.ArtworkThumb,
                         modifier = Modifier
                             .size(46.dp)
-                            .onPlaced { coords ->
-                                if (coords.isAttached) {
-                                    coverCoordsRef[0] = coords
-                                }
-                            },
+                            .onPlaced { coords -> if (coords.isAttached) coverCoordsRef[0] = coords }
+                            .liquidMenuPressAnticipation(anticipationState, AmShapes.ArtworkThumb, colors.isDark),
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
