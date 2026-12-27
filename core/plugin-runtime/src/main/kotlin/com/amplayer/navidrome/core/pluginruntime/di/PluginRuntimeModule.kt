@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.pluginruntime.diagnostics.PluginDiagnosticLog
 import com.amplayer.navidrome.core.pluginruntime.http.OkHttpPluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRateLimitStateStore
+import com.amplayer.navidrome.core.pluginruntime.http.PluginReadOnlyHttpCacheManager
 import com.amplayer.navidrome.core.pluginruntime.manager.DefaultPluginInstanceNetworkRegistrar
 import com.amplayer.navidrome.core.pluginruntime.manager.DefaultPluginManager
 import com.amplayer.navidrome.core.pluginruntime.manager.PluginInstanceNetworkRegistrar
@@ -134,6 +135,14 @@ internal object PluginRuntimeModule {
 
     @Provides
     @Singleton
+    fun providePluginReadOnlyHttpCacheManager(
+        @ApplicationContext context: Context,
+    ): PluginReadOnlyHttpCacheManager = PluginReadOnlyHttpCacheManager(
+        cacheRootDir = context.cacheDir,
+    )
+
+    @Provides
+    @Singleton
     fun providePluginHttpProxy(
         @ApplicationContext context: Context,
         cookieJarRegistry: PluginCookieJarRegistry,
@@ -142,6 +151,7 @@ internal object PluginRuntimeModule {
         certificateRegistry: TofuCertificateRegistry,
         endpointResolver: ServerEndpointResolver,
         perSourceTrafficBudget: PerSourceTrafficBudget,
+        httpCacheManager: PluginReadOnlyHttpCacheManager,
     ): PluginHttpProxy {
         val defaultUserAgentProvider = AsyncDefaultUserAgentProvider(
             resolveRawUserAgent = { WebSettings.getDefaultUserAgent(context) },
@@ -157,6 +167,7 @@ internal object PluginRuntimeModule {
             certificateRegistry = certificateRegistry,
             endpointResolver = endpointResolver,
             perSourceTrafficBudget = perSourceTrafficBudget,
+            httpCacheManager = httpCacheManager,
         )
     }
 
@@ -284,6 +295,7 @@ internal object PluginRuntimeModule {
         deviceAudioCapabilitiesProvider: DeviceAudioCapabilitiesProvider,
         diagnosticLogger: PluginDiagnosticLogger,
         networkRegistrar: PluginInstanceNetworkRegistrar,
+        httpCacheManager: PluginReadOnlyHttpCacheManager,
     ): DefaultPluginManager = DefaultPluginManager(
         fileStore = fileStore,
         jsEngine = jsEngine,
@@ -297,6 +309,7 @@ internal object PluginRuntimeModule {
         deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider::invoke,
         diagnosticLogger = diagnosticLogger,
         networkRegistrar = networkRegistrar,
+        httpCacheManager = httpCacheManager,
     )
 
     private fun resolveHostLocale(context: Context): Locale =

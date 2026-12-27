@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
 import com.amplayer.navidrome.core.pluginruntime.cache.PluginSnapshotCacheStore
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
+import com.amplayer.navidrome.core.pluginruntime.http.PluginReadOnlyHttpCacheManager
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginZipExtractor
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
@@ -84,6 +85,7 @@ class DefaultPluginManager private constructor(
     private val diagnosticLogger: PluginDiagnosticLogger,
     private val networkRegistrar: PluginInstanceNetworkRegistrar,
     private val snapshotDelegate: PluginSnapshotControllerDelegate,
+    private val httpCacheManager: PluginReadOnlyHttpCacheManager?,
 ) : PluginManager,
     PluginSnapshotStorageController by snapshotDelegate,
     SourceRegistry,
@@ -107,11 +109,12 @@ class DefaultPluginManager private constructor(
         deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
         diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
         networkRegistrar: PluginInstanceNetworkRegistrar = NoOpPluginInstanceNetworkRegistrar,
+        httpCacheManager: PluginReadOnlyHttpCacheManager? = null,
     ) : this(
         fileStore, jsEngine, httpProxy, musicFreeAdapter, lxEnhancerAdapter, authCoordinator,
         snapshotCacheStore, encryptedStorage, initialUninstallCleanupListeners, clockMs,
         deviceAudioCapabilitiesProvider, diagnosticLogger, networkRegistrar,
-        PluginSnapshotControllerDelegate(snapshotCacheStore),
+        PluginSnapshotControllerDelegate(snapshotCacheStore), httpCacheManager,
     )
 
     private val json = Json {
@@ -188,6 +191,7 @@ class DefaultPluginManager private constructor(
 
     init {
         snapshotDelegate.scopeResolver = ::resolveScope
+        httpCacheManager?.activeAccountScopeResolver = ::resolveAccountScope
         if (initialUninstallCleanupListeners.isNotEmpty()) snapshotDelegate.uninstallCleanupListeners.addAll(initialUninstallCleanupListeners)
         registryStore.loadFromDisk(::cleanupInstanceLocked)
         networkRegistrar.observeRouteChanges(flightScope, streamCoordinator::invalidateCoverArtForServer)
@@ -230,6 +234,14 @@ class DefaultPluginManager private constructor(
         } else emptySet()
         packageStorage.trimMemory(keepPackageIds)
         snapshotCacheStore?.trimMemory(keepActivePluginId)
+        httpCacheManager?.trimOpenCaches(keepActivePluginId)
+    }
+
+    override suspend fun clearSnapshotCache(serverId: ServerId?): Long {
+        val snapshotFreed = snapshotDelegate.clearSnapshotCache(serverId)
+        val httpFreed = if (serverId == null) httpCacheManager?.clearAll() ?: 0L
+        else serverId.pluginIdOrNull?.let { httpCacheManager?.clearPlugin(it) } ?: 0L
+        return snapshotFreed + httpFreed
     }
 
     override fun deviceAudioCapabilities(): DeviceAudioCapabilities =
@@ -387,18 +399,10 @@ class DefaultPluginManager private constructor(
             streamCoordinator.invalidateStreamsForServer(serverId)
             streamCoordinator.cancelFlightsForServer(serverId)
         }
-    }.onSuccess {
-        logLifecycleInfo(pluginId, "plugin_enabled_changed", "Plugin enabled=$enabled")
-    }
+    }.onSuccess { logLifecycleInfo(pluginId, "plugin_enabled_changed", "Plugin enabled=$enabled") }
 
-    override suspend fun uninstallPlugin(pluginId: String): Result<Unit> {
-        val hasInstance = registryStore.withLock { pluginId in registryStore.recordsById }
-        return if (hasInstance) {
-            deleteInstance(pluginId)
-        } else {
-            uninstallPackage(pluginId)
-        }
-    }
+    override suspend fun uninstallPlugin(pluginId: String): Result<Unit> =
+        if (registryStore.withLock { pluginId in registryStore.recordsById }) deleteInstance(pluginId) else uninstallPackage(pluginId)
 
     override suspend fun attachEnhancer(primaryPluginId: String, enhancerPluginId: String?): Result<Unit> = runSuspendCatching {
         registryStore.attachEnhancer(primaryPluginId, enhancerPluginId, streamCoordinator::invalidateStreamsForServer)
@@ -425,8 +429,7 @@ class DefaultPluginManager private constructor(
             networkRegistrar.onInstanceRegisteredOrUpdated(plugin, savedVars)
             val nextScope = PluginSnapshotCacheStore.accountScopeKey(state)
             if (previousVars != savedVars || previousScope != nextScope) {
-                snapshotCacheStore?.clearScope(pluginId, previousScope)
-                if (nextScope != previousScope) snapshotCacheStore?.clearScope(pluginId, nextScope)
+                clearScopeCaches(pluginId, previousScope, nextScope)
             }
             streamCoordinator.invalidateStreamsForServer(plugin.serverId)
             streamCoordinator.cancelFlightsForServer(plugin.serverId)
@@ -443,8 +446,10 @@ class DefaultPluginManager private constructor(
 
     override suspend fun pollQrLogin(pluginId: String, key: String): Result<PluginQrPollResult> = runSuspendCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
+        val previousScope = PluginSnapshotCacheStore.accountScopeKey(plugin.authState)
         val (pollResult, updatedState) = authCoordinator.pollQrLogin(pluginId, bundle.entryCode, plugin.authSpec, key, bundle)
         if (updatedState != null) {
+            clearScopeCaches(pluginId, previousScope, PluginSnapshotCacheStore.accountScopeKey(updatedState))
             streamCoordinator.invalidateStreamsForServer(plugin.serverId)
             streamCoordinator.cancelFlightsForServer(plugin.serverId)
             updateAuthState(pluginId, updatedState, forceBumpRevision = pollResult.status == PluginQrStatus.AUTHORIZED)
@@ -453,15 +458,11 @@ class DefaultPluginManager private constructor(
     }
 
     override suspend fun submitWebAuthCookies(
-        pluginId: String,
-        cookiesByDomain: Map<String, Map<String, String>>,
-        rawCookieHeader: String?,
+        pluginId: String, cookiesByDomain: Map<String, Map<String, String>>, rawCookieHeader: String?,
     ): Result<PluginAuthState> = submitWebAuthCookies(pluginId, cookiesByDomain, rawCookieHeader, sessionMetadata = null)
 
     override suspend fun submitWebAuthCookies(
-        pluginId: String,
-        cookiesByDomain: Map<String, Map<String, String>>,
-        rawCookieHeader: String?,
+        pluginId: String, cookiesByDomain: Map<String, Map<String, String>>, rawCookieHeader: String?,
         sessionMetadata: PluginWebAuthSessionMetadata?,
     ): Result<PluginAuthState> = runSuspendCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
@@ -471,17 +472,9 @@ class DefaultPluginManager private constructor(
         val effectiveLang = sessionMetadata?.acceptLanguage?.trim()?.takeIf { it.isNotEmpty() }
         httpProxy.updatePluginSessionIdentity(pluginId, effectiveUa, effectiveLang)
         val state = authCoordinator.submitWebAuthCookies(
-            pluginId = pluginId,
-            scriptCode = bundle.entryCode,
-            authSpec = plugin.authSpec,
-            cookiesByDomain = cookiesByDomain,
-            rawCookieHeader = rawCookieHeader,
-            codeBundle = bundle,
-            sessionMetadata = sessionMetadata,
+            pluginId, bundle.entryCode, plugin.authSpec, cookiesByDomain, rawCookieHeader, bundle, sessionMetadata,
         )
-        val nextScope = PluginSnapshotCacheStore.accountScopeKey(state)
-        snapshotCacheStore?.clearScope(pluginId, previousScope)
-        if (nextScope != previousScope) snapshotCacheStore?.clearScope(pluginId, nextScope)
+        clearScopeCaches(pluginId, previousScope, PluginSnapshotCacheStore.accountScopeKey(state))
         streamCoordinator.invalidateStreamsForServer(plugin.serverId)
         streamCoordinator.cancelFlightsForServer(plugin.serverId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
@@ -493,6 +486,10 @@ class DefaultPluginManager private constructor(
         val previousAuthState = plugin.authState
         val state = authCoordinator.refreshAuthStatus(pluginId, bundle.entryCode, plugin.authSpec, bundle)
         if (previousAuthState.loggedIn != state.loggedIn || previousAuthState.account != state.account) {
+            val prevScope = PluginSnapshotCacheStore.accountScopeKey(previousAuthState)
+            val nextScope = PluginSnapshotCacheStore.accountScopeKey(state)
+            httpCacheManager?.clearScope(pluginId, prevScope)
+            if (nextScope != prevScope) httpCacheManager?.clearScope(pluginId, nextScope)
             streamCoordinator.invalidateStreamsForServer(plugin.serverId); streamCoordinator.cancelFlightsForServer(plugin.serverId)
         }
         updateAuthState(pluginId, state, forceBumpRevision = false)
@@ -503,14 +500,12 @@ class DefaultPluginManager private constructor(
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
         val state = authCoordinator.logoutPlugin(pluginId, bundle.entryCode, plugin.authSpec, bundle)
         httpProxy.updatePluginSessionIdentity(
-            pluginId = pluginId,
-            userAgent = plugin.authSpec.webAuth?.userAgent?.trim()?.takeIf { it.isNotEmpty() },
-            acceptLanguage = null,
+            pluginId, plugin.authSpec.webAuth?.userAgent?.trim()?.takeIf { it.isNotEmpty() }, null,
         )
         networkRegistrar.onInstanceRegisteredOrUpdated(plugin, emptyMap())
         streamCoordinator.invalidateStreamsForServer(plugin.serverId)
         streamCoordinator.cancelFlightsForServer(plugin.serverId)
-        snapshotCacheStore?.clearPlugin(pluginId)
+        clearPluginCaches(pluginId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
         state
     }
@@ -541,25 +536,16 @@ class DefaultPluginManager private constructor(
     override suspend fun resolveStream(song: Song, qualityTier: AudioQualityTier, forceRefresh: Boolean): ResolvedStreamMedia? =
         streamCoordinator.resolveStream(song, qualityTier, forceRefresh)
 
-    override suspend fun resolveStream(
-        song: Song,
-        qualityTier: AudioQualityTier,
-        hints: StreamResolutionHints,
-    ): ResolvedStreamMedia? = streamCoordinator.resolveStream(song, qualityTier, hints)
+    override suspend fun resolveStream(song: Song, qualityTier: AudioQualityTier, hints: StreamResolutionHints): ResolvedStreamMedia? =
+        streamCoordinator.resolveStream(song, qualityTier, hints)
 
-    override fun invalidateCachedStream(serverId: ServerId, songId: String) =
-        streamCoordinator.invalidateCachedStream(serverId, songId)
-
+    override fun invalidateCachedStream(serverId: ServerId, songId: String) = streamCoordinator.invalidateCachedStream(serverId, songId)
     override suspend fun resolveArtwork(serverId: ServerId, coverArtId: String, sizePx: Int?): ResolvedArtworkMedia? =
         streamCoordinator.resolveArtwork(serverId, coverArtId, sizePx)
-
     override suspend fun resolveArtworkCandidates(serverId: ServerId, coverArtId: String, sizePx: Int?): List<ResolvedArtworkMedia> =
         streamCoordinator.resolveArtworkCandidates(serverId, coverArtId, sizePx)
-
     fun invalidateCoverArtForServer(serverId: ServerId) = streamCoordinator.invalidateCoverArtForServer(serverId)
-
     override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics? = streamCoordinator.fetchRawLyrics(song)
-
     override suspend fun acquireDrmLicense(serverId: ServerId, request: PluginDrmLicenseRequest): Result<ByteArray> =
         streamCoordinator.acquireDrmLicense(serverId, request)
 
@@ -581,7 +567,7 @@ class DefaultPluginManager private constructor(
         for (inst in instances) {
             if (replacedExisting) {
                 jsEngine.cancelPluginTasks(inst.pluginId)
-                snapshotCacheStore?.clearPlugin(inst.pluginId)
+                clearPluginCaches(inst.pluginId)
             }
             streamCoordinator.invalidateStreamsForServer(inst.serverId)
             streamCoordinator.cancelFlightsForServer(inst.serverId)
@@ -599,7 +585,21 @@ class DefaultPluginManager private constructor(
         authCoordinator.clearAllAuthData(scopeKey)
         encryptedStorage?.clear(scopeKey)
         fileStore.deletePluginDirectory(scopeKey)
-        snapshotCacheStore?.clearPlugin(scopeKey)
+        clearPluginCaches(scopeKey)
+    }
+
+    private fun clearPluginCaches(pluginId: String) {
+        snapshotCacheStore?.clearPlugin(pluginId)
+        httpCacheManager?.clearPlugin(pluginId)
+    }
+
+    private fun clearScopeCaches(pluginId: String, previousScope: String, nextScope: String) {
+        snapshotCacheStore?.clearScope(pluginId, previousScope)
+        httpCacheManager?.clearScope(pluginId, previousScope)
+        if (nextScope != previousScope) {
+            snapshotCacheStore?.clearScope(pluginId, nextScope)
+            httpCacheManager?.clearScope(pluginId, nextScope)
+        }
     }
 
     private suspend fun notifyUninstallListeners(scopeKey: String, serverId: ServerId) {
@@ -608,12 +608,12 @@ class DefaultPluginManager private constructor(
         }
     }
 
-    private fun resolveScope(serverId: ServerId): Pair<String, String>? {
-        val pluginId = serverId.pluginIdOrNull ?: return null
-        val authState = registryStore.recordsSnapshot[pluginId]?.authState
-            ?: authCoordinator.loadPersistedAuthState(pluginId)
-        return pluginId to PluginSnapshotCacheStore.accountScopeKey(authState)
-    }
+    private fun resolveAccountScope(pluginId: String): String = PluginSnapshotCacheStore.accountScopeKey(
+        registryStore.recordsSnapshot[pluginId]?.authState ?: authCoordinator.loadPersistedAuthState(pluginId),
+    )
+
+    private fun resolveScope(serverId: ServerId): Pair<String, String>? =
+        serverId.pluginIdOrNull?.let { it to resolveAccountScope(it) }
 
     private suspend fun requirePluginAndBundle(pluginId: String): Pair<InstalledPlugin, PluginCodeBundle> =
         registryStore.withLock {

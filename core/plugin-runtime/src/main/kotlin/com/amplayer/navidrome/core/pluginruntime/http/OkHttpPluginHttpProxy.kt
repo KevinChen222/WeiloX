@@ -70,6 +70,7 @@ class OkHttpPluginHttpProxy(
     private val certificateRegistry: TofuCertificateRegistry? = null,
     private val endpointResolver: ServerEndpointResolver? = null,
     private val perSourceTrafficBudget: PerSourceTrafficBudget = DefaultPerSourceTrafficBudget(),
+    private val httpCacheManager: PluginReadOnlyHttpCacheManager? = null,
 ) : PluginHttpProxy, PluginRateLimitInspector by rateLimitStateStore {
 
     private data class PluginSessionIdentity(
@@ -121,6 +122,7 @@ class OkHttpPluginHttpProxy(
         val key = pluginId.trim()
         if (key.isNotEmpty()) {
             sessionIdentities.remove(key)
+            httpCacheManager?.clearPlugin(key)
         }
     }
 
@@ -204,30 +206,12 @@ class OkHttpPluginHttpProxy(
     override suspend fun execute(request: PluginHttpRequest): PluginHttpResponse = withContext(Dispatchers.IO) {
         val parsedUrl = request.url.trim().toHttpUrlOrNull()
             ?: run {
-                diagnosticLogger.log(
-                    level = PluginLogLevel.WARN,
-                    category = PluginLogCategory.HTTP,
-                    pluginId = request.pluginId,
-                    event = "http_blocked",
-                    message = "Invalid HTTP URL: ${PluginDiagnosticRedactor.redactUrl(request.url)}",
-                )
-                return@withContext PluginHttpResponse(
-                    status = 0,
-                    error = "Invalid HTTP URL: ${request.url}",
-                )
+                logHttpWarn(request.pluginId, "http_blocked", "Invalid HTTP URL: ${PluginDiagnosticRedactor.redactUrl(request.url)}")
+                return@withContext PluginHttpResponse(status = 0, error = "Invalid HTTP URL: ${request.url}")
             }
         if (parsedUrl.scheme != "http" && parsedUrl.scheme != "https") {
-            diagnosticLogger.log(
-                level = PluginLogLevel.WARN,
-                category = PluginLogCategory.HTTP,
-                pluginId = request.pluginId,
-                event = "http_blocked",
-                message = "Blocked non-HTTP(S) scheme '${parsedUrl.scheme}'",
-            )
-            return@withContext PluginHttpResponse(
-                status = 0,
-                error = "Blocked non-HTTP(S) scheme: ${parsedUrl.scheme}",
-            )
+            logHttpWarn(request.pluginId, "http_blocked", "Blocked non-HTTP(S) scheme '${parsedUrl.scheme}'")
+            return@withContext PluginHttpResponse(status = 0, error = "Blocked non-HTTP(S) scheme: ${parsedUrl.scheme}")
         }
 
         trafficController.executeWithTrafficControl(
@@ -322,6 +306,31 @@ class OkHttpPluginHttpProxy(
                 initialClient.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
             }
         }
+        val cacheLease = if (httpCacheManager != null &&
+            !hasExplicitNonEmptyCookie &&
+            httpCacheManager.isRequestEligible(normalizedMethod, parsedUrl, request, spec)
+        ) {
+            val cacheScope = httpCacheManager.resolveEffectiveAccountScope(
+                pluginId = request.pluginId,
+                explicitScopeKey = spec.accountScopeKey,
+                effectiveSendCookies = effectiveSendCookies,
+            )
+            httpCacheManager.acquireScopeCache(request.pluginId, cacheScope)
+        } else {
+            null
+        }
+        val cachedInitialClient by lazy(LazyThreadSafetyMode.NONE) {
+            initialClient.newBuilder()
+                .cache(cacheLease!!.cache)
+                .addNetworkInterceptor(PluginReadOnlyHttpCacheManager.responseSafetyInterceptor)
+                .build()
+        }
+        val cachedCrossHostClient by lazy(LazyThreadSafetyMode.NONE) {
+            crossHostClient.newBuilder()
+                .cache(cacheLease!!.cache)
+                .addNetworkInterceptor(PluginReadOnlyHttpCacheManager.responseSafetyInterceptor)
+                .build()
+        }
 
         var currentUrl = parsedUrl
         var crossedOrigin = false
@@ -339,9 +348,7 @@ class OkHttpPluginHttpProxy(
             var redirectCount = 0
             while (true) {
                 redirectAndSsrfGuard.validateTargetUrl(currentUrl, networkPolicy)?.let { blockedError ->
-                    diagnosticLogger.log(
-                        level = PluginLogLevel.WARN,
-                        category = PluginLogCategory.HTTP,
+                    logHttpWarn(
                         pluginId = request.pluginId,
                         event = "http_blocked",
                         message = "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(currentUrl.toString())} blocked",
@@ -359,7 +366,13 @@ class OkHttpPluginHttpProxy(
                 )
                 trafficController.assertNotCoolingDownBeforeSend(request.pluginId, hopEndpointKey, gate, spec)
                 trafficController.consumeBudgetBeforeSend(spec)
-                val hopClient = if (crossedOrigin) crossHostClient else initialClient
+                val hopUseCache = cacheLease != null && httpCacheManager!!.isHopEligible(currentRequest, currentUrl, request, spec)
+                val hopClient = when {
+                    crossedOrigin && hopUseCache -> cachedCrossHostClient
+                    crossedOrigin -> crossHostClient
+                    hopUseCache -> cachedInitialClient
+                    else -> initialClient
+                }
                 val response = hopClient.newCall(currentRequest).awaitResponse()
                 if (!crossedOrigin && effectiveSaveResponseCookies) {
                     val setCookies = response.headers("Set-Cookie")
@@ -376,51 +389,31 @@ class OkHttpPluginHttpProxy(
                         response.close()
 
                         if (nextUrl == null) {
-                            diagnosticLogger.log(
-                                level = PluginLogLevel.WARN,
-                                category = PluginLogCategory.HTTP,
-                                pluginId = request.pluginId,
-                                event = "http_redirect_blocked",
-                                message = "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(currentUrl.toString())} -> $redirectCode invalid Location",
+                            logHttpWarn(
+                                request.pluginId, "http_redirect_blocked",
+                                "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(currentUrl.toString())} -> $redirectCode invalid Location",
                             )
-                            return PluginHttpResponse(
-                                status = 0,
-                                url = currentUrl.toString(),
-                                error = "Invalid redirect Location: $location",
-                            )
+                            return PluginHttpResponse(status = 0, url = currentUrl.toString(), error = "Invalid redirect Location: $location")
                         }
                         if (nextUrl.scheme != "http" && nextUrl.scheme != "https") {
-                            diagnosticLogger.log(
-                                level = PluginLogLevel.WARN,
-                                category = PluginLogCategory.HTTP,
-                                pluginId = request.pluginId,
-                                event = "http_redirect_blocked",
-                                message = "$normalizedMethod redirect blocked: non-HTTP(S) scheme '${nextUrl.scheme}'",
+                            logHttpWarn(
+                                request.pluginId, "http_redirect_blocked",
+                                "$normalizedMethod redirect blocked: non-HTTP(S) scheme '${nextUrl.scheme}'",
                             )
-                            return PluginHttpResponse(
-                                status = 0,
-                                url = nextUrl.toString(),
-                                error = "Blocked redirect to non-HTTP(S) scheme: ${nextUrl.scheme}",
-                            )
+                            return PluginHttpResponse(status = 0, url = nextUrl.toString(), error = "Blocked redirect to non-HTTP(S) scheme: ${nextUrl.scheme}")
                         }
                         if (redirectCount >= PluginRedirectAndSsrfGuard.MAX_REDIRECTS) {
-                            diagnosticLogger.log(
-                                level = PluginLogLevel.WARN,
-                                category = PluginLogCategory.HTTP,
-                                pluginId = request.pluginId,
-                                event = "http_redirect_blocked",
-                                message = "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(nextUrl.toString())} exceeded max redirects (${PluginRedirectAndSsrfGuard.MAX_REDIRECTS})",
+                            logHttpWarn(
+                                request.pluginId, "http_redirect_blocked",
+                                "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(nextUrl.toString())} exceeded max redirects (${PluginRedirectAndSsrfGuard.MAX_REDIRECTS})",
                             )
                             return PluginHttpResponse(
-                                status = 0,
-                                url = nextUrl.toString(),
+                                status = 0, url = nextUrl.toString(),
                                 error = "Too many redirects (exceeded ${PluginRedirectAndSsrfGuard.MAX_REDIRECTS} hops)",
                             )
                         }
                         redirectAndSsrfGuard.validateTargetUrl(nextUrl, networkPolicy)?.let { blockedError ->
-                            diagnosticLogger.log(
-                                level = PluginLogLevel.WARN,
-                                category = PluginLogCategory.HTTP,
+                            logHttpWarn(
                                 pluginId = request.pluginId,
                                 event = "http_redirect_blocked",
                                 message = "$normalizedMethod redirect to ${PluginDiagnosticRedactor.redactUrl(nextUrl.toString())} blocked",
@@ -480,13 +473,19 @@ class OkHttpPluginHttpProxy(
 
                     val contentTypeShort = singleMap["content-type"]?.substringBefore(';')?.trim().orEmpty()
                     val finalRedactedUrl = PluginDiagnosticRedactor.redactUrl(res.request.url.toString())
+                    val cacheOutcome = when {
+                        res.cacheResponse != null && res.networkResponse == null -> "hit"
+                        res.cacheResponse != null && res.networkResponse?.code == 304 -> "revalidated"
+                        hopUseCache -> "miss"
+                        else -> "bypass"
+                    }
                     diagnosticLogger.log(
                         level = if (res.code >= 400) PluginLogLevel.WARN else PluginLogLevel.INFO,
                         category = PluginLogCategory.HTTP,
                         pluginId = request.pluginId,
                         event = "http_response",
                         message = "$normalizedMethod $finalRedactedUrl -> ${res.code} (${durationMs}ms)",
-                        detail = "contentType=${contentTypeShort.ifEmpty { "unknown" }} bytes=${rawBytes.size} redirects=$redirectCount",
+                        detail = "contentType=${contentTypeShort.ifEmpty { "unknown" }} bytes=${rawBytes.size} redirects=$redirectCount cache=$cacheOutcome",
                     )
 
                     val encodeAsBinary = when {
@@ -518,13 +517,10 @@ class OkHttpPluginHttpProxy(
                 throwable = t,
                 endpointResolver = endpointResolver,
             )?.let { tofuResponse ->
-                diagnosticLogger.log(
-                    level = PluginLogLevel.WARN,
-                    category = PluginLogCategory.HTTP,
-                    pluginId = request.pluginId,
-                    event = "http_cert_untrusted",
-                    message = "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(currentUrl.toString())} untrusted certificate (${durationMs}ms)",
-                    detail = tofuResponse.certFingerprint,
+                logHttpWarn(
+                    request.pluginId, "http_cert_untrusted",
+                    "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(currentUrl.toString())} untrusted certificate (${durationMs}ms)",
+                    tofuResponse.certFingerprint,
                 )
                 return tofuResponse
             }
@@ -545,12 +541,14 @@ class OkHttpPluginHttpProxy(
                 message = "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(safeUrl)} failed (${durationMs}ms): ${t::class.java.simpleName}",
                 detail = safeError,
             )
-            return PluginHttpResponse(
-                status = 0,
-                url = safeUrl,
-                error = safeError,
-            )
+            return PluginHttpResponse(status = 0, url = safeUrl, error = safeError)
+        } finally {
+            cacheLease?.close()
         }
+    }
+
+    private fun logHttpWarn(pluginId: String, event: String, message: String, detail: String? = null) {
+        diagnosticLogger.log(PluginLogLevel.WARN, PluginLogCategory.HTTP, pluginId, event, message, detail)
     }
 
     override fun cancelRequest(requestId: String) {
@@ -627,7 +625,9 @@ class OkHttpPluginHttpProxy(
                 }
                 "cookie" -> explicitCookie = value
                 "content-length", "host", HEADER_REPLACE_COOKIE_LOWER -> Unit
-                else -> builder.header(key, value)
+                else -> if (!PluginReadOnlyHttpCacheManager.isInternalCacheDirectiveHeader(key.lowercase(Locale.ROOT))) {
+                    builder.header(key, value)
+                }
             }
         }
 
