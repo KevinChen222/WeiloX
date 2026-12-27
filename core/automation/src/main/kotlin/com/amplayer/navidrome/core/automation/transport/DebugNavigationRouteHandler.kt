@@ -159,13 +159,14 @@ class DebugNavigationRouteHandler @Inject constructor(
     ): DispatchResult {
         val scopeError = checkScope(AdbAutomationScope.UI_ACT)
         if (scopeError != null) return scopeError
-        val targetId = target?.trim()?.takeIf { it.isNotEmpty() }
+        val targetId = resolveTargetId(target, extras)
             ?: return DebugProviderResponses.error(
                 DebugProviderResponses.HTTP_BAD_REQUEST,
                 AutomationErrorCodes.BAD_REQUEST,
-                "Navigation 'act' requires a target identifier",
+                "Navigation 'act' requires a target identifier; pass --arg <targetId> (for example: --method act --arg <targetId>)",
             )
-        val mergedExtras = if ("action" in extras) extras else extras + ("action" to action)
+        val effectiveAction = action.trim().ifEmpty { DebugProviderDispatcher.DEFAULT_ACT_ACTION }
+        val mergedExtras = if ("action" in extras) extras else extras + ("action" to effectiveAction)
         val result = engine.act(targetId, mergedExtras)
         return toDispatchResult(result)
     }

@@ -668,6 +668,157 @@ class AdbPluginInstallCoordinatorTest {
         assertEquals(1, fx.pluginManager.confirmCalls)
     }
 
+    @Test
+    fun `concurrent hot-install poll returns non-terminal pending during upload and staging instead of failed`() = runTest {
+        val fx = Fixture()
+        fx.setForegroundUnlocked()
+        fx.startPluginSession()
+        val previewGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        fx.pluginManager.nextPreviewFactory = {
+            // Simulate in-flight staging/parsing delay before confirmation is enqueued.
+            Result.success(defaultPreview(version = "2.0.0", sha256 = "sha-race-1"))
+        }
+
+        // Step 1: openFile("w") registers request before returning write FD.
+        val registration = fx.coordinator.registerIncomingTransfer("race-1", previewOnly = false)
+        assertTrue(registration is PluginTransferRegistration.Accepted)
+
+        // Immediate poll with waitMs=0 and short wait must return non-terminal PENDING, never FAILED/REQUEST_NOT_FOUND.
+        val immediate = fx.coordinator.awaitResult("race-1", timeoutMs = 0L)
+        assertFalse(immediate.ok)
+        assertEquals(AdbPluginInstallStatus.PENDING, immediate.status)
+        assertFalse(immediate.status.isTerminal)
+        assertNull(immediate.errorCode)
+        assertEquals(AdbPluginInstallErrorCodes.HINT_UPLOAD_IN_PROGRESS, immediate.hint)
+        assertEquals(true, immediate.isForeground)
+        assertTrue((immediate.remainingTtlMs ?: 0L) > 0L)
+
+        val shortWait = fx.coordinator.awaitResult("race-1", timeoutMs = 20L)
+        assertEquals(AdbPluginInstallStatus.PENDING, shortWait.status)
+        assertNull(shortWait.errorCode)
+
+        // Step 2: Concurrent awaitResult unblocks as soon as ingestion completes into confirmation_required.
+        val longWaiter = async { fx.coordinator.awaitResult("race-1", timeoutMs = 5_000L) }
+        delay(20L)
+        val ingestOutcome = fx.coordinator.ingestUploadedBytes("race-1", "module.exports = {};".toByteArray(), previewOnly = false)
+        assertEquals(AdbPluginInstallStatus.CONFIRMATION_REQUIRED, ingestOutcome.status)
+        previewGate.complete(Unit)
+
+        // Step 3: waitMs=0 returns confirmation_required immediately with securityDelta, remainingTtlMs, isForeground.
+        val nonBlockingConfirm = fx.coordinator.awaitResult("race-1", timeoutMs = 0L)
+        assertFalse(nonBlockingConfirm.ok)
+        assertEquals(AdbPluginInstallStatus.CONFIRMATION_REQUIRED, nonBlockingConfirm.status)
+        assertNotNull(nonBlockingConfirm.securityDelta)
+        assertEquals(true, nonBlockingConfirm.isForeground)
+        assertTrue((nonBlockingConfirm.remainingTtlMs ?: 0L) > 0L)
+        assertNotNull(fx.coordinator.pendingConfirmation.value)
+
+        // User approves -> concurrent longWaiter immediately receives terminal INSTALLED.
+        val committed = fx.coordinator.submitConfirmationDecision("race-1", PluginInstallConfirmationDecision.INSTALL_ONCE)
+        assertTrue(committed.ok)
+        assertEquals(AdbPluginInstallStatus.INSTALLED, committed.status)
+        val waited = longWaiter.await()
+        assertTrue(waited.ok)
+        assertEquals(AdbPluginInstallStatus.INSTALLED, waited.status)
+    }
+
+    @Test
+    fun `waitMs=0 works for preview flow and background confirmation_required metadata`() = runTest {
+        val fx = Fixture(confirmationTimeoutMs = 60_000L)
+        fx.lifecycleGuard.onForegroundChanged(false)
+        fx.startPluginSession()
+        fx.pluginManager.nextPreviewFactory = {
+            Result.success(defaultPreview(version = "3.0.0", sha256 = "sha-wait0"))
+        }
+
+        // Preview flow: pending while uploading, validated once finished with waitMs=0.
+        assertTrue(fx.coordinator.registerIncomingTransfer("prev-wait0", previewOnly = true) is PluginTransferRegistration.Accepted)
+        val pendingPreview = fx.coordinator.awaitResult("prev-wait0", timeoutMs = 0L)
+        assertEquals(AdbPluginInstallStatus.PENDING, pendingPreview.status)
+        assertEquals(false, pendingPreview.isForeground)
+
+        fx.coordinator.ingestUploadedBytes("prev-wait0", "module.exports = {};".toByteArray(), previewOnly = true)
+        val validatedPreview = fx.coordinator.awaitResult("prev-wait0", timeoutMs = 0L)
+        assertTrue(validatedPreview.ok)
+        assertEquals(AdbPluginInstallStatus.VALIDATED, validatedPreview.status)
+
+        // Install flow while backgrounded: waitMs=0 returns confirmation_required immediately with isForeground=false and remainingTtlMs.
+        fx.coordinator.ingestUploadedBytes("inst-bg-wait0", "module.exports = {};".toByteArray(), previewOnly = false)
+        fx.monoClock.nowMs += 10_000L
+        val poll = fx.coordinator.awaitResult("inst-bg-wait0", timeoutMs = 0L)
+        assertEquals(AdbPluginInstallStatus.CONFIRMATION_REQUIRED, poll.status)
+        assertEquals(false, poll.isForeground)
+        assertEquals(50_000L, poll.remainingTtlMs)
+        assertEquals(AdbPluginInstallErrorCodes.HINT_APP_NOT_IN_FOREGROUND, poll.hint)
+        assertNotNull(poll.securityDelta)
+    }
+
+    @Test
+    fun `listPending returns active uploads and confirmations with strict redaction and scope gating`() = runTest {
+        val fx = Fixture(confirmationTimeoutMs = 90_000L)
+        fx.setForegroundUnlocked()
+
+        // Inactive session denied.
+        val inactive = fx.coordinator.listPending()
+        assertFalse(inactive.ok)
+        assertEquals(AdbPluginInstallErrorCodes.SESSION_INACTIVE, inactive.errorCode)
+
+        // Missing PLUGIN_INSTALL scope denied.
+        fx.startPluginSession(scopes = setOf(AdbAutomationScope.UI_READ_NAV))
+        val denied = fx.coordinator.listPending()
+        assertFalse(denied.ok)
+        assertEquals(AdbPluginInstallErrorCodes.SCOPE_DENIED, denied.errorCode)
+
+        // Grant PLUGIN_INSTALL.
+        fx.startPluginSession()
+        val secretSource = "const SECRET_TOKEN = 'sk-pending-secret-999';"
+        fx.pluginManager.nextPreviewFactory = {
+            Result.success(
+                defaultPreview(
+                    pluginId = "demo.pending",
+                    name = "Pending Demo",
+                    version = "1.5.0",
+                    sha256 = "sha-pend-1",
+                    sourceCode = secretSource,
+                    warnings = persistentListOf("Authorization: Bearer secret-pending-bearer-777"),
+                ),
+            )
+        }
+
+        // One confirmation_required + one in-flight pending upload + one completed preview.
+        fx.coordinator.ingestUploadedBytes("pend-confirm", secretSource.toByteArray(), previewOnly = false)
+        assertTrue(fx.coordinator.registerIncomingTransfer("pend-upload", previewOnly = false) is PluginTransferRegistration.Accepted)
+        fx.coordinator.ingestUploadedBytes("pend-done", "js".toByteArray(), previewOnly = true)
+
+        val json = fx.coordinator.listPendingJson()
+        val parsed = AutomationJson.decodeFromString<AdbPendingPluginInstallsResponse>(json)
+        assertTrue(parsed.ok)
+        assertTrue(parsed.isForeground)
+        assertEquals(2, parsed.totalCount)
+        assertEquals(listOf("pend-confirm", "pend-upload"), parsed.items.map { it.requestId })
+
+        val confirmItem = parsed.items[0]
+        assertEquals(AdbPluginInstallStatus.CONFIRMATION_REQUIRED, confirmItem.status)
+        assertEquals("demo.pending", confirmItem.pluginId)
+        assertNotNull(confirmItem.securityDelta)
+        assertEquals(90_000L, confirmItem.remainingTtlMs)
+        assertTrue(confirmItem.isForeground)
+
+        val uploadItem = parsed.items[1]
+        assertEquals(AdbPluginInstallStatus.PENDING, uploadItem.status)
+        assertEquals(AdbPluginInstallErrorCodes.HINT_UPLOAD_IN_PROGRESS, uploadItem.hint)
+        assertTrue(uploadItem.remainingTtlMs > 0L)
+
+        // Zero secret/source leakage in serialized pending list.
+        assertFalse(json.contains("sk-pending-secret-999"))
+        assertFalse(json.contains("secret-pending-bearer-777"))
+
+        // Advancing clock past confirmation TTL expires confirmItem cleanly.
+        fx.monoClock.nowMs += 90_001L
+        val afterExpiry = fx.coordinator.listPending()
+        assertEquals(listOf("pend-upload"), afterExpiry.items.map { it.requestId })
+    }
+
     private fun defaultPreview(
         pluginId: String = "demo.plugin",
         name: String = "Demo Plugin",
