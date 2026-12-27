@@ -92,7 +92,7 @@
       "type": "string",
       "enum": ["allow", "no-store", "no_store"],
       "default": "allow",
-      "description": "Default Media3 SimpleCache disk byte-caching policy for full non-preview tracks (`\"allow\"` enables zero-network cross-source replay hits; `\"no-store\"` bypasses SimpleCache). Preview clips (`isPreview: true`) always bypass SimpleCache."
+      "description": "Default audio byte caching policy (`\"allow\"` enables Media3 SimpleCache for full non-preview progressive tracks, and enables the isolated encrypted-ciphertext-only HLS transport segment cache for DRM HLS tracks while keeping plaintext DRM caching, `.m3u8` disk persistence, and `allowDownload` permanently disabled and always requiring live Widevine/MediaDrm license validation; `\"no-store\"` opts out of both). Preview clips (`isPreview: true`) and SABR streams always bypass disk caches."
     },
     "supportedSearchType": {
       "type": "array",
@@ -235,7 +235,7 @@
         },
         "allowPreload": {
           "type": ["boolean", "null"],
-          "description": "Optional override for next-track stream preloading (`false` disables 15s-ahead stream pre-resolution)."
+          "description": "Optional override for next-track stream preloading and adaptive/DRM pre-warming (`false` disables 15s-ahead progressive preload and next-track adaptive/DRM pre-warming)."
         },
         "allowDownload": {
           "type": ["boolean", "null"],

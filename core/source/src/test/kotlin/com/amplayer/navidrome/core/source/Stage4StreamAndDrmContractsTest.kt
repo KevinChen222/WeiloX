@@ -69,12 +69,15 @@ class Stage4StreamAndDrmContractsTest {
             ),
         )
         assertEquals(StreamMediaFormat.HLS, drmStream.effectiveStreamFormat)
-        assertFalse("DRM streams must never allow audio byte cache", drmStream.allowAudioByteCache)
+        assertFalse("DRM streams must never allow plaintext audio byte cache", drmStream.allowAudioByteCache)
         assertFalse(drmStream.allowDiskCache)
+        assertFalse(drmStream.allowUrlCache)
         assertFalse(drmStream.allowDownload)
-        assertFalse(drmStream.allowPreload)
         assertFalse(drmStream.effectiveAllowDownload)
         assertFalse(drmStream.effectiveAllowPreload)
+        assertTrue("DRM HLS defaults to allowing next-track adaptive prewarm", drmStream.allowPreload)
+        assertTrue(drmStream.effectiveAllowAdaptivePrewarm)
+        assertTrue("DRM HLS with ALLOW policy permits encrypted-ciphertext-only segment cache", drmStream.allowEncryptedSegmentCache)
 
         val hlsClear = ResolvedStreamMedia(
             uri = "https://cdn.example.com/clear.m3u8",
@@ -83,6 +86,8 @@ class Stage4StreamAndDrmContractsTest {
         assertEquals(StreamMediaFormat.HLS, hlsClear.effectiveStreamFormat)
         assertFalse(hlsClear.effectiveAllowDownload)
         assertFalse(hlsClear.effectiveAllowPreload)
+        assertTrue(hlsClear.effectiveAllowAdaptivePrewarm)
+        assertFalse("Clear HLS must not route into DRM encrypted segment cache", hlsClear.allowEncryptedSegmentCache)
     }
 
     @Test

@@ -421,12 +421,12 @@ interface PluginDrmLicenseResolver {
  * Ephemeral resolved media stream descriptor returned by [StreamUrlResolver].
  * Raw stream URIs must never be persisted to Room or playback queue snapshots.
  *
- * Caching is split into two independent axes:
- * - [cachePolicy]: governs ephemeral stream URL reuse (mapped from plugin `cacheControl`).
- * - [audioByteCachePolicy]: governs whether downloaded audio bytes may be stored in Media3's
- *   bounded `SimpleCache` keyed by `audio:<serverId>:<songId>:<profile>:<qualityTier>`. Defaults
- *   to [StreamCachePolicy.ALLOW] so non-preview tracks cache cleanly across source switches even
- *   when ephemeral stream URLs are `NO_STORE`.
+ * Caching and pre-warming axes:
+ * - [cachePolicy]: ephemeral stream URL reuse (forced `NO_STORE` for preview/DRM/SABR).
+ * - [audioByteCachePolicy]: plaintext `SimpleCache` for non-DRM progressive streams, or encrypted
+ *   HLS transport segment cache (`allowEncryptedSegmentCache`) for DRM HLS streams.
+ * - [allowPreload]: progressive `CacheWriter` preload (`effectiveAllowPreload`) or adaptive/DRM
+ *   pre-warming (`effectiveAllowAdaptivePrewarm`); opt-out with `false`.
  */
 data class ResolvedStreamMedia(
     val uri: String,
@@ -442,8 +442,8 @@ data class ResolvedStreamMedia(
     val audioByteCachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
     val streamFormat: StreamMediaFormat = StreamMediaFormat.PROGRESSIVE,
     val drm: PluginDrmConfig? = null,
-    val allowDownload: Boolean = drm == null && streamFormat != StreamMediaFormat.SABR,
-    val allowPreload: Boolean = drm == null && streamFormat != StreamMediaFormat.SABR,
+    val allowDownload: Boolean = drm == null && !isPreview && streamFormat != StreamMediaFormat.SABR,
+    val allowPreload: Boolean = !isPreview && streamFormat != StreamMediaFormat.SABR,
     val preferChunkedRange: Boolean? = null,
     val chunkSizeBytes: Long? = null,
     val sabr: PluginSabrConfig? = null,
@@ -452,6 +452,7 @@ data class ResolvedStreamMedia(
     val fallbackCandidates: List<ResolvedStreamCandidate> = emptyList(),
     val isServerTranscoded: Boolean? = null,
     val sourceFormat: String? = null,
+    val cacheIdentityKey: String? = null,
 ) {
     init {
         require(uri.isNotBlank()) { "ResolvedStreamMedia uri must not be blank" }
@@ -459,10 +460,8 @@ data class ResolvedStreamMedia(
             require(sabr != null) { "ResolvedStreamMedia with streamFormat=SABR requires non-null sabr config" }
             require(drm == null) { "ResolvedStreamMedia with streamFormat=SABR does not support DRM" }
         }
-        if (sabr != null) {
-            require(streamFormat == StreamMediaFormat.SABR) {
-                "ResolvedStreamMedia with non-null sabr config must declare streamFormat=SABR"
-            }
+        if (sabr != null) require(streamFormat == StreamMediaFormat.SABR) {
+            "ResolvedStreamMedia with non-null sabr config must declare streamFormat=SABR"
         }
     }
 
@@ -471,26 +470,39 @@ data class ResolvedStreamMedia(
     /** True when this resolved stream uses the stateful SABR audio transport. */
     val isSabr: Boolean get() = effectiveStreamFormat == StreamMediaFormat.SABR || sabr != null
     /** Whether the ephemeral stream URL itself may be reused beyond immediate open. */
-    val allowUrlCache: Boolean get() = cachePolicy == StreamCachePolicy.ALLOW && !isPreview && !isSabr
+    val allowUrlCache: Boolean get() = cachePolicy == StreamCachePolicy.ALLOW && !isPreview && drm == null && !isSabr
 
-    /**
-     * Whether audio bytes may be persisted in Media3 `SimpleCache`. Preview clips, DRM-protected
-     * streams, and SABR streams are always excluded regardless of [audioByteCachePolicy].
-     */
+    /** Plaintext Media3 `SimpleCache` gate (always `false` for preview, DRM, and SABR). */
     val allowAudioByteCache: Boolean
         get() = audioByteCachePolicy == StreamCachePolicy.ALLOW && !isPreview && drm == null && !isSabr
 
-    /** Alias for [allowAudioByteCache] used by `SimpleCache` routing and preload checks. */
-    val allowDiskCache: Boolean
-        get() = allowAudioByteCache
+    /** Alias for [allowAudioByteCache] used by plaintext `SimpleCache` routing and preload checks. */
+    val allowDiskCache: Boolean get() = allowAudioByteCache
 
-    /** Whether progressive offline downloads are permitted for this resolved stream. */
+    /**
+     * Encrypted-ciphertext-only HLS transport segment cache gate. Plaintext audio (`allowAudioByteCache`)
+     * remains strictly `false` for DRM, `.m3u8` playlists are never persisted, and live MediaDrm
+     * license validation is always required.
+     */
+    val allowEncryptedSegmentCache: Boolean
+        get() = drm != null && !isPreview && !isSabr &&
+            effectiveStreamFormat == StreamMediaFormat.HLS &&
+            audioByteCachePolicy == StreamCachePolicy.ALLOW
+
+    /** Whether progressive offline downloads are permitted (permanently `false` for DRM/preview/SABR/adaptive). */
     val effectiveAllowDownload: Boolean
         get() = allowDownload && !isPreview && drm == null && !isSabr && effectiveStreamFormat == StreamMediaFormat.PROGRESSIVE
 
-    /** Whether progressive `CacheWriter` next-track preloading is permitted for this stream. */
+    /** Whether progressive `CacheWriter` next-track preloading is permitted. */
     val effectiveAllowPreload: Boolean
         get() = allowPreload && allowAudioByteCache && !isSabr && effectiveStreamFormat == StreamMediaFormat.PROGRESSIVE
+
+    /** Whether adaptive/DRM next-track pre-warming is permitted (default `true` unless preview, SABR, or opt-out). */
+    val effectiveAllowAdaptivePrewarm: Boolean get() = !isPreview && !isSabr && allowPreload
+
+    /** Sanitized optional cache identity key for segment/stream cache partitioning. */
+    val effectiveCacheIdentityKey: String?
+        get() = sanitizeCacheIdentityKey(cacheIdentityKey)
 
     /** Whether bounded chunked HTTP Range requests should be used (always `false` for non-progressive / SABR). */
     val effectivePreferChunkedRange: Boolean
@@ -518,6 +530,22 @@ data class ResolvedStreamMedia(
         const val DEFAULT_CHUNKED_RANGE_BYTES: Long = 1_048_576L // 1 MiB
         const val MIN_CHUNKED_RANGE_BYTES: Long = 262_144L // 256 KiB
         const val MAX_CHUNKED_RANGE_BYTES: Long = 4L * 1_048_576L // 4 MiB
+        const val MAX_CACHE_IDENTITY_KEY_LENGTH: Int = 160
+        private const val ALLOWED_IDENTITY_KEY_PUNCT: String = "-_.:@="
+
+        /** Trims and sanitizes an optional plugin-supplied `cacheIdentityKey` (max [MAX_CACHE_IDENTITY_KEY_LENGTH] chars). */
+        fun sanitizeCacheIdentityKey(raw: String?): String? {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val filtered = buildString(minOf(trimmed.length, MAX_CACHE_IDENTITY_KEY_LENGTH)) {
+                for (ch in trimmed) {
+                    if (length >= MAX_CACHE_IDENTITY_KEY_LENGTH) break
+                    if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch in ALLOWED_IDENTITY_KEY_PUNCT) append(ch)
+                }
+            }
+            var normalized = filtered
+            while (normalized.contains("..")) normalized = normalized.replace("..", ".")
+            return normalized.takeIf { it.isNotEmpty() && !it.all { ch -> ch == '.' } }
+        }
     }
 }
 
@@ -552,9 +580,7 @@ data class DeviceAudioCapabilities(
     val sabrAudioContainers: List<String> = emptyList(),
 )
 
-/**
- * Per-request stream resolution hints passed into [StreamUrlResolver] and [MusicMediaResolveSource].
- */
+/** Per-request stream resolution hints passed into [StreamUrlResolver] and [MusicMediaResolveSource]. */
 data class StreamResolutionHints(
     val forceRefresh: Boolean = false,
     val deviceAudioCapabilities: DeviceAudioCapabilities? = null,
@@ -569,17 +595,10 @@ data class StreamResolutionHints(
 ) {
     /** Canonicalized lowercase MIME list used for deduplication keys and plugin wire payloads. */
     fun normalizedExcludeCodecs(): List<String> = excludeCodecs
-        .asSequence()
-        .map { it.trim().lowercase(Locale.ROOT) }
-        .filter { it.isNotEmpty() }
-        .distinct()
-        .sorted()
-        .toList()
+        .asSequence().map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.distinct().sorted().toList()
 }
 
-/**
- * Lazily resolves playable stream URLs and headers for non-Subsonic (plugin) audio sources.
- */
+/** Lazily resolves playable stream URLs and headers for non-Subsonic (plugin) audio sources. */
 interface StreamUrlResolver {
     fun supports(serverId: ServerId): Boolean = serverId.isPluginId
 
@@ -603,39 +622,20 @@ interface StreamUrlResolver {
         song: Song,
         qualityTier: AudioQualityTier = AudioQualityTier.HIGH,
         hints: StreamResolutionHints,
-    ): ResolvedStreamMedia? = resolveStream(
-        song = song,
-        qualityTier = qualityTier,
-        forceRefresh = hints.forceRefresh,
-    )
+    ): ResolvedStreamMedia? = resolveStream(song = song, qualityTier = qualityTier, forceRefresh = hints.forceRefresh)
 
     fun invalidateCachedStream(serverId: ServerId, songId: String) {}
 }
 
-/**
- * Resolves cover/artist artwork URLs and custom HTTP headers for non-Subsonic (plugin) sources.
- */
+/** Resolves cover/artist artwork URLs and custom HTTP headers for non-Subsonic (plugin) sources. */
 interface ArtworkUrlResolver {
     fun supports(serverId: ServerId): Boolean = serverId.isPluginId
-
-    suspend fun resolveArtwork(
-        serverId: ServerId,
-        coverArtId: String,
-        sizePx: Int? = null,
-    ): ResolvedArtworkMedia?
-
-    suspend fun resolveArtworkCandidates(
-        serverId: ServerId,
-        coverArtId: String,
-        sizePx: Int? = null,
-    ): List<ResolvedArtworkMedia> = listOfNotNull(resolveArtwork(serverId, coverArtId, sizePx))
+    suspend fun resolveArtwork(serverId: ServerId, coverArtId: String, sizePx: Int? = null): ResolvedArtworkMedia?
+    suspend fun resolveArtworkCandidates(serverId: ServerId, coverArtId: String, sizePx: Int? = null): List<ResolvedArtworkMedia> =
+        listOfNotNull(resolveArtwork(serverId, coverArtId, sizePx))
 }
 
-/**
- * Signals whether a plugin source track is actively playing so the isolated JS sandbox process
- * can retain an extended idle keep-alive window during playback and drop back to fast memory
- * reclamation once playback pauses, stops, or switches to a non-plugin source.
- */
+/** Signals active plugin playback so the isolated JS sandbox adjusts its idle keep-alive window. */
 fun interface PluginSandboxKeepAlive {
     fun setPluginPlaybackActive(active: Boolean)
 }

@@ -171,7 +171,7 @@ internal class PluginMediaDelegate(
         val parsedBytePolicy = StreamCachePolicy.fromWireKey(
             obj.str("audioByteCachePolicy"),
         ) ?: audioByteCachePolicyDefault
-        val effectiveAudioByteCachePolicy = if (isPreview || drm != null || sabrConfig != null) {
+        val effectiveAudioByteCachePolicy = if (isPreview || sabrConfig != null) {
             StreamCachePolicy.NO_STORE
         } else {
             parsedBytePolicy
@@ -195,14 +195,15 @@ internal class PluginMediaDelegate(
             audioByteCachePolicy = effectiveAudioByteCachePolicy,
             streamFormat = streamFormat,
             drm = drm,
-            allowDownload = if (drm != null || sabrConfig != null) false else explicitAllowDownload,
-            allowPreload = if (drm != null || sabrConfig != null) false else explicitAllowPreload,
+            allowDownload = if (drm != null || sabrConfig != null || isPreview) false else explicitAllowDownload,
+            allowPreload = if (sabrConfig != null || isPreview) false else explicitAllowPreload,
             preferChunkedRange = preferChunkedRange,
             chunkSizeBytes = chunkSizeBytes,
             sabr = sabrConfig,
             endpointId = obj.str("endpointId")?.trim()?.takeIf { it.isNotEmpty() },
             supportsTranscodeOffsetSeek = obj.bool("supportsTranscodeOffsetSeek") ?: false,
             fallbackCandidates = PluginMediaParitySupport.parseFallbackStreamCandidates(obj["fallbackCandidates"]),
+            cacheIdentityKey = ResolvedStreamMedia.sanitizeCacheIdentityKey(obj.str("cacheIdentityKey")),
         )
     }
 
