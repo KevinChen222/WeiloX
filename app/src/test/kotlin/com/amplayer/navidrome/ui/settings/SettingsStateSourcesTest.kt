@@ -360,6 +360,7 @@ class SettingsStateSourcesTest {
         override val sleepTimerState: StateFlow<SleepTimerState> = MutableStateFlow(SleepTimerState())
         override val eqState: StateFlow<EqualizerState> = MutableStateFlow(EqualizerState())
         override fun getStreamCacheUsedBytes(): Long = 0L
+        override fun getEncryptedSegmentCacheUsedBytes(): Long = 0L
         override fun getOfflineDownloadsUsedBytes(): Long = 0L
     }
 
