@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.source.PluginDiagnosticLogEntry
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginPackageFormat
 import com.amplayer.navidrome.core.source.PluginRawLyrics
+import com.amplayer.navidrome.core.source.PluginScrobblePolicy
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestContractCheck
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityKind
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestLayer
@@ -70,6 +71,8 @@ data class PluginTestInspectionSnapshot(
     val supportsMultiInstance: Boolean = false,
     val supportsFullCatalogSync: Boolean = false,
     val supportsScrobble: Boolean = false,
+    val scrobblePolicy: PluginScrobblePolicy = PluginScrobblePolicy.DEFAULT,
+    val autoUpdatePreAuthorized: Boolean = false,
 )
 
 /**

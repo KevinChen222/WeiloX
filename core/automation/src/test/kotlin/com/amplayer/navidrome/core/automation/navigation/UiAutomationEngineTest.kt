@@ -6,12 +6,19 @@ import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
 import com.amplayer.navidrome.core.automation.session.AutomationLifecycleGuard
 import com.amplayer.navidrome.core.automation.session.MonotonicClock
+import com.amplayer.navidrome.core.automation.spi.AutomationDiagnosticsCatalog
+import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
+import com.amplayer.navidrome.core.automation.spi.AutomationHostStateSnapshot
+import com.amplayer.navidrome.core.automation.spi.AutomationPlaybackStateDetails
 import com.amplayer.navidrome.core.automation.spi.UiActionExecutionOutcome
 import com.amplayer.navidrome.core.automation.spi.UiAutomationHostBridge
 import com.amplayer.navidrome.core.automation.spi.UiChildrenPage
 import com.amplayer.navidrome.core.automation.spi.UiHostSnapshot
 import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
 import com.amplayer.navidrome.core.automation.spi.UiTargetInspection
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSourceDescriptor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -238,5 +245,174 @@ class UiAutomationEngineTest {
         val assertFail = engine.assertTarget("settings.gestures.predictive_back", mapOf("checked" to "false"))
         assertFalse(assertFail.ok)
         assertFalse(assertFail.okAssertion)
+    }
+
+    @Test
+    fun `waitFor and assertTarget support playback_state position_gte_ms scrobble and drm_prewarm conditions`() = runTest {
+        DiagnosticsGate.reset()
+        try {
+            val clock = FakeClock()
+            val sessionManager = AdbAutomationSessionManager(clock)
+            sessionManager.startSession(setOf(AdbAutomationScope.UI_READ_NAV))
+            val guard = AutomationLifecycleGuard(sessionManager, clock).apply {
+                onForegroundChanged(true)
+                onWindowFocusChanged(true)
+            }
+            val registry = AutomationRequestRegistry.createForTesting(clock, sessionManager)
+
+            var statePolls = 0
+            var deliveredAlpha = 0L
+            var pendingAlpha = 2L
+            var drmHits = 0L
+            val hostStateProvider = object : AutomationHostStateProvider {
+                override fun currentHostState(): AutomationHostStateSnapshot {
+                    statePolls++
+                    val isPlayingNow = statePolls >= 2
+                    return AutomationHostStateSnapshot(
+                        currentRoute = "player",
+                        activeServerId = "plugin:alpha",
+                        playbackState = if (isPlayingNow) "playing" else "buffering",
+                        details = AutomationPlaybackStateDetails(positionMs = statePolls * 1_500L),
+                    )
+                }
+            }
+            val scrobbleSource = object : DiagnosticsSource {
+                override val descriptor = DiagnosticsSourceDescriptor(
+                    id = "playback.scrobble",
+                    domain = "playback",
+                    gateBit = DiagnosticsGate.BIT_PLAYBACK,
+                    summary = "Scrobble diagnostics",
+                )
+
+                override suspend fun collectSnapshotJson(correlationId: String?, maxBytes: Int): String {
+                    assertTrue(DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_PLAYBACK))
+                    deliveredAlpha++
+                    if (pendingAlpha > 0L) pendingAlpha--
+                    return """
+                        {
+                          "sourceId":"playback.scrobble",
+                          "active":true,
+                          "servers":[
+                            {"serverId":"plugin:alpha","pendingQueueCount":$pendingAlpha,"deliveredItemsCount":$deliveredAlpha},
+                            {"serverId":"plugin:beta","pendingQueueCount":3,"deliveredItemsCount":0}
+                          ]
+                        }
+                    """.trimIndent()
+                }
+            }
+            val drmSource = object : DiagnosticsSource {
+                override val descriptor = DiagnosticsSourceDescriptor(
+                    id = "playback.drm_cache",
+                    domain = "playback",
+                    gateBit = DiagnosticsGate.BIT_PLAYBACK,
+                    summary = "DRM cache diagnostics",
+                )
+
+                override suspend fun collectSnapshotJson(correlationId: String?, maxBytes: Int): String {
+                    assertTrue(DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_PLAYBACK))
+                    drmHits++
+                    return """{"sourceId":"playback.drm_cache","active":true,"prewarmHitCount":$drmHits}"""
+                }
+            }
+            val catalog = object : AutomationDiagnosticsCatalog {
+                override fun listSources(): List<DiagnosticsSource> = listOf(scrobbleSource, drmSource)
+            }
+            val engine = UiAutomationEngine.createForTesting(
+                sessionManager = sessionManager,
+                lifecycleGuard = guard,
+                requestRegistry = registry,
+                hostBridge = null, // State & diagnostics conditions work even without a UI bridge bound.
+                clock = clock,
+                hostStateProvider = hostStateProvider,
+                diagnosticsCatalog = catalog,
+            )
+
+            // 1. playback_state & position_gte_ms work with UI_READ_NAV only.
+            val waitPlay = engine.waitFor(
+                targetId = null,
+                extras = mapOf("condition" to "playback_state", "expected" to "playing", "timeoutMs" to "500"),
+            )
+            assertTrue(waitPlay.ok)
+            assertTrue(waitPlay.met)
+            assertEquals("playing", waitPlay.actual)
+
+            val waitPos = engine.waitFor(
+                targetId = null,
+                extras = mapOf("condition" to "position_gte_ms", "expected" to "4500", "timeoutMs" to "500"),
+            )
+            assertTrue(waitPos.ok)
+            assertTrue(waitPos.met)
+            assertEquals("4500", waitPos.actual)
+
+            // 2. Diagnostics-backed wait conditions require DIAGNOSTICS scope.
+            val deniedScrobble = engine.waitFor(
+                targetId = null,
+                extras = mapOf("condition" to "scrobble_delivered_gte", "expected" to "1"),
+            )
+            assertFalse(deniedScrobble.ok)
+            assertEquals(AutomationErrorCodes.SCOPE_DENIED, deniedScrobble.errorCode)
+            assertEquals(DiagnosticsGate.BIT_NONE, DiagnosticsGate.activeMask)
+
+            // 3. Grant DIAGNOSTICS -> scrobble_delivered_gte, scrobble_pending_eq (scoped by serverId), and drm_prewarm_hits_gte succeed and restore gate.
+            sessionManager.setScopeEnabled(AdbAutomationScope.DIAGNOSTICS, true)
+            val waitDelivered = engine.waitFor(
+                targetId = null,
+                extras = mapOf(
+                    "condition" to "scrobble_delivered_gte",
+                    "expected" to "2",
+                    "serverId" to "plugin:alpha",
+                    "timeoutMs" to "500",
+                ),
+            )
+            assertTrue(waitDelivered.ok)
+            assertEquals("2", waitDelivered.actual)
+            assertEquals(DiagnosticsGate.BIT_NONE, DiagnosticsGate.activeMask)
+
+            val waitPending = engine.waitFor(
+                targetId = null,
+                extras = mapOf(
+                    "condition" to "scrobble_pending_eq",
+                    "expected" to "0",
+                    "pluginId" to "alpha",
+                    "timeoutMs" to "500",
+                ),
+            )
+            assertTrue(waitPending.ok)
+            assertEquals("0", waitPending.actual)
+            assertEquals(DiagnosticsGate.BIT_NONE, DiagnosticsGate.activeMask)
+
+            val waitDrm = engine.waitFor(
+                targetId = null,
+                extras = mapOf("condition" to "drm_prewarm_hits_gte", "expected" to "2", "timeoutMs" to "500"),
+            )
+            assertTrue(waitDrm.ok)
+            assertEquals("2", waitDrm.actual)
+            assertEquals(DiagnosticsGate.BIT_NONE, DiagnosticsGate.activeMask)
+
+            // 4. assertTarget verifies all 5 conditions together and fails cleanly when unmet.
+            val assertAllOk = engine.assertTarget(
+                targetId = "player",
+                extras = mapOf(
+                    "serverId" to "plugin:alpha",
+                    "playback_state" to "playing",
+                    "position_gte_ms" to "4500",
+                    "scrobble_delivered_gte" to "2",
+                    "scrobble_pending_eq" to "0",
+                    "drm_prewarm_hits_gte" to "2",
+                ),
+            )
+            assertTrue("Expected all assertions to pass: ${assertAllOk.checks}", assertAllOk.ok)
+            assertEquals(5, assertAllOk.checks.size)
+            assertEquals(DiagnosticsGate.BIT_NONE, DiagnosticsGate.activeMask)
+
+            val assertFail = engine.assertTarget(
+                targetId = "player",
+                extras = mapOf("serverId" to "plugin:beta", "scrobble_pending_eq" to "0"),
+            )
+            assertFalse(assertFail.ok)
+            assertEquals("3", assertFail.checks.single().actual)
+        } finally {
+            DiagnosticsGate.reset()
+        }
     }
 }

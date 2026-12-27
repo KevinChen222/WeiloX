@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.automation.navigation
 
+import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsSnapshotReader
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
 import com.amplayer.navidrome.core.automation.protocol.AutomationJson
 import com.amplayer.navidrome.core.automation.protocol.AutomationRequestRegistry
@@ -17,12 +18,15 @@ import com.amplayer.navidrome.core.automation.session.AutomationLifecycleEvent
 import com.amplayer.navidrome.core.automation.session.AutomationLifecycleGuard
 import com.amplayer.navidrome.core.automation.session.MonotonicClock
 import com.amplayer.navidrome.core.automation.session.SelfElevationGuard
+import com.amplayer.navidrome.core.automation.spi.AutomationDiagnosticsCatalog
+import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
+import com.amplayer.navidrome.core.automation.spi.EmptyAutomationHostStateProvider
 import com.amplayer.navidrome.core.automation.spi.UiAutomationHostBridge
 import com.amplayer.navidrome.core.automation.spi.UiHostSnapshot
-import com.amplayer.navidrome.core.automation.spi.UiTargetInspection
 import com.amplayer.navidrome.core.automation.transport.AdbCallerGuard
 import com.amplayer.navidrome.core.automation.transport.RequestIdValidationResult
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
 import java.util.Locale
 import java.util.Optional
 import java.util.concurrent.atomic.AtomicBoolean
@@ -33,7 +37,6 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
@@ -54,6 +57,8 @@ class UiAutomationEngine private constructor(
     private val targetRegistry: TargetRegistry = TargetRegistry.Empty,
     private val navigationRegistry: NavigationRegistry = NavigationRegistry.Empty,
     private val actionRegistry: ActionRegistry = ActionRegistry.Empty,
+    private val hostStateProvider: AutomationHostStateProvider = EmptyAutomationHostStateProvider,
+    private val diagnosticsSnapshotReader: DiagnosticsSnapshotReader = DiagnosticsSnapshotReader(EmptyDiagnosticsCatalog),
 ) {
     @Inject
     constructor(
@@ -65,15 +70,12 @@ class UiAutomationEngine private constructor(
         targetRegistry: TargetRegistry,
         navigationRegistry: NavigationRegistry,
         actionRegistry: ActionRegistry,
+        optionalHostStateProvider: Optional<AutomationHostStateProvider>,
+        diagnosticsSnapshotReader: DiagnosticsSnapshotReader,
     ) : this(
-        sessionManager = sessionManager,
-        lifecycleGuard = lifecycleGuard,
-        requestRegistry = requestRegistry,
-        hostBridge = optionalHostBridge.orElse(null),
-        clock = clock,
-        targetRegistry = targetRegistry,
-        navigationRegistry = navigationRegistry,
-        actionRegistry = actionRegistry,
+        sessionManager, lifecycleGuard, requestRegistry, optionalHostBridge.orElse(null),
+        clock, targetRegistry, navigationRegistry, actionRegistry,
+        optionalHostStateProvider.orElse(EmptyAutomationHostStateProvider), diagnosticsSnapshotReader,
     )
 
     private class ActiveOperation(
@@ -225,65 +227,14 @@ class UiAutomationEngine private constructor(
     suspend fun waitFor(
         targetId: String? = null,
         extras: Map<String, String> = emptyMap(),
-    ): UiWaitResponse {
-        val condition = extras["condition"]?.trim()?.takeIf { it.isNotEmpty() } ?: "visible"
-        val bridge = hostBridge ?: return UiWaitResponse(
-            ok = false, condition = condition, met = false, targetId = targetId,
-            errorCode = UiNavErrorCodes.BRIDGE_UNAVAILABLE,
-        )
-        val timeoutMs = extras["timeoutMs"]?.trim()?.toLongOrNull()?.coerceIn(0L, MAX_WAIT_TIMEOUT_MS)
-            ?: DEFAULT_WAIT_TIMEOUT_MS
-        val pollMs = extras["pollIntervalMs"]?.trim()?.toLongOrNull()?.coerceIn(10L, MAX_POLL_INTERVAL_MS)
-            ?: DEFAULT_POLL_INTERVAL_MS
-        val startMs = clock.elapsedRealtimeMillis()
+    ): UiWaitResponse = UiWaitConditionEvaluator.executeWaitFor(
+        targetId, extras, hostBridge, clock, sessionManager, hostStateProvider, diagnosticsSnapshotReader,
+    )
 
-        var lastEval = WaitEval(met = false, expected = condition, actual = "pending")
-        while (true) {
-            if (!sessionManager.isSessionActive()) {
-                return UiWaitResponse(
-                    ok = false, condition = condition, met = false, targetId = targetId,
-                    expected = lastEval.expected, actual = lastEval.actual,
-                    waitedMs = (clock.elapsedRealtimeMillis() - startMs).coerceAtLeast(0L),
-                    errorCode = AutomationErrorCodes.SESSION_INACTIVE,
-                )
-            }
-            val snapshot = bridge.currentSnapshot()
-            val inspection = if (!targetId.isNullOrBlank()) {
-                runSuspendCatching { bridge.inspectTarget(targetId, extras) }.getOrNull()
-            } else {
-                null
-            }
-            lastEval = UiAutomationSupport.evaluateWaitCondition(condition, targetId, extras, snapshot, inspection)
-            val waited = (clock.elapsedRealtimeMillis() - startMs).coerceAtLeast(0L)
-            if (lastEval.met) {
-                return UiWaitResponse(
-                    ok = true, condition = condition, met = true, targetId = targetId,
-                    expected = lastEval.expected, actual = lastEval.actual, waitedMs = waited,
-                )
-            }
-            if (waited >= timeoutMs) {
-                return UiWaitResponse(
-                    ok = false, condition = condition, met = false, targetId = targetId,
-                    expected = lastEval.expected, actual = lastEval.actual,
-                    waitedMs = waited, errorCode = UiNavErrorCodes.TIMEOUT,
-                )
-            }
-            delay(pollMs)
-        }
-    }
-
-    suspend fun assertTarget(targetId: String, extras: Map<String, String> = emptyMap()): UiAssertResponse {
-        val bridge = hostBridge ?: return UiAssertResponse(
-            ok = false, okAssertion = false, targetId = targetId,
-            checks = listOf(UiAssertCheck("bridge", "available", "unavailable", passed = false)),
+    suspend fun assertTarget(targetId: String, extras: Map<String, String> = emptyMap()): UiAssertResponse =
+        UiWaitConditionEvaluator.executeAssertTarget(
+            targetId, extras, hostBridge, sessionManager, hostStateProvider, diagnosticsSnapshotReader,
         )
-        val snapshot = bridge.currentSnapshot()
-        val inspection = runSuspendCatching { bridge.inspectTarget(targetId, extras) }
-            .getOrElse { UiTargetInspection(found = false) }
-        val checks = UiAutomationSupport.evaluateAssertions(extras, snapshot, inspection)
-        val passed = checks.isNotEmpty() && checks.all { it.passed }
-        return UiAssertResponse(ok = passed, okAssertion = passed, targetId = targetId, checks = checks)
-    }
 
     private suspend fun runSerializedOperation(
         operationPrefix: String,
@@ -478,6 +429,10 @@ class UiAutomationEngine private constructor(
         const val DEFAULT_POLL_INTERVAL_MS: Long = 50L
         const val MAX_POLL_INTERVAL_MS: Long = 1_000L
 
+        private val EmptyDiagnosticsCatalog: AutomationDiagnosticsCatalog = object : AutomationDiagnosticsCatalog {
+            override fun listSources(): List<DiagnosticsSource> = emptyList()
+        }
+
         fun createForTesting(
             sessionManager: AdbAutomationSessionManager,
             lifecycleGuard: AutomationLifecycleGuard,
@@ -487,8 +442,11 @@ class UiAutomationEngine private constructor(
             targetRegistry: TargetRegistry = TargetRegistry.Empty,
             navigationRegistry: NavigationRegistry = NavigationRegistry.Empty,
             actionRegistry: ActionRegistry = ActionRegistry.Empty,
+            hostStateProvider: AutomationHostStateProvider = EmptyAutomationHostStateProvider,
+            diagnosticsCatalog: AutomationDiagnosticsCatalog = EmptyDiagnosticsCatalog,
         ): UiAutomationEngine = UiAutomationEngine(
-            sessionManager, lifecycleGuard, requestRegistry, hostBridge, clock, targetRegistry, navigationRegistry, actionRegistry,
+            sessionManager, lifecycleGuard, requestRegistry, hostBridge, clock, targetRegistry,
+            navigationRegistry, actionRegistry, hostStateProvider, DiagnosticsSnapshotReader(diagnosticsCatalog),
         )
     }
 }

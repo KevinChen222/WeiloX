@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.automation.agent.AgentPlaylistToolContributor
 import com.amplayer.navidrome.core.automation.agent.AgentPluginToolDispatcher
 import com.amplayer.navidrome.core.automation.capture.StreamingDiagnosticsZipPackager
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsFrameSourceSampler
+import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsSnapshotReader
 import com.amplayer.navidrome.core.automation.protocol.CommittedMutationRecorder
 import com.amplayer.navidrome.core.automation.registry.AutomationActionAdapter
 import com.amplayer.navidrome.core.automation.registry.AutomationToolContributor
@@ -160,5 +161,10 @@ abstract class AutomationModule {
         @IntoSet
         fun provideModifyPlaylistTracksTool(dispatcher: AgentPluginToolDispatcher): AutomationToolContributor =
             AgentPlaylistToolContributors.modifyPlaylistTracks(dispatcher)
+
+        @Provides
+        @IntoSet
+        fun provideDiagnosticsSnapshotTool(reader: DiagnosticsSnapshotReader): AutomationToolContributor =
+            reader.asToolContributor()
     }
 }

@@ -62,6 +62,7 @@ class PluginReadOnlyHttpCacheManager(
     private val lock = Any()
     private val openCaches = LinkedHashMap<ScopeCacheKey, ManagedScopeCache>(16, 0.75f, true)
     private val drainingDirs = HashSet<File>()
+    private val telemetry = PluginHttpCacheTelemetryStore()
     private var archivedHitCount: Int = 0
     private var archivedNetworkCount: Int = 0
     private var archivedRequestCount: Int = 0
@@ -136,23 +137,23 @@ class PluginReadOnlyHttpCacheManager(
     }
 
     fun clearScope(pluginId: String, accountScopeKey: String?): Long {
-        val pluginHash = sha256Hex(normalizePluginId(pluginId))
+        val normPlugin = normalizePluginId(pluginId); val pluginHash = sha256Hex(normPlugin)
         val scopeHash = sha256Hex(normalizeAccountScopeKey(accountScopeKey))
         val scopeDir = File(File(rootDir, pluginHash), scopeHash)
         val plan = planEviction({ it.key == ScopeCacheKey(pluginHash, scopeHash) }, { it == scopeDir }, resetArchived = false)
         var freed = executeEvictionPlan(plan)
         if (scopeDir !in plan.protectedDirs) { freed += deleteDirAndCount(scopeDir); pruneEmptyParentDir(scopeDir.parentFile) }
-        return freed
+        telemetry.clearScope(normPlugin, scopeHash); return freed
     }
 
     fun clearPlugin(pluginId: String): Long {
-        val pluginHash = sha256Hex(normalizePluginId(pluginId))
+        val normPlugin = normalizePluginId(pluginId); val pluginHash = sha256Hex(normPlugin)
         val pluginDir = File(rootDir, pluginHash)
         val plan = planEviction({ it.key.pluginHash == pluginHash }, { it.parentFile == pluginDir }, resetArchived = false)
         var freed = executeEvictionPlan(plan)
         if (plan.protectedDirs.isEmpty()) freed += deleteDirAndCount(pluginDir)
         else pluginDir.listFiles().orEmpty().filter { it !in plan.protectedDirs }.forEach { freed += deleteDirAndCount(it) }
-        return freed
+        telemetry.clearPlugin(normPlugin); return freed
     }
 
     fun clearAll(): Long {
@@ -164,7 +165,7 @@ class PluginReadOnlyHttpCacheManager(
                 pruneEmptyParentDir(pluginDir)
             }
         }
-        return freed
+        telemetry.clearAll(); return freed
     }
 
     fun trimOpenCaches(keepPluginId: String? = null) {
@@ -198,13 +199,21 @@ class PluginReadOnlyHttpCacheManager(
 
     fun totalBytes(): Long = directorySizeBytes(rootDir)
 
+    fun recordOutcome(pluginId: String, accountScopeKey: String?, outcome: PluginHttpCacheOutcome) {
+        telemetry.record(normalizePluginId(pluginId), sha256Hex(normalizeAccountScopeKey(accountScopeKey)), outcome)
+    }
+
+    fun telemetrySnapshot(): PluginHttpCacheTelemetrySnapshot = telemetry.snapshot(
+        openScopeCount = synchronized(lock) { openCaches.size },
+        maxBytesPerScope = maxBytesPerScope, maxTotalBytes = maxTotalBytes, totalBytesUsed = totalBytes(),
+        scopeBytesLookup = { pluginId, scopeHash -> directorySizeBytes(File(pluginDirectoryFor(pluginId), scopeHash)) },
+    )
+
     fun stats(): PluginReadOnlyHttpCacheStats {
         val bytes = totalBytes()
         return synchronized(lock) {
             var hits = archivedHitCount; var network = archivedNetworkCount; var requests = archivedRequestCount
-            for (entry in openCaches.values) {
-                hits += entry.cache.hitCount(); network += entry.cache.networkCount(); requests += entry.cache.requestCount()
-            }
+            for (entry in openCaches.values) { hits += entry.cache.hitCount(); network += entry.cache.networkCount(); requests += entry.cache.requestCount() }
             PluginReadOnlyHttpCacheStats(hits, network, requests, bytes, openCaches.size)
         }
     }
@@ -402,9 +411,7 @@ class PluginReadOnlyHttpCacheManager(
             if (BLOCKED_MEDIA_EXTENSIONS.any(lowerPath::endsWith)) return false
             for (rawSegment in url.pathSegments) {
                 val clean = rawSegment.trim()
-                if (clean.isNotEmpty() && isBlockedIdentifier(stripCommonEndpointSuffix(clean), includeActions = true)) {
-                    return false
-                }
+                if (clean.isNotEmpty() && isBlockedIdentifier(stripCommonEndpointSuffix(clean), includeActions = true)) return false
             }
             for (i in 0 until url.querySize) {
                 val name = url.queryParameterName(i).trim()
@@ -486,7 +493,6 @@ class PluginReadOnlyHttpCacheManager(
         }
 
         private fun latestModifiedMs(dir: File): Long =
-            dir.listFiles()?.fold(dir.lastModified()) { acc, child -> maxOf(acc, child.lastModified()) }
-                ?: dir.lastModified()
+            dir.listFiles()?.fold(dir.lastModified()) { acc, child -> maxOf(acc, child.lastModified()) } ?: dir.lastModified()
     }
 }

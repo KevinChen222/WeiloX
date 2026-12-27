@@ -2,6 +2,11 @@ package com.amplayer.navidrome.automation.plugintest
 
 import com.amplayer.navidrome.core.automation.plugintest.PluginTestCachedEntity
 import com.amplayer.navidrome.core.automation.plugintest.PluginTestHookExecutionRequest
+import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
+import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
+import com.amplayer.navidrome.core.automation.session.AdbPreAuthSessionController
+import com.amplayer.navidrome.core.automation.session.AdbPreAuthStore
+import com.amplayer.navidrome.core.automation.session.AutomationLifecycleGuard
 import com.amplayer.navidrome.core.automation.session.MonotonicClock
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
@@ -63,7 +68,9 @@ import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
 import com.amplayer.navidrome.core.source.PluginRemotePlayQueue
 import com.amplayer.navidrome.core.source.PluginSavePlayQueueRequest
+import com.amplayer.navidrome.core.source.PluginScrobblePolicy
 import com.amplayer.navidrome.core.source.PluginScrobbleRequest
+import com.amplayer.navidrome.core.source.ScrobbleSubmissionTiming
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.PluginShareLinkResult
@@ -111,6 +118,16 @@ class AppPluginTestRuntimeSpiTest {
         kind = PluginKind.PRIMARY,
         enabled = true,
         capabilities = SourceCapabilities.PLUGIN_DEFAULT,
+        scrobblePolicy = PluginScrobblePolicy(
+            supportsNowPlaying = false,
+            submissionTiming = ScrobbleSubmissionTiming.TRACK_END,
+            maxBatchSize = 25,
+            minListenSeconds = 45,
+            minListenRatio = 0.6,
+            supportsPodcastProgress = true,
+            podcastProgressIntervalSec = 90,
+            requiresAuth = true,
+        ),
         authSpec = PluginAuthSpec(
             userVariables = persistentListOf(
                 PluginUserVariableSpec(key = "apiKey", name = "API Key", secret = true),
@@ -240,6 +257,7 @@ class AppPluginTestRuntimeSpiTest {
         source: FakeMusicSource,
         exportedHooks: Set<String> = PluginTestHookCatalog.PRIMARY_HOOKS.map { it.hookName }.toSet(),
         logs: List<PluginDiagnosticLogEntry> = emptyList(),
+        preAuthController: AdbPreAuthSessionController? = null,
     ): AppPluginTestRuntimeSpi {
         val pluginManager = object : PluginManager {
             override val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> =
@@ -318,22 +336,97 @@ class AppPluginTestRuntimeSpiTest {
             diagnosticLogger = logger,
             runtimeBridge = bridge,
             clock = MonotonicClock { 1_000L },
+            preAuthController = preAuthController,
         )
     }
 
     @Test
-    fun `inspectPlugin reports real exported hooks and userVariable presence without leaking plaintext secrets`() = runTest {
-        val source = FakeMusicSource(primaryServerId)
-        val spi = buildSpi(source, exportedHooks = setOf("search", "getMediaSource", "qrAuth.createQr"))
+    fun `inspectPlugin reports real exported hooks scrobblePolicy autoUpdatePreAuthorized and userVariable presence without leaking plaintext secrets`() = runTest {
+        val tempDir = java.nio.file.Files.createTempDirectory("inspect_preauth_test").toFile()
+        try {
+            val clock = MonotonicClock { 1_000L }
+            val sessionManager = AdbAutomationSessionManager(clock)
+            sessionManager.startSession(setOf(AdbAutomationScope.PLUGIN_INSTALL, AdbAutomationScope.PLUGIN_TEST_READ))
+            val lifecycleGuard = AutomationLifecycleGuard(sessionManager, clock)
+            val preAuthStore = AdbPreAuthStore(
+                storageFile = java.io.File(tempDir, AdbPreAuthStore.FILE_NAME),
+                wallClockMs = { 5_000L },
+            )
+            preAuthStore.setAllowedScopes(setOf(AdbAutomationScope.PLUGIN_INSTALL))
+            preAuthStore.setEnabled(true)
+            val preAuthController = AdbPreAuthSessionController.createForTesting(
+                preAuthStore = preAuthStore,
+                sessionManager = sessionManager,
+                lifecycleGuard = lifecycleGuard,
+                wallClockMs = { 5_000L },
+            )
 
-        val plugins = spi.listInstalledPlugins()
-        assertEquals(2, plugins.size)
-        val inspected = spi.inspectPlugin("mf_demo")
-        assertNotNull(inspected)
-        assertEquals(setOf("search", "getMediaSource", "qrAuth.createQr"), inspected!!.exportedHooks)
-        assertEquals(mapOf("apiKey" to true), inspected.userVariablePresence)
-        assertEquals(3, inspected.cacheEntryCount)
-        assertFalse(inspected.toString().contains("raw_secret_api_key_value"))
+            val source = FakeMusicSource(primaryServerId)
+            val spi = buildSpi(
+                source = source,
+                exportedHooks = setOf("search", "getMediaSource", "qrAuth.createQr"),
+                preAuthController = preAuthController,
+            )
+
+            val plugins = spi.listInstalledPlugins()
+            assertEquals(2, plugins.size)
+            val inspectedBefore = spi.inspectPlugin("mf_demo")
+            assertNotNull(inspectedBefore)
+            assertEquals(setOf("search", "getMediaSource", "qrAuth.createQr"), inspectedBefore!!.exportedHooks)
+            assertEquals(mapOf("apiKey" to true), inspectedBefore.userVariablePresence)
+            assertEquals(3, inspectedBefore.cacheEntryCount)
+            assertFalse(inspectedBefore.autoUpdatePreAuthorized)
+            assertEquals(PluginScrobblePolicy.DEFAULT, inspectedBefore.scrobblePolicy)
+            assertFalse(inspectedBefore.toString().contains("raw_secret_api_key_value"))
+
+            // Live source without custom policy falls back to default, while plugin-only policy works when source is absent;
+            // pre-authorizing mf_demo flips autoUpdatePreAuthorized to true.
+            preAuthController.addPreAuthorizedPluginId("mf_demo")
+            val inspectedAfter = spi.inspectPlugin("mf_demo")!!
+            assertTrue(inspectedAfter.autoUpdatePreAuthorized)
+
+            // Verify custom scrobblePolicy from InstalledPlugin surfaces when no live source overrides it.
+            val spiWithoutLiveSource = AppPluginTestRuntimeSpi(
+                pluginManager = object : PluginManager {
+                    override val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> =
+                        MutableStateFlow(persistentListOf(primaryPlugin))
+                    override suspend fun previewPluginFromSource(sourceCode: String, srcUrl: String?): Result<PluginPreviewInfo> = error("unused")
+                    override suspend fun previewPluginFromUrl(url: String): Result<PluginPreviewInfo> = error("unused")
+                    override suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult> = error("unused")
+                    override suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult> = error("unused")
+                    override suspend fun setPluginEnabled(pluginId: String, enabled: Boolean): Result<Unit> = Result.success(Unit)
+                    override suspend fun uninstallPlugin(pluginId: String): Result<Unit> = Result.success(Unit)
+                    override suspend fun attachEnhancer(primaryPluginId: String, enhancerPluginId: String?): Result<Unit> = Result.success(Unit)
+                    override suspend fun getUserVariables(pluginId: String): Map<String, String> = emptyMap()
+                    override suspend fun saveUserVariables(pluginId: String, values: Map<String, String>): Result<PluginAuthState> = Result.success(PluginAuthState())
+                    override suspend fun startQrLogin(pluginId: String): Result<PluginQrSession> = error("unused")
+                    override suspend fun pollQrLogin(pluginId: String, key: String): Result<PluginQrPollResult> = error("unused")
+                    override suspend fun submitWebAuthCookies(pluginId: String, cookiesByDomain: Map<String, Map<String, String>>, rawCookieHeader: String?): Result<PluginAuthState> = Result.success(PluginAuthState())
+                    override suspend fun refreshAuthStatus(pluginId: String): Result<PluginAuthState> = Result.success(primaryPlugin.authState)
+                    override suspend fun logoutPlugin(pluginId: String): Result<PluginAuthState> = Result.success(PluginAuthState(loggedIn = false))
+                    override suspend fun exportBackupManifest(includeLocalScripts: Boolean): List<PluginBackupEntry> = emptyList()
+                    override suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>): Result<Int> = Result.success(0)
+                    override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
+                },
+                sourceRegistry = null,
+                streamUrlResolver = null,
+                lyricsResolver = null,
+                drmLicenseResolver = null,
+                rateLimitInspector = com.amplayer.navidrome.core.source.NoOpPluginRateLimitInspector,
+                diagnosticLogger = com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger,
+                runtimeBridge = null,
+                clock = clock,
+                preAuthController = preAuthController,
+            )
+            val customPolicyInspected = spiWithoutLiveSource.inspectPlugin("mf_demo")!!
+            assertEquals(ScrobbleSubmissionTiming.TRACK_END, customPolicyInspected.scrobblePolicy.submissionTiming)
+            assertFalse(customPolicyInspected.scrobblePolicy.supportsNowPlaying)
+            assertEquals(45, customPolicyInspected.scrobblePolicy.minListenSeconds)
+            assertEquals(25, customPolicyInspected.scrobblePolicy.maxBatchSize)
+            assertTrue(customPolicyInspected.autoUpdatePreAuthorized)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     @Test
