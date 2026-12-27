@@ -7,11 +7,12 @@ import com.amplayer.navidrome.core.automation.registry.AutomationToolRequest
 import com.amplayer.navidrome.core.automation.registry.AutomationToolResult
 import com.amplayer.navidrome.core.automation.registry.ToolSideEffectLevel
 import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
+import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestLayer
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestSuiteId
 
 /**
- * Factory creating all 12 multibound [AutomationToolContributor] registrations so ADB
+ * Factory creating all 13 multibound [AutomationToolContributor] registrations so ADB
  * `--method invoke`, `/v1/tools`, and MCP `tools/list` + `tools/call` automatically expose every
  * `plugin.*` tool with machine-readable schemas, required scopes, and side-effect levels.
  */
@@ -19,6 +20,7 @@ object PluginTestToolContributors {
 
     private val SUITE_WIRE_NAMES: List<String> = PluginTestSuiteId.entries.map { it.wireName }
     private val LAYER_WIRE_NAMES: List<String> = PluginTestLayer.entries.map { it.wireName }
+    private val LOG_LEVEL_NAMES: List<String> = PluginLogLevel.entries.map { it.name }
 
     private class DelegatingPluginTestTool(
         override val descriptor: AutomationToolDescriptor,
@@ -106,12 +108,12 @@ object PluginTestToolContributors {
         DelegatingPluginTestTool(
             descriptor = AutomationToolDescriptor(
                 id = PluginTestToolNames.PLUGIN_TEST_RUN,
-                description = "Execute a validated declarative JSON test plan or single registered test case with opaque entity ref chaining and strict scope enforcement",
+                description = "Execute a validated declarative JSON test plan or single registered test case with opaque entity ref chaining, flat param.<key> arguments, and strict scope enforcement",
                 parametersSchema = listOf(
                     param(PluginTestToolDispatcher.ARG_PLAN_JSON, desc = "Serialized PluginDeclarativeTestPlan JSON object"),
                     param(PluginTestToolDispatcher.ARG_PLUGIN_ID, desc = "Target pluginId when executing a single registered caseId"),
                     param(PluginTestToolDispatcher.ARG_CASE_ID, desc = "Registered test caseId when planJson is omitted"),
-                    param(PluginTestToolDispatcher.ARG_PARAMS_JSON, desc = "Optional sanitized JSON object of step parameters"),
+                    param(PluginTestToolDispatcher.ARG_PARAMS_JSON, desc = "Optional sanitized JSON object of step parameters (flat param.<key> arguments are also supported)"),
                     param(PluginTestToolDispatcher.ARG_ENTITY_REF, desc = "Optional opaque cached entity ref handle"),
                     param(PluginTestToolDispatcher.ARG_QUERY, desc = "Optional search keyword parameter"),
                     param(PluginTestToolDispatcher.ARG_RESTORE_PLAYBACK_CONTEXT, type = "bool", desc = "Restore prior playback context after playback steps (default true)"),
@@ -127,12 +129,12 @@ object PluginTestToolContributors {
         DelegatingPluginTestTool(
             descriptor = AutomationToolDescriptor(
                 id = PluginTestToolNames.PLUGIN_TEST_SUITE,
-                description = "Execute a built-in plugin test suite (smoke, search, playback, lyrics, library, auth, compatibility, regression, full) serially with circuit-breaking",
+                description = "Execute a built-in plugin test suite (smoke, search, playback, lyrics, library, auth, compatibility, regression, full) serially with circuit-breaking and optional flat param.<key> seeds",
                 parametersSchema = listOf(
                     param(PluginTestToolDispatcher.ARG_PLUGIN_ID, required = true, desc = "Target plugin identifier"),
                     param(PluginTestToolDispatcher.ARG_SUITE, allowedValues = SUITE_WIRE_NAMES, desc = "Built-in suite name (default smoke)"),
                     param(PluginTestToolDispatcher.ARG_LAYER, allowedValues = LAYER_WIRE_NAMES, desc = "Optional test layer filter"),
-                    param(PluginTestToolDispatcher.ARG_PARAMS_JSON, desc = "Optional sanitized JSON object of seed parameters"),
+                    param(PluginTestToolDispatcher.ARG_PARAMS_JSON, desc = "Optional sanitized JSON object of seed parameters (flat param.<key> arguments are also supported)"),
                     param(PluginTestToolDispatcher.ARG_ENTITY_REF, desc = "Optional opaque cached entity ref handle"),
                     param(PluginTestToolDispatcher.ARG_QUERY, desc = "Optional search keyword"),
                     param(PluginTestToolDispatcher.ARG_RESTORE_PLAYBACK_CONTEXT, type = "bool", desc = "Restore playback state after playback tests (default true)"),
@@ -212,16 +214,38 @@ object PluginTestToolContributors {
             dispatcher = dispatcher,
         )
 
+    fun pluginTestEntityMeta(dispatcher: PluginTestToolDispatcher): AutomationToolContributor =
+        DelegatingPluginTestTool(
+            descriptor = AutomationToolDescriptor(
+                id = PluginTestToolNames.PLUGIN_TEST_ENTITY_META,
+                description = "Read redacted metadata for a cached opaque entityRef (excludes sourcePayloadJson, URLs, tokens, and cookies)",
+                parametersSchema = listOf(
+                    param(PluginTestToolDispatcher.ARG_ENTITY_REF, required = true, desc = "Opaque cached entity ref handle (e.g. ref_1)"),
+                ),
+                returnSchema = "PluginTestEntityMetaToolResponse",
+                requiredScopes = listOf(AdbAutomationScope.PLUGIN_TEST_READ.wireName),
+                sideEffectLevel = ToolSideEffectLevel.READ_ONLY.wireName,
+            ),
+            dispatcher = dispatcher,
+        )
+
     fun pluginLogs(dispatcher: PluginTestToolDispatcher): AutomationToolContributor =
         DelegatingPluginTestTool(
             descriptor = AutomationToolDescriptor(
                 id = PluginTestToolNames.PLUGIN_LOGS,
-                description = "Query privacy-redacted plugin diagnostic logs filtered by pluginId and time window",
+                description = "Query privacy-redacted plugin and playback diagnostic logs (newest-first by default) with level, category, event, correlation, and sequence cursor filters",
                 parametersSchema = listOf(
                     param(PluginTestToolDispatcher.ARG_PLUGIN_ID, desc = "Optional plugin identifier filter"),
                     param(PluginTestToolDispatcher.ARG_START_MS, type = "int", desc = "Optional inclusive epoch-ms window start"),
                     param(PluginTestToolDispatcher.ARG_END_MS, type = "int", desc = "Optional inclusive epoch-ms window end"),
                     param(PluginTestToolDispatcher.ARG_LIMIT, type = "int", min = 1, max = 1000, desc = "Maximum entries to return (default 200)"),
+                    param(PluginTestToolDispatcher.ARG_ORDER, allowedValues = listOf("desc", "asc"), desc = "Return ordering: desc (newest-first, default) or asc"),
+                    param(PluginTestToolDispatcher.ARG_TAIL, type = "bool", desc = "Select newest matching window when truncated (default true)"),
+                    param(PluginTestToolDispatcher.ARG_MIN_LEVEL, allowedValues = LOG_LEVEL_NAMES, desc = "Minimum severity level filter (DEBUG|INFO|WARN|ERROR)"),
+                    param(PluginTestToolDispatcher.ARG_CATEGORIES, desc = "Comma-separated PluginLogCategory names (e.g. PLAYBACK,HTTP)"),
+                    param(PluginTestToolDispatcher.ARG_EVENT, desc = "Case-insensitive event name substring filter"),
+                    param(PluginTestToolDispatcher.ARG_TARGET_REQUEST_ID, desc = "Optional log correlation requestId filter (alias: filterRequestId)"),
+                    param(PluginTestToolDispatcher.ARG_SINCE_SEQ, type = "int", desc = "Return only entries with sequence number strictly greater than sinceSeq"),
                 ),
                 returnSchema = "PluginLogsToolResponse",
                 requiredScopes = listOf(AdbAutomationScope.PLUGIN_TEST_READ.wireName),
@@ -242,6 +266,7 @@ object PluginTestToolContributors {
         pluginTestResult(dispatcher),
         pluginTestCancel(dispatcher),
         pluginTestReport(dispatcher),
+        pluginTestEntityMeta(dispatcher),
         pluginLogs(dispatcher),
     )
 

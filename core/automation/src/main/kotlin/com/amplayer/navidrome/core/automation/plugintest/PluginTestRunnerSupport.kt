@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.automation.plugintest
 
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
+import com.amplayer.navidrome.core.automation.protocol.AutomationJson
 import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
 import com.amplayer.navidrome.core.automation.session.AdbPreAuthSessionController
@@ -11,6 +12,7 @@ import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.plugin.testing.PluginDeclarativeTestAssertion
 import com.amplayer.navidrome.core.source.plugin.testing.PluginDeclarativeTestStep
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestContractCheck
+import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityRefPreview
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRootCauseCategory
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRunReport
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRunStatus
@@ -19,6 +21,10 @@ import com.amplayer.navidrome.core.source.plugin.testing.PluginTestStepReport
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestStepStatus
 import java.util.Locale
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * Step execution, authorization, report aggregation, assertion evaluation, and circuit-break
@@ -29,6 +35,20 @@ internal object PluginTestRunnerSupport {
     const val CIRCUIT_RATE_LIMITED: String = "rate_limited"
     const val CIRCUIT_VERIFICATION_REQUIRED: String = "verification_required"
     const val CIRCUIT_AUTH_EXPIRED: String = "auth_expired"
+    const val MAX_EMITTED_ENTITY_PREVIEW: Int = 5
+
+    private fun extractBatchEntityRefs(itemsJson: String?): List<String> {
+        val raw = itemsJson?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        val array = runCatching { AutomationJson.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (elem in array) {
+                val obj = elem as? JsonObject ?: continue
+                val ref = (obj["entityRef"] as? JsonPrimitive)?.contentOrNull?.trim()
+                if (!ref.isNullOrEmpty()) add(ref)
+            }
+        }
+    }
 
     fun checkPluginTestAuthorization(
         pluginId: String,
@@ -118,6 +138,20 @@ internal object PluginTestRunnerSupport {
             is RefResolution.Ok -> secondary.entity
             is RefResolution.Failed -> return secondary.report
         }
+        val batchEntitiesByRef = LinkedHashMap<String, PluginTestCachedEntity>()
+        resolvedEntity?.let { batchEntitiesByRef[it.refId] = it }
+        secondaryEntity?.let { batchEntitiesByRef[it.refId] = it }
+        for (refId in extractBatchEntityRefs(mergedParams["itemsJson"])) {
+            if (refId in batchEntitiesByRef) continue
+            when (
+                val resolved = resolveOptionalEntityRef(
+                    refId, "Batch entity ref", requestId, runId, step, definition, inspection, entityRefCache,
+                )
+            ) {
+                is RefResolution.Ok -> resolved.entity?.let { batchEntitiesByRef[it.refId] = it }
+                is RefResolution.Failed -> return resolved.report
+            }
+        }
 
         val stepStartWall = wallClockMs()
         val stepStartMono = clock.elapsedRealtimeMillis()
@@ -129,6 +163,7 @@ internal object PluginTestRunnerSupport {
             params = mergedParams,
             resolvedEntity = resolvedEntity,
             secondaryEntity = secondaryEntity,
+            resolvedEntitiesByRef = batchEntitiesByRef,
             maxHttpRequests = maxStepHttp,
             runtimeSpi = runtimeSpi,
             playbackSpi = playbackSpi,
@@ -151,17 +186,27 @@ internal object PluginTestRunnerSupport {
             )
         }
 
-        val emittedRefIds = if (result.emittedEntities.isNotEmpty()) {
+        val emittedSummaries = if (result.emittedEntities.isNotEmpty()) {
             entityRefCache.putAll(
                 pluginId = inspection.pluginId,
                 serverId = inspection.serverId,
                 accountRef = inspection.accountRef,
                 entities = result.emittedEntities,
                 runId = runId,
-            ).map { it.refId }
+            )
         } else {
             emptyList()
         }
+        val emittedRefIds = emittedSummaries.map { it.refId }
+        val emittedPreview = emittedSummaries
+            .take(MAX_EMITTED_ENTITY_PREVIEW)
+            .map { summary ->
+                PluginTestEntityRefPreview(
+                    ref = summary.refId,
+                    type = summary.kind.wireName,
+                    entityId = summary.entityId,
+                ).sanitized()
+            }
         val alias = step.outputRefAlias?.trim()?.takeIf { it.isNotEmpty() }
         if (alias != null && emittedRefIds.isNotEmpty()) {
             aliasToRefId[alias] = emittedRefIds.first()
@@ -192,6 +237,7 @@ internal object PluginTestRunnerSupport {
             cooldownState = result.cooldownState ?: result.retryAfterMs?.let { "cooldown_${it}ms" },
             entityCount = result.entityCount ?: if (emittedRefIds.isNotEmpty()) emittedRefIds.size else null,
             emittedEntityRefs = emittedRefIds,
+            emittedEntityPreview = emittedPreview,
             contractChecks = result.contractChecks,
             failedStage = result.failedStage,
             rootCauseCategory = result.rootCauseCategory,

@@ -259,16 +259,27 @@ class AppPluginTestRuntimeSpi internal constructor(
         limit: Int,
     ): List<PluginDiagnosticLogEntry> {
         val boundedLimit = limit.coerceIn(1, PluginTestRuntimeSpi.MAX_LOG_LIMIT)
+        return queryRedactedLogsSnapshot(
+            pluginId = pluginId,
+            startEpochMs = startEpochMs,
+            endEpochMs = endEpochMs,
+        ).takeLast(boundedLimit)
+    }
+
+    override suspend fun queryRedactedLogsSnapshot(
+        pluginId: String?,
+        startEpochMs: Long?,
+        endEpochMs: Long?,
+    ): List<PluginDiagnosticLogEntry> {
         val raw = diagnosticLogger.snapshot(
             pluginId = pluginId?.trim()?.takeIf { it.isNotEmpty() },
-            limit = PluginDiagnosticLogger.DEFAULT_SNAPSHOT_LIMIT,
+            limit = PluginDiagnosticLogger.DEFAULT_EXPORT_SNAPSHOT_LIMIT,
         )
         return raw.asSequence()
             .filter { entry ->
                 (startEpochMs == null || entry.timestampEpochMs >= startEpochMs) &&
                     (endEpochMs == null || entry.timestampEpochMs <= endEpochMs)
             }
-            .take(boundedLimit)
             .map { entry ->
                 entry.copy(
                     message = PluginTestSanitizer.sanitizeText(entry.message),

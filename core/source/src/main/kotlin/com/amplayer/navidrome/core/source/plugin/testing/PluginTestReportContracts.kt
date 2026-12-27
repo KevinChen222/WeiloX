@@ -3,6 +3,23 @@ package com.amplayer.navidrome.core.source.plugin.testing
 import kotlinx.serialization.Serializable
 
 /**
+ * Redacted preview entry for an opaque entity ref emitted by a plugin test step.
+ * Explicitly excludes `sourcePayloadJson`, URLs, tokens, and cookies.
+ */
+@Serializable
+data class PluginTestEntityRefPreview(
+    val ref: String,
+    val type: String,
+    val entityId: String,
+) {
+    fun sanitized(): PluginTestEntityRefPreview = copy(
+        ref = PluginTestSanitizer.redactUrlsAndSecrets(ref),
+        type = PluginTestSanitizer.redactUrlsAndSecrets(type),
+        entityId = PluginTestSanitizer.redactUrlsAndSecrets(entityId),
+    )
+}
+
+/**
  * Structured, privacy-redacted report for a single executed or skipped plugin test step.
  */
 @Serializable
@@ -32,6 +49,7 @@ data class PluginTestStepReport(
     val cooldownState: String? = null,
     val entityCount: Int? = null,
     val emittedEntityRefs: List<String> = emptyList(),
+    val emittedEntityPreview: List<PluginTestEntityRefPreview> = emptyList(),
     val contractChecks: List<PluginTestContractCheck> = emptyList(),
     val failedStage: String? = null,
     val rootCauseCategory: PluginTestRootCauseCategory? = null,
@@ -47,6 +65,7 @@ data class PluginTestStepReport(
         actual = PluginTestSanitizer.sanitizeOptionalText(actual),
         networkError = PluginTestSanitizer.sanitizeOptionalText(networkError),
         cooldownState = PluginTestSanitizer.sanitizeOptionalText(cooldownState),
+        emittedEntityPreview = emittedEntityPreview.map { it.sanitized() },
         contractChecks = contractChecks.map { check ->
             check.copy(
                 expected = PluginTestSanitizer.sanitizeText(check.expected),

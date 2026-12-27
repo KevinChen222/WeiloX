@@ -16,6 +16,8 @@ import com.amplayer.navidrome.core.playback.sync.ScrobbleSubmissionSink
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.sync.WorkManagerOfflineSyncScheduler
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginScrobblePolicy
 import com.amplayer.navidrome.core.source.SourceRegistry
@@ -122,6 +124,7 @@ internal object PlaybackScrobbleModule {
         settingsHolder: ScrobbleSettingsHolder,
         optionalPluginManager: Optional<PluginManager>,
         activeDraftsRegistry: ScrobbleActiveDraftsRegistry,
+        optionalDiagnosticLogger: Optional<PluginDiagnosticLogger>,
     ): OfflineSyncDelivery {
         val manager = optionalPluginManager.orElse(null)
         return OfflineSyncDelivery(
@@ -133,6 +136,7 @@ internal object PlaybackScrobbleModule {
             isAuthenticated = { serverId -> isServerAuthenticated(manager, serverId) },
             authRevisionProvider = { manager?.authRevision?.value ?: 0L },
             activeDraftSessionKeysProvider = activeDraftsRegistry::snapshot,
+            diagnosticLogger = optionalDiagnosticLogger.orElse(NoOpPluginDiagnosticLogger),
         )
     }
 
@@ -148,6 +152,7 @@ internal object PlaybackScrobbleModule {
         networkStreamPolicy: NetworkStreamPolicy,
         sourceRegistry: Optional<SourceRegistry>,
         optionalPluginManager: Optional<PluginManager>,
+        optionalDiagnosticLogger: Optional<PluginDiagnosticLogger>,
     ): ScrobbleSubmissionSink {
         val registry = sourceRegistry.orElse(null)
         val manager = optionalPluginManager.orElse(null)
@@ -159,6 +164,7 @@ internal object PlaybackScrobbleModule {
             isHistorySyncEnabled = settingsHolder::isHistorySyncEnabled,
             scrobblePolicyFor = { serverId -> registry?.scrobblePolicyFor(serverId) ?: PluginScrobblePolicy.DEFAULT },
             isAuthenticated = { serverId -> isServerAuthenticated(manager, serverId) },
+            diagnosticLogger = optionalDiagnosticLogger.orElse(NoOpPluginDiagnosticLogger),
         ) { serverId ->
             delivery.sendOnlinePage(serverId) {
                 !settingsRepository.settings.first().offlineMode && networkStreamPolicy.hasNetwork.first()
@@ -177,6 +183,7 @@ internal object PlaybackScrobbleModule {
         networkStreamPolicy: NetworkStreamPolicy,
         optionalPluginManager: Optional<PluginManager>,
         activeDraftsRegistry: ScrobbleActiveDraftsRegistry,
+        optionalDiagnosticLogger: Optional<PluginDiagnosticLogger>,
     ): ScrobbleTracker {
         val manager = optionalPluginManager.orElse(null)
         return ScrobbleTracker(
@@ -190,6 +197,7 @@ internal object PlaybackScrobbleModule {
             isAuthenticated = { serverId -> isServerAuthenticated(manager, serverId) },
             isOfflinePlaybackProvider = { settingsHolder.currentSettings.offlineMode },
             activeDraftsRegistry = activeDraftsRegistry,
+            diagnosticLogger = optionalDiagnosticLogger.orElse(NoOpPluginDiagnosticLogger),
         )
     }
 

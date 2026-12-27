@@ -21,7 +21,7 @@ import dagger.multibindings.Multibinds
 
 /**
  * Hilt DI module wiring optional host SPIs for plugin testing, distributed `@IntoSet`
- * [PluginTestCaseContributor] bindings, and all 12 `plugin.*` [AutomationToolContributor]s.
+ * [PluginTestCaseContributor] bindings, and all 13 `plugin.*` [AutomationToolContributor]s.
  */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -112,6 +112,11 @@ abstract class PluginTestAutomationModule {
         @IntoSet
         fun providePluginTestReportTool(dispatcher: PluginTestToolDispatcher): AutomationToolContributor =
             PluginTestToolContributors.pluginTestReport(dispatcher)
+
+        @Provides
+        @IntoSet
+        fun providePluginTestEntityMetaTool(dispatcher: PluginTestToolDispatcher): AutomationToolContributor =
+            PluginTestToolContributors.pluginTestEntityMeta(dispatcher)
 
         @Provides
         @IntoSet

@@ -15,14 +15,7 @@ import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
 import com.amplayer.navidrome.core.source.PluginPlaylistReplaceRequest
 import com.amplayer.navidrome.core.source.PluginSavePlayQueueRequest
-import com.amplayer.navidrome.core.source.PluginScrobbleItem
-import com.amplayer.navidrome.core.source.PluginScrobbleRequest
 import com.amplayer.navidrome.core.source.PluginTrafficBudgetTracker
-import com.amplayer.navidrome.core.source.ScrobbleEndReason
-import com.amplayer.navidrome.core.source.ScrobbleEventType
-import com.amplayer.navidrome.core.source.ScrobbleMediaType
-import com.amplayer.navidrome.core.source.ScrobbleSourceContext
-import com.amplayer.navidrome.core.source.ScrobbleSourceType
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityKind
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRootCauseCategory
 
@@ -264,45 +257,13 @@ internal object AppPluginTestAccountAndMutationHooks {
                 activeSource.reorderPlaylistTracks(playlist, fromIndex, toIndex).getOrThrow()
                 okOutcome(budgetTracker, elapsed(), "playlist=${playlist.id}, reordered=$fromIndex->$toIndex", 1)
             }
-            "scrobble" -> {
-                val song = reconstructSong(serverId, request.resolvedEntity, request.params)
-                    ?: return missingSeedOutcome("scrobble", "songId")
-                val submission = !request.params["submission"].equals("false", ignoreCase = true)
-                val sourceContext = request.params["sourceType"]?.let { rawType ->
-                    ScrobbleSourceType.fromWireKey(rawType)?.let { type ->
-                        ScrobbleSourceContext(
-                            type = type,
-                            sourceId = request.params["sourceId"]?.trim()?.takeIf { it.isNotEmpty() },
-                            title = request.params["sourceTitle"]?.trim()?.takeIf { it.isNotEmpty() },
-                        )
-                    }
-                }
-                val item = PluginScrobbleItem(
-                    song = song,
-                    playedAtEpochMs = request.params["playedAtEpochMs"]?.toLongOrNull(),
-                    startedAtEpochMs = request.params["startedAtEpochMs"]?.toLongOrNull(),
-                    endedAtEpochMs = request.params["endedAtEpochMs"]?.toLongOrNull(),
-                    playedDurationMs = request.params["playedDurationMs"]?.toLongOrNull(),
-                    durationMs = request.params["durationMs"]?.toLongOrNull(),
-                    startPositionMs = request.params["startPositionMs"]?.toLongOrNull(),
-                    endPositionMs = request.params["endPositionMs"]?.toLongOrNull(),
-                    playbackSpeed = request.params["playbackSpeed"]?.toFloatOrNull(),
-                    endReason = ScrobbleEndReason.fromWireKey(request.params["endReason"]),
-                    eventType = ScrobbleEventType.fromWireKey(request.params["eventType"]),
-                    mediaType = ScrobbleMediaType.fromWireKey(request.params["mediaType"]),
-                    sourceContext = sourceContext,
-                    isOfflinePlayback = request.params["isOfflinePlayback"]?.let { it.equals("true", ignoreCase = true) },
-                )
-                val ok = activeSource.scrobble(
-                    PluginScrobbleRequest(items = listOf(item), submission = submission),
-                ).getOrThrow()
-                okOutcome(
-                    budgetTracker,
-                    elapsed(),
-                    "songId=${song.id}, submission=$submission, eventType=${item.eventType?.wireKey ?: "default"}, ok=$ok",
-                    if (ok) 1 else 0,
-                )
-            }
+            "scrobble" -> AppPluginTestScrobbleHookSupport.execute(
+                source = activeSource,
+                serverId = serverId,
+                request = request,
+                budgetTracker = budgetTracker,
+                elapsed = elapsed,
+            )
             "updatePlaylistMetadata" -> {
                 val playlist = reconstructPlaylist(serverId, request.resolvedEntity, request.params)
                     ?: return missingSeedOutcome("updatePlaylistMetadata", "playlistId")

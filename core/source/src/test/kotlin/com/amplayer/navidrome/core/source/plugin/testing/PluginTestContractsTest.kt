@@ -29,6 +29,10 @@ class PluginTestContractsTest {
         assertEquals("getShareLink", PluginTestHookCatalog.findHook("getShareUrl")?.hookName)
         assertEquals(PluginTestHookCatalog.LX_ACTION_MUSIC_URL, PluginTestHookCatalog.findHook("musicUrl")?.hookName)
         assertEquals(PluginTestHookCatalog.LX_ACTION_LYRIC, PluginTestHookCatalog.findHook("lyric")?.hookName)
+        val scrobbleHook = PluginTestHookCatalog.findHook("scrobble")
+        assertNotNull(scrobbleHook)
+        assertEquals(PluginTestHookCatalog.SCOPE_PLUGIN_TEST_PLAYBACK, scrobbleHook!!.requiredScopeWireName)
+        assertTrue(PluginTestSuiteId.PLAYBACK in scrobbleHook.defaultSuites)
 
         assertEquals(3, PluginTestLayer.entries.size)
         assertEquals(5, PluginHookAvailability.entries.size)
@@ -124,6 +128,16 @@ class PluginTestContractsTest {
         val roundTripped = json.decodeFromString<PluginTestRunReport>(serialized)
         assertEquals("ptf_1", roundTripped.runId)
         assertEquals(PluginTestRunStatus.FAILED, roundTripped.status)
+
+        val preview = PluginTestEntityRefPreview(
+            ref = "ref_1",
+            type = "song",
+            entityId = "https://cdn.example.com/track/1?token=secret_tok Cookie: sid=secret_ck",
+        ).sanitized()
+        assertFalse(preview.entityId.contains("https://"))
+        assertFalse(preview.entityId.contains("secret_tok"))
+        assertFalse(preview.entityId.contains("secret_ck"))
+        assertTrue(preview.entityId.contains("[REDACTED_URL]"))
     }
 
     @Test

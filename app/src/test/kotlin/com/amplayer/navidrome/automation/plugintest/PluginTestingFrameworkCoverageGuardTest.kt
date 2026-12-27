@@ -175,7 +175,7 @@ class PluginTestingFrameworkCoverageGuardTest {
     }
 
     @Test
-    fun `all registered test cases and all 12 plugin tools have valid schemas layers and scopes`() = runTest {
+    fun `all registered test cases and all 13 plugin tools have valid schemas layers and scopes`() = runTest {
         val clock = MonotonicClock { 1_000L }
         val sessionManager = AdbAutomationSessionManager(clock)
         sessionManager.startSession(setOf(AdbAutomationScope.PLUGIN_TEST_READ), ttlMs = 120_000L)
@@ -218,8 +218,15 @@ class PluginTestingFrameworkCoverageGuardTest {
             runner = runner,
         )
         val tools = PluginTestToolContributors.createAll(dispatcher)
-        assertEquals(12, tools.size)
+        assertEquals(13, tools.size)
         assertEquals(PluginTestToolNames.ALL, tools.map { it.descriptor.id }.toSet())
+        val scrobbleRuntime = registry.findCase("runtime.hook.scrobble")
+        assertNotNull(scrobbleRuntime)
+        assertEquals(
+            setOf(AdbAutomationScope.PLUGIN_TEST_READ, AdbAutomationScope.PLUGIN_TEST_PLAYBACK),
+            scrobbleRuntime!!.requiredScopes,
+        )
+        assertEquals(null, scrobbleRuntime.requiresAccountPlaylistGrant)
         for (tool in tools) {
             val d = tool.descriptor
             assertTrue("Blank description on ${d.id}", d.description.isNotBlank())

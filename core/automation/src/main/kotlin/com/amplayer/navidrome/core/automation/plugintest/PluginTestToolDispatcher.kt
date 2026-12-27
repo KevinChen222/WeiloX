@@ -26,7 +26,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Host-audited dispatcher for all 12 `plugin.*` testing and diagnostics tools, shared identically
+ * Host-audited dispatcher for all 13 `plugin.*` testing and diagnostics tools, shared identically
  * by ADB `--method invoke` and loopback MCP `tools/call`.
  */
 @Singleton
@@ -55,7 +55,13 @@ class PluginTestToolDispatcher private constructor(
         fallbackLogger = optionalDiagnosticLogger.orElse(null),
     )
 
-    private val reads = PluginTestToolReadHandlers(preAuthController, caseRegistry, runtimeSpi, fallbackLogger)
+    private val reads = PluginTestToolReadHandlers(
+        preAuthController = preAuthController,
+        caseRegistry = caseRegistry,
+        runtimeSpi = runtimeSpi,
+        fallbackLogger = fallbackLogger,
+        entityRefCache = runner.cachedEntityRefs,
+    )
 
     suspend fun invoke(request: AutomationToolRequest): AutomationToolResult {
         val tool = request.toolId.trim()
@@ -96,6 +102,7 @@ class PluginTestToolDispatcher private constructor(
             PluginTestToolNames.PLUGIN_TEST_RESULT -> handleTestResult(reqId, request.arguments)
             PluginTestToolNames.PLUGIN_TEST_CANCEL -> handleTestCancel(reqId, request.arguments)
             PluginTestToolNames.PLUGIN_TEST_REPORT -> handleTestReport(reqId, request.arguments)
+            PluginTestToolNames.PLUGIN_TEST_ENTITY_META -> reads.handleTestEntityMeta(reqId, request.arguments)
             PluginTestToolNames.PLUGIN_LOGS -> reads.handlePluginLogs(reqId, request.arguments)
             else -> reads.errorResult(reqId, AutomationErrorCodes.NOT_FOUND, "Unknown plugin test tool '$tool'")
         }
@@ -118,7 +125,8 @@ class PluginTestToolDispatcher private constructor(
                 ?: return reads.errorResult(requestId, AutomationErrorCodes.BAD_REQUEST, "Missing required parameter 'caseId'")
             val params = parseOptionalParamsJson(args[ARG_PARAMS_JSON])
                 ?: return reads.errorResult(requestId, AutomationErrorCodes.BAD_REQUEST, "Invalid 'paramsJson'; expected JSON object")
-            val mergedParams = LinkedHashMap<String, String>(params)
+            val mergedParams = mergeFlatParams(args, params)
+                ?: return reads.errorResult(requestId, AutomationErrorCodes.BAD_REQUEST, "Invalid flat parameter key after '$ARG_PARAM_PREFIX'")
             args[ARG_ENTITY_REF]?.trim()?.takeIf { it.isNotEmpty() }?.let { mergedParams["entityRef"] = it }
             args[ARG_QUERY]?.trim()?.takeIf { it.isNotEmpty() }?.let { mergedParams["query"] = it }
             val restorePlayback = !args[ARG_RESTORE_PLAYBACK_CONTEXT].equals("false", ignoreCase = true)
@@ -149,7 +157,8 @@ class PluginTestToolDispatcher private constructor(
         }
         val seedParams = parseOptionalParamsJson(args[ARG_PARAMS_JSON])
             ?: return reads.errorResult(requestId, AutomationErrorCodes.BAD_REQUEST, "Invalid 'paramsJson'; expected JSON object")
-        val mergedSeed = LinkedHashMap<String, String>(seedParams)
+        val mergedSeed = mergeFlatParams(args, seedParams)
+            ?: return reads.errorResult(requestId, AutomationErrorCodes.BAD_REQUEST, "Invalid flat parameter key after '$ARG_PARAM_PREFIX'")
         args[ARG_ENTITY_REF]?.trim()?.takeIf { it.isNotEmpty() }?.let { mergedSeed["entityRef"] = it }
         args[ARG_QUERY]?.trim()?.takeIf { it.isNotEmpty() }?.let { mergedSeed["query"] = it }
         val restorePlayback = !args[ARG_RESTORE_PLAYBACK_CONTEXT].equals("false", ignoreCase = true)
@@ -264,6 +273,20 @@ class PluginTestToolDispatcher private constructor(
         return reads.okResult(AutomationJson.encodeToString(response))
     }
 
+    private fun mergeFlatParams(
+        args: Map<String, String>,
+        baseParams: Map<String, String>,
+    ): LinkedHashMap<String, String>? {
+        val merged = LinkedHashMap<String, String>(baseParams)
+        for ((key, value) in args) {
+            if (!key.startsWith(ARG_PARAM_PREFIX)) continue
+            val paramKey = key.removePrefix(ARG_PARAM_PREFIX).trim()
+            if (paramKey.isEmpty()) return null
+            merged[paramKey] = value
+        }
+        return merged
+    }
+
     private fun parseOptionalParamsJson(raw: String?): Map<String, String>? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return emptyMap()
@@ -294,10 +317,13 @@ class PluginTestToolDispatcher private constructor(
         const val ARG_CASE_ID: String = "caseId"
         const val ARG_PLAN_JSON: String = "planJson"
         const val ARG_PARAMS_JSON: String = "paramsJson"
+        const val ARG_PARAM_PREFIX: String = "param."
         const val ARG_ENTITY_REF: String = "entityRef"
         const val ARG_QUERY: String = "query"
         const val ARG_RUN_ID: String = "runId"
         const val ARG_TARGET_REQUEST_ID: String = "targetRequestId"
+        const val ARG_FILTER_REQUEST_ID: String = "filterRequestId"
+        const val ARG_LOG_REQUEST_ID: String = "requestId"
         const val ARG_REASON: String = "reason"
         const val ARG_FORMAT: String = "format"
         const val ARG_HAS_SEED_DATA: String = "hasSeedData"
@@ -307,6 +333,12 @@ class PluginTestToolDispatcher private constructor(
         const val ARG_START_MS: String = "startMs"
         const val ARG_END_MS: String = "endMs"
         const val ARG_LIMIT: String = "limit"
+        const val ARG_ORDER: String = "order"
+        const val ARG_TAIL: String = "tail"
+        const val ARG_MIN_LEVEL: String = "minLevel"
+        const val ARG_CATEGORIES: String = "categories"
+        const val ARG_EVENT: String = "event"
+        const val ARG_SINCE_SEQ: String = "sinceSeq"
 
         fun createForTesting(
             sessionManager: AdbAutomationSessionManager,

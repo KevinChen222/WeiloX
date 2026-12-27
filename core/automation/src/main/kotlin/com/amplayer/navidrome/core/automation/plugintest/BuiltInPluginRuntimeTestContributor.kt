@@ -4,6 +4,10 @@ import com.amplayer.navidrome.core.automation.navigation.UiTargetParamSpec
 import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
 import com.amplayer.navidrome.core.automation.session.PlaylistScopeOperation
 import com.amplayer.navidrome.core.source.PluginKind
+import com.amplayer.navidrome.core.source.ScrobbleEndReason
+import com.amplayer.navidrome.core.source.ScrobbleEventType
+import com.amplayer.navidrome.core.source.ScrobbleMediaType
+import com.amplayer.navidrome.core.source.ScrobbleSourceType
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestContractCheck
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestHookCatalog
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestHookDescriptor
@@ -117,6 +121,7 @@ class BuiltInPluginRuntimeTestContributor @Inject constructor() : PluginTestCase
                 params = ctx.params,
                 resolvedEntity = ctx.resolvedEntity,
                 secondaryEntity = ctx.secondaryEntity,
+                resolvedEntitiesByRef = ctx.resolvedEntitiesByRef,
                 maxHttpRequests = ctx.maxHttpRequests,
                 bypassCache = bypassCache,
             ),
@@ -391,7 +396,28 @@ class BuiltInPluginRuntimeTestContributor @Inject constructor() : PluginTestCase
                 add(UiTargetParamSpec("cursor", "string", required = false, description = "Optional pagination cursor"))
                 add(UiTargetParamSpec("limit", "int", required = false, description = "Page size limit (1..500)"))
             }
-            "scrobble" -> add(UiTargetParamSpec("submission", "bool", required = false, description = "True for completed play submission, false for now-playing"))
+            "scrobble" -> {
+                add(UiTargetParamSpec("songId", "string", required = false, description = "Fallback track ID when entityRef is omitted"))
+                add(UiTargetParamSpec("title", "string", required = false, description = "Optional track title when reconstructing without entityRef"))
+                add(UiTargetParamSpec("artist", "string", required = false, description = "Optional display artist when reconstructing without entityRef"))
+                add(UiTargetParamSpec("submission", "bool", required = false, description = "True for completed play submission, false for now-playing"))
+                add(UiTargetParamSpec("eventType", "string", required = false, allowedValues = ScrobbleEventType.entries.map { it.wireKey }, description = "Lifecycle stage (now_playing|threshold|ended|progress)"))
+                add(UiTargetParamSpec("endReason", "string", required = false, allowedValues = ScrobbleEndReason.entries.map { it.wireKey }, description = "Termination reason (completed|skipped|stopped|replaced|error)"))
+                add(UiTargetParamSpec("mediaType", "string", required = false, allowedValues = ScrobbleMediaType.entries.map { it.wireKey }, description = "Media kind (song|podcast_episode)"))
+                add(UiTargetParamSpec("playedAtEpochMs", "int", required = false, description = "Play timestamp in epoch milliseconds"))
+                add(UiTargetParamSpec("startedAtEpochMs", "int", required = false, description = "Playback start timestamp in epoch milliseconds"))
+                add(UiTargetParamSpec("endedAtEpochMs", "int", required = false, description = "Playback end timestamp in epoch milliseconds"))
+                add(UiTargetParamSpec("playedDurationMs", "int", required = false, description = "Effective listened duration in milliseconds"))
+                add(UiTargetParamSpec("durationMs", "int", required = false, description = "Total track duration in milliseconds"))
+                add(UiTargetParamSpec("startPositionMs", "int", required = false, description = "Start playback position in milliseconds"))
+                add(UiTargetParamSpec("endPositionMs", "int", required = false, description = "End playback position in milliseconds"))
+                add(UiTargetParamSpec("playbackSpeed", "number", required = false, description = "Playback speed multiplier (e.g. 1.0, 1.5)"))
+                add(UiTargetParamSpec("sourceType", "string", required = false, allowedValues = ScrobbleSourceType.entries.map { it.wireKey }, description = "Originating playback surface type"))
+                add(UiTargetParamSpec("sourceId", "string", required = false, description = "Optional originating container ID"))
+                add(UiTargetParamSpec("sourceTitle", "string", required = false, description = "Optional originating container title"))
+                add(UiTargetParamSpec("isOfflinePlayback", "bool", required = false, description = "Whether play occurred offline"))
+                add(UiTargetParamSpec("itemsJson", "string", required = false, description = "Optional JSON array of batch scrobble items (max 50)"))
+            }
             "updatePlaylistMetadata" -> {
                 add(UiTargetParamSpec("title", "string", required = false, description = "Updated playlist title"))
                 add(UiTargetParamSpec("description", "string", required = false, description = "Updated playlist description"))

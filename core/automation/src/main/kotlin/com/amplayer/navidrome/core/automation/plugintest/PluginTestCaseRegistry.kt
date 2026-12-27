@@ -26,6 +26,7 @@ data class PluginTestCaseExecutionContext(
     val params: Map<String, String>,
     val resolvedEntity: PluginTestCachedEntity?,
     val secondaryEntity: PluginTestCachedEntity?,
+    val resolvedEntitiesByRef: Map<String, PluginTestCachedEntity> = emptyMap(),
     val maxHttpRequests: Int,
     val runtimeSpi: PluginTestRuntimeSpi?,
     val playbackSpi: PluginPlaybackTestSpi?,

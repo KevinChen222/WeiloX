@@ -523,4 +523,140 @@ class PluginTestRunnerAndPlanTest {
         assertEquals("entity_ref_isolation", completed.report.steps.single().failedStage)
         assertEquals(PluginTestRootCauseCategory.CONTRACT_MISMATCH, completed.report.steps.single().rootCauseCategory)
     }
+
+    @Test
+    fun `scrobble hook decouples from playlist write exposes full schema caps preview to 5 and isolates batch refs`() = runTest {
+        val registry = builtInRegistry()
+        val scrobbleCase = registry.findCase("runtime.hook.scrobble")
+        assertNotNull(scrobbleCase)
+        assertEquals(
+            setOf(AdbAutomationScope.PLUGIN_TEST_READ, AdbAutomationScope.PLUGIN_TEST_PLAYBACK),
+            scrobbleCase!!.requiredScopes,
+        )
+        assertEquals(null, scrobbleCase.requiresAccountPlaylistGrant)
+        val paramNames = scrobbleCase.parameterSpecs.map { it.name }.toSet()
+        for (expected in listOf(
+            "entityRef", "songId", "submission", "eventType", "endReason", "mediaType",
+            "playedAtEpochMs", "startedAtEpochMs", "endedAtEpochMs", "playedDurationMs",
+            "durationMs", "startPositionMs", "endPositionMs", "playbackSpeed",
+            "sourceType", "sourceId", "sourceTitle", "isOfflinePlayback", "itemsJson",
+        )) {
+            assertTrue("Missing scrobble schema param '$expected'", expected in paramNames)
+        }
+
+        val clock = FakeClock()
+        val sessionManager = AdbAutomationSessionManager(clock)
+        // Without PLUGIN_TEST_PLAYBACK -> rejected with SCOPE_DENIED
+        sessionManager.startSession(setOf(AdbAutomationScope.PLUGIN_TEST_READ), ttlMs = 120_000L)
+        val inspection = sampleInspection(exportedHooks = setOf("search", "scrobble"))
+        val deniedPlan = PluginTestPlanValidator.validate(
+            PluginDeclarativeTestPlan(
+                planId = "scrobble_denied",
+                pluginId = "mf_demo",
+                steps = listOf(PluginDeclarativeTestStep("s1", "runtime.hook.scrobble", params = mapOf("songId" to "s1"))),
+            ),
+            registry, sessionManager, null, inspection,
+        )
+        assertTrue(deniedPlan is PlanValidationResult.Invalid)
+        assertEquals(AutomationErrorCodes.SCOPE_DENIED, (deniedPlan as PlanValidationResult.Invalid).errorCode)
+
+        // With PLUGIN_TEST_PLAYBACK (and NO PLAYLIST_WRITE) -> allowed, and does NOT disrupt playback context!
+        sessionManager.startSession(
+            setOf(AdbAutomationScope.PLUGIN_TEST_READ, AdbAutomationScope.PLUGIN_TEST_PLAYBACK),
+            ttlMs = 120_000L,
+        )
+        val cache = PluginTestEntityRefCache.createForTesting(clock, sessionManager)
+        var capturedPlaybackContext = false
+        val playbackSpi = object : PluginPlaybackTestSpi {
+            override suspend fun capturePlaybackContext(): PluginPlaybackContextSnapshot? {
+                capturedPlaybackContext = true
+                return null
+            }
+            override suspend fun restorePlaybackContext(snapshot: PluginPlaybackContextSnapshot): Boolean = true
+            override suspend fun testTrackPlayback(request: PluginPlaybackTestRequest): PluginPlaybackTestOutcome =
+                PluginPlaybackTestOutcome(ok = true, playingObserved = true)
+            override suspend fun inspectLyricsParse(request: PluginLyricsParseTestRequest): PluginLyricsParseTestOutcome =
+                PluginLyricsParseTestOutcome(ok = true, parsedLineCount = 1)
+        }
+        val runtimeSpi = object : PluginTestRuntimeSpi {
+            override suspend fun listInstalledPlugins(): List<PluginTestPluginSummary> = emptyList()
+            override suspend fun inspectPlugin(pluginId: String): PluginTestInspectionSnapshot = inspection
+            override suspend fun queryRedactedLogs(pluginId: String?, startEpochMs: Long?, endEpochMs: Long?, limit: Int): List<PluginDiagnosticLogEntry> = emptyList()
+            override suspend fun executeHook(request: PluginTestHookExecutionRequest): PluginTestHookExecutionOutcome =
+                if (request.hookName == "search") {
+                    PluginTestHookExecutionOutcome(
+                        ok = true,
+                        emittedEntities = (1..7).map { idx ->
+                            PluginTestProducedEntity(
+                                kind = PluginTestEntityKind.SONG,
+                                entityId = "song_$idx",
+                                title = "Track $idx",
+                                sourcePayloadJson = """{"opaque":"secret_$idx"}""",
+                            )
+                        },
+                    )
+                } else {
+                    PluginTestHookExecutionOutcome(ok = true, entityCount = 1)
+                }
+        }
+        val runner = PluginTestRunner.createForTesting(
+            sessionManager = sessionManager,
+            caseRegistry = registry,
+            entityRefCache = cache,
+            clock = clock,
+            runtimeSpi = runtimeSpi,
+            playbackSpi = playbackSpi,
+        )
+
+        // 7 emitted entities -> emittedEntityRefs has 7, emittedEntityPreview caps at first 5
+        val searchRun = runner.runDeclarativePlan(
+            "req-preview-5",
+            PluginDeclarativeTestPlan(
+                planId = "preview_5",
+                pluginId = "mf_demo",
+                steps = listOf(PluginDeclarativeTestStep("s1", "runtime.hook.search")),
+            ),
+        ) as PluginTestRunOutcome.Completed
+        val searchStep = searchRun.report.steps.single()
+        assertEquals(7, searchStep.emittedEntityRefs.size)
+        assertEquals(5, searchStep.emittedEntityPreview.size)
+        assertEquals(listOf("song_1", "song_2", "song_3", "song_4", "song_5"), searchStep.emittedEntityPreview.map { it.entityId })
+        assertTrue(searchStep.emittedEntityPreview.all { it.type == "song" })
+
+        // runtime.hook.scrobble succeeds with PLUGIN_TEST_PLAYBACK only (zero playlist write grant) and no playback interruption
+        val scrobbleRun = runner.runDeclarativePlan(
+            "req-scrobble-ok",
+            PluginDeclarativeTestPlan(
+                planId = "scrobble_ok",
+                pluginId = "mf_demo",
+                steps = listOf(PluginDeclarativeTestStep("s1", "runtime.hook.scrobble", params = mapOf("songId" to "song_1"))),
+            ),
+        ) as PluginTestRunOutcome.Completed
+        assertEquals(PluginTestRunStatus.SUCCEEDED, scrobbleRun.report.status)
+        assertFalse("runtime.hook.scrobble must not capture/restore playback context", capturedPlaybackContext)
+
+        // Foreign ref inside itemsJson must fail with entity_ref_isolation
+        val foreignRef = cache.putAll(
+            pluginId = "mf_other",
+            serverId = "plugin:mf_other",
+            accountRef = "acct_other",
+            entities = listOf(PluginTestProducedEntity(PluginTestEntityKind.SONG, "s_foreign", "Foreign")),
+        ).single().refId
+        val foreignBatch = runner.runDeclarativePlan(
+            "req-batch-iso",
+            PluginDeclarativeTestPlan(
+                planId = "batch_iso",
+                pluginId = "mf_demo",
+                steps = listOf(
+                    PluginDeclarativeTestStep(
+                        stepId = "s1",
+                        caseId = "runtime.hook.scrobble",
+                        params = mapOf("itemsJson" to """[{"entityRef":"$foreignRef"}]"""),
+                    ),
+                ),
+            ),
+        ) as PluginTestRunOutcome.Completed
+        assertEquals(PluginTestRunStatus.FAILED, foreignBatch.report.status)
+        assertEquals("entity_ref_isolation", foreignBatch.report.steps.single().failedStage)
+    }
 }
