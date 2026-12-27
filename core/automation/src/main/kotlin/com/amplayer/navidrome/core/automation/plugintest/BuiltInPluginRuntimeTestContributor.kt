@@ -144,6 +144,7 @@ class BuiltInPluginRuntimeTestContributor @Inject constructor() : PluginTestCase
             UiTargetParamSpec("seekTargetMs", "int", required = false, description = "Optional seek target position in ms"),
             UiTargetParamSpec("verifyPauseResume", "bool", required = false, description = "Verify pause/resume transition (default true)"),
             UiTargetParamSpec("verifyLyricsSync", "bool", required = false, description = "Verify lyrics sync during playback"),
+            UiTargetParamSpec("muteDuringTest", "bool", required = false, description = "Mute STREAM_MUSIC volume during test and restore original volume afterward (default false)"),
         ),
         executor = ::executeRealPlayback,
     )
@@ -162,6 +163,7 @@ class BuiltInPluginRuntimeTestContributor @Inject constructor() : PluginTestCase
         val seekTargetMs = ctx.params["seekTargetMs"]?.toLongOrNull()?.takeIf { it >= 0L }
         val verifyPauseResume = !ctx.params["verifyPauseResume"].equals("false", ignoreCase = true)
         val verifyLyricsSync = ctx.params["verifyLyricsSync"].equals("true", ignoreCase = true)
+        val muteDuringTest = ctx.params["muteDuringTest"].equals("true", ignoreCase = true)
         val outcome = playbackSpi.testTrackPlayback(
             PluginPlaybackTestRequest(
                 requestId = ctx.requestId,
@@ -173,6 +175,7 @@ class BuiltInPluginRuntimeTestContributor @Inject constructor() : PluginTestCase
                 seekTargetMs = seekTargetMs,
                 verifyPauseResume = verifyPauseResume,
                 verifyLyricsSync = verifyLyricsSync,
+                muteDuringTest = muteDuringTest,
             ),
         )
         val failedChecks = outcome.contractChecks.any { !it.passed }

@@ -89,6 +89,18 @@ interface SyncMutationRepository {
     /** Returns the count of pending (non-quarantined, finalized) scrobble rows for [serverId]. */
     suspend fun countPendingScrobbles(serverId: ServerId): Int = countPendingSyncMutations(serverId)
 
+    /** Returns the count of quarantined (`retryCount < 0`) scrobble rows for [serverId]. */
+    suspend fun countQuarantinedScrobbles(serverId: ServerId): Int = 0
+
+    /** Lists distinct server IDs currently holding any scrobble outbox rows (pending, draft, or quarantined). */
+    suspend fun listScrobbleOutboxServerIds(): List<ServerId> = emptyList()
+
+    /** Deletes all non-quarantined pending/draft scrobble rows for [serverId], returning rows removed. */
+    suspend fun clearPendingScrobbles(serverId: ServerId): Int = 0
+
+    /** Deletes all quarantined (`retryCount < 0`) scrobble rows for [serverId], returning rows removed. */
+    suspend fun clearQuarantinedScrobbles(serverId: ServerId): Int = 0
+
     /** Returns least-retried events first, in chronological order within each retry count. */
     suspend fun getPendingScrobbles(
         serverId: ServerId,
