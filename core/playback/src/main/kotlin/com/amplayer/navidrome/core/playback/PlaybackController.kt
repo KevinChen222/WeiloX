@@ -137,6 +137,16 @@ interface PlaybackTransportController {
 
     fun playLater(songs: List<Song>)
 
+    /**
+     * Appends [songs] into `QueueSection.CONTINUATION` when the active queue item still matches
+     * [expectedCurrentQueueItemId], syncing Media3 without interrupting active playback.
+     */
+    fun appendContinuationSongs(
+        expectedCurrentQueueItemId: String,
+        songs: List<Song>,
+        sourceContextUpdate: QueueSourceContext? = null,
+    ) = Unit
+
     fun removeQueueItem(queueItemId: String)
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int)

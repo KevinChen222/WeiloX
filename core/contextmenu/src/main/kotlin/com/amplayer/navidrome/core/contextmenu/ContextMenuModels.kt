@@ -87,7 +87,7 @@ data class AmContextMenuAlbumPreview(
     val liftedSourceBoundsInRoot: Rect? = null,
     val sourceCornerRadiusDp: Float = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
     val onPreviewClick: ((liveArtworkBoundsInRoot: Rect) -> Boolean)? = null,
-    val style: AmContextMenuAlbumPreviewStyle = AmContextMenuAlbumPreviewStyle.FRAMED_SQUARE,
+    val style: AmContextMenuAlbumPreviewStyle = AmContextMenuAlbumPreviewStyle.HOME_PROMINENT_SQUARE,
     val artworkAspectRatio: Float = 1f,
     val openStartPressScale: Float = 1f,
     val customCoverFilePath: String? = null,

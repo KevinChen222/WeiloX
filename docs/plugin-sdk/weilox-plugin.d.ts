@@ -280,6 +280,38 @@ export interface PluginShareLinkObject {
 
 export type PluginShareLinkResult = string | PluginShareLinkObject | null | undefined;
 
+/**
+ * Context passed to `getPlaybackContinuation(musicItem, context?)`.
+ */
+export interface PluginPlaybackContinuationContext {
+  /** Entry surface initiating single-song playback (e.g. `"search"` or `"home"`). */
+  entryPoint?: string;
+  /** Host-bounded maximum number of continuation tracks to append. */
+  maxItems?: number;
+}
+
+/**
+ * Optional queue source attribution returned alongside `getPlaybackContinuation` tracks.
+ */
+export interface PluginPlaybackContinuationSourceContext {
+  title: string;
+  type?: ScrobbleSourceType | "sheet";
+  sourceId?: string;
+}
+
+export interface PluginPlaybackContinuationResultObject {
+  songs?: MusicItem[];
+  data?: MusicItem[];
+  items?: MusicItem[];
+  sourceContext?: PluginPlaybackContinuationSourceContext | null;
+}
+
+export type PluginPlaybackContinuationResult =
+  | MusicItem[]
+  | PluginPlaybackContinuationResultObject
+  | null
+  | undefined;
+
 export interface RemotePlayQueueResult {
   entries?: MusicItem[];
   entry?: MusicItem[];
@@ -543,6 +575,12 @@ export interface MusicItem {
   qualitys?: Array<AudioQualityTier | MusicFreeQuality | LxAudioQuality | string> | Record<string, unknown>;
   recommendReason?: string;
   reason?: string;
+  /**
+   * Optional declarative hint: when `true` and `albumId` is non-blank (and the plugin does not
+   * export `getPlaybackContinuation`), single-song playback from Search/Home fetches `getAlbumInfo`
+   * and appends tracks strictly after this item into `QueueSection.CONTINUATION`.
+   */
+  expandAlbumOnSinglePlay?: boolean;
   lxSource?: string;
   [extra: string]: unknown;
 }
@@ -1886,6 +1924,15 @@ export interface WeiloXPlugin {
    * and full-screen Now Playing. Return `null` for ordinary static albums.
    */
   getAnimatedArtwork?(albumItem: AlbumItem): Promise<AnimatedArtworkResult | null | undefined> | AnimatedArtworkResult | null | undefined;
+  /**
+   * Optional hook returning ordered continuation tracks (e.g. remaining multi-P parts, chapters,
+   * or collection tracks) to append into `QueueSection.CONTINUATION` after playing a single song
+   * from Search or Home. Takes precedence over `MusicItem.expandAlbumOnSinglePlay`.
+   */
+  getPlaybackContinuation?(
+    musicItem: MusicItem,
+    context?: PluginPlaybackContinuationContext
+  ): Promise<PluginPlaybackContinuationResult> | PluginPlaybackContinuationResult;
 }
 
 /** Alias matching MusicFree ecosystem naming. */

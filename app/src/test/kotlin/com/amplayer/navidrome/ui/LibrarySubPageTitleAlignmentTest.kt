@@ -23,7 +23,7 @@ class LibrarySubPageTitleAlignmentTest {
      * plus vertical centering inside the `max(RowMinHeight = 44.dp, titleTextHeight)` row.
      */
     private fun referenceRootTabLargeTitleTopBelowStatusBar(titleTextHeight: Dp): Dp {
-        val rowHeight = maxOf(HomeResponsiveMetrics.AVATAR_SIZE_DP.dp, titleTextHeight)
+        val rowHeight = maxOf(HomeResponsiveMetrics.HEADER_ROW_MIN_HEIGHT_DP.dp, titleTextHeight)
         return HomeResponsiveMetrics.HEADER_TOP_OFFSET_DP.dp + (rowHeight - titleTextHeight) / 2f
     }
 

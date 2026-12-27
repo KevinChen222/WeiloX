@@ -63,7 +63,7 @@ class PluginContractTestRunnerAndMockScenariosTest {
     }
 
     @Test
-    fun `demo-plugin-pkg passes offline contract test with all 62 primary hooks and shared JSON schema`() {
+    fun `demo-plugin-pkg passes offline contract test with all 64 primary hooks and shared JSON schema`() {
         val demoDir = resolveDemoPkgDir()
         val report = PluginContractTestRunner.runDirectory(demoDir)
 
@@ -77,9 +77,9 @@ class PluginContractTestRunnerAndMockScenariosTest {
             .filter { it.hookName != null && it.status == PluginTestStepStatus.PASSED }
             .mapNotNull { it.hookName }
             .toSet()
-        val expected63 = PluginTestHookCatalog.PRIMARY_HOOKS.map { it.hookName }.toSet()
-        assertEquals(63, expected63.size)
-        assertEquals(expected63, passedHookNames)
+        val expected64 = PluginTestHookCatalog.PRIMARY_HOOKS.map { it.hookName }.toSet()
+        assertEquals(64, expected64.size)
+        assertEquals(expected64, passedHookNames)
 
         val encoded = PluginContractTestRunner.encodeReportJson(report, pretty = true)
         val decoded = json.decodeFromString(PluginTestRunReport.serializer(), encoded)

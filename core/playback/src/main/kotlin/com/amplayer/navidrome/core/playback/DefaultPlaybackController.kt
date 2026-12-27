@@ -189,6 +189,19 @@ internal class DefaultPlaybackController(
         playbackEngine.playLater(songs)
     }
 
+    override fun appendContinuationSongs(
+        expectedCurrentQueueItemId: String,
+        songs: List<Song>,
+        sourceContextUpdate: QueueSourceContext?,
+    ) {
+        if (songs.isEmpty()) return
+        playbackEngine.appendContinuationSongs(
+            expectedCurrentQueueItemId = expectedCurrentQueueItemId,
+            songs = songs,
+            sourceContextUpdate = sourceContextUpdate,
+        )
+    }
+
     override fun removeQueueItem(queueItemId: String) = playbackEngine.removeQueueItem(queueItemId)
 
     override fun moveQueueItem(fromIndex: Int, toIndex: Int) =

@@ -3,11 +3,12 @@ package com.amplayer.navidrome.ui.browse
 import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.RouteDetailStateCache
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.sync.Mutex
 
 internal const val BROWSE_DETAIL_CACHE_LIMIT: Int = RouteDetailStateCache.DEFAULT_MAX_ENTRIES
 
@@ -15,16 +16,31 @@ internal fun isRemotePluginPlaylist(serverId: ServerId, playlistId: String): Boo
     serverId.isPluginId &&
         !(playlistId.isNotBlank() && Playlist(id = playlistId, serverId = serverId, name = "_").isDevicePlaylist)
 
+internal fun recordHomeRefreshDiagnostic(message: String) {
+    try {
+        DebugEventRecorder.log("HOME", message)
+    } catch (_: RuntimeException) {
+        // Host JVM unit tests run against unmocked android.util.Log stubs.
+    }
+}
+
 /**
- * Shared refresh job slot and mutex serializing Listen Now / local-scan refreshes across
- * Subsonic, Local Folder, and Plugin browse coordinators.
+ * Shared refresh job slot and lock-free monotonic request token guarding Listen Now / local-scan
+ * refreshes across Subsonic, Local Folder, and Plugin browse coordinators without holding a mutex
+ * across network or sandbox IPC.
  */
 internal class BrowseRefreshSlot {
     @Volatile
     var activeJob: Job? = null
-    val homeRefreshLock: Mutex = Mutex()
+
+    private val requestToken = AtomicLong(0L)
+
+    fun nextToken(): Long = requestToken.incrementAndGet()
+
+    fun isCurrentToken(token: Long): Boolean = requestToken.get() == token
 
     fun cancelActive() {
+        requestToken.incrementAndGet()
         activeJob?.cancel()
         activeJob = null
     }

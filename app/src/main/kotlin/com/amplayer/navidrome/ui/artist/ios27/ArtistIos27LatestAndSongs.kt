@@ -17,8 +17,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -33,16 +31,16 @@ import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
-import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuPressAnticipation
+import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuPressAnticipationState
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ReleaseDateUtils
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
@@ -51,6 +49,8 @@ import com.amplayer.navidrome.ui.AppToastBridge
 import com.amplayer.navidrome.ui.artist.ArtistAlbumCardActions
 import com.amplayer.navidrome.ui.buildAlbumMoreMenuSpec
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.captureEntityPreviewTriggerBounds
+import com.amplayer.navidrome.ui.common.toPreviewCard
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
@@ -96,6 +96,7 @@ internal fun ArtistIos27LatestReleaseCard(
     val coverCornerDp = metrics.latestCardCoverRadius.value
     val sourceKey = "artist_latest_${artistKey ?: album.serverId.value}_album_${album.id}"
     val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+    val anticipationState = rememberLiquidMenuPressAnticipationState()
     val openAlbumTile: (Album) -> Unit = { target ->
         val anchor = boundsRef.toAnchor(sourceKey = sourceKey, cornerRadiusDp = coverCornerDp)
         if (onOpenWithAnchor != null && anchor != null) {
@@ -118,7 +119,6 @@ internal fun ArtistIos27LatestReleaseCard(
             .fillMaxWidth()
             .padding(top = 24.dp, start = metrics.horizontalPadding, end = metrics.horizontalPadding)
             .heightIn(min = metrics.latestCardMinHeight)
-            .clip(cardShape)
             .background(style.cardSurfaceColor, cardShape)
             .border(width = 0.5.dp, color = style.cardBorderColor, shape = cardShape)
             .testTag("artist_ios27_latest_release_card")
@@ -130,15 +130,18 @@ internal fun ArtistIos27LatestReleaseCard(
             )
             .amContextMenuAnchorTrigger(
                 onTap = { openAlbumTile(album) },
+                anchorId = sourceKey,
+                anticipationState = anticipationState,
                 onOpenMenu = { anchorY, anchorBounds ->
+                    val triggerBounds = captureEntityPreviewTriggerBounds(
+                        anchorY, anchorBounds, boundsRef, anticipationState, squareFallbackFromTop = false,
+                    )
                     val subtitle = listOfNotNull(album.displayArtist.takeIf { it.isNotBlank() }, dateDisplay)
                         .joinToString(" · ")
-                    val previewCard = AmContextMenuAlbumPreview(
+                    val previewCard = triggerBounds.toPreviewCard(
                         title = album.title,
                         subtitle = subtitle,
                         coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
-                        sourceArtworkBoundsInRoot = boundsRef.currentUnclippedBoundsInRoot()
-                            ?: Rect(anchorBounds.left, anchorBounds.top, anchorBounds.left + 96f, anchorBounds.top + 96f),
                         sourceCornerRadiusDp = coverCornerDp,
                         onPreviewClick = { liveArtworkBounds ->
                             val anchor = boundsRef.toAnchor(
@@ -174,8 +177,9 @@ internal fun ArtistIos27LatestReleaseCard(
                         header = null,
                         actions = combinedActions,
                         quickActions = spec.quickActions,
-                        anchorYFraction = anchorY,
-                        anchorBoundsInRoot = anchorBounds,
+                        anchorYFraction = triggerBounds.anchorY,
+                        anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
+                        anchorId = sourceKey,
                         isDarkSurface = style.isDarkSurface,
                         backdrop = appMenuBackdrop,
                         albumPreview = previewCard,
@@ -205,7 +209,7 @@ internal fun ArtistIos27LatestReleaseCard(
             modifier = Modifier
                 .size(metrics.latestCardCoverSize)
                 .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
-                .weiloCardPressFeedback(shape = coverShape),
+                .liquidMenuPressAnticipation(anticipationState, coverShape, style.isDarkSurface),
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(

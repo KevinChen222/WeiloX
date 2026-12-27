@@ -634,13 +634,16 @@ internal fun resolveListenNowSectionOrder(
 
 internal val LocalCustomAvatarPath = compositionLocalOf<String?> { null }
 
+internal val USER_AVATAR_DEFAULT_SIZE: Dp = 30.dp
+internal val USER_AVATAR_DEFAULT_INITIAL_FONT_SIZE: TextUnit = 13.sp
+
 @Composable
 internal fun UserAvatarButton(
     initial: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    isCompact: Boolean = false,
-    size: Dp = if (isCompact) 30.dp else 36.dp,
+    isCompact: Boolean = true,
+    size: Dp = if (isCompact) USER_AVATAR_DEFAULT_SIZE else USER_AVATAR_DEFAULT_SIZE,
 ) {
     val colors = AmTheme.colors
     val context = LocalContext.current
@@ -673,22 +676,16 @@ internal fun UserAvatarButton(
                 .build()
         }
     }
-    val buttonSize = size
     val avatarInteractionSource = remember { MutableInteractionSource() }
     val openSettingsDesc = stringResource(R.string.bm_home_open_settings_a11y)
     Box(
         modifier = modifier
-            .size(buttonSize)
+            .size(size)
             .testTag("open_settings_avatar")
             .semantics { contentDescription = openSettingsDesc }
             .weiloCardPressFeedback(shape = CircleShape)
             .clip(CircleShape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(colors.brandPrimary, Color(0xFFFF6A7D)),
-                ),
-                CircleShape,
-            )
+            .background(Brush.linearGradient(listOf(colors.brandPrimary, Color(0xFFFF6A7D))), CircleShape)
             .clickable(
                 interactionSource = avatarInteractionSource,
                 indication = null,
@@ -700,7 +697,7 @@ internal fun UserAvatarButton(
             Text(
                 text = initial,
                 style = TextStyle(
-                    fontSize = if (isCompact) 13.sp else 15.sp,
+                    fontSize = USER_AVATAR_DEFAULT_INITIAL_FONT_SIZE,
                     fontWeight = FontWeight.Bold,
                 ),
                 color = Color.White,

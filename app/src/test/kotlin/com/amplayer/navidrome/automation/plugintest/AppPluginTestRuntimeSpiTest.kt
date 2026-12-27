@@ -51,6 +51,8 @@ import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginPageResult
+import com.amplayer.navidrome.core.source.PluginPlaybackContinuationContext
+import com.amplayer.navidrome.core.source.PluginPlaybackContinuationResult
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
 import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
@@ -248,6 +250,10 @@ class AppPluginTestRuntimeSpiTest {
             return Result.success(true)
         }
         override suspend fun getSimilarSongs(song: Song, count: Int): Result<ImmutableList<Song>> { recordContext(); return Result.success(persistentListOf(sampleSong)) }
+        override suspend fun getPlaybackContinuation(song: Song, context: PluginPlaybackContinuationContext): Result<PluginPlaybackContinuationResult> {
+            recordContext()
+            return Result.success(PluginPlaybackContinuationResult(songs = persistentListOf(sampleSong)))
+        }
         override suspend fun getRandomSongs(request: PluginRandomSongsRequest): Result<ImmutableList<Song>> { recordContext(); return Result.success(persistentListOf(sampleSong)) }
         override suspend fun updatePlaylistMetadata(playlist: Playlist, patch: PluginPlaylistMetadataPatch): Result<Playlist> { recordContext(); return Result.success(playlist.copy(name = patch.title ?: playlist.name)) }
         override suspend fun replacePlaylistTracks(playlist: Playlist, songs: List<Song>, request: PluginPlaylistReplaceRequest): Result<PlaylistWithSongs> { recordContext(); return Result.success(PlaylistWithSongs(playlist, persistentListOf(sampleSong))) }
@@ -470,7 +476,7 @@ class AppPluginTestRuntimeSpiTest {
             "shareId" to "sh_1",
         )
 
-        assertEquals(63, PluginTestHookCatalog.PRIMARY_HOOKS.size)
+        assertEquals(64, PluginTestHookCatalog.PRIMARY_HOOKS.size)
         for (descriptor in PluginTestHookCatalog.PRIMARY_HOOKS) {
             val isPlaylistTrackEdit = descriptor.hookName == "addSongsToPlaylist" ||
                 descriptor.hookName == "removeSongsFromPlaylist" ||

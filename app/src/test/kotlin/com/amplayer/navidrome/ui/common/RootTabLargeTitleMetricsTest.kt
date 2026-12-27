@@ -8,6 +8,8 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.theme.DefaultAmTypography
 import com.amplayer.navidrome.ui.DetailCornerChromeMetrics
 import com.amplayer.navidrome.ui.LibrarySubPageMetrics
+import com.amplayer.navidrome.ui.USER_AVATAR_DEFAULT_INITIAL_FONT_SIZE
+import com.amplayer.navidrome.ui.USER_AVATAR_DEFAULT_SIZE
 import com.amplayer.navidrome.ui.computeLibrarySubPageLargeTitleTopOffsetBelowStatusBar
 import com.amplayer.navidrome.ui.computeLibrarySubPageTopContentPadding
 import com.amplayer.navidrome.ui.downloads.computeDownloadsTopContentPadding
@@ -27,8 +29,11 @@ class RootTabLargeTitleMetricsTest {
         val homeMetrics = HomeResponsiveMetrics.Reference420
         assertEquals(homeMetrics.headerTopOffset, RootTabLargeTitleMetrics.TopOffset)
         assertEquals(14.dp, RootTabLargeTitleMetrics.TopOffset)
-        assertEquals(homeMetrics.avatarSize, RootTabLargeTitleMetrics.RowMinHeight)
+        assertEquals(homeMetrics.headerRowMinHeight, RootTabLargeTitleMetrics.RowMinHeight)
         assertEquals(44.dp, RootTabLargeTitleMetrics.RowMinHeight)
+        assertEquals(30.dp, homeMetrics.avatarSize)
+        assertEquals(USER_AVATAR_DEFAULT_SIZE, homeMetrics.avatarSize)
+        assertEquals(13.sp, USER_AVATAR_DEFAULT_INITIAL_FONT_SIZE)
         assertEquals(AmTopChromeMetrics.ControlRowHeight, RootTabLargeTitleMetrics.RowMinHeight)
 
         val resolvedStyle = RootTabLargeTitleMetrics.resolveTitleStyle(DefaultAmTypography)
@@ -43,9 +48,9 @@ class RootTabLargeTitleMetricsTest {
     fun `Home, Library, Search, Downloads, and all custom root tabs share identical vertical Y height`() {
         val homeMetrics = HomeResponsiveMetrics.Reference420
         val homeRowTopBelowStatus = homeMetrics.headerTopOffset
-        val homeRowCenterBelowStatus = homeRowTopBelowStatus + homeMetrics.avatarSize / 2f
+        val homeRowCenterBelowStatus = homeRowTopBelowStatus + homeMetrics.headerRowMinHeight / 2f
         val homeTitleTopBelowStatus =
-            homeRowTopBelowStatus + (homeMetrics.avatarSize - RootTabLargeTitleMetrics.DefaultTitleLineHeight) / 2f
+            homeRowTopBelowStatus + (homeMetrics.headerRowMinHeight - RootTabLargeTitleMetrics.DefaultTitleLineHeight) / 2f
 
         // Exact reference coordinates: row top = 14dp, title text top = 16dp, centerline = 36dp
         assertEquals(14.dp, homeRowTopBelowStatus)
@@ -80,15 +85,20 @@ class RootTabLargeTitleMetricsTest {
         val rootTopBarOffset = RootTabLargeTitleMetrics.topOffsetFor(isRootTab = true)
         val rootTrailingControlCenterY = rootTopBarOffset + DetailCornerChromeMetrics.ControlHeight / 2f
         val homeAvatarCenterY = HomeResponsiveMetrics.Reference420.headerTopOffset +
-            HomeResponsiveMetrics.Reference420.avatarSize / 2f
+            HomeResponsiveMetrics.Reference420.headerRowMinHeight / 2f
 
         assertEquals(HomeResponsiveMetrics.Reference420.headerTopOffset, rootTopBarOffset)
+        assertEquals(36.dp, homeAvatarCenterY)
         assertEquals(homeAvatarCenterY, rootTrailingControlCenterY)
         assertEquals(RootTabLargeTitleMetrics.titleCenterYBelowStatusBar(), rootTrailingControlCenterY)
 
-        // Compact avatar (30dp) on Library and default avatar (36dp) on Search also center on 36dp
-        assertEquals(homeAvatarCenterY, RootTabLargeTitleMetrics.controlCenterYBelowStatusBar(30.dp))
-        assertEquals(homeAvatarCenterY, RootTabLargeTitleMetrics.controlCenterYBelowStatusBar(36.dp))
+        // Unified 30dp avatar across Home, Library, and Search centers on the exact 36dp centerline
+        assertEquals(30.dp, HomeResponsiveMetrics.Reference420.avatarSize)
+        assertEquals(homeAvatarCenterY, RootTabLargeTitleMetrics.controlCenterYBelowStatusBar(USER_AVATAR_DEFAULT_SIZE))
+        assertEquals(
+            homeAvatarCenterY,
+            RootTabLargeTitleMetrics.controlCenterYBelowStatusBar(HomeResponsiveMetrics.Reference420.avatarSize),
+        )
     }
 
     @Test

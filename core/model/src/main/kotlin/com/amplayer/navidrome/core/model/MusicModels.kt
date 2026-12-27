@@ -163,6 +163,7 @@ data class Song(
     val cuePregapFrames75: Long? = null,
     val bpm: Int? = null,
     val playedAtEpochMs: Long? = null,
+    val expandAlbumOnSinglePlay: Boolean = false,
     val sourcePayloadJson: String? = null,
 ) {
     init {

@@ -31,7 +31,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -49,6 +48,7 @@ import com.amplayer.navidrome.ui.LibraryGridAlbumCard
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
+import com.amplayer.navidrome.ui.common.toPreviewCard
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
 import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
@@ -90,25 +90,26 @@ internal fun LazyGridScope.starredAlbumsGridItems(
         contentType = { "favorite_album_card" },
     ) { album ->
         val colors = AmTheme.colors
+        val sourceKey = "library_favorites_album_${album.id}"
         LibraryGridAlbumCard(
             album = album,
-            sourceKey = "library_favorites_album_${album.id}",
+            sourceKey = sourceKey,
             onOpenAlbum = actions.onOpenAlbum,
             onOpenAlbumWithAnchor = actions.onOpenAlbumWithAnchor,
             deferColdLoad = ctx.isNavTransitioning,
-            onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
+            onLongPress = { triggerBounds, openDetail, openFromPreview ->
                 ctx.contextMenu?.showAlbumMenu(
                     album = album,
-                    anchorYFraction = anchorY,
-                    anchorBoundsInRoot = anchorBounds,
+                    anchorYFraction = triggerBounds.anchorY,
+                    anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
+                    anchorId = sourceKey,
                     isDarkSurface = colors.isDark,
                     backdrop = ctx.appMenuBackdrop,
                     accentColor = colors.brandPrimary,
-                    previewCard = AmContextMenuAlbumPreview(
+                    previewCard = triggerBounds.toPreviewCard(
                         title = album.title,
                         subtitle = formatLibraryGridAlbumSubtitle(album),
                         coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
-                        sourceArtworkBoundsInRoot = artworkBounds,
                         sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                         onPreviewClick = openFromPreview,
                     ),

@@ -119,7 +119,7 @@ internal fun bindListenNowActions(
     onOpenAlbum = navigator::openAlbum,
     onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
     onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
-    onPlaySong = { song -> libraryBrowseViewModel.playSongs(listOf(song)) },
+    onPlaySong = { song -> libraryBrowseViewModel.playSongWithContinuation(song, entryPoint = "home") },
     onOpenPlaylist = navigator::openPlaylist,
     onPlayPlaylistQuick = { playlist -> libraryBrowseViewModel.playPlaylistByFetch(playlist, shuffle = false) },
     onShufflePlaylistQuick = { playlist -> libraryBrowseViewModel.playPlaylistByFetch(playlist, shuffle = true) },

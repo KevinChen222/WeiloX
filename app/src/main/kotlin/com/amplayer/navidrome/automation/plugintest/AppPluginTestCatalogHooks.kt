@@ -25,6 +25,7 @@ import com.amplayer.navidrome.core.source.PluginDrmScheme
 import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
+import com.amplayer.navidrome.core.source.PluginPlaybackContinuationContext
 import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
 import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginSearchType
@@ -38,7 +39,7 @@ import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityKind
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRootCauseCategory
 
 /**
- * Executes the 33 canonical (34 including `getShareUrl` alias) catalog, discovery, playback-read,
+ * Executes the 34 canonical (35 including `getShareUrl` alias) catalog, discovery, playback-read,
  * cover-art, animated-artwork, lyrics, podcast, radio, catalog-sync, and declarative extension
  * primary plugin hooks against real host [MusicSource] and media resolvers.
  */
@@ -67,6 +68,7 @@ internal object AppPluginTestCatalogHooks {
         "getAvailableQualities",
         "getCoverArt",
         "getAnimatedArtwork",
+        "getPlaybackContinuation",
         "getSimilarSongs",
         "getRandomSongs",
         "getMusicFolders",
@@ -160,13 +162,7 @@ internal object AppPluginTestCatalogHooks {
                     ?: return missingSeedOutcome("getArtistSections", "artistId")
                 val res = source.getArtistSections(artist).getOrThrow()
                 val emitted = res?.sections.orEmpty().flatMap { sec -> sec.items.map(::shelfItemToProduced) }
-                okOutcome(
-                    budgetTracker = budgetTracker,
-                    durationMs = elapsed(),
-                    actual = "sections=${res?.sections?.size ?: 0}, items=${emitted.size}",
-                    entityCount = emitted.size,
-                    emitted = emitted,
-                )
+                okOutcome(budgetTracker, elapsed(), "sections=${res?.sections?.size ?: 0}, items=${emitted.size}", emitted.size, emitted)
             }
             "getArtistSectionItems" -> {
                 val artist = reconstructArtist(serverId, request.resolvedEntity, request.params)
@@ -176,13 +172,7 @@ internal object AppPluginTestCatalogHooks {
                 val cursor = request.params["cursor"]?.trim()?.takeIf { it.isNotEmpty() }
                 val res = source.getArtistSectionItems(artist, sectionId, itemType, page, cursor).getOrThrow()
                 val emitted = res.items.map(::shelfItemToProduced)
-                okOutcome(
-                    budgetTracker = budgetTracker,
-                    durationMs = elapsed(),
-                    actual = "section=$sectionId, items=${emitted.size}, isEnd=${res.isEnd}",
-                    entityCount = emitted.size,
-                    emitted = emitted,
-                )
+                okOutcome(budgetTracker, elapsed(), "section=$sectionId, items=${emitted.size}, isEnd=${res.isEnd}", emitted.size, emitted)
             }
             "importMusicSheet" -> {
                 val urlLike = request.params["url"]?.trim()?.takeIf { it.isNotEmpty() }
@@ -334,6 +324,17 @@ internal object AppPluginTestCatalogHooks {
                 val songs = source.getSimilarSongs(song, count).getOrThrow()
                 val emitted = songs.map { it.toProducedEntity() }
                 okOutcome(budgetTracker, elapsed(), "similarSongs=${emitted.size}", emitted.size, emitted)
+            }
+            "getPlaybackContinuation" -> {
+                val song = reconstructSong(serverId, request.resolvedEntity, request.params)
+                    ?: return missingSeedOutcome("getPlaybackContinuation", "songId")
+                val ctx = PluginPlaybackContinuationContext(
+                    entryPoint = request.params["entryPoint"]?.trim()?.takeIf { it.isNotEmpty() } ?: "search",
+                    maxItems = request.params["maxItems"]?.toIntOrNull() ?: 100,
+                )
+                val res = source.getPlaybackContinuation(song, ctx).getOrThrow()
+                val emitted = res.songs.map { it.toProducedEntity() }
+                okOutcome(budgetTracker, elapsed(), "continuationSongs=${emitted.size}, hasContext=${res.sourceContext != null}", emitted.size, emitted)
             }
             "getRandomSongs" -> {
                 val req = PluginRandomSongsRequest(

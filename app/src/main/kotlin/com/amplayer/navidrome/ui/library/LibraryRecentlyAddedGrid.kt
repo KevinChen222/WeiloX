@@ -17,7 +17,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
@@ -36,6 +35,7 @@ import com.amplayer.navidrome.ui.AlbumQuickPlayMode
 import com.amplayer.navidrome.ui.LibraryGridAlbumCard
 import com.amplayer.navidrome.ui.LibraryGridAlbumCardPlaceholder
 import com.amplayer.navidrome.ui.common.SongActions
+import com.amplayer.navidrome.ui.common.toPreviewCard
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
@@ -238,21 +238,22 @@ internal fun LazyListScope.libraryRootPluginPreviewGridItems(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (left != null) {
+                    val leftSourceKey = "library_root_plugin_${left.id}"
                     LibraryGridAlbumCard(
                         album = left,
-                        sourceKey = "library_root_plugin_${left.id}",
+                        sourceKey = leftSourceKey,
                         onOpenAlbum = onOpenAlbum,
                         onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                        onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
+                        onLongPress = { triggerBounds, openDetail, openFromPreview ->
                             contextMenu?.showAlbumMenu(
                                 album = left,
-                                anchorYFraction = anchorY,
-                                anchorBoundsInRoot = anchorBounds,
-                                previewCard = AmContextMenuAlbumPreview(
+                                anchorYFraction = triggerBounds.anchorY,
+                                anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
+                                anchorId = leftSourceKey,
+                                previewCard = triggerBounds.toPreviewCard(
                                     title = left.title,
                                     subtitle = formatLibraryGridAlbumSubtitle(left),
                                     coverRequest = SubsonicCoverRequest.from(left, CoverArtTier.GRID_400),
-                                    sourceArtworkBoundsInRoot = artworkBounds,
                                     sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                                     onPreviewClick = openFromPreview,
                                 ),
@@ -270,21 +271,22 @@ internal fun LazyListScope.libraryRootPluginPreviewGridItems(
                     Spacer(modifier = Modifier.weight(1f))
                 }
                 if (right != null) {
+                    val rightSourceKey = "library_root_plugin_${right.id}"
                     LibraryGridAlbumCard(
                         album = right,
-                        sourceKey = "library_root_plugin_${right.id}",
+                        sourceKey = rightSourceKey,
                         onOpenAlbum = onOpenAlbum,
                         onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                        onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
+                        onLongPress = { triggerBounds, openDetail, openFromPreview ->
                             contextMenu?.showAlbumMenu(
                                 album = right,
-                                anchorYFraction = anchorY,
-                                anchorBoundsInRoot = anchorBounds,
-                                previewCard = AmContextMenuAlbumPreview(
+                                anchorYFraction = triggerBounds.anchorY,
+                                anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
+                                anchorId = rightSourceKey,
+                                previewCard = triggerBounds.toPreviewCard(
                                     title = right.title,
                                     subtitle = formatLibraryGridAlbumSubtitle(right),
                                     coverRequest = SubsonicCoverRequest.from(right, CoverArtTier.GRID_400),
-                                    sourceArtworkBoundsInRoot = artworkBounds,
                                     sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                                     onPreviewClick = openFromPreview,
                                 ),
@@ -375,21 +377,22 @@ internal fun LazyListScope.libraryRootCatalogRecentlyAddedGridItems(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (left != null) {
+                val leftSourceKey = "library_root_recent_${left.id}"
                 LibraryGridAlbumCard(
                     album = left,
-                    sourceKey = "library_root_recent_${left.id}",
+                    sourceKey = leftSourceKey,
                     onOpenAlbum = onOpenAlbum,
                     onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                    onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
+                    onLongPress = { triggerBounds, openDetail, openFromPreview ->
                         contextMenu?.showAlbumMenu(
                             album = left,
-                            anchorYFraction = anchorY,
-                            anchorBoundsInRoot = anchorBounds,
-                            previewCard = AmContextMenuAlbumPreview(
+                            anchorYFraction = triggerBounds.anchorY,
+                            anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
+                            anchorId = leftSourceKey,
+                            previewCard = triggerBounds.toPreviewCard(
                                 title = left.title,
                                 subtitle = formatLibraryGridAlbumSubtitle(left),
                                 coverRequest = SubsonicCoverRequest.from(left, CoverArtTier.GRID_400),
-                                sourceArtworkBoundsInRoot = artworkBounds,
                                 sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                                 onPreviewClick = openFromPreview,
                             ),
@@ -407,21 +410,22 @@ internal fun LazyListScope.libraryRootCatalogRecentlyAddedGridItems(
                 LibraryGridAlbumCardPlaceholder(modifier = Modifier.weight(1f))
             }
             if (right != null) {
+                val rightSourceKey = "library_root_recent_${right.id}"
                 LibraryGridAlbumCard(
                     album = right,
-                    sourceKey = "library_root_recent_${right.id}",
+                    sourceKey = rightSourceKey,
                     onOpenAlbum = onOpenAlbum,
                     onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                    onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
+                    onLongPress = { triggerBounds, openDetail, openFromPreview ->
                         contextMenu?.showAlbumMenu(
                             album = right,
-                            anchorYFraction = anchorY,
-                            anchorBoundsInRoot = anchorBounds,
-                            previewCard = AmContextMenuAlbumPreview(
+                            anchorYFraction = triggerBounds.anchorY,
+                            anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
+                            anchorId = rightSourceKey,
+                            previewCard = triggerBounds.toPreviewCard(
                                 title = right.title,
                                 subtitle = formatLibraryGridAlbumSubtitle(right),
                                 coverRequest = SubsonicCoverRequest.from(right, CoverArtTier.GRID_400),
-                                sourceArtworkBoundsInRoot = artworkBounds,
                                 sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                                 onPreviewClick = openFromPreview,
                             ),

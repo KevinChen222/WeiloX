@@ -72,7 +72,16 @@ import ui.feice.mochi.shape.MochiRoundedRectangle
 
 internal const val AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP: Float = 12f
 internal const val AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP: Float = 64f
+internal const val AM_CONTEXT_MENU_PREVIEW_MIN_START_SCALE: Float = 0.10f
+internal const val AM_CONTEXT_MENU_PREVIEW_MAX_START_SCALE: Float = 1.80f
 internal const val AM_CONTEXT_MENU_PREVIEW_TEST_TAG: String = "am_context_menu_album_preview"
+
+internal fun computePreviewArtworkStartScale(sourceWidthPx: Float, localArtSizePx: Float): Float {
+    val safeLocalArt = if (localArtSizePx.isFinite()) localArtSizePx.coerceAtLeast(1f) else 1f
+    return if (sourceWidthPx.isFinite() && sourceWidthPx > 1f) {
+        (sourceWidthPx / safeLocalArt).coerceIn(AM_CONTEXT_MENU_PREVIEW_MIN_START_SCALE, AM_CONTEXT_MENU_PREVIEW_MAX_START_SCALE)
+    } else 1f
+}
 
 private const val PREVIEW_CARD_CORNER_DP: Float = AM_CONTEXT_MENU_PREVIEW_CARD_CORNER_DP
 private val PreviewCardDarkSurface = Color(0xFF1C1C1E)
@@ -99,11 +108,7 @@ internal fun computePreviewCardFooterAlpha(
     hasHeroOverlay: Boolean = false,
 ): Float {
     val p = if (flightProgress.isFinite()) flightProgress.coerceIn(0f, 1f) else 0f
-    return if (hasHeroOverlay) {
-        previewSmoothstep(0.50f, 0.84f, p)
-    } else {
-        previewSmoothstep(0.14f, 0.45f, p)
-    }
+    return if (hasHeroOverlay) previewSmoothstep(0.50f, 0.84f, p) else previewSmoothstep(0.14f, 0.45f, p)
 }
 
 @Immutable
@@ -129,11 +134,8 @@ internal fun computePreviewArtworkMorphState(
     val sourceAspect = if (validSource) (sourceWidthPx / sourceHeightPx).coerceIn(0.4f, 2.5f) else 1f
     if (sourceAspect >= 0.99f) {
         return PreviewArtworkMorphState(
-            liveLocalHeightPx = safeArtSize,
-            cropScale = 1f,
-            clipLeftPx = 0f,
-            clipWidthPx = safeArtSize,
-            isPortraitMorphing = false,
+            liveLocalHeightPx = safeArtSize, cropScale = 1f, clipLeftPx = 0f,
+            clipWidthPx = safeArtSize, isPortraitMorphing = false,
         )
     }
     val p = if (flightProgress.isFinite()) flightProgress.coerceIn(0f, 1f) else 0f
@@ -144,11 +146,8 @@ internal fun computePreviewArtworkMorphState(
     val clipWidth = (safeArtSize / cropScale).coerceIn(1f, safeArtSize)
     val clipLeft = (safeArtSize - clipWidth) * 0.5f
     return PreviewArtworkMorphState(
-        liveLocalHeightPx = liveLocalHeight,
-        cropScale = cropScale,
-        clipLeftPx = clipLeft,
-        clipWidthPx = clipWidth,
-        isPortraitMorphing = cropScale > 1.0005f,
+        liveLocalHeightPx = liveLocalHeight, cropScale = cropScale, clipLeftPx = clipLeft,
+        clipWidthPx = clipWidth, isPortraitMorphing = cropScale > 1.0005f,
     )
 }
 
@@ -288,10 +287,8 @@ internal fun ContextMenuAlbumPreviewCard(
     val sourceHeightPx = sourceBounds?.height ?: 0f
     val hasHeroOverlay = preview.heroOverlayContent != null
     val startScale = remember(targetWidthDp, sourceWidthPx, density.density, artworkInsetDp) {
-        val targetW = with(density) { targetWidthDp.toPx() }
-        val insetPx = with(density) { artworkInsetDp.dp.toPx() }
-        val localArtSize = (targetW - 2f * insetPx).coerceAtLeast(1f)
-        if (sourceWidthPx > 1f) (sourceWidthPx / localArtSize).coerceIn(0.20f, 1.80f) else 1f
+        val localArtSize = with(density) { targetWidthDp.toPx() - 2f * artworkInsetDp.dp.toPx() }
+        computePreviewArtworkStartScale(sourceWidthPx = sourceWidthPx, localArtSizePx = localArtSize)
     }
     val sourceRadiusCompensatedDp = remember(preview.sourceCornerRadiusDp, startScale, targetWidthDp, artworkInsetDp) {
         val maxLocalRadiusDp = ((targetWidthDp.value - 2f * artworkInsetDp) * 0.5f).coerceAtLeast(0f)
@@ -641,9 +638,9 @@ private fun ContextMenuFullBleedHeroPreviewCard(
         )
     }
     val startScale = remember(targetWidthDp, preview.sourceArtworkBoundsInRoot, density.density) {
-        val targetW = with(density) { targetWidthDp.toPx() }.coerceAtLeast(1f)
-        val srcW = preview.sourceArtworkBoundsInRoot?.takeIf { !it.isEmpty && it.width > 1f }?.width
-        if (srcW != null) (srcW / targetW).coerceIn(0.20f, 1.80f) else 1f
+        val targetW = with(density) { targetWidthDp.toPx() }
+        val srcW = preview.sourceArtworkBoundsInRoot?.takeIf { !it.isEmpty }?.width ?: 0f
+        computePreviewArtworkStartScale(sourceWidthPx = srcW, localArtSizePx = targetW)
     }
     val sourceRadiusCompensatedDp = remember(preview.sourceCornerRadiusDp, startScale, targetWidthDp) {
         val maxLocalRadiusDp = (targetWidthDp.value * 0.5f).coerceAtLeast(0f)

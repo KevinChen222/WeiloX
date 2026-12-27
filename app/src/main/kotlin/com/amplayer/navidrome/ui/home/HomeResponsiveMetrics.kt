@@ -38,6 +38,7 @@ data class HomeResponsiveMetrics(
     val isWideViewport: Boolean,
     val portraitCornerRadiusDp: Float = PORTRAIT_CORNER_RADIUS_DP,
     val squareCornerRadiusDp: Float = SQUARE_CORNER_RADIUS_DP,
+    val headerRowMinHeight: Dp = HEADER_ROW_MIN_HEIGHT_DP.dp,
     val avatarSize: Dp = AVATAR_SIZE_DP.dp,
     val headerTopOffset: Dp = HEADER_TOP_OFFSET_DP.dp,
     val headerToTopPicksGap: Dp = HEADER_TO_TOP_PICKS_GAP_DP.dp,
@@ -74,7 +75,8 @@ data class HomeResponsiveMetrics(
         const val PORTRAIT_ASPECT_RATIO: Float = 3f / 4f
         const val PORTRAIT_CORNER_RADIUS_DP: Float = 14f
         const val SQUARE_CORNER_RADIUS_DP: Float = 7f
-        const val AVATAR_SIZE_DP: Float = RootTabLargeTitleMetrics.ROW_MIN_HEIGHT_DP
+        const val HEADER_ROW_MIN_HEIGHT_DP: Float = RootTabLargeTitleMetrics.ROW_MIN_HEIGHT_DP
+        const val AVATAR_SIZE_DP: Float = 30f
         const val AVATAR_REFERENCE_END_PADDING_DP: Float = 24f
         const val WIDE_VIEWPORT_THRESHOLD_DP: Float = 520f
         const val WIDE_COLUMN_WIDTH_CAP_DP: Float = 460f

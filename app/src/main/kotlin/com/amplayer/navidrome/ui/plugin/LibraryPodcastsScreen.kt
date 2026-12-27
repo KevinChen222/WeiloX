@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -26,8 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -36,7 +35,6 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
@@ -46,18 +44,21 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
-import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuPressAnticipation
+import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuPressAnticipationState
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.ui.LibrarySubPageLargeTitle
 import com.amplayer.navidrome.ui.LibrarySubPageScaffold
 import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
+import com.amplayer.navidrome.ui.common.captureEntityPreviewTriggerBounds
 import com.amplayer.navidrome.ui.common.formatPodcastCompactMeta
 import com.amplayer.navidrome.ui.common.fromPodcast
 import com.amplayer.navidrome.ui.common.podcast
+import com.amplayer.navidrome.ui.common.toPreviewCard
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
@@ -101,28 +102,17 @@ internal fun PodcastGridCard(
     val zoomController = LocalAlbumZoomController.current
     val openPodcastWithZoom = LocalAlbumZoomPodcastOpener.current
     val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+    val anticipationState = rememberLiquidMenuPressAnticipationState()
     val subtitle = remember(podcast.host, podcast.episodeCount, podcast.category) {
         formatPodcastCompactMeta(podcast)
     }
     val openPodcastTile: (Podcast) -> Unit = { target ->
-        val anchor = boundsRef.toAnchor(
-            sourceKey = sourceKey,
-            cornerRadiusDp = AmArtworkRadii.GridCardDp,
-        )
-        if (openPodcastWithZoom != null && anchor != null) {
-            openPodcastWithZoom(target, anchor)
-        } else {
-            onOpenPodcast(target)
-        }
+        val anchor = boundsRef.toAnchor(sourceKey = sourceKey, cornerRadiusDp = AmArtworkRadii.GridCardDp)
+        if (openPodcastWithZoom != null && anchor != null) openPodcastWithZoom(target, anchor) else onOpenPodcast(target)
     }
     val openPodcastFromPreview: (Rect) -> Boolean = { liveArtworkBounds ->
-        val anchor = boundsRef.toAnchor(
-            sourceKey = sourceKey,
-            cornerRadiusDp = AmArtworkRadii.GridCardDp,
-        )?.withFloatingPreviewOpening(
-            liveArtworkBoundsInRoot = liveArtworkBounds,
-            cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
-        )
+        val anchor = boundsRef.toAnchor(sourceKey = sourceKey, cornerRadiusDp = AmArtworkRadii.GridCardDp)
+            ?.withFloatingPreviewOpening(liveArtworkBounds, AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP)
         if (openPodcastWithZoom != null && anchor != null) {
             openPodcastWithZoom(podcast, anchor)
             true
@@ -138,27 +128,23 @@ internal fun PodcastGridCard(
             .amContextMenuAnchorTrigger(
                 onTap = { openPodcastTile(podcast) },
                 anchorId = sourceKey,
+                anticipationState = anticipationState,
                 onOpenMenu = { anchorY, anchorBounds ->
-                    val artworkBounds = boundsRef.currentUnclippedBoundsInRoot()
-                        ?: Rect(
-                            anchorBounds.left,
-                            anchorBounds.top,
-                            anchorBounds.right,
-                            anchorBounds.top + anchorBounds.width,
-                        )
+                    val triggerBounds = captureEntityPreviewTriggerBounds(
+                        anchorY, anchorBounds, boundsRef, anticipationState, squareFallbackFromTop = true,
+                    )
                     contextMenu?.showPodcastMenu(
                         podcast = podcast,
-                        anchorYFraction = anchorY,
-                        anchorBoundsInRoot = anchorBounds,
+                        anchorYFraction = triggerBounds.anchorY,
+                        anchorBoundsInRoot = triggerBounds.restingAnchorBounds,
                         anchorId = sourceKey,
                         isDarkSurface = colors.isDark,
                         backdrop = appMenuBackdrop,
                         accentColor = colors.brandPrimary,
-                        previewCard = AmContextMenuAlbumPreview(
+                        previewCard = triggerBounds.toPreviewCard(
                             title = podcast.title,
                             subtitle = subtitle,
                             coverRequest = SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.GRID_400),
-                            sourceArtworkBoundsInRoot = artworkBounds,
                             sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
                             onPreviewClick = openPodcastFromPreview,
                         ),
@@ -177,16 +163,12 @@ internal fun PodcastGridCard(
             contentDescription = podcast.title,
             shape = AmArtworkRadii.GridCardShape,
             deferColdLoad = deferColdLoad,
-            onPainterLoaded = { painter ->
-                zoomController?.registerSourceCoverPainter(sourceKey, painter)
-            },
+            onPainterLoaded = { painter -> zoomController?.registerSourceCoverPainter(sourceKey, painter) },
             modifier = Modifier
                 .fillMaxWidth()
-                .albumZoomSourceArtwork(
-                    sourceKey = sourceKey,
-                    boundsRef = boundsRef,
-                )
-                .weiloCardPressFeedback(shape = AmArtworkRadii.GridCardShape),
+                .aspectRatio(1f)
+                .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
+                .liquidMenuPressAnticipation(anticipationState, AmArtworkRadii.GridCardShape, colors.isDark),
             placeholderContent = {
                 Image(
                     painter = rememberVectorPainter(WeiloMochiIcons.podcast(selected = false)),

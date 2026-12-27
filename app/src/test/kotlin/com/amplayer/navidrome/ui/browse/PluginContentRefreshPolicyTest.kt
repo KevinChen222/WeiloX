@@ -23,6 +23,7 @@ class PluginContentRefreshPolicyTest {
         pluginVersion: String? = "1.0.0",
         capabilities: SourceCapabilities = baseCaps,
         contentSha256: String? = null,
+        pluginUpdatedAtEpochMs: Long? = null,
     ) = LibraryBrowseViewModel.PluginSessionAuthKey(
         serverId = serverId,
         authRevision = 1L,
@@ -32,6 +33,7 @@ class PluginContentRefreshPolicyTest {
         sourceReady = sourceReady,
         pluginVersion = pluginVersion,
         contentSha256 = contentSha256,
+        pluginUpdatedAtEpochMs = pluginUpdatedAtEpochMs,
     )
 
     @Test
@@ -128,5 +130,73 @@ class PluginContentRefreshPolicyTest {
         assertNull(PluginContentRefreshPolicy.normalizeContentSha256(null))
         assertNull(PluginContentRefreshPolicy.normalizeContentSha256("   "))
         assertEquals("deadbeef", PluginContentRefreshPolicy.normalizeContentSha256("  DeAdBeEf \n"))
+    }
+
+    @Test
+    fun `same version and identical contentSha256 with changed pluginUpdatedAtEpochMs forces home refresh`() {
+        val before = key(
+            pluginVersion = "1.2.0",
+            contentSha256 = "aabbccdd",
+            pluginUpdatedAtEpochMs = 1_000L,
+        )
+        val afterHotReload = key(
+            pluginVersion = "1.2.0",
+            contentSha256 = "aabbccdd",
+            pluginUpdatedAtEpochMs = 2_000L,
+        )
+        val afterUnchanged = key(
+            pluginVersion = "1.2.0",
+            contentSha256 = "aabbccdd",
+            pluginUpdatedAtEpochMs = 1_000L,
+        )
+        val coldNotReady = key(
+            sourceReady = false,
+            pluginVersion = "1.2.0",
+            contentSha256 = "aabbccdd",
+            pluginUpdatedAtEpochMs = 1_000L,
+        )
+
+        assertTrue(
+            PluginContentRefreshPolicy.shouldForceRefreshPluginHomeOnCapabilityOrVersionChange(
+                previous = before,
+                next = afterHotReload,
+            ),
+        )
+        assertFalse(
+            PluginContentRefreshPolicy.shouldForceRefreshPluginHomeOnCapabilityOrVersionChange(
+                previous = before,
+                next = afterUnchanged,
+            ),
+        )
+        assertFalse(
+            PluginContentRefreshPolicy.shouldForceRefreshPluginHomeOnCapabilityOrVersionChange(
+                previous = coldNotReady,
+                next = afterHotReload,
+            ),
+        )
+    }
+
+    @Test
+    fun `BrowseRefreshSlot bumps request token before cancelling active job`() {
+        val slot = BrowseRefreshSlot()
+        val token1 = slot.nextToken()
+        assertTrue(slot.isCurrentToken(token1))
+
+        var tokenWasAlreadyStaleOnCancel = false
+        val job = kotlinx.coroutines.Job()
+        job.invokeOnCompletion {
+            tokenWasAlreadyStaleOnCancel = !slot.isCurrentToken(token1)
+        }
+        slot.activeJob = job
+
+        slot.cancelActive()
+        assertTrue(job.isCancelled)
+        assertNull(slot.activeJob)
+        assertFalse(slot.isCurrentToken(token1))
+        assertTrue("cancelActive must invalidate token before cancelling activeJob", tokenWasAlreadyStaleOnCancel)
+
+        val token2 = slot.nextToken()
+        assertTrue(token2 > token1)
+        assertTrue(slot.isCurrentToken(token2))
     }
 }

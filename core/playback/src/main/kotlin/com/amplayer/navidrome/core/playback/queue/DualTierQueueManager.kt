@@ -87,15 +87,10 @@ class DualTierQueueManager(
                 val remaining = allItems.filterIndexed { index, _ -> index != safeStart }
                     .shuffled(random)
                     .map { it.copy(section = QueueSection.CONTINUATION) }
-                ordered = buildList(allItems.size) {
-                    add(currentItem)
-                    addAll(remaining)
-                }
+                ordered = buildList(allItems.size) { add(currentItem); addAll(remaining) }
             } else {
                 ordered = allItems.shuffled(random).mapIndexed { idx, item ->
-                    item.copy(
-                        section = if (idx == 0) QueueSection.CURRENT else QueueSection.CONTINUATION,
-                    )
+                    item.copy(section = if (idx == 0) QueueSection.CURRENT else QueueSection.CONTINUATION)
                 }
             }
             newCurrentIndex = 0
@@ -150,14 +145,9 @@ class DualTierQueueManager(
         val upcoming = partitionUpcoming(current.items, current.currentIndex)
 
         val updated = buildList(current.items.size + newPriority.size) {
-            addAll(history)
-            add(active)
-            addAll(newPriority)
-            addAll(upcoming.priority)
-            addAll(upcoming.continuation)
-            addAll(upcoming.autoplay)
+            addAll(history); add(active); addAll(newPriority); addAll(upcoming.priority)
+            addAll(upcoming.continuation); addAll(upcoming.autoplay)
         }
-
         return publish(current.copy(items = updated.toImmutableList()))
     }
 
@@ -165,36 +155,65 @@ class DualTierQueueManager(
     fun playLater(songs: List<Song>): PlaybackQueueSnapshot {
         if (songs.isEmpty()) return _snapshot.value
         val current = _snapshot.value
-        if (current.items.isEmpty() || current.currentIndex < 0) {
-            return setQueue(songs = songs, startIndex = 0)
-        }
-
+        if (current.items.isEmpty() || current.currentIndex < 0) return setQueue(songs = songs, startIndex = 0)
         val now = clockMs()
         val nextOriginalBase = nextOriginalIndex(current)
         val newPriority = songs.mapIndexed { idx, song ->
-            PlaybackQueueItem(
-                queueItemId = idGenerator(),
-                song = song,
-                section = QueueSection.UP_NEXT_PRIORITY,
-                originalIndex = nextOriginalBase + idx,
-                addedAtEpochMs = now,
-            )
+            PlaybackQueueItem(idGenerator(), song, QueueSection.UP_NEXT_PRIORITY, nextOriginalBase + idx, now)
         }
-
         val history = current.items.subList(0, current.currentIndex)
         val active = current.items[current.currentIndex]
         val upcoming = partitionUpcoming(current.items, current.currentIndex)
-
         val updated = buildList(current.items.size + newPriority.size) {
-            addAll(history)
-            add(active)
-            addAll(upcoming.priority)
-            addAll(newPriority)
-            addAll(upcoming.continuation)
-            addAll(upcoming.autoplay)
+            addAll(history); add(active); addAll(upcoming.priority); addAll(newPriority)
+            addAll(upcoming.continuation); addAll(upcoming.autoplay)
         }
-
         return publish(current.copy(items = updated.toImmutableList()))
+    }
+
+    /**
+     * Appends [songs] into [QueueSection.CONTINUATION] (after existing continuation items and
+     * before [QueueSection.AUTOPLAY]) when the active track still matches [expectedCurrentQueueItemId].
+     * Works identically with Autoplay disabled, deduplicates by `(serverId, id)`, preserves
+     * sequential `originalIndex` for Shuffle restoration, and optionally sets `sourceContext` when null.
+     */
+    fun appendContinuationSongs(
+        expectedCurrentQueueItemId: String,
+        songs: List<Song>,
+        sourceContextUpdate: QueueSourceContext? = null,
+        random: Random = Random.Default,
+    ): PlaybackQueueSnapshot {
+        if (songs.isEmpty()) return _snapshot.value
+        val current = _snapshot.value
+        if (current.items.isEmpty() || current.currentIndex < 0) return current
+        if (current.currentItem?.queueItemId != expectedCurrentQueueItemId) return current
+        val existingKeys = HashSet<Pair<ServerId, String>>(current.items.size + songs.size)
+        current.items.forEach { existingKeys.add(it.song.serverId to it.song.id) }
+        val uniqueSongs = buildList(songs.size) {
+            for (song in songs) {
+                if (existingKeys.add(song.serverId to song.id)) add(song)
+            }
+        }
+        if (uniqueSongs.isEmpty()) return current
+        val now = clockMs()
+        val nextOriginalBase = nextOriginalIndex(current)
+        val created = uniqueSongs.mapIndexed { idx, song ->
+            PlaybackQueueItem(idGenerator(), song, QueueSection.CONTINUATION, nextOriginalBase + idx, now)
+        }
+        val toAppend = if (current.isShuffleEnabled) created.shuffled(random) else created
+        val history = current.items.subList(0, current.currentIndex)
+        val active = current.items[current.currentIndex]
+        val upcoming = partitionUpcoming(current.items, current.currentIndex)
+        val updated = buildList(current.items.size + toAppend.size) {
+            addAll(history); add(active); addAll(upcoming.priority)
+            addAll(upcoming.continuation); addAll(toAppend); addAll(upcoming.autoplay)
+        }
+        return publish(
+            current.copy(
+                items = updated.toImmutableList(),
+                sourceContext = current.sourceContext ?: sourceContextUpdate,
+            ),
+        )
     }
 
     /**
@@ -225,19 +244,10 @@ class DualTierQueueManager(
         }
 
         val updated = buildList(current.items.size) {
-            addAll(history)
-            add(active)
-            addAll(upcoming.priority)
-            addAll(reorderedContinuation)
-            addAll(upcoming.autoplay)
+            addAll(history); add(active); addAll(upcoming.priority)
+            addAll(reorderedContinuation); addAll(upcoming.autoplay)
         }
-
-        return publish(
-            current.copy(
-                items = updated.toImmutableList(),
-                isShuffleEnabled = enabled,
-            ),
-        )
+        return publish(current.copy(items = updated.toImmutableList(), isShuffleEnabled = enabled))
     }
 
     fun cycleRepeatMode(): PlaybackQueueSnapshot {
@@ -337,20 +347,9 @@ class DualTierQueueManager(
         val now = clockMs()
         val nextOriginalBase = nextOriginalIndex(current)
         val appended = songs.mapIndexed { idx, song ->
-            PlaybackQueueItem(
-                queueItemId = idGenerator(),
-                song = song,
-                section = QueueSection.AUTOPLAY,
-                originalIndex = nextOriginalBase + idx,
-                addedAtEpochMs = now,
-            )
+            PlaybackQueueItem(idGenerator(), song, QueueSection.AUTOPLAY, nextOriginalBase + idx, now)
         }
-
-        return publish(
-            current.copy(
-                items = (current.items + appended).toImmutableList(),
-            ),
-        )
+        return publish(current.copy(items = (current.items + appended).toImmutableList()))
     }
 
     fun skipToIndex(targetIndex: Int): PlaybackQueueSnapshot {
@@ -387,22 +386,11 @@ class DualTierQueueManager(
             val autoplay = tail.filter { it.section == QueueSection.AUTOPLAY }
 
             buildList(current.items.size) {
-                addAll(history)
-                add(active)
-                addAll(priority)
-                addAll(returnedToContinuation)
-                addAll(existingContinuation)
-                addAll(autoplay)
+                addAll(history); add(active); addAll(priority)
+                addAll(returnedToContinuation); addAll(existingContinuation); addAll(autoplay)
             }
         }
-
-        return publish(
-            current.copy(
-                items = updatedItems.toImmutableList(),
-                currentIndex = targetIndex,
-                positionMs = 0L,
-            ),
-        )
+        return publish(current.copy(items = updatedItems.toImmutableList(), currentIndex = targetIndex, positionMs = 0L))
     }
 
     fun advanceToNext(explicitUserAction: Boolean = false): PlaybackQueueSnapshot {

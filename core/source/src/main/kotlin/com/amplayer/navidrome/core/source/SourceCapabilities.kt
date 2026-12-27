@@ -25,6 +25,7 @@ data class PlaybackCapabilities(
     val supportsQualityCatalog: Boolean,
     val supportsCoverArtResolution: Boolean = false,
     val supportsAnimatedArtwork: Boolean = false,
+    val supportsPlaybackContinuation: Boolean = false,
 )
 
 data class DiscoveryCapabilities(
@@ -161,6 +162,7 @@ data class SourceCapabilities(
     val supportsMusicFolders: Boolean = false,
     val supportsGenres: Boolean = false,
     val supportsAnimatedArtwork: Boolean = false,
+    val supportsPlaybackContinuation: Boolean = false,
 ) {
     val isDelegatedDrm: Boolean
         get() = playbackBackendMode == PlaybackBackendMode.DELEGATED_DRM
@@ -189,6 +191,7 @@ data class SourceCapabilities(
             supportsQualityCatalog = supportsQualityCatalog,
             supportsCoverArtResolution = supportsCoverArtResolution,
             supportsAnimatedArtwork = supportsAnimatedArtwork,
+            supportsPlaybackContinuation = supportsPlaybackContinuation,
         )
 
     val discovery: DiscoveryCapabilities

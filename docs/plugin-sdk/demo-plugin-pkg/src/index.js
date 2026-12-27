@@ -4,7 +4,7 @@
  * Static metadata (`name`, `version`, `minHostVersion`, `icon`, `networkPolicy`,
  * `requestPolicy`, `requestHeaders`, `userVariables`, `webAuth`, `qrAuth` config,
  * `librarySections`, `customSearchTypes`) lives declaratively in `../plugin.json`, and
- * localized strings live in `../locales/*.json`. This entry wires all 63 runtime hooks across
+ * localized strings live in `../locales/*.json`. This entry wires all 64 runtime hooks across
  * focused CommonJS modules via relative `require()`.
  *
  * Verify locally inside WeiloX's real JVM QuickJS sandbox:
@@ -59,8 +59,9 @@ module.exports = {
   getAvailableQualities: playback.getAvailableQualities,
   getLyric: lyrics.getLyric,
 
-  // Radio discovery, share management & full catalog sync
+  // Radio discovery, playback continuation, share management & full catalog sync
   getSimilarSongs: catalog.getSimilarSongs,
+  getPlaybackContinuation: catalog.getPlaybackContinuation,
   getRandomSongs: catalog.getRandomSongs,
   getMusicFolders: catalog.getMusicFolders,
   getGenres: catalog.getGenres,

@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.data.HomeSectionKey
+import com.amplayer.navidrome.ui.browse.recordHomeRefreshDiagnostic
 import com.amplayer.navidrome.ui.home.HomeTopPicksSelector
 import com.amplayer.navidrome.ui.plugin.toListenNowSectionsState
 import java.util.concurrent.ConcurrentHashMap
@@ -40,6 +41,7 @@ internal class ListenNowLoader(
     private val sourceRegistry: SourceRegistry? = null,
     private val snapshotStorage: PluginSnapshotStorageController? = null,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val onDiagnosticLog: (String) -> Unit = ::recordHomeRefreshDiagnostic,
 ) {
     private val topPicksRefreshSeeds = ConcurrentHashMap<ServerId, AtomicInteger>()
 
@@ -60,13 +62,24 @@ internal class ListenNowLoader(
         onRefreshingChanged: (Boolean) -> Unit,
         onError: (Throwable?) -> Unit = {},
         isAuthCurrent: () -> Boolean = { true },
+        isRequestCurrent: () -> Boolean = { true },
     ) {
-        fun isCurrent(): Boolean = sessionCoordinator.isSessionCurrent(epoch, serverId) && isAuthCurrent()
-        if (!isCurrent()) return
+        fun isCurrent(): Boolean =
+            sessionCoordinator.isSessionCurrent(epoch, serverId) && isAuthCurrent() && isRequestCurrent()
+        fun checkCurrent(stage: String): Boolean {
+            val sessionOk = sessionCoordinator.isSessionCurrent(epoch, serverId)
+            val authOk = isAuthCurrent()
+            val tokenOk = isRequestCurrent()
+            if (sessionOk && authOk && tokenOk) return true
+            onDiagnosticLog("loadPluginSections skip($stage) server=${serverId.value} epoch=$epoch session=$sessionOk auth=$authOk token=$tokenOk")
+            return false
+        }
+        onDiagnosticLog("loadPluginSections start server=${serverId.value} epoch=$epoch force=$force")
+        if (!checkCurrent("start")) return
         var hasCachedHome = hasVisibleSections()
         if (!force && snapshotStorage != null) {
             val snapshot = runSuspendCatching { snapshotStorage.loadHomeFeedSnapshot(serverId) }.getOrNull()
-            if (!isCurrent()) return
+            if (!checkCurrent("post_snapshot")) return
             if (snapshot != null) {
                 val hydrated = snapshot.data.toListenNowSectionsState(fallbackServerId = serverId)
                 if (hydrated.heroItems.isNotEmpty() || hydrated.customSections.isNotEmpty()) {
@@ -77,21 +90,24 @@ internal class ListenNowLoader(
                         if (merged == current) current else merged
                     }
                     val ttlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.HOME_DYNAMIC_FEED)
-                    if (snapshot.isFreshAt(clockMs(), ttlMs)) return
+                    if (snapshot.isFreshAt(clockMs(), ttlMs)) {
+                        onDiagnosticLog("loadPluginSections cache_hit server=${serverId.value} heroCount=${hydrated.heroItems.size} sectionCount=${hydrated.customSections.size}")
+                        return
+                    }
                 }
             }
         }
-        val registry = sourceRegistry ?: return
+        val registry = sourceRegistry
+        if (registry == null) return onDiagnosticLog("loadPluginSections skip(no_registry) server=${serverId.value}")
         val showRefreshingIndicator = force || !hasCachedHome
         if (showRefreshingIndicator) onRefreshingChanged(true)
         try {
             val feedResult = runSuspendCatching { registry.loadHomeFeed(serverId).getOrThrow() }
-            if (!isCurrent()) return
+            if (!checkCurrent("post_fetch")) return
             feedResult.onSuccess { feed ->
                 val baseNext = feed.toListenNowSectionsState(fallbackServerId = serverId)
                 val next = if (
-                    feed.heroItems.isEmpty() &&
-                    baseNext.heroItems.isEmpty() &&
+                    feed.heroItems.isEmpty() && baseNext.heroItems.isEmpty() &&
                     registry.capabilitiesFor(serverId)?.supportsFullCatalogSync == true
                 ) {
                     val roomPicks = HomeTopPicksSelector.loadFromRepository(
@@ -100,9 +116,7 @@ internal class ListenNowLoader(
                         refreshSeed = resolveTopPicksSeed(serverId, bump = force),
                     )
                     if (roomPicks.isNotEmpty()) baseNext.copy(heroItems = roomPicks) else baseNext
-                } else {
-                    baseNext
-                }
+                } else baseNext
                 val hasNetworkContent = next.heroItems.isNotEmpty() || next.customSections.isNotEmpty()
                 var preservedExistingOnEmptyForce = false
                 var skippedForStaleSession = false
@@ -123,13 +137,17 @@ internal class ListenNowLoader(
                         if (merged == current) current else merged
                     }
                 }
-                if (!skippedForStaleSession && isCurrent()) onError(null)
-                if (!preservedExistingOnEmptyForce && !skippedForStaleSession &&
-                    snapshotStorage != null && hasNetworkContent && isCurrent()
-                ) {
+                if (skippedForStaleSession) {
+                    checkCurrent("commit")
+                } else if (isCurrent()) {
+                    onError(null)
+                    onDiagnosticLog("loadPluginSections complete server=${serverId.value} force=$force heroCount=${next.heroItems.size} sectionCount=${next.customSections.size} preserved=$preservedExistingOnEmptyForce")
+                }
+                if (!preservedExistingOnEmptyForce && !skippedForStaleSession && snapshotStorage != null && hasNetworkContent && isCurrent()) {
                     runSuspendCatching { snapshotStorage.saveHomeFeedSnapshot(serverId, feed) }
                 }
             }.onFailure { err ->
+                onDiagnosticLog("loadPluginSections failed server=${serverId.value} force=$force err=${err.javaClass.simpleName}")
                 if (!hasCachedHome && !hasVisibleSections() && isCurrent()) onError(err)
             }
         } catch (ce: CancellationException) {
@@ -198,8 +216,10 @@ internal class ListenNowLoader(
         currentSections: () -> ListenNowSectionsState,
         updateSections: ((ListenNowSectionsState) -> ListenNowSectionsState) -> Unit,
         onRefreshingChanged: (Boolean) -> Unit,
+        isRequestCurrent: () -> Boolean = { true },
     ) {
-        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        fun isCurrent(): Boolean = sessionCoordinator.isSessionCurrent(epoch, serverId) && isRequestCurrent()
+        if (!isCurrent()) return
         val enabledStage1Types = selectAlbumListTypesForStage(STAGE1_SECTION_TYPES, enabledSections)
         val enabledStage2Types = selectAlbumListTypesForStage(STAGE2_SECTION_TYPES, enabledSections)
         val enabledAlbumTypes = enabledStage1Types + enabledStage2Types
@@ -220,7 +240,7 @@ internal class ListenNowLoader(
                     }
                 }.mapValues { (_, deferred) -> deferred.await() }
             }
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            if (!isCurrent()) return
             val cachedNewest = cachedByType[AlbumListType.NEWEST]
             val cachedRecent = cachedByType[AlbumListType.RECENT]
             val cachedFrequent = cachedByType[AlbumListType.FREQUENT]
@@ -260,7 +280,7 @@ internal class ListenNowLoader(
                 stage1Results[AlbumListType.NEWEST]?.let { newest = it }
                 stage1Results[AlbumListType.RECENT]?.let { recent = it }
 
-                if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+                if (!isCurrent()) return
                 updateSections { current ->
                     mergeStage1(current = current, newest = newest, recent = recent)
                 }
@@ -282,7 +302,7 @@ internal class ListenNowLoader(
                 stage2Results[AlbumListType.STARRED]?.let { starred = it }
                 stage2Results[AlbumListType.RANDOM]?.let { random = it }
 
-                if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+                if (!isCurrent()) return
                 updateSections { current ->
                     mergeStage2(
                         current = current,
@@ -318,7 +338,7 @@ internal class ListenNowLoader(
                 recentAlbums = recent, nowMs = clockMs(), refreshSeed = resolveTopPicksSeed(serverId, bump = force),
             )
             if (fetchedRandomSongs != null || fetchedRandomArtists != null || fetchedRadioSeeds != null || topPicks.isNotEmpty()) {
-                if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+                if (!isCurrent()) return
                 updateSections { current ->
                     val next = current.copy(
                         heroItems = if (topPicks.isNotEmpty()) topPicks else current.heroItems,
@@ -331,7 +351,7 @@ internal class ListenNowLoader(
             }
 
             // Stage 3: Gentle background directory indexes (max 2 concurrent, then sequential)
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            if (!isCurrent()) return
             coroutineScope {
                 launch {
                     runSuspendCatching {
@@ -361,48 +381,30 @@ internal class ListenNowLoader(
                 }
             }
 
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            if (!isCurrent()) return
             runSuspendCatching {
-                if (force) {
-                    libraryRepository.refreshPlaylists(serverId)
-                } else {
-                    libraryRepository.refreshDirectoryIfStale(
-                        serverId,
-                        LibraryDirectorySection.PLAYLISTS,
-                        musicFolderId,
-                    )
-                }
+                if (force) libraryRepository.refreshPlaylists(serverId)
+                else libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.PLAYLISTS, musicFolderId)
             }
 
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-            runSuspendCatching {
-                libraryRepository.reconcileStarred(serverId, musicFolderId, afterQueueDrain = force)
-            }
+            if (!isCurrent()) return
+            runSuspendCatching { libraryRepository.reconcileStarred(serverId, musicFolderId, afterQueueDrain = force) }
 
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            if (!isCurrent()) return
             runSuspendCatching {
-                if (force) {
-                    libraryRepository.refreshArtists(serverId, musicFolderId)
-                } else {
-                    libraryRepository.refreshDirectoryIfStale(
-                        serverId,
-                        LibraryDirectorySection.ARTISTS,
-                        musicFolderId,
-                    )
-                }
+                if (force) libraryRepository.refreshArtists(serverId, musicFolderId)
+                else libraryRepository.refreshDirectoryIfStale(serverId, LibraryDirectorySection.ARTISTS, musicFolderId)
             }
 
             // Backfill Room-backed artist shelves if artists were just synced into an empty DB.
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            if (!isCurrent()) return
             val snapshotAfterStage3 = currentSections()
-            val needsRandomArtistsBackfill = HomeSectionKey.RANDOM_ARTISTS in enabledSections &&
-                snapshotAfterStage3.randomArtists.isEmpty()
-            val needsRadioBackfill = HomeSectionKey.ARTIST_RADIO in enabledSections &&
-                snapshotAfterStage3.artistRadioSeeds.isEmpty()
+            val needsRandomArtistsBackfill = HomeSectionKey.RANDOM_ARTISTS in enabledSections && snapshotAfterStage3.randomArtists.isEmpty()
+            val needsRadioBackfill = HomeSectionKey.ARTIST_RADIO in enabledSections && snapshotAfterStage3.artistRadioSeeds.isEmpty()
             if (needsRandomArtistsBackfill || needsRadioBackfill) {
                 val backfilledArtists = if (needsRandomArtistsBackfill) loadRoomRandomArtists(serverId) else null
                 val backfilledRadio = if (needsRadioBackfill) loadRoomArtistRadioSeeds(serverId) else null
-                if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+                if (!isCurrent()) return
                 updateSections { current ->
                     val next = current.copy(
                         randomArtists = backfilledArtists?.ifEmpty { current.randomArtists } ?: current.randomArtists,
@@ -414,9 +416,7 @@ internal class ListenNowLoader(
         } catch (ce: CancellationException) {
             throw ce
         } finally {
-            if (showRefreshingIndicator && sessionCoordinator.isSessionCurrent(epoch, serverId)) {
-                onRefreshingChanged(false)
-            }
+            if (showRefreshingIndicator && isCurrent()) onRefreshingChanged(false)
         }
     }
 

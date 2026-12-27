@@ -55,7 +55,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * Coordinates in-memory `plugin:*` account library slices, SWR disk hydration, write-through
@@ -304,6 +303,7 @@ internal class PluginLibraryCoordinator(
                                 hiddenLibraryCategories = hiddenCats,
                                 customSearchTabs = customTabs,
                                 contentSha256 = PluginContentRefreshPolicy.normalizeContentSha256(installedPlugin?.contentSha256),
+                                pluginUpdatedAtEpochMs = installedPlugin?.updatedAtEpochMs,
                             ),
                             accountIdentity = accountIdentity,
                         )
@@ -518,17 +518,12 @@ internal class PluginLibraryCoordinator(
         subscribedPodcastsLoader.refreshEpisodeResumeMapFromStorage(serverId)
     }
 
-    fun launchPluginHomeRefresh(
-        server: ServerConfig,
-        epoch: Long,
-        force: Boolean = false,
-    ) {
+    fun launchPluginHomeRefresh(server: ServerConfig, epoch: Long, force: Boolean = false) {
         if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
         val previous = refreshSlot.activeJob
-        if (previous?.isActive == true) {
-            if (!force) return
-            previous.cancel()
-        }
+        if (previous?.isActive == true && !force) return
+        val token = refreshSlot.nextToken()
+        previous?.cancel()
         val expectedAuthRevision = pluginManager?.authRevision?.value
             ?: _pluginLibraryState.value.takeIf { it.serverId == server.id }?.authRevision
         val isAuthCurrent: () -> Boolean = {
@@ -537,32 +532,37 @@ internal class PluginLibraryCoordinator(
             (expectedAuthRevision == null || pmRev == null || pmRev == expectedAuthRevision) &&
                 (state.serverId != server.id || expectedAuthRevision == null || state.authRevision == expectedAuthRevision)
         }
+        val isRequestCurrent: () -> Boolean = { refreshSlot.isCurrentToken(token) }
+        val isGuardCurrent: () -> Boolean = {
+            isRequestCurrent() && sessionCoordinator.isSessionCurrent(epoch, server.id) && isAuthCurrent()
+        }
         val next = scope.launch(start = CoroutineStart.LAZY) {
-            refreshSlot.homeRefreshLock.withLock {
-                listenNowLoader.loadPluginSections(
-                    serverId = server.id,
-                    epoch = epoch,
-                    force = force,
-                    hasVisibleSections = {
-                        val cur = listenNowSections.value
-                        cur.heroItems.isNotEmpty() || cur.customSections.isNotEmpty()
-                    },
-                    updateSections = listenNowSections::update,
-                    onRefreshingChanged = { isRefreshing.value = it },
-                    onError = { err ->
+            listenNowLoader.loadPluginSections(
+                serverId = server.id,
+                epoch = epoch,
+                force = force,
+                hasVisibleSections = {
+                    val cur = listenNowSections.value
+                    cur.heroItems.isNotEmpty() || cur.customSections.isNotEmpty()
+                },
+                updateSections = listenNowSections::update,
+                onRefreshingChanged = { if (isGuardCurrent()) isRefreshing.value = it },
+                onError = { err ->
+                    if (isGuardCurrent()) {
                         _pluginHomeError.value = err?.let {
                             PluginUiError(
                                 message = ErrorMessages.formatDetailLoadError(it, getString),
                                 remediation = resolvePluginErrorRemediation(it),
                             )
                         }
-                    },
-                    isAuthCurrent = isAuthCurrent,
-                )
-            }
+                    }
+                },
+                isAuthCurrent = isAuthCurrent,
+                isRequestCurrent = isRequestCurrent,
+            )
         }
-        refreshSlot.activeJob = next
-        next.start()
+        next.invokeOnCompletion { if (isGuardCurrent()) isRefreshing.value = false }
+        refreshSlot.activeJob = next; next.start()
     }
 
     private fun launchPluginSnapshotHydrationAndAccountSync(

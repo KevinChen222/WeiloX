@@ -506,7 +506,7 @@ internal fun SearchTabHost(
         onOpenArtist = navigator::openArtist,
         onPlaySong = { song ->
             navState.markClearSearchOnNextOpen()
-            libraryBrowseViewModel.playSongs(listOf(song))
+            libraryBrowseViewModel.playSongWithContinuation(song, entryPoint = "search")
         },
         onPlayAlbumQuick = { album, mode ->
             navState.markClearSearchOnNextOpen()

@@ -39,6 +39,8 @@ import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
+import com.amplayer.navidrome.core.source.PluginPlaybackContinuationContext
+import com.amplayer.navidrome.core.source.PluginPlaybackContinuationResult
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
 import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
@@ -408,6 +410,10 @@ class MusicFreePluginAdapter(
     suspend fun getSimilarSongs(
         pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>, song: Song, count: Int = 20, codeBundle: PluginCodeBundle? = null,
     ): ImmutableList<Song> = catalogSyncDelegate.getSimilarSongs(pluginId, serverId, scriptCode, userVariables, song, count, codeBundle)
+    suspend fun getPlaybackContinuation(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>, song: Song,
+        context: PluginPlaybackContinuationContext = PluginPlaybackContinuationContext(), codeBundle: PluginCodeBundle? = null,
+    ): PluginPlaybackContinuationResult = catalogSyncDelegate.getPlaybackContinuation(pluginId, serverId, scriptCode, userVariables, song, context, codeBundle)
     suspend fun getRandomSongs(
         pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>, request: PluginRandomSongsRequest = PluginRandomSongsRequest(), codeBundle: PluginCodeBundle? = null,
     ): ImmutableList<Song> = catalogSyncDelegate.getRandomSongs(pluginId, serverId, scriptCode, userVariables, request, codeBundle)

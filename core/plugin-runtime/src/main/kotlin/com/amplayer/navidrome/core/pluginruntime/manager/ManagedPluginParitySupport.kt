@@ -17,6 +17,8 @@ import com.amplayer.navidrome.core.source.CatalogSyncPageRequest
 import com.amplayer.navidrome.core.source.CatalogSyncPageResult
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
+import com.amplayer.navidrome.core.source.PluginPlaybackContinuationContext
+import com.amplayer.navidrome.core.source.PluginPlaybackContinuationResult
 import com.amplayer.navidrome.core.source.PluginPlaylistMetadataPatch
 import com.amplayer.navidrome.core.source.PluginPlaylistReplaceRequest
 import com.amplayer.navidrome.core.source.PluginRandomSongsRequest
@@ -68,6 +70,14 @@ internal class ManagedPluginParitySupport(
     suspend fun getSimilarSongs(song: Song, count: Int): Result<ImmutableList<Song>> = runSuspendCatching {
         val bundle = bundleProvider()
         musicFreeAdapter.getSimilarSongs(pluginId, serverId, bundle.entryCode, vars(), song, count, bundle)
+    }
+
+    suspend fun getPlaybackContinuation(
+        song: Song,
+        context: PluginPlaybackContinuationContext,
+    ): Result<PluginPlaybackContinuationResult> = runSuspendCatching {
+        val bundle = bundleProvider()
+        musicFreeAdapter.getPlaybackContinuation(pluginId, serverId, bundle.entryCode, vars(), song, context, bundle)
     }
 
     suspend fun getRandomSongs(request: PluginRandomSongsRequest): Result<ImmutableList<Song>> = runSuspendCatching {

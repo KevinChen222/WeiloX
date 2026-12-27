@@ -31,6 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -42,6 +43,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -165,6 +167,7 @@ internal object AidlPipeSandboxRpcTransport : SandboxRpcTransport {
 
         try {
             sandbox.execute(reqReadFd, respWriteFd, hostBridge)
+            runSuspendCatching { respWriteFd.close() }
             val responseBytes = readerDeferred.await()
             json.decodeFromString(PluginJsEvalResult.serializer(), responseBytes.toString(Charsets.UTF_8))
         } catch (t: Throwable) {
@@ -242,6 +245,10 @@ class IsolatedSandboxPluginJsEngine internal constructor(
         val peerResetTriggered = AtomicBoolean(false)
     }
 
+    private class ActiveEvalEntry(val evalId: String, val session: SandboxSession) {
+        val cancelDispatched = AtomicBoolean(false)
+    }
+
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val engineScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -249,6 +256,15 @@ class IsolatedSandboxPluginJsEngine internal constructor(
     private val stateLock = Any()
     private val generationSeq = AtomicLong(0L)
     private val activeJobsByPlugin = ConcurrentHashMap<String, MutableSet<Job>>()
+    private val activeEvalsByPlugin = ConcurrentHashMap<String, MutableSet<ActiveEvalEntry>>()
+
+    private fun dispatchEvalCancellation(entry: ActiveEvalEntry) {
+        if (!entry.cancelDispatched.compareAndSet(false, true)) return
+        httpProxy.cancelEval(entry.evalId)
+        engineScope.launch {
+            runSuspendCatching { rpcTransport.cancelEval(entry.session.sandbox, entry.evalId) }
+        }
+    }
 
     @Volatile
     private var currentSession: SandboxSession? = null
@@ -336,25 +352,40 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                             )
                         }
 
+                        if (!isActive) throw CancellationException()
+                        val activeEntry = ActiveEvalEntry(evalId = evalId, session = session)
+                        val pluginEvals = activeEvalsByPlugin.computeIfAbsent(request.pluginId) {
+                            ConcurrentHashMap.newKeySet()
+                        }
+                        pluginEvals.add(activeEntry)
                         val result: PluginJsEvalResult = try {
                             withTimeout(totalLimitMs) {
-                                rpcTransport.execute(
-                                    sandbox = session.sandbox, request = wireRequest, httpProxy = httpProxy,
-                                    activeHttpCount = activeHttpCount, json = json, endpointOutcomeReporter = endpointOutcomeReporter,
-                                )
+                                val evalCompleted = AtomicBoolean(false)
+                                val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                                    suspendCancellableCoroutine<Nothing> { cont ->
+                                        cont.invokeOnCancellation {
+                                            if (!evalCompleted.get()) dispatchEvalCancellation(activeEntry)
+                                        }
+                                    }
+                                }
+                                try {
+                                    rpcTransport.execute(
+                                        sandbox = session.sandbox, request = wireRequest, httpProxy = httpProxy,
+                                        activeHttpCount = activeHttpCount, json = json, endpointOutcomeReporter = endpointOutcomeReporter,
+                                    )
+                                } finally {
+                                    evalCompleted.set(true)
+                                    cancelWatcher.cancel()
+                                }
                             }
                         } catch (timeout: TimeoutCancellationException) {
                             session.timedOutEvalIds.add(evalId)
                             session.peerResetTriggered.set(true)
-                            rpcTransport.cancelEval(session.sandbox, evalId)
-                            httpProxy.cancelEval(evalId)
+                            dispatchEvalCancellation(activeEntry)
                             diagnosticLogger.log(
-                                level = PluginLogLevel.ERROR,
-                                category = PluginLogCategory.SANDBOX,
-                                pluginId = request.pluginId,
-                                event = "sandbox_timeout",
-                                message = "Host watchdog timeout on $evalLabel (${request.limits.totalTimeoutMs}ms)",
-                                detail = "singleCall=${activeHttpCount.get() == 0} gen=${session.generation}",
+                                PluginLogLevel.ERROR, PluginLogCategory.SANDBOX, request.pluginId, "sandbox_timeout",
+                                "Host watchdog timeout on $evalLabel (${request.limits.totalTimeoutMs}ms)",
+                                "singleCall=${activeHttpCount.get() == 0} gen=${session.generation}",
                             )
                             invalidateSession(session, reason = "host_watchdog_timeout")
                             throw PluginWatchdogTimeoutException(
@@ -363,19 +394,14 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                                 cause = timeout,
                             )
                         } catch (cancel: CancellationException) {
-                            rpcTransport.cancelEval(session.sandbox, evalId)
-                            httpProxy.cancelEval(evalId)
+                            dispatchEvalCancellation(activeEntry)
                             throw cancel
                         } catch (dead: DeadObjectException) {
-                            val causedByPeer = session.peerResetTriggered.get() ||
-                                session.timedOutEvalIds.any { it != evalId }
+                            val causedByPeer = session.peerResetTriggered.get() || session.timedOutEvalIds.any { it != evalId }
                             diagnosticLogger.log(
-                                level = PluginLogLevel.ERROR,
-                                category = PluginLogCategory.SANDBOX,
-                                pluginId = request.pluginId,
-                                event = "sandbox_process_died",
-                                message = "Isolated sandbox process terminated during $evalLabel",
-                                detail = "causedByPeer=$causedByPeer willRetry=${causedByPeer && !peerResetRetried} gen=${session.generation}",
+                                PluginLogLevel.ERROR, PluginLogCategory.SANDBOX, request.pluginId, "sandbox_process_died",
+                                "Isolated sandbox process terminated during $evalLabel",
+                                "causedByPeer=$causedByPeer willRetry=${causedByPeer && !peerResetRetried} gen=${session.generation}",
                             )
                             invalidateSession(session, reason = "dead_object")
                             if (causedByPeer && !peerResetRetried) {
@@ -388,15 +414,11 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                                 cause = dead,
                             )
                         } catch (remote: RemoteException) {
-                            val causedByPeer = session.peerResetTriggered.get() ||
-                                session.timedOutEvalIds.any { it != evalId }
+                            val causedByPeer = session.peerResetTriggered.get() || session.timedOutEvalIds.any { it != evalId }
                             diagnosticLogger.log(
-                                level = PluginLogLevel.ERROR,
-                                category = PluginLogCategory.SANDBOX,
-                                pluginId = request.pluginId,
-                                event = "sandbox_remote_exception",
-                                message = "Isolated sandbox IPC failed on $evalLabel: ${remote.message ?: remote.javaClass.simpleName}",
-                                detail = "causedByPeer=$causedByPeer willRetry=${causedByPeer && !peerResetRetried} gen=${session.generation}",
+                                PluginLogLevel.ERROR, PluginLogCategory.SANDBOX, request.pluginId, "sandbox_remote_exception",
+                                "Isolated sandbox IPC failed on $evalLabel: ${remote.message ?: remote.javaClass.simpleName}",
+                                "causedByPeer=$causedByPeer willRetry=${causedByPeer && !peerResetRetried} gen=${session.generation}",
                             )
                             invalidateSession(session, reason = "remote_exception")
                             if (causedByPeer && !peerResetRetried) {
@@ -408,6 +430,8 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                                 isSingleCallLimit = activeHttpCount.get() == 0,
                                 cause = remote,
                             )
+                        } finally {
+                            pluginEvals.remove(activeEntry)
                         }
 
                         if (result.consoleLogs.isNotEmpty() &&
@@ -502,6 +526,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
 
     override fun cancelPluginTasks(pluginId: String) {
         httpProxy.cancelPlugin(pluginId)
+        activeEvalsByPlugin[pluginId]?.toList()?.forEach(::dispatchEvalCancellation)
         activeJobsByPlugin.remove(pluginId)?.let { jobs ->
             synchronized(jobs) {
                 jobs.forEach { it.cancel() }
@@ -512,7 +537,8 @@ class IsolatedSandboxPluginJsEngine internal constructor(
 
     override fun cancelAll() {
         httpProxy.cancelAll()
-        for (key in activeJobsByPlugin.keys.toList()) {
+        val pluginIds = HashSet<String>(activeJobsByPlugin.keys).apply { addAll(activeEvalsByPlugin.keys) }
+        for (key in pluginIds) {
             cancelPluginTasks(key)
         }
     }
@@ -609,9 +635,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
 
     private suspend fun ensureBoundSessionLocked(requestingPluginId: String? = null): SandboxSession {
         val existing = synchronized(stateLock) { currentSession }
-        if (existing != null && rpcTransport.isAlive(existing.sandbox)) {
-            return existing
-        }
+        if (existing != null && rpcTransport.isAlive(existing.sandbox)) return existing
         unbindSandboxLocked(reason = if (existing != null) "binder_dead" else "rebind")
 
         val generation = generationSeq.incrementAndGet()
@@ -631,11 +655,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                synchronized(stateLock) {
-                    if (currentSession?.generation == generation) {
-                        currentSession = null
-                    }
-                }
+                synchronized(stateLock) { if (currentSession?.generation == generation) currentSession = null }
                 diagnosticLogger.log(
                     level = PluginLogLevel.WARN,
                     category = PluginLogCategory.SANDBOX,
@@ -651,11 +671,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
             }
 
             override fun onBindingDied(name: ComponentName?) {
-                synchronized(stateLock) {
-                    if (currentSession?.generation == generation) {
-                        currentSession = null
-                    }
-                }
+                synchronized(stateLock) { if (currentSession?.generation == generation) currentSession = null }
                 diagnosticLogger.log(
                     level = PluginLogLevel.ERROR,
                     category = PluginLogCategory.SANDBOX,
@@ -671,11 +687,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
             }
 
             override fun onNullBinding(name: ComponentName?) {
-                synchronized(stateLock) {
-                    if (currentSession?.generation == generation) {
-                        currentSession = null
-                    }
-                }
+                synchronized(stateLock) { if (currentSession?.generation == generation) currentSession = null }
                 diagnosticLogger.log(
                     level = PluginLogLevel.ERROR,
                     category = PluginLogCategory.SANDBOX,
@@ -691,8 +703,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
             }
         }
 
-        val ok = bindServiceAction(connection)
-        if (!ok) {
+        if (!bindServiceAction(connection)) {
             diagnosticLogger.log(
                 level = PluginLogLevel.ERROR,
                 category = PluginLogCategory.SANDBOX,
@@ -704,22 +715,11 @@ class IsolatedSandboxPluginJsEngine internal constructor(
         }
 
         val boundIface = try {
-            withTimeout(bindTimeoutMs) {
-                connected.await()
-            }
+            withTimeout(bindTimeoutMs) { connected.await() }
         } catch (timeout: TimeoutCancellationException) {
             unbindServiceAction(connection)
-            diagnosticLogger.log(
-                level = PluginLogLevel.ERROR,
-                category = PluginLogCategory.SANDBOX,
-                pluginId = requestingPluginId,
-                event = "sandbox_bind_timeout",
-                message = "Timed out binding QuickJsSandboxService (${bindTimeoutMs}ms, gen=$generation)",
-            )
-            throw IllegalStateException(
-                "Timed out binding isolated QuickJsSandboxService (${bindTimeoutMs}ms)",
-                timeout,
-            )
+            diagnosticLogger.log(PluginLogLevel.ERROR, PluginLogCategory.SANDBOX, requestingPluginId, "sandbox_bind_timeout", "Timed out binding QuickJsSandboxService (${bindTimeoutMs}ms, gen=$generation)")
+            throw IllegalStateException("Timed out binding isolated QuickJsSandboxService (${bindTimeoutMs}ms)", timeout)
         } catch (t: Throwable) {
             unbindServiceAction(connection)
             diagnosticLogger.log(

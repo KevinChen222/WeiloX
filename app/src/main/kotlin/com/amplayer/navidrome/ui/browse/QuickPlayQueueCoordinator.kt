@@ -86,32 +86,32 @@ internal class QuickPlayQueueCoordinator(
         sessionCoordinator = sessionCoordinator, pluginCoordinator = pluginCoordinator,
         sourceRegistry = sourceRegistry, snapshotStorage = snapshotStorage, clockMs = clockMs,
     )
+    private val continuationPlaybackExpander = PluginContinuationPlaybackExpander(
+        scope = scope, playbackController = playbackController, sourceRegistry = sourceRegistry,
+    )
     private val recentlyPlayedRecorder = RecentlyPlayedHistoryRecorder(
         scope = scope, activeServer = activeServer, sessionCoordinator = sessionCoordinator,
         listenNowSections = listenNowSections, pluginCoordinator = pluginCoordinator,
         snapshotStorage = snapshotStorage, containerStore = containerStore,
     )
     private val podcastPlaybackCoordinator = PodcastPlaybackCoordinator(
-        activeServer = activeServer,
-        playbackController = playbackController,
-        sessionCoordinator = sessionCoordinator,
-        playIntentCoordinator = playIntentCoordinator,
-        detailCoordinator = detailCoordinator,
-        pluginCoordinator = pluginCoordinator,
-        sourceRegistry = sourceRegistry,
-        recordRecentlyPlayedPodcast = recentlyPlayedRecorder::recordPodcast,
-        emitMutationNotice = emitMutationNotice,
-        getString = getString,
+        activeServer = activeServer, playbackController = playbackController,
+        sessionCoordinator = sessionCoordinator, playIntentCoordinator = playIntentCoordinator,
+        detailCoordinator = detailCoordinator, pluginCoordinator = pluginCoordinator,
+        sourceRegistry = sourceRegistry, recordRecentlyPlayedPodcast = recentlyPlayedRecorder::recordPodcast,
+        emitMutationNotice = emitMutationNotice, getString = getString,
     )
 
     private val _albumPlaybackNotices = Channel<AlbumPlaybackNotice>(Channel.BUFFERED)
     val albumPlaybackNotices: Flow<AlbumPlaybackNotice> = _albumPlaybackNotices.receiveAsFlow()
 
     fun cancelForSessionSwitch() {
+        continuationPlaybackExpander.cancelActive()
         playIntentCoordinator.cancelAll()
         recentlyPlayedRecorder.cancelHydration()
     }
     fun cancelAll() {
+        continuationPlaybackExpander.cancelActive()
         playIntentCoordinator.cancelAll()
         recentlyPlayedRecorder.cancelAll()
     }
@@ -119,6 +119,7 @@ internal class QuickPlayQueueCoordinator(
 
     suspend fun awaitPendingPlayFetches() {
         playIntentCoordinator.awaitPendingFetches()
+        continuationPlaybackExpander.awaitPending()
     }
 
     fun restoreRecentPlayedItemsForServer(serverId: ServerId) =
@@ -126,50 +127,22 @@ internal class QuickPlayQueueCoordinator(
 
     fun playAlbum(album: Album, songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (songs.isEmpty()) return
+        continuationPlaybackExpander.cancelActive()
         val key = DetailRouteKey(serverId = album.serverId, entityId = album.id)
         val pagination = if (album.serverId.isPluginId) detailCoordinator.albumPaginationSnapshot(key) else null
-        if (!album.serverId.isPluginId ||
-            sourceRegistry == null ||
-            pagination?.hasMoreSongs != true ||
-            songs.size >= PLUGIN_PLAYBACK_MAX_TRACKS
-        ) {
-            playIntentCoordinator.commitDirectReplace {
-                commitPlayAlbum(
-                    album = album,
-                    songs = songs,
-                    startIndex = startIndex,
-                    shuffle = shuffle,
-                )
-            }
+        if (!album.serverId.isPluginId || sourceRegistry == null || pagination?.hasMoreSongs != true || songs.size >= PLUGIN_PLAYBACK_MAX_TRACKS) {
+            playIntentCoordinator.commitDirectReplace { commitPlayAlbum(album, songs, startIndex, shuffle) }
             return
         }
         val epoch = sessionCoordinator.currentEpoch()
-        val expectedAuthRevision = pluginCoordinator.pluginLibraryState.value
-            .takeIf { it.serverId == album.serverId }
-            ?.authRevision
-        val isSessionCurrent = {
-            sessionCoordinator.isSessionCurrent(epoch, album.serverId) &&
-                isPluginAuthCurrent(album.serverId, expectedAuthRevision)
-        }
+        val expectedAuthRevision = pluginCoordinator.pluginLibraryState.value.takeIf { it.serverId == album.serverId }?.authRevision
+        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, album.serverId) && isPluginAuthCurrent(album.serverId, expectedAuthRevision) }
         playIntentCoordinator.launchReplaceFetch(
             isSessionCurrent = isSessionCurrent,
-            fetch = {
-                pluginAlbumPlaybackExpander.expandForPlayback(
-                    album = album,
-                    initialSongs = songs,
-                    epoch = epoch,
-                    isSessionCurrent = isSessionCurrent,
-                    expectedAuthRevision = expectedAuthRevision,
-                )
-            },
+            fetch = { pluginAlbumPlaybackExpander.expandForPlayback(album, songs, epoch, isSessionCurrent, expectedAuthRevision) },
             onCommit = { expanded ->
                 val resolvedSongs = expanded?.songs?.takeIf { it.isNotEmpty() } ?: songs
-                commitPlayAlbum(
-                    album = expanded?.album ?: album,
-                    songs = resolvedSongs,
-                    startIndex = startIndex.coerceIn(0, resolvedSongs.lastIndex),
-                    shuffle = shuffle,
-                )
+                commitPlayAlbum(expanded?.album ?: album, resolvedSongs, startIndex.coerceIn(0, resolvedSongs.lastIndex), shuffle)
             },
         )
     }
@@ -221,21 +194,19 @@ internal class QuickPlayQueueCoordinator(
         when (mode) {
             AlbumQuickPlayMode.PLAY_NOW,
             AlbumQuickPlayMode.SHUFFLE,
-            -> playIntentCoordinator.launchReplaceFetch(
+            -> {
+                continuationPlaybackExpander.cancelActive()
+                playIntentCoordinator.launchReplaceFetch(
                 isSessionCurrent = isSessionCurrent,
                 fetch = fetchResolution,
                 onCommit = { resolution ->
                     if (resolution.songs.isNotEmpty()) {
-                        commitPlayAlbum(
-                            album = album,
-                            songs = resolution.songs,
-                            startIndex = 0,
-                            shuffle = mode == AlbumQuickPlayMode.SHUFFLE,
-                        )
+                        commitPlayAlbum(album, resolution.songs, 0, mode == AlbumQuickPlayMode.SHUFFLE)
                     }
                     resolution.notice?.let { _albumPlaybackNotices.trySend(it) }
                 },
             )
+            }
             AlbumQuickPlayMode.PLAY_NEXT,
             AlbumQuickPlayMode.PLAY_LATER,
             -> playIntentCoordinator.launchAdditiveFetch(
@@ -259,51 +230,23 @@ internal class QuickPlayQueueCoordinator(
 
     fun playPlaylist(playlist: Playlist, songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (songs.isEmpty()) return
+        continuationPlaybackExpander.cancelActive()
         val key = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
         val isRemotePlugin = isRemotePluginPlaylist(playlist.serverId, playlist.id)
         val pagination = if (isRemotePlugin) detailCoordinator.playlistPaginationSnapshot(key) else null
-        if (!isRemotePlugin ||
-            sourceRegistry == null ||
-            pagination?.hasMoreSongs != true ||
-            songs.size >= PLUGIN_PLAYBACK_MAX_TRACKS
-        ) {
-            playIntentCoordinator.commitDirectReplace {
-                commitPlayPlaylist(
-                    playlist = playlist,
-                    songs = songs,
-                    startIndex = startIndex,
-                    shuffle = shuffle,
-                )
-            }
+        if (!isRemotePlugin || sourceRegistry == null || pagination?.hasMoreSongs != true || songs.size >= PLUGIN_PLAYBACK_MAX_TRACKS) {
+            playIntentCoordinator.commitDirectReplace { commitPlayPlaylist(playlist, songs, startIndex, shuffle) }
             return
         }
         val epoch = sessionCoordinator.currentEpoch()
-        val expectedAuthRevision = pluginCoordinator.pluginLibraryState.value
-            .takeIf { it.serverId == playlist.serverId }
-            ?.authRevision
-        val isSessionCurrent = {
-            sessionCoordinator.isSessionCurrent(epoch, playlist.serverId) &&
-                isPluginAuthCurrent(playlist.serverId, expectedAuthRevision)
-        }
+        val expectedAuthRevision = pluginCoordinator.pluginLibraryState.value.takeIf { it.serverId == playlist.serverId }?.authRevision
+        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, playlist.serverId) && isPluginAuthCurrent(playlist.serverId, expectedAuthRevision) }
         playIntentCoordinator.launchReplaceFetch(
             isSessionCurrent = isSessionCurrent,
-            fetch = {
-                pluginPlaylistPlaybackExpander.expandForPlayback(
-                    playlist = playlist,
-                    initialSongs = songs,
-                    epoch = epoch,
-                    isSessionCurrent = isSessionCurrent,
-                    expectedAuthRevision = expectedAuthRevision,
-                )
-            },
+            fetch = { pluginPlaylistPlaybackExpander.expandForPlayback(playlist, songs, epoch, isSessionCurrent, expectedAuthRevision) },
             onCommit = { expanded ->
                 val resolvedSongs = expanded?.songs?.takeIf { it.isNotEmpty() } ?: songs
-                commitPlayPlaylist(
-                    playlist = expanded?.playlist ?: playlist,
-                    songs = resolvedSongs,
-                    startIndex = startIndex.coerceIn(0, resolvedSongs.lastIndex),
-                    shuffle = shuffle,
-                )
+                commitPlayPlaylist(expanded?.playlist ?: playlist, resolvedSongs, startIndex.coerceIn(0, resolvedSongs.lastIndex), shuffle)
             },
         )
     }
@@ -346,21 +289,17 @@ internal class QuickPlayQueueCoordinator(
         when (mode) {
             PlaylistQuickPlayMode.PLAY_NOW,
             PlaylistQuickPlayMode.SHUFFLE,
-            -> playIntentCoordinator.launchReplaceFetch(
+            -> {
+                continuationPlaybackExpander.cancelActive()
+                playIntentCoordinator.launchReplaceFetch(
                 isSessionCurrent = isSessionCurrent,
                 fetch = fetchDetail,
                 onCommit = { detail ->
                     val songs = detail?.songs.orEmpty()
-                    if (songs.isNotEmpty()) {
-                        commitPlayPlaylist(
-                            playlist = detail?.playlist ?: playlist,
-                            songs = songs,
-                            startIndex = 0,
-                            shuffle = mode == PlaylistQuickPlayMode.SHUFFLE,
-                        )
-                    }
+                    if (songs.isNotEmpty()) commitPlayPlaylist(detail?.playlist ?: playlist, songs, 0, mode == PlaylistQuickPlayMode.SHUFFLE)
                 },
             )
+            }
             PlaylistQuickPlayMode.PLAY_NEXT,
             PlaylistQuickPlayMode.PLAY_LATER,
             -> playIntentCoordinator.launchAdditiveFetch(
@@ -383,6 +322,7 @@ internal class QuickPlayQueueCoordinator(
     }
 
     suspend fun shuffleFavoriteSongs(serverId: ServerId): Boolean {
+        continuationPlaybackExpander.cancelActive()
         val epoch = sessionCoordinator.currentEpoch()
         val expectedAuthRevision = if (serverId.isPluginId) {
             pluginCoordinator.pluginLibraryState.value.takeIf { it.serverId == serverId }?.authRevision
@@ -421,6 +361,7 @@ internal class QuickPlayQueueCoordinator(
 
     fun playPluginLikedSongs(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (songs.isEmpty()) return
+        continuationPlaybackExpander.cancelActive()
         val serverId = songs.first().serverId
         val state = pluginCoordinator.pluginLibraryState.value
         val hasMore = serverId.isPluginId && sourceRegistry != null &&
@@ -472,14 +413,47 @@ internal class QuickPlayQueueCoordinator(
         shuffle: Boolean = false,
     ) {
         if (songs.isEmpty()) return
+        continuationPlaybackExpander.cancelActive()
         playIntentCoordinator.commitDirectReplace {
-            commitPlaySongs(
-                songs = songs,
-                startIndex = startIndex,
-                sourceContext = sourceContext,
-                shuffle = shuffle,
-            )
+            commitPlaySongs(songs, startIndex, sourceContext, shuffle)
         }
+    }
+
+    /**
+     * Immediately starts playing [song] and asynchronously expands any plugin-provided continuation
+     * tracks (via `getPlaybackContinuation` or `expandAlbumOnSinglePlay` album fallback) into
+     * `QueueSection.CONTINUATION` without interrupting playback.
+     */
+    fun playSongWithContinuation(song: Song, entryPoint: String = "search") {
+        continuationPlaybackExpander.cancelActive()
+        val previousQueueItemId = playbackController.playbackState.value.queueSnapshot.currentItem?.queueItemId
+        var immediateQueueItemId: String? = null
+        playIntentCoordinator.commitDirectReplace {
+            commitPlaySongs(songs = listOf(song), startIndex = 0, sourceContext = null, shuffle = false)
+            immediateQueueItemId = playbackController.playbackState.value.queueSnapshot.currentItem
+                ?.takeIf {
+                    it.song.serverId == song.serverId &&
+                        it.song.id == song.id &&
+                        it.queueItemId != previousQueueItemId
+                }
+                ?.queueItemId
+        }
+        val epoch = sessionCoordinator.currentEpoch()
+        val expectedAuthRevision = pluginCoordinator.pluginLibraryState.value
+            .takeIf { it.serverId == song.serverId }
+            ?.authRevision
+        val isSessionCurrent = {
+            sessionCoordinator.isSessionCurrent(epoch, song.serverId) &&
+                isPluginAuthCurrent(song.serverId, expectedAuthRevision)
+        }
+        continuationPlaybackExpander.launchIfEligible(
+            song = song,
+            entryPoint = entryPoint,
+            previousQueueItemId = previousQueueItemId,
+            immediateQueueItemId = immediateQueueItemId,
+            isSessionCurrent = isSessionCurrent,
+            isOfflineMode = isOfflineMode,
+        )
     }
 
     fun commitPlaySongs(
@@ -488,12 +462,7 @@ internal class QuickPlayQueueCoordinator(
         sourceContext: QueueSourceContext? = null,
         shuffle: Boolean = false,
     ) {
-        playbackController.playSongs(
-            songs = songs,
-            startIndex = startIndex,
-            sourceContext = sourceContext,
-            shuffle = shuffle,
-        )
+        playbackController.playSongs(songs, startIndex, sourceContext, shuffle)
     }
 
     /**
@@ -504,6 +473,7 @@ internal class QuickPlayQueueCoordinator(
         artist: Artist,
         toastController: WeiloToastController? = AppToastBridge.current,
     ) {
+        continuationPlaybackExpander.cancelActive()
         val serverId = artist.serverId
         val epoch = sessionCoordinator.currentEpoch()
         val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, serverId) }
@@ -612,31 +582,24 @@ internal class QuickPlayQueueCoordinator(
         )
     }
 
-    fun playPodcastEpisodes(
-        podcast: Podcast,
-        episodes: List<Song>,
-        startIndex: Int = 0,
-    ) = podcastPlaybackCoordinator.playPodcastEpisodes(
-        podcast = podcast,
-        episodes = episodes,
-        startIndex = startIndex,
-    )
+    fun playPodcastEpisodes(podcast: Podcast, episodes: List<Song>, startIndex: Int = 0) {
+        continuationPlaybackExpander.cancelActive()
+        podcastPlaybackCoordinator.playPodcastEpisodes(podcast, episodes, startIndex)
+    }
 
-    fun playPodcastEpisode(
-        episode: Song,
-        fallbackPodcast: Podcast? = null,
-    ) = podcastPlaybackCoordinator.playPodcastEpisode(
-        episode = episode,
-        fallbackPodcast = fallbackPodcast,
-    )
+    fun playPodcastEpisode(episode: Song, fallbackPodcast: Podcast? = null) {
+        continuationPlaybackExpander.cancelActive()
+        podcastPlaybackCoordinator.playPodcastEpisode(episode, fallbackPodcast)
+    }
 
-    fun playPodcastLatestByFetch(podcast: Podcast) =
-        podcastPlaybackCoordinator.playPodcastLatestByFetch(podcast = podcast)
+    fun playPodcastLatestByFetch(podcast: Podcast) {
+        continuationPlaybackExpander.cancelActive()
+        podcastPlaybackCoordinator.playPodcastLatestByFetch(podcast)
+    }
 
     fun playSingleSongOnly(song: Song) {
-        playIntentCoordinator.commitDirectReplace {
-            playbackController.playSingleSongOnly(song)
-        }
+        continuationPlaybackExpander.cancelActive()
+        playIntentCoordinator.commitDirectReplace { playbackController.playSingleSongOnly(song) }
     }
 
     fun playNext(song: Song) {
@@ -669,6 +632,7 @@ internal class QuickPlayQueueCoordinator(
         val uniqueAlbums = albums.distinctBy { it.id }
         val uniquePluginSongs = pluginSongs.distinctBy { it.id }
         if (uniqueAlbums.isEmpty() && uniquePluginSongs.isEmpty()) return
+        continuationPlaybackExpander.cancelActive()
 
         val sourceContext = QueueSourceContext(
             title = artist.name,

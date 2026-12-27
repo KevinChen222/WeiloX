@@ -38,7 +38,9 @@ class HomeResponsiveMetricsTest {
         assertEquals(3f / 4f, m.portraitAspectRatio, 1e-4f)
         assertEquals(14f, m.portraitCornerRadiusDp, 1e-4f)
         assertEquals(7f, m.squareCornerRadiusDp, 1e-4f)
-        assertEquals(44f, m.avatarSize.value, 1e-4f)
+        assertEquals(44f, m.headerRowMinHeight.value, 1e-4f)
+        assertEquals(30f, m.avatarSize.value, 1e-4f)
+        assertEquals(36f, m.headerTopOffset.value + m.headerRowMinHeight.value / 2f, 1e-4f)
         assertEquals(24f, m.avatarEndPadding.value, 1e-4f)
         assertEquals(
             420f,

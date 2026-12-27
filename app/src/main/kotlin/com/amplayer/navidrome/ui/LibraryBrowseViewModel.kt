@@ -345,6 +345,7 @@ class LibraryBrowseViewModel internal constructor(
         val hiddenLibraryCategories: ImmutableList<String> = persistentListOf(),
         val customSearchTabs: ImmutableList<PluginCustomSearchTab> = persistentListOf(),
         val contentSha256: String? = null,
+        val pluginUpdatedAtEpochMs: Long? = null,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -874,12 +875,12 @@ class LibraryBrowseViewModel internal constructor(
         quickPlayCoordinator.playPluginLikedSongs(songs, startIndex, shuffle)
     fun playSongs(songs: List<Song>, startIndex: Int = 0, sourceContext: QueueSourceContext? = null, shuffle: Boolean = false) =
         quickPlayCoordinator.playSongs(songs, startIndex, sourceContext, shuffle)
+    fun playSongWithContinuation(song: Song, entryPoint: String = "search") =
+        quickPlayCoordinator.playSongWithContinuation(song, entryPoint)
     fun shuffleArtistAlbums(artist: Artist, albums: List<Album>, pluginSongs: List<Song> = emptyList()) =
         quickPlayCoordinator.shuffleArtistAlbums(artist, albums, pluginSongs)
-    fun playArtistRadio(
-        artist: Artist,
-        toastController: WeiloToastController? = AppToastBridge.current,
-    ) = quickPlayCoordinator.playArtistRadio(artist, toastController)
+    fun playArtistRadio(artist: Artist, toastController: WeiloToastController? = AppToastBridge.current) =
+        quickPlayCoordinator.playArtistRadio(artist, toastController)
     internal suspend fun awaitPendingPlayFetches() = quickPlayCoordinator.awaitPendingPlayFetches()
     fun playPodcastEpisodes(podcast: Podcast, episodes: List<Song>, startIndex: Int = 0) =
         quickPlayCoordinator.playPodcastEpisodes(podcast, episodes, startIndex)
@@ -1073,11 +1074,7 @@ class LibraryBrowseViewModel internal constructor(
         )
 
         internal fun shouldForceRefreshPluginHomeOnCapabilityOrVersionChange(
-            previous: PluginSessionAuthKey?,
-            next: PluginSessionAuthKey,
-        ): Boolean = PluginContentRefreshPolicy.shouldForceRefreshPluginHomeOnCapabilityOrVersionChange(
-            previous = previous,
-            next = next,
-        )
+            previous: PluginSessionAuthKey?, next: PluginSessionAuthKey,
+        ): Boolean = PluginContentRefreshPolicy.shouldForceRefreshPluginHomeOnCapabilityOrVersionChange(previous, next)
     }
 }
