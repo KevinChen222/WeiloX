@@ -4,6 +4,7 @@ import android.app.LocaleManager
 import android.content.Context
 import android.os.Build
 import android.webkit.WebSettings
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.network.ServerEndpointResolver
 import com.amplayer.navidrome.core.network.budget.PerSourceTrafficBudget
 import com.amplayer.navidrome.core.network.tls.TofuCertificateRegistry
@@ -50,7 +51,14 @@ import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.Multibinds
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -135,17 +143,13 @@ internal object PluginRuntimeModule {
         endpointResolver: ServerEndpointResolver,
         perSourceTrafficBudget: PerSourceTrafficBudget,
     ): PluginHttpProxy {
-        val defaultUserAgent = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-            runCatching { WebSettings.getDefaultUserAgent(context) }
-                .getOrNull()
-                ?.let(OkHttpPluginHttpProxy::stripWebViewMarkerFromUserAgent)
-                ?.takeIf { it.isNotBlank() }
-                ?: OkHttpPluginHttpProxy.DEFAULT_USER_AGENT
-        }
+        val defaultUserAgentProvider = AsyncDefaultUserAgentProvider(
+            resolveRawUserAgent = { WebSettings.getDefaultUserAgent(context) },
+        )
         return OkHttpPluginHttpProxy(
             cookieJarRegistry = cookieJarRegistry,
             diagnosticLogger = diagnosticLogger,
-            defaultUserAgentProvider = { defaultUserAgent.value },
+            defaultUserAgentProvider = defaultUserAgentProvider,
             defaultAcceptLanguageProvider = {
                 OkHttpPluginHttpProxy.formatAcceptLanguageHeader(resolveHostLocaleTag(context))
             },
@@ -382,4 +386,41 @@ internal object PluginRuntimeModule {
             hostVersionProvider = { resolveHostVersionName(context) },
             languageProvider = { resolveHostLanguageTag(context) },
         )
+}
+
+/**
+ * Lock-free, single-flight async provider for the host WebView User-Agent.
+ *
+ * `WebSettings.getDefaultUserAgent(context)` initializes Chromium WebView via Android's main Looper
+ * and parks calling background threads on a `CountDownLatch` awaiting the main thread. Holding any
+ * lock across that call deadlocks if the main thread reads the User-Agent concurrently. Callers
+ * always return immediately with zero locking while the first call dispatches one background lookup.
+ */
+internal class AsyncDefaultUserAgentProvider(
+    private val resolveRawUserAgent: () -> String?,
+    private val sanitizeUserAgent: (String) -> String = OkHttpPluginHttpProxy::stripWebViewMarkerFromUserAgent,
+    private val fallbackUserAgent: String = OkHttpPluginHttpProxy.DEFAULT_USER_AGENT,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : () -> String {
+
+    private val cachedUa = AtomicReference<String?>(null)
+    private val resolutionStarted = AtomicBoolean(false)
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    override fun invoke(): String {
+        cachedUa.get()?.let { return it }
+        if (resolutionStarted.compareAndSet(false, true)) {
+            scope.launch {
+                val resolved = runSuspendCatching { resolveRawUserAgent() }
+                    .getOrNull()
+                    ?.let { raw -> runSuspendCatching { sanitizeUserAgent(raw) }.getOrNull() }
+                    ?.let(OkHttpPluginHttpProxy::sanitizeHeaderValue)
+                    ?.takeIf { it.isNotBlank() }
+                if (resolved != null) {
+                    cachedUa.compareAndSet(null, resolved)
+                }
+            }
+        }
+        return cachedUa.get() ?: fallbackUserAgent
+    }
 }

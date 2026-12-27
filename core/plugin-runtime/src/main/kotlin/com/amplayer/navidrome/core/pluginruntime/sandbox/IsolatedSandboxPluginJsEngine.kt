@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,7 +38,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -205,6 +205,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
     private val endpointContextProvider: SandboxEndpointContextProvider = SandboxEndpointContextProvider.NO_OP,
     private val endpointOutcomeReporter: SandboxEndpointOutcomeReporter = SandboxEndpointOutcomeReporter.NO_OP,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : PluginJsEngine, PluginSandboxKeepAlive {
 
     constructor(
@@ -243,7 +244,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val engineScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val bindMutex = Mutex()
     private val stateLock = Any()
     private val generationSeq = AtomicLong(0L)
@@ -256,8 +257,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
     private var idleUnbindJob: Job? = null
     private var isPluginPlaybackActive: Boolean = false
 
-    @Volatile
-    private var closed: Boolean = false
+    @Volatile private var closed: Boolean = false
 
     internal fun isBoundForTesting(): Boolean = synchronized(stateLock) { currentSession != null }
 
@@ -278,7 +278,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
         }
     }
 
-    override suspend fun evaluate(request: PluginJsEvalRequest): PluginJsEvalResult = coroutineScope {
+    override suspend fun evaluate(request: PluginJsEvalRequest): PluginJsEvalResult = withContext(ioDispatcher) {
         check(!closed) { "IsolatedSandboxPluginJsEngine has been closed" }
         val pluginJobs = activeJobsByPlugin.computeIfAbsent(request.pluginId) {
             java.util.Collections.synchronizedSet(HashSet())
@@ -428,7 +428,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                                     forceFullPayload = true
                                     continue
                                 }
-                                return@coroutineScope result
+                                return@withContext result
                             }
 
                             PluginJsEvalResult.ERROR_WATCHDOG_SINGLE_CALL,
@@ -477,7 +477,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                                 if (request.scriptCode.isNotEmpty() || request.packageModules.isNotEmpty()) {
                                     session.knownCachedBundles.add(bundleCacheKey)
                                 }
-                                return@coroutineScope result
+                                return@withContext result
                             }
                         }
                     }

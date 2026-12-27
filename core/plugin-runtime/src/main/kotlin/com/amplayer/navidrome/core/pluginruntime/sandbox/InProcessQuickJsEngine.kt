@@ -13,9 +13,9 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 /**
@@ -29,11 +29,12 @@ class InProcessQuickJsEngine(
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
     private val endpointContextProvider: SandboxEndpointContextProvider = SandboxEndpointContextProvider.NO_OP,
     private val endpointOutcomeReporter: SandboxEndpointOutcomeReporter = SandboxEndpointOutcomeReporter.NO_OP,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : PluginJsEngine {
 
     private val executor = QuickJsScriptExecutor(
         cryptoBridge = cryptoBridge,
-        ioDispatcher = Dispatchers.IO,
+        ioDispatcher = ioDispatcher,
     )
     private val bundleCache = SandboxBundleCache(maxEntries = bundleCacheCapacity)
     private val activeJobsByPlugin = ConcurrentHashMap<String, MutableSet<Job>>()
@@ -66,9 +67,9 @@ class InProcessQuickJsEngine(
         }
     }
 
-    override suspend fun evaluate(request: PluginJsEvalRequest): PluginJsEvalResult = coroutineScope {
+    override suspend fun evaluate(request: PluginJsEvalRequest): PluginJsEvalResult = withContext(ioDispatcher) {
         val hydrated = bundleCache.hydrateOrStore(request)
-            ?: return@coroutineScope PluginJsEvalResult(
+            ?: return@withContext PluginJsEvalResult(
                 ok = false,
                 errorMessage = "Sandbox bundle cache miss for plugin '${request.pluginId}'",
                 errorCode = PluginJsEvalResult.ERROR_BUNDLE_CACHE_MISS,
