@@ -12,9 +12,11 @@ import com.amplayer.navidrome.core.source.SourceRegistry
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -493,20 +495,29 @@ class ScrobbleTracker(
     }
 
     private fun enqueueSinkOp(op: suspend () -> Unit) {
-        synchronized(pendingSinkOpsLock) {
+        val jobToStart: Job? = synchronized(pendingSinkOpsLock) {
             pendingSinkOps.addLast(op)
-            if (sinkDrainJob?.isActive != true) {
-                sinkDrainJob = scope.launch { drainSinkOps() }
+            val existing = sinkDrainJob
+            if (existing == null || existing.isCompleted) {
+                scope.launch(start = CoroutineStart.LAZY) { drainSinkOps() }.also {
+                    sinkDrainJob = it
+                }
+            } else {
+                null
             }
         }
+        jobToStart?.start()
     }
 
     private suspend fun drainSinkOps() {
+        val selfJob = currentCoroutineContext()[Job]
         try {
             while (true) {
                 val next = synchronized(pendingSinkOpsLock) {
                     if (pendingSinkOps.isEmpty()) {
-                        sinkDrainJob = null
+                        if (sinkDrainJob === selfJob) {
+                            sinkDrainJob = null
+                        }
                         return
                     }
                     pendingSinkOps.removeFirst()
@@ -521,7 +532,7 @@ class ScrobbleTracker(
             }
         } finally {
             synchronized(pendingSinkOpsLock) {
-                if (pendingSinkOps.isEmpty()) {
+                if (sinkDrainJob === selfJob) {
                     sinkDrainJob = null
                 }
             }

@@ -45,9 +45,16 @@ import com.amplayer.navidrome.core.source.SourceRegistry
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -689,6 +696,83 @@ class ScrobbleLifecycleAndDeliveryTest {
             assertEquals(ScrobbleEndReason.COMPLETED, delivered.endReason)
             assertTrue("No orphaned drafts or pending rows may remain", harness.repo.allRows().isEmpty())
             assertTrue("Active draft key must be released after settlement", harness.activeDrafts.snapshot().isEmpty())
+        }
+
+    @Test
+    fun `multi-threaded rapid track_end draft and submit bursts remain strictly serialized without concurrent drain overlap`() =
+        runTest {
+            val activeOps = AtomicInteger(0)
+            val maxConcurrentOps = AtomicInteger(0)
+            val recordedOrder = Collections.synchronizedList(mutableListOf<String>())
+            val totalRounds = 40
+            val allDone = CompletableDeferred<Unit>()
+            val completedRounds = AtomicInteger(0)
+
+            val sink = object : ScrobbleSubmissionSink {
+                override suspend fun submit(serverId: ServerId, songId: String, playedAtEpochMs: Long) = Unit
+
+                override suspend fun upsertDraft(event: ScrobbleSubmissionEvent) {
+                    val concurrent = activeOps.incrementAndGet()
+                    maxConcurrentOps.accumulateAndGet(concurrent, ::maxOf)
+                    try {
+                        recordedOrder += "draft:${event.song.id}"
+                        yield()
+                    } finally {
+                        activeOps.decrementAndGet()
+                    }
+                }
+
+                override suspend fun submitEvent(event: ScrobbleSubmissionEvent) {
+                    val concurrent = activeOps.incrementAndGet()
+                    maxConcurrentOps.accumulateAndGet(concurrent, ::maxOf)
+                    try {
+                        recordedOrder += "submit:${event.song.id}"
+                        yield()
+                        if (completedRounds.incrementAndGet() == totalRounds) {
+                            allDone.complete(Unit)
+                        }
+                    } finally {
+                        activeOps.decrementAndGet()
+                    }
+                }
+            }
+
+            var epochMs = 1_760_000_000_000L
+            var elapsedMs = 10_000L
+            val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val tracker = ScrobbleTracker(
+                    sourceRegistry = RecordingPolicyScrobbleRegistry(trackEndPolicy, PluginRequestPolicy.DEFAULT),
+                    submissionSink = sink,
+                    canSendNowPlaying = flowOf(false),
+                    epochClockMs = { epochMs },
+                    elapsedClockMs = { elapsedMs },
+                    scope = ioScope,
+                )
+
+                val expectedOrder = mutableListOf<String>()
+                for (i in 0 until totalRounds) {
+                    val song = richSong(id = "r_$i", durationMs = 120_000L)
+                    tracker.onTrackSelected(song, initialPositionMs = 0L)
+                    tracker.onPlaybackSample(positionMs = 0L, isPlaying = true, durationMs = 120_000L)
+                    epochMs += 65_000L
+                    elapsedMs += 65_000L
+                    tracker.onPlaybackSample(positionMs = 65_000L, isPlaying = true, durationMs = 120_000L)
+                    epochMs += 5_000L
+                    elapsedMs += 5_000L
+                    tracker.onTrackEnded(finalPositionMs = 70_000L, endReason = ScrobbleEndReason.COMPLETED)
+                    expectedOrder += "draft:r_$i"
+                    expectedOrder += "submit:r_$i"
+                    // Allow intermittent drain job completion/restart boundaries between bursts.
+                    if (i % 5 == 0) delay(1L)
+                }
+
+                allDone.await()
+                assertEquals("Drain jobs must never overlap", 1, maxConcurrentOps.get())
+                assertEquals(expectedOrder, recordedOrder.toList())
+            } finally {
+                ioScope.cancel()
+            }
         }
 
     private fun richSong(id: String, durationMs: Long): Song = Song(
