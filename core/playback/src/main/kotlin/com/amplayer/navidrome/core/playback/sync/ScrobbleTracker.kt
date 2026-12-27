@@ -3,6 +3,8 @@ package com.amplayer.navidrome.core.playback.sync
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginScrobblePolicy
 import com.amplayer.navidrome.core.source.ScrobbleEndReason
 import com.amplayer.navidrome.core.source.ScrobbleEventType
@@ -38,6 +40,7 @@ class ScrobbleTracker(
     private val isAuthenticated: (ServerId) -> Boolean = { true },
     private val isOfflinePlaybackProvider: () -> Boolean = { false },
     private val activeDraftsRegistry: ScrobbleActiveDraftsRegistry = ScrobbleActiveDraftsRegistry(),
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) {
     @Volatile
     private var activeSession: TrackScrobbleSession? = null
@@ -318,6 +321,7 @@ class ScrobbleTracker(
             return
         }
         session.submissionTriggered = true
+        if (session.draftPersisted) ScrobbleDiagnosticLogBridge.onDraftPromoted(diagnosticLogger, serverId, 1, "track_end_settled", resolvedReason, session.accumulatedListenMs.toLong())
         val event = session.toSubmissionEvent(
             startedAt = startedAt,
             endedAt = endedAt,
@@ -378,6 +382,7 @@ class ScrobbleTracker(
             ScrobbleSubmissionTiming.THRESHOLD -> {
                 if (session.submissionTriggered) return
                 session.submissionTriggered = true
+                ScrobbleDiagnosticLogBridge.onThresholdReached(diagnosticLogger, session.song.serverId, ScrobbleSubmissionTiming.THRESHOLD, session.accumulatedListenMs.toLong(), thresholdMs)
                 val event = session.toSubmissionEvent(
                     startedAt = startedAt,
                     endedAt = null,
@@ -391,9 +396,9 @@ class ScrobbleTracker(
             }
             ScrobbleSubmissionTiming.TRACK_END -> {
                 if (session.submissionTriggered) return
-                val shouldRefresh = !session.draftPersisted ||
-                    (elapsedMs - session.lastDraftUpdateElapsedMs) >= DRAFT_REFRESH_INTERVAL_MS
-                if (shouldRefresh) {
+                val isFirstDraft = !session.draftPersisted
+                if (isFirstDraft || (elapsedMs - session.lastDraftUpdateElapsedMs) >= DRAFT_REFRESH_INTERVAL_MS) {
+                    if (isFirstDraft) ScrobbleDiagnosticLogBridge.onThresholdReached(diagnosticLogger, session.song.serverId, ScrobbleSubmissionTiming.TRACK_END, session.accumulatedListenMs.toLong(), thresholdMs)
                     persistTrackEndDraft(session, startedAt, positionMs, elapsedMs)
                 }
             }
@@ -456,7 +461,10 @@ class ScrobbleTracker(
             epochClockMs = epochClockMs,
             isHistorySyncEnabled = isHistorySyncEnabled,
             isAuthSatisfied = ::isAuthSatisfied,
-            reportNowPlayingForServer = reportNowPlayingForServer,
+            reportNowPlayingForServer = { srvId, err ->
+                ScrobbleDiagnosticLogBridge.onNowPlayingResult(diagnosticLogger, srvId, err)
+                reportNowPlayingForServer(srvId, err)
+            },
             maxFailures = MAX_NOW_PLAYING_FAILURES,
         )
     }

@@ -19,6 +19,7 @@ import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.plugin.testing.PluginHookAvailability
+import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityKind
 import com.amplayer.navidrome.core.source.plugin.testing.PluginTestRunStatus
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -67,6 +68,30 @@ class PluginTestToolsAndMcpTest {
             ),
         )
         val refCache = PluginTestEntityRefCache.createForTesting(clock, sessionManager)
+        var lastHookRequest: PluginTestHookExecutionRequest? = null
+        var logEntries: List<PluginDiagnosticLogEntry> = listOf(
+            PluginDiagnosticLogEntry(
+                timestampEpochMs = 49_000L,
+                level = PluginLogLevel.INFO,
+                category = PluginLogCategory.HTTP,
+                pluginId = "mf_demo",
+                event = "http_ok",
+                message = "Fetched with Cookie: sid=raw_secret_cookie_xyz",
+                detail = "Authorization: Bearer raw_bearer_secret_999",
+                seq = 10L,
+                requestId = "req-a",
+            ),
+            PluginDiagnosticLogEntry(
+                timestampEpochMs = 49_500L,
+                level = PluginLogLevel.WARN,
+                category = PluginLogCategory.SANDBOX,
+                pluginId = "mf_other",
+                event = "other_event",
+                message = "Other plugin log",
+                seq = 11L,
+                requestId = "req-b",
+            ),
+        )
         val runtimeSpi = object : PluginTestRuntimeSpi {
             override suspend fun listInstalledPlugins(): List<PluginTestPluginSummary> = listOf(
                 PluginTestPluginSummary(pluginId = "mf_demo", serverId = "plugin:mf_demo", name = "Demo", version = "1.0.0"),
@@ -84,40 +109,39 @@ class PluginTestToolsAndMcpTest {
                         enabled = true,
                         contentSha256 = "sha256_$pluginId",
                         hostVersion = "2.0.51",
-                        exportedHooks = setOf("search", "getMediaSource", "getAuthStatus"),
+                        exportedHooks = setOf("search", "getMediaSource", "getAuthStatus", "scrobble"),
+                        authLoggedIn = true,
+                        accountRef = "acct_1",
                         userVariablePresence = mapOf("apiKey" to true),
                     )
                 } else {
                     null
                 }
 
-            override suspend fun executeHook(request: PluginTestHookExecutionRequest): PluginTestHookExecutionOutcome =
-                PluginTestHookExecutionOutcome(ok = true, actual = "hook ${request.hookName} ok", entityCount = 2)
+            override suspend fun executeHook(request: PluginTestHookExecutionRequest): PluginTestHookExecutionOutcome {
+                lastHookRequest = request
+                return PluginTestHookExecutionOutcome(
+                    ok = true,
+                    actual = "hook ${request.hookName} ok",
+                    entityCount = 2,
+                    emittedEntities = listOf(
+                        PluginTestProducedEntity(
+                            kind = PluginTestEntityKind.SONG,
+                            entityId = "song_101",
+                            title = "Blue Train https://cdn.example.com/a.mp3?token=leak_url_tok",
+                            subtitle = "Cookie: sid=leak_sub_cookie",
+                            sourcePayloadJson = """{"opaque":"never_leak_meta_payload"}""",
+                        ),
+                    ),
+                )
+            }
 
             override suspend fun queryRedactedLogs(
                 pluginId: String?,
                 startEpochMs: Long?,
                 endEpochMs: Long?,
                 limit: Int,
-            ): List<PluginDiagnosticLogEntry> = listOf(
-                PluginDiagnosticLogEntry(
-                    timestampEpochMs = 49_000L,
-                    level = PluginLogLevel.INFO,
-                    category = PluginLogCategory.HTTP,
-                    pluginId = "mf_demo",
-                    event = "http_ok",
-                    message = "Fetched with Cookie: sid=raw_secret_cookie_xyz",
-                    detail = "Authorization: Bearer raw_bearer_secret_999",
-                ),
-                PluginDiagnosticLogEntry(
-                    timestampEpochMs = 49_500L,
-                    level = PluginLogLevel.WARN,
-                    category = PluginLogCategory.SANDBOX,
-                    pluginId = "mf_other",
-                    event = "other_event",
-                    message = "Other plugin log",
-                ),
-            ).filter { pluginId == null || it.pluginId == pluginId }
+            ): List<PluginDiagnosticLogEntry> = logEntries.filter { pluginId == null || it.pluginId == pluginId }
         }
         val runner = PluginTestRunner.createForTesting(
             sessionManager = sessionManager,
@@ -156,9 +180,9 @@ class PluginTestToolsAndMcpTest {
     }
 
     @Test
-    fun `all 12 plugin tools register via AutomationToolContributor and mount into ADB invoke and MCP`() = runTest {
+    fun `all 13 plugin tools register via AutomationToolContributor and mount into ADB invoke and MCP`() = runTest {
         val h = Harness(tempFolder.root)
-        assertEquals(12, h.toolRegistry.listTools().size)
+        assertEquals(13, h.toolRegistry.listTools().size)
         assertEquals(PluginTestToolNames.ALL, h.toolRegistry.listTools().map { it.id }.toSet())
         for (descriptor in h.toolRegistry.listTools()) {
             assertTrue("Tool ${descriptor.id} must require plugin_test_read", AdbAutomationScope.PLUGIN_TEST_READ.wireName in descriptor.requiredScopes)
@@ -299,5 +323,156 @@ class PluginTestToolsAndMcpTest {
         val logsDto = AutomationJson.decodeFromString<PluginLogsToolResponse>(logsRes.json)
         assertEquals(1, logsDto.totalCount)
         assertEquals("mf_demo", logsDto.entries.single().pluginId)
+
+        // Pre-auth ceiling also blocks plugin.test.entity_meta for unauthorized plugins.
+        val otherRef = h.refCache.putAll(
+            pluginId = "mf_other",
+            serverId = "plugin:mf_other",
+            accountRef = "acct_1",
+            entities = listOf(PluginTestProducedEntity(PluginTestEntityKind.SONG, "s_blocked", "Blocked")),
+        ).single().refId
+        val deniedMeta = h.invokeHandler.handleInvoke(
+            session,
+            PluginTestToolNames.PLUGIN_TEST_ENTITY_META,
+            mapOf("requestId" to "pa-meta", "entityRef" to otherRef),
+        )
+        assertFalse(deniedMeta.ok)
+        assertEquals(AutomationErrorCodes.SCOPE_DENIED, deniedMeta.errorCode)
+    }
+
+    @Test
+    fun `plugin logs supports reverse order tail filtering cursor and truncation`() = runTest {
+        val h = Harness(tempFolder.root)
+        h.logEntries = listOf(
+            PluginDiagnosticLogEntry(10_000L, PluginLogLevel.DEBUG, PluginLogCategory.PLAYBACK, "mf_demo", "scrobble_now_playing_ok", "np ok", seq = 101L, requestId = "r-1"),
+            PluginDiagnosticLogEntry(10_100L, PluginLogLevel.INFO, PluginLogCategory.PLAYBACK, "mf_demo", "scrobble_enqueued", "enqueued", seq = 102L, requestId = "r-1"),
+            PluginDiagnosticLogEntry(10_200L, PluginLogLevel.WARN, PluginLogCategory.PLAYBACK, "mf_demo", "scrobble_returned_false", "returned false", seq = 103L, requestId = "r-2"),
+            PluginDiagnosticLogEntry(10_300L, PluginLogLevel.ERROR, PluginLogCategory.PLAYBACK, "mf_demo", "scrobble_quarantined", "quarantined", seq = 104L, requestId = "r-2"),
+            PluginDiagnosticLogEntry(10_400L, PluginLogLevel.INFO, PluginLogCategory.HTTP, "mf_demo", "http_ok", "http ok", seq = 105L, requestId = "r-2"),
+        )
+        h.sessionManager.startSession(setOf(AdbAutomationScope.PLUGIN_TEST_READ), ttlMs = 120_000L)
+        val session = h.sessionManager.currentSnapshot()
+
+        // Default newest-first with tail=true & limit=2 -> [105, 104], nextSeq=105, truncated=true
+        val descTail = h.invokeHandler.handleInvoke(
+            session,
+            PluginTestToolNames.PLUGIN_LOGS,
+            mapOf("requestId" to "log-1", "pluginId" to "mf_demo", "limit" to "2"),
+        )
+        assertTrue(descTail.ok)
+        val descDto = AutomationJson.decodeFromString<PluginLogsToolResponse>(descTail.json)
+        assertEquals("desc", descDto.order)
+        assertTrue(descDto.truncated)
+        assertEquals(105L, descDto.nextSeq)
+        assertEquals(listOf(105L, 104L), descDto.entries.map { it.seq })
+
+        // order=asc, tail=false, sinceSeq=101, categories=PLAYBACK, minLevel=INFO, limit=2 -> [102, 103], nextSeq=103, truncated=true
+        val paged = h.invokeHandler.handleInvoke(
+            session,
+            PluginTestToolNames.PLUGIN_LOGS,
+            mapOf(
+                "requestId" to "log-2",
+                "pluginId" to "mf_demo",
+                "order" to "asc",
+                "tail" to "false",
+                "sinceSeq" to "101",
+                "categories" to "PLAYBACK",
+                "minLevel" to "INFO",
+                "limit" to "2",
+            ),
+        )
+        assertTrue(paged.ok)
+        val pagedDto = AutomationJson.decodeFromString<PluginLogsToolResponse>(paged.json)
+        assertEquals("asc", pagedDto.order)
+        assertTrue(pagedDto.truncated)
+        assertEquals(103L, pagedDto.nextSeq)
+        assertEquals(listOf(102L, 103L), pagedDto.entries.map { it.seq })
+
+        // Filter by event + targetRequestId
+        val byEventAndReq = h.invokeHandler.handleInvoke(
+            session,
+            PluginTestToolNames.PLUGIN_LOGS,
+            mapOf(
+                "requestId" to "log-3",
+                "pluginId" to "mf_demo",
+                "event" to "scrobble_quarantined",
+                "targetRequestId" to "r-2",
+            ),
+        )
+        assertTrue(byEventAndReq.ok)
+        val evDto = AutomationJson.decodeFromString<PluginLogsToolResponse>(byEventAndReq.json)
+        assertEquals(1, evDto.totalCount)
+        assertFalse(evDto.truncated)
+        assertEquals(104L, evDto.nextSeq)
+        assertEquals("scrobble_quarantined", evDto.entries.single().event)
+
+        // Invalid order returns BAD_REQUEST
+        val badOrder = h.invokeHandler.handleInvoke(
+            session,
+            PluginTestToolNames.PLUGIN_LOGS,
+            mapOf("requestId" to "log-bad", "order" to "random"),
+        )
+        assertFalse(badOrder.ok)
+        assertEquals(AutomationErrorCodes.BAD_REQUEST, badOrder.errorCode)
+    }
+
+    @Test
+    fun `plugin test run supports flat param prefix and entity_meta returns redacted metadata`() = runTest {
+        val h = Harness(tempFolder.root)
+        h.sessionManager.startSession(
+            setOf(AdbAutomationScope.PLUGIN_TEST_READ, AdbAutomationScope.PLUGIN_TEST_PLAYBACK),
+            ttlMs = 120_000L,
+        )
+        val session = h.sessionManager.currentSnapshot()
+
+        // Flat param.<key> arguments work without playlist_write for runtime.hook.scrobble
+        val flatRun = h.invokeHandler.handleInvoke(
+            session,
+            PluginTestToolNames.PLUGIN_TEST_RUN,
+            mapOf(
+                "requestId" to "flat-1",
+                "pluginId" to "mf_demo",
+                "caseId" to "runtime.hook.scrobble",
+                "param.songId" to "song_101",
+                "param.submission" to "true",
+                "param.eventType" to "ended",
+                "param.playedDurationMs" to "120000",
+            ),
+        )
+        assertTrue("Expected flat scrobble run ok: ${flatRun.json}", flatRun.ok)
+        assertEquals("song_101", h.lastHookRequest?.params?.get("songId"))
+        assertEquals("ended", h.lastHookRequest?.params?.get("eventType"))
+        assertEquals("120000", h.lastHookRequest?.params?.get("playedDurationMs"))
+
+        // Step output includes redacted emittedEntityPreview and plugin.test.entity_meta redacts URLs/cookies/payload
+        val runDto = AutomationJson.decodeFromString<PluginTestRunToolResponse>(flatRun.json)
+        val preview = runDto.report.steps.single().emittedEntityPreview.single()
+        assertEquals("song", preview.type)
+        assertEquals("song_101", preview.entityId)
+
+        val metaRes = h.invokeHandler.handleInvoke(
+            session,
+            PluginTestToolNames.PLUGIN_TEST_ENTITY_META,
+            mapOf("requestId" to "meta-1", "entityRef" to preview.ref),
+        )
+        assertTrue(metaRes.ok)
+        assertFalse(metaRes.json.contains("never_leak_meta_payload"))
+        assertFalse(metaRes.json.contains("https://cdn.example.com"))
+        assertFalse(metaRes.json.contains("leak_url_tok"))
+        assertFalse(metaRes.json.contains("leak_sub_cookie"))
+        val metaDto = AutomationJson.decodeFromString<PluginTestEntityMetaToolResponse>(metaRes.json)
+        assertEquals(preview.ref, metaDto.ref)
+        assertEquals("song", metaDto.type)
+        assertEquals("song_101", metaDto.entityId)
+        assertTrue(metaDto.hasSourcePayload)
+
+        // Unknown entityRef returns NOT_FOUND
+        val unknownMeta = h.invokeHandler.handleInvoke(
+            session,
+            PluginTestToolNames.PLUGIN_TEST_ENTITY_META,
+            mapOf("requestId" to "meta-missing", "entityRef" to "ref_9999"),
+        )
+        assertFalse(unknownMeta.ok)
+        assertEquals(AutomationErrorCodes.NOT_FOUND, unknownMeta.errorCode)
     }
 }

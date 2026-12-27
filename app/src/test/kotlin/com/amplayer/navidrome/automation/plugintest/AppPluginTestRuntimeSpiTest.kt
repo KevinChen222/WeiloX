@@ -135,6 +135,7 @@ class AppPluginTestRuntimeSpiTest {
         override val displayName: String = "Demo Primary"
         override val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT
         val observedPriorities = mutableListOf<PluginTrafficPriority?>()
+        val scrobbleRequests = mutableListOf<PluginScrobbleRequest>()
         var nextFailure: Throwable? = null
         var receivedSourcePayload: String? = null
 
@@ -224,7 +225,11 @@ class AppPluginTestRuntimeSpiTest {
             recordContext()
             return Result.success(listOf(ResolvedArtworkMedia("https://cdn.example.com/art/$coverArtId.jpg")))
         }
-        override suspend fun scrobble(request: PluginScrobbleRequest): Result<Boolean> { recordContext(); return Result.success(true) }
+        override suspend fun scrobble(request: PluginScrobbleRequest): Result<Boolean> {
+            recordContext()
+            scrobbleRequests += request
+            return Result.success(true)
+        }
         override suspend fun getSimilarSongs(song: Song, count: Int): Result<ImmutableList<Song>> { recordContext(); return Result.success(persistentListOf(sampleSong)) }
         override suspend fun getRandomSongs(request: PluginRandomSongsRequest): Result<ImmutableList<Song>> { recordContext(); return Result.success(persistentListOf(sampleSong)) }
         override suspend fun updatePlaylistMetadata(playlist: Playlist, patch: PluginPlaylistMetadataPatch): Result<Playlist> { recordContext(); return Result.success(playlist.copy(name = patch.title ?: playlist.name)) }
@@ -523,5 +528,89 @@ class AppPluginTestRuntimeSpiTest {
         assertFalse(result.payloadJson.contains("host_only_secret_blob"))
         assertFalse(result.payloadJson.contains("secret_stream_token_999"))
         assertFalse(result.payloadJson.contains("raw_cookie_secret"))
+    }
+
+    @Test
+    fun `scrobble hook supports full flat params and itemsJson batch with cached refs and queryRedactedLogs returns newest window`() = runTest {
+        val source = FakeMusicSource(primaryServerId)
+        val manyLogs = (1..15).map { idx ->
+            PluginDiagnosticLogEntry(
+                timestampEpochMs = 1_000L + idx * 100L,
+                level = PluginLogLevel.INFO,
+                category = PluginLogCategory.PLAYBACK,
+                pluginId = "mf_demo",
+                event = "scrobble_delivered_ok",
+                message = "items=$idx",
+                seq = idx.toLong(),
+            )
+        }
+        val spi = buildSpi(source, logs = manyLogs)
+
+        // queryRedactedLogs returns the newest `limit` entries rather than oldest.
+        val newest5 = spi.queryRedactedLogs(pluginId = "mf_demo", limit = 5)
+        assertEquals(listOf(11L, 12L, 13L, 14L, 15L), newest5.map { it.seq })
+
+        val cachedSong1 = PluginTestCachedEntity(
+            refId = "ref_1", kind = PluginTestEntityKind.SONG, pluginId = "mf_demo",
+            serverId = primaryServerId.value, accountRef = "u42", entityId = "song_1",
+            title = "Track One", subtitle = "Artist One",
+            sourcePayloadJson = """{"opaque":"payload_1"}""",
+        )
+        val cachedSong2 = PluginTestCachedEntity(
+            refId = "ref_2", kind = PluginTestEntityKind.SONG, pluginId = "mf_demo",
+            serverId = primaryServerId.value, accountRef = "u42", entityId = "song_2",
+            title = "Track Two", subtitle = "Artist Two",
+            sourcePayloadJson = """{"opaque":"payload_2"}""",
+        )
+
+        // Batch itemsJson submission resolves per-item entityRefs preserving host-only sourcePayloadJson.
+        val batchOutcome = spi.executeHook(
+            PluginTestHookExecutionRequest(
+                requestId = "req-scrobble-batch",
+                runId = "run-1",
+                stepId = "s1",
+                pluginId = "mf_demo",
+                serverId = primaryServerId.value,
+                accountRef = "u42",
+                hookName = "scrobble",
+                layer = PluginTestLayer.RUNTIME,
+                params = mapOf(
+                    "submission" to "true",
+                    "itemsJson" to """[
+                        {"entityRef":"ref_1","playedAtEpochMs":1700000000000,"playedDurationMs":95000,"endReason":"completed","eventType":"ended","sourceContext":{"type":"album","sourceId":"alb_9","title":"Album 9"}},
+                        {"entityRef":"ref_2","playedAtEpochMs":1700000100000,"playedDurationMs":60000,"endReason":"skipped","eventType":"ended","sourceType":"playlist","sourceId":"pl_3","isOfflinePlayback":true}
+                    ]""",
+                ),
+                resolvedEntitiesByRef = mapOf("ref_1" to cachedSong1, "ref_2" to cachedSong2),
+            ),
+        )
+        assertTrue("Expected batch scrobble ok: ${batchOutcome.actual}", batchOutcome.ok)
+        assertEquals(2, batchOutcome.entityCount)
+        val sentBatch = source.scrobbleRequests.last()
+        assertTrue(sentBatch.submission)
+        assertEquals(2, sentBatch.items.size)
+        assertEquals("""{"opaque":"payload_1"}""", sentBatch.items[0].song.sourcePayloadJson)
+        assertEquals("alb_9", sentBatch.items[0].sourceContext?.sourceId)
+        assertEquals("""{"opaque":"payload_2"}""", sentBatch.items[1].song.sourcePayloadJson)
+        assertEquals(true, sentBatch.items[1].isOfflinePlayback)
+
+        // Sensitive key inside itemsJson must be rejected.
+        val sensitiveBatch = spi.executeHook(
+            PluginTestHookExecutionRequest(
+                requestId = "req-scrobble-bad",
+                runId = "run-1",
+                stepId = "s2",
+                pluginId = "mf_demo",
+                serverId = primaryServerId.value,
+                accountRef = "u42",
+                hookName = "scrobble",
+                layer = PluginTestLayer.RUNTIME,
+                params = mapOf(
+                    "itemsJson" to """[{"songId":"song_1","sourcePayloadJson":"{\"secret\":1}"}]""",
+                ),
+            ),
+        )
+        assertFalse(sensitiveBatch.ok)
+        assertEquals("seed_validation", sensitiveBatch.failedStage)
     }
 }

@@ -188,6 +188,31 @@ class PluginTestEntityRefCache private constructor(
         }
     }
 
+    fun inspectByRefId(refId: String): EntityRefLookupResult {
+        val cleanRef = refId.trim()
+        if (cleanRef.isEmpty()) return EntityRefLookupResult.Unknown(refId)
+        return synchronized(lock) {
+            val now = clock.elapsedRealtimeMillis()
+            val scopeIter = scopes.entries.iterator()
+            while (scopeIter.hasNext()) {
+                val bucket = scopeIter.next().value
+                val match = bucket[cleanRef]
+                if (match != null) {
+                    if (isExpired(match, now)) {
+                        bucket.remove(cleanRef)
+                        if (bucket.isEmpty()) scopeIter.remove()
+                        return@synchronized EntityRefLookupResult.Expired(cleanRef)
+                    }
+                    return@synchronized EntityRefLookupResult.Found(match)
+                }
+            }
+            EntityRefLookupResult.Unknown(cleanRef)
+        }
+    }
+
+    fun remainingTtlMs(entity: PluginTestCachedEntity): Long =
+        (ttlMs - (clock.elapsedRealtimeMillis() - entity.createdAtElapsedMs)).coerceAtLeast(0L)
+
     fun invalidatePlugin(pluginId: String): Int {
         val clean = pluginId.trim()
         if (clean.isEmpty()) return 0

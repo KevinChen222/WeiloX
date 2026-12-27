@@ -4,6 +4,8 @@ import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.database.PendingScrobbleRecord
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginScrobbleItem
 import com.amplayer.navidrome.core.source.PluginScrobblePolicy
@@ -41,6 +43,7 @@ internal class OfflineSyncDelivery internal constructor(
     private val delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
     private val maxPendingPerServer: Int = SyncMutationRepository.DEFAULT_MAX_PENDING_SCROBBLES_PER_SERVER,
     private val pendingTtlMs: Long = SyncMutationRepository.DEFAULT_PENDING_SCROBBLE_TTL_MS,
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) {
     private val drainMutex = Mutex()
     private val serverScrobbleLocks = ConcurrentHashMap<ServerId, Mutex>()
@@ -53,8 +56,16 @@ internal class OfflineSyncDelivery internal constructor(
 
     suspend fun drain(serverIds: List<ServerId>, canSend: suspend () -> Boolean = { true }): Outcome =
         drainMutex.withLock {
-            runSuspendCatching {
+            val promoted = runSuspendCatching {
                 repository.promoteOrphanScrobbleDrafts(activeDraftSessionKeysProvider())
+            }.getOrDefault(0)
+            if (promoted > 0) {
+                ScrobbleDiagnosticLogBridge.onDraftPromoted(
+                    logger = diagnosticLogger,
+                    serverId = serverIds.singleOrNull(),
+                    count = promoted,
+                    reason = "orphan_draft_recovery",
+                )
             }
             val cutoff = (epochClockMs() - pendingTtlMs).coerceAtLeast(0L)
             for (serverId in serverIds.distinct()) {
@@ -74,8 +85,16 @@ internal class OfflineSyncDelivery internal constructor(
 
     suspend fun sendOnlinePage(serverId: ServerId, canSend: suspend () -> Boolean) {
         if (!supportsScrobble(serverId) || !isHistorySyncEnabled(serverId) || !canSend()) return
-        runSuspendCatching {
+        val promoted = runSuspendCatching {
             repository.promoteOrphanScrobbleDrafts(activeDraftSessionKeysProvider())
+        }.getOrDefault(0)
+        if (promoted > 0) {
+            ScrobbleDiagnosticLogBridge.onDraftPromoted(
+                logger = diagnosticLogger,
+                serverId = serverId,
+                count = promoted,
+                reason = "orphan_draft_recovery",
+            )
         }
         val delivered = sendScrobblePage(serverId, canSend)
         if (delivered.deliveredItems > 0) {
@@ -160,6 +179,11 @@ internal class OfflineSyncDelivery internal constructor(
         }
         if (policy.requiresAuth && !isAuthenticated(serverId)) {
             diagnostics.pausedForUnauthenticated(serverId)
+            ScrobbleDiagnosticLogBridge.onBackoff(
+                logger = diagnosticLogger,
+                serverId = serverId,
+                reason = "unauthenticated",
+            )
             return PageResult(Outcome.COMPLETE)
         }
 
@@ -216,6 +240,12 @@ internal class OfflineSyncDelivery internal constructor(
         }
         budget.succeeded(serverId)
         diagnostics.recordServerDelivered(serverId = serverId, items = batch.size)
+        ScrobbleDiagnosticLogBridge.onDeliveredOk(
+            logger = diagnosticLogger,
+            serverId = serverId,
+            items = batch.size,
+            hasMore = page.size > pageSize,
+        )
         if (page.size > pageSize) return PageResult(Outcome.MORE, deliveredItems = batch.size)
         isolateScrobbles.remove(serverId)
         return PageResult(Outcome.COMPLETE, deliveredItems = batch.size)
@@ -246,23 +276,41 @@ internal class OfflineSyncDelivery internal constructor(
                 PluginErrorCode.AUTH_REQUIRED,
                 -> {
                     budget.failed(serverId, error)
+                    val cooldownUntil = budget.cooldownUntilMs(serverId)
                     diagnostics.paused(
                         serverId = serverId,
                         items = batch.size,
                         error = error,
                         isAuthPause = true,
-                        cooldownUntilElapsedMs = budget.cooldownUntilMs(serverId),
+                        cooldownUntilElapsedMs = cooldownUntil,
+                    )
+                    ScrobbleDiagnosticLogBridge.onBackoff(
+                        logger = diagnosticLogger,
+                        serverId = serverId,
+                        reason = "auth_pause",
+                        error = error,
+                        items = batch.size,
+                        cooldownMs = cooldownUntil?.let { (it - elapsedClockMs()).coerceAtLeast(0L) },
                     )
                     return Outcome.RETRY
                 }
                 PluginErrorCode.RATE_LIMITED -> {
                     budget.failed(serverId, error)
+                    val cooldownUntil = budget.cooldownUntilMs(serverId)
                     diagnostics.paused(
                         serverId = serverId,
                         items = batch.size,
                         error = error,
                         isAuthPause = false,
-                        cooldownUntilElapsedMs = budget.cooldownUntilMs(serverId),
+                        cooldownUntilElapsedMs = cooldownUntil,
+                    )
+                    ScrobbleDiagnosticLogBridge.onBackoff(
+                        logger = diagnosticLogger,
+                        serverId = serverId,
+                        reason = "rate_limited",
+                        error = error,
+                        items = batch.size,
+                        cooldownMs = cooldownUntil?.let { (it - elapsedClockMs()).coerceAtLeast(0L) },
                     )
                     return Outcome.RETRY
                 }
@@ -272,12 +320,35 @@ internal class OfflineSyncDelivery internal constructor(
         if (error is ScrobbleRejectedFalseException) {
             if (batch.size != 1) {
                 diagnostics.retained(batch.size, error, serverId)
+                ScrobbleDiagnosticLogBridge.onReturnedFalse(
+                    logger = diagnosticLogger,
+                    serverId = serverId,
+                    phase = "delivery",
+                    items = batch.size,
+                    action = "isolate",
+                )
                 isolateScrobbles.add(serverId)
                 return Outcome.MORE
             }
-            if (batch.single().retryCount >= MAX_FALSE_REJECTION_RETRIES) {
-                withContext(NonCancellable) { repository.quarantineScrobble(batch.single().id) }
+            val single = batch.single()
+            if (single.retryCount >= MAX_FALSE_REJECTION_RETRIES) {
+                withContext(NonCancellable) { repository.quarantineScrobble(single.id) }
                 diagnostics.quarantined(error, serverId)
+                ScrobbleDiagnosticLogBridge.onReturnedFalse(
+                    logger = diagnosticLogger,
+                    serverId = serverId,
+                    phase = "delivery",
+                    items = 1,
+                    action = "quarantine",
+                    retryCount = single.retryCount,
+                )
+                ScrobbleDiagnosticLogBridge.onQuarantined(
+                    logger = diagnosticLogger,
+                    serverId = serverId,
+                    reason = "returned_false",
+                    error = error,
+                    retryCount = single.retryCount,
+                )
                 budget.succeeded(serverId)
                 if (hasMore) return Outcome.MORE
                 isolateScrobbles.remove(serverId)
@@ -286,6 +357,24 @@ internal class OfflineSyncDelivery internal constructor(
             budget.failed(serverId, error)
             diagnostics.retained(batch.size, error, serverId)
             repository.incrementScrobbleRetry(ids)
+            val nextRetry = single.retryCount + 1
+            ScrobbleDiagnosticLogBridge.onReturnedFalse(
+                logger = diagnosticLogger,
+                serverId = serverId,
+                phase = "delivery",
+                items = 1,
+                action = "backoff",
+                retryCount = nextRetry,
+            )
+            ScrobbleDiagnosticLogBridge.onBackoff(
+                logger = diagnosticLogger,
+                serverId = serverId,
+                reason = "returned_false",
+                error = error,
+                items = 1,
+                nextRetryCount = nextRetry,
+                cooldownMs = budget.cooldownUntilMs(serverId)?.let { (it - elapsedClockMs()).coerceAtLeast(0L) },
+            )
             return Outcome.RETRY
         }
         if (error.isDefinitiveItemRejection()) {
@@ -294,8 +383,16 @@ internal class OfflineSyncDelivery internal constructor(
                 isolateScrobbles.add(serverId)
                 return Outcome.MORE
             }
-            withContext(NonCancellable) { repository.quarantineScrobble(batch.single().id) }
+            val single = batch.single()
+            withContext(NonCancellable) { repository.quarantineScrobble(single.id) }
             diagnostics.quarantined(error, serverId)
+            ScrobbleDiagnosticLogBridge.onQuarantined(
+                logger = diagnosticLogger,
+                serverId = serverId,
+                reason = "definitive_rejection",
+                error = error,
+                retryCount = single.retryCount,
+            )
             budget.succeeded(serverId)
             if (hasMore) return Outcome.MORE
             isolateScrobbles.remove(serverId)
@@ -304,6 +401,15 @@ internal class OfflineSyncDelivery internal constructor(
         budget.failed(serverId, error)
         diagnostics.retained(batch.size, error, serverId)
         repository.incrementScrobbleRetry(ids)
+        ScrobbleDiagnosticLogBridge.onBackoff(
+            logger = diagnosticLogger,
+            serverId = serverId,
+            reason = "retry_backoff",
+            error = error,
+            items = batch.size,
+            nextRetryCount = batch.minOf { it.retryCount } + 1,
+            cooldownMs = budget.cooldownUntilMs(serverId)?.let { (it - elapsedClockMs()).coerceAtLeast(0L) },
+        )
         return Outcome.RETRY
     }
 

@@ -19,7 +19,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
- * Canonical identifiers for all 12 host-audited plugin testing automation tools registered via
+ * Canonical identifiers for all 13 host-audited plugin testing automation tools registered via
  * `@IntoSet AutomationToolContributor`.
  */
 object PluginTestToolNames {
@@ -34,6 +34,7 @@ object PluginTestToolNames {
     const val PLUGIN_TEST_RESULT: String = "plugin.test.result"
     const val PLUGIN_TEST_CANCEL: String = "plugin.test.cancel"
     const val PLUGIN_TEST_REPORT: String = "plugin.test.report"
+    const val PLUGIN_TEST_ENTITY_META: String = "plugin.test.entity_meta"
     const val PLUGIN_LOGS: String = "plugin.logs"
 
     val ALL: Set<String> = linkedSetOf(
@@ -48,6 +49,7 @@ object PluginTestToolNames {
         PLUGIN_TEST_RESULT,
         PLUGIN_TEST_CANCEL,
         PLUGIN_TEST_REPORT,
+        PLUGIN_TEST_ENTITY_META,
         PLUGIN_LOGS,
     )
 }
@@ -154,12 +156,32 @@ data class PluginTestReportToolResponse(
 )
 
 @Serializable
+data class PluginTestEntityMetaToolResponse(
+    val ok: Boolean = true,
+    val protocolVersion: Int = PLUGIN_TEST_PROTOCOL_VERSION,
+    val requestId: String,
+    val ref: String,
+    val type: String,
+    val entityId: String,
+    val pluginId: String,
+    val serverId: String,
+    val title: String? = null,
+    val subtitle: String? = null,
+    val hasSourcePayload: Boolean = false,
+    val runId: String? = null,
+    val remainingTtlMs: Long = 0L,
+)
+
+@Serializable
 data class PluginLogsToolResponse(
     val ok: Boolean = true,
     val protocolVersion: Int = PLUGIN_TEST_PROTOCOL_VERSION,
     val requestId: String,
     val pluginId: String? = null,
+    val order: String = "desc",
     val totalCount: Int,
+    val nextSeq: Long? = null,
+    val truncated: Boolean = false,
     val entries: List<PluginDiagnosticLogEntry> = emptyList(),
 )
 

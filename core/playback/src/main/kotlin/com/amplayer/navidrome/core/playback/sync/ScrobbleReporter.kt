@@ -3,6 +3,8 @@ package com.amplayer.navidrome.core.playback.sync
 import com.amplayer.navidrome.core.database.PendingScrobbleRecord
 import com.amplayer.navidrome.core.database.SyncMutationRepository
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginScrobblePolicy
 import com.amplayer.navidrome.core.source.ScrobbleEventType
 import com.amplayer.navidrome.core.source.ScrobbleSongSnapshotCodec
@@ -25,6 +27,7 @@ internal class ScrobbleReporter(
     private val epochClockMs: () -> Long = System::currentTimeMillis,
     private val maxPendingPerServer: Int = SyncMutationRepository.DEFAULT_MAX_PENDING_SCROBBLES_PER_SERVER,
     private val pendingTtlMs: Long = SyncMutationRepository.DEFAULT_PENDING_SCROBBLE_TTL_MS,
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
     private val deliverOnlinePage: suspend (ServerId) -> Unit = {},
 ) : ScrobbleSubmissionSink {
     private val writeMutex = Mutex()
@@ -149,6 +152,14 @@ internal class ScrobbleReporter(
                 recentlyAccepted.add(dedupKey)
             }
             diagnostics.queued(record.serverId)
+            ScrobbleDiagnosticLogBridge.onEnqueued(
+                logger = diagnosticLogger,
+                serverId = record.serverId,
+                eventType = record.eventType,
+                mediaType = record.mediaType,
+                endReason = record.endReason,
+                isOffline = record.isOfflinePlayback,
+            )
             attemptSync { scheduler.scheduleSync() }
             Persistence.ACCEPTED
         }

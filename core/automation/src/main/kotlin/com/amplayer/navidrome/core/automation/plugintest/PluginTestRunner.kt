@@ -111,6 +111,9 @@ class PluginTestRunner private constructor(
     private val runsById = LinkedHashMap<String, TrackedRun>()
     private val runIdByRequestId = LinkedHashMap<String, String>()
 
+    internal val cachedEntityRefs: PluginTestEntityRefCache
+        get() = entityRefCache
+
     suspend fun runSuite(
         requestId: String,
         pluginId: String,
@@ -288,7 +291,7 @@ class PluginTestRunner private constructor(
         registerTrackedRun(tracked)
 
         val needsPlayback = resolvedSteps.any { (_, def) ->
-            AdbAutomationScope.PLUGIN_TEST_PLAYBACK in def.requiredScopes
+            AdbAutomationScope.PLUGIN_TEST_PLAYBACK in def.requiredScopes && def.hookName != "scrobble"
         }
         val playbackSnapshot = if (needsPlayback && restorePlaybackContext && playbackSpi != null) {
             runSuspendCatching { playbackSpi.capturePlaybackContext() }.getOrNull()

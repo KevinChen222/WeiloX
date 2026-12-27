@@ -102,6 +102,7 @@ data class PluginTestHookExecutionRequest(
     val params: Map<String, String> = emptyMap(),
     val resolvedEntity: PluginTestCachedEntity? = null,
     val secondaryEntity: PluginTestCachedEntity? = null,
+    val resolvedEntitiesByRef: Map<String, PluginTestCachedEntity> = emptyMap(),
     val maxHttpRequests: Int = DEFAULT_STEP_HTTP_BUDGET,
     val bypassCache: Boolean = false,
 ) {
@@ -167,6 +168,17 @@ interface PluginTestRuntimeSpi {
         endEpochMs: Long? = null,
         limit: Int = DEFAULT_LOG_LIMIT,
     ): List<PluginDiagnosticLogEntry>
+
+    suspend fun queryRedactedLogsSnapshot(
+        pluginId: String? = null,
+        startEpochMs: Long? = null,
+        endEpochMs: Long? = null,
+    ): List<PluginDiagnosticLogEntry> = queryRedactedLogs(
+        pluginId = pluginId,
+        startEpochMs = startEpochMs,
+        endEpochMs = endEpochMs,
+        limit = MAX_LOG_LIMIT,
+    )
 
     companion object {
         const val DEFAULT_LOG_LIMIT: Int = 200

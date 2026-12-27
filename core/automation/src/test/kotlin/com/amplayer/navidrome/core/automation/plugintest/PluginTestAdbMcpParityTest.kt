@@ -24,6 +24,7 @@ import com.amplayer.navidrome.core.source.PluginDiagnosticLogEntry
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
+import com.amplayer.navidrome.core.source.plugin.testing.PluginTestEntityKind
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
@@ -128,6 +129,14 @@ class PluginTestAdbMcpParityTest {
                     ok = true,
                     actual = "ok Cookie: sid=secret_parity_cookie",
                     entityCount = 1,
+                    emittedEntities = listOf(
+                        PluginTestProducedEntity(
+                            kind = PluginTestEntityKind.SONG,
+                            entityId = "song_parity_1",
+                            title = "Parity Song https://cdn.example.com/p.mp3?token=parity_url_tok",
+                            sourcePayloadJson = """{"opaque":"secret_parity_payload"}""",
+                        ),
+                    ),
                 )
 
             override suspend fun queryRedactedLogs(
@@ -324,6 +333,24 @@ class PluginTestAdbMcpParityTest {
         assertFalse(mcpRunRes.text.contains("secret_parity_cookie"))
         val adbRunId = AutomationJson.decodeFromString<PluginTestRunToolResponse>(adbRunRes.json).report.runId
         val mcpRunId = AutomationJson.decodeFromString<PluginTestRunToolResponse>(mcpRunRes.text).report.runId
+        val adbRef = AutomationJson.decodeFromString<PluginTestRunToolResponse>(adbRunRes.json).report.steps.single().emittedEntityPreview.single().ref
+        val mcpRef = AutomationJson.decodeFromString<PluginTestRunToolResponse>(mcpRunRes.text).report.steps.single().emittedEntityPreview.single().ref
+
+        // plugin.test.entity_meta parity + redaction across ADB & MCP
+        val adbMeta = adbDispatcher.dispatchCall("invoke", PluginTestToolNames.PLUGIN_TEST_ENTITY_META, mapOf("requestId" to "a-meta", "entityRef" to adbRef))
+        val mcpMeta = mcpCallTool(port, token, PluginTestToolNames.PLUGIN_TEST_ENTITY_META, mapOf("requestId" to "m-meta", "entityRef" to mcpRef))
+        assertTrue(adbMeta.ok)
+        assertFalse(mcpMeta.isError)
+        assertFalse(adbMeta.json.contains("secret_parity_payload"))
+        assertFalse(mcpMeta.text.contains("secret_parity_payload"))
+        assertFalse(adbMeta.json.contains("https://cdn.example.com"))
+        assertFalse(mcpMeta.text.contains("https://cdn.example.com"))
+        val adbMetaDto = AutomationJson.decodeFromString<PluginTestEntityMetaToolResponse>(adbMeta.json)
+        val mcpMetaDto = AutomationJson.decodeFromString<PluginTestEntityMetaToolResponse>(mcpMeta.text)
+        assertEquals(adbMetaDto.entityId, mcpMetaDto.entityId)
+        assertEquals(adbMetaDto.type, mcpMetaDto.type)
+        assertTrue(adbMetaDto.hasSourcePayload)
+        assertTrue(mcpMetaDto.hasSourcePayload)
 
         val adbSuite = adbDispatcher.dispatchCall(
             "invoke", PluginTestToolNames.PLUGIN_TEST_SUITE,

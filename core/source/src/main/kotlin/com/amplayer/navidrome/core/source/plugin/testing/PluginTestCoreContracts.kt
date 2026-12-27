@@ -375,7 +375,17 @@ object PluginTestSanitizer {
         }
     }
 
+    private val URL_STRIP_REGEX = Regex("""https?://[^\s"'<>)\]]+""", RegexOption.IGNORE_CASE)
+
     fun sanitizeOptionalText(raw: String?): String? = raw?.let(::sanitizeText)
+
+    fun redactUrlsAndSecrets(raw: String): String {
+        if (raw.isEmpty()) return raw
+        val withoutUrls = URL_STRIP_REGEX.replace(raw, "[REDACTED_URL]")
+        return sanitizeText(withoutUrls)
+    }
+
+    fun redactOptionalUrlsAndSecrets(raw: String?): String? = raw?.let(::redactUrlsAndSecrets)
 
     fun sanitizeStringList(items: List<String>): List<String> =
         if (items.isEmpty()) emptyList() else items.map(::sanitizeText)
