@@ -79,6 +79,33 @@ interface SyncMutationDao {
 
     @Query(
         """
+        SELECT COUNT(*) FROM pending_scrobbles
+        WHERE serverId = :serverId AND retryCount < 0
+        """,
+    )
+    suspend fun countQuarantinedScrobbles(serverId: String): Int
+
+    @Query("SELECT DISTINCT serverId FROM pending_scrobbles")
+    suspend fun listScrobbleServerIds(): List<String>
+
+    @Query(
+        """
+        DELETE FROM pending_scrobbles
+        WHERE serverId = :serverId AND retryCount >= 0
+        """,
+    )
+    suspend fun deletePendingScrobblesByServer(serverId: String): Int
+
+    @Query(
+        """
+        DELETE FROM pending_scrobbles
+        WHERE serverId = :serverId AND retryCount < 0
+        """,
+    )
+    suspend fun deleteQuarantinedScrobblesByServer(serverId: String): Int
+
+    @Query(
+        """
         DELETE FROM pending_scrobbles
         WHERE serverId = :serverId AND sessionKey = :sessionKey AND isDraft = 1
         """,

@@ -477,6 +477,38 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
         override suspend fun countPendingScrobbles(serverId: String): Int =
             scrobbles.values.count { it.serverId == serverId && it.retryCount >= 0 && !it.isDraft }
 
+        override suspend fun countQuarantinedScrobbles(serverId: String): Int =
+            scrobbles.values.count { it.serverId == serverId && it.retryCount < 0 }
+
+        override suspend fun listScrobbleServerIds(): List<String> =
+            scrobbles.values.map { it.serverId }.distinct()
+
+        override suspend fun deletePendingScrobblesByServer(serverId: String): Int {
+            var removed = 0
+            val iter = scrobbles.entries.iterator()
+            while (iter.hasNext()) {
+                val v = iter.next().value
+                if (v.serverId == serverId && v.retryCount >= 0) {
+                    iter.remove()
+                    removed++
+                }
+            }
+            return removed
+        }
+
+        override suspend fun deleteQuarantinedScrobblesByServer(serverId: String): Int {
+            var removed = 0
+            val iter = scrobbles.entries.iterator()
+            while (iter.hasNext()) {
+                val v = iter.next().value
+                if (v.serverId == serverId && v.retryCount < 0) {
+                    iter.remove()
+                    removed++
+                }
+            }
+            return removed
+        }
+
         override suspend fun deleteScrobbleDraft(serverId: String, sessionKey: String) {
             scrobbles.entries.removeIf {
                 it.value.serverId == serverId && it.value.sessionKey == sessionKey && it.value.isDraft

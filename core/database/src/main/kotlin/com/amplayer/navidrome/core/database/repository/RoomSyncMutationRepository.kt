@@ -78,6 +78,24 @@ class RoomSyncMutationRepository @Inject constructor(
     override suspend fun countPendingScrobbles(serverId: ServerId): Int =
         syncMutationDao.countPendingScrobbles(serverId.value)
 
+    override suspend fun countQuarantinedScrobbles(serverId: ServerId): Int =
+        syncMutationDao.countQuarantinedScrobbles(serverId.value)
+
+    override suspend fun listScrobbleOutboxServerIds(): List<ServerId> =
+        syncMutationDao.listScrobbleServerIds()
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .map(::ServerId)
+            .toList()
+
+    override suspend fun clearPendingScrobbles(serverId: ServerId): Int =
+        syncMutationDao.deletePendingScrobblesByServer(serverId.value)
+
+    override suspend fun clearQuarantinedScrobbles(serverId: ServerId): Int =
+        syncMutationDao.deleteQuarantinedScrobblesByServer(serverId.value)
+
     override suspend fun getPendingScrobbles(
         serverId: ServerId,
         limit: Int,

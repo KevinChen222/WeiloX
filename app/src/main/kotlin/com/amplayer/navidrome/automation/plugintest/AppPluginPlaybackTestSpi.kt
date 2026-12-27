@@ -37,6 +37,7 @@ class AppPluginPlaybackTestSpi internal constructor(
     private val playbackController: PlaybackController,
     private val pluginLyricsResolver: PluginLyricsResolver?,
     private val clock: MonotonicClock,
+    private val streamMusicMuteGuard: TestStreamMusicMuteGuard,
     private val progressObserveWindowMs: Long,
     private val controlTransitionTimeoutMs: Long,
 ) : PluginPlaybackTestSpi {
@@ -46,10 +47,12 @@ class AppPluginPlaybackTestSpi internal constructor(
         playbackController: PlaybackController,
         pluginLyricsResolver: PluginLyricsResolver,
         clock: MonotonicClock,
+        streamMusicMuteGuard: TestStreamMusicMuteGuard,
     ) : this(
         playbackController = playbackController,
         pluginLyricsResolver = pluginLyricsResolver,
         clock = clock,
+        streamMusicMuteGuard = streamMusicMuteGuard,
         progressObserveWindowMs = DEFAULT_PROGRESS_OBSERVE_MS,
         controlTransitionTimeoutMs = DEFAULT_CONTROL_TRANSITION_TIMEOUT_MS,
     )
@@ -118,7 +121,12 @@ class AppPluginPlaybackTestSpi internal constructor(
             }.isSuccess
         }
 
-    override suspend fun testTrackPlayback(request: PluginPlaybackTestRequest): PluginPlaybackTestOutcome {
+    override suspend fun testTrackPlayback(request: PluginPlaybackTestRequest): PluginPlaybackTestOutcome =
+        streamMusicMuteGuard.withMutedIfRequested(request.muteDuringTest) {
+            testTrackPlaybackInternal(request)
+        }.value
+
+    private suspend fun testTrackPlaybackInternal(request: PluginPlaybackTestRequest): PluginPlaybackTestOutcome {
         val startMono = clock.elapsedRealtimeMillis()
         val effectiveTimeoutMs = request.timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
         val song = Song(
@@ -457,12 +465,14 @@ class AppPluginPlaybackTestSpi internal constructor(
             playbackController: PlaybackController,
             pluginLyricsResolver: PluginLyricsResolver? = null,
             clock: MonotonicClock = MonotonicClock { System.nanoTime() / 1_000_000L },
+            streamMusicMuteGuard: TestStreamMusicMuteGuard = TestStreamMusicMuteGuard.NoOp,
             progressObserveWindowMs: Long = 200L,
             controlTransitionTimeoutMs: Long = 500L,
         ): AppPluginPlaybackTestSpi = AppPluginPlaybackTestSpi(
             playbackController = playbackController,
             pluginLyricsResolver = pluginLyricsResolver,
             clock = clock,
+            streamMusicMuteGuard = streamMusicMuteGuard,
             progressObserveWindowMs = progressObserveWindowMs,
             controlTransitionTimeoutMs = controlTransitionTimeoutMs,
         )

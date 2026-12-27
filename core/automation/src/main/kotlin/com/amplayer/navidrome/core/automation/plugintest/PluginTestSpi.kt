@@ -198,6 +198,7 @@ data class PluginPlaybackTestRequest(
     val seekTargetMs: Long? = null,
     val verifyPauseResume: Boolean = true,
     val verifyLyricsSync: Boolean = false,
+    val muteDuringTest: Boolean = false,
     val timeoutMs: Long = DEFAULT_PLAYBACK_TIMEOUT_MS,
 ) {
     companion object {
