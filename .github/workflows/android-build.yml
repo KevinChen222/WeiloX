@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Release mode: promote_stable (fast, no rebuild), prerelease (build & publish Pre-release), stable (build & publish Stable)'
+        description: 'Release mode: promote_stable (fast, no rebuild), prerelease (build & publish App Test Pre-release), stable (build & publish App Stable), publish_plugin (verify & publish official Navidrome plugin)'
         required: true
         default: 'promote_stable'
         type: choice
@@ -15,6 +15,7 @@ on:
           - promote_stable
           - prerelease
           - stable
+          - publish_plugin
       promote_tag:
         description: 'Existing release tag to promote when mode=promote_stable (leave blank to auto-select latest Pre-release)'
         required: false
@@ -45,6 +46,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout release helper scripts
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
       - name: Resolve and promote target release to Stable
         id: promote
         env:
@@ -60,41 +66,7 @@ jobs:
             --limit 200 \
             --json tagName,isDraft,isPrerelease,isLatest,publishedAt,createdAt,name)"
 
-          TARGET_TAG="$(RELEASES_JSON="${RELEASES_JSON}" INPUT_PROMOTE_TAG="${INPUT_PROMOTE_TAG}" python3 - <<'PY'
-          import json, os, re, sys
-
-          releases = [r for r in json.loads(os.environ["RELEASES_JSON"]) if not r.get("isDraft")]
-          req = os.environ.get("INPUT_PROMOTE_TAG", "").strip()
-
-          def ver_key(tag: str):
-              m = re.match(r"^v?(\d+(?:\.\d+)*)", tag or "")
-              if not m:
-                  return (0, ())
-              return (1, tuple(int(p) for p in m.group(1).split(".")))
-
-          if req:
-              by_tag = {r["tagName"]: r for r in releases}
-              if req in by_tag:
-                  print(req)
-                  sys.exit(0)
-              if not req.startswith("v") and f"v{req}" in by_tag:
-                  print(f"v{req}")
-                  sys.exit(0)
-              sys.stderr.write(f"ERROR: Requested promote_tag '{req}' was not found among published GitHub Releases.\n")
-              sys.exit(1)
-
-          prereleases = [r for r in releases if r.get("isPrerelease")]
-          if not prereleases:
-              sys.stderr.write("ERROR: No published Pre-release found to promote. Specify promote_tag or push a build first.\n")
-              sys.exit(1)
-
-          prereleases.sort(
-              key=lambda r: (r.get("publishedAt") or r.get("createdAt") or "", ver_key(r.get("tagName", ""))),
-              reverse=True,
-          )
-          print(prereleases[0]["tagName"])
-          PY
-          )"
+          TARGET_TAG="$(printf '%s' "${RELEASES_JSON}" | python3 scripts/release_retention.py select-promote --requested-tag "${INPUT_PROMOTE_TAG}")"
 
           echo "Promoting release tag: ${TARGET_TAG}"
 
@@ -160,7 +132,7 @@ jobs:
 
           echo "promoted_tag=${TARGET_TAG}" >> "${GITHUB_OUTPUT}"
 
-      - name: Enforce 2-release retention (1 Stable + at most 1 Pre-release)
+      - name: Enforce 3-release retention & display order (stable -> plugin -> test)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTIVE_TAG: ${{ steps.promote.outputs.promoted_tag }}
@@ -168,112 +140,28 @@ jobs:
         run: |
           set -euo pipefail
 
-          RELEASES_JSON="$(gh release list \
+          RESULT_JSON="$(python3 scripts/release_retention.py apply \
             --repo "${GITHUB_REPOSITORY}" \
-            --exclude-drafts \
-            --limit 200 \
-            --json tagName,isDraft,isPrerelease,isLatest,publishedAt,createdAt,name)"
+            --active-tag "${ACTIVE_TAG}" \
+            --action-channel "${ACTION_CHANNEL}")"
 
-          PLAN_JSON="$(RELEASES_JSON="${RELEASES_JSON}" ACTIVE_TAG="${ACTIVE_TAG}" ACTION_CHANNEL="${ACTION_CHANNEL}" python3 - <<'PY'
-          import json, os, re
-
-          releases = [r for r in json.loads(os.environ["RELEASES_JSON"]) if not r.get("isDraft")]
-          active_tag = os.environ["ACTIVE_TAG"]
-          action_channel = os.environ["ACTION_CHANNEL"]
-
-          def parse_ver(tag: str):
-              m = re.match(r"^v?(\d+(?:\.\d+)*)$", (tag or "").strip())
-              if not m:
-                  return None
-              return tuple(int(p) for p in m.group(1).split("."))
-
-          def sort_key(r):
-              ver = parse_ver(r.get("tagName", ""))
-              return (
-                  r.get("publishedAt") or r.get("createdAt") or "",
-                  1 if ver is not None else 0,
-                  ver or (),
-              )
-
-          stables = sorted([r for r in releases if not r.get("isPrerelease")], key=sort_key, reverse=True)
-          prereleases = sorted([r for r in releases if r.get("isPrerelease")], key=sort_key, reverse=True)
-
-          kept_stable = None
-          if stables:
-              if action_channel == "stable":
-                  kept_stable = next((r for r in stables if r["tagName"] == active_tag), None)
-              if kept_stable is None:
-                  kept_stable = next((r for r in stables if r.get("isLatest")), None)
-              if kept_stable is None:
-                  kept_stable = stables[0]
-
-          kept_prerelease = None
-          if action_channel == "prerelease":
-              kept_prerelease = next((r for r in prereleases if r["tagName"] == active_tag), None)
-          elif kept_stable is not None:
-              stable_tag = kept_stable["tagName"]
-              stable_ver = parse_ver(stable_tag)
-              stable_time = kept_stable.get("publishedAt") or kept_stable.get("createdAt") or ""
-              newer_prereleases = []
-              for p in prereleases:
-                  p_tag = p["tagName"]
-                  if p_tag == stable_tag:
-                      continue
-                  p_ver = parse_ver(p_tag)
-                  p_time = p.get("publishedAt") or p.get("createdAt") or ""
-                  if p_ver is not None and stable_ver is not None and p_ver <= stable_ver:
-                      continue
-                  if p_time and stable_time and p_time <= stable_time:
-                      continue
-                  newer_prereleases.append(p)
-              if newer_prereleases:
-                  kept_prerelease = newer_prereleases[0]
-
-          kept_tags = {r["tagName"] for r in (kept_stable, kept_prerelease) if r is not None}
-          delete_tags = [r["tagName"] for r in releases if r["tagName"] not in kept_tags]
-          ensure_latest_tag = (
-              kept_stable["tagName"]
-              if kept_stable is not None and not kept_stable.get("isLatest")
-              else ""
-          )
-
-          print(json.dumps({
-              "kept_stable": kept_stable["tagName"] if kept_stable else "",
-              "kept_prerelease": kept_prerelease["tagName"] if kept_prerelease else "",
-              "ensure_latest_tag": ensure_latest_tag,
-              "delete_tags": delete_tags,
-          }))
-          PY
-          )"
-
-          KEPT_STABLE="$(printf '%s' "${PLAN_JSON}" | jq -r '.kept_stable')"
-          KEPT_PRERELEASE="$(printf '%s' "${PLAN_JSON}" | jq -r '.kept_prerelease')"
-          ENSURE_LATEST_TAG="$(printf '%s' "${PLAN_JSON}" | jq -r '.ensure_latest_tag')"
-
-          if [ -n "${ENSURE_LATEST_TAG}" ]; then
-            echo "Ensuring Stable release ${ENSURE_LATEST_TAG} is marked --latest"
-            gh release edit "${ENSURE_LATEST_TAG}" --repo "${GITHUB_REPOSITORY}" --latest
-          fi
-
-          DELETED_TAGS=()
-          while IFS= read -r del_tag; do
-            [ -n "${del_tag}" ] || continue
-            echo "Pruning historical GitHub Release object (preserving git tag): ${del_tag}"
-            gh release delete "${del_tag}" --repo "${GITHUB_REPOSITORY}" --yes
-            DELETED_TAGS+=("${del_tag}")
-          done < <(printf '%s' "${PLAN_JSON}" | jq -r '.delete_tags[]')
+          KEPT_STABLE="$(printf '%s' "${RESULT_JSON}" | jq -r '.kept_stable')"
+          KEPT_PLUGIN="$(printf '%s' "${RESULT_JSON}" | jq -r '.kept_plugin')"
+          KEPT_TEST="$(printf '%s' "${RESULT_JSON}" | jq -r '.kept_test')"
+          DISPLAY_ORDER="$(printf '%s' "${RESULT_JSON}" | jq -r '.display_order | join(" -> ")')"
+          DELETED_LIST="$(printf '%s' "${RESULT_JSON}" | jq -r '.deleted_tags | join(" ")')"
+          REPUBLISHED_LIST="$(printf '%s' "${RESULT_JSON}" | jq -r '.republished_tags | join(" ")')"
 
           {
             echo "## WeiloX Stable Promotion Summary"
             echo ""
             echo "- **Promoted Tag**: \`${ACTIVE_TAG}\` (zero rebuild; APKs & signature unchanged)"
+            echo "- **Display Order (top -> bottom)**: \`${DISPLAY_ORDER:-none}\`"
             echo "- **Retained Stable (Latest)**: \`${KEPT_STABLE:-none}\`"
-            echo "- **Retained Pre-release**: \`${KEPT_PRERELEASE:-none}\`"
-            if [ "${#DELETED_TAGS[@]}" -gt 0 ]; then
-              echo "- **Pruned Release Objects (git tags preserved)**: \`${DELETED_TAGS[*]}\`"
-            else
-              echo "- **Pruned Release Objects**: none"
-            fi
+            echo "- **Retained Official Navidrome Plugin**: \`${KEPT_PLUGIN:-none}\`"
+            echo "- **Retained Test Pre-release**: \`${KEPT_TEST:-none}\`"
+            echo "- **Reordered (Republished Preserving Tag)**: \`${REPUBLISHED_LIST:-none}\`"
+            echo "- **Pruned Release Objects (git tags preserved)**: \`${DELETED_LIST:-none}\`"
           } >> "${GITHUB_STEP_SUMMARY}"
 
   build_and_publish:
@@ -891,7 +779,7 @@ jobs:
 
           echo "skipped_publish=false" >> "${GITHUB_OUTPUT}"
 
-      - name: Enforce 2-release retention (1 Stable + at most 1 Pre-release)
+      - name: Enforce 3-release retention & display order (stable -> plugin -> test)
         if: ${{ steps.preflight.outputs.should_skip != 'true' && steps.publish.outputs.skipped_publish != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -902,100 +790,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          RELEASES_JSON="$(gh release list \
+          RESULT_JSON="$(python3 scripts/release_retention.py apply \
             --repo "${GITHUB_REPOSITORY}" \
-            --exclude-drafts \
-            --limit 200 \
-            --json tagName,isDraft,isPrerelease,isLatest,publishedAt,createdAt,name)"
+            --active-tag "${ACTIVE_TAG}" \
+            --action-channel "${ACTION_CHANNEL}")"
 
-          PLAN_JSON="$(RELEASES_JSON="${RELEASES_JSON}" ACTIVE_TAG="${ACTIVE_TAG}" ACTION_CHANNEL="${ACTION_CHANNEL}" python3 - <<'PY'
-          import json, os, re
-
-          releases = [r for r in json.loads(os.environ["RELEASES_JSON"]) if not r.get("isDraft")]
-          active_tag = os.environ["ACTIVE_TAG"]
-          action_channel = os.environ["ACTION_CHANNEL"]
-
-          def parse_ver(tag: str):
-              m = re.match(r"^v?(\d+(?:\.\d+)*)$", (tag or "").strip())
-              if not m:
-                  return None
-              return tuple(int(p) for p in m.group(1).split("."))
-
-          def sort_key(r):
-              ver = parse_ver(r.get("tagName", ""))
-              return (
-                  r.get("publishedAt") or r.get("createdAt") or "",
-                  1 if ver is not None else 0,
-                  ver or (),
-              )
-
-          stables = sorted([r for r in releases if not r.get("isPrerelease")], key=sort_key, reverse=True)
-          prereleases = sorted([r for r in releases if r.get("isPrerelease")], key=sort_key, reverse=True)
-
-          kept_stable = None
-          if stables:
-              if action_channel == "stable":
-                  kept_stable = next((r for r in stables if r["tagName"] == active_tag), None)
-              if kept_stable is None:
-                  kept_stable = next((r for r in stables if r.get("isLatest")), None)
-              if kept_stable is None:
-                  kept_stable = stables[0]
-
-          kept_prerelease = None
-          if action_channel == "prerelease":
-              kept_prerelease = next((r for r in prereleases if r["tagName"] == active_tag), None)
-          elif kept_stable is not None:
-              stable_tag = kept_stable["tagName"]
-              stable_ver = parse_ver(stable_tag)
-              stable_time = kept_stable.get("publishedAt") or kept_stable.get("createdAt") or ""
-              newer_prereleases = []
-              for p in prereleases:
-                  p_tag = p["tagName"]
-                  if p_tag == stable_tag:
-                      continue
-                  p_ver = parse_ver(p_tag)
-                  p_time = p.get("publishedAt") or p.get("createdAt") or ""
-                  if p_ver is not None and stable_ver is not None and p_ver <= stable_ver:
-                      continue
-                  if p_time and stable_time and p_time <= stable_time:
-                      continue
-                  newer_prereleases.append(p)
-              if newer_prereleases:
-                  kept_prerelease = newer_prereleases[0]
-
-          kept_tags = {r["tagName"] for r in (kept_stable, kept_prerelease) if r is not None}
-          delete_tags = [r["tagName"] for r in releases if r["tagName"] not in kept_tags]
-          ensure_latest_tag = (
-              kept_stable["tagName"]
-              if kept_stable is not None and not kept_stable.get("isLatest")
-              else ""
-          )
-
-          print(json.dumps({
-              "kept_stable": kept_stable["tagName"] if kept_stable else "",
-              "kept_prerelease": kept_prerelease["tagName"] if kept_prerelease else "",
-              "ensure_latest_tag": ensure_latest_tag,
-              "delete_tags": delete_tags,
-          }))
-          PY
-          )"
-
-          KEPT_STABLE="$(printf '%s' "${PLAN_JSON}" | jq -r '.kept_stable')"
-          KEPT_PRERELEASE="$(printf '%s' "${PLAN_JSON}" | jq -r '.kept_prerelease')"
-          ENSURE_LATEST_TAG="$(printf '%s' "${PLAN_JSON}" | jq -r '.ensure_latest_tag')"
-
-          if [ -n "${ENSURE_LATEST_TAG}" ]; then
-            echo "Ensuring Stable release ${ENSURE_LATEST_TAG} is marked --latest"
-            gh release edit "${ENSURE_LATEST_TAG}" --repo "${GITHUB_REPOSITORY}" --latest
-          fi
-
-          DELETED_TAGS=()
-          while IFS= read -r del_tag; do
-            [ -n "${del_tag}" ] || continue
-            echo "Pruning historical GitHub Release object (preserving git tag): ${del_tag}"
-            gh release delete "${del_tag}" --repo "${GITHUB_REPOSITORY}" --yes
-            DELETED_TAGS+=("${del_tag}")
-          done < <(printf '%s' "${PLAN_JSON}" | jq -r '.delete_tags[]')
+          KEPT_STABLE="$(printf '%s' "${RESULT_JSON}" | jq -r '.kept_stable')"
+          KEPT_PLUGIN="$(printf '%s' "${RESULT_JSON}" | jq -r '.kept_plugin')"
+          KEPT_TEST="$(printf '%s' "${RESULT_JSON}" | jq -r '.kept_test')"
+          DISPLAY_ORDER="$(printf '%s' "${RESULT_JSON}" | jq -r '.display_order | join(" -> ")')"
+          DELETED_LIST="$(printf '%s' "${RESULT_JSON}" | jq -r '.deleted_tags | join(" ")')"
+          REPUBLISHED_LIST="$(printf '%s' "${RESULT_JSON}" | jq -r '.republished_tags | join(" ")')"
 
           {
             echo "## WeiloX Release Pipeline Summary"
@@ -1003,16 +808,389 @@ jobs:
             echo "- **Trigger**: \`${EVENT_NAME}\`"
             echo "- **Published Tag**: \`${ACTIVE_TAG}\` (\`${ACTION_CHANNEL}\`)"
             echo "- **Release Signing**: Custom repository keystore (\`apksigner\` verified, SHA-256 \`${RELEASE_CERT_SHA256}\`)"
+            echo "- **Display Order (top -> bottom)**: \`${DISPLAY_ORDER:-none}\`"
             echo "- **Retained Stable (Latest)**: \`${KEPT_STABLE:-none}\`"
-            echo "- **Retained Pre-release**: \`${KEPT_PRERELEASE:-none}\`"
-            if [ "${#DELETED_TAGS[@]}" -gt 0 ]; then
-              echo "- **Pruned Release Objects (git tags preserved)**: \`${DELETED_TAGS[*]}\`"
-            else
-              echo "- **Pruned Release Objects**: none"
-            fi
+            echo "- **Retained Official Navidrome Plugin**: \`${KEPT_PLUGIN:-none}\`"
+            echo "- **Retained Test Pre-release**: \`${KEPT_TEST:-none}\`"
+            echo "- **Reordered (Republished Preserving Tag)**: \`${REPUBLISHED_LIST:-none}\`"
+            echo "- **Pruned Release Objects (git tags preserved)**: \`${DELETED_LIST:-none}\`"
             echo ""
             echo "### Artifacts (SHA-256)"
             echo '```text'
             cat dist/release/SHA256SUMS.txt
             echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  publish_plugin:
+    name: Verify & Publish Official Navidrome Plugin
+    needs: [build_and_publish]
+    if: >-
+      !failure() && !cancelled() && (
+        (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish_plugin') ||
+        (github.event_name == 'push' && (needs.build_and_publish.result == 'success' || needs.build_and_publish.result == 'skipped'))
+      )
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check whether official Navidrome plugin needs publishing
+        id: plugin_check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PLUGIN_TAG: plugin-navidrome
+        run: |
+          set -euo pipefail
+
+          MANIFEST_INFO="$(python3 - <<'PY'
+          import json, pathlib, re, sys
+
+          manifest_path = pathlib.Path("plugins/navidrome/plugin.json")
+          if not manifest_path.is_file():
+              sys.stderr.write("ERROR: plugins/navidrome/plugin.json not found.\n")
+              sys.exit(1)
+          data = json.loads(manifest_path.read_text(encoding="utf-8"))
+          plugin_id = str(data.get("id") or "").strip()
+          version = str(data.get("version") or "").strip()
+          min_host = str(data.get("minHostVersion") or "").strip()
+          if plugin_id != "weilox.navidrome":
+              sys.stderr.write(f"ERROR: Unexpected plugin id '{plugin_id}'; expected 'weilox.navidrome'.\n")
+              sys.exit(1)
+          if not re.match(r"^[0-9A-Za-z._-]+$", version):
+              sys.stderr.write(f"ERROR: Invalid plugin version '{version}'.\n")
+              sys.exit(1)
+          print(json.dumps({
+              "id": plugin_id,
+              "version": version,
+              "min_host": min_host,
+          }))
+          PY
+          )"
+
+          PLUGIN_ID="$(printf '%s' "${MANIFEST_INFO}" | jq -r '.id')"
+          PLUGIN_VERSION="$(printf '%s' "${MANIFEST_INFO}" | jq -r '.version')"
+          MIN_HOST_VERSION="$(printf '%s' "${MANIFEST_INFO}" | jq -r '.min_host')"
+
+          echo "plugin_id=${PLUGIN_ID}" >> "${GITHUB_OUTPUT}"
+          echo "plugin_version=${PLUGIN_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "min_host_version=${MIN_HOST_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "plugin_tag=${PLUGIN_TAG}" >> "${GITHUB_OUTPUT}"
+
+          SHOULD_PUBLISH="false"
+          REASON=""
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            SHOULD_PUBLISH="true"
+            REASON="manual workflow_dispatch (mode=publish_plugin)"
+          else
+            if ! gh release view "${PLUGIN_TAG}" --repo "${GITHUB_REPOSITORY}" --json tagName >/dev/null 2>&1; then
+              SHOULD_PUBLISH="true"
+              REASON="bootstrap missing ${PLUGIN_TAG} release slot"
+            elif [ -n "${BEFORE_SHA}" ] && [ "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              if [ -n "$(git diff --name-only "${BEFORE_SHA}" "${GITHUB_SHA}" -- plugins/navidrome/)" ]; then
+                SHOULD_PUBLISH="true"
+                REASON="plugins/navidrome/ modified in push"
+              else
+                REASON="no changes under plugins/navidrome/ and ${PLUGIN_TAG} already exists"
+              fi
+            else
+              SHOULD_PUBLISH="true"
+              REASON="push base commit unavailable; refreshing ${PLUGIN_TAG}"
+            fi
+          fi
+
+          echo "should_publish=${SHOULD_PUBLISH}" >> "${GITHUB_OUTPUT}"
+          echo "reason=${REASON}" >> "${GITHUB_OUTPUT}"
+          echo "Official Navidrome plugin (${PLUGIN_ID} v${PLUGIN_VERSION}): should_publish=${SHOULD_PUBLISH} (${REASON})"
+
+          if [ "${SHOULD_PUBLISH}" != "true" ]; then
+            {
+              echo "## WeiloX Official Navidrome Plugin Skipped"
+              echo ""
+              echo "- **Plugin**: \`${PLUGIN_ID}\` \`v${PLUGIN_VERSION}\`"
+              echo "- **Release Tag**: \`${PLUGIN_TAG}\`"
+              echo "- **Reason**: ${REASON}"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Set up JDK 17 (Temurin)
+        if: ${{ steps.plugin_check.outputs.should_publish == 'true' }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Accept Android SDK licenses
+        if: ${{ steps.plugin_check.outputs.should_publish == 'true' }}
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Set up Gradle
+        if: ${{ steps.plugin_check.outputs.should_publish == 'true' }}
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        if: ${{ steps.plugin_check.outputs.should_publish == 'true' }}
+        run: chmod +x ./gradlew
+
+      - name: Verify & contract-test official Navidrome plugin (plugins/navidrome)
+        if: ${{ steps.plugin_check.outputs.should_publish == 'true' }}
+        run: |
+          ./gradlew :core:plugin-runtime:verifyPluginScript :core:plugin-runtime:testPluginContract \
+            -PpluginFile=plugins/navidrome \
+            --no-daemon --stacktrace
+
+      - name: Pack official Navidrome plugin (.wlxplugin) and generate manifest & checksums
+        id: pack_plugin
+        if: ${{ steps.plugin_check.outputs.should_publish == 'true' }}
+        env:
+          PLUGIN_ID: ${{ steps.plugin_check.outputs.plugin_id }}
+          PLUGIN_VERSION: ${{ steps.plugin_check.outputs.plugin_version }}
+          MIN_HOST_VERSION: ${{ steps.plugin_check.outputs.min_host_version }}
+          PLUGIN_TAG: ${{ steps.plugin_check.outputs.plugin_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/plugin
+
+          FIXED_ASSET="${PLUGIN_ID}.wlxplugin"
+          VERSIONED_ASSET="${PLUGIN_ID}-v${PLUGIN_VERSION}.wlxplugin"
+
+          ./gradlew :core:plugin-runtime:packPluginZip \
+            -PpluginDir=plugins/navidrome \
+            -PoutputZip="dist/plugin/${FIXED_ASSET}" \
+            --no-daemon --stacktrace
+
+          # Re-verify the packed .wlxplugin archive itself inside the QuickJS sandbox.
+          ./gradlew :core:plugin-runtime:verifyPluginScript \
+            -PpluginFile="dist/plugin/${FIXED_ASSET}" \
+            --no-daemon --stacktrace
+
+          cp "dist/plugin/${FIXED_ASSET}" "dist/plugin/${VERSIONED_ASSET}"
+          (cd dist/plugin && sha256sum "${FIXED_ASSET}" "${VERSIONED_ASSET}" > SHA256SUMS.txt)
+
+          PLUGIN_SHA256="$(sha256sum "dist/plugin/${FIXED_ASSET}" | awk '{print $1}')"
+          PLUGIN_SIZE="$(wc -c < "dist/plugin/${FIXED_ASSET}" | tr -d '[:space:]')"
+
+          PLUGIN_SHA256="${PLUGIN_SHA256}" \
+          PLUGIN_SIZE="${PLUGIN_SIZE}" \
+          FIXED_ASSET="${FIXED_ASSET}" \
+          VERSIONED_ASSET="${VERSIONED_ASSET}" \
+          python3 - <<'PY'
+          import datetime, json, os, pathlib
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["PLUGIN_TAG"]
+          fixed_asset = os.environ["FIXED_ASSET"]
+          manifest = {
+              "schemaVersion": 1,
+              "id": os.environ["PLUGIN_ID"],
+              "name": "Navidrome / OpenSubsonic",
+              "version": os.environ["PLUGIN_VERSION"],
+              "minHostVersion": os.environ["MIN_HOST_VERSION"],
+              "releaseTag": tag,
+              "assetName": fixed_asset,
+              "versionedAssetName": os.environ["VERSIONED_ASSET"],
+              "sha256": os.environ["PLUGIN_SHA256"],
+              "sizeBytes": int(os.environ["PLUGIN_SIZE"]),
+              "downloadUrl": f"https://github.com/{repo}/releases/download/{tag}/{fixed_asset}",
+              "releaseUrl": f"https://github.com/{repo}/releases/tag/{tag}",
+              "commitSha": os.environ["GITHUB_SHA"],
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          }
+          pathlib.Path("dist/plugin/plugin-manifest.json").write_text(
+              json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+          echo "fixed_asset=${FIXED_ASSET}" >> "${GITHUB_OUTPUT}"
+          echo "versioned_asset=${VERSIONED_ASSET}" >> "${GITHUB_OUTPUT}"
+          echo "plugin_sha256=${PLUGIN_SHA256}" >> "${GITHUB_OUTPUT}"
+          ls -lh dist/plugin
+
+      - name: Upload official Navidrome plugin workflow artifacts
+        if: ${{ steps.plugin_check.outputs.should_publish == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weilox-navidrome-plugin-v${{ steps.plugin_check.outputs.plugin_version }}
+          path: |
+            dist/plugin/*.wlxplugin
+            dist/plugin/plugin-manifest.json
+            dist/plugin/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish or update fixed-tag GitHub Release (plugin-navidrome)
+        if: ${{ steps.plugin_check.outputs.should_publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLUGIN_ID: ${{ steps.plugin_check.outputs.plugin_id }}
+          PLUGIN_VERSION: ${{ steps.plugin_check.outputs.plugin_version }}
+          MIN_HOST_VERSION: ${{ steps.plugin_check.outputs.min_host_version }}
+          PLUGIN_TAG: ${{ steps.plugin_check.outputs.plugin_tag }}
+          FIXED_ASSET: ${{ steps.pack_plugin.outputs.fixed_asset }}
+          VERSIONED_ASSET: ${{ steps.pack_plugin.outputs.versioned_asset }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+
+          RELEASE_TITLE="WeiloX Official Navidrome Plugin (v${PLUGIN_VERSION})"
+          PERMANENT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${PLUGIN_TAG}/${FIXED_ASSET}"
+          NOTES_FILE="${RUNNER_TEMP}/plugin-release-notes.md"
+
+          {
+            echo "## ${RELEASE_TITLE}"
+            echo ""
+            echo "Official clean-room Navidrome / OpenSubsonic source plugin built strictly from \`plugins/navidrome/\`."
+            echo ""
+            if [ -n "${INPUT_RELEASE_NOTES}" ]; then
+              echo "### 更新内容"
+              echo ""
+              printf '%s\n' "${INPUT_RELEASE_NOTES}"
+              echo ""
+            fi
+            echo "- **Plugin ID**: \`${PLUGIN_ID}\`"
+            echo "- **Plugin Version**: \`v${PLUGIN_VERSION}\`"
+            echo "- **Min Host Version**: \`v${MIN_HOST_VERSION}\`"
+            echo "- **Permanent One-Click Install / Remote Update URL**:"
+            echo "  \`${PERMANENT_URL}\`"
+            echo "- **Versioned Package**: \`${VERSIONED_ASSET}\`"
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo '```text'
+            cat dist/plugin/SHA256SUMS.txt
+            echo '```'
+          } > "${NOTES_FILE}"
+
+          UPLOAD_FILES=(
+            "dist/plugin/${FIXED_ASSET}"
+            "dist/plugin/${VERSIONED_ASSET}"
+            "dist/plugin/plugin-manifest.json"
+            "dist/plugin/SHA256SUMS.txt"
+          )
+          EXPECTED_ASSET_NAMES=(
+            "${FIXED_ASSET}"
+            "${VERSIONED_ASSET}"
+            "plugin-manifest.json"
+            "SHA256SUMS.txt"
+          )
+
+          verify_plugin_assets() {
+            local uploaded
+            uploaded="$(gh release view "${PLUGIN_TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
+            for expected_name in "${EXPECTED_ASSET_NAMES[@]}"; do
+              if ! printf '%s\n' "${uploaded}" | grep -Fxq "${expected_name}"; then
+                echo "ERROR: Expected plugin release asset '${expected_name}' missing on ${PLUGIN_TAG}." >&2
+                exit 1
+              fi
+            done
+          }
+
+          if gh release view "${PLUGIN_TAG}" --repo "${GITHUB_REPOSITORY}" --json tagName >/dev/null 2>&1; then
+            PRE_UPLOAD_ASSETS="$(gh release view "${PLUGIN_TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
+            gh release upload "${PLUGIN_TAG}" "${UPLOAD_FILES[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
+            verify_plugin_assets
+
+            # Keep the fixed rolling plugin tag pointing at the exact commit that built this package.
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${PLUGIN_TAG}" \
+              -f sha="${GITHUB_SHA}" \
+              -F force=true >/dev/null
+
+            gh release edit "${PLUGIN_TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "${RELEASE_TITLE}" \
+              --notes-file "${NOTES_FILE}" \
+              --draft=false \
+              --prerelease=false \
+              --latest=false
+
+            while IFS= read -r existing; do
+              [ -n "${existing}" ] || continue
+              keep=0
+              for expected_name in "${EXPECTED_ASSET_NAMES[@]}"; do
+                if [ "${existing}" = "${expected_name}" ]; then
+                  keep=1
+                  break
+                fi
+              done
+              if [ "${keep}" -eq 0 ]; then
+                gh release delete-asset "${PLUGIN_TAG}" "${existing}" --repo "${GITHUB_REPOSITORY}" --yes
+              fi
+            done <<< "${PRE_UPLOAD_ASSETS}"
+          else
+            STALE_DRAFT_IDS="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              | jq -r --arg tag "${PLUGIN_TAG}" '.[] | select(.draft == true and .tag_name == $tag) | .id')"
+            while IFS= read -r draft_id; do
+              [ -n "${draft_id}" ] || continue
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${draft_id}"
+            done <<< "${STALE_DRAFT_IDS}"
+
+            if [ -n "$(git ls-remote --tags origin "refs/tags/${PLUGIN_TAG}")" ]; then
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${PLUGIN_TAG}" \
+                -f sha="${GITHUB_SHA}" \
+                -F force=true >/dev/null
+            fi
+
+            gh release create "${PLUGIN_TAG}" "${UPLOAD_FILES[@]}" \
+              --draft \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${RELEASE_TITLE}" \
+              --notes-file "${NOTES_FILE}" \
+              --target "${GITHUB_SHA}"
+            verify_plugin_assets
+
+            gh release edit "${PLUGIN_TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --draft=false \
+              --prerelease=false \
+              --latest=false
+          fi
+
+      - name: Enforce 3-release retention & display order (stable -> plugin -> test)
+        if: ${{ steps.plugin_check.outputs.should_publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTIVE_TAG: ${{ steps.plugin_check.outputs.plugin_tag }}
+          ACTION_CHANNEL: plugin
+          PLUGIN_ID: ${{ steps.plugin_check.outputs.plugin_id }}
+          PLUGIN_VERSION: ${{ steps.plugin_check.outputs.plugin_version }}
+          FIXED_ASSET: ${{ steps.pack_plugin.outputs.fixed_asset }}
+          PLUGIN_SHA256: ${{ steps.pack_plugin.outputs.plugin_sha256 }}
+          REASON: ${{ steps.plugin_check.outputs.reason }}
+        run: |
+          set -euo pipefail
+
+          RESULT_JSON="$(python3 scripts/release_retention.py apply \
+            --repo "${GITHUB_REPOSITORY}" \
+            --active-tag "${ACTIVE_TAG}" \
+            --action-channel "${ACTION_CHANNEL}")"
+
+          KEPT_STABLE="$(printf '%s' "${RESULT_JSON}" | jq -r '.kept_stable')"
+          KEPT_PLUGIN="$(printf '%s' "${RESULT_JSON}" | jq -r '.kept_plugin')"
+          KEPT_TEST="$(printf '%s' "${RESULT_JSON}" | jq -r '.kept_test')"
+          DISPLAY_ORDER="$(printf '%s' "${RESULT_JSON}" | jq -r '.display_order | join(" -> ")')"
+          DELETED_LIST="$(printf '%s' "${RESULT_JSON}" | jq -r '.deleted_tags | join(" ")')"
+          REPUBLISHED_LIST="$(printf '%s' "${RESULT_JSON}" | jq -r '.republished_tags | join(" ")')"
+
+          {
+            echo "## WeiloX Official Navidrome Plugin Release Summary"
+            echo ""
+            echo "- **Trigger Reason**: ${REASON}"
+            echo "- **Plugin**: \`${PLUGIN_ID}\` \`v${PLUGIN_VERSION}\`"
+            echo "- **Permanent Release URL**: \`https://github.com/${GITHUB_REPOSITORY}/releases/tag/${ACTIVE_TAG}\`"
+            echo "- **Permanent Download / Remote Update URL**: \`https://github.com/${GITHUB_REPOSITORY}/releases/download/${ACTIVE_TAG}/${FIXED_ASSET}\`"
+            echo "- **SHA-256**: \`${PLUGIN_SHA256}\`"
+            echo "- **Display Order (top -> bottom)**: \`${DISPLAY_ORDER:-none}\`"
+            echo "- **Retained Stable (Latest)**: \`${KEPT_STABLE:-none}\`"
+            echo "- **Retained Official Navidrome Plugin**: \`${KEPT_PLUGIN:-none}\`"
+            echo "- **Retained Test Pre-release**: \`${KEPT_TEST:-none}\`"
+            echo "- **Reordered (Republished Preserving Tag)**: \`${REPUBLISHED_LIST:-none}\`"
+            echo "- **Pruned Release Objects (git tags preserved)**: \`${DELETED_LIST:-none}\`"
           } >> "${GITHUB_STEP_SUMMARY}"

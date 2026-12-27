@@ -113,8 +113,9 @@ adb -s emulator-5554 shell "dumpsys gfxinfo com.amplayer.navidrome reset && slee
 adb -s emulator-5554 shell "PID=\$(pidof com.amplayer.navidrome); top -b -n 2 -d 1 -H -p \$PID | head -n 20; dumpsys meminfo com.amplayer.navidrome | head -n 25"
 adb -s emulator-5554 logcat -d | grep -cE 'FATAL EXCEPTION|Fatal signal|ANR in com\.amplayer\.navidrome|SQLiteConnectionPool'
 
-# 5. 发布与晋升：git push origin main 自动发 Test Pre-release；仅用户要求时晋升正式版：
+# 5. 发布与晋升（Releases 3 槽位：stable -> plugin-navidrome -> test）：
 gh workflow run android-build.yml --ref main -f mode=promote_stable -f promote_tag=v<version> -f release_notes="<更新汇总>"
+gh workflow run android-build.yml --ref main -f mode=publish_plugin
 
 # 6. 插件离线 QuickJS 校验、契约测试与版本化打包（demo-plugin-pkg 与参考插件 plugins/navidrome）
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew :core:plugin-runtime:verifyPluginScript :core:plugin-runtime:testPluginContract -PpluginFile=plugins/navidrome --no-daemon
