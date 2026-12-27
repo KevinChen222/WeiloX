@@ -82,7 +82,10 @@ class ServersAndOnboardingAutomationContributor @Inject constructor() :
             "servers.manage.switch_source",
             "servers",
             "Switch active source to an inactive configured source",
-            params = listOf(UiTargetParamSpec("entryId", "string", description = "ServerId")),
+            params = listOf(
+                UiTargetParamSpec("entryId", "string", description = "ServerId"),
+                UiTargetParamSpec("serverId", "string", description = "ServerId alias"),
+            ),
             via = listOf("servers"),
         ),
         target("servers.manage.shares", "servers", "Open remote public shares sheet", via = listOf("servers")),
@@ -122,6 +125,17 @@ class ServersAndOnboardingAutomationContributor @Inject constructor() :
         // Quick Source Switcher
         target("servers.quick_switcher.trigger", "servers", "Top-bar source switcher pill"),
         target("servers.quick_switcher.panel", "servers", "Quick source switcher popover", actions = listOf(UiNavActions.SCROLL), type = AutomationTargetType.DIALOG),
+        target(
+            "servers.quick_switcher.item",
+            "servers",
+            "Selectable audio source item inside quick source switcher",
+            params = listOf(
+                UiTargetParamSpec("entryId", "string", description = "ServerId or quick action key"),
+                UiTargetParamSpec("serverId", "string", description = "ServerId alias"),
+                UiTargetParamSpec("title", "string", description = "Displayed source title"),
+            ),
+            via = listOf("servers.quick_switcher.panel"),
+        ),
         target("servers.quick_switcher.manage", "servers", "Open Source Management from quick source switcher"),
 
         // Local Folder Detail & Manager

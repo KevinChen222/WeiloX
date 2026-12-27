@@ -42,6 +42,7 @@ import coil3.memory.MemoryCache
 import coil3.request.SuccessResult
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.computeOneBasedOccurrences
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -81,6 +82,7 @@ import com.amplayer.navidrome.ui.album.AlbumDetailTopBar
 import com.amplayer.navidrome.ui.album.AlbumDiscHeader
 import com.amplayer.navidrome.ui.album.AlbumHeroSection
 import com.amplayer.navidrome.ui.album.AlbumSongsPaginationFooter
+import com.amplayer.navidrome.ui.album.AlbumTrackRowIdentity
 import com.amplayer.navidrome.ui.album.AlbumTrackSwipeRowItem
 import com.amplayer.navidrome.ui.album.resolveAlbumTrackNumberSlotWidthForDiscGroups
 import com.amplayer.navidrome.ui.artwork.AlbumDetailAnimatedArtworkBackdropLayer
@@ -204,7 +206,7 @@ fun AlbumDetailScreen(
         listState = listState,
         collapseStartDp = 240.dp, collapseEndDp = 315.dp, pinThresholdDp = 285.dp,
     )
-    RegisterAutomationScrollContainer("album.detail", listState = listState, collapseState = collapseState)
+    RegisterAutomationScrollContainer("library.album.detail", aliasId = "album.detail", listState = listState, collapseState = collapseState, collapseStartDp = 240f, pinThresholdDp = 285f, collapseEndDp = 315f)
     // Single shared LiquidBackdrop on Layer A, kept live across nav transitions so glass controls
     // stay continuously transparent with zero white/opaque fallback flash, while recording ONLY the
     // top corner-chrome band instead of the full 1440x3120 scrolling track list.
@@ -614,6 +616,7 @@ fun AlbumDetailScreen(
                             }
                             var flatIndex = 0
                             val seenTrackIds = HashSet<String>(songs.size)
+                            val songOccurrences = computeOneBasedOccurrences(songs.map { it.id })
                             discGroups.forEach { (discNum, discSongs) ->
                                 if (hasMultipleDiscs) {
                                     val discTitle = album.discTitles[discNum]
@@ -632,13 +635,9 @@ fun AlbumDetailScreen(
                                     val rowKey = if (seenTrackIds.add(song.id)) song.id else "${song.id}_$targetIndex"
                                     item(key = rowKey, contentType = "album_track_row") {
                                         AlbumTrackSwipeRowItem(
-                                            rowKey = rowKey,
-                                            localIdx = localIdx,
-                                            showBottomDivider = localIdx < discSongs.lastIndex,
-                                            album = album,
-                                            song = song,
-                                            isCurrent = song.id == currentPlayingSongId,
-                                            isPlaying = isPlaying,
+                                            identity = AlbumTrackRowIdentity(rowKey, "${targetIndex}_${song.id}", songOccurrences.getOrElse(targetIndex) { 1 }),
+                                            localIdx = localIdx, showBottomDivider = localIdx < discSongs.lastIndex,
+                                            album = album, song = song, isCurrent = song.id == currentPlayingSongId, isPlaying = isPlaying,
                                             isLightBackdrop = isLightBackdrop,
                                             primaryInk = primaryInk,
                                             secondaryInk = secondaryInk,

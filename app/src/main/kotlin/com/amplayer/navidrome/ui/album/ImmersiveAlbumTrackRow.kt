@@ -38,6 +38,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.automation.ui.uiAutomationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
@@ -136,9 +139,15 @@ private class TrackRowBoundsHolder {
     }
 }
 
+internal data class AlbumTrackRowIdentity(
+    val rowKey: String,
+    val entryId: String,
+    val occurrence: Int = 1,
+)
+
 @Composable
 internal fun AlbumTrackSwipeRowItem(
-    rowKey: String,
+    identity: AlbumTrackRowIdentity,
     localIdx: Int,
     showBottomDivider: Boolean,
     album: Album,
@@ -242,7 +251,7 @@ internal fun AlbumTrackSwipeRowItem(
         )
     }
     TrackSwipeActionRow(
-        itemKey = rowKey,
+        itemKey = identity.rowKey,
         song = song,
         onPlayNext = { onPlayNext(song) },
         onPlayLater = { onPlayLater(song) },
@@ -269,6 +278,8 @@ internal fun AlbumTrackSwipeRowItem(
             isLightBackdrop = isLightBackdrop,
             onPlay = onPlay,
             onOpenContextMenu = openSongContextMenu,
+            entryId = identity.entryId,
+            occurrence = identity.occurrence,
         )
     }
     if (showBottomDivider) {
@@ -295,6 +306,8 @@ internal fun ImmersiveAlbumTrackRow(
     onOpenContextMenu: (Float, Rect?, String?) -> Unit,
     trackNumberSlotWidth: Dp = ALBUM_TRACK_NUMBER_SLOT_WIDTH,
     albumDisplayArtist: String? = null,
+    entryId: String = song.id,
+    occurrence: Int = 1,
 ) {
     val view = LocalView.current
     val boundsHolder = remember { TrackRowBoundsHolder() }
@@ -310,6 +323,20 @@ internal fun ImmersiveAlbumTrackRow(
             .fillMaxWidth()
             .heightIn(min = ALBUM_TRACK_ROW_HEIGHT)
             .testTag("track_row_${song.id}")
+            .uiAutomationTarget(
+                targetId = "library.album.detail.track",
+                role = "listitem",
+                label = song.title,
+                dataId = song.id,
+                entryId = entryId,
+                occurrence = occurrence,
+                selected = isCurrent,
+                onClick = onPlay,
+                onLongClick = {
+                    val (fraction, bounds) = boundsHolder.resolve(view.height)
+                    onOpenContextMenu(fraction, bounds, trackMenuAnchorId)
+                },
+            )
             .onGloballyPositioned { coords ->
                 boundsHolder.coordinates = coords
             },
@@ -442,7 +469,20 @@ internal fun ImmersiveAlbumTrackRow(
             onOpenMenu = { anchorY, bounds ->
                 onOpenContextMenu(anchorY, bounds, trackMenuAnchorId)
             },
-            modifier = Modifier.padding(end = ALBUM_TRACK_MORE_END_PADDING),
+            modifier = Modifier
+                .padding(end = ALBUM_TRACK_MORE_END_PADDING)
+                .automationTarget(
+                    id = "library.album.detail.track_more",
+                    type = AutomationTargetType.BUTTON,
+                    label = song.title,
+                    dataId = song.id,
+                    entryId = entryId,
+                    occurrence = occurrence,
+                    onClick = {
+                        val (fraction, bounds) = boundsHolder.resolve(view.height)
+                        onOpenContextMenu(fraction, bounds, trackMenuAnchorId)
+                    },
+                ),
         )
     }
 }

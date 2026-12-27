@@ -273,6 +273,16 @@ class AppUiAutomationHostBridge internal constructor(
         if (normalizedId == "library.header.title") {
             return inspectLibraryStickyHeader(bindings, density)
         }
+        if (normalizedId == "library.album.detail" || normalizedId == "album.detail") {
+            val (settledNow, settleReasonNow) = resolveSettleState(bindings)
+            val pageInfo = resolveHostPage(bindings)
+            return AppUiAutomationDetailAndServerSupport.buildAlbumDetailInspection(
+                container = registry.findScrollContainer("library.album.detail") ?: registry.findScrollContainer("album.detail"),
+                density = density, settled = settledNow, settleReason = settleReasonNow,
+                activeOverlay = resolveActiveOverlayId(bindings, registry),
+                entityId = pageInfo.currentEntityId.takeIf { pageInfo.currentPage == "library.album.detail" },
+            )
+        }
         resolveHostMenuActionIdForTarget(normalizedId)?.let { hostActionId ->
             return inspectMenuActionTarget(bindings, hostActionId, density)
         }
@@ -387,18 +397,7 @@ class AppUiAutomationHostBridge internal constructor(
     private fun filterRegisteredTargets(
         all: List<RegisteredUiTarget>,
         params: Map<String, String>,
-    ): List<RegisteredUiTarget> {
-        if (all.size <= 1) return all
-        val entryId = params["entryId"]?.trim()?.takeIf { it.isNotEmpty() }
-        val dataId = (params["trackId"] ?: params["itemId"] ?: params["sectionId"] ?: params["tabId"])
-            ?.trim()?.takeIf { it.isNotEmpty() }
-        val occ = params["occurrence"]?.trim()?.toIntOrNull()
-        var filtered = all
-        if (entryId != null) filtered = filtered.filter { it.entryId == entryId }
-        if (dataId != null && filtered.size > 1) filtered = filtered.filter { it.dataId == dataId }
-        if (occ != null && filtered.size > 1) filtered = filtered.filter { it.occurrence == occ }
-        return filtered
-    }
+    ): List<RegisteredUiTarget> = AppUiAutomationDetailAndServerSupport.filterTargetsWithParams(all, params)
 
     private fun isUiTransitionSettled(bindings: AppShellAutomationBindings): Boolean {
         val player = bindings.playerSheetState
@@ -407,7 +406,8 @@ class AppUiAutomationHostBridge internal constructor(
             bindings.isModalSettledProvider()
         val menu = resolveActiveContextMenu(bindings)
         val menuSettled = menu == null || !menu.isVisible || menu.isSettledOpen
-        return playerSettled && modalSettled && menuSettled
+        val zoomSettled = bindings.albumZoomController?.isTransitioning != true
+        return playerSettled && modalSettled && menuSettled && zoomSettled
     }
 
     private fun resolveSettleState(bindings: AppShellAutomationBindings): Pair<Boolean, String> = when {
@@ -420,6 +420,7 @@ class AppUiAutomationHostBridge internal constructor(
         isUiTransitionSettled(bindings)
 
     private fun isActiveRouteLoading(bindings: AppShellAutomationBindings): Boolean {
+        if (AppUiAutomationDetailAndServerSupport.isZoomedDetailLoading(bindings)) return true
         val vm = bindings.libraryBrowseViewModel
         return when (val route = bindings.navState.currentRoute) {
             is BrowseRoute.PlaylistDetail -> vm.observePlaylistRouteState(route.serverId, route.playlistId).value.isLoading

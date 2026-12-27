@@ -39,6 +39,8 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -50,6 +52,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
@@ -778,7 +782,7 @@ internal fun AlbumDetailTopBar(
             onClick = onBack, spec = cornerGlassSpec, iconTint = animatedTopBarIconInk,
             backdrop = activeGlassBackdrop, glassTier = glassTier, canSampleBackdrop = { true },
             liveSpecProvider = cornerGlassSpecProvider, testTag = "album_detail_back",
-            modifier = Modifier.align(Alignment.CenterStart),
+            modifier = Modifier.align(Alignment.CenterStart).automationTarget("library.album.detail.back", AutomationTargetType.BUTTON, onClick = onBack),
         )
 
         MochiText(
@@ -812,35 +816,21 @@ internal fun AlbumDetailTopBar(
                     onPlayNext = {
                         if (songs.isNotEmpty()) {
                             if (onPlayAlbumNext != null) onPlayAlbumNext(songs) else songs.firstOrNull()?.let(onPlayNext)
-                            toastController.showSuccess(
-                                context.getString(R.string.bm_toast_added_play_next),
-                                album.title,
-                            )
+                            toastController.showSuccess(context.getString(R.string.bm_toast_added_play_next), album.title)
                         }
                     },
                     onPlayLater = {
                         if (songs.isNotEmpty()) {
                             if (onPlayAlbumLater != null) onPlayAlbumLater(songs) else songs.firstOrNull()?.let(onPlayLater)
-                            toastController.showSuccess(
-                                context.getString(R.string.bm_toast_added_play_later),
-                                album.title,
-                            )
+                            toastController.showSuccess(context.getString(R.string.bm_toast_added_play_later), album.title)
                         }
                     },
                     onOpenDetail = {},
                     onDownloadAlbum = if (!isLocalAlbum && onDownloadAlbum != null) { targetAlbum ->
-                        val outcome = resolveAlbumCacheConfirmOutcome(
-                            isLocalFolder = false,
-                            allDownloaded = allDownloaded,
-                            hasSongs = songs.isNotEmpty(),
-                            canDownload = true,
-                        )
-                        if (outcome == AlbumCacheConfirmOutcome.START_DOWNLOAD) {
-                            onDownloadAlbum(targetAlbum, songs)
-                        }
+                        val outcome = resolveAlbumCacheConfirmOutcome(false, allDownloaded, songs.isNotEmpty(), true)
+                        if (outcome == AlbumCacheConfirmOutcome.START_DOWNLOAD) onDownloadAlbum(targetAlbum, songs)
                         outcome.showNotice(toastController, context)
-                    } else {
-                        null },
+                    } else null,
                     onToggleFavorite = onToggleFavoriteAlbum?.let { handler ->
                         { targetAlbum ->
                             handler(targetAlbum)
@@ -859,30 +849,33 @@ internal fun AlbumDetailTopBar(
                     onGoToArtists = onGoToArtists,
                 )
             }
+            var moreTriggerBounds by remember { mutableStateOf(Rect.Zero) }
             if (isLocalAlbum) {
                 DetailCornerMoreButton(
                     spec = cornerGlassSpec, iconTint = animatedTopBarIconInk, backdrop = activeGlassBackdrop,
                     anchorId = ALBUM_DETAIL_MORE_ANCHOR_ID, contentDescription = stringResource(R.string.bm_more_options),
                     testTag = "album_detail_more", onOpenMenu = { _, bounds -> openAlbumMoreMenu(bounds) },
                     glassTier = glassTier, canSampleBackdrop = { true }, liveSpecProvider = cornerGlassSpecProvider,
-                    modifier = Modifier.align(Alignment.CenterEnd),
+                    modifier = Modifier.align(Alignment.CenterEnd).onGloballyPositioned { if (it.isAttached) moreTriggerBounds = it.boundsInRoot() }
+                        .automationTarget("library.album.detail.more", AutomationTargetType.BUTTON, onClick = { openAlbumMoreMenu(moreTriggerBounds) }),
                 )
             } else {
+                val shareLabel = stringResource(R.string.bm_album_share_a11y)
                 DetailCornerActionCapsule(
                     spec = cornerGlassSpec, backdrop = activeGlassBackdrop, glassTier = glassTier,
                     canSampleBackdrop = { true }, liveSpecProvider = cornerGlassSpecProvider,
-                    primaryActionContentDescription = stringResource(R.string.bm_album_share_a11y),
-                    primaryActionTestTag = "album_detail_share", onPrimaryActionClick = { songActions.shareAlbum(album) },
-                    moreAnchorId = ALBUM_DETAIL_MORE_ANCHOR_ID, moreTestTag = "album_detail_more",
-                    moreIconTint = animatedTopBarIconInk, onOpenMoreMenu = openAlbumMoreMenu,
-                    modifier = Modifier.align(Alignment.CenterEnd),
+                    primaryActionContentDescription = shareLabel, primaryActionTestTag = "album_detail_share",
+                    onPrimaryActionClick = { songActions.shareAlbum(album) }, moreAnchorId = ALBUM_DETAIL_MORE_ANCHOR_ID,
+                    moreTestTag = "album_detail_more", moreIconTint = animatedTopBarIconInk, onOpenMoreMenu = openAlbumMoreMenu,
+                    modifier = Modifier.align(Alignment.CenterEnd).onGloballyPositioned { if (it.isAttached) moreTriggerBounds = it.boundsInRoot() }
+                        .automationTarget("library.album.detail.more", AutomationTargetType.BUTTON, onClick = { openAlbumMoreMenu(moreTriggerBounds) }),
                 ) {
-                    Image(
-                        painter = rememberVectorPainter(AmIcons.Share),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(animatedTopBarIconInk),
-                        modifier = Modifier.offset(x = (-1).dp, y = (-0.5).dp).size(22.dp),
-                    )
+                    Box(
+                        modifier = Modifier.matchParentSize().automationTarget("library.album.detail.share", AutomationTargetType.BUTTON, label = shareLabel, onClick = { songActions.shareAlbum(album) }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(painter = rememberVectorPainter(AmIcons.Share), contentDescription = null, colorFilter = ColorFilter.tint(animatedTopBarIconInk), modifier = Modifier.offset(x = (-1).dp, y = (-0.5).dp).size(22.dp))
+                    }
                 }
             }
         }

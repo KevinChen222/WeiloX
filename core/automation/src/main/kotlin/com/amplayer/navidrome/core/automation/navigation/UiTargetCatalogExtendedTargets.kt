@@ -229,6 +229,51 @@ internal object UiTargetCatalogExtendedTargets {
         t("library.row.downloads", "library", "Library root Downloads category row (real Mochi transition anchor)", actions = ACT_CLICK_SCROLL, via = listOf("library")),
         t("library.row.folders", "library", "Library root Music Folders category row", actions = ACT_CLICK_SCROLL, via = listOf("library")),
         t("library.row.podcasts", "library", "Library root Podcasts category row", actions = ACT_CLICK_SCROLL, via = listOf("library")),
+
+        // Browse, Album/Playlist Detail, Home Hero & Quick Switcher targets (#68-3, #68-C1, #71-10, #71-11)
+        t("home.hero.card", "home", "Hero pick card inside Home Top Picks carousel",
+            params = listOf(
+                UiTargetParamSpec("itemId", "string", false, "Album, playlist, or media ID"),
+                UiTargetParamSpec("title", "string", false, "Card title"),
+            ) + DISAMBIG_PARAMS,
+            actions = ACT_ITEM, via = listOf("home"), type = "album_card"),
+        t("library.album.detail.back", "library", "Back navigation button on album detail page",
+            actions = ACT_CLICK, via = listOf("library.album.detail")),
+        t("library.album.detail.share", "library", "Share button on album detail top bar",
+            actions = ACT_CLICK, via = listOf("library.album.detail")),
+        t("library.album.detail.more", "library", "More options menu trigger on album detail top bar",
+            actions = ACT_CLICK, via = listOf("library.album.detail")),
+        t("library.album.detail.play", "library", "Primary Play button on album detail page",
+            actions = ACT_READ_CLICK, via = listOf("library.album.detail")),
+        t("library.album.detail.shuffle", "library", "Shuffle Play button on album detail page",
+            actions = ACT_READ_CLICK, via = listOf("library.album.detail")),
+        t("library.album.detail.artist", "library", "Artist navigation link on album detail hero",
+            actions = ACT_READ_CLICK, via = listOf("library.album.detail")),
+        t("library.album.detail.track", "library", "Track row inside album detail page",
+            params = listOf(
+                UiTargetParamSpec("songId", "string", false, "Track song ID"),
+                UiTargetParamSpec("trackId", "string", false, "Track ID alias"),
+                UiTargetParamSpec("title", "string", false, "Track title"),
+            ) + DISAMBIG_PARAMS + ALIGN_PARAMS,
+            actions = ACT_ITEM, via = listOf("library.album.detail"), type = "listitem"),
+        t("library.album.detail.track_more", "library", "Track overflow menu trigger inside album detail page",
+            params = listOf(
+                UiTargetParamSpec("songId", "string", false, "Track song ID"),
+                UiTargetParamSpec("trackId", "string", false, "Track ID alias"),
+                UiTargetParamSpec("title", "string", false, "Track title"),
+            ) + DISAMBIG_PARAMS + ALIGN_PARAMS,
+            actions = ACT_CLICK_SCROLL, via = listOf("library.album.detail")),
+        t("library.playlist.detail.play", "library", "Primary Play button on playlist detail page",
+            actions = ACT_READ_CLICK, via = listOf("library.playlist.detail")),
+        t("library.playlist.detail.shuffle", "library", "Shuffle Play button on playlist detail page",
+            actions = ACT_READ_CLICK, via = listOf("library.playlist.detail")),
+        t("servers.quick_switcher.item", "servers", "Selectable audio source item inside quick source switcher",
+            params = listOf(
+                UiTargetParamSpec("entryId", "string", false, "Source ServerId or action key"),
+                UiTargetParamSpec("serverId", "string", false, "Source ServerId alias"),
+                UiTargetParamSpec("title", "string", false, "Displayed source title"),
+            ),
+            actions = ACT_READ_CLICK, via = listOf("servers.quick_switcher.panel")),
     )
 
     val COVERAGE: List<UiFeatureCoverageEntry> = listOf(

@@ -31,15 +31,9 @@ internal class AppUiAutomationScrollExecutor(
         val viewportHeight = bindings.viewportHeightPxProvider()
         val align = UiAlignMode.fromWireName(step.params["align"])
         val offsetPx = (step.params["offsetDp"]?.trim()?.toFloatOrNull() ?: 0f) * density
-        val sectionId = step.params["sectionId"]?.trim()?.takeIf { it.isNotEmpty() }
-        val entryId = step.params["entryId"]?.trim()?.takeIf { it.isNotEmpty() }
         val findBounds: () -> Rect? = {
             val all = registry.findTargetsById(targetId)
-            val filtered = when {
-                entryId != null -> all.filter { it.entryId == entryId }
-                sectionId != null -> all.filter { it.dataId == sectionId || it.entryId == sectionId }
-                else -> all
-            }
+            val filtered = AppUiAutomationDetailAndServerSupport.filterTargetsWithParams(all, step.params)
             filtered.firstNotNullOfOrNull { target ->
                 target.boundsPx?.takeUnless { it.isEmpty }
             }
@@ -207,6 +201,8 @@ internal class AppUiAutomationScrollExecutor(
         step: UiNavStepSpec,
     ): UiStepExecutionOutcome = when (step.targetId) {
         "library.playlist.track" -> scrollPlaylistTrack(bindings, step.params)
+        "library.album.detail.track", "library.album.detail.track_more" ->
+            AppUiAutomationDetailAndServerSupport.scrollAlbumTrack(registry, bindings, step.params)
         "plugin.library.section.item" -> scrollPluginSectionItem(bindings, step.params)
         "player.queue.item" -> scrollQueueItem(bindings, step.params)
         "settings.licenses.item" -> scrollLicenseItem(bindings, step.params)

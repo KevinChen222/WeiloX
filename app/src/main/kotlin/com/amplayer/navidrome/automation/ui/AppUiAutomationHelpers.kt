@@ -127,37 +127,20 @@ internal fun resolveHostPage(bindings: AppShellAutomationBindings): HostPageReso
         bindings.serverSessionViewModel.activeServer.value == null &&
             navState.modalOverlay == AppShellModalOverlay.NONE -> "onboarding"
         else -> {
-            val route = navState.currentRoute
-            when (route) {
+            val zoomPage = AppUiAutomationDetailAndServerSupport.resolveAlbumZoomPage(bindings)
+            if (zoomPage != null) {
+                entityId = zoomPage.entityId
+                zoomPage.page
+            } else when (val route = navState.currentRoute) {
                 BrowseRoute.TabRoot -> mapTabRootPage(navState.selectedTab)
-                is BrowseRoute.AlbumDetail -> {
-                    entityId = route.albumId
-                    "library.album.detail"
-                }
-                is BrowseRoute.ArtistDetail -> {
-                    entityId = route.artistId
-                    "library.artist.detail"
-                }
-                is BrowseRoute.PlaylistDetail -> {
-                    entityId = route.playlistId
-                    "library.playlist.detail"
-                }
-                is BrowseRoute.PodcastDetail -> {
-                    entityId = route.podcastId
-                    "library.podcast.detail"
-                }
-                is BrowseRoute.LibrarySub -> {
-                    when (val sub = route.page) {
-                        is LibrarySubPage.CUSTOM_SECTION -> {
-                            sectionId = sub.sectionId
-                            "plugin.library.section"
-                        }
-                        is LibrarySubPage.GENRE_DETAIL -> {
-                            entityId = sub.genreName
-                            "library.genre.detail"
-                        }
-                        else -> mapLibrarySubPage(sub)
-                    }
+                is BrowseRoute.AlbumDetail -> { entityId = route.albumId; "library.album.detail" }
+                is BrowseRoute.ArtistDetail -> { entityId = route.artistId; "library.artist.detail" }
+                is BrowseRoute.PlaylistDetail -> { entityId = route.playlistId; "library.playlist.detail" }
+                is BrowseRoute.PodcastDetail -> { entityId = route.podcastId; "library.podcast.detail" }
+                is BrowseRoute.LibrarySub -> when (val sub = route.page) {
+                    is LibrarySubPage.CUSTOM_SECTION -> { sectionId = sub.sectionId; "plugin.library.section" }
+                    is LibrarySubPage.GENRE_DETAIL -> { entityId = sub.genreName; "library.genre.detail" }
+                    else -> mapLibrarySubPage(sub)
                 }
             }
         }

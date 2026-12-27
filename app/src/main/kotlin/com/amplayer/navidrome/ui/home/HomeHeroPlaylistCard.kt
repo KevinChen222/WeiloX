@@ -205,7 +205,10 @@ internal fun HomeHeroPlaylistCard(
                 dataId = playlist.id,
                 entryId = sourceKey,
                 occurrence = occurrence,
-                onClick = onClick,
+                onClick = {
+                    anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
+                    onClick()
+                },
                 onLongClick = { handleLongPress(0.45f, boundsRef.currentUnclippedBoundsInRoot() ?: Rect.Zero) },
             )
             .anchorCardSource(

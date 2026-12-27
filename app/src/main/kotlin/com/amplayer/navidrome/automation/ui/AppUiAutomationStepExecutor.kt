@@ -353,6 +353,7 @@ internal class AppUiAutomationStepExecutor(
                 }
             }
             bindings.navState.isModalOpen -> bindings.navState.closeModal()
+            bindings.albumZoomController?.isBlockingBackNavigation == true -> bindings.albumZoomController.dismissWithSpring()
             bindings.navState.canPopBrowseRoute -> bindings.browseNavigator.popRoute()
             else -> return fail(UiNavErrorCodes.STEP_FAILED, "Already at root with nothing to navigate back")
         }

@@ -121,4 +121,64 @@ class LocalFirstAutomationReachabilityTest {
         assertTrue(onboardingPlan.reachable)
         assertTrue(onboardingPlan.steps.isEmpty())
     }
+
+    @Test
+    fun `album and playlist detail controls, home hero card, and quick switcher items are registered and plannable`() {
+        val expectedTargets = listOf(
+            "home.hero.card",
+            "library.album.detail.back",
+            "library.album.detail.share",
+            "library.album.detail.more",
+            "library.album.detail.play",
+            "library.album.detail.shuffle",
+            "library.album.detail.artist",
+            "library.album.detail.track",
+            "library.album.detail.track_more",
+            "library.playlist.detail.play",
+            "library.playlist.detail.shuffle",
+            "servers.quick_switcher.item",
+        )
+        for (id in expectedTargets) {
+            assertNotNull("Expected target '$id' in catalog", UiTargetCatalogSpec.findTarget(id))
+        }
+
+        val albumSnap = UiHostSnapshot(
+            revision = 5L,
+            currentPage = "library.album.detail",
+            currentTab = "library",
+            currentEntityId = "alb-1",
+            activeSourceId = "local:device",
+            activeSourceKind = UiSourceKind.LOCAL,
+        )
+        val albumPlayPlan = UiNavigationPlanner.plan(albumSnap, "library.album.detail.play")
+        assertTrue(albumPlayPlan.reachable)
+        assertEquals(listOf(UiNavigationPlanner.STEP_SCROLL_TO_TARGET), albumPlayPlan.steps.map { it.action })
+
+        val albumTrackPlan = UiNavigationPlanner.plan(albumSnap, "library.album.detail.track", mapOf("index" to "2"))
+        assertTrue(albumTrackPlan.reachable)
+        assertEquals(listOf(UiNavigationPlanner.STEP_SCROLL_TO_ITEM), albumTrackPlan.steps.map { it.action })
+
+        val playlistSnap = UiHostSnapshot(
+            revision = 6L,
+            currentPage = "library.playlist.detail",
+            currentTab = "library",
+            currentEntityId = "pl-1",
+            activeSourceId = "local:device",
+            activeSourceKind = UiSourceKind.LOCAL,
+        )
+        val playlistPlayPlan = UiNavigationPlanner.plan(playlistSnap, "library.playlist.detail.play")
+        assertTrue(playlistPlayPlan.reachable)
+        assertEquals(listOf(UiNavigationPlanner.STEP_SCROLL_TO_TARGET), playlistPlayPlan.steps.map { it.action })
+
+        val homeSnap = UiHostSnapshot(
+            revision = 7L,
+            currentPage = "home",
+            currentTab = "home",
+            activeSourceId = "local:device",
+            activeSourceKind = UiSourceKind.LOCAL,
+        )
+        val heroPlan = UiNavigationPlanner.plan(homeSnap, "home.hero.card", mapOf("index" to "0"))
+        assertTrue(heroPlan.reachable)
+        assertEquals(listOf(UiNavigationPlanner.STEP_SCROLL_TO_TARGET), heroPlan.steps.map { it.action })
+    }
 }

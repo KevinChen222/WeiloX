@@ -71,7 +71,19 @@ internal class AppUiAutomationActionExecutor(
             )
         }
 
-        val matches = filterRegisteredTargets(registry.findTargetsById(normalizedId), params)
+        var matches = filterRegisteredTargets(registry.findTargetsById(normalizedId), params)
+        val prep = AppUiAutomationDetailAndServerSupport.prepareTargetForAction(
+            registry = registry,
+            scrollExecutor = scrollExecutor,
+            bindings = bindings,
+            normalizedId = normalizedId,
+            normalizedAction = normalizedAction,
+            params = params,
+            currentMatches = matches,
+            viewportHeight = viewportHeight,
+        )
+        if (prep is AutoScrollActionPrep.ShortCircuit) return@withContext prep.outcome
+        matches = filterRegisteredTargets(registry.findTargetsById(normalizedId), params)
         if (matches.size > 1) {
             val candidates = matches.mapIndexed { idx, t ->
                 UiCandidateItem(t.entryId, t.occurrence ?: (idx + 1), t.label ?: t.dataId ?: t.targetId, index = idx)
@@ -364,18 +376,7 @@ internal class AppUiAutomationActionExecutor(
     private fun filterRegisteredTargets(
         all: List<RegisteredUiTarget>,
         params: Map<String, String>,
-    ): List<RegisteredUiTarget> {
-        if (all.size <= 1) return all
-        val entryId = params["entryId"]?.trim()?.takeIf { it.isNotEmpty() }
-        val dataId = (params["trackId"] ?: params["itemId"] ?: params["sectionId"] ?: params["tabId"])
-            ?.trim()?.takeIf { it.isNotEmpty() }
-        val occ = params["occurrence"]?.trim()?.toIntOrNull()
-        var filtered = all
-        if (entryId != null) filtered = filtered.filter { it.entryId == entryId }
-        if (dataId != null && filtered.size > 1) filtered = filtered.filter { it.dataId == dataId }
-        if (occ != null && filtered.size > 1) filtered = filtered.filter { it.occurrence == occ }
-        return filtered
-    }
+    ): List<RegisteredUiTarget> = AppUiAutomationDetailAndServerSupport.filterTargetsWithParams(all, params)
 
     private companion object {
         const val ACTION_READ = "read"
