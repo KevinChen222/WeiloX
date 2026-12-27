@@ -47,12 +47,16 @@
 - 对于需要由自动化枚举的动态重复项或服务端数据项，在 `AppUiAutomationChildrenProvider` 中接入 `/v1/children/<parentId>`，并提供稳定的 `entryId` 与 `occurrence` 序号。
 
 ### 3.2 滚动容器注册（`RegisterAutomationScrollContainer`）
-- 所有承载自动化目标的可滚动页面、抽屉、弹窗或表单面板（`LazyColumn`、`LazyGrid` 或 `ScrollState`）**必须**调用 `RegisterAutomationScrollContainer("<containerTargetId>", ...)`。
-- **零硬编码滚动索引**：`AppUiAutomationScrollExecutor` 会自动发现已注册的滚动容器并执行通用渐进式滚动扫描，将屏外目标滚入可视区域。**严禁**在 `AppUiAutomationScrollExecutor` 中硬编码列表项索引。
+- **滚动容器与兼容别名**：所有承载自动化目标的可滚动页面、抽屉、弹窗或表单面板（`LazyColumn`、`LazyGrid` 或 `ScrollState`）**必须**调用 `RegisterAutomationScrollContainer("<containerTargetId>", aliasId = ...)`（如专辑详情统一使用 `"library.album.detail"` 并保留 `"album.detail"` 作为兼容 `aliasId`），同时在 `AppUiAutomationDetailAndServerSupport` 中上报吸顶/滚动遥测（`albumDetailFirstVisibleIndex`、`albumDetailTopBarPinned`、`stickyPinned`）。
+- **零硬编码滚动索引与自动定位**：`AppUiAutomationScrollExecutor` 会自动发现已注册的滚动容器并执行渐进式滚动扫描将屏外目标滚入可视区域；对已知实体键的列表动作（如 `servers.manage.switch_source`、`library.album.detail.track`、`library.album.detail.track_more`），支持按 `serverId`/`songId`/`title`/`index` 先自动 `scrollToItem` 定位后再触发点击。**严禁**在 `AppUiAutomationScrollExecutor` 中硬编码无关列表项索引。
 
 ### 3.3 局部弹层 / 对话框：语义屏蔽与返回关闭注册
 - **屏蔽底层内容**：每当局部状态弹层、完整列表抽屉、选择面板或模态对话框打开时，必须对底层内容屏蔽无障碍语义与自动化命中测试（`clearAndSetSemantics {}` / 指针拦截），避免底层控件在 `/v1/visible` 中以 `occluded = false` 泄漏。
-- **注册弹层并拦截返回**：调用 `RegisterAutomationOverlay(overlayId, occludedTargetPrefix, onBack)`，使 `occludedTargetPrefix` 下的底层目标自动上报 `occluded = true` / `interactive = false`，并让 `act navigation.back` 调用 `onBack` 干净关闭弹层，而非误弹出父路由。同时为弹层自身的交互控件（含关闭/确认/取消按钮）挂载 `Modifier.automationTarget(...)`。
+- **注册弹层并拦截返回**：调用 `RegisterAutomationOverlay(overlayId, occludedTargetPrefix, onBack)`，使 `occludedTargetPrefix` 下的底层目标自动上报 `occluded = true` / `interactive = false`，并让 `act navigation.back` 或 `dismiss` 调用 `onBack` 干净关闭弹层，而非误弹出父路由。同时为弹层自身的交互控件（含关闭/确认/取消按钮）挂载 `Modifier.automationTarget(...)`（或跨模块 `:core:lyrics-ui` 中的 `Modifier.automationTargetHook(...)`）。
+- **典型 UI 目标注册约定**：
+  - **专辑与歌单详情**：统一注册 `library.album.detail.{back,share,more,play,shuffle,artist,track,track_more}` 与 `library.playlist.detail.{play,shuffle}`；首页 Hero 卡片注册 `home.hero.card` 并与 `home.section.item` 走真实点击/Zoom 导航，严禁静默空转。
+  - **歌词开关与分享歌词弹层**：歌词页悬浮/底栏开关挂载 `player.lyrics.toggle_{translation,romanization}`（支持 `read`/`click`/`toggle`/`enable`/`disable`，并在 `/v1/state` 同步暴露 `lyricsShow*`/`lyricsHas*`）；分享歌词弹层统一挂载 `player.lyrics.share.{sheet,close,selector,line,theme,toggle_translation,save_gallery,system_send,status}` 与 `dismiss`（`back`/`button`），明确区别于 `player.lyrics.controls_sheet`（歌词设置弹层）。
+  - **全屏播放页语义收起与快捷切源**：全屏播放页挂载 `player.collapse` 并支持 `act --arg player --extra action:s:dismiss` 触发真实收起过渡动效（可联动 `capture:s:video`）；快捷切源弹层为每个音源项暴露 `servers.quick_switcher.item`（支持 `entryId`/`serverId`/`title`）。
 
 ### 3.4 准确的条件 `reachable` 与实时 `/v1/state` 可观测性
 - 将实时的 `enabled`、`checked`、`selected`、`entryId` 与 `occurrence` 传入 `automationTarget`。
@@ -68,9 +72,9 @@
 
 每当改动引入或修改核心渲染、动效、播放、异步 I/O 管线或插件契约时，必须在同次改动内实现 L2 扩展：
 
-1. **诊断数据源与脱敏遥测**：接入受 `DiagnosticsGate` 门控的 `@IntoSet DiagnosticsSource`（当 `activeGateMask == 0` 时保持零开销），并将结构化、脱敏后的失败原因与 `requestId` 关联 ID 输出到 `logs.jsonl` / `plugin.logs` / 工具响应中。严禁泄漏 Cookie、Token、`userVariables` 或 `sourcePayloadJson`。
+1. **诊断数据源、单源直读与 `wait`/`assert` SPI**：接入受 `DiagnosticsGate` 门控的 `@IntoSet DiagnosticsSource`（当 `activeGateMask == 0` 时零开销）；新注册的源自动被 `DiagnosticsSnapshotReader` 暴露至 `GET /v1/diagnostics/snapshot/<sourceId>` 与 `diagnostics.snapshot` 工具，并可供 `UiWaitConditionEvaluator` 扩展声明式 `wait`/`assert` 条件（如 `playback_state`、`position_gte_ms`、`scrobble_delivered_gte`、`scrobble_pending_eq`、`drm_prewarm_hits_gte`）。同时将结构化脱敏事件与 `requestId` 写入 `logs.jsonl` / `plugin.logs`，严禁泄漏 Cookie、Token、`userVariables` 或 `sourcePayloadJson`。
 2. **插件契约与测试钩子（6 文件强制对齐）**：新增或修改 `:core:source` 插件钩子、Facet 或 `SourceCapabilities` 时，必须遵循 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) 中的 6 文件强制同步清单（同步更新 `docs/plugin-sdk/weilox-plugin.d.ts`、`PluginHookRegistry.kt`、`PluginTestHookCatalog.kt`、宿主运行时 SPI 分发器、`docs/plugin-sdk/demo-plugin-pkg` 及中英双语插件指南），并通过 `PluginTestingFrameworkCoverageGuardTest`、`:core:plugin-runtime:testPluginContract` 与 `plugin.*` 工具完成验证（详见 [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)）。
-3. **业务工具**：若通过 `@IntoSet AutomationToolContributor` 暴露新的宿主审计工具，必须声明精确的 `requiredScopes` 与 `ToolSideEffectLevel`。
+3. **业务工具与窄宿主 SPI**：若通过 `@IntoSet AutomationToolContributor` 暴露新的宿主审计工具（如 `source.activate`、`diagnostics.snapshot`、`scrobble.*`、`playback.control`），须在 `:core:automation` 定义 `@BindsOptionalOf` 窄 SPI（如 `SourceActivationSpi`、`ScrobbleAutomationSpi`、`PlaybackControlSpi`），在 `:app` 绑定实现，并声明精确的 `requiredScopes` 与 `ToolSideEffectLevel`。
 
 ---
 

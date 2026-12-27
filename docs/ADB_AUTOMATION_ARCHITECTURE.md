@@ -1,7 +1,7 @@
 # WeiloX ADB 自动化引擎与安全架构
 
 > **ADB 自动化文档套件（按用途查阅）**
-> - **引擎维护与安全模型（本文）**：`:core:automation` 内部架构、调用方信任与预授权模型、12 项权限范围、5 类中断语义、`SelfElevationGuard`、幂等账本与限流冷却、12 项诊断数据源、ZIP 二进制归档结构及回环 MCP 安全守卫。
+> - **引擎维护与安全模型（本文）**：`:core:automation` 内部架构、调用方信任与预授权模型、12 项权限范围、5 类中断语义、`SelfElevationGuard`、幂等账本与限流冷却、14 项内置诊断数据源与直读快照、ZIP 二进制归档结构及回环 MCP 安全守卫。
 > - **日常使用与命令速查**：[ADB_AUTOMATION_GUIDE.md](./ADB_AUTOMATION_GUIDE.md)
 > - **新增功能协同适配**：[ADB_AUTOMATION_ADAPTATION.md](./ADB_AUTOMATION_ADAPTATION.md)
 > - **插件测试（`plugin.*` 工具与离线 CLI）**：[PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md) · **仓库开发规范**：[DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)。
@@ -13,7 +13,9 @@
 - **`:core:automation`（L1 零 Compose 引擎层）**：零 Compose、零 Room/Media3/OkHttp 依赖，核心组件包括：
   - `AdbAutomationSessionManager` — 内存态会话状态机、基于单调时钟的 TTL 过期控制、独立权限开关、按账号维度的歌单授权、插件开发白名单，以及内存态 256-bit MCP Bearer Token 的哈希与校验。
   - `AdbPreAuthStore` 与 `AdbPreAuthSessionController` — 基于 `noBackupFilesDir` 的原子非敏感预授权存储（`adb_automation_preauth.json`），以及强制执行前台、解锁、有效期与权限上限校验的 ADB 会话自动启动/自动续期控制器。
-  - `AdbPluginInstallCoordinator` — 串行化的二进制插件预览/安装管线，强制执行载荷大小限制、`contentSha256` 未变更短路、五项安全二次确认触发器以及脱敏 JSON 结果返回。
+  - `AdbPluginInstallCoordinator` — 串行化的二进制插件预览/安装管线，在 `openFile("w")` 返回前原子注册 `PENDING` 状态与上传屏障（消除上传/解析窗口的竞态误报），强制执行载荷大小限制、`contentSha256` 未变更短路、五项安全二次确认触发器、支持 `?waitMs=0` 非阻塞查询与 `GET /v1/install/pending` 在途列表，并返回脱敏 JSON 结果。
+  - `DiagnosticsSnapshotReader` — 单源诊断直读器，支撑 `GET /v1/diagnostics/snapshot/<sourceId>` 与 `diagnostics.snapshot` 工具；经 `gateMutex` 串行按需临时置位单个 `DiagnosticsGate` 比特并在 `finally` 精确恢复，免走 `prepare`/`start`/ZIP 编排。
+  - `UiWaitConditionEvaluator` — 为 `wait`/`assert` 解耦求值播放状态（`playback_state`、`position_gte_ms`）与脱敏诊断计数（`scrobble_delivered_gte`、`scrobble_pending_eq`、`drm_prewarm_hits_gte`），零 Media3/Room 依赖。
   - `AutomationLifecycleGuard` — 面向 120Hz 触摸分发的 volatile 快路径空闲守卫，以及横跨触摸、前后台、窗口焦点、锁屏、屏幕交互状态与敏感页面的严格 5 类中断隔离机制。
   - `SelfElevationGuard` — 硬策略边界，禁止自动化修改 `settings.adb_test_session*` 或任何预授权控件、提升权限范围、突破授权上限延长有效期、代点插件提权确认弹窗、开关 MCP 或读取明文 Bearer Token。
   - `AutomationRequestRegistry` — 有界内存请求追踪器（`RUNNING`、`AWAITING_USER_CONFIRMATION`、`SUCCEEDED`、`FAILED`、`CANCELLED`），支持通过 `waitMs` 阻塞等待结果。
@@ -24,7 +26,7 @@
   - `DiagnosticsSource`（`@IntoSet`）与 `DiagnosticsCorrelationContext` — 可插拔诊断数据源，支持按源配置的脱敏策略与请求关联 ID。
 - **`:app` 宿主集成**：
   - 两个 `ContentProvider` 均注册在 `app/src/main/AndroidManifest.xml` 中，**Debug 与已签名正式 Release 构建均内置**且默认严格关闭：自动化总控 `WeiloDebugContentProvider`（Authority `${applicationId}.debug` -> `com.amplayer.navidrome.debug`）与插件开发热重载 `WeiloPluginDevContentProvider`（Authority `${applicationId}.plugins` -> `com.amplayer.navidrome.plugins`），均由 `AdbCallerGuard` 严格限定为非隔离进程的 `adb shell`（UID `2000`）并受会话/预授权门控。
-  - `AppAutomationStateProvider` 向 `/v1/state` 注入纯宿主壳实时观测字段：`serverKind`（`none` / `local_folder` / `plugin` / `legacy_subsonic`）、`pluginPackageId`、`pluginInstanceId`、`installedPluginCount`、`hasPendingLegacyMigration`、`supportsFullCatalogSync`、播放连接与队列状态以及当前 UI/艺人页样式变体。
+  - `AppAutomationStateProvider` 向 `/v1/state` 注入纯宿主壳实时观测字段：`serverKind`（`none` / `local_folder` / `plugin` / `legacy_subsonic`）、`pluginPackageId`、`pluginInstanceId`、`installedPluginCount`、`hasPendingLegacyMigration`、`supportsFullCatalogSync`、播放连接与队列状态、动态专辑封面遥测（`animatedArtworkOwner`/`State`/`ActiveDecoders`/`CacheHit`/`VisualActive`/`PauseReason`）、歌词翻译/注音能力与开关态（`lyricsShowTranslation`/`lyricsShowRomanization`/`lyricsHasTranslation`/`lyricsHasRomanization`/`lyricsHasFurigana`）以及当前 UI/艺人页样式变体。
   - 各业务域贡献者（`ServersAndOnboardingAutomationContributor`、`SettingsAutomationContributor`、`PlayerAutomationContributor`、`LibraryAutomationContributor`、`PluginAutomationContributor`）经 `@IntoSet` 注册全部引导、音源管理、公开分享与多实例插件目标及导航边，消除不可达/不可观测死角。
   - 设置入口位于 **设置 -> 系统 -> ADB 测试会话**（`SettingsSubPage.ADB_TEST_SESSION`），提供仅限人工操作的手动会话控制、可选的 ADB 自动启动预授权（时长 `15` / `30` / `60` / `120` 分钟；有效期 `1 天` / `7 天` / `30 天` / `永久`）、各项权限范围开关、开发白名单插件标签撤销，以及两项独立的撤销操作。
 
@@ -64,8 +66,8 @@
 | `PLAYLIST_WRITE` | `playlist_write` | 独立的歌单写入权限；同时需要匹配的 `(serverId, accountRef)` 逐账号授权。属于 `PREAUTH_FORBIDDEN_SCOPES`。 |
 | `PLAYLIST_NAV` | `playlist_nav` | 独立的写入后跳转歌单页权限；同时需要匹配的 `(serverId, accountRef)` 逐账号授权。属于 `PREAUTH_FORBIDDEN_SCOPES`。 |
 | `MCP_LOOPBACK` | `mcp_loopback` | 默认关闭。可选的本地回环桥接，仅绑定 `localhost`，由内存态 256-bit Bearer Token 经恒定时间 SHA-256 校验保护。属于 `PREAUTH_FORBIDDEN_SCOPES`。 |
-| `PLUGIN_TEST_READ` | `plugin_test_read` | 全部 12 项 `plugin.*` 检查、能力探测、契约/运行时测试、报告与脱敏日志工具的基础权限。支持可选的按 `pluginId` 维度的非破坏性预授权，严格限定于 `allowedPluginTestIds`。 |
-| `PLUGIN_TEST_PLAYBACK` | `plugin_test_playback` | 执行真实播放端到端验证（`runtime.playback.e2e`）与 `integration.ui.playback_sync`（带播放上下文自动恢复）所需权限。硬编码列入 `PREAUTH_FORBIDDEN_SCOPES`（永不可预授权）。 |
+| `PLUGIN_TEST_READ` | `plugin_test_read` | 全部 13 项 `plugin.*` 检查、能力探测、契约/运行时测试、实体元数据、报告与脱敏日志工具及 `scrobble.status` 的基础权限。支持可选的按 `pluginId` 维度的非破坏性预授权，严格限定于 `allowedPluginTestIds`。 |
+| `PLUGIN_TEST_PLAYBACK` | `plugin_test_playback` | 执行真实播放与 Scrobble 验证（`runtime.playback.e2e`、`runtime.playback.scrobble_e2e`、`runtime.hook.scrobble`、`playback.control`、`scrobble.flush`、`scrobble.outbox.clear`、`integration.ui.playback_sync`，支持 `muteDuringTest` 与播放上下文自动恢复）所需权限。硬编码列入 `PREAUTH_FORBIDDEN_SCOPES`（永不可预授权）。 |
 
 关闭全部三项歌单权限范围会清空当前活跃的歌单授权；切换某音源服务器的登录账号时，会通过 `onServerAccountChanged` 立即作废旧账号的所有授权。
 
@@ -116,13 +118,19 @@
 
 ---
 
-## 7. 诊断门控、13 项内置诊断源与 ZIP 归档结构
+## 7. 诊断门控、14 项内置诊断源、直读快照与 ZIP 归档结构
 
-诊断采集严格遵循按需开启，由 `DiagnosticsGate` 统一门控。无活跃采集会话时，全部 13 项诊断源均处于空闲态（`activeGateMask == 0`）：`NavTransitionDiagnosticSource`（`nav.transition`）与 `FrameTimingDiagnosticSource`（`ui.frame_timing`）会反注册其 `Choreographer` 与 `Window.OnFrameMetricsAvailableListener` 回调，各核心桥接在入口第一行即短路返回，而 `RuntimePerfDiagnosticSource`（`perf.runtime`）严格仅在步骤边界采样内存/GC（`sampleNow`），确保空闲 120Hz 渲染零开销。
+诊断采集严格遵循按需开启，由 `DiagnosticsGate` 统一门控。无活跃采集会话时，全部 14 项诊断源均处于空闲态（`activeGateMask == 0`）：`NavTransitionDiagnosticSource`（`nav.transition`）与 `FrameTimingDiagnosticSource`（`ui.frame_timing`）会反注册其 `Choreographer` 与 `Window.OnFrameMetricsAvailableListener` 回调，各核心桥接在入口第一行即短路返回，而 `RuntimePerfDiagnosticSource`（`perf.runtime`）严格仅在步骤边界采样内存/GC（`sampleNow`），确保空闲 120Hz 渲染零开销。
+
+### 单源直读快照（`GET /v1/diagnostics/snapshot/<sourceId>` 与 `diagnostics.snapshot`）
+
+当测试仅需读取单个诊断源的脱敏状态（如 `playback.scrobble`、`playback.drm_cache`、`plugin.http_cache`）而无需逐帧/截图/录屏时，可直接调用 `GET /v1/diagnostics/snapshot/<sourceId>`（可选 `?correlationId=<id>&maxBytes=<1024..262144>`）或工具 `diagnostics.snapshot`（同受 `diagnostics` scope 门控）：
+- `DiagnosticsSnapshotReader` 在 `gateMutex` 内检查目标源的 `gateBit`：若尚未开启则单次临时置位并在 `finally` 中严格恢复（保留其他活跃采集的门控位）。
+- 直接返回结构化 JSON（`sourceId`、`domain`、`gateBit`、`schemaVersion`、`redactionPolicy`、`gateTransientlyEnabled`、`snapshot`），同时被 `UiWaitConditionEvaluator` 复用于 `wait`/`assert` 的 `scrobble_*` 与 `drm_prewarm_hits_gte` 条件求值。
 
 ### 可发现的诊断数据源与按源位掩码隔离（`/v1/diagnostics/sources`）
 
-全部 13 项诊断源均通过 `@IntoSet` 绑定至 `DiagnosticsSource`（其中前 9 项同时绑定 `DiagnosticsFrameSourceSampler` 参与逐帧/步骤采样，后 4 项提供按需脱敏快照）。在 `prepare` 或 `goto` 中传入 `--extra sources:s:<csv>` 时，**仅**激活所请求的诊断源并置位对应的 `DiagnosticsGate` 比特位，所有无关子系统的门控位保持为 `0`。
+全部 14 项诊断源均通过 `@IntoSet` 绑定至 `DiagnosticsSource`（前 9 项同时绑定 `DiagnosticsFrameSourceSampler` 参与逐帧/步骤采样，后 5 项提供按需脱敏快照）。在 `prepare` 或 `goto` 中传入 `--extra sources:s:<csv>` 时，**仅**激活所请求的诊断源并置位对应的 `DiagnosticsGate` 比特位，无关子系统保持 `0`。
 
 | 数据源 ID | 所属域 | 门控位 | 采样触发方式 | 采集遥测内容 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -139,6 +147,7 @@
 | `artwork.animated` | `artwork` | `BIT_ARTWORK_COVER` | 按需脱敏快照（`AnimatedArtworkDiagnosticsBridge`） | 动态专辑封面当前归属（`owner`）、播放阶段（`state`）、活跃解码器数（`<= 1`）、首帧渲染标志、最近暂停原因与交接/错误计数（绝不含视频 URL、路径或标题）。 |
 | `playback.scrobble` | `playback` | `BIT_PLAYBACK` | 按需脱敏快照（`ScrobbleDiagnostics` + `SyncMutationRepository`） | 全局与按音源播放记录同步开关、全部 `supportsScrobble` 音源枚举（含 `isAuthenticated` 与 `policySummary`）、待补传队列条数、最近结果与失败码（含 `SCROBBLE_REJECTED_FALSE`/`AUTH_EXPIRED`/`RATE_LIMITED`）、认证暂停/限流冷却状态、已投递/隔离计数与脱敏 `activeSession`（绝不含曲目标题或凭据）。 |
 | `playback.drm_cache` | `playback` | `BIT_PLAYBACK` | 按需脱敏快照（`DrmCacheDiagnosticsSource` + `EncryptedSegmentCacheController`） | 加密 HLS 密文分片缓存开关、配额与已用字节数、条目数、`segmentHitCount`/`segmentMissCount`/`segmentBypassCount`、P1 `prewarmAttemptCount`/`prewarmHitCount` 与临近切歌 DRM 会话预热计数（绝不含 URL、曲目名或凭据）。 |
+| `plugin.http_cache` | `plugin` | `BIT_PLUGIN_SANDBOX` | 按需脱敏快照（`PluginHttpCacheDiagnosticsSource` + `PluginReadOnlyHttpCacheManager`） | 只读插件 HTTP 磁盘缓存按 `(pluginId, accountScopeHash)` 聚合的 `hitCount`/`revalidatedCount`/`missCount`/`bypassCount`、`hitRatio`、`bytesUsed` 与配额上限（门控关闭时零磁盘扫描，绝不含 URL、Token、Cookie 或原始账号标识）。 |
 
 ### ZIP 归档结构（`/v1/artifacts/<requestId>`）
 
