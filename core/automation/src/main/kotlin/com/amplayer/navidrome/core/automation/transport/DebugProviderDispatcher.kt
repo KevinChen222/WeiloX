@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.automation.transport
 
 import com.amplayer.navidrome.core.automation.capture.ArtifactStreamOutcome
 import com.amplayer.navidrome.core.automation.capture.RecordingUploadRegistration
+import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsSnapshotReader
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
 import com.amplayer.navidrome.core.automation.protocol.AutomationJson
 import com.amplayer.navidrome.core.automation.protocol.AutomationRequestRegistry
@@ -75,6 +76,9 @@ class DebugProviderDispatcher private constructor(
     )
 
     private val generatedRequestSeq = AtomicLong(0L)
+    private val fallbackSnapshotReader by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        DiagnosticsSnapshotReader(diagnosticsCatalog)
+    }
 
     suspend fun dispatchReadUri(
         rawPath: String,
@@ -92,6 +96,7 @@ class DebugProviderDispatcher private constructor(
             path == PATH_DIAGNOSTICS_SOURCES -> handleDiagnosticsSources()
             path.startsWith(PATH_RESULT_PREFIX) -> handleResult(path.removePrefix(PATH_RESULT_PREFIX), queryParams)
             diagnosticsRouteHandler?.handlesReadPath(path) == true -> diagnosticsRouteHandler.handleReadUri(path, queryParams)
+            path.startsWith(PATH_DIAGNOSTICS_SNAPSHOT_PREFIX) -> handleDiagnosticsSnapshotFallback(path, queryParams)
             navigationRouteHandler?.handlesReadPath(path) == true -> navigationRouteHandler.handleReadUri(path, queryParams)
             else -> DebugProviderResponses.error(
                 DebugProviderResponses.HTTP_NOT_FOUND, AutomationErrorCodes.NOT_FOUND, "Unknown automation read endpoint: $path",
@@ -217,11 +222,17 @@ class DebugProviderDispatcher private constructor(
 
     private fun handleDiagnosticsSources(): DispatchResult {
         requireActiveScope(AdbAutomationScope.DIAGNOSTICS) ?: return sessionOrScopeError(AdbAutomationScope.DIAGNOSTICS)
-        val response = DiagnosticsSourcesResponse(
-            activeGateMask = DiagnosticsGate.activeMask,
-            sources = DebugProviderResponses.diagnosticsSourceDtos(diagnosticsCatalog),
-        )
+        val response = DiagnosticsSourcesResponse(activeGateMask = DiagnosticsGate.activeMask, sources = DebugProviderResponses.diagnosticsSourceDtos(diagnosticsCatalog))
         return DebugProviderResponses.ok(AutomationJson.encodeToString(response))
+    }
+
+    private suspend fun handleDiagnosticsSnapshotFallback(path: String, queryParams: Map<String, String>): DispatchResult {
+        requireActiveScope(AdbAutomationScope.DIAGNOSTICS) ?: return sessionOrScopeError(AdbAutomationScope.DIAGNOSTICS)
+        val sourceId = path.removePrefix(PATH_DIAGNOSTICS_SNAPSHOT_PREFIX).trim()
+        val corrId = queryParams[DiagnosticsSnapshotReader.ARG_CORRELATION_ID] ?: queryParams[PARAM_REQUEST_ID]
+        val maxBytes = queryParams[DiagnosticsSnapshotReader.ARG_MAX_BYTES]?.trim()?.toIntOrNull()
+            ?: DiagnosticsSource.DEFAULT_MAX_SNAPSHOT_BYTES
+        return DebugDiagnosticsRouteHandler.toSnapshotDispatchResult(fallbackSnapshotReader.readSnapshot(sourceId, corrId, maxBytes))
     }
 
     private fun handleCancelCall(arg: String?, extras: Map<String, String>): DispatchResult {
@@ -233,25 +244,19 @@ class DebugProviderDispatcher private constructor(
         diagnosticsRouteHandler?.cancelSession(validId, reason)
         return when (val outcome = requestRegistry.cancel(validId, reason = reason)) {
             CancelRequestOutcome.NotFound -> DebugProviderResponses.error(
-                statusCode = DebugProviderResponses.HTTP_NOT_FOUND,
-                errorCode = AutomationErrorCodes.REQUEST_NOT_FOUND,
-                message = "No automation request found for id '$validId'",
-                requestId = validId,
+                DebugProviderResponses.HTTP_NOT_FOUND, AutomationErrorCodes.REQUEST_NOT_FOUND,
+                "No automation request found for id '$validId'", validId,
             )
             is CancelRequestOutcome.Cancelled -> {
-                lifecycleGuard.endNavigation(validId)
-                lifecycleGuard.endVisualCapture(validId)
+                lifecycleGuard.endNavigation(validId); lifecycleGuard.endVisualCapture(validId)
                 DebugProviderResponses.cancel(validId, cancelled = true, state = outcome.summary.state, message = reason)
             }
-            is CancelRequestOutcome.PreservedCommitted -> DebugProviderResponses.cancel(
-                validId, cancelled = false, state = outcome.summary.state, message = "Committed mutation result preserved",
-            )
-            is CancelRequestOutcome.AwaitingConfirmationPreserved -> DebugProviderResponses.cancel(
-                validId, cancelled = false, state = outcome.summary.state, message = "Pending user confirmation preserved",
-            )
-            is CancelRequestOutcome.AlreadyTerminal -> DebugProviderResponses.cancel(
-                validId, cancelled = false, state = outcome.summary.state, message = "Request already in terminal state",
-            )
+            is CancelRequestOutcome.PreservedCommitted ->
+                DebugProviderResponses.cancel(validId, false, outcome.summary.state, "Committed mutation result preserved")
+            is CancelRequestOutcome.AwaitingConfirmationPreserved ->
+                DebugProviderResponses.cancel(validId, false, outcome.summary.state, "Pending user confirmation preserved")
+            is CancelRequestOutcome.AlreadyTerminal ->
+                DebugProviderResponses.cancel(validId, false, outcome.summary.state, "Request already in terminal state")
         }
     }
 
@@ -262,16 +267,20 @@ class DebugProviderDispatcher private constructor(
     ): DispatchResult {
         val rawArg = arg?.trim()?.takeIf { it.isNotEmpty() }
         val explicitTarget = extras[PARAM_TARGET]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: extras[PARAM_TARGET_ID]?.trim()?.takeIf { it.isNotEmpty() }
         val explicitAction = extras[PARAM_ACTION]?.trim()?.takeIf { it.isNotEmpty() }
         val target = explicitTarget ?: rawArg
         val action = when {
             explicitAction != null -> explicitAction
             rawArg != null && explicitTarget != null -> rawArg
-            rawArg != null -> DEFAULT_ACT_ACTION
+            target != null -> DEFAULT_ACT_ACTION
             else -> ""
         }
         if (action.isEmpty() && target == null) {
-            return badRequestError(AutomationErrorCodes.BAD_REQUEST, "Automation 'act' call requires a target or action")
+            return badRequestError(
+                AutomationErrorCodes.BAD_REQUEST,
+                "Automation 'act' call requires a target (pass --arg <targetId>) or action",
+            )
         }
         val elevationCheck = SelfElevationGuard.checkAction(action = action, target = target, arguments = extras)
         if (!elevationCheck.allowed) {
@@ -412,16 +421,8 @@ class DebugProviderDispatcher private constructor(
     private fun badRequestError(errorCode: String, message: String): DispatchResult =
         DebugProviderResponses.error(DebugProviderResponses.HTTP_BAD_REQUEST, errorCode, message)
 
-    private fun forbiddenError(
-        errorCode: String,
-        message: String,
-        requestId: String? = null,
-    ): DispatchResult = DebugProviderResponses.error(
-        statusCode = DebugProviderResponses.HTTP_FORBIDDEN,
-        errorCode = errorCode,
-        message = message,
-        requestId = requestId,
-    )
+    private fun forbiddenError(errorCode: String, message: String, requestId: String? = null): DispatchResult =
+        DebugProviderResponses.error(DebugProviderResponses.HTTP_FORBIDDEN, errorCode, message, requestId)
 
     companion object {
         const val PATH_CAPABILITIES: String = "/v1/capabilities"
@@ -429,6 +430,7 @@ class DebugProviderDispatcher private constructor(
         const val PATH_REQUESTS: String = "/v1/requests"
         const val PATH_RESULT_PREFIX: String = "/v1/result/"
         const val PATH_DIAGNOSTICS_SOURCES: String = "/v1/diagnostics/sources"
+        const val PATH_DIAGNOSTICS_SNAPSHOT_PREFIX: String = DebugDiagnosticsRouteHandler.PATH_DIAGNOSTICS_SNAPSHOT_PREFIX
 
         const val METHOD_ACT: String = "act"
         const val METHOD_CANCEL: String = "cancel"
@@ -440,6 +442,7 @@ class DebugProviderDispatcher private constructor(
         const val DEFAULT_ACT_ACTION: String = "click"
 
         const val PARAM_TARGET: String = "target"
+        const val PARAM_TARGET_ID: String = "targetId"
         const val PARAM_ACTION: String = "action"
         const val PARAM_REQUEST_ID: String = "requestId"
         const val PARAM_REASON: String = "reason"
@@ -451,7 +454,8 @@ class DebugProviderDispatcher private constructor(
         )
 
         val SUPPORTED_ENDPOINTS: List<String> = listOf(
-            PATH_CAPABILITIES, PATH_STATE, PATH_REQUESTS, "/v1/result/<id>", PATH_DIAGNOSTICS_SOURCES,
+            PATH_CAPABILITIES, PATH_STATE, PATH_REQUESTS, "/v1/result/<id>",
+            PATH_DIAGNOSTICS_SOURCES, "/v1/diagnostics/snapshot/<sourceId>",
             "/v1/ready/<requestId>", "/v1/next-shot/<requestId>", "/v1/done/<id>",
             "/v1/artifacts/<requestId>", "/v1/shots/<requestId>/<node>", "/v1/recording/<id>",
             DebugNavigationRouteHandler.PATH_TARGETS, "/v1/targets/<targetId>",

@@ -1,5 +1,9 @@
 package com.amplayer.navidrome.core.automation
 
+import com.amplayer.navidrome.core.automation.agent.AgentMutationLedgerStore
+import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsSnapshotReader
+import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsSnapshotResponse
+import com.amplayer.navidrome.core.automation.mcp.McpJsonRpcHandler
 import com.amplayer.navidrome.core.automation.navigation.UiAssertResponse
 import com.amplayer.navidrome.core.automation.navigation.UiAutomationEngine
 import com.amplayer.navidrome.core.automation.navigation.UiChildrenResponse
@@ -19,6 +23,7 @@ import com.amplayer.navidrome.core.automation.protocol.DiagnosticsSourcesRespons
 import com.amplayer.navidrome.core.automation.protocol.MutationStatus
 import com.amplayer.navidrome.core.automation.protocol.RequestsListResponse
 import com.amplayer.navidrome.core.automation.protocol.StateResponse
+import com.amplayer.navidrome.core.automation.registry.ToolRegistry
 import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
 import com.amplayer.navidrome.core.automation.session.AdbPreAuthSessionController
@@ -41,6 +46,7 @@ import com.amplayer.navidrome.core.automation.spi.UiTargetInspection
 import com.amplayer.navidrome.core.automation.transport.DebugNavigationRouteHandler
 import com.amplayer.navidrome.core.automation.transport.DebugProviderDispatcher
 import com.amplayer.navidrome.core.automation.transport.DebugSessionCallHandler
+import com.amplayer.navidrome.core.automation.transport.DebugToolInvokeHandler
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSourceDescriptor
@@ -48,6 +54,11 @@ import com.amplayer.navidrome.core.common.diagnostics.diagnosticsCorrelation
 import java.io.File
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -279,6 +290,21 @@ class DebugProviderDispatcherTest {
         assertEquals("set_slider", seenRequest?.action)
         assertEquals("now_playing.seek_slider", seenRequest?.target)
 
+        // Fallback: --extra targetId without --arg or --extra action defaults to click, and empty act hints --arg <targetId>.
+        val targetIdFallback = dispatcher.dispatchCall(
+            method = "act",
+            arg = null,
+            extras = mapOf("targetId" to "now_playing.play_pause", "requestId" to "req-tid-fallback"),
+        )
+        assertTrue(targetIdFallback.ok)
+        assertEquals("click", seenRequest?.action)
+        assertEquals("now_playing.play_pause", seenRequest?.target)
+
+        val missingTargetAct = dispatcher.dispatchCall(method = "act", arg = null, extras = emptyMap())
+        assertFalse(missingTargetAct.ok)
+        assertEquals(AutomationErrorCodes.BAD_REQUEST, missingTargetAct.errorCode)
+        assertTrue(missingTargetAct.json.contains("--arg <targetId>"))
+
         // /v1/result/req-play-1 returns the recorded payload.
         val readResult = dispatcher.dispatchReadUri("/v1/result/req-play-1")
         assertTrue(readResult.ok)
@@ -480,5 +506,140 @@ class DebugProviderDispatcherTest {
         val actOk = dispatcher.dispatchCall("act", "library.albums", mapOf("action" to "click"))
         assertTrue(actOk.ok)
         assertTrue(AutomationJson.decodeFromString<UiNavigationResult>(actOk.json).actionExecuted)
+    }
+
+    @Test
+    fun `direct diagnostics snapshot route and tool transiently enable gate restore cleanly and enforce parity across ADB and MCP`() = runTest {
+        val clock = FakeClock()
+        val sessionManager = AdbAutomationSessionManager(clock)
+        sessionManager.startSession(setOf(AdbAutomationScope.UI_READ_NAV))
+        val guard = AutomationLifecycleGuard(sessionManager, clock)
+        val registry = AutomationRequestRegistry.createForTesting(clock, sessionManager)
+
+        var seenCorrelationId: String? = null
+        var shouldFail = false
+        val scrobbleSource = object : DiagnosticsSource {
+            override val descriptor = DiagnosticsSourceDescriptor(
+                id = "playback.scrobble",
+                domain = "playback",
+                gateBit = DiagnosticsGate.BIT_PLAYBACK,
+                summary = "Redacted scrobble diagnostics",
+            )
+
+            override suspend fun collectSnapshotJson(correlationId: String?, maxBytes: Int): String {
+                seenCorrelationId = correlationId
+                if (shouldFail) throw IllegalStateException("simulated_collect_failure")
+                val active = DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_PLAYBACK)
+                return """{"sourceId":"playback.scrobble","active":$active,"deliveredItemsCount":4}"""
+            }
+        }
+        val catalog = object : AutomationDiagnosticsCatalog {
+            override fun listSources(): List<DiagnosticsSource> = listOf(scrobbleSource)
+        }
+        val snapshotReader = DiagnosticsSnapshotReader(catalog)
+        val toolRegistry = ToolRegistry.createForTesting(setOf(snapshotReader.asToolContributor()))
+        val ledgerStore = AgentMutationLedgerStore.createForTesting(File(tempFolder.root, "ledger.json"))
+        val invokeHandler = DebugToolInvokeHandler(toolRegistry, registry, guard, ledgerStore)
+        val uiEngine = UiAutomationEngine.createForTesting(sessionManager, guard, registry, null, clock)
+        val mcpHandler = McpJsonRpcHandler.createForTesting(
+            sessionManager = sessionManager,
+            lifecycleGuard = guard,
+            requestRegistry = registry,
+            toolRegistry = toolRegistry,
+            toolInvokeHandler = invokeHandler,
+            uiAutomationEngine = uiEngine,
+        )
+        val dispatcher = DebugProviderDispatcher.createForTesting(
+            sessionManager = sessionManager,
+            lifecycleGuard = guard,
+            requestRegistry = registry,
+            diagnosticsCatalog = catalog,
+            toolInvokeHandler = invokeHandler,
+        )
+
+        // Capabilities advertises direct snapshot route.
+        val caps = AutomationJson.decodeFromString<CapabilitiesResponse>(dispatcher.dispatchReadUri("/v1/capabilities").json)
+        assertTrue("/v1/diagnostics/snapshot/<sourceId>" in caps.supportedEndpoints)
+
+        // Missing DIAGNOSTICS scope -> 403 scope_denied on route and ADB invoke.
+        val deniedRoute = dispatcher.dispatchReadUri("/v1/diagnostics/snapshot/playback.scrobble")
+        assertFalse(deniedRoute.ok)
+        assertEquals(AutomationErrorCodes.SCOPE_DENIED, deniedRoute.errorCode)
+        assertEquals(DiagnosticsGate.BIT_NONE, DiagnosticsGate.activeMask)
+
+        val deniedTool = dispatcher.dispatchCall(
+            "invoke",
+            DiagnosticsSnapshotReader.TOOL_ID,
+            mapOf("sourceId" to "playback.scrobble"),
+        )
+        assertFalse(deniedTool.ok)
+        assertEquals(AutomationErrorCodes.SCOPE_DENIED, deniedTool.errorCode)
+
+        // Grant DIAGNOSTICS -> route transiently enables BIT_PLAYBACK, returns parsed snapshot, and restores gate to BIT_NONE.
+        sessionManager.setScopeEnabled(AdbAutomationScope.DIAGNOSTICS, true)
+        val okRoute = dispatcher.dispatchReadUri(
+            "/v1/diagnostics/snapshot/playback.scrobble",
+            mapOf("correlationId" to "corr-direct-1"),
+        )
+        assertTrue(okRoute.ok)
+        assertEquals(DiagnosticsGate.BIT_NONE, DiagnosticsGate.activeMask)
+        assertEquals("corr-direct-1", seenCorrelationId)
+        val routeDto = AutomationJson.decodeFromString<DiagnosticsSnapshotResponse>(okRoute.json)
+        assertTrue(routeDto.gateTransientlyEnabled)
+        assertEquals("playback.scrobble", routeDto.sourceId)
+        val routeSnapshot = routeDto.snapshot!!.jsonObject
+        assertTrue(routeSnapshot["active"]!!.jsonPrimitive.boolean)
+        assertEquals(4L, routeSnapshot["deliveredItemsCount"]!!.jsonPrimitive.long)
+
+        // Pre-existing gate bit is preserved (gateTransientlyEnabled = false, bit stays ON).
+        DiagnosticsGate.enable(DiagnosticsGate.BIT_PLAYBACK)
+        val preserved = dispatcher.dispatchReadUri("/v1/diagnostics/snapshot/playback.scrobble")
+        assertTrue(preserved.ok)
+        assertFalse(AutomationJson.decodeFromString<DiagnosticsSnapshotResponse>(preserved.json).gateTransientlyEnabled)
+        assertTrue(DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_PLAYBACK))
+        DiagnosticsGate.reset()
+
+        // Failure inside collectSnapshotJson still restores gate cleanly.
+        shouldFail = true
+        val failed = dispatcher.dispatchReadUri("/v1/diagnostics/snapshot/playback.scrobble")
+        assertFalse(failed.ok)
+        assertEquals(AutomationErrorCodes.EXECUTION_FAILED, failed.errorCode)
+        assertEquals(DiagnosticsGate.BIT_NONE, DiagnosticsGate.activeMask)
+        shouldFail = false
+
+        // Unknown source -> 404 not_found.
+        val missing = dispatcher.dispatchReadUri("/v1/diagnostics/snapshot/does.not.exist")
+        assertFalse(missing.ok)
+        assertEquals(AutomationErrorCodes.NOT_FOUND, missing.errorCode)
+
+        // ADB invoke tool parity.
+        val invokeOk = dispatcher.dispatchCall(
+            "invoke",
+            DiagnosticsSnapshotReader.TOOL_ID,
+            mapOf("sourceId" to "playback.scrobble", "requestId" to "req-snap-tool-1"),
+        )
+        assertTrue(invokeOk.ok)
+        assertEquals(DiagnosticsGate.BIT_NONE, DiagnosticsGate.activeMask)
+        assertEquals("req-snap-tool-1", seenCorrelationId)
+        val invokeDto = AutomationJson.decodeFromString<DiagnosticsSnapshotResponse>(invokeOk.json)
+        assertEquals(4L, invokeDto.snapshot!!.jsonObject["deliveredItemsCount"]!!.jsonPrimitive.long)
+
+        // Loopback MCP tools/list & tools/call parity.
+        sessionManager.setScopeEnabled(AdbAutomationScope.MCP_LOOPBACK, true)
+        val listReq = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""".toByteArray()
+        val listResp = AutomationJson.parseToJsonElement(String(mcpHandler.handleRequest(listReq).body)).jsonObject
+        val toolNames = listResp["result"]!!.jsonObject["tools"]!!.jsonArray
+            .map { it.jsonObject["name"]!!.jsonPrimitive.content }
+        assertTrue(DiagnosticsSnapshotReader.TOOL_ID in toolNames)
+
+        val callReq = """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"diagnostics.snapshot","arguments":{"sourceId":"playback.scrobble"}}}""".toByteArray()
+        val callResp = AutomationJson.parseToJsonElement(String(mcpHandler.handleRequest(callReq).body)).jsonObject
+        val mcpResult = callResp["result"]!!.jsonObject
+        assertFalse(mcpResult["isError"]!!.jsonPrimitive.boolean)
+        val mcpPayloadText = mcpResult["content"]!!.jsonArray.first().jsonObject["text"]!!.jsonPrimitive.content
+        val mcpDto = AutomationJson.decodeFromString<DiagnosticsSnapshotResponse>(mcpPayloadText)
+        assertEquals("playback.scrobble", mcpDto.sourceId)
+        assertEquals(4L, mcpDto.snapshot!!.jsonObject["deliveredItemsCount"]!!.jsonPrimitive.long)
+        assertEquals(DiagnosticsGate.BIT_NONE, DiagnosticsGate.activeMask)
     }
 }

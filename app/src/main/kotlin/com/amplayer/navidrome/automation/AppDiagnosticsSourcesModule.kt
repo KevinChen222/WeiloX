@@ -7,6 +7,7 @@ import com.amplayer.navidrome.automation.diagnostics.DrmCacheDiagnosticsSource
 import com.amplayer.navidrome.automation.diagnostics.GestureNavDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.LiquidGlassDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.PlaybackCoreDiagnosticSource
+import com.amplayer.navidrome.automation.diagnostics.PluginHttpCacheDiagnosticsSource
 import com.amplayer.navidrome.automation.diagnostics.PluginRuntimeDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.RuntimePerfDiagnosticSource
 import com.amplayer.navidrome.automation.diagnostics.ScrobbleDiagnosticsSource
@@ -94,4 +95,8 @@ abstract class AppDiagnosticsSourcesModule {
     @Binds
     @IntoSet
     abstract fun bindDrmCacheDiagnosticsSource(impl: DrmCacheDiagnosticsSource): DiagnosticsSource
+
+    @Binds
+    @IntoSet
+    abstract fun bindPluginHttpCacheDiagnosticsSource(impl: PluginHttpCacheDiagnosticsSource): DiagnosticsSource
 }

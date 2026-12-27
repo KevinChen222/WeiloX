@@ -306,16 +306,15 @@ class OkHttpPluginHttpProxy(
                 initialClient.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
             }
         }
-        val cacheLease = if (httpCacheManager != null &&
-            !hasExplicitNonEmptyCookie &&
+        val effectiveCacheScope = httpCacheManager?.resolveEffectiveAccountScope(
+            pluginId = request.pluginId,
+            explicitScopeKey = spec.accountScopeKey,
+            effectiveSendCookies = effectiveSendCookies,
+        )
+        val cacheLease = if (httpCacheManager != null && !hasExplicitNonEmptyCookie &&
             httpCacheManager.isRequestEligible(normalizedMethod, parsedUrl, request, spec)
         ) {
-            val cacheScope = httpCacheManager.resolveEffectiveAccountScope(
-                pluginId = request.pluginId,
-                explicitScopeKey = spec.accountScopeKey,
-                effectiveSendCookies = effectiveSendCookies,
-            )
-            httpCacheManager.acquireScopeCache(request.pluginId, cacheScope)
+            httpCacheManager.acquireScopeCache(request.pluginId, effectiveCacheScope)
         } else {
             null
         }
@@ -474,18 +473,19 @@ class OkHttpPluginHttpProxy(
                     val contentTypeShort = singleMap["content-type"]?.substringBefore(';')?.trim().orEmpty()
                     val finalRedactedUrl = PluginDiagnosticRedactor.redactUrl(res.request.url.toString())
                     val cacheOutcome = when {
-                        res.cacheResponse != null && res.networkResponse == null -> "hit"
-                        res.cacheResponse != null && res.networkResponse?.code == 304 -> "revalidated"
-                        hopUseCache -> "miss"
-                        else -> "bypass"
+                        res.cacheResponse != null && res.networkResponse == null -> PluginHttpCacheOutcome.HIT
+                        res.cacheResponse != null && res.networkResponse?.code == 304 -> PluginHttpCacheOutcome.REVALIDATED
+                        hopUseCache -> PluginHttpCacheOutcome.MISS
+                        else -> PluginHttpCacheOutcome.BYPASS
                     }
+                    httpCacheManager?.recordOutcome(request.pluginId, effectiveCacheScope, cacheOutcome)
                     diagnosticLogger.log(
                         level = if (res.code >= 400) PluginLogLevel.WARN else PluginLogLevel.INFO,
                         category = PluginLogCategory.HTTP,
                         pluginId = request.pluginId,
                         event = "http_response",
                         message = "$normalizedMethod $finalRedactedUrl -> ${res.code} (${durationMs}ms)",
-                        detail = "contentType=${contentTypeShort.ifEmpty { "unknown" }} bytes=${rawBytes.size} redirects=$redirectCount cache=$cacheOutcome",
+                        detail = "contentType=${contentTypeShort.ifEmpty { "unknown" }} bytes=${rawBytes.size} redirects=$redirectCount cache=${cacheOutcome.wireName}",
                     )
 
                     val encodeAsBinary = when {

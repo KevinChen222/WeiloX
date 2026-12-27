@@ -11,6 +11,9 @@ import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsCaptureMode
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsErrorCodes
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsRecordingUploadResponse
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsShotUploadResponse
+import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsSnapshotReadResult
+import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsSnapshotReader
+import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsSource
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
 import com.amplayer.navidrome.core.automation.protocol.AutomationJson
 import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
@@ -38,12 +41,19 @@ data class ShotWriteTarget(
 class DebugDiagnosticsRouteHandler @Inject constructor(
     private val sessionManager: AdbAutomationSessionManager,
     private val coordinator: DiagnosticsSessionCoordinator,
+    private val snapshotReader: DiagnosticsSnapshotReader?,
 ) {
+    constructor(
+        sessionManager: AdbAutomationSessionManager,
+        coordinator: DiagnosticsSessionCoordinator,
+    ) : this(sessionManager, coordinator, snapshotReader = null)
+
     fun handlesReadPath(path: String): Boolean =
         path.startsWith(PATH_READY_PREFIX) ||
             path.startsWith(PATH_NEXT_SHOT_PREFIX) ||
             path.startsWith(PATH_DONE_PREFIX) ||
-            path.startsWith(PATH_ARTIFACTS_PREFIX)
+            path.startsWith(PATH_ARTIFACTS_PREFIX) ||
+            (snapshotReader != null && path.startsWith(PATH_DIAGNOSTICS_SNAPSHOT_PREFIX))
 
     fun isArtifactStreamPath(path: String): Boolean = path.startsWith(PATH_ARTIFACTS_PREFIX)
 
@@ -87,11 +97,30 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
         path.startsWith(PATH_NEXT_SHOT_PREFIX) -> handleNextShot(path.removePrefix(PATH_NEXT_SHOT_PREFIX).trim())
         path.startsWith(PATH_DONE_PREFIX) -> handleDone(path.removePrefix(PATH_DONE_PREFIX).trim())
         path.startsWith(PATH_ARTIFACTS_PREFIX) -> handleArtifactDescriptor(path.removePrefix(PATH_ARTIFACTS_PREFIX).trim())
+        path.startsWith(PATH_DIAGNOSTICS_SNAPSHOT_PREFIX) ->
+            handleDiagnosticsSnapshot(path.removePrefix(PATH_DIAGNOSTICS_SNAPSHOT_PREFIX).trim(), queryParams)
         else -> DebugProviderResponses.error(
             DebugProviderResponses.HTTP_NOT_FOUND,
             AutomationErrorCodes.NOT_FOUND,
             "Unknown diagnostics read endpoint: $path",
         )
+    }
+
+    private suspend fun handleDiagnosticsSnapshot(
+        sourceId: String,
+        queryParams: Map<String, String>,
+    ): DispatchResult {
+        checkScope(AdbAutomationScope.DIAGNOSTICS)?.let { return it }
+        val reader = snapshotReader ?: return DebugProviderResponses.error(
+            DebugProviderResponses.HTTP_NOT_IMPLEMENTED,
+            AutomationErrorCodes.NOT_IMPLEMENTED,
+            "Diagnostics snapshot reader is unavailable",
+        )
+        val correlationId = queryParams[DiagnosticsSnapshotReader.ARG_CORRELATION_ID]
+            ?: queryParams[DebugProviderDispatcher.PARAM_REQUEST_ID]
+        val maxBytes = queryParams[DiagnosticsSnapshotReader.ARG_MAX_BYTES]?.trim()?.toIntOrNull()
+            ?: DiagnosticsSource.DEFAULT_MAX_SNAPSHOT_BYTES
+        return toSnapshotDispatchResult(reader.readSnapshot(sourceId, correlationId, maxBytes))
     }
 
     suspend fun handleCall(
@@ -434,8 +463,24 @@ class DebugDiagnosticsRouteHandler @Inject constructor(
         const val PATH_ARTIFACTS_PREFIX: String = "/v1/artifacts/"
         const val PATH_SHOTS_PREFIX: String = "/v1/shots/"
         const val PATH_RECORDING_PREFIX: String = "/v1/recording/"
+        const val PATH_DIAGNOSTICS_SNAPSHOT_PREFIX: String = "/v1/diagnostics/snapshot/"
 
         const val METHOD_PREPARE: String = "prepare"
         const val METHOD_START: String = "start"
+
+        internal fun toSnapshotDispatchResult(outcome: DiagnosticsSnapshotReadResult): DispatchResult = when (outcome) {
+            is DiagnosticsSnapshotReadResult.Success ->
+                DebugProviderResponses.ok(AutomationJson.encodeToString(outcome.response))
+            is DiagnosticsSnapshotReadResult.InvalidRequest -> DebugProviderResponses.error(
+                DebugProviderResponses.HTTP_BAD_REQUEST, AutomationErrorCodes.BAD_REQUEST, outcome.message,
+            )
+            is DiagnosticsSnapshotReadResult.NotFound -> DebugProviderResponses.error(
+                DebugProviderResponses.HTTP_NOT_FOUND, AutomationErrorCodes.NOT_FOUND,
+                "Unknown diagnostics source '${outcome.sourceId}'",
+            )
+            is DiagnosticsSnapshotReadResult.Failed -> DebugProviderResponses.error(
+                DebugProviderResponses.HTTP_INTERNAL_ERROR, AutomationErrorCodes.EXECUTION_FAILED, outcome.message,
+            )
+        }
     }
 }

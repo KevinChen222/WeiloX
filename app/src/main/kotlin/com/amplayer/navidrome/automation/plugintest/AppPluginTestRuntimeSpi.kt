@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.automation.plugintest.PluginTestHookExecution
 import com.amplayer.navidrome.core.automation.plugintest.PluginTestInspectionSnapshot
 import com.amplayer.navidrome.core.automation.plugintest.PluginTestPluginSummary
 import com.amplayer.navidrome.core.automation.plugintest.PluginTestRuntimeSpi
+import com.amplayer.navidrome.core.automation.session.AdbPreAuthSessionController
 import com.amplayer.navidrome.core.automation.session.MonotonicClock
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.pluginruntime.testing.PluginRuntimeExportSnapshot
@@ -61,6 +62,7 @@ class AppPluginTestRuntimeSpi internal constructor(
     private val diagnosticLogger: PluginDiagnosticLogger,
     private val runtimeBridge: PluginRuntimeTestBridge?,
     private val clock: MonotonicClock,
+    private val preAuthController: AdbPreAuthSessionController? = null,
 ) : PluginTestRuntimeSpi {
 
     @Inject
@@ -74,6 +76,7 @@ class AppPluginTestRuntimeSpi internal constructor(
         optionalDiagnosticLogger: Optional<PluginDiagnosticLogger>,
         optionalRuntimeBridge: Optional<PluginRuntimeTestBridge>,
         clock: MonotonicClock,
+        preAuthController: AdbPreAuthSessionController,
     ) : this(
         pluginManager = optionalPluginManager.orElse(null),
         sourceRegistry = optionalSourceRegistry.orElse(null),
@@ -84,6 +87,7 @@ class AppPluginTestRuntimeSpi internal constructor(
         diagnosticLogger = optionalDiagnosticLogger.orElse(NoOpPluginDiagnosticLogger),
         runtimeBridge = optionalRuntimeBridge.orElse(null),
         clock = clock,
+        preAuthController = preAuthController,
     )
 
     override suspend fun listInstalledPlugins(): List<PluginTestPluginSummary> =
@@ -119,7 +123,13 @@ class AppPluginTestRuntimeSpi internal constructor(
             plugin.supportedSearchTypes.forEach { add(it.musicFreeKey) }
             plugin.customSearchTabs.forEach { add(it.id) }
         }
-        val caps = sourceRegistry?.getSource(plugin.serverId)?.capabilities ?: plugin.capabilities
+        val liveSource = sourceRegistry?.getSource(plugin.serverId)
+        val caps = liveSource?.capabilities ?: plugin.capabilities
+        val scrobblePolicy = (liveSource?.scrobblePolicy ?: plugin.scrobblePolicy).normalized()
+        val autoUpdatePreAuthorized = preAuthController?.let { controller ->
+            controller.isPluginAutoUpdatePreAuthorized(plugin.pluginId) ||
+                (plugin.packageId != plugin.pluginId && controller.isPluginAutoUpdatePreAuthorized(plugin.packageId))
+        } == true
         return PluginTestInspectionSnapshot(
             pluginId = plugin.pluginId,
             serverId = plugin.serverId.value,
@@ -153,6 +163,8 @@ class AppPluginTestRuntimeSpi internal constructor(
             supportsMultiInstance = plugin.supportsMultiInstance,
             supportsFullCatalogSync = caps.supportsFullCatalogSync,
             supportsScrobble = caps.supportsScrobble,
+            scrobblePolicy = scrobblePolicy,
+            autoUpdatePreAuthorized = autoUpdatePreAuthorized,
         )
     }
 

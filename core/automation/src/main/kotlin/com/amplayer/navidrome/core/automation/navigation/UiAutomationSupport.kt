@@ -23,7 +23,7 @@ internal data class WaitEval(
  */
 internal object UiAutomationSupport {
 
-    private val NON_ASSERTION_KEYS: Set<String> = setOf(
+    internal val NON_ASSERTION_KEYS: Set<String> = setOf(
         "target", "targetId", "requestId", "expectedRevision", "via", "align", "offsetDp",
         "playlistId", "trackId", "albumId", "artistId", "genreId", "podcastId", "sectionId",
         "itemId", "entryId", "occurrence", "index", "title", "query", "tabId", "tab", "pluginId",
@@ -163,6 +163,7 @@ internal object UiAutomationSupport {
         extras: Map<String, String>,
         snapshot: UiHostSnapshot,
         inspection: UiTargetInspection?,
+        stateContext: UiWaitStateContext = UiWaitStateContext(),
     ): WaitEval = when (condition.trim().lowercase(Locale.ROOT)) {
         "visible" -> {
             val actual = inspection?.visible == true && !inspection.occluded
@@ -204,6 +205,43 @@ internal object UiAutomationSupport {
             val actual = inspection?.selected?.toString() ?: "null"
             WaitEval(actual == expected, expected, actual)
         }
+        UiWaitConditionEvaluator.COND_PLAYBACK_STATE -> {
+            val rawExpected = firstNonBlank(
+                extras["expected"], extras[UiWaitConditionEvaluator.COND_PLAYBACK_STATE],
+                extras["state"], extras["value"], targetId,
+            ).orEmpty()
+            val actual = stateContext.playbackState?.trim()?.lowercase(Locale.ROOT) ?: "null"
+            val met = matchesPlaybackState(rawExpected, actual)
+            WaitEval(met, rawExpected.ifEmpty { "non_empty" }, actual)
+        }
+        UiWaitConditionEvaluator.COND_POSITION_GTE_MS -> {
+            val rawExpected = firstNonBlank(
+                extras["expected"], extras[UiWaitConditionEvaluator.COND_POSITION_GTE_MS],
+                extras["positionMs"], extras["value"], targetId,
+            ).orEmpty()
+            evaluateLongGte(rawExpected, stateContext.positionMs, unavailableReason = null)
+        }
+        UiWaitConditionEvaluator.COND_SCROBBLE_DELIVERED_GTE -> {
+            val rawExpected = firstNonBlank(
+                extras["expected"], extras[UiWaitConditionEvaluator.COND_SCROBBLE_DELIVERED_GTE],
+                extras["value"], targetId,
+            ).orEmpty()
+            evaluateLongGte(rawExpected, stateContext.scrobbleDelivered, stateContext.scrobbleUnavailableReason)
+        }
+        UiWaitConditionEvaluator.COND_SCROBBLE_PENDING_EQ -> {
+            val rawExpected = firstNonBlank(
+                extras["expected"], extras[UiWaitConditionEvaluator.COND_SCROBBLE_PENDING_EQ],
+                extras["value"], targetId,
+            ).orEmpty()
+            evaluateLongEq(rawExpected, stateContext.scrobblePending, stateContext.scrobbleUnavailableReason)
+        }
+        UiWaitConditionEvaluator.COND_DRM_PREWARM_HITS_GTE -> {
+            val rawExpected = firstNonBlank(
+                extras["expected"], extras[UiWaitConditionEvaluator.COND_DRM_PREWARM_HITS_GTE],
+                extras["value"], targetId,
+            ).orEmpty()
+            evaluateLongGte(rawExpected, stateContext.drmPrewarmHits, stateContext.drmCacheUnavailableReason)
+        }
         else -> WaitEval(false, condition, "unsupported_condition")
     }
 
@@ -211,11 +249,40 @@ internal object UiAutomationSupport {
         extras: Map<String, String>,
         snapshot: UiHostSnapshot,
         inspection: UiTargetInspection,
+        stateContext: UiWaitStateContext = UiWaitStateContext(),
     ): List<UiAssertCheck> {
         val checks = mutableListOf<UiAssertCheck>()
         for ((key, rawExpected) in extras) {
             if (key in NON_ASSERTION_KEYS) continue
             val expected = rawExpected.trim()
+            val normalizedKey = key.trim().lowercase(Locale.ROOT)
+            when (normalizedKey) {
+                UiWaitConditionEvaluator.COND_PLAYBACK_STATE -> {
+                    val actual = stateContext.playbackState?.trim()?.lowercase(Locale.ROOT)
+                    checks += UiAssertCheck(key, expected, actual, matchesPlaybackState(expected, actual ?: "null"))
+                    continue
+                }
+                UiWaitConditionEvaluator.COND_POSITION_GTE_MS -> {
+                    val eval = evaluateLongGte(expected, stateContext.positionMs, unavailableReason = null)
+                    checks += UiAssertCheck(key, expected, eval.actual, eval.met)
+                    continue
+                }
+                UiWaitConditionEvaluator.COND_SCROBBLE_DELIVERED_GTE -> {
+                    val eval = evaluateLongGte(expected, stateContext.scrobbleDelivered, stateContext.scrobbleUnavailableReason)
+                    checks += UiAssertCheck(key, expected, eval.actual, eval.met)
+                    continue
+                }
+                UiWaitConditionEvaluator.COND_SCROBBLE_PENDING_EQ -> {
+                    val eval = evaluateLongEq(expected, stateContext.scrobblePending, stateContext.scrobbleUnavailableReason)
+                    checks += UiAssertCheck(key, expected, eval.actual, eval.met)
+                    continue
+                }
+                UiWaitConditionEvaluator.COND_DRM_PREWARM_HITS_GTE -> {
+                    val eval = evaluateLongGte(expected, stateContext.drmPrewarmHits, stateContext.drmCacheUnavailableReason)
+                    checks += UiAssertCheck(key, expected, eval.actual, eval.met)
+                    continue
+                }
+            }
             val actual: String? = when (key) {
                 "visible" -> inspection.visible.toString()
                 "enabled" -> inspection.enabled.toString()
@@ -241,5 +308,29 @@ internal object UiAutomationSupport {
             checks += UiAssertCheck("visible", "true", inspection.visible.toString(), inspection.visible)
         }
         return checks
+    }
+
+    private fun firstNonBlank(vararg values: String?): String? =
+        values.firstOrNull { !it.isNullOrBlank() }?.trim()
+
+    private fun matchesPlaybackState(rawExpected: String, normalizedActual: String): Boolean {
+        val allowed = rawExpected.split(',').map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
+        return allowed.isNotEmpty() && normalizedActual in allowed
+    }
+
+    private fun evaluateLongGte(rawExpected: String, actual: Long?, unavailableReason: String?): WaitEval {
+        if (unavailableReason != null) return WaitEval(false, rawExpected, unavailableReason)
+        val threshold = rawExpected.trim().toLongOrNull()
+            ?: return WaitEval(false, rawExpected, "invalid_threshold")
+        val actualText = actual?.toString() ?: "null"
+        return WaitEval(actual != null && actual >= threshold, threshold.toString(), actualText)
+    }
+
+    private fun evaluateLongEq(rawExpected: String, actual: Long?, unavailableReason: String?): WaitEval {
+        if (unavailableReason != null) return WaitEval(false, rawExpected, unavailableReason)
+        val expected = rawExpected.trim().toLongOrNull()
+            ?: return WaitEval(false, rawExpected, "invalid_threshold")
+        val actualText = actual?.toString() ?: "null"
+        return WaitEval(actual != null && actual == expected, expected.toString(), actualText)
     }
 }
