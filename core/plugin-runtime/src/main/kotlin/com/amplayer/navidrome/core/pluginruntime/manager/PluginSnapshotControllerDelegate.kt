@@ -32,6 +32,7 @@ internal class PluginSnapshotControllerDelegate(
     internal val uninstallCleanupListeners = CopyOnWriteArraySet<PluginUninstallCleanupListener>()
     private val recentLocksByPlugin = ConcurrentHashMap<String, Mutex>()
     private val lastConcreteAuthenticatedScopeByPlugin = ConcurrentHashMap<String, String>()
+    private val provisionalAdoptionDisabledByPlugin: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     @Volatile
     internal var scopeResolver: (ServerId) -> Pair<String, String>? = { null }
@@ -41,13 +42,30 @@ internal class PluginSnapshotControllerDelegate(
     private fun recentMutexFor(pluginId: String): Mutex =
         recentLocksByPlugin.computeIfAbsent(pluginId) { Mutex() }
 
+    /**
+     * Decides whether [currentScope] may adopt cold-start provisional `RECENT_COLLECTIONS` buckets.
+     * Must be invoked under [recentMutexFor]. Once a concrete authenticated account has been seen
+     * and subsequently logs out to guest or switches to a different concrete account, provisional
+     * adoption stays disabled for [pluginId] across all subsequent calls until [clearSnapshotCache].
+     */
     private fun shouldAdoptProvisionalRecent(pluginId: String, currentScope: String): Boolean {
-        if (PluginSnapshotCacheStore.isAnonymousOrGuestScope(currentScope)) return false
-        if (currentScope == PluginSnapshotCacheStore.AUTHENTICATED_FALLBACK_SCOPE_KEY) {
-            return lastConcreteAuthenticatedScopeByPlugin[pluginId] == null
+        if (PluginSnapshotCacheStore.isAnonymousOrGuestScope(currentScope)) {
+            if (lastConcreteAuthenticatedScopeByPlugin.containsKey(pluginId)) {
+                provisionalAdoptionDisabledByPlugin.add(pluginId)
+            }
+            return false
         }
-        val previous = lastConcreteAuthenticatedScopeByPlugin.put(pluginId, currentScope)
-        return previous == null || previous == currentScope
+        if (provisionalAdoptionDisabledByPlugin.contains(pluginId)) return false
+        if (currentScope == PluginSnapshotCacheStore.AUTHENTICATED_FALLBACK_SCOPE_KEY) {
+            return !lastConcreteAuthenticatedScopeByPlugin.containsKey(pluginId)
+        }
+        val previous = lastConcreteAuthenticatedScopeByPlugin.putIfAbsent(pluginId, currentScope)
+        if (previous == null || previous == currentScope) {
+            return true
+        }
+        provisionalAdoptionDisabledByPlugin.add(pluginId)
+        lastConcreteAuthenticatedScopeByPlugin[pluginId] = currentScope
+        return false
     }
 
     override suspend fun getSnapshotCacheUsageByServer(): Map<ServerId, Long> =
@@ -56,8 +74,12 @@ internal class PluginSnapshotControllerDelegate(
     override suspend fun clearSnapshotCache(serverId: ServerId?): Long {
         if (serverId == null) {
             lastConcreteAuthenticatedScopeByPlugin.clear()
+            provisionalAdoptionDisabledByPlugin.clear()
         } else {
-            serverId.pluginIdOrNull?.let { lastConcreteAuthenticatedScopeByPlugin.remove(it) }
+            serverId.pluginIdOrNull?.let { pluginId ->
+                lastConcreteAuthenticatedScopeByPlugin.remove(pluginId)
+                provisionalAdoptionDisabledByPlugin.remove(pluginId)
+            }
         }
         return snapshotCacheStore?.clearSnapshotCache(serverId) ?: 0L
     }

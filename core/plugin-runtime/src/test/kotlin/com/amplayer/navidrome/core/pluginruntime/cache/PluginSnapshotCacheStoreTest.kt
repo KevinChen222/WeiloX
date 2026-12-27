@@ -473,7 +473,8 @@ class PluginSnapshotCacheStoreTest {
                 loadedA!!.data.filterIsInstance<PluginShelfItem.AlbumItem>().map { it.album.id },
             )
 
-            // Simulate switching to user_b (even with a stray guest entry after user_a was seen) -> user_b stays isolated.
+            // Simulate switching to user_b (with a guest play after user_a was seen) ->
+            // user_b must stay isolated on the 1st, 2nd, and subsequent calls (load, record, reload).
             activeScope = guestScope
             nowMs.set(6_000L)
             delegate.recordRecentlyPlayedItem(
@@ -481,12 +482,46 @@ class PluginSnapshotCacheStoreTest {
                 PluginShelfItem.AlbumItem(Album(id = "alb_between_accounts", serverId = serverId, title = "Between", displayArtist = "Artist")),
             )
             activeScope = scopeB
-            val loadedB = delegate.loadRecentlyPlayedItems(serverId)
-            assertNull("Switching from user_a to user_b must not adopt stray guest records", loadedB)
+            assertNull(
+                "1st call for user_b after user_a -> guest play must not adopt guest records",
+                delegate.loadRecentlyPlayedItems(serverId),
+            )
+            assertNull(
+                "2nd load call for user_b must STILL not adopt guest records",
+                delegate.loadRecentlyPlayedItems(serverId),
+            )
+            nowMs.set(7_000L)
+            delegate.recordRecentlyPlayedItem(
+                serverId,
+                PluginShelfItem.AlbumItem(Album(id = "alb_b_own", serverId = serverId, title = "B Own", displayArtist = "Artist")),
+            )
+            val loadedBAfterOwnPlay = delegate.loadRecentlyPlayedItems(serverId)
+            assertNotNull(loadedBAfterOwnPlay)
+            assertEquals(
+                "Recording and reloading on user_b must contain ONLY user_b's own item (no guest bleed)",
+                listOf("alb_b_own"),
+                loadedBAfterOwnPlay!!.data.filterIsInstance<PluginShelfItem.AlbumItem>().map { it.album.id },
+            )
 
-            // Logout / clearSnapshotCache wipes all scopes cleanly.
+            // Logout / clearSnapshotCache wipes all scopes cleanly and re-enables fresh cold-start adoption.
             delegate.clearSnapshotCache(serverId)
             assertTrue(store.loadRecentCollections(pluginId, scopeA).isEmpty())
+            assertTrue(store.loadRecentCollections(pluginId, scopeB).isEmpty())
             assertTrue(store.loadRecentCollections(pluginId, guestScope).isEmpty())
+
+            // Direct concrete account switch (user_a -> user_b without passing through guest on delegate)
+            // must also permanently disable provisional adoption across repeated calls for user_b.
+            activeScope = scopeA
+            assertNull(delegate.loadRecentlyPlayedItems(serverId))
+            nowMs.set(8_000L)
+            store.recordRecentAlbum(
+                pluginId,
+                guestScope,
+                Album(id = "alb_stray_guest", serverId = serverId, title = "Stray", displayArtist = "Artist"),
+            )
+            activeScope = scopeB
+            assertNull(delegate.loadRecentlyPlayedItems(serverId))
+            assertNull("Repeated call after direct account switch must still not adopt guest records", delegate.loadRecentlyPlayedItems(serverId))
+            assertTrue(store.loadRecentCollections(pluginId, scopeB).isEmpty())
         }
 }
