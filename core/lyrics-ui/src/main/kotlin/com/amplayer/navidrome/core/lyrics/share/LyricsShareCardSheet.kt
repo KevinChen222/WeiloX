@@ -40,7 +40,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.core.designsystem.automation.AutomationTargetHookSpec
+import com.amplayer.navidrome.core.designsystem.automation.RegisterAutomationOverlayHook
+import com.amplayer.navidrome.core.designsystem.automation.automationTargetHook
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
+import java.util.Locale
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
@@ -241,46 +245,30 @@ fun LyricsShareCardSheet(
         track = Color.White.copy(alpha = 0.16f),
     )
 
+    RegisterAutomationOverlayHook("player.lyrics.share", "*", listOf("player.lyrics.share."), onDismiss)
+    val shareTitle = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_action_share)
+    val doneLabel = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_done)
+
     Column(
         modifier = modifier
-            .fillMaxSize()
-            .clip(ShareSheetTopShape)
-            .background(Color(0xF2121216))
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(vertical = 12.dp)
-            .testTag("lyrics_share_card_sheet"),
+            .fillMaxSize().clip(ShareSheetTopShape).background(Color(0xF2121216))
+            .statusBarsPadding().navigationBarsPadding().padding(vertical = 12.dp)
+            .testTag("lyrics_share_card_sheet")
+            .automationTargetHook(AutomationTargetHookSpec("player.lyrics.share.sheet", role = "dialog", label = shareTitle, interactive = false)),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_action_share),
-                color = Color.White,
-                fontSize = 20.sp,
-                fontFamily = effectiveFontFamily,
-                fontWeight = FontWeight.Bold,
-            )
+            Text(text = shareTitle, color = Color.White, fontSize = 20.sp, fontFamily = effectiveFontFamily, fontWeight = FontWeight.Bold)
             WeiloMochiButton(
-                onClick = onDismiss,
-                style = MochiButtonStyle.Tonal,
-                onDarkGlass = true,
-                yieldToScroll = false,
-                minHeight = 34.dp,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                modifier = Modifier.testTag("lyrics_share_close"),
+                onClick = onDismiss, style = MochiButtonStyle.Tonal, onDarkGlass = true, yieldToScroll = false,
+                minHeight = 34.dp, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("lyrics_share_close")
+                    .automationTargetHook(AutomationTargetHookSpec("player.lyrics.share.close", label = doneLabel, onClick = onDismiss)),
             ) {
-                Text(
-                    text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_done),
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontFamily = effectiveFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Text(text = doneLabel, color = Color.White, fontSize = 14.sp, fontFamily = effectiveFontFamily, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -324,42 +312,32 @@ fun LyricsShareCardSheet(
         Spacer(modifier = Modifier.height(8.dp))
 
         WeiloMochiChipGroup(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             contentPadding = PaddingValues(0.dp),
             spacing = 8.dp,
         ) {
-            for (themeOption in themeOptions) {
+            themeOptions.forEachIndexed { themeIndex, themeOption ->
                 val active = cardTheme == themeOption
+                val themeLabel = androidx.compose.ui.res.stringResource(themeOption.labelRes)
+                val themeKey = themeOption.name.lowercase(Locale.ROOT)
+                val onSelectTheme = {
+                    haptics.tick()
+                    cardTheme = themeOption
+                    if (pagerState.currentPage != themeIndex) scope.launch { pagerState.animateScrollToPage(themeIndex) }
+                }
                 WeiloMochiChip(
-                    label = androidx.compose.ui.res.stringResource(themeOption.labelRes),
-                    selected = active,
-                    onDarkGlass = true,
-                    onClick = {
-                        haptics.tick()
-                        cardTheme = themeOption
-                        val targetPage = themeOptions.indexOf(themeOption)
-                        if (targetPage >= 0 && pagerState.currentPage != targetPage) {
-                            scope.launch { pagerState.animateScrollToPage(targetPage) }
-                        }
-                    },
-                    modifier = Modifier.testTag("lyrics_share_theme_${themeOption.name}"),
+                    label = themeLabel, selected = active, onDarkGlass = true, onClick = onSelectTheme,
+                    modifier = Modifier.testTag("lyrics_share_theme_${themeOption.name}")
+                        .automationTargetHook(AutomationTargetHookSpec("player.lyrics.share.theme", label = themeLabel, dataId = themeKey, entryId = themeKey, occurrence = themeIndex + 1, selected = active, onClick = onSelectTheme)),
                 )
             }
             if (track.hasTranslation) {
+                val includeTransLabel = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_include_translation)
+                val onToggleShareTranslation = { haptics.tick(); includeTranslation = !includeTranslation }
                 WeiloMochiChip(
-                    label = androidx.compose.ui.res.stringResource(
-                        com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_include_translation,
-                    ),
-                    selected = includeTranslation,
-                    showCheck = true,
-                    onDarkGlass = true,
-                    onClick = {
-                        haptics.tick()
-                        includeTranslation = !includeTranslation
-                    },
-                    modifier = Modifier.testTag("lyrics_share_toggle_translation"),
+                    label = includeTransLabel, selected = includeTranslation, showCheck = true, onDarkGlass = true, onClick = onToggleShareTranslation,
+                    modifier = Modifier.testTag("lyrics_share_toggle_translation")
+                        .automationTargetHook(AutomationTargetHookSpec("player.lyrics.share.toggle_translation", role = "switch", label = includeTransLabel, checked = includeTranslation, onClick = onToggleShareTranslation)),
                 )
             }
         }
@@ -410,18 +388,13 @@ fun LyricsShareCardSheet(
         }
         MochiBlurVisibility(
             visible = hasStatus,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
         ) {
             Text(
-                text = lastVisibleStatusMessage,
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 12.sp,
-                fontFamily = effectiveFontFamily,
-                modifier = Modifier
-                    .padding(top = 6.dp)
-                    .testTag("lyrics_share_status"),
+                text = lastVisibleStatusMessage, color = Color.White.copy(alpha = 0.85f),
+                fontSize = 12.sp, fontFamily = effectiveFontFamily,
+                modifier = Modifier.padding(top = 6.dp).testTag("lyrics_share_status")
+                    .automationTargetHook(AutomationTargetHookSpec("player.lyrics.share.status", role = "custom", label = lastVisibleStatusMessage, value = statusMessage, interactive = false)),
             )
         }
 
@@ -429,106 +402,81 @@ fun LyricsShareCardSheet(
 
         val saveGalleryCd = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_save_gallery_cd)
         val sharePosterCd = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_poster_cd)
+        val canExport = !isExporting && selectedLines.isNotEmpty()
+        val onSaveGallery: () -> Unit = {
+            if (latestActionsEnabled && canExport) {
+                haptics.confirm()
+                activeExportAction = ShareExportAction.SAVE_GALLERY
+                val activeTypefaces = shareTypefaces
+                scope.launch {
+                    val coverBmp = runShareCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
+                    val cardBmp = withContext(Dispatchers.Default) {
+                        LyricsShareCardRenderer.renderCardBitmap(model = cardModel, coverBitmap = coverBmp, typefaces = activeTypefaces)
+                    }
+                    val result = LyricsShareExporter.saveBitmapToGallery(context, cardBmp, songTitle)
+                    cardBmp.recycle()
+                    statusMessage = context.getString(
+                        if (result.isSuccess) com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_saved_to_gallery
+                        else com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_save_failed,
+                    )
+                    activeExportAction = null
+                }
+            }
+        }
+        val onSystemShare: () -> Unit = {
+            if (latestActionsEnabled && canExport) {
+                haptics.confirm()
+                activeExportAction = ShareExportAction.SYSTEM_SHARE
+                val activeTypefaces = shareTypefaces
+                scope.launch {
+                    val coverBmp = runShareCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
+                    val cardBmp = withContext(Dispatchers.Default) {
+                        LyricsShareCardRenderer.renderCardBitmap(model = cardModel, coverBitmap = coverBmp, typefaces = activeTypefaces)
+                    }
+                    val intentResult = LyricsShareExporter.createShareIntent(context, cardBmp)
+                    cardBmp.recycle()
+                    intentResult.onSuccess { chooser ->
+                        runShareCatching { context.startActivity(chooser) }.onFailure {
+                            statusMessage = context.getString(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_open_chooser_failed)
+                        }
+                    }.onFailure {
+                        statusMessage = context.getString(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_render_failed)
+                    }
+                    activeExportAction = null
+                }
+            }
+        }
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             WeiloMochiButton(
-                onClick = {
-                    if (!latestActionsEnabled || isExporting || selectedLines.isEmpty()) return@WeiloMochiButton
-                    haptics.confirm()
-                    activeExportAction = ShareExportAction.SAVE_GALLERY
-                    val activeTypefaces = shareTypefaces
-                    scope.launch {
-                        val coverBmp = runShareCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
-                        val cardBmp = withContext(Dispatchers.Default) {
-                            LyricsShareCardRenderer.renderCardBitmap(model = cardModel, coverBitmap = coverBmp, typefaces = activeTypefaces)
-                        }
-                        val result = LyricsShareExporter.saveBitmapToGallery(context, cardBmp, songTitle)
-                        cardBmp.recycle()
-                        statusMessage = context.getString(
-                            if (result.isSuccess) com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_saved_to_gallery
-                            else com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_save_failed,
-                        )
-                        activeExportAction = null
-                    }
-                },
-                enabled = !isExporting && selectedLines.isNotEmpty(),
-                loading = activeExportAction == ShareExportAction.SAVE_GALLERY,
-                style = MochiButtonStyle.Tonal,
-                onDarkGlass = true,
-                yieldToScroll = false,
-                minHeight = 46.dp,
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("lyrics_share_save_gallery")
+                onClick = onSaveGallery, enabled = canExport, loading = activeExportAction == ShareExportAction.SAVE_GALLERY,
+                style = MochiButtonStyle.Tonal, onDarkGlass = true, yieldToScroll = false,
+                minHeight = 46.dp, contentPadding = PaddingValues(horizontal = 16.dp),
+                modifier = Modifier.weight(1f).testTag("lyrics_share_save_gallery")
+                    .automationTargetHook(AutomationTargetHookSpec("player.lyrics.share.save_gallery", label = saveGalleryCd, enabled = canExport, onClick = onSaveGallery))
                     .semantics { contentDescription = saveGalleryCd },
             ) {
-                if (activeExportAction == ShareExportAction.SAVE_GALLERY) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
+                if (activeExportAction == ShareExportAction.SAVE_GALLERY) Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = androidx.compose.ui.res.stringResource(
-                        com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_save_gallery,
-                    ),
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontFamily = effectiveFontFamily,
-                    fontWeight = FontWeight.SemiBold,
+                    text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_save_gallery),
+                    color = Color.White, fontSize = 15.sp, fontFamily = effectiveFontFamily, fontWeight = FontWeight.SemiBold,
                 )
             }
 
             WeiloMochiButton(
-                onClick = {
-                    if (!latestActionsEnabled || isExporting || selectedLines.isEmpty()) return@WeiloMochiButton
-                    haptics.confirm()
-                    activeExportAction = ShareExportAction.SYSTEM_SHARE
-                    val activeTypefaces = shareTypefaces
-                    scope.launch {
-                        val coverBmp = runShareCatching { coverBitmapProvider?.loadCoverBitmap() }.getOrNull()
-                        val cardBmp = withContext(Dispatchers.Default) {
-                            LyricsShareCardRenderer.renderCardBitmap(model = cardModel, coverBitmap = coverBmp, typefaces = activeTypefaces)
-                        }
-                        val intentResult = LyricsShareExporter.createShareIntent(context, cardBmp)
-                        cardBmp.recycle()
-                        intentResult.onSuccess { chooser ->
-                            runShareCatching { context.startActivity(chooser) }
-                                .onFailure {
-                                    statusMessage = context.getString(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_open_chooser_failed)
-                                }
-                        }.onFailure {
-                            statusMessage = context.getString(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_render_failed)
-                        }
-                        activeExportAction = null
-                    }
-                },
-                enabled = !isExporting && selectedLines.isNotEmpty(),
-                loading = activeExportAction == ShareExportAction.SYSTEM_SHARE,
-                style = MochiButtonStyle.Filled,
-                onDarkGlass = true,
-                yieldToScroll = false,
-                colors = primaryShareColors,
-                minHeight = 46.dp,
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("lyrics_share_system_send")
+                onClick = onSystemShare, enabled = canExport, loading = activeExportAction == ShareExportAction.SYSTEM_SHARE,
+                style = MochiButtonStyle.Filled, onDarkGlass = true, yieldToScroll = false, colors = primaryShareColors,
+                minHeight = 46.dp, contentPadding = PaddingValues(horizontal = 16.dp),
+                modifier = Modifier.weight(1f).testTag("lyrics_share_system_send")
+                    .automationTargetHook(AutomationTargetHookSpec("player.lyrics.share.system_send", label = sharePosterCd, enabled = canExport, onClick = onSystemShare))
                     .semantics { contentDescription = sharePosterCd },
             ) {
-                if (activeExportAction == ShareExportAction.SYSTEM_SHARE) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
+                if (activeExportAction == ShareExportAction.SYSTEM_SHARE) Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = androidx.compose.ui.res.stringResource(
-                        com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_poster,
-                    ),
-                    color = Color.Black,
-                    fontSize = 15.sp,
-                    fontFamily = effectiveFontFamily,
-                    fontWeight = FontWeight.Bold,
+                    text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_poster),
+                    color = Color.Black, fontSize = 15.sp, fontFamily = effectiveFontFamily, fontWeight = FontWeight.Bold,
                 )
             }
         }

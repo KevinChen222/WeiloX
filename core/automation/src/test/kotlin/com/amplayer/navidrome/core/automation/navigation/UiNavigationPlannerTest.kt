@@ -398,4 +398,73 @@ class UiNavigationPlannerTest {
             assertEquals(UiNavErrorCodes.UNAVAILABLE_FOR_SOURCE, blocked.blockerCode)
         }
     }
+
+    @Test
+    fun `plans lyrics toggles share overlay targets and semantic dismiss for player and share sheet`() {
+        val requiredIssue68Targets = listOf(
+            "player.collapse",
+            "player.lyrics.toggle_translation",
+            "player.lyrics.toggle_romanization",
+            "player.lyrics.share.sheet",
+            "player.lyrics.share.close",
+            "player.lyrics.share.selector",
+            "player.lyrics.share.line",
+            "player.lyrics.share.theme",
+            "player.lyrics.share.toggle_translation",
+            "player.lyrics.share.save_gallery",
+            "player.lyrics.share.system_send",
+            "player.lyrics.share.status",
+        )
+        for (id in requiredIssue68Targets) {
+            assertNotNull("Expected target '$id' in catalog", UiTargetCatalogSpec.findTarget(id))
+        }
+        assertTrue(UiNavActions.DISMISS in requireNotNull(UiTargetCatalogSpec.findTarget("player")).supportedActions)
+        assertTrue(UiNavActions.DISMISS in requireNotNull(UiTargetCatalogSpec.findTarget("player.lyrics.share")).supportedActions)
+
+        val homeSnap = UiHostSnapshot(currentPage = "home", currentTab = "home")
+        val togglePlan = UiNavigationPlanner.plan(homeSnap, "player.lyrics.toggle_translation")
+        assertTrue(togglePlan.reachable)
+        assertEquals(
+            listOf(UiNavigationPlanner.STEP_EXPAND_PLAYER, UiNavigationPlanner.STEP_OPEN_LYRICS),
+            togglePlan.steps.map { it.action },
+        )
+
+        val shareThemePlan = UiNavigationPlanner.plan(homeSnap, "player.lyrics.share.theme")
+        assertTrue(shareThemePlan.reachable)
+        assertEquals(
+            listOf(
+                UiNavigationPlanner.STEP_EXPAND_PLAYER,
+                UiNavigationPlanner.STEP_OPEN_LYRICS,
+                UiNavigationPlanner.STEP_OPEN_LYRICS_SHARE,
+            ),
+            shareThemePlan.steps.map { it.action },
+        )
+
+        val lyricsSnap = UiHostSnapshot(
+            currentPage = "player.lyrics",
+            currentTab = "home",
+            isPlayerExpanded = true,
+            isLyricsOpen = true,
+        )
+        val collapsePlan = UiNavigationPlanner.plan(lyricsSnap, "player.collapse")
+        assertTrue(collapsePlan.reachable)
+        assertTrue(collapsePlan.steps.isEmpty())
+
+        val shareOpenSnap = lyricsSnap.copy(
+            currentPage = "player.lyrics.share",
+            isLyricsShareOpen = true,
+            activeOverlay = "player.lyrics.share",
+        )
+        val dismissShareBack = UiNavigationPlannerOverlays.planSemanticDismiss(shareOpenSnap, "player.lyrics.share", "back")
+        assertEquals(listOf(UiNavigationPlanner.STEP_CLOSE_LYRICS_SHARE), dismissShareBack.map { it.action })
+        assertEquals("player.lyrics.share", dismissShareBack.single().targetId)
+
+        val dismissShareButton = UiNavigationPlannerOverlays.planSemanticDismiss(shareOpenSnap, "player.lyrics.share.sheet", "button")
+        assertEquals(listOf(UiNavigationPlanner.STEP_CLOSE_LYRICS_SHARE), dismissShareButton.map { it.action })
+        assertEquals("player.lyrics.share.close", dismissShareButton.single().targetId)
+
+        val dismissPlayer = UiNavigationPlannerOverlays.planSemanticDismiss(lyricsSnap, "player", "back")
+        assertEquals(listOf(UiNavigationPlanner.STEP_COLLAPSE_PLAYER), dismissPlayer.map { it.action })
+        assertEquals("player", dismissPlayer.single().targetId)
+    }
 }

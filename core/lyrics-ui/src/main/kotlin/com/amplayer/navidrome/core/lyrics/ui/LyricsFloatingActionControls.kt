@@ -36,6 +36,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.designsystem.automation.AutomationTargetHookSpec
+import com.amplayer.navidrome.core.designsystem.automation.automationTargetHook
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
 import com.amplayer.navidrome.core.model.LyricsTrack
@@ -203,24 +205,17 @@ internal fun LyricsFloatingActionBar(
     ) {
         if (visibility.showTranslationButton) {
             LyricsFloatingCircleButton(
-                active = showTranslation,
-                enabled = isInteractive,
+                active = showTranslation, enabled = isInteractive,
                 contentDescription = androidx.compose.ui.res.stringResource(
                     if (showTranslation) R.string.lyrics_hide_translation else R.string.lyrics_show_translation,
                 ),
-                stateDescriptionText = null,
-                testTag = "lyrics_toggle_translation",
-                onClick = {
-                    if (LyricsFloatingActionMath.isInteractive(latestAlphaProvider())) {
-                        onToggleTranslation()
-                    }
-                },
+                stateDescriptionText = null, testTag = "lyrics_toggle_translation",
+                automationTargetId = "player.lyrics.toggle_translation",
+                onAutomationClick = onToggleTranslation,
+                onClick = { if (LyricsFloatingActionMath.isInteractive(latestAlphaProvider())) onToggleTranslation() },
                 modifier = Modifier.onGloballyPositioned(onTranslationButtonPositioned),
             ) { iconTint ->
-                LyricsTranslationIcon(
-                    tint = iconTint,
-                    modifier = Modifier.size(LyricsFloatingActionMath.FLOATING_ICON_SIZE_DP.dp),
-                )
+                LyricsTranslationIcon(tint = iconTint, modifier = Modifier.size(LyricsFloatingActionMath.FLOATING_ICON_SIZE_DP.dp))
             }
         }
 
@@ -228,24 +223,17 @@ internal fun LyricsFloatingActionBar(
 
         if (visibility.showRomanizationButton) {
             LyricsFloatingCircleButton(
-                active = showRomanization,
-                enabled = isInteractive,
+                active = showRomanization, enabled = isInteractive,
                 contentDescription = androidx.compose.ui.res.stringResource(
                     if (showRomanization) R.string.lyrics_hide_romanization else R.string.lyrics_show_romanization,
                 ),
-                stateDescriptionText = null,
-                testTag = "lyrics_toggle_romanization",
-                onClick = {
-                    if (LyricsFloatingActionMath.isInteractive(latestAlphaProvider())) {
-                        onToggleRomanization()
-                    }
-                },
+                stateDescriptionText = null, testTag = "lyrics_toggle_romanization",
+                automationTargetId = "player.lyrics.toggle_romanization",
+                onAutomationClick = onToggleRomanization,
+                onClick = { if (LyricsFloatingActionMath.isInteractive(latestAlphaProvider())) onToggleRomanization() },
                 modifier = Modifier.onGloballyPositioned(onRomanizationButtonPositioned),
             ) { iconTint ->
-                LyricsPronunciationIcon(
-                    tint = iconTint,
-                    modifier = Modifier.size(LyricsFloatingActionMath.FLOATING_ICON_SIZE_DP.dp),
-                )
+                LyricsPronunciationIcon(tint = iconTint, modifier = Modifier.size(LyricsFloatingActionMath.FLOATING_ICON_SIZE_DP.dp))
             }
         }
     }
@@ -258,6 +246,8 @@ private fun LyricsFloatingCircleButton(
     contentDescription: String,
     stateDescriptionText: String?,
     testTag: String,
+    automationTargetId: String,
+    onAutomationClick: () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     iconContent: @Composable (Color) -> Unit,
@@ -265,40 +255,28 @@ private fun LyricsFloatingCircleButton(
     val haptics = rememberAmHaptics()
     val stateSpring = remember { spring<Color>(dampingRatio = 0.85f, stiffness = 420f) }
     val targetStyle = LyricsFloatingActionMath.resolveButtonStyle(active)
-
-    val containerColor by animateColorAsState(
-        targetValue = targetStyle.containerColor,
-        animationSpec = stateSpring,
-        label = "lyrics_floating_btn_bg",
-    )
-    val iconTint by animateColorAsState(
-        targetValue = targetStyle.iconTint,
-        animationSpec = stateSpring,
-        label = "lyrics_floating_btn_icon",
-    )
+    val containerColor by animateColorAsState(targetStyle.containerColor, stateSpring, label = "lyrics_floating_btn_bg")
+    val iconTint by animateColorAsState(targetStyle.iconTint, stateSpring, label = "lyrics_floating_btn_icon")
+    val visibilityHint = if (enabled) "visible" else "immersive_hidden"
 
     Box(
         modifier = modifier
             .size(LyricsFloatingActionMath.FLOATING_BUTTON_SIZE_DP.dp)
             .testTag(testTag)
+            .automationTargetHook(
+                AutomationTargetHookSpec(
+                    id = automationTargetId, role = "switch", label = contentDescription,
+                    enabled = true, checked = active, value = visibilityHint, onClick = onAutomationClick,
+                ),
+            )
             .semantics {
                 selected = active
-                if (stateDescriptionText != null) {
-                    stateDescription = stateDescriptionText
-                }
+                if (stateDescriptionText != null) stateDescription = stateDescriptionText
             }
             .liquidInteractiveGlass(
-                onClick = {
-                    haptics.tick()
-                    onClick()
-                },
-                shape = CircleShape,
-                enabled = enabled,
-                allowVerticalScrollYield = false,
-                role = Role.Button,
-                highlightColor = Color.White,
-                isLightSurface = active,
-                contentDescription = contentDescription,
+                onClick = { haptics.tick(); onClick() }, shape = CircleShape, enabled = enabled,
+                allowVerticalScrollYield = false, role = Role.Button, highlightColor = Color.White,
+                isLightSurface = active, contentDescription = contentDescription,
             )
             .clip(CircleShape)
             .background(color = containerColor, shape = CircleShape),

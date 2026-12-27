@@ -14,6 +14,11 @@ internal data class AutomationLyricsTelemetry(
     val offsetMs: Long = 0L,
     val blurEnabled: Boolean = true,
     val immersive: Boolean = false,
+    val showTranslation: Boolean = false,
+    val showRomanization: Boolean = false,
+    val hasTranslation: Boolean = false,
+    val hasRomanization: Boolean = false,
+    val hasFurigana: Boolean = false,
 )
 
 internal fun resolveActiveOverlayId(

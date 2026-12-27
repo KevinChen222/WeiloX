@@ -384,6 +384,7 @@ internal fun CircularArtworkPillButton(
 internal fun LyricsBottomDockButton(
     active: Boolean,
     testTag: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val activeProgress by animateFloatAsState(
@@ -395,9 +396,9 @@ internal fun LyricsBottomDockButton(
     val lyricsCd = stringResource(R.string.player_a11y_lyrics)
     Box(
         modifier = Modifier.size(44.dp).testTag(testTag)
-            .automationTarget("player.lyrics_button", AutomationTargetType.BUTTON, label = lyricsCd, selected = active, onClick = onClick)
+            .automationTarget("player.lyrics_button", AutomationTargetType.BUTTON, label = lyricsCd, enabled = enabled, selected = active, onClick = onClick)
             .semantics { selected = active }
-            .liquidInteractiveGlass(onClick = onClick, shape = CircleShape, allowVerticalScrollYield = false, role = Role.Button, highlightColor = Color.White, isLightSurface = false, contentDescription = lyricsCd)
+            .liquidInteractiveGlass(onClick = onClick, shape = CircleShape, enabled = enabled, allowVerticalScrollYield = false, role = Role.Button, highlightColor = Color.White, isLightSurface = false, contentDescription = lyricsCd)
             .clip(CircleShape),
         contentAlignment = Alignment.Center,
     ) {
@@ -441,12 +442,9 @@ internal fun BottomDockIconButton(
     testTag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
-    val iconTint by animateColorAsState(
-        targetValue = if (active) Color.White.copy(alpha = 0.98f) else Color.White.copy(alpha = 0.60f),
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
-        label = "np_dock_tint",
-    )
+    val iconTint by animateColorAsState(if (active) Color.White.copy(alpha = 0.98f) else Color.White.copy(alpha = 0.60f), spring(dampingRatio = 0.85f, stiffness = 420f), label = "np_dock_tint")
 
     val dockAutoId = when (testTag) {
         "now_playing_extras_btn" -> "player.toolbox"
@@ -455,9 +453,9 @@ internal fun BottomDockIconButton(
     }
     Box(
         modifier = modifier.size(44.dp).testTag(testTag)
-            .then(if (dockAutoId != null) Modifier.automationTarget(dockAutoId, AutomationTargetType.BUTTON, label = contentDescription, selected = active, onClick = onClick) else Modifier)
+            .then(if (dockAutoId != null) Modifier.automationTarget(dockAutoId, AutomationTargetType.BUTTON, label = contentDescription, enabled = enabled, selected = active, onClick = onClick) else Modifier)
             .semantics { selected = active }
-            .liquidInteractiveGlass(onClick = onClick, shape = CircleShape, allowVerticalScrollYield = false, role = Role.Button, highlightColor = Color.White, isLightSurface = false, contentDescription = contentDescription)
+            .liquidInteractiveGlass(onClick = onClick, shape = CircleShape, enabled = enabled, allowVerticalScrollYield = false, role = Role.Button, highlightColor = Color.White, isLightSurface = false, contentDescription = contentDescription)
             .clip(CircleShape),
         contentAlignment = Alignment.Center,
     ) {

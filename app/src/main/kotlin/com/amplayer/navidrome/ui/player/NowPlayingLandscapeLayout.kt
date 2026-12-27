@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.player
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -17,6 +18,8 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.lyrics.ui.NowPlayingLyricsSlot
@@ -119,26 +122,59 @@ internal fun NowPlayingLandscapeLayout(
             ) {
                 listOf(queueTabLabel, if (showNotesActive) showNotesTabLabel else liveLyricsTabLabel)
             }
-            WeiloMochiSegmentedControl(
-                items = widePanelTabLabels,
-                selectedIndex = if (chromeState.wideRightPanel == NowPlayingSubView.LYRICS) 1 else 0,
-                onSelect = { idx ->
-                    haptics.tick()
-                    landscapeActions.onSelectWideRightPanel(
-                        if (idx == 1) {
-                            NowPlayingSubView.LYRICS
-                        } else {
-                            NowPlayingSubView.QUEUE
-                        },
+            val lyricsSegmentLabel = if (showNotesActive) showNotesTabLabel else liveLyricsTabLabel
+            Box(modifier = Modifier.width(220.dp)) {
+                WeiloMochiSegmentedControl(
+                    items = widePanelTabLabels,
+                    selectedIndex = if (chromeState.wideRightPanel == NowPlayingSubView.LYRICS) 1 else 0,
+                    onSelect = { idx ->
+                        haptics.tick()
+                        landscapeActions.onSelectWideRightPanel(
+                            if (idx == 1) NowPlayingSubView.LYRICS else NowPlayingSubView.QUEUE,
+                        )
+                    },
+                    onDarkGlass = true,
+                    height = 36.dp,
+                    optionTestTag = { idx ->
+                        if (idx == 1) "now_playing_lyrics_btn" else "now_playing_queue_btn"
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(modifier = Modifier.matchParentSize()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .automationTarget(
+                                id = "player.queue_button",
+                                type = AutomationTargetType.BUTTON,
+                                label = queueTabLabel,
+                                enabled = chromeState.isExpanded,
+                                selected = chromeState.wideRightPanel == NowPlayingSubView.QUEUE,
+                                onClick = {
+                                    haptics.tick()
+                                    landscapeActions.onSelectWideRightPanel(NowPlayingSubView.QUEUE)
+                                },
+                            ),
                     )
-                },
-                onDarkGlass = true,
-                height = 36.dp,
-                optionTestTag = { idx ->
-                    if (idx == 1) "now_playing_lyrics_btn" else "now_playing_queue_btn"
-                },
-                modifier = Modifier.width(220.dp),
-            )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .automationTarget(
+                                id = "player.lyrics_button",
+                                type = AutomationTargetType.BUTTON,
+                                label = lyricsSegmentLabel,
+                                enabled = chromeState.isExpanded,
+                                selected = chromeState.wideRightPanel == NowPlayingSubView.LYRICS,
+                                onClick = {
+                                    haptics.tick()
+                                    landscapeActions.onSelectWideRightPanel(NowPlayingSubView.LYRICS)
+                                },
+                            ),
+                    )
+                }
+            }
 
             NowPlayingDetailPanelStack(
                 targetPanel = chromeState.wideTargetPanel,

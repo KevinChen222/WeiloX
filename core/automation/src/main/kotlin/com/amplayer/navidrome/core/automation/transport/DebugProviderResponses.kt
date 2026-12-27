@@ -168,6 +168,11 @@ internal object DebugProviderResponses {
             lyricsOffsetMs = host.details?.lyricsOffsetMs,
             lyricsBlurEnabled = host.details?.lyricsBlurEnabled,
             lyricsImmersive = host.details?.lyricsImmersive,
+            lyricsShowTranslation = host.details?.lyricsShowTranslation,
+            lyricsShowRomanization = host.details?.lyricsShowRomanization,
+            lyricsHasTranslation = host.details?.lyricsHasTranslation,
+            lyricsHasRomanization = host.details?.lyricsHasRomanization,
+            lyricsHasFurigana = host.details?.lyricsHasFurigana,
             activeAudioFocus = host.details?.activeAudioFocus,
             hostExtras = host.extras,
         )

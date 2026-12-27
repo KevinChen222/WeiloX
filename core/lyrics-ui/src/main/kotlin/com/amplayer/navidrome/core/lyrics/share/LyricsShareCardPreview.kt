@@ -34,6 +34,9 @@ import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.core.designsystem.automation.AutomationTargetHookSpec
+import com.amplayer.navidrome.core.designsystem.automation.RegisterAutomationScrollHook
+import com.amplayer.navidrome.core.designsystem.automation.automationTargetHook
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
@@ -204,6 +207,7 @@ internal fun LyricsShareLineSelectorList(
     listState: LazyListState = rememberLazyListState(),
     fontFamily: FontFamily = FontFamily.Default,
 ) {
+    RegisterAutomationScrollHook("player.lyrics.share.selector", listState = listState)
     WeiloMochiListCard(
         modifier = modifier.fillMaxWidth(),
         showDividers = false,
@@ -215,7 +219,14 @@ internal fun LyricsShareLineSelectorList(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(AmShapes.FloatingSheetCard)
-                .testTag("lyrics_share_selector_list"),
+                .testTag("lyrics_share_selector_list")
+                .automationTargetHook(
+                    AutomationTargetHookSpec(
+                        id = "player.lyrics.share.selector",
+                        role = "list",
+                        interactive = false,
+                    ),
+                ),
             contentPadding = PaddingValues(ShareSelectorListPadding),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -246,7 +257,19 @@ internal fun LyricsShareLineSelectorList(
                             indication = null,
                         ) { onLineTap(index) }
                         .padding(horizontal = 14.dp, vertical = 10.dp)
-                        .testTag("lyrics_share_line_$index"),
+                        .testTag("lyrics_share_line_$index")
+                        .automationTargetHook(
+                            AutomationTargetHookSpec(
+                                id = "player.lyrics.share.line",
+                                role = "button",
+                                label = line.text,
+                                dataId = index.toString(),
+                                entryId = index.toString(),
+                                occurrence = index + 1,
+                                selected = isSelected,
+                                onClick = { onLineTap(index) },
+                            ),
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {

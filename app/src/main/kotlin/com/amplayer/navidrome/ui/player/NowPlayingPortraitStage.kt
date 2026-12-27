@@ -345,12 +345,10 @@ internal fun NowPlayingPortraitStage(
                                     },
                                     onSeekTo = transportActions.onSeekTo,
                                     onToggleTranslation = {
-                                        stageActions.onLyricsControlsInteraction()
-                                        lyricsActions.onToggleTranslation()
+                                        lyricsControlsState.show(); stageActions.onLyricsControlsInteraction(); lyricsActions.onToggleTranslation()
                                     },
                                     onToggleRomanization = {
-                                        stageActions.onLyricsControlsInteraction()
-                                        lyricsActions.onToggleRomanization()
+                                        lyricsControlsState.show(); stageActions.onLyricsControlsInteraction(); lyricsActions.onToggleRomanization()
                                     },
                                     onAdjustOffsetMs = lyricsActions.onAdjustOffsetMs,
                                     onResetOffsetMs = lyricsActions.onResetOffsetMs,
@@ -463,6 +461,7 @@ internal fun NowPlayingPortraitStage(
                         playbackSpeed = mediaState.playbackState.playbackSpeed,
                     ),
                     bottomPadding = consoleMetrics.dockBottomPadding,
+                    enabled = chromeState.lyricsControlsShown,
                     onToggleLyrics = {
                         haptics.tick()
                         stageActions.onLyricsControlsInteraction()
@@ -508,6 +507,7 @@ private fun NowPlayingBottomDock(
     showExtrasSheet: Boolean,
     hasActiveExtras: Boolean,
     bottomPadding: Dp,
+    enabled: Boolean,
     onToggleLyrics: () -> Unit,
     onOpenExtras: () -> Unit,
     onToggleQueue: () -> Unit,
@@ -521,17 +521,14 @@ private fun NowPlayingBottomDock(
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LyricsBottomDockButton(
-            active = subView == NowPlayingSubView.LYRICS,
-            testTag = "now_playing_lyrics_btn",
-            onClick = onToggleLyrics,
-        )
+        LyricsBottomDockButton(active = subView == NowPlayingSubView.LYRICS, testTag = "now_playing_lyrics_btn", enabled = enabled, onClick = onToggleLyrics)
 
         BottomDockIconButton(
             icon = NowPlayingIcons.AirPlayOutput,
             contentDescription = stringResource(R.string.player_a11y_output_and_audio_effects),
             active = showExtrasSheet || hasActiveExtras,
             testTag = "now_playing_extras_btn",
+            enabled = enabled,
             onClick = onOpenExtras,
             modifier = Modifier.onGloballyPositioned { coords ->
                 if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
@@ -545,6 +542,7 @@ private fun NowPlayingBottomDock(
             contentDescription = stringResource(R.string.player_a11y_up_next_queue),
             active = subView == NowPlayingSubView.QUEUE,
             testTag = "now_playing_queue_btn",
+            enabled = enabled,
             onClick = onToggleQueue,
         )
     }

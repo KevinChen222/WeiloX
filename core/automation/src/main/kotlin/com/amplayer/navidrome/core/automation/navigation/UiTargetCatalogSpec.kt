@@ -188,7 +188,9 @@ object UiTargetCatalogSpec {
             actions = ACT_CLICK, requiresLogin = true),
 
         // Now Playing sheet, queue, and lyrics
-        t("player", "player", "Now Playing full-screen sheet", actions = ACT_CLICK_SCROLL),
+        t("player", "player", "Now Playing full-screen sheet",
+            params = listOf(p("mode", "enum", false, "Dismiss mode", listOf("scrim", "back", "button"))),
+            actions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL, UiNavActions.DISMISS)),
         t("player.controls", "player", "Now Playing transport and seek controls",
             params = listOf(p("control", desc = "Control identifier such as play_pause, next, previous, seek")),
             actions = listOf(UiNavActions.CLICK, UiNavActions.SET_SLIDER),
@@ -203,7 +205,9 @@ object UiTargetCatalogSpec {
         t("player.lyrics", "player", "Now Playing synchronized lyrics panel",
             actions = ACT_CLICK_SCROLL, via = listOf("player")),
         t("player.lyrics.share", "player", "Lyrics share card sheet",
-            actions = ACT_CLICK_SCROLL, via = listOf("player", "player.lyrics")),
+            params = listOf(p("mode", "enum", false, "Dismiss mode", listOf("scrim", "back", "button"))),
+            actions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL, UiNavActions.DISMISS),
+            via = listOf("player", "player.lyrics"), type = "dialog"),
 
         // Settings and servers
         t("settings", "settings", "Settings root screen", actions = ACT_CLICK_SCROLL),

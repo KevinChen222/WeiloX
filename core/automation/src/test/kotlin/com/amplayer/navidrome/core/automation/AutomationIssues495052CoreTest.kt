@@ -360,6 +360,11 @@ class AutomationIssues495052CoreTest {
                         lyricsOffsetMs = -500L,
                         lyricsBlurEnabled = true,
                         lyricsImmersive = false,
+                        lyricsShowTranslation = true,
+                        lyricsShowRomanization = false,
+                        lyricsHasTranslation = true,
+                        lyricsHasRomanization = true,
+                        lyricsHasFurigana = true,
                         activeAudioFocus = true,
                     ),
                 )
@@ -384,6 +389,11 @@ class AutomationIssues495052CoreTest {
         assertEquals(-500L, state.lyricsOffsetMs)
         assertEquals(true, state.lyricsBlurEnabled)
         assertEquals(false, state.lyricsImmersive)
+        assertEquals(true, state.lyricsShowTranslation)
+        assertEquals(false, state.lyricsShowRomanization)
+        assertEquals(true, state.lyricsHasTranslation)
+        assertEquals(true, state.lyricsHasRomanization)
+        assertEquals(true, state.lyricsHasFurigana)
         assertEquals(true, state.activeAudioFocus)
     }
 

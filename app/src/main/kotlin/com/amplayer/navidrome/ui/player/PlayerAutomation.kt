@@ -25,7 +25,7 @@ class PlayerAutomationContributor @Inject constructor() :
             id = "player",
             category = "player",
             description = "Now Playing full-screen sheet",
-            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL, UiNavActions.DISMISS),
             type = AutomationTargetType.PAGE.wireName,
         ),
         UiTargetDescriptor(
@@ -64,7 +64,7 @@ class PlayerAutomationContributor @Inject constructor() :
             id = "player.lyrics.share",
             category = "player",
             description = "Lyrics share card sheet",
-            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL, UiNavActions.DISMISS),
             supportedVia = listOf("player", "player.lyrics"),
             type = AutomationTargetType.DIALOG.wireName,
         ),

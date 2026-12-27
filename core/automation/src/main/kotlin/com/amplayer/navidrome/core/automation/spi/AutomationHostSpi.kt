@@ -24,6 +24,11 @@ data class AutomationPlaybackStateDetails(
     val lyricsOffsetMs: Long? = null,
     val lyricsBlurEnabled: Boolean? = null,
     val lyricsImmersive: Boolean? = null,
+    val lyricsShowTranslation: Boolean? = null,
+    val lyricsShowRomanization: Boolean? = null,
+    val lyricsHasTranslation: Boolean? = null,
+    val lyricsHasRomanization: Boolean? = null,
+    val lyricsHasFurigana: Boolean? = null,
     val activeAudioFocus: Boolean? = null,
 )
 

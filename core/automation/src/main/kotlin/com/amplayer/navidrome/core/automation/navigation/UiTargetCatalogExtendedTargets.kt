@@ -229,6 +229,33 @@ internal object UiTargetCatalogExtendedTargets {
         t("library.row.downloads", "library", "Library root Downloads category row (real Mochi transition anchor)", actions = ACT_CLICK_SCROLL, via = listOf("library")),
         t("library.row.folders", "library", "Library root Music Folders category row", actions = ACT_CLICK_SCROLL, via = listOf("library")),
         t("library.row.podcasts", "library", "Library root Podcasts category row", actions = ACT_CLICK_SCROLL, via = listOf("library")),
+
+        // Wave 1 (lyrics-player-ui): Full-screen player collapse, lyrics toggles, and share lyrics overlay
+        t("player.collapse", "player", "Full-screen player semantic collapse handle",
+            actions = listOf("read", UiNavActions.CLICK, UiNavActions.DISMISS), via = listOf("player")),
+        t("player.lyrics.toggle_translation", "player", "Toggle bilingual lyrics translation display",
+            actions = ACT_SWITCH, via = listOf("player", "player.lyrics"), type = "switch"),
+        t("player.lyrics.toggle_romanization", "player", "Toggle lyrics romanization/pronunciation display",
+            actions = ACT_SWITCH, via = listOf("player", "player.lyrics"), type = "switch"),
+        t("player.lyrics.share.sheet", "player", "Share lyrics modal sheet container",
+            params = DISMISS_PARAMS, actions = ACT_OVERLAY, via = listOf("player", "player.lyrics", "player.lyrics.share"), type = "dialog"),
+        t("player.lyrics.share.close", "player", "Close share lyrics sheet button",
+            actions = ACT_READ_CLICK, via = listOf("player.lyrics.share")),
+        t("player.lyrics.share.selector", "player", "Share lyrics scrollable line selector list",
+            actions = listOf("read", UiNavActions.SCROLL), via = listOf("player.lyrics.share"), type = "list"),
+        t("player.lyrics.share.line", "player", "Selectable lyric line row inside share lyrics sheet",
+            params = DISAMBIG_PARAMS + ALIGN_PARAMS, actions = ACT_CLICK_SCROLL, via = listOf("player.lyrics.share")),
+        t("player.lyrics.share.theme", "player", "Share lyrics card theme chip",
+            params = listOf(UiTargetParamSpec("option", "string", false, "Theme key (fluid_dark/fluid_light/obsidian)")) + DISAMBIG_PARAMS,
+            actions = ACT_READ_CLICK, via = listOf("player.lyrics.share")),
+        t("player.lyrics.share.toggle_translation", "player", "Include translation toggle chip inside share lyrics sheet",
+            actions = ACT_SWITCH, via = listOf("player.lyrics.share"), type = "switch"),
+        t("player.lyrics.share.save_gallery", "player", "Save rendered lyrics poster card to gallery",
+            actions = ACT_READ_CLICK, via = listOf("player.lyrics.share")),
+        t("player.lyrics.share.system_send", "player", "Send rendered lyrics poster card via system share sheet",
+            actions = ACT_READ_CLICK, via = listOf("player.lyrics.share")),
+        t("player.lyrics.share.status", "player", "Share lyrics export status feedback message",
+            actions = listOf("read"), via = listOf("player.lyrics.share"), type = "custom"),
     )
 
     val COVERAGE: List<UiFeatureCoverageEntry> = listOf(
@@ -239,6 +266,10 @@ internal object UiTargetCatalogExtendedTargets {
         cov("nowplaying.lyrics.controls", "player.lyrics.controls_sheet", "Lyrics controls modal sheet"),
         cov("nowplaying.signal_path", "player.signal_path.sheet", "Audio signal path & quality sheet"),
         cov("nowplaying.toolbox", "player.toolbox.sheet", "Now Playing sleep timer & crossfade toolbox sheet"),
+        cov("nowplaying.collapse", "player.collapse", "Full-screen player semantic collapse handle"),
+        cov("nowplaying.lyrics.toggle_translation", "player.lyrics.toggle_translation", "Lyrics floating/bottom translation toggle"),
+        cov("nowplaying.lyrics.toggle_romanization", "player.lyrics.toggle_romanization", "Lyrics floating/bottom romanization toggle"),
+        cov("nowplaying.lyrics.share.sheet", "player.lyrics.share.sheet", "Lyrics share card modal overlay and controls"),
     )
 
     fun resolveUnreachableReason(

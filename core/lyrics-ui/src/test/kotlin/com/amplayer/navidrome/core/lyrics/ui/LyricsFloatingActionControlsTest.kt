@@ -320,4 +320,13 @@ class LyricsFloatingActionControlsTest {
             ),
         )
     }
+
+    @Test
+    fun `isInteractive distinguishes visible controls from immersive hidden alpha`() {
+        assertFalse(LyricsFloatingActionMath.isInteractive(0f))
+        assertFalse(LyricsFloatingActionMath.isInteractive(LyricsFloatingActionMath.INTERACTIVE_ALPHA_THRESHOLD))
+        assertTrue(LyricsFloatingActionMath.isInteractive(LyricsFloatingActionMath.INTERACTIVE_ALPHA_THRESHOLD + 0.01f))
+        assertTrue(LyricsFloatingActionMath.isInteractive(1f))
+        assertFalse(LyricsFloatingActionMath.isInteractive(Float.NaN))
+    }
 }

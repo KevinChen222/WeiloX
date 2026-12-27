@@ -177,6 +177,11 @@ class AppAutomationStateProvider internal constructor(
             lyricsOffsetMs = lyrics.offsetMs,
             lyricsBlurEnabled = lyrics.blurEnabled,
             lyricsImmersive = lyrics.immersive,
+            lyricsShowTranslation = lyrics.showTranslation,
+            lyricsShowRomanization = lyrics.showRomanization,
+            lyricsHasTranslation = lyrics.hasTranslation,
+            lyricsHasRomanization = lyrics.hasRomanization,
+            lyricsHasFurigana = lyrics.hasFurigana,
             activeAudioFocus = playback.activeAudioFocus,
         )
         return AutomationHostStateSnapshot(

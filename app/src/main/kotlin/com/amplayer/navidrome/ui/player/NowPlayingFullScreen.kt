@@ -47,6 +47,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.AutomationLyricsTelemetry
 import com.amplayer.navidrome.automation.ui.LocalUiAutomationRegistry
+import com.amplayer.navidrome.automation.ui.automationTarget
+import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkBackground
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
@@ -273,9 +275,13 @@ fun NowPlayingFullScreen(
             showLyricsControlsSheet = uiController.showLyricsControlsSheet,
         )
     val lyricsControlsShown = !isPortraitLyricsActive || lyricsControlsState.controlsVisible
+    val lyricsTrack = lyricsState.track
     LocalUiAutomationRegistry.current?.lyricsTelemetry = AutomationLyricsTelemetry(
         offsetMs = lyricsState.userOffsetMs, blurEnabled = lyricsState.inactiveLineBlurEnabled,
         immersive = isPortraitLyricsActive && !lyricsControlsShown,
+        showTranslation = lyricsState.showTranslation, showRomanization = lyricsState.showRomanization,
+        hasTranslation = lyricsTrack?.hasTranslation == true, hasRomanization = lyricsTrack?.hasRomanization == true,
+        hasFurigana = lyricsTrack?.lines?.any { it.hasInlineRuby || it.backgroundLines.any { bg -> bg.hasInlineRuby } } == true,
     )
     val controlsFadeShiftState = animateFloatAsState(
         targetValue = if (lyricsControlsShown) LyricsControlsAutoHideMath.CONTROLS_FADE_SHIFT_SHOWN else LyricsControlsAutoHideMath.CONTROLS_FADE_SHIFT_HIDDEN,
@@ -591,6 +597,7 @@ fun NowPlayingFullScreen(
                                 .statusBarsPadding(),
                         ) {
                             // Top sheet drag handle bar + collapse target
+                            val collapseLabel = stringResource(R.string.player_close)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -599,22 +606,13 @@ fun NowPlayingFullScreen(
                                         alpha = PlayerSheetMotionMath.smoothstep(t1)
                                         translationY = (1f - PlayerSheetMotionMath.easeOutCubic(t1)) * 14.dp.toPx()
                                     }
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = onCollapse,
-                                    )
+                                    .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onCollapse)
                                     .testTag("now_playing_back")
+                                    .automationTarget("player.collapse", AutomationTargetType.BUTTON, label = collapseLabel, enabled = isExpanded, onClick = onCollapse)
                                     .padding(top = 8.dp, bottom = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(54.dp)
-                                        .height(5.dp)
-                                        .clip(AmShapes.Pill)
-                                        .background(Color.White.copy(alpha = 0.40f)),
-                                )
+                                Box(modifier = Modifier.width(54.dp).height(5.dp).clip(AmShapes.Pill).background(Color.White.copy(alpha = 0.40f)))
                             }
 
                             playbackState.errorMessage?.let { error ->

@@ -347,7 +347,11 @@ class AppUiAutomationHostBridge internal constructor(
         targetId: String,
         action: String,
         params: Map<String, String>,
-    ): UiActionExecutionOutcome = actionExecutor.executeAction(targetId, action, params)
+    ): UiActionExecutionOutcome = if (PlayerAutomationCollapseHandler.shouldHandle(targetId, action)) {
+        PlayerAutomationCollapseHandler.handleDismiss(registry, targetId, params, uiDispatcher)
+    } else {
+        actionExecutor.executeAction(targetId, action, params)
+    }
 
     private fun inspectLibraryStickyHeader(
         bindings: AppShellAutomationBindings,
@@ -476,12 +480,16 @@ class AppUiAutomationHostBridge internal constructor(
         }
 
         val PLAYER_TARGET_IDS: Set<String> = setOf(
-            "player", "player.controls", "player.play_pause", "player.previous", "player.next",
+            "player", "player.collapse", "player.controls", "player.play_pause", "player.previous", "player.next",
             "player.seek_bar", "player.favorite", "player.more", "player.signal_path", "player.toolbox",
             "player.lyrics_button", "player.queue_button", "player.queue", "player.queue.current",
             "player.queue.item", "player.queue.shuffle", "player.queue.repeat", "player.queue.autoplay",
             "player.queue.history", "player.lyrics", "player.lyrics.canvas", "player.lyrics.more",
-            "player.lyrics.controls_sheet", "player.lyrics.share",
+            "player.lyrics.toggle_translation", "player.lyrics.toggle_romanization", "player.lyrics.controls_sheet",
+            "player.lyrics.share", "player.lyrics.share.sheet", "player.lyrics.share.close",
+            "player.lyrics.share.selector", "player.lyrics.share.line", "player.lyrics.share.theme",
+            "player.lyrics.share.toggle_translation", "player.lyrics.share.save_gallery",
+            "player.lyrics.share.system_send", "player.lyrics.share.status",
         )
     }
 }

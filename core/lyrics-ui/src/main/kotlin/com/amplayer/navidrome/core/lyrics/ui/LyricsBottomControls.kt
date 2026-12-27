@@ -29,6 +29,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.core.designsystem.automation.AutomationTargetHookSpec
+import com.amplayer.navidrome.core.designsystem.automation.automationTargetHook
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -89,6 +91,7 @@ fun LyricsBottomControls(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (visibility.showTranslationButton) {
+                        val translationCd = androidx.compose.ui.res.stringResource(R.string.lyrics_toggle_translation)
                         val translationTint by animateColorAsState(
                             targetValue = if (showTranslation) LyricsPillActiveInk else Color.White.copy(alpha = 0.90f),
                             animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
@@ -96,9 +99,20 @@ fun LyricsBottomControls(
                         )
                         GlassControlPill(
                             active = showTranslation,
-                            contentDescription = androidx.compose.ui.res.stringResource(R.string.lyrics_toggle_translation),
+                            contentDescription = translationCd,
                             backdrop = liquidBackdrop,
-                            modifier = Modifier.testTag("lyrics_toggle_translation"),
+                            modifier = Modifier
+                                .testTag("lyrics_toggle_translation")
+                                .automationTargetHook(
+                                    AutomationTargetHookSpec(
+                                        id = "player.lyrics.toggle_translation",
+                                        role = "switch",
+                                        label = translationCd,
+                                        enabled = true,
+                                        checked = showTranslation,
+                                        onClick = onToggleTranslation,
+                                    ),
+                                ),
                             onClick = onToggleTranslation,
                         ) {
                             Text(
@@ -112,6 +126,7 @@ fun LyricsBottomControls(
                     }
 
                     if (visibility.showRomanizationButton) {
+                        val romanizationCd = androidx.compose.ui.res.stringResource(R.string.lyrics_toggle_romanization)
                         val romanizationTint by animateColorAsState(
                             targetValue = if (showRomanization) LyricsPillActiveInk else Color.White.copy(alpha = 0.90f),
                             animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
@@ -119,9 +134,20 @@ fun LyricsBottomControls(
                         )
                         GlassControlPill(
                             active = showRomanization,
-                            contentDescription = androidx.compose.ui.res.stringResource(R.string.lyrics_toggle_romanization),
+                            contentDescription = romanizationCd,
                             backdrop = liquidBackdrop,
-                            modifier = Modifier.testTag("lyrics_toggle_romanization"),
+                            modifier = Modifier
+                                .testTag("lyrics_toggle_romanization")
+                                .automationTargetHook(
+                                    AutomationTargetHookSpec(
+                                        id = "player.lyrics.toggle_romanization",
+                                        role = "switch",
+                                        label = romanizationCd,
+                                        enabled = true,
+                                        checked = showRomanization,
+                                        onClick = onToggleRomanization,
+                                    ),
+                                ),
                             onClick = onToggleRomanization,
                         ) {
                             Text(
