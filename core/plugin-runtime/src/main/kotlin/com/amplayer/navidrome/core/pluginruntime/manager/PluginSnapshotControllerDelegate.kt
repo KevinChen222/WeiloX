@@ -15,8 +15,11 @@ import com.amplayer.navidrome.core.source.PluginSnapshotEntry
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.PluginUninstallCleanupListener
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Delegates [PluginSnapshotStorageController] operations to [PluginSnapshotCacheStore] scoped by
@@ -27,17 +30,37 @@ internal class PluginSnapshotControllerDelegate(
 ) : PluginSnapshotStorageController {
 
     internal val uninstallCleanupListeners = CopyOnWriteArraySet<PluginUninstallCleanupListener>()
+    private val recentLocksByPlugin = ConcurrentHashMap<String, Mutex>()
+    private val lastConcreteAuthenticatedScopeByPlugin = ConcurrentHashMap<String, String>()
 
     @Volatile
     internal var scopeResolver: (ServerId) -> Pair<String, String>? = { null }
 
     private fun resolveScope(serverId: ServerId): Pair<String, String>? = scopeResolver(serverId)
 
+    private fun recentMutexFor(pluginId: String): Mutex =
+        recentLocksByPlugin.computeIfAbsent(pluginId) { Mutex() }
+
+    private fun shouldAdoptProvisionalRecent(pluginId: String, currentScope: String): Boolean {
+        if (PluginSnapshotCacheStore.isAnonymousOrGuestScope(currentScope)) return false
+        if (currentScope == PluginSnapshotCacheStore.AUTHENTICATED_FALLBACK_SCOPE_KEY) {
+            return lastConcreteAuthenticatedScopeByPlugin[pluginId] == null
+        }
+        val previous = lastConcreteAuthenticatedScopeByPlugin.put(pluginId, currentScope)
+        return previous == null || previous == currentScope
+    }
+
     override suspend fun getSnapshotCacheUsageByServer(): Map<ServerId, Long> =
         snapshotCacheStore?.getSnapshotCacheUsageByServer().orEmpty()
 
-    override suspend fun clearSnapshotCache(serverId: ServerId?): Long =
-        snapshotCacheStore?.clearSnapshotCache(serverId) ?: 0L
+    override suspend fun clearSnapshotCache(serverId: ServerId?): Long {
+        if (serverId == null) {
+            lastConcreteAuthenticatedScopeByPlugin.clear()
+        } else {
+            serverId.pluginIdOrNull?.let { lastConcreteAuthenticatedScopeByPlugin.remove(it) }
+        }
+        return snapshotCacheStore?.clearSnapshotCache(serverId) ?: 0L
+    }
 
     override fun registerPluginUninstallCleanupListener(listener: PluginUninstallCleanupListener) {
         uninstallCleanupListeners.add(listener)
@@ -96,15 +119,39 @@ internal class PluginSnapshotControllerDelegate(
         resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.saveSubscribedPodcasts(id, s, page) }
     }
 
-    override suspend fun loadRecentlyPlayedItems(serverId: ServerId): PluginSnapshotEntry<ImmutableList<PluginShelfItem>>? =
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.loadRecentCollectionsSnapshot(id, s)?.toSnapshotEntry() }
+    override suspend fun loadRecentlyPlayedItems(serverId: ServerId): PluginSnapshotEntry<ImmutableList<PluginShelfItem>>? {
+        val store = snapshotCacheStore ?: return null
+        val (pluginId, scopeKey) = resolveScope(serverId) ?: return null
+        return recentMutexFor(pluginId).withLock {
+            val snapshot = if (shouldAdoptProvisionalRecent(pluginId, scopeKey)) {
+                store.adoptProvisionalRecentCollections(pluginId, scopeKey)
+            } else {
+                store.loadRecentCollectionsSnapshot(pluginId, scopeKey)
+            }
+            snapshot?.toSnapshotEntry()
+        }
+    }
 
     override suspend fun recordRecentlyPlayedItem(serverId: ServerId, item: PluginShelfItem) {
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.recordRecentCollection(id, s, item) }
+        val store = snapshotCacheStore ?: return
+        val (pluginId, scopeKey) = resolveScope(serverId) ?: return
+        recentMutexFor(pluginId).withLock {
+            if (shouldAdoptProvisionalRecent(pluginId, scopeKey)) {
+                store.adoptProvisionalRecentCollections(pluginId, scopeKey)
+            }
+            store.recordRecentCollection(pluginId, scopeKey, item)
+        }
     }
 
     override suspend fun saveRecentlyPlayedItems(serverId: ServerId, items: List<PluginShelfItem>) {
-        resolveScope(serverId)?.let { (id, s) -> snapshotCacheStore?.saveRecentCollections(id, s, items) }
+        val store = snapshotCacheStore ?: return
+        val (pluginId, scopeKey) = resolveScope(serverId) ?: return
+        recentMutexFor(pluginId).withLock {
+            if (shouldAdoptProvisionalRecent(pluginId, scopeKey)) {
+                store.adoptProvisionalRecentCollections(pluginId, scopeKey)
+            }
+            store.saveRecentCollections(pluginId, scopeKey, items)
+        }
     }
 
     override suspend fun loadEpisodeResumeMap(serverId: ServerId): Map<String, EpisodeResumeProgress> =

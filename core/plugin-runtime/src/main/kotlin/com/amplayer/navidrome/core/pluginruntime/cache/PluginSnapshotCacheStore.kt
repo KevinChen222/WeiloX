@@ -23,6 +23,7 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
@@ -62,6 +63,7 @@ class PluginSnapshotCacheStore(
         clockMs = clockMs,
         sanitizePayload = ::sanitizePayloadJson,
     )
+    private val recentAdoptionLocks = ConcurrentHashMap<String, Any>()
 
     internal val inMemorySlotCount: Int
         get() = engine.inMemorySlotCount
@@ -325,6 +327,93 @@ class PluginSnapshotCacheStore(
     fun loadRecentCollectionsSnapshot(pluginId: String, accountScopeKey: String): CachedPluginSnapshot<ImmutableList<PluginShelfItem>>? =
         engine.load(pluginId, accountScopeKey, recentCollectionsDescriptor, CacheRuntimePolicy.refreshPreset)
 
+    /**
+     * Adopts any [SnapshotSlot.RECENT_COLLECTIONS] records written into provisional cold-start
+     * scopes (`_guest`, `"anon"`, or `_authenticated`) into [targetScopeKey], merging by
+     * `savedAtEpochMs` descending (preferring provisional entries on timestamp ties), deduplicating
+     * by container key, and deleting consumed provisional slots so they cannot bleed into another
+     * account later.
+     *
+     * Never copies from a concrete authenticated account scope to another account or to guest.
+     */
+    fun adoptProvisionalRecentCollections(
+        pluginId: String,
+        targetScopeKey: String,
+    ): CachedPluginSnapshot<ImmutableList<PluginShelfItem>>? {
+        val provisionalSources = provisionalRecentSourcesFor(targetScopeKey)
+        if (provisionalSources.isEmpty()) {
+            return loadRecentCollectionsSnapshot(pluginId, targetScopeKey)
+        }
+        val lock = recentAdoptionLocks.computeIfAbsent(pluginId) { Any() }
+        return synchronized(lock) {
+            val nonEmptyProvisional = ArrayList<Pair<String, CachedPluginSnapshot<ImmutableList<PluginShelfItem>>>>(
+                provisionalSources.size,
+            )
+            for (fromScope in provisionalSources) {
+                val snap = loadRecentCollectionsSnapshot(pluginId, fromScope)
+                if (snap != null && snap.value.isNotEmpty()) {
+                    nonEmptyProvisional.add(fromScope to snap)
+                }
+            }
+            if (nonEmptyProvisional.isEmpty()) {
+                return@synchronized loadRecentCollectionsSnapshot(pluginId, targetScopeKey)
+            }
+
+            val existingTarget = loadRecentCollectionsSnapshot(pluginId, targetScopeKey)
+            data class MergeSource(
+                val items: List<PluginShelfItem>,
+                val savedAtEpochMs: Long,
+                val isProvisional: Boolean,
+                val sourceOrder: Int,
+            )
+
+            val sources = ArrayList<MergeSource>(nonEmptyProvisional.size + 1)
+            nonEmptyProvisional.forEachIndexed { idx, (_, snap) ->
+                sources.add(
+                    MergeSource(
+                        items = snap.value,
+                        savedAtEpochMs = snap.savedAtEpochMs,
+                        isProvisional = true,
+                        sourceOrder = idx,
+                    ),
+                )
+            }
+            if (existingTarget != null && existingTarget.value.isNotEmpty()) {
+                sources.add(
+                    MergeSource(
+                        items = existingTarget.value,
+                        savedAtEpochMs = existingTarget.savedAtEpochMs,
+                        isProvisional = false,
+                        sourceOrder = Int.MAX_VALUE,
+                    ),
+                )
+            }
+
+            sources.sortWith(
+                compareByDescending<MergeSource> { it.savedAtEpochMs }
+                    .thenByDescending { it.isProvisional }
+                    .thenBy { it.sourceOrder },
+            )
+
+            val merged = buildList(MAX_RECENT_COLLECTIONS) {
+                val seen = HashSet<String>(MAX_RECENT_COLLECTIONS)
+                for (src in sources) {
+                    for (item in src.items) {
+                        if (size >= MAX_RECENT_COLLECTIONS) break
+                        if (seen.add(recentCollectionKey(item))) add(item)
+                    }
+                    if (size >= MAX_RECENT_COLLECTIONS) break
+                }
+            }.toImmutableList()
+
+            saveRecentCollections(pluginId, targetScopeKey, merged)
+            for ((fromScope, _) in nonEmptyProvisional) {
+                engine.deleteSlot(pluginId, fromScope, SnapshotSlot.RECENT_COLLECTIONS)
+            }
+            loadRecentCollectionsSnapshot(pluginId, targetScopeKey)
+        }
+    }
+
     fun loadRecentCollections(pluginId: String, accountScopeKey: String): ImmutableList<PluginShelfItem> =
         loadRecentCollectionsSnapshot(pluginId, accountScopeKey)?.value ?: persistentListOf()
 
@@ -443,6 +532,30 @@ class PluginSnapshotCacheStore(
             val identifier = authState.account?.id?.trim()?.takeIf { it.isNotEmpty() }
                 ?: authState.account?.nickname?.trim()?.takeIf { it.isNotEmpty() }
             return accountScopeKey(loggedIn = authState.loggedIn, accountId = identifier)
+        }
+
+        val GUEST_ACCOUNT_SCOPE_KEY: String = accountScopeKey(loggedIn = false, accountId = null)
+        val AUTHENTICATED_FALLBACK_SCOPE_KEY: String = accountScopeKey(loggedIn = true, accountId = null)
+
+        fun isAnonymousOrGuestScope(accountScopeKey: String): Boolean =
+            accountScopeKey == GUEST_ACCOUNT_SCOPE_KEY ||
+                accountScopeKey == PluginSnapshotEntry.ANONYMOUS_ACCOUNT_SCOPE
+
+        fun isProvisionalRecentScope(accountScopeKey: String): Boolean =
+            isAnonymousOrGuestScope(accountScopeKey) ||
+                accountScopeKey == AUTHENTICATED_FALLBACK_SCOPE_KEY
+
+        internal fun provisionalRecentSourcesFor(targetScopeKey: String): List<String> = when {
+            isAnonymousOrGuestScope(targetScopeKey) -> emptyList()
+            targetScopeKey == AUTHENTICATED_FALLBACK_SCOPE_KEY -> listOf(
+                GUEST_ACCOUNT_SCOPE_KEY,
+                PluginSnapshotEntry.ANONYMOUS_ACCOUNT_SCOPE,
+            )
+            else -> listOf(
+                AUTHENTICATED_FALLBACK_SCOPE_KEY,
+                GUEST_ACCOUNT_SCOPE_KEY,
+                PluginSnapshotEntry.ANONYMOUS_ACCOUNT_SCOPE,
+            )
         }
 
         private fun recentCollectionKey(item: PluginShelfItem): String = when (item) {

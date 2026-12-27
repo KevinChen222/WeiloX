@@ -39,18 +39,30 @@ internal fun isRecentPlayedCustomSection(
         normId == "recently_played" ||
         normId == "recently-played" ||
         normId == "recent_albums" ||
+        normId == "recent-albums" ||
         normId == "recent_played" ||
+        normId == "recent-played" ||
+        normId == "recent_collections" ||
+        normId == "recent-collections" ||
         normId.endsWith("_recent") ||
         normId.endsWith("-recent") ||
         normId.endsWith("_recently_played") ||
-        normId.endsWith("-recently-played")
+        normId.endsWith("-recently-played") ||
+        normId.endsWith("_recent_played") ||
+        normId.endsWith("-recent-played") ||
+        normId.endsWith("_recent_albums") ||
+        normId.endsWith("-recent-albums") ||
+        normId.endsWith("_recent_collections") ||
+        normId.endsWith("-recent-collections")
     if (idMatches) return true
 
     val normTitle = section.title.trim()
     if (normTitle.isEmpty()) return false
     val normRecentTitle = recentTitle.trim()
     return (normRecentTitle.isNotEmpty() && normTitle.equals(normRecentTitle, ignoreCase = true)) ||
-        normTitle.equals("Recently Played", ignoreCase = true)
+        normTitle.equals("Recently Played", ignoreCase = true) ||
+        normTitle == "最近播放" ||
+        normTitle == "最近收听"
 }
 
 /**
@@ -85,7 +97,7 @@ internal fun deduplicateRecentCustomSections(
     customSections: List<HomeSectionSpec>,
     recentTitle: String,
 ): DeduplicatedRecentHomeResult {
-    if (hostRecentItems.isEmpty() || customSections.isEmpty()) {
+    if (customSections.isEmpty()) {
         return DeduplicatedRecentHomeResult(
             mergedRecentItems = hostRecentItems,
             mergedRecentSubtitle = null,
@@ -97,8 +109,12 @@ internal fun deduplicateRecentCustomSections(
     val matchingRecent = ArrayList<HomeSectionSpec>()
     val remaining = ArrayList<HomeSectionSpec>(customSections.size)
     val aliasedIds = HashSet<String>()
+    var firstRecentIndexInRemaining = -1
     for (custom in customSections) {
         if (isRecentPlayedCustomSection(custom, recentTitle)) {
+            if (matchingRecent.isEmpty()) {
+                firstRecentIndexInRemaining = remaining.size
+            }
             matchingRecent.add(custom)
             aliasedIds.add(custom.id)
         } else {
@@ -111,6 +127,42 @@ internal fun deduplicateRecentCustomSections(
             mergedRecentSubtitle = null,
             remainingCustomSections = customSections,
             aliasedRecentSectionIds = emptySet(),
+        )
+    }
+
+    // When host history is still empty, collapse duplicate remote recent sections and deduplicate
+    // their items while preserving the primary remote section's identity and order.
+    if (hostRecentItems.isEmpty()) {
+        val primary = matchingRecent.first()
+        val limit = maxOf(ListenNowLoader.HOME_SECTION_PAGE_SIZE, primary.items.size)
+        val seenKeys = HashSet<String>(limit)
+        val dedupedItems = ArrayList<HomeShelfItem>(limit)
+        var subtitle = primary.subtitle?.takeIf { it.isNotBlank() }
+        for (section in matchingRecent) {
+            if (subtitle == null && !section.subtitle.isNullOrBlank()) {
+                subtitle = section.subtitle
+            }
+            for (item in section.items) {
+                if (dedupedItems.size >= limit) break
+                if (seenKeys.add(item.stableKey)) {
+                    dedupedItems.add(item)
+                }
+            }
+        }
+        val collapsedPrimary = primary.copy(
+            items = dedupedItems.toImmutableList(),
+            subtitle = subtitle,
+        )
+        val nextRemaining = ArrayList<HomeSectionSpec>(remaining.size + 1).apply {
+            addAll(remaining)
+            add(firstRecentIndexInRemaining.coerceIn(0, size), collapsedPrimary)
+        }
+        val secondaryAliases = matchingRecent.drop(1).mapTo(HashSet()) { it.id }
+        return DeduplicatedRecentHomeResult(
+            mergedRecentItems = hostRecentItems,
+            mergedRecentSubtitle = null,
+            remainingCustomSections = nextRemaining,
+            aliasedRecentSectionIds = secondaryAliases,
         )
     }
 
@@ -269,7 +321,29 @@ internal fun finalizeListenNowDisplaySections(
             aliasedRecentSectionIds = aliasedRecentSectionIds,
             aliasedNewestSectionIds = aliasedNewestSectionIds,
         )
-        return orderPluginHomeSections(specs, normalizedOrder)
+        val presentIds = specs.mapTo(HashSet(specs.size)) { it.id }
+        val fallbackRecentId = if (ListenNowSectionIds.RECENT !in presentIds) {
+            specs.firstOrNull { isRecentPlayedCustomSection(it, recentTitle) }?.id
+        } else {
+            null
+        }
+        val fallbackNewestId = if (ListenNowSectionIds.NEWEST !in presentIds) {
+            specs.firstOrNull { isNewestAddedCustomSection(it, "") }?.id
+        } else {
+            null
+        }
+        val resolvedOrder = if (fallbackRecentId != null || fallbackNewestId != null) {
+            normalizedOrder.map { raw ->
+                when (raw.trim()) {
+                    ListenNowSectionIds.RECENT -> fallbackRecentId ?: raw
+                    ListenNowSectionIds.NEWEST -> fallbackNewestId ?: raw
+                    else -> raw
+                }
+            }
+        } else {
+            normalizedOrder
+        }
+        return orderPluginHomeSections(specs, resolvedOrder)
             .map { ListenNowDisplaySection.Shelf(it) }
             .toImmutableList()
     }

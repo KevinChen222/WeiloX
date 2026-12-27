@@ -14,6 +14,7 @@ import com.amplayer.navidrome.ui.ListenNowLoader
 import com.amplayer.navidrome.ui.ListenNowSectionsState
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -41,9 +42,18 @@ internal class RecentlyPlayedHistoryRecorder(
     private val snapshotStorage: PluginSnapshotStorageController?,
     private val containerStore: RecentlyPlayedContainerStorage? = null,
 ) {
+    private data class PendingPluginRecentWrite(
+        val serverId: ServerId,
+        val epoch: Long,
+        val expectedIdentity: PluginLibraryCoordinator.PluginRecentAccountIdentity,
+        val expectedAuthRevision: Long?,
+        val persist: suspend (PluginSnapshotStorageController) -> Unit,
+    )
+
     private val recentPlayedItemsByServer = ConcurrentHashMap<ServerId, ImmutableList<HomeShelfItem>>()
     private val hydratedServers: MutableSet<ServerId> = ConcurrentHashMap.newKeySet()
     private val persistMutexByServer = ConcurrentHashMap<ServerId, Mutex>()
+    private val pendingPluginWritesByServer = ConcurrentHashMap<ServerId, ConcurrentLinkedQueue<PendingPluginRecentWrite>>()
     private val activeHydrationJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
     private val activePersistJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
 
@@ -96,9 +106,7 @@ internal class RecentlyPlayedHistoryRecorder(
     fun recordAlbum(album: Album) {
         val shelfItem = HomeShelfItem.Album(album = album)
         if (album.serverId.isPluginId) {
-            pluginCoordinator.updateState { state ->
-                if (state.serverId == album.serverId) state.withRecentlyPlayedItem(shelfItem) else state
-            }
+            pluginCoordinator.recordPluginRecentlyPlayedInMemory(album.serverId, shelfItem)
             launchPluginPersist(album.serverId) { storage ->
                 storage.recordRecentlyPlayedItem(album.serverId, PluginShelfItem.AlbumItem(album = album))
             }
@@ -110,9 +118,7 @@ internal class RecentlyPlayedHistoryRecorder(
     fun recordPlaylist(playlist: Playlist) {
         val shelfItem = HomeShelfItem.Playlist(playlist = playlist, eyebrow = "")
         if (playlist.serverId.isPluginId) {
-            pluginCoordinator.updateState { state ->
-                if (state.serverId == playlist.serverId) state.withRecentlyPlayedItem(shelfItem) else state
-            }
+            pluginCoordinator.recordPluginRecentlyPlayedInMemory(playlist.serverId, shelfItem)
             launchPluginPersist(playlist.serverId) { storage ->
                 storage.recordRecentlyPlayedItem(
                     playlist.serverId,
@@ -129,9 +135,7 @@ internal class RecentlyPlayedHistoryRecorder(
         val normalized = if (podcast.serverId == null) podcast.copy(serverId = serverId) else podcast
         val shelfItem = HomeShelfItem.Podcast(podcast = normalized, serverId = serverId, eyebrow = "")
         if (serverId.isPluginId) {
-            pluginCoordinator.updateState { state ->
-                if (state.serverId == serverId) state.withRecentlyPlayedItem(shelfItem) else state
-            }
+            pluginCoordinator.recordPluginRecentlyPlayedInMemory(serverId, shelfItem)
             launchPluginPersist(serverId) { storage ->
                 storage.recordRecentlyPlayedPodcast(serverId, normalized)
             }
@@ -144,6 +148,10 @@ internal class RecentlyPlayedHistoryRecorder(
         recentPlayedItemsByServer.remove(serverId)
         hydratedServers.remove(serverId)
         persistMutexByServer.remove(serverId)
+        pendingPluginWritesByServer.remove(serverId)?.clear()
+        if (serverId.isPluginId) {
+            pluginCoordinator.clearRecentPlayedTracking(serverId)
+        }
         if (activeServer.value?.id == serverId) {
             listenNowSections.update { current ->
                 if (current.recentItems.isEmpty()) current else current.copy(recentItems = persistentListOf())
@@ -159,6 +167,8 @@ internal class RecentlyPlayedHistoryRecorder(
 
     fun cancelAll() {
         cancelHydration()
+        pendingPluginWritesByServer.values.forEach { it.clear() }
+        pendingPluginWritesByServer.clear()
         val snapshot = activePersistJobs.toList()
         activePersistJobs.clear()
         snapshot.forEach { it.cancel() }
@@ -173,21 +183,44 @@ internal class RecentlyPlayedHistoryRecorder(
     ) {
         val storage = snapshotStorage ?: return
         val epoch = sessionCoordinator.currentEpoch()
+        val expectedIdentity = pluginCoordinator.currentRecentAccountIdentity(serverId)
         val expectedAuthRevision = pluginCoordinator.pluginLibraryState.value
             .takeIf { it.serverId == serverId }
             ?.authRevision
-        val isCurrent: () -> Boolean = {
-            sessionCoordinator.isSessionCurrent(epoch, serverId) &&
-                (expectedAuthRevision == null ||
-                    pluginCoordinator.pluginLibraryState.value.let {
-                        it.serverId != serverId || it.authRevision == expectedAuthRevision
-                    })
+        if (!sessionCoordinator.isSessionCurrent(epoch, serverId) ||
+            !pluginCoordinator.isPluginRecentPersistAllowed(
+                serverId = serverId,
+                expectedIdentity = expectedIdentity,
+                expectedAuthRevision = expectedAuthRevision,
+            )
+        ) {
+            return
         }
-        if (!isCurrent()) return
+        val queue = pendingPluginWritesByServer.computeIfAbsent(serverId) { ConcurrentLinkedQueue() }
+        queue.add(
+            PendingPluginRecentWrite(
+                serverId = serverId,
+                epoch = epoch,
+                expectedIdentity = expectedIdentity,
+                expectedAuthRevision = expectedAuthRevision,
+                persist = persist,
+            ),
+        )
         val job = scope.launch {
             runSuspendCatching {
-                if (!isCurrent()) return@runSuspendCatching
-                persist(storage)
+                pluginCoordinator.recentPlayedMutexFor(serverId).withLock {
+                    while (true) {
+                        val next = queue.poll() ?: break
+                        val stillAllowed = sessionCoordinator.isSessionCurrent(next.epoch, next.serverId) &&
+                            pluginCoordinator.isPluginRecentPersistAllowed(
+                                serverId = next.serverId,
+                                expectedIdentity = next.expectedIdentity,
+                                expectedAuthRevision = next.expectedAuthRevision,
+                            )
+                        if (!stillAllowed) continue
+                        runSuspendCatching { next.persist(storage) }
+                    }
+                }
             }
         }
         activePersistJobs.add(job)

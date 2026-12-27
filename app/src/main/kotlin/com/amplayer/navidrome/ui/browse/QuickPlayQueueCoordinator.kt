@@ -399,22 +399,34 @@ internal class QuickPlayQueueCoordinator(
             isSessionCurrent = isSessionCurrent,
             fetch = {
                 if (serverId.isPluginId) {
-                    pluginLikedSongsPlaybackExpander.expandForPlayback(
+                    val songs = pluginLikedSongsPlaybackExpander.expandForPlayback(
                         serverId = serverId,
                         epoch = epoch,
                         isSessionCurrent = isSessionCurrent,
                         expectedAuthRevision = expectedAuthRevision,
                     )
+                    val cachedLikedPlaylist = pluginCoordinator.pluginLibraryState.value
+                        .takeIf { it.serverId == serverId }
+                        ?.likedPlaylist
+                        ?: if (songs.isNotEmpty() && isSessionCurrent()) {
+                            snapshotStorage?.let { storage ->
+                                runSuspendCatching { storage.loadUserPlaylistsSnapshot(serverId)?.data?.likedPlaylist }.getOrNull()
+                            }
+                        } else {
+                            null
+                        }
+                    songs to cachedLikedPlaylist
                 } else {
-                    libraryRepository.observeStarred(serverId).firstOrNull()?.songs.orEmpty()
+                    libraryRepository.observeStarred(serverId).firstOrNull()?.songs.orEmpty() to null
                 }
             },
-            onCommit = { starredSongs ->
+            onCommit = { (starredSongs, cachedLikedPlaylist) ->
                 if (starredSongs.isEmpty()) {
                     false
                 } else {
                     val likedPlaylist = if (serverId.isPluginId) {
                         pluginCoordinator.pluginLibraryState.value.takeIf { it.serverId == serverId }?.likedPlaylist
+                            ?: cachedLikedPlaylist
                     } else null
                     if (likedPlaylist != null) {
                         commitPlayPlaylist(likedPlaylist, starredSongs, startIndex = 0, shuffle = true)

@@ -275,4 +275,98 @@ class HomeSectionDeduplicationTest {
         // Server switch with stale non-zero scroll index -> resets to index 0
         assertTrue(shouldAutoResetHeroCarouselToHead(localId, "album:a1", navId, "album:n1", isScrollInProgress = false, firstVisibleItemIndex = 4))
     }
+
+    @Test
+    fun `pluginSectionOrder referencing recent stays at identical shelf position before and after host recent hydration`() {
+        val newestAlbum = HomeShelfItem.Album(album("al-new"))
+        val remoteAlbum1 = HomeShelfItem.Album(album("al-remote-1"))
+        val remoteAlbum2 = HomeShelfItem.Album(album("al-remote-2"))
+        val hostAlbum = HomeShelfItem.Album(album("al-host"))
+
+        val customSections = persistentListOf(
+            HomeSectionSpec(
+                id = "plugin_newest",
+                title = "Recently Added",
+                items = persistentListOf(newestAlbum),
+            ),
+            HomeSectionSpec(
+                id = "plugin_recent_played",
+                title = "最近播放",
+                items = persistentListOf(remoteAlbum1, remoteAlbum1, remoteAlbum2),
+            ),
+        )
+
+        // Before host recent history hydrates: empty hostRecentItems -> remote recent stays at index 1 and deduplicates internal items.
+        val beforeHydrate = resolveListenNowDisplaySections(
+            listenNow = ListenNowSectionsState(customSections = customSections),
+            effectiveNewest = persistentListOf(),
+            favoritesTitle = "Favorites",
+            recentTitle = "Recently Played",
+            applySectionCustomization = false,
+            pluginSectionOrder = listOf("plugin_newest", ListenNowSectionIds.RECENT),
+        ).filterIsInstance<ListenNowDisplaySection.Shelf>().map { it.spec }
+
+        assertEquals(listOf("plugin_newest", "plugin_recent_played"), beforeHydrate.map { it.id })
+        assertEquals(
+            listOf("album:al-remote-1", "album:al-remote-2"),
+            beforeHydrate[1].items.map { it.stableKey },
+        )
+
+        // After host recent history hydrates: merged recent shelf remains at index 1 with host items prioritized stably.
+        val afterHydrate = resolveListenNowDisplaySections(
+            listenNow = ListenNowSectionsState(
+                recentItems = persistentListOf(hostAlbum, remoteAlbum2),
+                customSections = customSections,
+            ),
+            effectiveNewest = persistentListOf(),
+            favoritesTitle = "Favorites",
+            recentTitle = "Recently Played",
+            applySectionCustomization = false,
+            pluginSectionOrder = listOf("plugin_newest", ListenNowSectionIds.RECENT),
+        ).filterIsInstance<ListenNowDisplaySection.Shelf>().map { it.spec }
+
+        assertEquals(listOf("plugin_newest", ListenNowSectionIds.RECENT), afterHydrate.map { it.id })
+        assertEquals(
+            listOf("album:al-host", "album:al-remote-2", "album:al-remote-1"),
+            afterHydrate[1].items.map { it.stableKey },
+        )
+    }
+
+    @Test
+    fun `empty host recent collapses multiple duplicate remote recent sections into one deduplicated shelf`() {
+        val albumA = HomeShelfItem.Album(album("al-a"))
+        val albumB = HomeShelfItem.Album(album("al-b"))
+        val albumC = HomeShelfItem.Album(album("al-c"))
+
+        val result = deduplicateRecentCustomSections(
+            hostRecentItems = persistentListOf(),
+            customSections = listOf(
+                HomeSectionSpec(
+                    id = "plugin_recent",
+                    title = "最近播放",
+                    items = persistentListOf(albumA, albumB),
+                ),
+                HomeSectionSpec(
+                    id = "plugin_recent_collections",
+                    title = "Recently Played",
+                    subtitle = "Cloud history",
+                    items = persistentListOf(albumB, albumC),
+                ),
+                HomeSectionSpec(
+                    id = "featured",
+                    title = "Featured",
+                    items = persistentListOf(albumC),
+                ),
+            ),
+            recentTitle = "Recently Played",
+        )
+
+        assertEquals(listOf("plugin_recent", "featured"), result.remainingCustomSections.map { it.id })
+        assertEquals(
+            listOf("album:al-a", "album:al-b", "album:al-c"),
+            result.remainingCustomSections.first().items.map { it.stableKey },
+        )
+        assertEquals("Cloud history", result.remainingCustomSections.first().subtitle)
+        assertEquals(setOf("plugin_recent_collections"), result.aliasedRecentSectionIds)
+    }
 }
