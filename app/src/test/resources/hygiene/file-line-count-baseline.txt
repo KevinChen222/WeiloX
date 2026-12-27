@@ -181,7 +181,7 @@ core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/output/Aaudio
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/queue/DualTierQueueManager.kt=571
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/stream/DrmZeroKeyIdFallback.kt=513
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/stream/PlaybackFailureDiagnostics.kt=612
-core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/stream/PluginAdaptiveMediaSource.kt=603
+core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/stream/PluginAdaptiveMediaSource.kt=602
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/stream/PluginMediaDrmCallback.kt=1171
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/stream/sabr/SabrSessionController.kt=643
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/stream/sabr/SabrSessionState.kt=559
