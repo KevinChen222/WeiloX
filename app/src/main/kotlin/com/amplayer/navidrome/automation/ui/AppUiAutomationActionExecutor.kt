@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.automation.ui
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import com.amplayer.navidrome.core.automation.navigation.UiCandidateItem
 import com.amplayer.navidrome.core.automation.navigation.UiExecutionMode
@@ -26,6 +27,8 @@ internal class AppUiAutomationActionExecutor(
     private val stepExecutor: AppUiAutomationStepExecutor,
     private val scrollExecutor: AppUiAutomationScrollExecutor,
     private val uiDispatcher: CoroutineContext = AndroidUiDispatcher.Main,
+    private val serverSwitchBackingProvider: (() -> ServerSwitchBackingState?)? = null,
+    private val serverSwitchScrollToItem: (suspend (LazyListState, Int) -> Unit)? = null,
 ) {
     suspend fun executeAction(
         targetId: String,
@@ -81,9 +84,12 @@ internal class AppUiAutomationActionExecutor(
             params = params,
             currentMatches = matches,
             viewportHeight = viewportHeight,
+            serverSwitchBacking = serverSwitchBackingProvider?.invoke(),
+            serverSwitchScrollToItem = serverSwitchScrollToItem,
         )
         if (prep is AutoScrollActionPrep.ShortCircuit) return@withContext prep.outcome
-        matches = filterRegisteredTargets(registry.findTargetsById(normalizedId), params)
+        val effectiveParams = (prep as? AutoScrollActionPrep.Proceed)?.resolvedParams ?: params
+        matches = filterRegisteredTargets(registry.findTargetsById(normalizedId), effectiveParams)
         if (matches.size > 1) {
             val candidates = matches.mapIndexed { idx, t ->
                 UiCandidateItem(t.entryId, t.occurrence ?: (idx + 1), t.label ?: t.dataId ?: t.targetId, index = idx)

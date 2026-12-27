@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.automation.ui
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.withFrameNanos
+import com.amplayer.navidrome.core.automation.navigation.UiCandidateItem
 import com.amplayer.navidrome.core.automation.navigation.UiNavActions
 import com.amplayer.navidrome.core.automation.navigation.UiNavErrorCodes
 import com.amplayer.navidrome.core.automation.navigation.UiNavStepSpec
@@ -10,6 +12,7 @@ import com.amplayer.navidrome.core.automation.spi.UiStepExecutionOutcome
 import com.amplayer.navidrome.core.automation.spi.UiStickyMetrics
 import com.amplayer.navidrome.core.automation.spi.UiTargetInspection
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTarget
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
@@ -20,8 +23,13 @@ internal data class AlbumZoomPageInfo(
     val entityId: String,
 )
 
+internal data class ServerSwitchBackingState(
+    val servers: List<ServerConfig>,
+    val activeServer: ServerConfig?,
+)
+
 internal sealed interface AutoScrollActionPrep {
-    data object Proceed : AutoScrollActionPrep
+    data class Proceed(val resolvedParams: Map<String, String>? = null) : AutoScrollActionPrep
     data class ShortCircuit(val outcome: UiActionExecutionOutcome) : AutoScrollActionPrep
 }
 
@@ -268,48 +276,32 @@ internal object AppUiAutomationDetailAndServerSupport {
         params: Map<String, String>,
         currentMatches: List<RegisteredUiTarget>,
         viewportHeight: Float,
+        serverSwitchBacking: ServerSwitchBackingState? = null,
+        serverSwitchScrollToItem: (suspend (LazyListState, Int) -> Unit)? = null,
     ): AutoScrollActionPrep {
-        if (bindings == null || normalizedAction !in CLICK_FAMILY_ACTIONS) return AutoScrollActionPrep.Proceed
-        val visibleMatch = currentMatches.firstOrNull { t ->
-            val r = t.boundsPx
-            r != null && !r.isEmpty && (viewportHeight <= 0f || (r.bottom > 0f && r.top < viewportHeight))
+        if (normalizedAction !in CLICK_FAMILY_ACTIONS) return AutoScrollActionPrep.Proceed()
+        if (normalizedId == "servers.manage.switch_source") {
+            val backing = serverSwitchBacking ?: bindings?.serverSessionViewModel?.let {
+                ServerSwitchBackingState(it.servers.value, it.activeServer.value)
+            }
+            if (backing != null || bindings != null) {
+                return prepareServerSwitchTarget(
+                    registry = registry,
+                    scrollExecutor = scrollExecutor,
+                    bindings = bindings,
+                    backing = backing,
+                    params = params,
+                    viewportHeight = viewportHeight,
+                    scrollToItemOverride = serverSwitchScrollToItem,
+                )
+            }
+            return AutoScrollActionPrep.Proceed()
         }
-        if (currentMatches.size == 1 && visibleMatch != null) return AutoScrollActionPrep.Proceed
+        if (bindings == null) return AutoScrollActionPrep.Proceed()
+        val visibleMatch = currentMatches.firstOrNull { isTargetVisible(it, viewportHeight) }
+        if (currentMatches.size == 1 && visibleMatch != null) return AutoScrollActionPrep.Proceed()
 
         when {
-            normalizedId == "servers.manage.switch_source" -> {
-                val reqServerId = (params["entryId"] ?: params["serverId"])?.trim()?.takeIf { it.isNotEmpty() }
-                val scrollParams = if (reqServerId != null) params + ("entryId" to reqServerId) else params
-                scrollExecutor.executeScrollToTarget(
-                    bindings = bindings,
-                    step = UiNavStepSpec(
-                        step = 1,
-                        action = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-                        from = "",
-                        to = normalizedId,
-                        targetId = normalizedId,
-                        params = scrollParams,
-                    ),
-                )
-                withFrameNanos { }
-                if (reqServerId != null) {
-                    val afterMatches = filterTargetsWithParams(registry.findTargetsById(normalizedId), scrollParams)
-                    if (afterMatches.isEmpty() && bindings.serverSessionViewModel.activeServer.value?.id?.value == reqServerId) {
-                        return AutoScrollActionPrep.ShortCircuit(
-                            UiActionExecutionOutcome(
-                                ok = true,
-                                actionExecuted = false,
-                                visible = true,
-                                enabled = true,
-                                selected = true,
-                                entryId = reqServerId,
-                                mutationCommitted = false,
-                            ),
-                        )
-                    }
-                }
-            }
-
             normalizedId == "library.album.detail.track" || normalizedId == "library.album.detail.track_more" -> {
                 if (hasTrackLocatorParams(params)) {
                     scrollAlbumTrack(registry, bindings, params)
@@ -329,7 +321,152 @@ internal object AppUiAutomationDetailAndServerSupport {
                 withFrameNanos { }
             }
         }
-        return AutoScrollActionPrep.Proceed
+        return AutoScrollActionPrep.Proceed()
+    }
+
+    private suspend fun prepareServerSwitchTarget(
+        registry: UiAutomationRegistry,
+        scrollExecutor: AppUiAutomationScrollExecutor,
+        bindings: AppShellAutomationBindings?,
+        backing: ServerSwitchBackingState?,
+        params: Map<String, String>,
+        viewportHeight: Float,
+        scrollToItemOverride: (suspend (LazyListState, Int) -> Unit)? = null,
+    ): AutoScrollActionPrep {
+        val activeServer = backing?.activeServer
+        val otherServers = backing?.servers?.filterNot { it.id == activeServer?.id }.orEmpty()
+        val reqServerId = (params["entryId"] ?: params["serverId"])?.trim()?.takeIf { it.isNotEmpty() }
+        val reqTitle = params["title"]?.trim()?.takeIf { it.isNotEmpty() }
+        val reqIndex = params["index"]?.trim()?.toIntOrNull()
+        val reqOcc = params["occurrence"]?.trim()?.toIntOrNull()
+
+        var resolvedIndex = -1
+        var resolvedServer: ServerConfig? = null
+        if (backing != null) {
+            when {
+                reqServerId != null -> {
+                    if (activeServer?.id?.value == reqServerId) {
+                        return alreadyActiveOutcome(reqServerId)
+                    }
+                    resolvedIndex = otherServers.indexOfFirst { it.id.value == reqServerId }
+                    resolvedServer = otherServers.getOrNull(resolvedIndex)
+                }
+                reqTitle != null -> {
+                    val exact = otherServers.withIndex().filter { (_, s) -> s.name.equals(reqTitle, ignoreCase = true) }
+                    val hits = exact.ifEmpty {
+                        otherServers.withIndex().filter { (_, s) -> s.name.contains(reqTitle, ignoreCase = true) }
+                    }
+                    when {
+                        hits.size == 1 -> {
+                            resolvedIndex = hits.single().index
+                            resolvedServer = hits.single().value
+                        }
+                        hits.size > 1 -> {
+                            val picked = reqOcc?.takeIf { it >= 1 }?.let { hits.getOrNull(it - 1) }
+                                ?: reqIndex?.let { hits.getOrNull(it) }
+                            if (picked != null) {
+                                resolvedIndex = picked.index
+                                resolvedServer = picked.value
+                            } else {
+                                val candidates = hits.mapIndexed { i, it ->
+                                    UiCandidateItem(it.value.id.value, i + 1, it.value.name, index = it.index)
+                                }
+                                return AutoScrollActionPrep.ShortCircuit(
+                                    UiActionExecutionOutcome(
+                                        ok = false, candidates = candidates,
+                                        errorCode = UiNavErrorCodes.AMBIGUOUS_TARGET,
+                                        message = "Multiple sources match title '$reqTitle'",
+                                    ),
+                                )
+                            }
+                        }
+                        activeServer != null &&
+                            (activeServer.name.equals(reqTitle, ignoreCase = true) || activeServer.name.contains(reqTitle, ignoreCase = true)) ->
+                            return alreadyActiveOutcome(activeServer.id.value)
+                    }
+                }
+                reqIndex != null -> {
+                    if (reqIndex in otherServers.indices) {
+                        resolvedIndex = reqIndex
+                        resolvedServer = otherServers[reqIndex]
+                    } else {
+                        return AutoScrollActionPrep.ShortCircuit(
+                            UiActionExecutionOutcome(
+                                ok = false, errorCode = UiNavErrorCodes.TARGET_NOT_FOUND,
+                                message = "Source index $reqIndex is out of range (0..${otherServers.lastIndex})",
+                            ),
+                        )
+                    }
+                }
+                otherServers.size == 1 -> {
+                    resolvedIndex = 0
+                    resolvedServer = otherServers.single()
+                }
+                otherServers.size > 1 -> {
+                    val candidates = otherServers.mapIndexed { idx, s ->
+                        UiCandidateItem(s.id.value, idx + 1, s.name, index = idx)
+                    }
+                    return AutoScrollActionPrep.ShortCircuit(
+                        UiActionExecutionOutcome(
+                            ok = false, candidates = candidates,
+                            errorCode = UiNavErrorCodes.AMBIGUOUS_TARGET,
+                            message = "Multiple targets match 'servers.manage.switch_source'",
+                        ),
+                    )
+                }
+            }
+        }
+
+        val resolvedParams = when {
+            resolvedServer != null -> mapOf("entryId" to resolvedServer.id.value, "serverId" to resolvedServer.id.value)
+            reqServerId != null -> params + ("entryId" to reqServerId)
+            else -> params
+        }
+        fun findVisibleMatch(): RegisteredUiTarget? = filterTargetsWithParams(
+            registry.findTargetsById("servers.manage.switch_source"), resolvedParams,
+        ).firstOrNull { isTargetVisible(it, viewportHeight) }
+        if (findVisibleMatch() != null) return AutoScrollActionPrep.Proceed(resolvedParams)
+
+        if (resolvedServer != null && resolvedIndex >= 0) {
+            val container = registry.findScrollContainer("servers.manage.list")
+                ?: registry.findScrollContainer("servers.manage")
+                ?: registry.findScrollContainer("servers")
+            val listState = container?.listState
+            if (listState != null) {
+                val estimatedItemIndex = (if (activeServer != null) 1 else 0) + resolvedIndex
+                when {
+                    scrollToItemOverride != null -> { scrollToItemOverride(listState, estimatedItemIndex); withFrameNanos { } }
+                    bindings != null -> scrollLazyListWithAlignment(listState, container.scrollAnchor, estimatedItemIndex, bindings, params)
+                    else -> { listState.scrollToItem(estimatedItemIndex, 0); withFrameNanos { } }
+                }
+                if (findVisibleMatch() == null) withFrameNanos { }
+            }
+        }
+
+        if (findVisibleMatch() == null && bindings != null) {
+            scrollExecutor.executeScrollToTarget(
+                bindings = bindings,
+                step = UiNavStepSpec(
+                    1, UiNavigationPlanner.STEP_SCROLL_TO_TARGET, "",
+                    "servers.manage.switch_source", "servers.manage.switch_source", resolvedParams,
+                ),
+            )
+            withFrameNanos { }
+        }
+        return AutoScrollActionPrep.Proceed(resolvedParams)
+    }
+
+    private fun alreadyActiveOutcome(serverId: String): AutoScrollActionPrep.ShortCircuit =
+        AutoScrollActionPrep.ShortCircuit(
+            UiActionExecutionOutcome(
+                ok = true, actionExecuted = false, visible = true, enabled = true,
+                selected = true, entryId = serverId, mutationCommitted = false,
+            ),
+        )
+
+    private fun isTargetVisible(target: RegisteredUiTarget, viewportHeight: Float): Boolean {
+        val r = target.boundsPx
+        return r != null && !r.isEmpty && (viewportHeight <= 0f || (r.bottom > 0f && r.top < viewportHeight))
     }
 
     private fun hasTrackLocatorParams(params: Map<String, String>): Boolean =

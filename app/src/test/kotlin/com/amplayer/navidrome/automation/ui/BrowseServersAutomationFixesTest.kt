@@ -1,11 +1,14 @@
 package com.amplayer.navidrome.automation.ui
 
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.ui.geometry.Rect
 import com.amplayer.navidrome.core.automation.navigation.UiNavActions
 import com.amplayer.navidrome.core.automation.registry.TargetRegistry
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
@@ -225,5 +228,159 @@ class BrowseServersAutomationFixesTest {
         assertTrue(controller.isActive)
         assertTrue(controller.isBlockingBackNavigation)
         assertEquals("alb-zoom-1", controller.activeAlbum?.id)
+    }
+
+    @Test
+    fun `resolveOwningScrollContainer resolves dot-list and dot-scroll containers for child targets`() {
+        val listContainer = RegisteredScrollContainer(
+            containerId = "servers.manage.list",
+            listState = LazyListState(),
+        )
+        val resolved = resolveOwningScrollContainer(
+            targetId = "servers.manage.switch_source",
+            currentPage = "servers",
+            containers = mapOf("servers.manage.list" to listContainer),
+        )
+        assertEquals(listContainer, resolved)
+    }
+
+    @Test
+    fun `switch_source auto-scrolls recycled off-screen source via scrollToItem for serverId entryId title and index`() = runTest {
+        val activePlugin = ServerConfig(
+            id = ServerId("plugin:navidrome@home"),
+            name = "Home Navidrome",
+            primaryUrl = "plugin://navidrome@home",
+            username = "user",
+            kind = ServerKind.PLUGIN,
+        )
+        val localSource = ServerConfig(
+            id = ServerId("local:device"),
+            name = "Local Music",
+            primaryUrl = "local://device",
+            username = "local",
+            kind = ServerKind.LOCAL_FOLDER,
+        )
+        val secondPlugin = ServerConfig(
+            id = ServerId("plugin:jellyfin@studio"),
+            name = "Studio Jellyfin",
+            primaryUrl = "plugin://jellyfin@studio",
+            username = "user",
+            kind = ServerKind.PLUGIN,
+        )
+        val backing = ServerSwitchBackingState(
+            servers = listOf(activePlugin, localSource, secondPlugin),
+            activeServer = activePlugin,
+        )
+
+        val cases = listOf(
+            Triple(mapOf("serverId" to "local:device"), "local:device", 1),
+            Triple(mapOf("entryId" to "local:device"), "local:device", 1),
+            Triple(mapOf("title" to "Local Music"), "local:device", 1),
+            Triple(mapOf("index" to "1"), "plugin:jellyfin@studio", 2),
+        )
+
+        for ((params, expectedServerId, expectedItemIndex) in cases) {
+            val registry = UiAutomationRegistry()
+            val playback = fakePlaybackController()
+            val targetRegistry = TargetRegistry(setOf(ServersAndOnboardingAutomationContributor()))
+            // Simulate LazyColumn scrolled down to the bottom plugin section so zero switch_source nodes are composed.
+            val listState = LazyListState(firstVisibleItemIndex = 5, firstVisibleItemScrollOffset = 0)
+            registry.registerScrollContainer(
+                RegisteredScrollContainer(containerId = "servers.manage.list", listState = listState),
+            )
+            var switchedTo: String? = null
+            var scrolledToIndex: Int? = null
+            var nextToken = 100L
+            val frameClock = object : MonotonicFrameClock {
+                override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R {
+                    // Simulate LazyColumn recomposing visible inactive rows after scrollToItem brings them on screen.
+                    if (scrolledToIndex != null &&
+                        scrolledToIndex!! <= expectedItemIndex &&
+                        registry.findTargetsById("servers.manage.switch_source").none { it.entryId == expectedServerId }
+                    ) {
+                        val server = backing.servers.first { it.id.value == expectedServerId }
+                        registry.registerTarget(
+                            target(
+                                token = ++nextToken,
+                                id = "servers.manage.switch_source",
+                                label = server.name,
+                                dataId = server.id.value,
+                                entryId = server.id.value,
+                                top = 160f,
+                                onClick = { switchedTo = server.id.value },
+                            ),
+                        )
+                    }
+                    return onFrame(0L)
+                }
+            }
+            val dispatcher = Dispatchers.Unconfined + frameClock
+            val stepExecutor = AppUiAutomationStepExecutor(registry, playback, uiDispatcher = dispatcher)
+            val scrollExecutor = AppUiAutomationScrollExecutor(registry, playback)
+            val executor = AppUiAutomationActionExecutor(
+                registry = registry,
+                targetRegistry = targetRegistry,
+                playbackController = playback,
+                stepExecutor = stepExecutor,
+                scrollExecutor = scrollExecutor,
+                uiDispatcher = dispatcher,
+                serverSwitchBackingProvider = { backing },
+                serverSwitchScrollToItem = { _, idx -> scrolledToIndex = idx },
+            )
+
+            assertTrue("Expected zero visible switch_source targets before auto-scroll", registry.findTargetsById("servers.manage.switch_source").isEmpty())
+
+            val outcome = executor.executeAction("servers.manage.switch_source", UiNavActions.CLICK, params)
+            assertTrue("Expected switch_source to succeed for params=$params, got error=${outcome.errorCode}: ${outcome.message}", outcome.ok)
+            assertTrue(outcome.actionExecuted)
+            assertTrue(outcome.mutationCommitted)
+            assertEquals(expectedServerId, outcome.entryId)
+            assertEquals(expectedServerId, switchedTo)
+            assertEquals(expectedItemIndex, scrolledToIndex)
+        }
+    }
+
+    @Test
+    fun `switch_source returns idempotent success when requested serverId is already active`() = runTest {
+        val activePlugin = ServerConfig(
+            id = ServerId("plugin:navidrome@home"),
+            name = "Home Navidrome",
+            primaryUrl = "plugin://navidrome@home",
+            username = "user",
+            kind = ServerKind.PLUGIN,
+        )
+        val localSource = ServerConfig(
+            id = ServerId("local:device"),
+            name = "Local Music",
+            primaryUrl = "local://device",
+            username = "local",
+            kind = ServerKind.LOCAL_FOLDER,
+        )
+        val registry = UiAutomationRegistry()
+        val playback = fakePlaybackController()
+        val targetRegistry = TargetRegistry(setOf(ServersAndOnboardingAutomationContributor()))
+        val stepExecutor = AppUiAutomationStepExecutor(registry, playback, uiDispatcher = Dispatchers.Unconfined)
+        val scrollExecutor = AppUiAutomationScrollExecutor(registry, playback)
+        val executor = AppUiAutomationActionExecutor(
+            registry = registry,
+            targetRegistry = targetRegistry,
+            playbackController = playback,
+            stepExecutor = stepExecutor,
+            scrollExecutor = scrollExecutor,
+            uiDispatcher = Dispatchers.Unconfined,
+            serverSwitchBackingProvider = {
+                ServerSwitchBackingState(servers = listOf(activePlugin, localSource), activeServer = activePlugin)
+            },
+        )
+
+        val outcome = executor.executeAction(
+            "servers.manage.switch_source",
+            UiNavActions.CLICK,
+            mapOf("serverId" to "plugin:navidrome@home"),
+        )
+        assertTrue(outcome.ok)
+        assertFalse(outcome.actionExecuted)
+        assertEquals(true, outcome.selected)
+        assertEquals("plugin:navidrome@home", outcome.entryId)
     }
 }

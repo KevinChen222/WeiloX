@@ -31,8 +31,12 @@ internal fun resolveOwningScrollContainer(
         if (dot <= 0) break
         cursor = cursor.substring(0, dot)
         containers[cursor]?.let { return it }
+        containers["$cursor.list"]?.let { return it }
+        containers["$cursor.scroll"]?.let { return it }
     }
     return containers[currentPage]
+        ?: containers["$currentPage.list"]
+        ?: containers["$currentPage.scroll"]
 }
 
 /**

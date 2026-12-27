@@ -121,7 +121,7 @@ internal fun ServerManagementOverviewPane(
         activeServerIsLegacySubsonic = activeServer?.isSubsonic == true,
         pendingLegacyCount = pendingLegacyCount,
     )
-    RegisterAutomationScrollContainer("servers.manage.list", listState = listState)
+    RegisterAutomationScrollContainer("servers.manage.list", aliasId = "servers", listState = listState)
     val isOverviewScrolled by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
@@ -535,7 +535,7 @@ internal fun ServerOverviewCard(
                         .testTag("server_switch_${server.id.value}")
                         .automationTarget(
                             id = "servers.manage.switch_source",
-                            entryId = server.id.value,
+                            label = server.displayName(), dataId = server.id.value, entryId = server.id.value,
                             enabled = enabled,
                             onClick = onSwitchServer,
                         ),

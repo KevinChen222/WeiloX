@@ -85,6 +85,8 @@ class ServersAndOnboardingAutomationContributor @Inject constructor() :
             params = listOf(
                 UiTargetParamSpec("entryId", "string", description = "ServerId"),
                 UiTargetParamSpec("serverId", "string", description = "ServerId alias"),
+                UiTargetParamSpec("title", "string", description = "Source display name"),
+                UiTargetParamSpec("index", "int", description = "0-based index in inactive sources"),
             ),
             via = listOf("servers"),
         ),
