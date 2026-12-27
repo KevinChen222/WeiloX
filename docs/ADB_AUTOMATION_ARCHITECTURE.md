@@ -116,13 +116,13 @@
 
 ---
 
-## 7. 诊断门控、12 项内置诊断源与 ZIP 归档结构
+## 7. 诊断门控、13 项内置诊断源与 ZIP 归档结构
 
-诊断采集严格遵循按需开启，由 `DiagnosticsGate` 统一门控。无活跃采集会话时，全部 12 项诊断源均处于空闲态（`activeGateMask == 0`）：`NavTransitionDiagnosticSource`（`nav.transition`）与 `FrameTimingDiagnosticSource`（`ui.frame_timing`）会反注册其 `Choreographer` 与 `Window.OnFrameMetricsAvailableListener` 回调，各核心桥接在入口第一行即短路返回，而 `RuntimePerfDiagnosticSource`（`perf.runtime`）严格仅在步骤边界采样内存/GC（`sampleNow`），确保空闲 120Hz 渲染零开销。
+诊断采集严格遵循按需开启，由 `DiagnosticsGate` 统一门控。无活跃采集会话时，全部 13 项诊断源均处于空闲态（`activeGateMask == 0`）：`NavTransitionDiagnosticSource`（`nav.transition`）与 `FrameTimingDiagnosticSource`（`ui.frame_timing`）会反注册其 `Choreographer` 与 `Window.OnFrameMetricsAvailableListener` 回调，各核心桥接在入口第一行即短路返回，而 `RuntimePerfDiagnosticSource`（`perf.runtime`）严格仅在步骤边界采样内存/GC（`sampleNow`），确保空闲 120Hz 渲染零开销。
 
 ### 可发现的诊断数据源与按源位掩码隔离（`/v1/diagnostics/sources`）
 
-全部 12 项诊断源均通过 `@IntoSet` 绑定至 `DiagnosticsSource`（其中前 9 项同时绑定 `DiagnosticsFrameSourceSampler` 参与逐帧/步骤采样，后 3 项提供按需脱敏快照）。在 `prepare` 或 `goto` 中传入 `--extra sources:s:<csv>` 时，**仅**激活所请求的诊断源并置位对应的 `DiagnosticsGate` 比特位，所有无关子系统的门控位保持为 `0`。
+全部 13 项诊断源均通过 `@IntoSet` 绑定至 `DiagnosticsSource`（其中前 9 项同时绑定 `DiagnosticsFrameSourceSampler` 参与逐帧/步骤采样，后 4 项提供按需脱敏快照）。在 `prepare` 或 `goto` 中传入 `--extra sources:s:<csv>` 时，**仅**激活所请求的诊断源并置位对应的 `DiagnosticsGate` 比特位，所有无关子系统的门控位保持为 `0`。
 
 | 数据源 ID | 所属域 | 门控位 | 采样触发方式 | 采集遥测内容 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -137,7 +137,8 @@
 | `perf.runtime` | `performance` | `BIT_PERF_RUNTIME` | 仅步骤边界（`sampleNow`，绝不在 UI 线程循环采样） | `Debug.MemoryInfo`（`pssTotalKb`、`dalvikKb`、`nativeKb`、`graphicsKb`）、ART GC 增量（`gc-count`、`gc-time`、`blocking-gc-count`）及 `collectorOverheadUs`。 |
 | `playback.usb_audio` | `playback` | `BIT_PLAYBACK` | 按需脱敏快照（`UsbAudioDiagnosticsBridge`） | USB DAC 连接状态、协商模式（PCM/DoP/Native DSD）、线缆采样率/位深、bitPerfect、xruns、隐私安全 `VID:PID` 键与脱敏回退/断连原因（绝不含序列号、路径或凭据 URL）。 |
 | `artwork.animated` | `artwork` | `BIT_ARTWORK_COVER` | 按需脱敏快照（`AnimatedArtworkDiagnosticsBridge`） | 动态专辑封面当前归属（`owner`）、播放阶段（`state`）、活跃解码器数（`<= 1`）、首帧渲染标志、最近暂停原因与交接/错误计数（绝不含视频 URL、路径或标题）。 |
-| `playback.scrobble` | `playback` | `BIT_PLAYBACK` | 按需脱敏快照（`ScrobbleDiagnostics` + `SyncMutationRepository`） | 全局与按音源播放记录同步开关、待补传队列条数、最近失败码（如 `AUTH_EXPIRED`/`RATE_LIMITED`）、认证暂停/限流冷却状态及已投递/隔离计数（绝不含曲目标题或凭据）。 |
+| `playback.scrobble` | `playback` | `BIT_PLAYBACK` | 按需脱敏快照（`ScrobbleDiagnostics` + `SyncMutationRepository`） | 全局与按音源播放记录同步开关、全部 `supportsScrobble` 音源枚举（含 `isAuthenticated` 与 `policySummary`）、待补传队列条数、最近结果与失败码（含 `SCROBBLE_REJECTED_FALSE`/`AUTH_EXPIRED`/`RATE_LIMITED`）、认证暂停/限流冷却状态、已投递/隔离计数与脱敏 `activeSession`（绝不含曲目标题或凭据）。 |
+| `playback.drm_cache` | `playback` | `BIT_PLAYBACK` | 按需脱敏快照（`DrmCacheDiagnosticsSource` + `EncryptedSegmentCacheController`） | 加密 HLS 密文分片缓存开关、配额与已用字节数、条目数、`segmentHitCount`/`segmentMissCount`/`segmentBypassCount`、P1 `prewarmAttemptCount`/`prewarmHitCount` 与临近切歌 DRM 会话预热计数（绝不含 URL、曲目名或凭据）。 |
 
 ### ZIP 归档结构（`/v1/artifacts/<requestId>`）
 
