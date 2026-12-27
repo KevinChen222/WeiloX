@@ -369,4 +369,60 @@ class HomeSectionDeduplicationTest {
         assertEquals("Cloud history", result.remainingCustomSections.first().subtitle)
         assertEquals(setOf("plugin_recent_collections"), result.aliasedRecentSectionIds)
     }
+
+    @Test
+    fun `localized recent titles passed via parameter deduplicate custom sections with arbitrary ids`() {
+        val hostAlbum = HomeShelfItem.Album(album("al-host"))
+        val remoteAlbum = HomeShelfItem.Album(album("al-remote"))
+        val customRecent = HomeSectionSpec(
+            id = "custom_shelf_1",
+            title = "最近收听",
+            items = persistentListOf(remoteAlbum),
+        )
+
+        // Without localized alias or matching recentTitle, arbitrary section id is untouched.
+        val unmatched = deduplicateRecentCustomSections(
+            hostRecentItems = persistentListOf(hostAlbum),
+            customSections = listOf(customRecent),
+            recentTitle = "Recently Played",
+        )
+        assertEquals(listOf("custom_shelf_1"), unmatched.remainingCustomSections.map { it.id })
+
+        // Passing localizedRecentTitles matches and merges into host recent shelf.
+        val matchedViaAliases = deduplicateRecentCustomSections(
+            hostRecentItems = persistentListOf(hostAlbum),
+            customSections = listOf(customRecent),
+            recentTitle = "Recently Played",
+            localizedRecentTitles = setOf("最近播放", "最近收听"),
+        )
+        assertTrue(matchedViaAliases.remainingCustomSections.isEmpty())
+        assertEquals(
+            listOf("album:al-host", "album:al-remote"),
+            matchedViaAliases.mergedRecentItems.map { it.stableKey },
+        )
+
+        // Matching via localized recentTitle (e.g. from R.string.bm_home_shelf_recent) also deduplicates.
+        val matchedViaRecentTitle = resolveListenNowDisplaySections(
+            listenNow = ListenNowSectionsState(
+                recentItems = persistentListOf(hostAlbum),
+                customSections = persistentListOf(
+                    HomeSectionSpec(
+                        id = "custom_shelf_2",
+                        title = "最近播放",
+                        items = persistentListOf(remoteAlbum),
+                    ),
+                ),
+            ),
+            effectiveNewest = persistentListOf(),
+            favoritesTitle = "Favorites",
+            recentTitle = "最近播放",
+            applySectionCustomization = false,
+        ).filterIsInstance<ListenNowDisplaySection.Shelf>().map { it.spec }
+
+        assertEquals(listOf(ListenNowSectionIds.RECENT), matchedViaRecentTitle.map { it.id })
+        assertEquals(
+            listOf("album:al-host", "album:al-remote"),
+            matchedViaRecentTitle.first().items.map { it.stableKey },
+        )
+    }
 }

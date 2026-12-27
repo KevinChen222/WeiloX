@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.source.ScrobbleEndReason
 import com.amplayer.navidrome.core.source.ScrobbleEventType
 import com.amplayer.navidrome.core.source.ScrobbleMediaType
 import com.amplayer.navidrome.core.source.ScrobbleSourceContext
+import com.amplayer.navidrome.core.source.ScrobbleSubmissionTiming
 import com.amplayer.navidrome.core.source.SourceRegistry
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
@@ -137,6 +138,83 @@ internal fun inferScrobbleEndReason(
     } else {
         ScrobbleEndReason.STOPPED
     }
+
+internal fun computeScrobbleNextPollDelayMs(
+    session: TrackScrobbleSession,
+    song: Song,
+    resolvedDurationMs: Long,
+    minPollIntervalMs: Long,
+    elapsedClockMs: () -> Long,
+    draftRefreshIntervalMs: Long,
+): Long? {
+    val effectiveDurationMs = if (resolvedDurationMs > 0L) {
+        if (session.durationMs != resolvedDurationMs) {
+            session.durationMs = resolvedDurationMs
+        }
+        resolvedDurationMs
+    } else {
+        session.durationMs
+    }
+    val policy = session.policy
+    if (song.isPodcastEpisode) {
+        if (!policy.supportsPodcastProgress) return null
+        val intervalMs = policy.effectivePodcastProgressIntervalSec * 1_000L
+        val sinceLast = if (session.lastPodcastReportElapsedMs == Long.MIN_VALUE) {
+            0L
+        } else {
+            (elapsedClockMs() - session.lastPodcastReportElapsedMs).coerceAtLeast(0L)
+        }
+        return (intervalMs - sinceLast).coerceAtLeast(minPollIntervalMs)
+    }
+    if (session.submissionTriggered) return null
+    val thresholdMs = computeScrobbleSubmissionThresholdMs(effectiveDurationMs, policy)
+    val remainingToThreshold = thresholdMs - session.accumulatedListenMs.toLong()
+    return when {
+        remainingToThreshold > 0L -> remainingToThreshold.coerceAtLeast(minPollIntervalMs)
+        policy.submissionTiming == ScrobbleSubmissionTiming.TRACK_END -> {
+            val sinceDraft = if (session.lastDraftUpdateElapsedMs == Long.MIN_VALUE) {
+                0L
+            } else {
+                (elapsedClockMs() - session.lastDraftUpdateElapsedMs).coerceAtLeast(0L)
+            }
+            (draftRefreshIntervalMs - sinceDraft).coerceAtLeast(minPollIntervalMs)
+        }
+        else -> minPollIntervalMs
+    }
+}
+
+internal fun resolvePodcastEndSubmissionEvent(
+    session: TrackScrobbleSession,
+    startedAt: Long,
+    endedAt: Long,
+    effectiveEndPos: Long,
+    resolvedReason: ScrobbleEndReason,
+    minPodcastDeltaMs: Double,
+): ScrobbleSubmissionEvent? {
+    val completed = resolvedReason == ScrobbleEndReason.COMPLETED ||
+        PodcastResumeTracker.shouldMarkEpisodeCompleted(effectiveEndPos, session.durationMs)
+    val shouldReport = completed ||
+        effectiveEndPos != session.lastReportedPodcastPositionMs ||
+        session.accumulatedListenMs - session.lastReportedPodcastListenMs >= minPodcastDeltaMs
+    if (!shouldReport) return null
+    session.submissionTriggered = completed
+    val eventType = if (completed) ScrobbleEventType.ENDED else ScrobbleEventType.PROGRESS
+    val finalReason = if (completed) ScrobbleEndReason.COMPLETED else resolvedReason
+    val key = if (completed) {
+        "podcast_ended:${session.song.id}:$startedAt"
+    } else {
+        "podcast_progress:${session.song.id}:$startedAt"
+    }
+    return session.toSubmissionEvent(
+        startedAt = startedAt,
+        endedAt = endedAt,
+        endPositionMs = effectiveEndPos,
+        eventType = eventType,
+        endReason = finalReason,
+        sessionKey = key,
+        isDraft = false,
+    )
+}
 
 internal suspend fun publishTrackNowPlaying(
     session: TrackScrobbleSession,

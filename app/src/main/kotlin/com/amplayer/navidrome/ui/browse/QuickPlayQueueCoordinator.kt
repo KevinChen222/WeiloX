@@ -385,12 +385,8 @@ internal class QuickPlayQueueCoordinator(
     suspend fun shuffleFavoriteSongs(serverId: ServerId): Boolean {
         val epoch = sessionCoordinator.currentEpoch()
         val expectedAuthRevision = if (serverId.isPluginId) {
-            pluginCoordinator.pluginLibraryState.value
-                .takeIf { it.serverId == serverId }
-                ?.authRevision
-        } else {
-            null
-        }
+            pluginCoordinator.pluginLibraryState.value.takeIf { it.serverId == serverId }?.authRevision
+        } else null
         val isSessionCurrent = {
             sessionCoordinator.isSessionCurrent(epoch, serverId) &&
                 isPluginAuthCurrent(serverId, expectedAuthRevision)
@@ -400,41 +396,25 @@ internal class QuickPlayQueueCoordinator(
             fetch = {
                 if (serverId.isPluginId) {
                     val songs = pluginLikedSongsPlaybackExpander.expandForPlayback(
-                        serverId = serverId,
-                        epoch = epoch,
-                        isSessionCurrent = isSessionCurrent,
-                        expectedAuthRevision = expectedAuthRevision,
+                        serverId, epoch, isSessionCurrent, expectedAuthRevision,
                     )
-                    val cachedLikedPlaylist = pluginCoordinator.pluginLibraryState.value
-                        .takeIf { it.serverId == serverId }
-                        ?.likedPlaylist
+                    val cachedLiked = pluginCoordinator.pluginLibraryState.value.takeIf { it.serverId == serverId }?.likedPlaylist
                         ?: if (songs.isNotEmpty() && isSessionCurrent()) {
-                            snapshotStorage?.let { storage ->
-                                runSuspendCatching { storage.loadUserPlaylistsSnapshot(serverId)?.data?.likedPlaylist }.getOrNull()
-                            }
-                        } else {
-                            null
-                        }
-                    songs to cachedLikedPlaylist
+                            runSuspendCatching { snapshotStorage?.loadUserPlaylistsSnapshot(serverId)?.data?.likedPlaylist }.getOrNull()
+                        } else null
+                    songs to cachedLiked
                 } else {
                     libraryRepository.observeStarred(serverId).firstOrNull()?.songs.orEmpty() to null
                 }
             },
-            onCommit = { (starredSongs, cachedLikedPlaylist) ->
-                if (starredSongs.isEmpty()) {
-                    false
-                } else {
-                    val likedPlaylist = if (serverId.isPluginId) {
-                        pluginCoordinator.pluginLibraryState.value.takeIf { it.serverId == serverId }?.likedPlaylist
-                            ?: cachedLikedPlaylist
-                    } else null
-                    if (likedPlaylist != null) {
-                        commitPlayPlaylist(likedPlaylist, starredSongs, startIndex = 0, shuffle = true)
-                    } else {
-                        commitPlaySongs(starredSongs, shuffle = true)
-                    }
-                    true
-                }
+            onCommit = { (starredSongs, cachedLiked) ->
+                if (starredSongs.isEmpty()) return@runSuspendReplace false
+                val likedPlaylist = if (serverId.isPluginId) {
+                    pluginCoordinator.pluginLibraryState.value.takeIf { it.serverId == serverId }?.likedPlaylist ?: cachedLiked
+                } else null
+                if (likedPlaylist != null) commitPlayPlaylist(likedPlaylist, starredSongs, startIndex = 0, shuffle = true)
+                else commitPlaySongs(starredSongs, shuffle = true)
+                true
             },
         )
     }

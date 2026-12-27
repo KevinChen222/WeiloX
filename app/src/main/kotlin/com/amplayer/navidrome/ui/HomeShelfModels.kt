@@ -511,6 +511,7 @@ internal fun resolveListenNowDisplaySections(
     playlistsTitle: String = "Playlists",
     genresTitle: String = "Genres",
     starredSongsTitle: String = "Favorite Songs",
+    localizedRecentTitles: Set<String> = emptySet(),
 ): ImmutableList<ListenNowDisplaySection> {
     val rawRecentItems = when {
         recentShelfItemsOverride.isNotEmpty() -> recentShelfItemsOverride
@@ -518,9 +519,7 @@ internal fun resolveListenNowDisplaySections(
         else -> listenNow.recentAlbums.toHomeAlbumShelfItems()
     }
     val dedupedRecent = deduplicateRecentCustomSections(
-        hostRecentItems = rawRecentItems,
-        customSections = listenNow.customSections,
-        recentTitle = recentTitle,
+        rawRecentItems, listenNow.customSections, recentTitle, localizedRecentTitles,
     )
     val dedupedNewest = deduplicateNewestCustomSections(
         hostNewestAlbums = effectiveNewest,
@@ -739,11 +738,8 @@ internal fun resolveListenNowDisplaySections(
     }
 
     return finalizeListenNowDisplaySections(
-        rows = rows,
-        applySectionCustomization = applySectionCustomization,
-        pluginSectionOrder = pluginSectionOrder,
-        aliasedRecentSectionIds = dedupedRecent.aliasedRecentSectionIds,
-        aliasedNewestSectionIds = dedupedNewest.aliasedNewestSectionIds,
-        recentTitle = recentTitle,
+        rows, applySectionCustomization, pluginSectionOrder,
+        dedupedRecent.aliasedRecentSectionIds, dedupedNewest.aliasedNewestSectionIds,
+        recentTitle, localizedRecentTitles,
     )
 }

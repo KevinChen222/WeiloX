@@ -13,12 +13,10 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.sync.PodcastResumeCheckpoint
-import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginManager
-import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.core.source.PluginSnapshotEntry
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
@@ -34,10 +32,7 @@ import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.plugin.PluginUiError
 import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
-import com.amplayer.navidrome.ui.plugin.toHomeShelfItem
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
@@ -96,19 +91,6 @@ internal class PluginLibraryCoordinator(
         val accountIdentity: PluginRecentAccountIdentity,
     )
 
-    private data class RecentItemTimestamp(
-        val playedAtEpochMs: Long,
-        val sequence: Long,
-        val isLiveRecord: Boolean,
-    )
-
-    private data class RecentMergeCandidate(
-        val item: HomeShelfItem,
-        val playedAtEpochMs: Long,
-        val isLiveRecord: Boolean,
-        val tieOrder: Long,
-    )
-
     private data class PodcastPlaybackBoundary(
         val songId: String?,
         val serverId: ServerId?,
@@ -138,233 +120,66 @@ internal class PluginLibraryCoordinator(
 
     private val dailySongsRequestToken = AtomicLong(0L)
     private val recentSongsRequestToken = AtomicLong(0L)
-    private val recentPlayedMutexByServer = ConcurrentHashMap<ServerId, Mutex>()
-    private val recentPlayedTimestampsByServer = ConcurrentHashMap<ServerId, ConcurrentHashMap<String, RecentItemTimestamp>>()
-    private val recentPlayedSequence = AtomicLong(0L)
-    private val lastAuthenticatedAccountKeyByServer = ConcurrentHashMap<ServerId, String>()
+    private val recentPlayedHelper = PluginRecentlyPlayedStateHelper(clockMs)
 
     internal fun recentPlayedMutexFor(serverId: ServerId): Mutex =
-        recentPlayedMutexByServer.computeIfAbsent(serverId) { Mutex() }
+        recentPlayedHelper.mutexFor(serverId)
 
-    internal fun clearRecentPlayedTracking(serverId: ServerId) {
-        recentPlayedTimestampsByServer.remove(serverId)
-    }
+    internal fun clearRecentPlayedTracking(serverId: ServerId) =
+        recentPlayedHelper.clearTracking(serverId)
 
-    internal fun currentRecentAccountIdentity(serverId: ServerId): PluginRecentAccountIdentity {
-        val installed = pluginManager?.installedPlugins?.value?.firstOrNull { it.serverId == serverId }
-        if (installed != null) {
-            return PluginRecentAccountIdentity(
-                isLoggedIn = installed.authState.loggedIn,
-                accountKey = normalizeAccountKey(installed.authState),
-            )
-        }
-        val state = _pluginLibraryState.value
-        return if (state.serverId == serverId) {
-            PluginRecentAccountIdentity(isLoggedIn = state.isLoggedIn, accountKey = null)
-        } else {
-            PluginRecentAccountIdentity(isLoggedIn = false, accountKey = null)
-        }
-    }
+    internal fun currentRecentAccountIdentity(serverId: ServerId): PluginRecentAccountIdentity =
+        recentPlayedHelper.currentAccountIdentity(serverId, pluginManager, _pluginLibraryState.value)
 
     internal fun isPluginRecentPersistAllowed(
         serverId: ServerId,
         expectedIdentity: PluginRecentAccountIdentity,
         expectedAuthRevision: Long?,
-    ): Boolean {
-        if (pluginManager != null) {
-            return shouldPreserveRecentlyPlayedAcrossAuthTransition(
-                previous = expectedIdentity,
-                next = currentRecentAccountIdentity(serverId),
-                lastAuthenticatedAccountKey = lastAuthenticatedAccountKeyByServer[serverId],
-            )
-        }
-        val state = _pluginLibraryState.value
-        if (state.serverId != serverId) return true
-        if (expectedIdentity.isLoggedIn && !state.isLoggedIn) return false
-        return expectedAuthRevision == null || state.authRevision == expectedAuthRevision
-    }
+    ): Boolean = recentPlayedHelper.isPersistAllowed(
+        serverId = serverId,
+        expectedIdentity = expectedIdentity,
+        expectedAuthRevision = expectedAuthRevision,
+        pluginManager = pluginManager,
+        state = _pluginLibraryState.value,
+    )
 
-    internal fun recordPluginRecentlyPlayedInMemory(
-        serverId: ServerId,
-        item: HomeShelfItem,
-    ) {
-        val playedAtMs = clockMs()
-        val seq = recentPlayedSequence.incrementAndGet()
-        recentPlayedTimestampsByServer
-            .computeIfAbsent(serverId) { ConcurrentHashMap() }[item.stableKey] =
-            RecentItemTimestamp(playedAtEpochMs = playedAtMs, sequence = seq, isLiveRecord = true)
-        _pluginLibraryState.update { state ->
-            if (state.serverId == serverId) state.withRecentlyPlayedItem(item) else state
-        }
-    }
+    internal fun recordPluginRecentlyPlayedInMemory(serverId: ServerId, item: HomeShelfItem) =
+        recentPlayedHelper.recordInMemory(serverId, item, _pluginLibraryState::update)
 
-    private fun mergeRecentlyPlayedByTimestamp(
-        serverId: ServerId,
-        inMemoryItems: List<HomeShelfItem>,
-        persistedItems: List<HomeShelfItem>,
-        persistedSavedAtMs: Long,
-        maxItems: Int = PluginLibraryState.MAX_RECENTLY_PLAYED_ITEMS,
-    ): ImmutableList<HomeShelfItem> {
-        if (inMemoryItems.isEmpty() && persistedItems.isEmpty()) return persistentListOf()
-        val timestamps = recentPlayedTimestampsByServer.computeIfAbsent(serverId) { ConcurrentHashMap() }
-        val candidates = LinkedHashMap<String, RecentMergeCandidate>(inMemoryItems.size + persistedItems.size)
-        val fallbackLiveMs = maxOf(clockMs(), persistedSavedAtMs)
-
-        inMemoryItems.forEachIndexed { idx, item ->
-            val recorded = timestamps[item.stableKey]
-            val candidate = if (recorded != null) {
-                RecentMergeCandidate(
-                    item = item,
-                    playedAtEpochMs = recorded.playedAtEpochMs,
-                    isLiveRecord = recorded.isLiveRecord,
-                    tieOrder = recorded.sequence,
-                )
-            } else {
-                RecentMergeCandidate(
-                    item = item,
-                    playedAtEpochMs = fallbackLiveMs,
-                    isLiveRecord = true,
-                    tieOrder = (inMemoryItems.size - idx).toLong(),
-                )
-            }
-            candidates.putIfAbsent(item.stableKey, candidate)
-        }
-
-        persistedItems.forEachIndexed { idx, item ->
-            val diskOrder = (persistedItems.size - idx).toLong()
-            val diskCandidate = RecentMergeCandidate(
-                item = item,
-                playedAtEpochMs = persistedSavedAtMs,
-                isLiveRecord = false,
-                tieOrder = diskOrder,
-            )
-            val existing = candidates[item.stableKey]
-            if (existing == null) {
-                candidates[item.stableKey] = diskCandidate
-                timestamps.putIfAbsent(
-                    item.stableKey,
-                    RecentItemTimestamp(
-                        playedAtEpochMs = persistedSavedAtMs,
-                        sequence = -idx.toLong() - 1L,
-                        isLiveRecord = false,
-                    ),
-                )
-            } else if (persistedSavedAtMs > existing.playedAtEpochMs) {
-                candidates[item.stableKey] = diskCandidate
-                timestamps[item.stableKey] = RecentItemTimestamp(
-                    playedAtEpochMs = persistedSavedAtMs,
-                    sequence = -idx.toLong() - 1L,
-                    isLiveRecord = false,
-                )
-            }
-        }
-
-        return candidates.values
-            .sortedWith(
-                compareByDescending<RecentMergeCandidate> { it.playedAtEpochMs }
-                    .thenByDescending { it.isLiveRecord }
-                    .thenByDescending { it.tieOrder },
-            )
-            .take(maxItems)
-            .map { it.item }
-            .toImmutableList()
-    }
+    private val readLibraryState: () -> PluginLibraryState = { _pluginLibraryState.value }
+    private val currentAuthRev: () -> Long? = { pluginManager?.authRevision?.value }
 
     private val playlistsLoader = PluginPlaylistsLoader(
-        scope = scope,
-        activeServer = activeServer,
-        sessionCoordinator = sessionCoordinator,
-        sourceRegistry = sourceRegistry,
-        snapshotStorage = snapshotStorage,
-        readState = { _pluginLibraryState.value },
-        updateState = _pluginLibraryState::update,
-        getString = getString,
-        clockMs = clockMs,
-        currentAuthRevision = { pluginManager?.authRevision?.value },
+        scope, activeServer, sessionCoordinator, sourceRegistry, snapshotStorage,
+        readLibraryState, _pluginLibraryState::update, getString, clockMs, currentAuthRev,
     )
-
     private val savedAlbumsLoader = PluginSavedAlbumsLoader(
-        scope = scope,
-        activeServer = activeServer,
-        sessionCoordinator = sessionCoordinator,
-        sourceRegistry = sourceRegistry,
-        snapshotStorage = snapshotStorage,
-        readState = { _pluginLibraryState.value },
-        updateState = _pluginLibraryState::update,
-        getString = getString,
-        clockMs = clockMs,
-        currentAuthRevision = { pluginManager?.authRevision?.value },
+        scope, activeServer, sessionCoordinator, sourceRegistry, snapshotStorage,
+        readLibraryState, _pluginLibraryState::update, getString, clockMs, currentAuthRev,
     )
-
     private val followedArtistsLoader = PluginFollowedArtistsLoader(
-        scope = scope,
-        activeServer = activeServer,
-        sessionCoordinator = sessionCoordinator,
-        sourceRegistry = sourceRegistry,
-        snapshotStorage = snapshotStorage,
-        readState = { _pluginLibraryState.value },
-        updateState = _pluginLibraryState::update,
-        getString = getString,
-        clockMs = clockMs,
-        currentAuthRevision = { pluginManager?.authRevision?.value },
+        scope, activeServer, sessionCoordinator, sourceRegistry, snapshotStorage,
+        readLibraryState, _pluginLibraryState::update, getString, clockMs, currentAuthRev,
     )
-
     private val likedSongsLoader = PluginLikedSongsLoader(
-        scope = scope,
-        activeServer = activeServer,
-        sessionCoordinator = sessionCoordinator,
-        sourceRegistry = sourceRegistry,
-        snapshotStorage = snapshotStorage,
-        readState = { _pluginLibraryState.value },
-        updateState = _pluginLibraryState::update,
-        getString = getString,
-        clockMs = clockMs,
-        currentAuthRevision = { pluginManager?.authRevision?.value },
+        scope, activeServer, sessionCoordinator, sourceRegistry, snapshotStorage,
+        readLibraryState, _pluginLibraryState::update, getString, clockMs, currentAuthRev,
     )
-
     private val subscribedPodcastsLoader = PluginSubscribedPodcastsLoader(
-        scope = scope,
-        activeServer = activeServer,
-        sessionCoordinator = sessionCoordinator,
-        sourceRegistry = sourceRegistry,
-        snapshotStorage = snapshotStorage,
-        readState = { _pluginLibraryState.value },
-        updateState = _pluginLibraryState::update,
-        getString = getString,
-        clockMs = clockMs,
-        currentAuthRevision = { pluginManager?.authRevision?.value },
+        scope, activeServer, sessionCoordinator, sourceRegistry, snapshotStorage,
+        readLibraryState, _pluginLibraryState::update, getString, clockMs, currentAuthRev,
     )
-
     private val recommendPodcastsLoader = PluginRecommendPodcastsLoader(
-        scope = scope,
-        activeServer = activeServer,
-        sessionCoordinator = sessionCoordinator,
-        sourceRegistry = sourceRegistry,
-        readState = { _pluginLibraryState.value },
-        updateState = _pluginLibraryState::update,
-        getString = getString,
-        currentAuthRevision = { pluginManager?.authRevision?.value },
+        scope, activeServer, sessionCoordinator, sourceRegistry,
+        readLibraryState, _pluginLibraryState::update, getString, currentAuthRev,
     )
-
     private val customSectionsLoader = PluginCustomSectionsLoader(
-        scope = scope,
-        activeServer = activeServer,
-        sessionCoordinator = sessionCoordinator,
-        sourceRegistry = sourceRegistry,
-        readState = { _pluginLibraryState.value },
-        updateState = _pluginLibraryState::update,
-        getString = getString,
-        currentAuthRevision = { pluginManager?.authRevision?.value },
+        scope, activeServer, sessionCoordinator, sourceRegistry,
+        readLibraryState, _pluginLibraryState::update, getString, currentAuthRev,
     )
-
     private val mutationSnapshotWriter = PluginMutationSnapshotWriter(
-        scope = scope,
-        sessionCoordinator = sessionCoordinator,
-        snapshotStorage = snapshotStorage,
-        readState = { _pluginLibraryState.value },
-        updateState = _pluginLibraryState::update,
-        clockMs = clockMs,
-        currentAuthRevision = { pluginManager?.authRevision?.value },
+        scope, sessionCoordinator, snapshotStorage,
+        readLibraryState, _pluginLibraryState::update, clockMs, currentAuthRev,
     )
 
     private fun clearDailySongsLoadingIfCurrent(serverId: ServerId, token: Long) {
@@ -464,7 +279,7 @@ internal class PluginLibraryCoordinator(
                         val isLoggedIn = installedPlugin?.authState?.loggedIn == true
                         val accountIdentity = PluginRecentAccountIdentity(
                             isLoggedIn = isLoggedIn,
-                            accountKey = normalizeAccountKey(installedPlugin?.authState),
+                            accountKey = PluginRecentlyPlayedStateHelper.normalizeAccountKey(installedPlugin?.authState),
                         )
                         val sections = source?.librarySections?.takeIf { it.isNotEmpty() }
                             ?: installedPlugin?.librarySections
@@ -497,7 +312,7 @@ internal class PluginLibraryCoordinator(
                     val prevSnapshot = previousSnapshot
                     previousSnapshot = nextSnapshot
                     if (nextSnapshot == null) {
-                        prevSnapshot?.key?.serverId?.let { recentPlayedTimestampsByServer.remove(it) }
+                        prevSnapshot?.key?.serverId?.let(recentPlayedHelper::clearTracking)
                         cancelPluginLibraryJobs()
                         if (_pluginLibraryState.value.serverId != null) {
                             _pluginLibraryState.value = PluginLibraryState()
@@ -532,45 +347,15 @@ internal class PluginLibraryCoordinator(
 
                     if (identityOrAuthChanged) {
                         if (prev != null && prev.serverId != nextKey.serverId) {
-                            recentPlayedTimestampsByServer.remove(prev.serverId)
+                            recentPlayedHelper.clearTracking(prev.serverId)
                         }
-                        val lastAuthenticatedAccount = lastAuthenticatedAccountKeyByServer[server.id]
-                        val preserveRecent = if (isSameServer) {
-                            shouldPreserveRecentlyPlayedAcrossAuthTransition(
-                                previous = prevSnapshot?.accountIdentity,
-                                next = nextSnapshot.accountIdentity,
-                                lastAuthenticatedAccountKey = lastAuthenticatedAccount,
-                            )
-                        } else {
-                            // Preserve items recorded on the same server before observer's initial emission.
-                            _pluginLibraryState.value.serverId == nextKey.serverId
-                        }
-                        val isAnonToAuthCarryOver = isSameServer &&
-                            prevSnapshot?.accountIdentity?.isLoggedIn == false &&
-                            nextSnapshot.accountIdentity.isLoggedIn &&
-                            preserveRecent
-
-                        if (nextSnapshot.accountIdentity.isLoggedIn && nextSnapshot.accountIdentity.accountKey != null) {
-                            lastAuthenticatedAccountKeyByServer[server.id] = nextSnapshot.accountIdentity.accountKey
-                        }
-
-                        val preservedRecentItems = if (preserveRecent) {
-                            _pluginLibraryState.value
-                                .takeIf { it.serverId == nextKey.serverId }
-                                ?.recentlyPlayedItems
-                                ?: persistentListOf()
-                        } else {
-                            recentPlayedTimestampsByServer.remove(server.id)
-                            persistentListOf()
-                        }
-                        val preservedEpisodeResumeMap = if (preserveRecent) {
-                            _pluginLibraryState.value
-                                .takeIf { it.serverId == nextKey.serverId }
-                                ?.episodeResumeMap
-                                ?: persistentMapOf()
-                        } else {
-                            persistentMapOf()
-                        }
+                        val transition = recentPlayedHelper.resolveAuthTransition(
+                            serverId = server.id,
+                            isSameServer = isSameServer,
+                            previousIdentity = if (prevSnapshot != null) prevSnapshot.accountIdentity else null,
+                            nextIdentity = nextSnapshot.accountIdentity,
+                            currentState = _pluginLibraryState.value,
+                        )
 
                         cancelPluginLibraryJobs()
                         _pluginLibraryState.value = PluginLibraryState(
@@ -581,8 +366,8 @@ internal class PluginLibraryCoordinator(
                             capabilities = nextKey.capabilities,
                             librarySections = nextKey.librarySections,
                             hiddenLibraryCategories = nextKey.hiddenLibraryCategories,
-                            recentlyPlayedItems = preservedRecentItems,
-                            episodeResumeMap = preservedEpisodeResumeMap,
+                            recentlyPlayedItems = transition.preservedRecentItems,
+                            episodeResumeMap = transition.preservedEpisodeResumeMap,
                         )
                         val isAuthTransitionOnSameServer = isSameServer
                         if (nextKey.sourceReady) {
@@ -600,7 +385,8 @@ internal class PluginLibraryCoordinator(
                             isLoggedIn = nextKey.isLoggedIn,
                             sourceReady = nextKey.sourceReady,
                             force = isAuthTransitionOnSameServer,
-                            persistPreservedRecentToStorage = isAnonToAuthCarryOver && preservedRecentItems.isNotEmpty(),
+                            persistPreservedRecentToStorage = transition.isAnonToAuthCarryOver &&
+                                transition.preservedRecentItems.isNotEmpty(),
                         )
                     } else {
                         val pluginUpgradedOrCapabilitiesChanged =
@@ -797,46 +583,14 @@ internal class PluginLibraryCoordinator(
         pluginSnapshotHydrationJob = scope.launch {
             val storage = snapshotStorage
             if (storage != null) {
-                recentPlayedMutexFor(serverId).withLock {
-                    if (!sessionCoordinator.isSessionCurrent(epoch, serverId) || !isHydrationAuthCurrent()) {
-                        return@withLock
-                    }
-                    val recentSnap = runSuspendCatching { storage.loadRecentlyPlayedItems(serverId) }.getOrNull()
-                    if (!sessionCoordinator.isSessionCurrent(epoch, serverId) || !isHydrationAuthCurrent()) {
-                        return@withLock
-                    }
-                    val mappedRecent = recentSnap?.data
-                        ?.map { it.toHomeShelfItem(fallbackServerId = serverId) }
-                        .orEmpty()
-                    val savedAtMs = recentSnap?.savedAtEpochMs ?: 0L
-                    var mergedForCarryOverPersist: List<HomeShelfItem>? = null
-                    _pluginLibraryState.update { state ->
-                        if (!isHydrationAuthCurrent(state)) return@update state
-                        val merged = mergeRecentlyPlayedByTimestamp(
-                            serverId = serverId,
-                            inMemoryItems = state.recentlyPlayedItems,
-                            persistedItems = mappedRecent,
-                            persistedSavedAtMs = savedAtMs,
-                        )
-                        if (persistPreservedRecentToStorage &&
-                            merged.isNotEmpty() &&
-                            merged.map { it.stableKey } != mappedRecent.map { it.stableKey }
-                        ) {
-                            mergedForCarryOverPersist = merged
-                        }
-                        if (merged == state.recentlyPlayedItems) state else state.copy(recentlyPlayedItems = merged)
-                    }
-                    val toPersist = mergedForCarryOverPersist
-                    if (toPersist != null &&
-                        sessionCoordinator.isSessionCurrent(epoch, serverId) &&
-                        isHydrationAuthCurrent()
-                    ) {
-                        val pluginItems = toPersist.mapNotNull(::toPluginShelfItemOrNull)
-                        if (pluginItems.isNotEmpty()) {
-                            runSuspendCatching { storage.saveRecentlyPlayedItems(serverId, pluginItems) }
-                        }
-                    }
-                }
+                recentPlayedHelper.hydrateFromStorage(
+                    serverId = serverId,
+                    storage = storage,
+                    isCurrent = { sessionCoordinator.isSessionCurrent(epoch, serverId) && isHydrationAuthCurrent() },
+                    isStateCurrent = ::isHydrationAuthCurrent,
+                    persistPreservedToStorage = persistPreservedRecentToStorage,
+                    updateState = _pluginLibraryState::update,
+                )
                 if (!sessionCoordinator.isSessionCurrent(epoch, serverId) || !isHydrationAuthCurrent()) return@launch
             }
             if (storage != null && !force) {
@@ -866,39 +620,23 @@ internal class PluginLibraryCoordinator(
                     if (!isHydrationAuthCurrent(state)) return@update state
                     var next = state.withEpisodeResumeMapMerged(resumeMap)
                     if (accountSnaps != null) {
-                        accountSnaps.daily?.let { snap ->
-                            if (next.dailySongs == null) {
-                                next = next.copy(
-                                    dailySongs = snap.data,
-                                    hasLoadedDailySongs = true,
-                                    dailySongsSavedAtMs = snap.savedAtEpochMs,
-                                )
-                            }
+                        accountSnaps.daily?.takeIf { next.dailySongs == null }?.let { snap ->
+                            next = next.copy(dailySongs = snap.data, hasLoadedDailySongs = true, dailySongsSavedAtMs = snap.savedAtEpochMs)
                         }
-                        accountSnaps.playlists?.let { snap ->
-                            if (next.playlistsPage == 0) {
-                                next = next.mergePlaylistsPage(pageResult = snap.data, savedAtEpochMs = snap.savedAtEpochMs)
-                            }
+                        accountSnaps.playlists?.takeIf { next.playlistsPage == 0 }?.let {
+                            next = next.mergePlaylistsPage(pageResult = it.data, savedAtEpochMs = it.savedAtEpochMs)
                         }
-                        accountSnaps.savedAlbums?.let { snap ->
-                            if (next.albumsPage == 0) {
-                                next = next.mergeSavedAlbumsPage(pageResult = snap.data, savedAtEpochMs = snap.savedAtEpochMs)
-                            }
+                        accountSnaps.savedAlbums?.takeIf { next.albumsPage == 0 }?.let {
+                            next = next.mergeSavedAlbumsPage(pageResult = it.data, savedAtEpochMs = it.savedAtEpochMs)
                         }
-                        accountSnaps.followedArtists?.let { snap ->
-                            if (next.artistsPage == 0) {
-                                next = next.mergeFollowedArtistsPage(pageResult = snap.data, savedAtEpochMs = snap.savedAtEpochMs)
-                            }
+                        accountSnaps.followedArtists?.takeIf { next.artistsPage == 0 }?.let {
+                            next = next.mergeFollowedArtistsPage(pageResult = it.data, savedAtEpochMs = it.savedAtEpochMs)
                         }
-                        accountSnaps.likedSongs?.let { snap ->
-                            if (next.likedSongsPage == 0) {
-                                next = next.mergeLikedSongsPage(pageResult = snap.data, savedAtEpochMs = snap.savedAtEpochMs)
-                            }
+                        accountSnaps.likedSongs?.takeIf { next.likedSongsPage == 0 }?.let {
+                            next = next.mergeLikedSongsPage(pageResult = it.data, savedAtEpochMs = it.savedAtEpochMs)
                         }
-                        accountSnaps.subscribedPodcasts?.let { snap ->
-                            if (next.subscribedPodcastsPage == 0) {
-                                next = next.mergeSubscribedPodcastsPage(pageResult = snap.data, savedAtEpochMs = snap.savedAtEpochMs)
-                            }
+                        accountSnaps.subscribedPodcasts?.takeIf { next.subscribedPodcastsPage == 0 }?.let {
+                            next = next.mergeSubscribedPodcastsPage(pageResult = it.data, savedAtEpochMs = it.savedAtEpochMs)
                         }
                     }
                     next
@@ -1275,74 +1013,8 @@ internal class PluginLibraryCoordinator(
 
     fun resetSessionState() {
         cancelPluginLibraryJobs()
-        recentPlayedTimestampsByServer.clear()
-        lastAuthenticatedAccountKeyByServer.clear()
+        recentPlayedHelper.clearAll()
         _pluginHomeError.value = null
         _pluginLibraryState.value = PluginLibraryState()
-    }
-
-    private companion object {
-        fun normalizeAccountKey(authState: PluginAuthState?): String? =
-            if (authState?.loggedIn == true) {
-                authState.account?.id?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: authState.account?.nickname?.trim()?.takeIf { it.isNotEmpty() }
-            } else {
-                null
-            }
-
-        fun shouldPreserveRecentlyPlayedAcrossAuthTransition(
-            previous: PluginRecentAccountIdentity?,
-            next: PluginRecentAccountIdentity,
-            lastAuthenticatedAccountKey: String?,
-        ): Boolean {
-            if (previous == null) return true
-            if (previous.isLoggedIn && !next.isLoggedIn) return false
-            if (!previous.isLoggedIn && !next.isLoggedIn) return true
-            if (!previous.isLoggedIn && next.isLoggedIn) {
-                return lastAuthenticatedAccountKey == null ||
-                    next.accountKey == null ||
-                    lastAuthenticatedAccountKey == next.accountKey
-            }
-            val prevAccount = previous.accountKey
-            val nextAccount = next.accountKey
-            if (prevAccount != null && nextAccount != null && prevAccount != nextAccount) {
-                return false
-            }
-            return true
-        }
-
-        fun toPluginShelfItemOrNull(item: HomeShelfItem): PluginShelfItem? = when (item) {
-            is HomeShelfItem.Album -> PluginShelfItem.AlbumItem(
-                album = item.album,
-                eyebrow = item.eyebrow.takeIf { it.isNotBlank() },
-                isExplicit = item.explicitOverride,
-            )
-            is HomeShelfItem.Playlist -> PluginShelfItem.PlaylistItem(
-                playlist = item.playlist,
-                eyebrow = item.eyebrow.takeIf { it.isNotBlank() },
-                subtitleOverride = item.subtitleOverride,
-                isExplicit = item.explicitOverride,
-            )
-            is HomeShelfItem.Podcast -> PluginShelfItem.PodcastItem(
-                podcast = item.podcast,
-                eyebrow = item.eyebrow.takeIf { it.isNotBlank() },
-                subtitleOverride = item.subtitleOverride,
-                isExplicit = item.explicitOverride,
-            )
-            is HomeShelfItem.SongItem -> PluginShelfItem.SongItem(
-                song = item.song,
-                eyebrow = item.eyebrow.takeIf { it.isNotBlank() },
-                subtitleOverride = item.subtitleOverride,
-                isExplicit = item.explicitOverride,
-            )
-            is HomeShelfItem.ArtistItem -> PluginShelfItem.ArtistItem(
-                artist = item.artist,
-                eyebrow = item.eyebrow.takeIf { it.isNotBlank() },
-                subtitleOverride = item.subtitleOverride,
-            )
-            is HomeShelfItem.GenreItem,
-            is HomeShelfItem.ArtistRadioItem,
-            -> null
-        }
     }
 }

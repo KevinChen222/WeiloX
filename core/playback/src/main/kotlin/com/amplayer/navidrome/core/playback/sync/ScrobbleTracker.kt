@@ -10,13 +10,10 @@ import com.amplayer.navidrome.core.source.ScrobbleSourceContext
 import com.amplayer.navidrome.core.source.ScrobbleSubmissionTiming
 import com.amplayer.navidrome.core.source.SourceRegistry
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -46,9 +43,7 @@ class ScrobbleTracker(
     private var activeSession: TrackScrobbleSession? = null
     private var nowPlayingJob: Job? = null
     private val nowPlayingBudget = SyncRequestBudget(maxRequests = 30, clockMs = elapsedClockMs)
-    private val pendingSinkOpsLock = Any()
-    private val pendingSinkOps = ArrayDeque<suspend () -> Unit>()
-    private var sinkDrainJob: Job? = null
+    private val sinkExecutor = ScrobbleSinkSerialExecutor(scope)
 
     val currentAccumulatedListenMs: Long
         get() = activeSession?.accumulatedListenMs?.toLong() ?: 0L
@@ -215,40 +210,14 @@ class ScrobbleTracker(
         val session = activeSession ?: return null
         if (session.song.serverId != song.serverId || session.song.id != song.id) return null
         if (!isHistorySyncEnabled(song.serverId) || !isAuthSatisfied(session)) return null
-        val effectiveDurationMs = if (resolvedDurationMs > 0L) {
-            if (session.durationMs != resolvedDurationMs) {
-                session.durationMs = resolvedDurationMs
-            }
-            resolvedDurationMs
-        } else {
-            session.durationMs
-        }
-        val policy = session.policy
-        if (song.isPodcastEpisode) {
-            if (!policy.supportsPodcastProgress) return null
-            val intervalMs = policy.effectivePodcastProgressIntervalSec * 1_000L
-            val sinceLast = if (session.lastPodcastReportElapsedMs == Long.MIN_VALUE) {
-                0L
-            } else {
-                (elapsedClockMs() - session.lastPodcastReportElapsedMs).coerceAtLeast(0L)
-            }
-            return (intervalMs - sinceLast).coerceAtLeast(minPollIntervalMs)
-        }
-        if (session.submissionTriggered) return null
-        val thresholdMs = computeSubmissionThresholdMs(effectiveDurationMs, policy)
-        val remainingToThreshold = thresholdMs - session.accumulatedListenMs.toLong()
-        return when {
-            remainingToThreshold > 0L -> remainingToThreshold.coerceAtLeast(minPollIntervalMs)
-            policy.submissionTiming == ScrobbleSubmissionTiming.TRACK_END -> {
-                val sinceDraft = if (session.lastDraftUpdateElapsedMs == Long.MIN_VALUE) {
-                    0L
-                } else {
-                    (elapsedClockMs() - session.lastDraftUpdateElapsedMs).coerceAtLeast(0L)
-                }
-                (DRAFT_REFRESH_INTERVAL_MS - sinceDraft).coerceAtLeast(minPollIntervalMs)
-            }
-            else -> minPollIntervalMs
-        }
+        return computeScrobbleNextPollDelayMs(
+            session = session,
+            song = song,
+            resolvedDurationMs = resolvedDurationMs,
+            minPollIntervalMs = minPollIntervalMs,
+            elapsedClockMs = elapsedClockMs,
+            draftRefreshIntervalMs = DRAFT_REFRESH_INTERVAL_MS,
+        )
     }
 
     private fun abortSessionForPrivacyOptOut(session: TrackScrobbleSession) {
@@ -263,7 +232,7 @@ class ScrobbleTracker(
             session.draftPersisted = false
             session.draftSessionKey = null
             if (hadDraft) {
-                enqueueSinkOp {
+                sinkExecutor.enqueue {
                     try {
                         submissionSink.deleteDraft(session.song.serverId, key)
                     } finally {
@@ -302,7 +271,7 @@ class ScrobbleTracker(
         val serverId = session.song.serverId
         if (!isHistorySyncEnabled(serverId)) {
             if (draftKey != null && session.draftPersisted) {
-                enqueueSinkOp {
+                sinkExecutor.enqueue {
                     try {
                         submissionSink.deleteDraft(serverId, draftKey)
                     } finally {
@@ -326,31 +295,15 @@ class ScrobbleTracker(
 
         if (session.song.isPodcastEpisode && session.policy.supportsPodcastProgress) {
             if (draftKey != null) activeDraftsRegistry.remove(draftKey)
-            val completed = resolvedReason == ScrobbleEndReason.COMPLETED ||
-                PodcastResumeTracker.shouldMarkEpisodeCompleted(effectiveEndPos, session.durationMs)
-            val eventType = if (completed) ScrobbleEventType.ENDED else ScrobbleEventType.PROGRESS
-            val finalReason = if (completed) ScrobbleEndReason.COMPLETED else resolvedReason
-            val key = if (completed) {
-                "podcast_ended:${session.song.id}:$startedAt"
-            } else {
-                "podcast_progress:${session.song.id}:$startedAt"
-            }
-            val shouldReport = completed ||
-                effectiveEndPos != session.lastReportedPodcastPositionMs ||
-                session.accumulatedListenMs - session.lastReportedPodcastListenMs >= MIN_PODCAST_DELTA_MS
-            if (shouldReport) {
-                session.submissionTriggered = completed
-                val event = buildEvent(
-                    session = session,
-                    startedAt = startedAt,
-                    endedAt = endedAt,
-                    endPositionMs = effectiveEndPos,
-                    eventType = eventType,
-                    endReason = finalReason,
-                    sessionKey = key,
-                    isDraft = false,
-                )
-                enqueueSinkOp { submissionSink.submitEvent(event) }
+            resolvePodcastEndSubmissionEvent(
+                session = session,
+                startedAt = startedAt,
+                endedAt = endedAt,
+                effectiveEndPos = effectiveEndPos,
+                resolvedReason = resolvedReason,
+                minPodcastDeltaMs = MIN_PODCAST_DELTA_MS,
+            )?.let { event ->
+                sinkExecutor.enqueue { submissionSink.submitEvent(event) }
             }
             return
         }
@@ -365,8 +318,7 @@ class ScrobbleTracker(
             return
         }
         session.submissionTriggered = true
-        val event = buildEvent(
-            session = session,
+        val event = session.toSubmissionEvent(
             startedAt = startedAt,
             endedAt = endedAt,
             endPositionMs = effectiveEndPos,
@@ -375,7 +327,7 @@ class ScrobbleTracker(
             sessionKey = session.sessionKeyFor(startedAt),
             isDraft = false,
         )
-        enqueueSinkOp {
+        sinkExecutor.enqueue {
             try {
                 submissionSink.submitEvent(event)
             } finally {
@@ -426,8 +378,7 @@ class ScrobbleTracker(
             ScrobbleSubmissionTiming.THRESHOLD -> {
                 if (session.submissionTriggered) return
                 session.submissionTriggered = true
-                val event = buildEvent(
-                    session = session,
+                val event = session.toSubmissionEvent(
                     startedAt = startedAt,
                     endedAt = null,
                     endPositionMs = positionMs.coerceAtLeast(0L),
@@ -436,7 +387,7 @@ class ScrobbleTracker(
                     sessionKey = session.sessionKeyFor(startedAt),
                     isDraft = false,
                 )
-                enqueueSinkOp { submissionSink.submitEvent(event) }
+                sinkExecutor.enqueue { submissionSink.submitEvent(event) }
             }
             ScrobbleSubmissionTiming.TRACK_END -> {
                 if (session.submissionTriggered) return
@@ -469,7 +420,7 @@ class ScrobbleTracker(
             sessionKey = key,
             isDraft = true,
         )
-        enqueueSinkOp { submissionSink.upsertDraft(draft) }
+        sinkExecutor.enqueue { submissionSink.upsertDraft(draft) }
     }
 
     private fun emitPodcastProgress(
@@ -491,72 +442,8 @@ class ScrobbleTracker(
             sessionKey = "podcast_progress:${session.song.id}:$startedAt",
             isDraft = false,
         )
-        enqueueSinkOp { submissionSink.submitEvent(event) }
+        sinkExecutor.enqueue { submissionSink.submitEvent(event) }
     }
-
-    private fun enqueueSinkOp(op: suspend () -> Unit) {
-        val jobToStart: Job? = synchronized(pendingSinkOpsLock) {
-            pendingSinkOps.addLast(op)
-            val existing = sinkDrainJob
-            if (existing == null || existing.isCompleted) {
-                scope.launch(start = CoroutineStart.LAZY) { drainSinkOps() }.also {
-                    sinkDrainJob = it
-                }
-            } else {
-                null
-            }
-        }
-        jobToStart?.start()
-    }
-
-    private suspend fun drainSinkOps() {
-        val selfJob = currentCoroutineContext()[Job]
-        try {
-            while (true) {
-                val next = synchronized(pendingSinkOpsLock) {
-                    if (pendingSinkOps.isEmpty()) {
-                        if (sinkDrainJob === selfJob) {
-                            sinkDrainJob = null
-                        }
-                        return
-                    }
-                    pendingSinkOps.removeFirst()
-                }
-                try {
-                    next()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // Submission sink owns persistence retries; keep draining queued follow-up ops.
-                }
-            }
-        } finally {
-            synchronized(pendingSinkOpsLock) {
-                if (sinkDrainJob === selfJob) {
-                    sinkDrainJob = null
-                }
-            }
-        }
-    }
-
-    private fun buildEvent(
-        session: TrackScrobbleSession,
-        startedAt: Long,
-        endedAt: Long?,
-        endPositionMs: Long,
-        eventType: ScrobbleEventType,
-        endReason: ScrobbleEndReason?,
-        sessionKey: String,
-        isDraft: Boolean,
-    ): ScrobbleSubmissionEvent = session.toSubmissionEvent(
-        startedAt = startedAt,
-        endedAt = endedAt,
-        endPositionMs = endPositionMs,
-        eventType = eventType,
-        endReason = endReason,
-        sessionKey = sessionKey,
-        isDraft = isDraft,
-    )
 
     private fun isAuthSatisfied(session: TrackScrobbleSession): Boolean =
         !session.policy.requiresAuth || isAuthenticated(session.song.serverId)

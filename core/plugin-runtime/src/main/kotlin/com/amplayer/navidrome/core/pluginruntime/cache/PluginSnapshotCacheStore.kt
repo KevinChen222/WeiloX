@@ -339,80 +339,14 @@ class PluginSnapshotCacheStore(
     fun adoptProvisionalRecentCollections(
         pluginId: String,
         targetScopeKey: String,
-    ): CachedPluginSnapshot<ImmutableList<PluginShelfItem>>? {
-        val provisionalSources = provisionalRecentSourcesFor(targetScopeKey)
-        if (provisionalSources.isEmpty()) {
-            return loadRecentCollectionsSnapshot(pluginId, targetScopeKey)
-        }
-        val lock = recentAdoptionLocks.computeIfAbsent(pluginId) { Any() }
-        return synchronized(lock) {
-            val nonEmptyProvisional = ArrayList<Pair<String, CachedPluginSnapshot<ImmutableList<PluginShelfItem>>>>(
-                provisionalSources.size,
-            )
-            for (fromScope in provisionalSources) {
-                val snap = loadRecentCollectionsSnapshot(pluginId, fromScope)
-                if (snap != null && snap.value.isNotEmpty()) {
-                    nonEmptyProvisional.add(fromScope to snap)
-                }
-            }
-            if (nonEmptyProvisional.isEmpty()) {
-                return@synchronized loadRecentCollectionsSnapshot(pluginId, targetScopeKey)
-            }
-
-            val existingTarget = loadRecentCollectionsSnapshot(pluginId, targetScopeKey)
-            data class MergeSource(
-                val items: List<PluginShelfItem>,
-                val savedAtEpochMs: Long,
-                val isProvisional: Boolean,
-                val sourceOrder: Int,
-            )
-
-            val sources = ArrayList<MergeSource>(nonEmptyProvisional.size + 1)
-            nonEmptyProvisional.forEachIndexed { idx, (_, snap) ->
-                sources.add(
-                    MergeSource(
-                        items = snap.value,
-                        savedAtEpochMs = snap.savedAtEpochMs,
-                        isProvisional = true,
-                        sourceOrder = idx,
-                    ),
-                )
-            }
-            if (existingTarget != null && existingTarget.value.isNotEmpty()) {
-                sources.add(
-                    MergeSource(
-                        items = existingTarget.value,
-                        savedAtEpochMs = existingTarget.savedAtEpochMs,
-                        isProvisional = false,
-                        sourceOrder = Int.MAX_VALUE,
-                    ),
-                )
-            }
-
-            sources.sortWith(
-                compareByDescending<MergeSource> { it.savedAtEpochMs }
-                    .thenByDescending { it.isProvisional }
-                    .thenBy { it.sourceOrder },
-            )
-
-            val merged = buildList(MAX_RECENT_COLLECTIONS) {
-                val seen = HashSet<String>(MAX_RECENT_COLLECTIONS)
-                for (src in sources) {
-                    for (item in src.items) {
-                        if (size >= MAX_RECENT_COLLECTIONS) break
-                        if (seen.add(recentCollectionKey(item))) add(item)
-                    }
-                    if (size >= MAX_RECENT_COLLECTIONS) break
-                }
-            }.toImmutableList()
-
-            saveRecentCollections(pluginId, targetScopeKey, merged)
-            for ((fromScope, _) in nonEmptyProvisional) {
-                engine.deleteSlot(pluginId, fromScope, SnapshotSlot.RECENT_COLLECTIONS)
-            }
-            loadRecentCollectionsSnapshot(pluginId, targetScopeKey)
-        }
-    }
+    ): CachedPluginSnapshot<ImmutableList<PluginShelfItem>>? = adoptProvisionalRecentCollectionsInternal(
+        pluginId = pluginId,
+        targetScopeKey = targetScopeKey,
+        adoptionLocks = recentAdoptionLocks,
+        loadSnapshot = ::loadRecentCollectionsSnapshot,
+        saveMerged = ::saveRecentCollections,
+        deleteSlot = { id, scope -> engine.deleteSlot(id, scope, SnapshotSlot.RECENT_COLLECTIONS) },
+    )
 
     fun loadRecentCollections(pluginId: String, accountScopeKey: String): ImmutableList<PluginShelfItem> =
         loadRecentCollectionsSnapshot(pluginId, accountScopeKey)?.value ?: persistentListOf()
@@ -425,28 +359,14 @@ class PluginSnapshotCacheStore(
         accountScopeKey: String,
         items: List<PluginShelfItem>,
     ): ImmutableList<PluginShelfItem> {
-        val deduped = buildList(MAX_RECENT_COLLECTIONS) {
-            val seen = HashSet<String>()
-            for (item in items) {
-                if (size >= MAX_RECENT_COLLECTIONS) break
-                if (seen.add(recentCollectionKey(item))) add(item)
-            }
-        }.toImmutableList()
+        val deduped = dedupeRecentCollections(items)
         engine.save(pluginId, accountScopeKey, recentCollectionsDescriptor, deduped)
         return deduped
     }
 
     fun recordRecentCollection(pluginId: String, accountScopeKey: String, item: PluginShelfItem): ImmutableList<PluginShelfItem> =
         engine.mutate(pluginId, accountScopeKey, recentCollectionsDescriptor, persistentListOf(), strictSegments = true) { existing ->
-            val targetKey = recentCollectionKey(item)
-            val updated = buildList(MAX_RECENT_COLLECTIONS) {
-                add(item)
-                for (entry in existing) {
-                    if (size >= MAX_RECENT_COLLECTIONS) break
-                    if (recentCollectionKey(entry) != targetKey) add(entry)
-                }
-            }.toImmutableList()
-            updated to true
+            prependRecentCollection(existing, item) to true
         }
 
     fun recordRecentCollection(serverId: ServerId, authState: PluginAuthState, item: PluginShelfItem): ImmutableList<PluginShelfItem> =
@@ -545,25 +465,7 @@ class PluginSnapshotCacheStore(
             isAnonymousOrGuestScope(accountScopeKey) ||
                 accountScopeKey == AUTHENTICATED_FALLBACK_SCOPE_KEY
 
-        internal fun provisionalRecentSourcesFor(targetScopeKey: String): List<String> = when {
-            isAnonymousOrGuestScope(targetScopeKey) -> emptyList()
-            targetScopeKey == AUTHENTICATED_FALLBACK_SCOPE_KEY -> listOf(
-                GUEST_ACCOUNT_SCOPE_KEY,
-                PluginSnapshotEntry.ANONYMOUS_ACCOUNT_SCOPE,
-            )
-            else -> listOf(
-                AUTHENTICATED_FALLBACK_SCOPE_KEY,
-                GUEST_ACCOUNT_SCOPE_KEY,
-                PluginSnapshotEntry.ANONYMOUS_ACCOUNT_SCOPE,
-            )
-        }
-
-        private fun recentCollectionKey(item: PluginShelfItem): String = when (item) {
-            is PluginShelfItem.AlbumItem -> "album:${item.album.id}"
-            is PluginShelfItem.PlaylistItem -> "playlist:${item.playlist.id}"
-            is PluginShelfItem.PodcastItem -> "podcast:${item.podcast.id}"
-            is PluginShelfItem.SongItem -> "song:${item.song.id}"
-            is PluginShelfItem.ArtistItem -> "artist:${item.artist.id}"
-        }
+        internal fun provisionalRecentSourcesFor(targetScopeKey: String): List<String> =
+            provisionalRecentSourcesForScope(targetScopeKey)
     }
 }

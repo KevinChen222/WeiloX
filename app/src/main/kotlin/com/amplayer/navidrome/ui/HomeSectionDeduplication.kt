@@ -33,6 +33,7 @@ internal data class DeduplicatedNewestHomeResult(
 internal fun isRecentPlayedCustomSection(
     section: HomeSectionSpec,
     recentTitle: String,
+    localizedRecentTitles: Set<String> = emptySet(),
 ): Boolean {
     val normId = section.id.trim().lowercase(Locale.ROOT)
     val idMatches = normId == ListenNowSectionIds.RECENT ||
@@ -61,8 +62,10 @@ internal fun isRecentPlayedCustomSection(
     val normRecentTitle = recentTitle.trim()
     return (normRecentTitle.isNotEmpty() && normTitle.equals(normRecentTitle, ignoreCase = true)) ||
         normTitle.equals("Recently Played", ignoreCase = true) ||
-        normTitle == "最近播放" ||
-        normTitle == "最近收听"
+        localizedRecentTitles.any { alias ->
+            val trimmed = alias.trim()
+            trimmed.isNotEmpty() && normTitle.equals(trimmed, ignoreCase = true)
+        }
 }
 
 /**
@@ -96,6 +99,7 @@ internal fun deduplicateRecentCustomSections(
     hostRecentItems: ImmutableList<HomeShelfItem>,
     customSections: List<HomeSectionSpec>,
     recentTitle: String,
+    localizedRecentTitles: Set<String> = emptySet(),
 ): DeduplicatedRecentHomeResult {
     if (customSections.isEmpty()) {
         return DeduplicatedRecentHomeResult(
@@ -111,7 +115,7 @@ internal fun deduplicateRecentCustomSections(
     val aliasedIds = HashSet<String>()
     var firstRecentIndexInRemaining = -1
     for (custom in customSections) {
-        if (isRecentPlayedCustomSection(custom, recentTitle)) {
+        if (isRecentPlayedCustomSection(custom, recentTitle, localizedRecentTitles)) {
             if (matchingRecent.isEmpty()) {
                 firstRecentIndexInRemaining = remaining.size
             }
@@ -313,6 +317,7 @@ internal fun finalizeListenNowDisplaySections(
     aliasedRecentSectionIds: Set<String>,
     aliasedNewestSectionIds: Set<String>,
     recentTitle: String,
+    localizedRecentTitles: Set<String> = emptySet(),
 ): ImmutableList<ListenNowDisplaySection> {
     if (!applySectionCustomization && pluginSectionOrder.isNotEmpty() && rows.size > 1) {
         val specs = rows.filterIsInstance<ListenNowDisplaySection.Shelf>().map { it.spec }
@@ -323,7 +328,7 @@ internal fun finalizeListenNowDisplaySections(
         )
         val presentIds = specs.mapTo(HashSet(specs.size)) { it.id }
         val fallbackRecentId = if (ListenNowSectionIds.RECENT !in presentIds) {
-            specs.firstOrNull { isRecentPlayedCustomSection(it, recentTitle) }?.id
+            specs.firstOrNull { isRecentPlayedCustomSection(it, recentTitle, localizedRecentTitles) }?.id
         } else {
             null
         }
@@ -349,7 +354,7 @@ internal fun finalizeListenNowDisplaySections(
     }
     if (!applySectionCustomization && rows.size > 1) {
         val recentIndex = rows.indexOfFirst { row ->
-            row is ListenNowDisplaySection.Shelf && isRecentPlayedCustomSection(row.spec, recentTitle)
+            row is ListenNowDisplaySection.Shelf && isRecentPlayedCustomSection(row.spec, recentTitle, localizedRecentTitles)
         }
         if (recentIndex > 0) {
             val reordered = ArrayList<ListenNowDisplaySection>(rows.size)
