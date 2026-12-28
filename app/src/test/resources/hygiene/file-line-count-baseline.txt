@@ -55,7 +55,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/player/HifiDspPeqControls.kt=561
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/HifiDspSheet.kt=545
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingCompactHeader.kt=506
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingControlsView.kt=712
-app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingFullScreen.kt=930
+app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingFullScreen.kt=923
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingGlassOverlayHost.kt=1165
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingGoToSheet.kt=687
 app/src/main/kotlin/com/amplayer/navidrome/ui/player/NowPlayingIcons.kt=932
@@ -156,7 +156,7 @@ core/media-container/src/main/kotlin/com/amplayer/navidrome/core/mediacontainer/
 core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/MiniPlayerBar.kt=1322
 core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/MiniPlayerModels.kt=545
 core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/MiniPlayerMorphEngine.kt=801
-core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/UnifiedMiniPlayerHost.kt=1177
+core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/UnifiedMiniPlayerHost.kt=1113
 core/model/src/main/kotlin/com/amplayer/navidrome/core/model/AudioQuality.kt=563
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/AudioOutputFallbackCoordinator.kt=1245
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/DataStorePlaybackSettingsRepository.kt=504
@@ -177,7 +177,7 @@ core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/lyrics/ColorO
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/media/RemoteTrackProbeCache.kt=652
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/media/dsd/DsdExtractor.kt=723
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/output/AaudioAudioOutputProvider.kt=611
-core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/queue/DualTierQueueManager.kt=559
+core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/queue/DualTierQueueManager.kt=558
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/stream/DrmZeroKeyIdFallback.kt=513
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/stream/PlaybackFailureDiagnostics.kt=612
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/stream/PluginAdaptiveMediaSource.kt=602

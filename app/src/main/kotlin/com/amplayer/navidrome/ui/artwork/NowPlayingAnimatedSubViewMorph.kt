@@ -44,8 +44,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import coil3.compose.AsyncImage
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkFeatheredFrozenFrame
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkMeltGradientCanvas
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTallCardMorphMath
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
+import com.amplayer.navidrome.core.designsystem.components.NowPlayingBaseMeltCanvas
 import com.amplayer.navidrome.core.designsystem.components.TallCardMorphDirection
 import com.amplayer.navidrome.core.designsystem.components.TallCardMorphFrame
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -158,7 +161,6 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
         null
     }
     val morphFrameBitmap = frameHolder.frameFor(pageState.transition.requestKey) ?: pageState.cachedPosterBitmap
-    val meltSpec = pageState.nowPlayingMeltSpec
     val morphDirection = if (isTargetControls) {
         TallCardMorphDirection.EXPAND_TO_FULL_BLEED
     } else {
@@ -175,6 +177,10 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
             viewportAspectRatio = viewportAspect,
             isNowPlaying = true,
         )
+        val meltSpec = remember(pageState.edgeSample, stageFraction, pageState.nowPlayingMeltSpec) {
+            pageState.edgeSample?.let { AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(it, stageFraction = stageFraction) }
+                ?: pageState.nowPlayingMeltSpec
+        }
         val fullBleedHeightDp = maxHeight * stageFraction
         val fullScreenRect = Rect(0f, 0f, rootW, rootH)
         val rootOrigin = rootCoordinatesProvider()?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
@@ -232,19 +238,24 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
                     },
             ) {
                 if (meltSpec != null) {
-                    NowPlayingBaseMeltCanvas(meltSpec = meltSpec, alphaProvider = { 1f }, modifier = Modifier.fillMaxSize())
+                    NowPlayingBaseMeltCanvas(
+                        meltSpec = meltSpec,
+                        stageFraction = stageFraction,
+                        alphaProvider = { 1f },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
                 val stageModifier = Modifier.fillMaxWidth().height(fullBleedHeightDp).align(Alignment.TopCenter)
                 if (morphFrameBitmap != null) {
                     AnimatedArtworkFeatheredFrozenFrame(
                         bitmap = morphFrameBitmap,
-                        featherBottomFraction = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION,
+                        featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
                         alphaProvider = { 1f },
                         edgeMargins = pageState.edgeMargins,
                         modifier = stageModifier,
                     )
                 } else if (resolvedPainter != null) {
-                    val invertedStops = remember { buildInvertedFeatherStops(AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION) }
+                    val invertedStops = remember { buildInvertedFeatherStops(AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION) }
                     Box(
                         modifier = stageModifier
                             .clipToBounds()
@@ -395,14 +406,15 @@ internal fun computeControlsDynamicChromeAlpha(
 internal fun buildInvertedFeatherStops(featherBottomFraction: Float): Array<Pair<Float, Color>> {
     val clampedFeather = featherBottomFraction.coerceIn(0f, 0.45f)
     val startFrac = (1f - clampedFeather).coerceIn(0f, 1f)
-    return Array(FeatheredAnimatedArtworkView.FEATHER_STOP_FRACTIONS.size + 1) { idx ->
+    val fractions = AnimatedArtworkEdgeSampler.FEATHER_STOP_FRACTIONS
+    val alphas = AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS
+    return Array(fractions.size + 1) { idx ->
         if (idx == 0) {
             0f to Color.Transparent
         } else {
             val sIdx = idx - 1
-            val frac = (startFrac + FeatheredAnimatedArtworkView.FEATHER_STOP_FRACTIONS[sIdx] * clampedFeather)
-                .coerceIn(0f, 1f)
-            val eraseAlpha = (1f - FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS[sIdx]).coerceIn(0f, 1f)
+            val frac = (startFrac + fractions[sIdx] * clampedFeather).coerceIn(0f, 1f)
+            val eraseAlpha = (1f - alphas[sIdx]).coerceIn(0f, 1f)
             frac to Color.White.copy(alpha = eraseAlpha)
         }
     }

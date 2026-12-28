@@ -172,10 +172,9 @@ class DualTierQueueManager(
     }
 
     /**
-     * Appends [songs] into [QueueSection.CONTINUATION] (after existing continuation items and
-     * before [QueueSection.AUTOPLAY]) when the active track still matches [expectedCurrentQueueItemId].
-     * Works identically with Autoplay disabled, deduplicates by `(serverId, id)`, preserves
-     * sequential `originalIndex` for Shuffle restoration, and optionally sets `sourceContext` when null.
+     * Appends [songs] into [QueueSection.CONTINUATION] before [QueueSection.AUTOPLAY] when active
+     * matches [expectedCurrentQueueItemId], promoting matches out of [QueueSection.AUTOPLAY]
+     * while deduplicating against history/current/priority/continuation by `(serverId, id)`.
      */
     fun appendContinuationSongs(
         expectedCurrentQueueItemId: String,
@@ -187,33 +186,33 @@ class DualTierQueueManager(
         val current = _snapshot.value
         if (current.items.isEmpty() || current.currentIndex < 0) return current
         if (current.currentItem?.queueItemId != expectedCurrentQueueItemId) return current
-        val existingKeys = HashSet<Pair<ServerId, String>>(current.items.size + songs.size)
-        current.items.forEach { existingKeys.add(it.song.serverId to it.song.id) }
+        val history = current.items.subList(0, current.currentIndex)
+        val active = current.items[current.currentIndex]
+        val upcoming = partitionUpcoming(current.items, current.currentIndex)
+        val protectedKeys = HashSet<Pair<ServerId, String>>(current.items.size + songs.size).apply {
+            add(active.song.serverId to active.song.id)
+            history.forEach { add(it.song.serverId to it.song.id) }
+            upcoming.priority.forEach { add(it.song.serverId to it.song.id) }
+            upcoming.continuation.forEach { add(it.song.serverId to it.song.id) }
+        }
         val uniqueSongs = buildList(songs.size) {
-            for (song in songs) {
-                if (existingKeys.add(song.serverId to song.id)) add(song)
-            }
+            for (song in songs) if (protectedKeys.add(song.serverId to song.id)) add(song)
         }
         if (uniqueSongs.isEmpty()) return current
+        val promotedKeys = uniqueSongs.mapTo(HashSet(uniqueSongs.size)) { it.serverId to it.id }
+        val remainingAutoplay = upcoming.autoplay.filterNot { (it.song.serverId to it.song.id) in promotedKeys }
         val now = clockMs()
         val nextOriginalBase = nextOriginalIndex(current)
         val created = uniqueSongs.mapIndexed { idx, song ->
             PlaybackQueueItem(idGenerator(), song, QueueSection.CONTINUATION, nextOriginalBase + idx, now)
         }
         val toAppend = if (current.isShuffleEnabled) created.shuffled(random) else created
-        val history = current.items.subList(0, current.currentIndex)
-        val active = current.items[current.currentIndex]
-        val upcoming = partitionUpcoming(current.items, current.currentIndex)
         val updated = buildList(current.items.size + toAppend.size) {
             addAll(history); add(active); addAll(upcoming.priority)
-            addAll(upcoming.continuation); addAll(toAppend); addAll(upcoming.autoplay)
+            addAll(upcoming.continuation); addAll(toAppend); addAll(remainingAutoplay)
         }
-        return publish(
-            current.copy(
-                items = updated.toImmutableList(),
-                sourceContext = current.sourceContext ?: sourceContextUpdate,
-            ),
-        )
+        val nextContext = current.sourceContext ?: sourceContextUpdate
+        return publish(current.copy(items = updated.toImmutableList(), sourceContext = nextContext))
     }
 
     /**

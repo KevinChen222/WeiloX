@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.lerp as lerpFloat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkFeatheredFrozenFrame
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkMeltGradientCanvas
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
@@ -230,18 +232,21 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
     val prevDecoderLive = remember(requestKey) { booleanArrayOf(false) }
     val prevNowPlayingExpanded = remember(requestKey) { booleanArrayOf(false) }
     val prevIsClosing = remember(requestKey) { booleanArrayOf(false) }
+    val liveHandoffToken = remember { Any() }
 
     DisposableEffect(requestKey) { onDispose { retainedFrozenFrame = null } }
+    DisposableEffect(runtime, liveHandoffToken) { onDispose { runtime.liveHandoff.unregister(liveHandoffToken) } }
 
     fun captureLiveTextureNow(): ImageBitmap? =
         captureVisibleTextureFrame(rootView, layerWindowBounds, pageState.videoAspectRatio)
 
     val isActiveVisualPhase = pageState.transition.phase == AnimatedArtworkTransitionPhase.HANDOFF ||
         pageState.transition.phase == AnimatedArtworkTransitionPhase.PLAYING
-    val needsWarmRecord = !warmRecordedForKey && (!pageState.isCachedHit || pageState.cachedPosterBitmap == null)
+    val needsWarmRecord = !warmRecordedForKey &&
+        (!pageState.isCachedHit || pageState.cachedPosterBitmap == null || pageState.edgeSample == null)
 
-    // Capture the first live frame, detect baked top/bottom borders off-main, apply immediately,
-    // and warm-persist poster/margins/edges for subsequent Frame-0 cached visits.
+    // Capture the first live frame, detect baked top/bottom borders and 3:4 video bottom edge
+    // off-main, apply immediately, and warm-persist for subsequent Frame-0 cached visits.
     LaunchedEffect(requestKey, pageState.isDecoderFirstFrameLive, isActiveVisualPhase, pageState.spec, needsWarmRecord, layerWindowBounds != null) {
         if (requestKey == null || !pageState.isDecoderFirstFrameLive || !isActiveVisualPhase) return@LaunchedEffect
         if (retainedFrozenFrame == null) withFrameNanos { }
@@ -251,11 +256,11 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
             val warmCtx = albumWarmContexts[requestKey]?.second
             val spec = pageState.spec
             if (warmCtx != null && spec != null) {
-                val detected = runtime.recordWarmArtwork(
+                val analysis = runtime.recordWarmArtwork(
                     album = warmCtx.album, songs = warmCtx.songs, spec = spec, capturedImageBitmap = captured, edgeSample = null,
                 )
                 warmRecordedForKey = true
-                pageState.onEdgeMarginsDetected(detected)
+                pageState.onVideoArtworkAnalyzed(analysis)
             }
         }
     }
@@ -293,6 +298,22 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
         prevDecoderLive[0] = pageState.isDecoderFirstFrameLive
         prevNowPlayingExpanded[0] = nowPlayingExpanded
         prevIsClosing[0] = isClosing
+        val albumKey = requestKey?.removeSuffix(":${AnimatedArtworkOwner.ALBUM.wireKey}")
+        if (albumKey != null && hasRenderableDynamicFrame && !isClosing) {
+            val liveDecoder = pageState.isDecoderFirstFrameLive
+            val fallbackFrame = activeFrozenFrame
+            runtime.liveHandoff.register(
+                token = liveHandoffToken,
+                albumKey = albumKey,
+                mediaUrl = pageState.spec?.preferredVideoUrl(preferTall = true),
+                frameProvider = { if (liveDecoder) captureLiveTextureNow() ?: fallbackFrame else fallbackFrame },
+                edgeSample = pageState.edgeSample,
+                edgeMargins = pageState.edgeMargins,
+                videoAspectRatio = pageState.videoAspectRatio,
+            )
+        } else {
+            runtime.liveHandoff.unregister(liveHandoffToken)
+        }
         if (zoomController != null) {
             zoomController.activeDynamicArtworkProgress = publishedBlend
             zoomController.activeDynamicBackdropColor = if (publishedBlend > 0.002f) meltSpec?.stableBackdropColor else null
@@ -343,7 +364,7 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
             }
         AnimatedArtworkTextureLayer(
             runtime = runtime, owner = AnimatedArtworkOwner.ALBUM, videoAspectRatio = pageState.videoAspectRatio,
-            featherBottomFraction = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION, edgeMargins = pageState.edgeMargins,
+            featherBottomFraction = AnimatedArtworkEdgeSampler.ALBUM_DETAIL_FEATHER_BOTTOM_FRACTION, edgeMargins = pageState.edgeMargins,
             alphaProvider = {
                 if (shouldShowFrozenFrame || isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx)) 0f
                 else snapshot.dynamicArtworkAlpha
@@ -353,7 +374,7 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
         val frozenFrameToRender = activeFrozenFrame?.takeIf { shouldShowFrozenFrame }
         if (frozenFrameToRender != null) {
             AnimatedArtworkFeatheredFrozenFrame(
-                bitmap = frozenFrameToRender, featherBottomFraction = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION,
+                bitmap = frozenFrameToRender, featherBottomFraction = AnimatedArtworkEdgeSampler.ALBUM_DETAIL_FEATHER_BOTTOM_FRACTION,
                 edgeMargins = pageState.edgeMargins,
                 alphaProvider = {
                     if (isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx)) 0f
@@ -423,7 +444,7 @@ internal fun AlbumZoomDynamicTallCardBackdrop(
             },
         ) {
             AnimatedArtworkFeatheredFrozenFrame(
-                bitmap = frameBitmap, featherBottomFraction = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION,
+                bitmap = frameBitmap, featherBottomFraction = AnimatedArtworkEdgeSampler.ALBUM_DETAIL_FEATHER_BOTTOM_FRACTION,
                 edgeMargins = edgeMargins, alphaProvider = { 1f },
                 modifier = Modifier.fillMaxWidth().height(fullHeight * stageFraction).align(Alignment.TopCenter),
             )

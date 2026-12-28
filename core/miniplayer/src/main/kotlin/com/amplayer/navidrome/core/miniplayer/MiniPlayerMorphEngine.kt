@@ -241,9 +241,9 @@ object MiniPlayerMorphEngine {
 
         if (direction == MiniPlayerMorphDirection.EXPANDING) {
             // --- EXPAND (Single unified channel, zero-slope endpoint landing) ---
-            val topT = AmJellyPhysics.cubicBezier1D(p, 0.36f, 1.0f)
-            val bottomT = AmJellyPhysics.easeOutQuad((p / 0.50f).coerceIn(0f, 1f))
-            val sideT = AmJellyPhysics.smootherstep((p / 0.82f).coerceIn(0f, 1f))
+            val topT = AmJellyPhysics.cubicBezier1D(p, 0.24f, 0.96f)
+            val bottomT = AmJellyPhysics.easeOutQuad((p / 0.72f).coerceIn(0f, 1f))
+            val sideT = AmJellyPhysics.smootherstep((p / 0.90f).coerceIn(0f, 1f))
 
             val cLeft = lerp(miniContainerRect.left, fullContainerRect.left, sideT)
             val cRight = lerp(miniContainerRect.right, fullContainerRect.right, sideT)
@@ -669,8 +669,8 @@ object MiniPlayerMorphEngine {
     ): Float {
         val p = progress.coerceIn(0f, 1f)
         return if (direction == MiniPlayerMorphDirection.EXPANDING) {
-            // Mid-expand progressive reveal: p in [0.42f, 0.88f] -> 0f..1f
-            AmJellyPhysics.smootherstep(((p - 0.42f) / 0.46f).coerceIn(0f, 1f))
+            // Mid-expand progressive reveal: p in [0.34f, 0.84f] -> 0f..1f
+            AmJellyPhysics.smootherstep(((p - 0.34f) / 0.50f).coerceIn(0f, 1f))
         } else {
             // Swift early exit on collapse (p in [0.96f, 0.72f] -> 1f..0f) so the descending cover
             // never brushes across the Now Playing title row.

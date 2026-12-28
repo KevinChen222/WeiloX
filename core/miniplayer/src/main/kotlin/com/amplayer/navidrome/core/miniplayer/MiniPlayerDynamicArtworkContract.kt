@@ -1,8 +1,12 @@
 package com.amplayer.navidrome.core.miniplayer
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.ImageBitmap
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTallCardMorphMath
+import com.amplayer.navidrome.core.designsystem.theme.NowPlayingMeltGradientSpec
+import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 
 /**
  * Zero-recomposition provider indicating whether the active track has warm-cached full-bleed
@@ -12,6 +16,38 @@ import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTallCa
  */
 val LocalMiniPlayerDynamicArtworkActiveProvider: ProvidableCompositionLocal<() -> Boolean> =
     staticCompositionLocalOf { { false } }
+
+/**
+ * Immutable warm-cached dynamic artwork payload supplied to [UnifiedMiniPlayerHost]'s Layer 2.5
+ * tall-card morph so `:core:miniplayer` renders cover-matched poster frames and adaptive melt
+ * gradients with zero Media3 or `:core:playback` dependency.
+ */
+@Immutable
+data class MiniPlayerDynamicArtworkSnapshot(
+    val posterBitmap: ImageBitmap?,
+    val meltSpec: NowPlayingMeltGradientSpec?,
+    val edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
+    val videoAspectRatio: Float? = null,
+    val isActive: Boolean = false,
+)
+
+/**
+ * Zero-recomposition provider supplying the active track's [MiniPlayerDynamicArtworkSnapshot] to
+ * [UnifiedMiniPlayerHost]. Defaults to `{ null }` so static-only tracks and standalone hosts stay
+ * on the standard static cover flight path.
+ */
+val LocalMiniPlayerDynamicArtworkSnapshotProvider: ProvidableCompositionLocal<() -> MiniPlayerDynamicArtworkSnapshot?> =
+    staticCompositionLocalOf { { null } }
+
+/**
+ * Zero-recomposition opacity provider (`0f..1f`) consumed by Now Playing's settled backdrop layer
+ * during MiniPlayer <-> Now Playing dynamic tall-card morphs so the settled backdrop fades in
+ * smoothly behind emerging foreground controls while Layer 2.5 hands off onto the live decoder.
+ *
+ * Defaults to `{ 1f }` so standalone hosts and static tracks render at full opacity.
+ */
+val LocalMiniPlayerDynamicMorphBackdropAlphaProvider: ProvidableCompositionLocal<() -> Float> =
+    staticCompositionLocalOf { { 1f } }
 
 /**
  * Computes `[0f, 1f]` opacity for the MiniPlayer square cover artwork during MiniPlayer <-> Now

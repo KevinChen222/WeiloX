@@ -368,4 +368,68 @@ class DualTierQueueManagerTest {
         assertFalse(unshuffled.isShuffleEnabled)
         assertEquals(expectedOrderedIds, unshuffled.continuationItems.map { it.song.id })
     }
+
+    @Test
+    fun appendContinuationSongs_promotesMatchingAutoplayTracksIntoContinuationWithoutDuplicates() {
+        val manager = createManager()
+        val h1 = song("h1", 0)
+        val p1 = song("p1", 1)
+        val prio = song("prio")
+        val p2 = song("p2", 2)
+        val p3 = song("p3", 3)
+        val p4 = song("p4", 4)
+        val sim0 = song("sim-0")
+        val sim1 = song("sim-1")
+        val sim2 = song("sim-2")
+        val otherServerP2 = p2.copy(serverId = ServerId("srv-2"))
+
+        val started = manager.setQueue(listOf(h1, p1), startIndex = 1, sourceContext = null)
+        val q1Id = started.currentItem!!.queueItemId
+        manager.playNext(listOf(prio))
+        manager.setAutoplayEnabled(true)
+        // Autoplay resolves first containing P2 and P3 interleaved with other similar tracks.
+        manager.appendAutoplaySongs(listOf(sim0, p2, otherServerP2, sim1, p3, sim2))
+
+        val ctx = QueueSourceContext("Multi-P Series", QueueSourceType.ALBUM, "series-1")
+        val promoted = manager.appendContinuationSongs(
+            expectedCurrentQueueItemId = q1Id,
+            songs = listOf(h1, p1, prio, p2, p3, p4, p2),
+            sourceContextUpdate = ctx,
+        )
+
+        assertEquals(
+            listOf("h1", "p1", "prio", "p2", "p3", "p4", "sim-0", "p2", "sim-1", "sim-2"),
+            promoted.items.map { it.song.id },
+        )
+        assertEquals(
+            listOf(
+                QueueSection.HISTORY,
+                QueueSection.CURRENT,
+                QueueSection.UP_NEXT_PRIORITY,
+                QueueSection.CONTINUATION,
+                QueueSection.CONTINUATION,
+                QueueSection.CONTINUATION,
+                QueueSection.AUTOPLAY,
+                QueueSection.AUTOPLAY,
+                QueueSection.AUTOPLAY,
+                QueueSection.AUTOPLAY,
+            ),
+            promoted.items.map { it.section },
+        )
+        assertEquals(listOf("p2", "p3", "p4"), promoted.continuationItems.map { it.song.id })
+        assertEquals(
+            listOf(
+                serverId to "sim-0",
+                ServerId("srv-2") to "p2",
+                serverId to "sim-1",
+                serverId to "sim-2",
+            ),
+            promoted.autoplayItems.map { it.song.serverId to it.song.id },
+        )
+        assertEquals(
+            promoted.items.size,
+            promoted.items.map { it.song.serverId to it.song.id }.distinct().size,
+        )
+        assertEquals(ctx, promoted.sourceContext)
+    }
 }

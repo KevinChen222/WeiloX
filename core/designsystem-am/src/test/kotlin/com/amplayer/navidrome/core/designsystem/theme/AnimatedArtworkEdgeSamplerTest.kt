@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.designsystem.theme
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,18 +14,125 @@ class AnimatedArtworkEdgeSamplerTest {
         IntArray(width * height) { argb }
 
     @Test
-    fun `pure white cover preserves white seam edges and yields distinct F000 vs F340 melt curves`() {
-        val pixels = solidPixels(64, 64, 0xFFFFFFFF.toInt())
-        val sample = AnimatedArtworkEdgeSampler.sampleEdges(pixels, 64, 64)
+    fun `feather SSOT constants and per-screen split preserve monotonic S-curve`() {
+        assertEquals(0.26f, AnimatedArtworkEdgeSampler.ALBUM_DETAIL_FEATHER_BOTTOM_FRACTION, 1e-5f)
+        assertEquals(0.22f, AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION, 1e-5f)
+        assertEquals(
+            AnimatedArtworkEdgeSampler.ALBUM_DETAIL_FEATHER_BOTTOM_FRACTION,
+            AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION,
+            1e-5f,
+        )
+        val fracs = AnimatedArtworkEdgeSampler.FEATHER_STOP_FRACTIONS
+        val alphas = AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS
+        assertEquals(fracs.size, alphas.size)
+        assertEquals(0f, fracs.first(), 1e-5f)
+        assertEquals(1f, fracs.last(), 1e-5f)
+        assertEquals(1f, alphas.first(), 1e-5f)
+        assertEquals(0f, alphas.last(), 1e-5f)
+        for (i in 1 until fracs.size) {
+            assertTrue("Feather fractions must increase", fracs[i] >= fracs[i - 1])
+            assertTrue("Feather alphas must decrease monotonically", alphas[i] <= alphas[i - 1])
+        }
+    }
 
-        assertTrue(sample.isAchromatic)
-        assertFalse(sample.hasHorizontalHueSplit)
-        assertTrue("Bottom edge of white cover must stay bright (not muddy gray)", sample.bottomLuminance > 0.90f)
+    @Test
+    fun `deep-sea dark blue cover preserves deep tone without gray fog and matches AlbumDetail vs NowPlaying`() {
+        // SZA SOS-style deep ocean blue (~Tone 14..16, chromatic navy)
+        val sosDeepBlue = 0xFF0E253A.toInt()
+        val sample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, sosDeepBlue), 64, 64)
+        val edgeHct = HctColorMath.argbToHct(sample.bottomEdgeColor.toArgb())
+
+        assertFalse("Deep ocean blue must remain chromatic", sample.isAchromatic)
+        assertTrue("SOS deep blue raw tone (${edgeHct.tone}) expected in 10..24", edgeHct.tone in 10.0..24.0)
 
         val albumSpec = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(sample)
         val playerSpec = AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(sample)
 
-        // Album Detail: top 0%..37.2% (stageFraction*0.62) keeps full clarity, solid by stageFraction*1.02
+        val albumTone = HctColorMath.argbToHct(albumSpec.stableBackdropColor.toArgb()).tone
+        val playerBottomTone = HctColorMath.argbToHct(playerSpec.bottomAnchorColor.toArgb()).tone
+        val playerSeamTone = HctColorMath.argbToHct(playerSpec.midBridgeColor.toArgb()).tone
+
+        // Faithfully preserved (never washed upward into ~33/46 gray fog)
+        assertTrue("Album tone ($albumTone) must stay faithful to raw edge (${edgeHct.tone})", abs(albumTone - edgeHct.tone) <= 1.2)
+        assertTrue("NowPlaying bottom tone ($playerBottomTone) must not wash upward", playerBottomTone <= edgeHct.tone + 1.2)
+        assertTrue("Seam tone ($playerSeamTone) must never exceed bottom edge tone (${edgeHct.tone})", playerSeamTone <= edgeHct.tone + 0.8)
+        assertTrue(
+            "AlbumDetail ($albumTone) and NowPlaying ($playerBottomTone) base tones must align within 2.0",
+            abs(albumTone - playerBottomTone) <= 2.0,
+        )
+        assertTrue(HctColorMath.contrastRatio(Color.White, albumSpec.stableBackdropColor) >= 4.5)
+        assertTrue(HctColorMath.contrastRatio(Color.White, playerSpec.bottomAnchorColor) >= 4.5)
+        assertTrue(HctColorMath.contrastRatio(Color.White, playerSpec.midBridgeColor) >= 4.5)
+    }
+
+    @Test
+    fun `pure black and ultra-dark gray covers apply gentle anti-crush floor without brightening upward`() {
+        val pureBlackSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, 0xFF000000.toInt()), 64, 64)
+        val ultraDarkSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, 0xFF15171A.toInt()), 64, 64)
+
+        for (sample in listOf(pureBlackSample, ultraDarkSample)) {
+            assertTrue(sample.isAchromatic)
+            val edgeHct = HctColorMath.argbToHct(sample.bottomEdgeColor.toArgb())
+            val anchorTone = AnimatedArtworkEdgeSampler.resolveAdaptiveAnchorTone(edgeHct, isAchromatic = true)
+            val seamTone = AnimatedArtworkEdgeSampler.resolveAdaptiveSeamTone(edgeHct, anchorTone)
+
+            assertTrue("Anti-crush anchorTone ($anchorTone) must land in 9.0..10.2", anchorTone in 9.0..10.2)
+            assertTrue("Seam tone ($seamTone) must stay <= max(edge, 8.5) and <= anchorTone", seamTone <= maxOf(edgeHct.tone, 8.5) + 1e-6 && seamTone <= anchorTone + 1e-6)
+
+            val albumSpec = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(sample)
+            val playerSpec = AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(sample)
+            val albumTone = HctColorMath.argbToHct(albumSpec.stableBackdropColor.toArgb()).tone
+            val playerTone = HctColorMath.argbToHct(playerSpec.bottomAnchorColor.toArgb()).tone
+            val midTone = HctColorMath.argbToHct(playerSpec.midBridgeColor.toArgb()).tone
+
+            assertTrue("Dark cover must stay deep (< 12.0), got album=$albumTone player=$playerTone", albumTone < 12.0 && playerTone < 12.0)
+            assertTrue("Seam must not brighten above anchor (mid=$midTone, anchor=$playerTone)", midTone <= playerTone + 0.8)
+            assertTrue(abs(albumTone - playerTone) <= 2.0)
+            assertTrue(HctColorMath.contrastRatio(Color.White, albumSpec.stableBackdropColor) >= 4.5)
+            assertTrue(HctColorMath.contrastRatio(Color.White, playerSpec.bottomAnchorColor) >= 4.5)
+            assertTrue(HctColorMath.contrastRatio(Color.White, playerSpec.midBridgeColor) >= 4.5)
+        }
+    }
+
+    @Test
+    fun `high-saturation colorful covers preserve rich chroma, zero-fog seam, and WCAG contrast`() {
+        val vividBlue = 0xFF1F7AE0.toInt()
+        val vividOrange = 0xFFF28B44.toInt()
+        val vividCrimson = 0xFFC92A2A.toInt()
+
+        for (argb in listOf(vividBlue, vividOrange, vividCrimson)) {
+            val sample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, argb), 64, 64)
+            assertFalse(sample.isAchromatic)
+            val edgeHct = HctColorMath.argbToHct(sample.bottomEdgeColor.toArgb())
+
+            val albumSpec = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(sample)
+            val playerSpec = AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(sample)
+
+            val albumHct = HctColorMath.argbToHct(albumSpec.stableBackdropColor.toArgb())
+            val playerHct = HctColorMath.argbToHct(playerSpec.bottomAnchorColor.toArgb())
+            val seamHct = HctColorMath.argbToHct(playerSpec.midBridgeColor.toArgb())
+
+            assertTrue("Colorful cover must preserve strong chroma (${playerHct.chroma})", playerHct.chroma >= 30.0)
+            assertTrue("Colorful cover anchor tone (${playerHct.tone}) must compress into 26..42.5", playerHct.tone in 26.0..42.5)
+            assertTrue("Seam tone (${seamHct.tone}) must never exceed bottom edge tone (${edgeHct.tone})", seamHct.tone <= edgeHct.tone + 0.8)
+            assertTrue(abs(albumHct.tone - playerHct.tone) <= 2.0)
+            assertTrue(HctColorMath.contrastRatio(Color.White, albumSpec.stableBackdropColor) >= 4.5)
+            assertTrue(HctColorMath.contrastRatio(Color.White, playerSpec.bottomAnchorColor) >= 4.5)
+            assertTrue(HctColorMath.contrastRatio(Color.White, playerSpec.midBridgeColor) >= 4.5)
+        }
+    }
+
+    @Test
+    fun `pure white and high-key covers cap smoothly with unified AlbumDetail and NowPlaying tones`() {
+        val whiteSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, 0xFFFFFFFF.toInt()), 64, 64)
+        assertTrue(whiteSample.isAchromatic)
+        assertFalse(whiteSample.hasHorizontalHueSplit)
+        assertTrue("Bottom edge of white cover must stay bright", whiteSample.bottomLuminance > 0.90f)
+
+        val albumSpec = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(whiteSample)
+        val playerSpec = AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(whiteSample)
+
+        // Album Detail stops remain anchored to stageFraction (0.60f)
         val clearStop = albumSpec.centerStops[1]
         val solidStop = albumSpec.centerStops[albumSpec.centerStops.lastIndex - 1]
         assertEquals(0.60f * 0.62f, clearStop.fraction, 1e-4f)
@@ -34,16 +142,33 @@ class AnimatedArtworkEdgeSamplerTest {
         assertFalse(albumSpec.isLightBackdrop)
         assertEquals(Color.White, albumSpec.primaryInk)
 
-        // Now Playing on pure-white cover: gentle hue-matched top scrim (peak <= 0.20) clearing by 20%,
-        // continuous melt through 88%..100% with visibly lighter bottom anchor than achromatic AlbumDetail.
+        // Gentle top scrim on pure-white cover
         assertTrue(playerSpec.topScrimStops.isNotEmpty())
         assertTrue(playerSpec.topScrimStops.first().color.alpha in 0.15f..0.22f)
         assertEquals(0f, playerSpec.topScrimStops.last().color.alpha, 1e-4f)
 
+        val whiteEdgeTone = HctColorMath.argbToHct(whiteSample.bottomEdgeColor.toArgb()).tone
         val albumBottomTone = HctColorMath.argbToHct(albumSpec.stableBackdropColor.toArgb()).tone
         val playerBottomTone = HctColorMath.argbToHct(playerSpec.bottomAnchorColor.toArgb()).tone
-        assertTrue("Achromatic AlbumDetail tone ($albumBottomTone) must stay in 17.5..22.5", albumBottomTone in 17.0..23.0)
-        assertTrue("NowPlaying bottom tone ($playerBottomTone) must be brighter than AlbumDetail ($albumBottomTone)", playerBottomTone > albumBottomTone + 10.0)
+        val playerSeamTone = HctColorMath.argbToHct(playerSpec.midBridgeColor.toArgb()).tone
+
+        assertTrue("Achromatic white anchor tone ($albumBottomTone) must cap near 36.0", albumBottomTone in 35.0..37.0)
+        assertTrue(abs(albumBottomTone - playerBottomTone) <= 2.0)
+        assertTrue("Seam tone ($playerSeamTone) must stay <= bottom edge ($whiteEdgeTone)", playerSeamTone <= whiteEdgeTone + 0.5)
+        assertTrue(HctColorMath.contrastRatio(Color.White, albumSpec.stableBackdropColor) >= 4.5)
+        assertTrue(HctColorMath.contrastRatio(Color.White, playerSpec.bottomAnchorColor) >= 4.5)
+        assertTrue(HctColorMath.contrastRatio(Color.White, playerSpec.midBridgeColor) >= 4.5)
+
+        // High-key chromatic pastel (sky blue) transitions smoothly into 38..42
+        val pastelSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, 0xFF70B5E8.toInt()), 64, 64)
+        val pastelAlbum = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(pastelSample)
+        val pastelPlayer = AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(pastelSample)
+        val pastelAlbumTone = HctColorMath.argbToHct(pastelAlbum.stableBackdropColor.toArgb()).tone
+        val pastelPlayerTone = HctColorMath.argbToHct(pastelPlayer.bottomAnchorColor.toArgb()).tone
+        assertTrue("High-key chromatic tone ($pastelAlbumTone) expected in 37.5..42.5", pastelAlbumTone in 37.5..42.5)
+        assertTrue(abs(pastelAlbumTone - pastelPlayerTone) <= 2.0)
+        assertTrue(HctColorMath.contrastRatio(Color.White, pastelAlbum.stableBackdropColor) >= 4.5)
+        assertTrue(HctColorMath.contrastRatio(Color.White, pastelPlayer.bottomAnchorColor) >= 4.5)
     }
 
     @Test
@@ -53,7 +178,6 @@ class AnimatedArtworkEdgeSamplerTest {
         val pixels = IntArray(w * h) { idx ->
             val x = idx % w
             val y = idx / w
-            // Large dark center subject (x in 14..50, y in 14..50) surrounded by pure white background
             if (x in 14..50 && y in 14..50) 0xFF141414.toInt() else 0xFFFFFFFF.toInt()
         }
         val sample = AnimatedArtworkEdgeSampler.sampleEdges(pixels, w, h)
@@ -83,9 +207,9 @@ class AnimatedArtworkEdgeSamplerTest {
             val x = idx % w
             val y = idx / w
             when {
-                y < 8 || y >= 56 -> 0xFF000000.toInt() // Top & bottom black letterbox bars
-                x < 6 || x >= 58 -> 0x00000000 // Left & right transparent margins
-                else -> 0xFF2B6CB0.toInt() // Real blue artwork inside
+                y < 8 || y >= 56 -> 0xFF000000.toInt()
+                x < 6 || x >= 58 -> 0x00000000
+                else -> 0xFF2B6CB0.toInt()
             }
         }
         val bounds = AnimatedArtworkEdgeSampler.detectContentBounds(pixels, w, h)
@@ -133,18 +257,9 @@ class AnimatedArtworkEdgeSamplerTest {
         val brightFlash = Color(0xFFFDFDFD)
         val warmRed = Color(0xFF9E2A2B)
 
-        val initial = smoother.update(darkBlue)
-        assertEquals(darkBlue, initial)
-
-        // Single-frame flash spike must be ignored (returns settled color unchanged)
-        val afterSpike = smoother.update(brightFlash)
-        assertEquals(darkBlue, afterSpike)
-
-        // Returning to base tone resets pending counter
-        val backToBase = smoother.update(darkBlue)
-        assertEquals(darkBlue, backToBase)
-
-        // Sustained shift across 3 consecutive frames begins smoothly following warmRed
+        assertEquals(darkBlue, smoother.update(darkBlue))
+        assertEquals(darkBlue, smoother.update(brightFlash))
+        assertEquals(darkBlue, smoother.update(darkBlue))
         assertEquals(darkBlue, smoother.update(warmRed))
         assertEquals(darkBlue, smoother.update(warmRed))
         val shifted = smoother.update(warmRed)
@@ -152,39 +267,30 @@ class AnimatedArtworkEdgeSamplerTest {
     }
 
     @Test
-    fun `top status bar scrim stays off on low-medium covers and stage fraction unifies 1_1 to 3_4`() {
-        val darkScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.10f)
-        val midScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.60f)
-        val thresholdScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.78f)
-        val brightScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.89f)
-        val whiteScrim = AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(1.00f)
+    fun `top status bar scrim and stage fraction frame NowPlaying taller while preserving AlbumDetail`() {
+        assertEquals(0f, AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.10f), 1e-4f)
+        assertEquals(0f, AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.60f), 1e-4f)
+        assertEquals(0f, AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.78f), 1e-4f)
+        assertTrue(AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(0.89f) in 0.05f..0.15f)
+        assertTrue(AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(1.00f) in 0.16f..0.22f)
 
-        assertEquals(0f, darkScrim, 1e-4f)
-        assertEquals(0f, midScrim, 1e-4f)
-        assertEquals(0f, thresholdScrim, 1e-4f)
-        assertTrue("Very bright cover (>0.78) gets gentle top scrim ($brightScrim)", brightScrim in 0.05f..0.15f)
-        assertTrue("Pure white cover peaks <= 0.22 ($whiteScrim)", whiteScrim in 0.16f..0.22f)
-
-        // Low/medium cover produces empty Now Playing topScrimStops (no dark bar at top)
         val darkSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(32, 32, 0xFF284C72.toInt()), 32, 32)
         assertTrue(AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(darkSample).topScrimStops.isEmpty())
 
-        // 1080x2400 phone viewport (aspect = 0.45): 1:1 square unifies to 3:4 full-bleed stage (0.60)
-        val albumSquare = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(1.0f, 0.45f, isNowPlaying = false)
-        val albumTall = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(0.75f, 0.45f, isNowPlaying = false)
-        val albumVeryTallViewport = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(1.0f, 0.42f, isNowPlaying = false)
-        val playerSquare = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(1.0f, 0.45f, isNowPlaying = true)
-        val playerTall = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(0.75f, 0.45f, isNowPlaying = true)
+        // Album Detail preserves 0.60f 3:4 full-bleed stage framing
+        assertEquals(0.60f, AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(1.0f, 0.45f, isNowPlaying = false), 1e-3f)
+        assertEquals(0.60f, AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(0.75f, 0.45f, isNowPlaying = false), 1e-3f)
+        assertEquals(0.56f, AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(1.0f, 0.42f, isNowPlaying = false), 1e-3f)
 
-        assertEquals(0.60f, albumSquare, 1e-3f)
-        assertEquals(0.60f, albumTall, 1e-3f)
-        assertEquals(0.56f, albumVeryTallViewport, 1e-3f)
-        assertEquals(0.504f, playerSquare, 1e-3f)
-        assertEquals(0.60f, playerTall, 1e-3f)
+        // Now Playing uses taller [min(max(viewportRatio / 0.75f, 0.64f), 0.68f), 0.72f] stage
+        assertEquals(0.64f, AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(1.0f, 0.45f, isNowPlaying = true), 1e-3f)
+        assertEquals(0.64f, AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(0.75f, 0.45f, isNowPlaying = true), 1e-3f)
+        assertEquals(0.6667f, AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(1.0f, 0.50f, isNowPlaying = true), 1e-3f)
+        assertEquals(0.72f, AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(0.5625f, 0.45f, isNowPlaying = true), 1e-3f)
     }
 
     @Test
-    fun `buildAlbumStops anchors dynamically to stageFraction and adaptive tone keeps WCAG contrast`() {
+    fun `buildAlbumStops and buildNowPlayingStops anchor dynamically to stageFraction`() {
         val skyBlue = Color(0xFF70B5E8)
         val stops50 = AnimatedArtworkEdgeSampler.buildAlbumStops(skyBlue, stageFraction = 0.50f)
         val stops60 = AnimatedArtworkEdgeSampler.buildAlbumStops(skyBlue, stageFraction = 0.60f)
@@ -194,34 +300,26 @@ class AnimatedArtworkEdgeSamplerTest {
         assertEquals(0.60f * 0.62f, stops60[1].fraction, 1e-4f)
         assertEquals(0.60f * 1.02f, stops60[stops60.lastIndex - 1].fraction, 1e-4f)
         for (i in 1 until stops50.size) {
-            assertTrue("Stops must be strictly non-decreasing", stops50[i].fraction >= stops50[i - 1].fraction)
-            assertTrue("Alpha must be monotonically non-decreasing", stops50[i].color.alpha >= stops50[i - 1].color.alpha)
+            assertTrue(stops50[i].fraction >= stops50[i - 1].fraction)
+            assertTrue(stops50[i].color.alpha >= stops50[i - 1].color.alpha)
         }
 
-        // Bright colorful cover lifts adaptive tone to atmospheric ~28..38 while keeping WCAG >= 4.5:1
-        val brightBlueSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, 0xFF70B5E8.toInt()), 64, 64)
-        val brightOrangeSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, 0xFFF28B44.toInt()), 64, 64)
-        val darkSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, 0xFF15171A.toInt()), 64, 64)
+        val sample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(32, 32, 0xFF1F7AE0.toInt()), 32, 32)
+        val spec64 = AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(sample, stageFraction = 0.64f)
+        val spec70 = AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(sample, stageFraction = 0.70f)
 
-        val brightBlueSpec = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(brightBlueSample)
-        val brightOrangeSpec = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(brightOrangeSample)
-        val darkSpec = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(darkSample)
+        assertEquals(0.64f * 0.78f, spec64.centerStops[1].fraction, 1e-4f)
+        assertEquals(0f, spec64.centerStops[1].color.alpha, 1e-4f)
+        assertEquals(0.64f * 0.86f, spec64.centerStops[2].fraction, 1e-4f)
+        assertEquals(0.64f * 1.04f, spec64.centerStops[5].fraction, 1e-4f)
+        assertEquals(1f, spec64.centerStops.last().fraction, 1e-4f)
+        assertEquals(spec64.bottomAnchorColor, spec64.centerStops.last().color)
 
-        val blueTone = HctColorMath.argbToHct(brightBlueSpec.stableBackdropColor.toArgb()).tone
-        val orangeTone = HctColorMath.argbToHct(brightOrangeSpec.stableBackdropColor.toArgb()).tone
-        val darkTone = HctColorMath.argbToHct(darkSpec.stableBackdropColor.toArgb()).tone
-
-        assertTrue("Bright colorful blue tone ($blueTone) should lift into atmospheric ~28..38", blueTone in 28.0..39.0)
-        assertTrue("Bright colorful orange tone ($orangeTone) should lift into atmospheric ~28..38", orangeTone in 28.0..39.0)
-        assertTrue("Dark achromatic cover tone ($darkTone) should stay deep (~17.5..22)", darkTone in 17.0..22.5)
-
-        assertTrue(
-            "White ink on blue backdrop must keep WCAG >= 4.5:1",
-            HctColorMath.contrastRatio(Color.White, brightBlueSpec.stableBackdropColor) >= 4.5,
-        )
-        assertTrue(
-            "White ink on orange backdrop must keep WCAG >= 4.5:1",
-            HctColorMath.contrastRatio(Color.White, brightOrangeSpec.stableBackdropColor) >= 4.5,
-        )
+        assertEquals(0.70f * 0.78f, spec70.centerStops[1].fraction, 1e-4f)
+        assertEquals(0f, spec70.centerStops[1].color.alpha, 1e-4f)
+        for (i in 1 until spec70.centerStops.size) {
+            assertTrue("NowPlaying stop fractions must increase", spec70.centerStops[i].fraction >= spec70.centerStops[i - 1].fraction)
+            assertTrue("NowPlaying stop alphas must be non-decreasing", spec70.centerStops[i].color.alpha >= spec70.centerStops[i - 1].color.alpha)
+        }
     }
 }

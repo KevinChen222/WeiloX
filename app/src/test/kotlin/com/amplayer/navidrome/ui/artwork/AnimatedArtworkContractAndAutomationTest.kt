@@ -1,7 +1,9 @@
 package com.amplayer.navidrome.ui.artwork
 
 import android.content.ComponentCallbacks2
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import com.amplayer.navidrome.AppMemoryTrimPolicy
 import com.amplayer.navidrome.shouldTrimAnimatedArtworkWarmRamCache
 import com.amplayer.navidrome.automation.AppAutomationStateProvider
@@ -10,6 +12,11 @@ import com.amplayer.navidrome.backup.AmPlayerBackupPayload
 import com.amplayer.navidrome.backup.BackupManager
 import com.amplayer.navidrome.backup.V2ExportAssessment
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSample
+import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
+import com.amplayer.navidrome.core.designsystem.theme.ArtworkContentBounds
+import com.amplayer.navidrome.core.designsystem.theme.HctColorMath
+import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -989,5 +996,183 @@ class AnimatedArtworkContractAndAutomationTest {
         assertFalse(shouldPreserveAnimatedVisualOnPause(AnimatedArtworkOwner.PLAYER, false, false, true, false, null))
         assertFalse(shouldPreserveAnimatedVisualOnPause(AnimatedArtworkOwner.PLAYER, true, true, true, false, null))
         assertFalse(shouldPreserveAnimatedVisualOnPause(AnimatedArtworkOwner.PLAYER, true, false, true, true, null))
+    }
+
+    @Test
+    fun `live handoff slot registers looks up cleans up token-safely and prefers live album frame in dynamic snapshot`() {
+        val slot = AnimatedArtworkLiveHandoffSlot()
+        val tokenA = Any()
+        val tokenB = Any()
+        val server = ServerId("plugin:weilox.navidrome@home")
+        val albumA = Album(id = "alb_sos", serverId = server, title = "SOS", displayArtist = "SZA")
+        val songA = Song(id = "song_sos_1", serverId = server, albumId = "alb_sos", title = "Kill Bill", displayArtist = "SZA")
+        val albumB = Album(id = "alb_ctrl", serverId = server, title = "Ctrl", displayArtist = "SZA")
+        val keyA = buildAnimatedArtworkAlbumKey(albumA)
+        val keyB = buildAnimatedArtworkAlbumKey(albumB)
+        assertEquals(keyA, buildAnimatedArtworkAlbumKey(songA))
+
+        fun stubImage(w: Int, h: Int): ImageBitmap = object : ImageBitmap {
+            override val width: Int = w
+            override val height: Int = h
+            override val config = androidx.compose.ui.graphics.ImageBitmapConfig.Argb8888
+            override val colorSpace = androidx.compose.ui.graphics.colorspace.ColorSpaces.Srgb
+            override val hasAlpha: Boolean = true
+            override fun readPixels(buffer: IntArray, startX: Int, startY: Int, width: Int, height: Int, bufferOffset: Int, stride: Int) = Unit
+            override fun prepareToDraw() = Unit
+        }
+        val liveFrameA = stubImage(540, 720)
+        val warmFrameA = stubImage(480, 640)
+        val liveEdge = AnimatedArtworkEdgeSample(
+            contentBounds = ArtworkContentBounds(0, 0, 540, 720),
+            topEdgeColor = Color(0xFF0A2444), bottomEdgeColor = Color(0xFF0D2E54),
+            bottomLeftColor = Color(0xFF0D2E54), bottomRightColor = Color(0xFF0D2E54),
+            leftEdgeColor = Color(0xFF0D2E54), rightEdgeColor = Color(0xFF0D2E54),
+            overallMoodColor = Color(0xFF0D2E54),
+            hasHorizontalHueSplit = false, isAchromatic = false, bottomLuminance = 0.03f,
+        )
+        val fallbackStaticEdge = AnimatedArtworkEdgeSample(
+            contentBounds = ArtworkContentBounds(0, 0, 64, 64),
+            topEdgeColor = Color(0xFF602020), bottomEdgeColor = Color(0xFF602020),
+            bottomLeftColor = Color(0xFF602020), bottomRightColor = Color(0xFF602020),
+            leftEdgeColor = Color(0xFF602020), rightEdgeColor = Color(0xFF602020),
+            overallMoodColor = Color(0xFF602020),
+            hasHorizontalHueSplit = false, isAchromatic = false, bottomLuminance = 0.05f,
+        )
+        val liveMargins = VideoEdgeMargins(trimTopFraction = 0.04f, trimBottomFraction = 0.02f)
+
+        var frameCalls = 0
+        slot.register(
+            token = tokenA, albumKey = keyA, mediaUrl = "https://cdn.example.com/sos-3x4.mp4",
+            frameProvider = { frameCalls++; liveFrameA },
+            edgeSample = liveEdge, edgeMargins = liveMargins, videoAspectRatio = 0.75f,
+        )
+        assertTrue(slot.matchesAlbumOrMedia(keyA))
+        assertTrue(slot.matchesAlbumOrMedia(albumKey = "other:id", mediaUrl = "https://cdn.example.com/sos-3x4.mp4"))
+        assertFalse(slot.matchesAlbumOrMedia(keyB))
+        assertNull(slot.peekFor(keyB))
+
+        val hitA = slot.peekFor(keyA, captureFrame = true)
+        assertNotNull(hitA)
+        assertEquals(1, frameCalls)
+        assertTrue(hitA!!.frameBitmap === liveFrameA)
+        assertEquals(liveEdge, hitA.edgeSample)
+        assertEquals(liveMargins, hitA.edgeMargins)
+        assertEquals(0.75f, hitA.videoAspectRatio!!, 1e-4f)
+
+        // Snapshot combiner prefers live AlbumDetail frame + edge over warm cache and computes stage-anchored meltSpec
+        val warmHit = WarmCachedArtwork(
+            cacheKey = "warm:sos",
+            spec = PluginAnimatedArtworkSpec(tallVideoUrl = "https://cdn.example.com/sos-3x4.mp4", aspectRatio = 0.75f),
+            edgeSample = null,
+            edgeMargins = VideoEdgeMargins(),
+            posterBitmap = warmFrameA,
+        )
+        val combinedFromLive = buildDynamicArtworkSnapshotFromSources(
+            liveHit = hitA, warmHit = warmHit, fallbackEdgeSample = fallbackStaticEdge, viewportAspectRatio = 0.45f,
+        )
+        assertNotNull(combinedFromLive)
+        assertTrue(combinedFromLive!!.isActive)
+        assertTrue("Live AlbumDetail frame must take priority over warm cache", combinedFromLive.posterBitmap === liveFrameA)
+        assertEquals(liveMargins, combinedFromLive.edgeMargins)
+        val expectedStage = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(0.75f, 0.45f, isNowPlaying = true)
+        assertEquals(
+            AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(liveEdge, stageFraction = expectedStage),
+            combinedFromLive.meltSpec,
+        )
+
+        // When live misses, falls back to warm cache + fallback static edge sample
+        val combinedFromWarm = buildDynamicArtworkSnapshotFromSources(
+            liveHit = null, warmHit = warmHit, fallbackEdgeSample = fallbackStaticEdge, viewportAspectRatio = 0.45f,
+        )
+        assertNotNull(combinedFromWarm)
+        assertTrue(combinedFromWarm!!.isActive)
+        assertTrue(combinedFromWarm.posterBitmap === warmFrameA)
+        assertEquals(
+            AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(fallbackStaticEdge, stageFraction = expectedStage),
+            combinedFromWarm.meltSpec,
+        )
+
+        // Static-only track (neither live nor warm) returns null
+        assertNull(buildDynamicArtworkSnapshotFromSources(null, null, fallbackStaticEdge, 0.45f))
+
+        // Token-safe cleanup: registering Album B then disposing stale Album A token must NOT wipe Album B
+        slot.register(
+            token = tokenB, albumKey = keyB, mediaUrl = "https://cdn.example.com/ctrl.mp4",
+            frameProvider = { warmFrameA }, edgeSample = fallbackStaticEdge, videoAspectRatio = 0.75f,
+        )
+        slot.unregister(tokenA)
+        assertTrue("Late onDispose of previous album must not clear active Album B", slot.matchesAlbumOrMedia(keyB))
+        slot.unregister(tokenB)
+        assertFalse("Disposing active token must clear handoff slot with zero leak", slot.matchesAlbumOrMedia(keyB))
+    }
+
+    @Test
+    fun `WarmArtworkAnalysisResult crops 3x4 video black bars and extracts real video bottom edge color`() {
+        val width = 60
+        val height = 80 // exact 3:4 video frame
+        val pixels = IntArray(width * height)
+        val blackBarArgb = 0xFF000000.toInt()
+        val upperSkyArgb = 0xFFD8DCE0.toInt()
+        val deepSeaBlueArgb = 0xFF0F3B78.toInt()
+
+        for (y in 0 until height) {
+            val rowColor = when {
+                y < 6 || y >= height - 6 -> blackBarArgb // baked letterbox bars (7.5% top + 7.5% bottom)
+                y < height - 20 -> upperSkyArgb
+                else -> deepSeaBlueArgb // real 3:4 video bottom edge
+            }
+            val rowOffset = y * width
+            for (x in 0 until width) pixels[rowOffset + x] = rowColor
+        }
+
+        val result = analyzeVideoFramePixels(pixels, width, height)
+        assertTrue("Baked black bars must be detected into edgeMargins", result.edgeMargins.hasTrim)
+        assertTrue(result.edgeMargins.trimTopFraction > 0.05f)
+        assertTrue(result.edgeMargins.trimBottomFraction > 0.05f)
+        val sample = result.videoEdgeSample
+        assertNotNull("3:4 video frame analysis must extract real videoEdgeSample", sample)
+        val sampledHct = HctColorMath.argbToHct(sample!!.bottomEdgeColor.toArgb())
+        val expectedHct = HctColorMath.argbToHct(deepSeaBlueArgb)
+        assertTrue(
+            "Sampled video bottom edge must match deep-sea blue (not black bar or upper sky)",
+            HctColorMath.hueDistance(sampledHct.hue, expectedHct.hue) < 12.0 && sampledHct.chroma >= 20.0,
+        )
+        assertFalse(sample.isAchromatic)
+    }
+
+    @Test
+    fun `deferred NowPlaying warm capture gates strictly on morph settle plus first live frame and AGSL blur band stays tight`() {
+        assertFalse(shouldRunDeferredNowPlayingWarmCapture(isMorphSettled = false, isDecoderFirstFrameLive = false))
+        assertFalse(shouldRunDeferredNowPlayingWarmCapture(isMorphSettled = false, isDecoderFirstFrameLive = true))
+        assertFalse(shouldRunDeferredNowPlayingWarmCapture(isMorphSettled = true, isDecoderFirstFrameLive = false))
+        assertTrue(shouldRunDeferredNowPlayingWarmCapture(isMorphSettled = true, isDecoderFirstFrameLive = true))
+
+        assertTrue(
+            "FeatheredAnimatedArtworkView must reuse AnimatedArtworkEdgeSampler SSOT stop fractions",
+            FeatheredAnimatedArtworkView.FEATHER_STOP_FRACTIONS === AnimatedArtworkEdgeSampler.FEATHER_STOP_FRACTIONS,
+        )
+        assertTrue(
+            "FeatheredAnimatedArtworkView must reuse AnimatedArtworkEdgeSampler SSOT stop alphas",
+            FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS === AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS,
+        )
+        assertEquals(
+            0.1804f,
+            FeatheredAnimatedArtworkView.computeProgressiveBlurBandFraction(
+                AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            0.2132f,
+            FeatheredAnimatedArtworkView.computeProgressiveBlurBandFraction(
+                AnimatedArtworkEdgeSampler.ALBUM_DETAIL_FEATHER_BOTTOM_FRACTION,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            0.24f,
+            FeatheredAnimatedArtworkView.computeProgressiveBlurBandFraction(0.40f),
+            1e-4f,
+        )
     }
 }

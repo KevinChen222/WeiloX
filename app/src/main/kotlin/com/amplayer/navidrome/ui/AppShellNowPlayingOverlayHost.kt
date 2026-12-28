@@ -5,6 +5,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -12,11 +14,15 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerDynamicArtworkActiveProvider
+import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerDynamicArtworkSnapshotProvider
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerDynamicArtworkSnapshot
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerLongPressMenuCallbacks
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.ui.artwork.hasActiveDynamicArtworkForSongSync
+import com.amplayer.navidrome.ui.artwork.peekActiveDynamicSnapshotForSongSync
 import com.amplayer.navidrome.ui.artwork.rememberAnimatedArtworkRuntime
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
@@ -104,6 +110,14 @@ internal fun AppShellPlayerOverlayHost(
     )
     val animatedArtworkRuntime = rememberAnimatedArtworkRuntime()
     val reduceMotion = mochiReduceMotion()
+    val configuration = LocalConfiguration.current
+    val viewportAspect = if (configuration.screenHeightDp > 0) {
+        configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.toFloat()
+    } else {
+        0.45f
+    }
+    val latestAmbientBitmap by rememberUpdatedState(nowPlayingAmbient.bitmap?.bitmap)
+    val latestViewportAspect by rememberUpdatedState(viewportAspect)
     val dynamicArtworkActiveProvider: () -> Boolean = remember(
         animatedArtworkRuntime,
         libraryBrowseViewModel,
@@ -113,8 +127,25 @@ internal fun AppShellPlayerOverlayHost(
             if (reduceMotion || animatedArtworkRuntime == null) {
                 false
             } else {
-                animatedArtworkRuntime.hasCachedForSongSync(
+                animatedArtworkRuntime.hasActiveDynamicArtworkForSongSync(
                     libraryBrowseViewModel.nowPlayingPlaybackState.value.currentSong,
+                )
+            }
+        }
+    }
+    val dynamicArtworkSnapshotProvider: () -> MiniPlayerDynamicArtworkSnapshot? = remember(
+        animatedArtworkRuntime,
+        libraryBrowseViewModel,
+        reduceMotion,
+    ) {
+        {
+            if (reduceMotion || animatedArtworkRuntime == null) {
+                null
+            } else {
+                animatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
+                    song = libraryBrowseViewModel.nowPlayingPlaybackState.value.currentSong,
+                    fallbackStaticBitmap = latestAmbientBitmap,
+                    viewportAspectRatio = latestViewportAspect,
                 )
             }
         }
@@ -122,6 +153,7 @@ internal fun AppShellPlayerOverlayHost(
 
     CompositionLocalProvider(
         LocalMiniPlayerDynamicArtworkActiveProvider provides dynamicArtworkActiveProvider,
+        LocalMiniPlayerDynamicArtworkSnapshotProvider provides dynamicArtworkSnapshotProvider,
     ) {
         PlayerSheetOverlay(
             sheetState = playerSheetState,
